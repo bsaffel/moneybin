@@ -10,15 +10,15 @@ from moneybin.extractors.tabular.account_label import parse_account_label
 @pytest.mark.parametrize(
     ("label", "expected_name", "expected_last4"),
     [
-        ("Daily Expense (...5101)", "Daily Expense", "5101"),
-        ("Checking ····5101", "Checking", "5101"),  # noqa: RUF001  # U+00B7 mask dots are the input under test
-        ("Savings x5101", "Savings", "5101"),
-        ("Card ending in 5101", "Card", "5101"),
-        ("Card ending 5101", "Card", "5101"),
-        ("Card ends in 5101", "Card", "5101"),  # "ends in" must strip like "ending in"
-        ("Checking end in 5103", "Checking", "5103"),  # "end in" variant
-        ("WF CHECKING 5108", "WF CHECKING", "5108"),  # bare trailing 4-digit group
-        ("Joint (xxxx5103)", "Joint", "5103"),
+        ("Everyday Spending (...7777)", "Everyday Spending", "7777"),
+        ("Checking ····7777", "Checking", "7777"),  # noqa: RUF001  # U+00B7 mask dots are the input under test
+        ("Savings x7777", "Savings", "7777"),
+        ("Card ending in 7777", "Card", "7777"),
+        ("Card ending 7777", "Card", "7777"),
+        ("Card ends in 7777", "Card", "7777"),  # "ends in" must strip like "ending in"
+        ("Checking end in 1212", "Checking", "1212"),  # "end in" variant
+        ("WF CHECKING 3030", "WF CHECKING", "3030"),  # bare trailing 4-digit group
+        ("Joint (xxxx1212)", "Joint", "1212"),
         ("365 Savings", "365 Savings", None),  # 3 digits → no last4
         ("Brokerage", "Brokerage", None),
         ("", "", None),
