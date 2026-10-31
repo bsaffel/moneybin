@@ -199,9 +199,13 @@ $ moneybin status
 | Last revision with the files | `65ea33199277bfa6078483b12c35772597819c7f` |
 | Next migration | V083 |
 
-Recovery for a refused database is to restore a backup taken at the baseline, or to open
-a copy with that revision so its ladder reaches V082 and then retry. Otherwise, create a
-fresh profile. An interrupted first creation holds no user data and is refused by the
+Recovery for a refused database is to restore a backup taken at the baseline, or to create
+a fresh profile. When rows are only absent, the message also offers opening a copy with that
+revision so its ladder reaches V082; the old ladder cannot repair a failed or unrecognized
+row. A database missing a baseline instant column receives the UTC refusal first.
+
+The UTC startup check requires the instant columns recorded in the manifest, not those in
+current DDL, so a later migration that adds an instant reaches the runner. An interrupted first creation holds no user data and is refused by the
 [UTC contract](warehouse-utc.md), so recovery there is to delete it and create it again.
 
 ## Data Model

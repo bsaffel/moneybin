@@ -927,7 +927,7 @@ def db_restore(
                 "a fresh profile or separately arranged offline maintenance."
             )
         elif isinstance(exc, UnsupportedDatabaseError):
-            typer.echo(f"Restore refused before replacement: {exc}")
+            typer.echo(f"Restore refused before replacement: {exc}", err=True)
         else:
             typer.echo(
                 "Restore did not complete. Original/recovery files were retained; inspect the backup and any promotion record before retrying."

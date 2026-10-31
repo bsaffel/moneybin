@@ -229,7 +229,7 @@ def migrate_status(
             baseline = load_alpha_baseline()
             baseline_state = {
                 "version": baseline.version,
-                "path": check_baseline_support(db),
+                "origin": check_baseline_support(db),
                 "source_revision": baseline.source_revision,
             }
 
@@ -263,7 +263,7 @@ def migrate_status(
             pairs: list[tuple[str, object]] = [
                 (
                     "Baseline",
-                    f"V{baseline.version:03d} ({baseline_state['path']})",
+                    f"V{baseline.version:03d} ({baseline_state['origin']})",
                 ),
                 ("Applied migrations", len(applied)),
                 ("Pending migrations", len(pending)),

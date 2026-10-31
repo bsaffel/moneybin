@@ -817,7 +817,12 @@ class Database:
             stored_pkg_version = stored_versions.get("moneybin")
             runner = MigrationRunner(self)
             pending = runner.pending()
-            needs_upgrade = bool(pending) or stored_pkg_version != current_pkg_version
+            # pending() hides a failed row with unchanged code; apply_all reports it.
+            needs_upgrade = (
+                bool(pending)
+                or runner.has_failed_rows()
+                or stored_pkg_version != current_pkg_version
+            )
 
             if skip_upgrade:
                 # A never-before-opened database (stored_pkg_version is None)
@@ -1733,7 +1738,8 @@ def _read_only_ladder_is_behind(db: "Database") -> bool:
             return False
         if stored_pkg_version != importlib.metadata.version("moneybin"):
             return True
-        return bool(MigrationRunner(db).pending())
+        runner = MigrationRunner(db)
+        return bool(runner.pending()) or runner.has_failed_rows()
     except duckdb.Error:
         return True
 

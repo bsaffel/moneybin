@@ -1651,7 +1651,7 @@
   ]
  },
  "sql/schema/app_audit_log.sql": {
-  "sha256": "6a20f711503a4512500610d54ea1ee13e422effdf8da9c7b27409c0a35624389",
+  "sha256": "f43da9e57c850a48537eb3ab5bb73c6d568815609271a361a840a23d7d928608",
   "plan": [
    {
     "schema_name": "app",
@@ -1705,7 +1705,7 @@
      ],
      [
       "operation_id",
-      "Per-call group: every row from one MCP/CLI call shares this op_<uuid4_hex>. A flat sibling group (vs parent_audit_id's causal tree); the unit a later system_audit_undo reverses. Set by the service-layer MutationContext. (Placed last + indexes deferred to V023 — see below.)"
+      "Per-call group: every row from one MCP/CLI call shares this op_<uuid4_hex>. A flat sibling group (vs parent_audit_id's causal tree); the unit a later system_audit_undo reverses. Set by the service-layer MutationContext."
      ],
      [
       "is_undo",

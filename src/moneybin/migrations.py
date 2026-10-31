@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import duckdb
 
@@ -150,6 +150,9 @@ class MigrationError(Exception):
     """Raised when a migration fails to apply."""
 
 
+BaselineOrigin = Literal["fresh-baseline", "absorbed-ladder"]
+
+
 class UnsupportedDatabaseError(Exception):
     """The database did not reach the alpha endpoint this install can adopt."""
 
@@ -165,6 +168,7 @@ class AlphaBaseline:
         checksum: SHA-256 of the manifest, stored on the fresh stamp row.
         absorbed: Absorbed version to its ``(filename, sha256)``.
         retired: Renumbered version to the filename old rows may still carry.
+        instant_columns: ``(schema, table, column)`` instants the baseline requires.
     """
 
     version: int
@@ -173,6 +177,7 @@ class AlphaBaseline:
     checksum: str
     absorbed: dict[int, tuple[str, str]]
     retired: dict[int, str]
+    instant_columns: frozenset[tuple[str, str, str]]
 
 
 @cache
@@ -190,10 +195,14 @@ def load_alpha_baseline() -> AlphaBaseline:
             for entry in manifest["absorbed"]
         },
         retired={entry["version"]: entry["filename"] for entry in manifest["retired"]},
+        instant_columns=frozenset(
+            (schema, table, column)
+            for schema, table, column in manifest["instant_columns"]
+        ),
     )
 
 
-def check_baseline_support(db: Database) -> str:
+def check_baseline_support(db: Database) -> BaselineOrigin:
     """Refuse a database outside the alpha endpoint, using reads only.
 
     Filenames are compared as well as versions: alpha numbers were reassigned
@@ -218,26 +227,32 @@ def check_baseline_support(db: Database) -> str:
         return "fresh-baseline"
 
     recorded = {version: (filename, success) for version, filename, success in rows}
-    missing = [
+    absent = [version for version in baseline.absorbed if version not in recorded]
+    conflicting = [
         version
-        for version, (filename, _checksum) in baseline.absorbed.items()
-        if recorded.get(version) != (filename, True)
+        for version, row in recorded.items()
+        if row
+        != (
+            (baseline.absorbed[version][0], True)
+            if version in baseline.absorbed
+            else (baseline.retired.get(version), True)
+        )
     ]
-    unexpected = [
-        version
-        for version, (filename, _success) in recorded.items()
-        if version not in baseline.absorbed
-        and baseline.retired.get(version) != filename
-    ]
-    if not missing and not unexpected:
+    if not absent and not conflicting:
         return "absorbed-ladder"
+    # The old ladder only adds absent rows; it can't repair a row that disagrees.
+    bring_forward = (
+        f"open a copy with revision {baseline.source_revision[:12]} so its "
+        f"migrations reach V{baseline.version:03d} and retry, or "
+        if not conflicting
+        else ""
+    )
     raise UnsupportedDatabaseError(
         f"This database predates or differs from the V{baseline.version:03d} alpha "
-        f"baseline ({len(missing)} absorbed migration(s) not recorded as applied, "
-        f"{len(unexpected)} unknown). Nothing was changed. Restore a backup taken "
-        f"at the baseline, or open a copy with revision "
-        f"{baseline.source_revision[:12]} so its migrations reach "
-        f"V{baseline.version:03d}, then retry. Otherwise create a fresh profile."
+        f"baseline ({len(absent)} absorbed migration(s) not recorded, "
+        f"{len(conflicting)} recorded row(s) failed or unrecognized). Nothing was "
+        f"changed. Restore a backup taken at the baseline, {bring_forward}create a "
+        "fresh profile."
     )
 
 
@@ -510,6 +525,13 @@ class MigrationRunner:
             )
             if blocker is not None:
                 raise blocker
+
+    def has_failed_rows(self) -> bool:
+        """Whether a failed attempt must be surfaced or healed on this open."""
+        row = self._db.execute(
+            f"SELECT 1 FROM {SCHEMA_MIGRATIONS.full_name} WHERE success = FALSE LIMIT 1"  # noqa: S608  # TableRef constant
+        ).fetchone()
+        return row is not None
 
     def applied_versions(self) -> dict[int, str]:
         """Return applied migration versions and their checksums.

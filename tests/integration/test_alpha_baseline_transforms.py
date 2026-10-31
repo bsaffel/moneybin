@@ -75,6 +75,6 @@ def test_next_migration_then_transform_and_report(
         ).fetchall()
         assert reports, "transform published no report views"
         for (view,) in reports:
-            db.execute(f'SELECT * FROM reports."{view}" LIMIT 1')  # noqa: S608  # catalog-owned identifier
+            db.execute(f'SELECT COUNT(*) FROM reports."{view}"')  # noqa: S608  # catalog-owned identifier
     finally:
         db.close()
