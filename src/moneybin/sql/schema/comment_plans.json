@@ -1651,7 +1651,7 @@
   ]
  },
  "sql/schema/app_audit_log.sql": {
-  "sha256": "dc63eae0cc01ca22f6fbbbb52ef6970d4db3d4b76f694dad94943f674a38b42c",
+  "sha256": "6a20f711503a4512500610d54ea1ee13e422effdf8da9c7b27409c0a35624389",
   "plan": [
    {
     "schema_name": "app",
@@ -2994,7 +2994,7 @@
   ]
  },
  "sql/schema/app_proposed_rules.sql": {
-  "sha256": "58989ffa12fc93ec630282762d4959ccb19037dd4aee72c5c1da00e8f7b392db",
+  "sha256": "63bef3dcbfde93dec69312e11c49235e6f90a82e8dc939fe35f7a2bdf170596f",
   "plan": [
    {
     "schema_name": "app",

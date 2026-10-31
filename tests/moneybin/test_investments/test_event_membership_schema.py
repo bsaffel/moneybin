@@ -1,7 +1,6 @@
 """Immutable investment membership and its audited transactional owner."""
 
 from dataclasses import replace
-from importlib import import_module
 
 import pytest
 
@@ -64,16 +63,6 @@ def test_membership_schema_and_migration_keep_required_utc_bindings(
         "observation_version",
     ):
         assert name in columns
-    db.execute("DROP TABLE app.investment_match_field_resolutions")
-    db.execute("DROP TABLE app.investment_event_members")
-    import_module("moneybin.sql.migrations.V082__investment_membership").migrate(db)
-    recreated = dict(
-        db.execute(
-            "SELECT column_name, data_type FROM information_schema.columns "
-            "WHERE table_schema = 'app' AND table_name = 'investment_event_members'"
-        ).fetchall()
-    )
-    assert recreated == columns
 
 
 def test_membership_revisions_keep_exact_binding_and_audit(db: Database) -> None:

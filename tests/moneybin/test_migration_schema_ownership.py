@@ -418,8 +418,9 @@ def test_classifier_flags_writes_to_sqlmesh_schemas(
 
 def test_no_migration_writes_sqlmesh_owned_schemas() -> None:
     """Every shipped migration must leave SQLMesh-owned relations unwritten."""
+    # The ladder can be empty right after a rebaseline; the manifest proves the path.
+    assert (_MIGRATIONS_DIR / "alpha_baseline.json").is_file()
     paths = _migration_paths()
-    assert paths, "no migrations discovered — path resolution is wrong"
 
     violations: list[str] = []
     for path in paths:

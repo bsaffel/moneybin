@@ -22,11 +22,9 @@ from datetime import UTC, datetime
 
 from moneybin.database import Database
 from moneybin.seeds import (
-    _ensure_seed_tables_exist,  # pyright: ignore[reportPrivateUsage]
     refresh_views,
 )
-from moneybin.sql.migrations.V014__add_category_id_columns import migrate
-from tests.moneybin.migration_helpers import column_exists, run_migration
+from tests.moneybin.migration_helpers import column_exists
 
 
 def _recreate_pre_v032_shape(db: Database) -> None:
@@ -179,30 +177,3 @@ def test_refresh_views_preserves_category_freshness_and_seed_nulls(
             ).fetchall()
             == expected
         )
-
-
-def test_bootstrap_shape_matches_frozen_v014(db: Database) -> None:
-    """A never-migrated DB's bootstrapped seeds.categories must satisfy V014.
-
-    ``_ensure_seed_tables_exist`` runs on every ``refresh_views`` call,
-    including on a database opened with ``no_auto_upgrade=True`` that has
-    never run any versioned migration. If it bootstraps ``seeds.categories``
-    in a shape V014 doesn't expect, V014's frozen ``migrate()`` — whose
-    ``CREATE TABLE IF NOT EXISTS`` becomes a no-op and whose
-    ``CREATE OR REPLACE VIEW core.dim_categories AS SELECT s.plaid_detailed``
-    assumes the historical column — raises a BinderException the moment
-    migrations do run (e.g. a later ``no_auto_upgrade=False`` open, or an
-    operator running ``db migrate`` by hand).
-    """
-    db.execute("DROP VIEW IF EXISTS core.dim_categories")
-    db.execute("DROP TABLE IF EXISTS seeds.categories")
-
-    _ensure_seed_tables_exist(db)
-
-    assert column_exists(db, "seeds", "categories", "plaid_detailed")
-    assert not column_exists(db, "seeds", "categories", "class")
-
-    run_migration(db, migrate)  # must not raise BinderException on s.plaid_detailed
-
-    row = db.execute("SELECT COUNT(*) FROM core.dim_categories").fetchone()
-    assert row is not None

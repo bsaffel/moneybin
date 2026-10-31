@@ -721,6 +721,7 @@ class Database:
                 )
                 self._conn.execute(f"USE {_DATABASE_ALIAS}")
                 self._check_temporal_contract(allow_empty=False)
+                self._check_baseline_support()
                 stack.pop_all()
             return
 
@@ -756,6 +757,9 @@ class Database:
                 self._check_temporal_contract(allow_empty=not assume_initialized)
                 == "empty"
             )
+            # Before init_schemas: an unsupported database must stay unmodified.
+            if not fresh_contract:
+                self._check_baseline_support()
 
             if is_new and sys.platform != "win32":
                 try:
@@ -789,7 +793,11 @@ class Database:
                 MigrationRunner,
                 get_current_versions,
                 record_version,
+                stamp_alpha_baseline,
             )
+
+            if fresh_contract:
+                stamp_alpha_baseline(self)
 
             skip_upgrade = no_auto_upgrade
             if skip_upgrade is None:
@@ -945,6 +953,12 @@ class Database:
                 "ordinary migrations cannot safely infer them."
             )
         return contract
+
+    def _check_baseline_support(self) -> None:
+        """Refuse history the absorbed baseline can't vouch for."""
+        from moneybin.migrations import check_baseline_support
+
+        check_baseline_support(self)
 
     def _check_permissions(self, db_path: Path) -> None:
         """Warn if database file has overly permissive permissions.

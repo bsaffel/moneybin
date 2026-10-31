@@ -918,6 +918,7 @@ def db_restore(
         )
         raise typer.Exit(1) from None
     except Exception as exc:
+        from moneybin.migrations import UnsupportedDatabaseError
         from moneybin.temporal_contract import UTCUpgradeRequiredError
 
         if isinstance(exc, UTCUpgradeRequiredError):
@@ -925,6 +926,8 @@ def db_restore(
                 "Restore refused before replacement: incompatible old backups require "
                 "a fresh profile or separately arranged offline maintenance."
             )
+        elif isinstance(exc, UnsupportedDatabaseError):
+            typer.echo(f"Restore refused before replacement: {exc}")
         else:
             typer.echo(
                 "Restore did not complete. Original/recovery files were retained; inspect the backup and any promotion record before retrying."

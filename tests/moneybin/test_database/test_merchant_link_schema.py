@@ -10,8 +10,6 @@ read-only module.
 
 from __future__ import annotations
 
-import pytest
-
 from moneybin.database import Database
 from moneybin.tables import MERCHANT_LINK_DECISIONS, MERCHANT_LINKS
 
@@ -71,29 +69,3 @@ class TestMerchantLinkSchema:
             "reversed_at",
             "reversed_by",
         } <= dec_cols
-
-
-@pytest.mark.fresh_db
-class TestV031MerchantLinkMigration:
-    """V031 catch-up migration creates merchant link tables on pre-existing DBs."""
-
-    def test_migration_creates_merchant_link_tables(self, db: Database) -> None:
-        """V031 creates both tables on a DB that pre-dates the migration."""
-        from moneybin.sql.migrations.V031__create_merchant_link_tables import migrate
-        from tests.moneybin.migration_helpers import column_exists, run_migration
-
-        # Simulate pre-migration state: drop both tables (init_schemas already ran).
-        db.execute("DROP TABLE IF EXISTS app.merchant_links")
-        db.execute("DROP TABLE IF EXISTS app.merchant_link_decisions")
-
-        assert not column_exists(db, "app", "merchant_links", "link_id")
-        assert not column_exists(db, "app", "merchant_link_decisions", "decision_id")
-
-        run_migration(db, migrate)
-
-        assert column_exists(db, "app", "merchant_links", "link_id")
-        assert column_exists(db, "app", "merchant_links", "merchant_id")
-        assert column_exists(db, "app", "merchant_link_decisions", "decision_id")
-        assert column_exists(
-            db, "app", "merchant_link_decisions", "candidate_merchant_id"
-        )

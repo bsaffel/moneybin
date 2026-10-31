@@ -13,12 +13,16 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import importlib.util
+import json
 import logging
 import re
 import time
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+import duckdb
 
 from moneybin.tables import SCHEMA_MIGRATIONS, VERSIONS
 
@@ -31,6 +35,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _MIGRATIONS_DIR = Path(__file__).resolve().parent / "sql" / "migrations"
+_BASELINE_MANIFEST = _MIGRATIONS_DIR / "alpha_baseline.json"
 
 # V<3+ digits>__<snake_case>.<sql|py>
 _MIGRATION_PATTERN = re.compile(r"^V(\d{3,})__(\w+)\.(sql|py)$")
@@ -145,6 +150,113 @@ class MigrationError(Exception):
     """Raised when a migration fails to apply."""
 
 
+class UnsupportedDatabaseError(Exception):
+    """The database did not reach the alpha endpoint this install can adopt."""
+
+
+@dataclass(frozen=True)
+class AlphaBaseline:
+    """The recorded alpha endpoint: what the baseline DDL absorbed.
+
+    Attributes:
+        version: Baseline version, the last absorbed migration.
+        filename: Tracking-row name stamped on fresh databases.
+        source_revision: Last commit that still shipped the absorbed files.
+        checksum: SHA-256 of the manifest, stored on the fresh stamp row.
+        absorbed: Absorbed version to its ``(filename, sha256)``.
+        retired: Renumbered version to the filename old rows may still carry.
+    """
+
+    version: int
+    filename: str
+    source_revision: str
+    checksum: str
+    absorbed: dict[int, tuple[str, str]]
+    retired: dict[int, str]
+
+
+@cache
+def load_alpha_baseline() -> AlphaBaseline:
+    """Read the alpha endpoint manifest shipped beside the migrations."""
+    raw = _BASELINE_MANIFEST.read_bytes()
+    manifest = json.loads(raw)
+    return AlphaBaseline(
+        version=manifest["version"],
+        filename=manifest["filename"],
+        source_revision=manifest["source_revision"],
+        checksum=hashlib.sha256(raw).hexdigest(),
+        absorbed={
+            entry["version"]: (entry["filename"], entry["sha256"])
+            for entry in manifest["absorbed"]
+        },
+        retired={entry["version"]: entry["filename"] for entry in manifest["retired"]},
+    )
+
+
+def check_baseline_support(db: Database) -> str:
+    """Refuse a database outside the alpha endpoint, using reads only.
+
+    Filenames are compared as well as versions: alpha numbers were reassigned
+    during development, so a row at a version can record a different migration.
+
+    Returns:
+        ``"fresh-baseline"`` or ``"absorbed-ladder"``.
+
+    Raises:
+        UnsupportedDatabaseError: The history doesn't prove the alpha endpoint.
+    """
+    baseline = load_alpha_baseline()
+    try:
+        rows = db.execute(
+            f"SELECT version, filename, success FROM {SCHEMA_MIGRATIONS.full_name} "  # noqa: S608  # TableRef constant
+            "WHERE version <= ?",
+            [baseline.version],
+        ).fetchall()
+    except duckdb.CatalogException:
+        rows = []
+    if [tuple(row) for row in rows] == [(baseline.version, baseline.filename, True)]:
+        return "fresh-baseline"
+
+    recorded = {version: (filename, success) for version, filename, success in rows}
+    missing = [
+        version
+        for version, (filename, _checksum) in baseline.absorbed.items()
+        if recorded.get(version) != (filename, True)
+    ]
+    unexpected = [
+        version
+        for version, (filename, _success) in recorded.items()
+        if version not in baseline.absorbed
+        and baseline.retired.get(version) != filename
+    ]
+    if not missing and not unexpected:
+        return "absorbed-ladder"
+    raise UnsupportedDatabaseError(
+        f"This database predates or differs from the V{baseline.version:03d} alpha "
+        f"baseline ({len(missing)} absorbed migration(s) not recorded as applied, "
+        f"{len(unexpected)} unknown). Nothing was changed. Restore a backup taken "
+        f"at the baseline, or open a copy with revision "
+        f"{baseline.source_revision[:12]} so its migrations reach "
+        f"V{baseline.version:03d}, then retry. Otherwise create a fresh profile."
+    )
+
+
+def stamp_alpha_baseline(db: Database) -> None:
+    """Record that a just-created schema already contains the baseline."""
+    baseline = load_alpha_baseline()
+    db.execute(
+        f"INSERT INTO {SCHEMA_MIGRATIONS.full_name} "  # noqa: S608  # TableRef constant, values parameterized
+        "(version, filename, checksum, success, execution_ms, content_hash) "
+        "VALUES (?, ?, ?, TRUE, 0, ?)",
+        [
+            baseline.version,
+            baseline.filename,
+            baseline.checksum,
+            baseline.checksum[:_CONTENT_HASH_LEN],
+        ],
+    )
+
+
 @dataclass
 class MigrationResult:
     """Summary of a migration batch run.
@@ -227,6 +339,8 @@ class MigrationRunner:
         """Initialize the runner."""
         self._db = db
         self._migrations_dir = migrations_dir or _MIGRATIONS_DIR
+        # The manifest describes only the shipped ladder, not a custom directory.
+        self._baseline = None if migrations_dir else load_alpha_baseline()
         self._cached_migrations: list[Migration] | None = None
         self._tracking_schema_bootstrapped = False
 
@@ -277,7 +391,11 @@ class MigrationRunner:
 
         warnings: list[DriftWarning] = []
         for version, filename, stored_checksum in applied_rows:
-            if version not in current_files:
+            if self._baseline is not None and version <= self._baseline.version:
+                warning = self._baseline_drift(version, filename, stored_checksum)
+                if warning is not None:
+                    warnings.append(warning)
+            elif version not in current_files:
                 warnings.append(
                     DriftWarning(
                         version=version,
@@ -301,6 +419,36 @@ class MigrationRunner:
                 )
 
         return warnings
+
+    def _baseline_drift(
+        self, version: int, filename: str, stored_checksum: str
+    ) -> DriftWarning | None:
+        """Compare a row at or below the baseline with the recorded manifest."""
+        baseline = self._baseline
+        assert baseline is not None  # noqa: S101  # only called when a baseline is set
+        if baseline.retired.get(version) == filename:
+            return None
+        if filename == baseline.filename:
+            expected: str | None = baseline.checksum
+        else:
+            absorbed = baseline.absorbed.get(version)
+            expected = absorbed[1] if absorbed and absorbed[0] == filename else None
+        if expected is None:
+            return DriftWarning(
+                version=version,
+                filename=filename,
+                reason=f"Unknown history — {filename} is not in the alpha baseline",
+            )
+        if expected != stored_checksum:
+            return DriftWarning(
+                version=version,
+                filename=filename,
+                reason=(
+                    f"Checksum mismatch — {filename} differs from the version"
+                    " absorbed by the alpha baseline"
+                ),
+            )
+        return None
 
     def _stuck_blocker(
         self,

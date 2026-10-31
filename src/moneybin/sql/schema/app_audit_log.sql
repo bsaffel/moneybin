@@ -25,6 +25,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_occurred ON app.audit_log(occurred_at D
 CREATE INDEX IF NOT EXISTS idx_audit_log_action ON app.audit_log(action);
 CREATE INDEX IF NOT EXISTS idx_audit_log_actor ON app.audit_log(actor);
 CREATE INDEX IF NOT EXISTS idx_audit_log_parent ON app.audit_log(parent_audit_id);
+CREATE INDEX IF NOT EXISTS idx_audit_log_operation_id ON app.audit_log(operation_id);
+CREATE INDEX IF NOT EXISTS idx_audit_log_occurred_at_op ON app.audit_log(occurred_at, operation_id);
 -- idx_audit_log_operation_id and idx_audit_log_occurred_at_op live in
 -- V023 because operation_id is added by that migration; this schema file
 -- runs before migrations (init_schemas → MigrationRunner), so an index DDL

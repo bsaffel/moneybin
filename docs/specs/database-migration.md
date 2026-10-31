@@ -41,11 +41,12 @@ Fresh installs and upgrades take different paths to the same result:
 ```
 Fresh install (db init):
   init_schemas() → current DDL → full schema created
-  MigrationRunner → baseline stamps old versions → new migrations applied
+  stamp_alpha_baseline() → one row at the baseline version
+  MigrationRunner → post-baseline migrations applied
   Version state recorded in app.versions
 
 Upgrade (first invocation after package update):
-  Auto-upgrade callback detects version mismatch
+  check_baseline_support() → refuse before any write if history is unsupported
   init_schemas() → CREATE IF NOT EXISTS → no-ops on existing tables
   MigrationRunner → pending migrations applied
   sqlmesh migrate → if SQLMesh version changed
@@ -173,13 +174,35 @@ $ moneybin status
 ### Rebaseline
 17. At major level boundaries, old migrations are absorbed into `init_schemas` DDL files
     and deleted from the codebase (preserved in git history).
-18. A baseline migration file takes the version number of the last absorbed migration
-    and stamps all prior versions as applied on fresh databases.
-19. Migrations containing non-idempotent operations (renames, type changes, data
-    backfills) require careful handling at rebaseline time. For v1, if a database
-    predates the baseline, the runner fails with a clear message and instructions
-    rather than attempting automatic recovery.
+18. `sql/migrations/alpha_baseline.json` records the baseline: its version, the last
+    revision that shipped the absorbed files, each absorbed filename and SHA-256, and
+    retired filenames an old row may still carry. A fresh database stamps one row at
+    the baseline version instead of replaying history.
+19. A populated database is supported only when its rows prove every absorbed filename
+    applied successfully. It needs no transition write: its history stays as recorded.
+    Any other history is refused with recovery instructions before `init_schemas` or
+    any other write, on read-only and write opens alike. Filenames are compared as well
+    as versions because alpha version numbers were reused.
 20. Rebaselining is a manual, deliberate process — not automated or scheduled.
+21. Drift checks compare rows at or below the baseline with the manifest, not with
+    files on disk. An absorbed row with a different checksum warns, as requirement 7
+    specifies; an unknown row warns. Rows above the baseline compare with files.
+22. `moneybin db migrate status` reports the baseline version and whether this database
+    took the `fresh-baseline` or `absorbed-ladder` path.
+
+### Alpha endpoint
+
+| Field | Value |
+|---|---|
+| Baseline version | V082 |
+| Absorbed migrations | 79 (V001–V082; V004, V005, and V071 are gaps) |
+| Last revision with the files | `65ea33199277bfa6078483b12c35772597819c7f` |
+| Next migration | V083 |
+
+Recovery for a refused database is to restore a backup taken at the baseline, or to open
+a copy with that revision so its ladder reaches V082 and then retry. Otherwise, create a
+fresh profile. An interrupted first creation holds no user data and is refused by the
+[UTC contract](warehouse-utc.md), so recovery there is to delete it and create it again.
 
 ## Data Model
 
@@ -277,8 +300,8 @@ Migrations may alter:
   (schema migrations + SQLMesh migrate) transparently.
 - **Idempotency**: re-running an already-applied migration is a silent no-op (version
   already in tracking table).
-- **Rebaseline**: at level boundaries, absorb old migrations into baseline DDL. Baseline
-  migration takes the version of the last absorbed migration. Old files deleted from
+- **Rebaseline**: absorb old migrations into baseline DDL and record them in a manifest.
+  The stamp takes the version of the last absorbed migration. Old files deleted from
   codebase, preserved in git history.
 - **Encryption**: migration runner is encryption-unaware. Receives an open connection
   from `Database.__init__()`. Connection management, key retrieval, and encrypted
@@ -392,9 +415,10 @@ N/A — migrations are an infrastructure concern, not exposed via MCP tools.
 The [warehouse UTC contract](warehouse-utc.md) is checked before initialization
 or migration escalation. Incompatible old profiles are refused; ordinary
 migrations cannot infer historical timezone provenance. This pre-v1 change
-expects fresh profiles after the planned SQL baseline. Any retained-history
+expects fresh profiles after the V082 baseline. Any retained-history
 conversion needs separately prepared, explicitly authorized offline maintenance;
-no permanent converter or conversion migration is installed. Historical
-migration files remain unchanged. Encrypted restore validates source key and
+no permanent converter or conversion migration is installed. The temporal check
+runs before the baseline check, so an incompatible profile receives the UTC
+refusal. Encrypted restore validates source key and
 contract before replacement and exposes interrupted promotion reconciliation
 through `moneybin db restore --recover`.
