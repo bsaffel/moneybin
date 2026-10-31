@@ -329,7 +329,9 @@ own" — not "the model can never see them."
 - **Audit log for mutations** (`app.audit_log`, `system_audit` tool). App-state
   mutations an agent makes — categorization, note, tag, split — land here with
   before/after values and an operation id, and can be reversed
-  (`system_audit_undo`). Two caveats: **reads are not written to this table**,
+  (`system_audit_undo`). `system_audit` and `moneybin system audit` mask account
+  identifiers inside those values, and `sql_query` whole-masks the before/after
+  columns; the stored row keeps the full values undo needs. Two caveats: **reads are not written to this table**,
   and **not every write is undoable** — `import_revert` hard-deletes the raw rows
   its batch produced and is recovered only by re-importing the source file, not
   through the undo path. The audit log is a forensic aid for an honest operator,

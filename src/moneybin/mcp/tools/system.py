@@ -33,7 +33,6 @@ from moneybin.privacy.payloads.system import (
     RecoveryActionPayload,
     SectionUnavailable,
     SystemAuditCoarsePayload,
-    SystemAuditEventPayload,
     SystemAuditGetPayload,
     SystemAuditHistoryEntryPayload,
     SystemAuditHistoryPayload,
@@ -42,6 +41,7 @@ from moneybin.privacy.payloads.system import (
     SystemStatusCoarsePayload,
     SystemStatusGsheetRow,
     SystemStatusPayload,
+    audit_event_payload,
 )
 from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
@@ -386,25 +386,7 @@ def system_audit_get(operation_id: str) -> ResponseEnvelope[SystemAuditGetPayloa
     return build_envelope(
         data=SystemAuditGetPayload(
             operation_id=detail.operation_id,
-            events=[
-                SystemAuditEventPayload(
-                    audit_id=e.audit_id,
-                    occurred_at=e.occurred_at,
-                    actor=e.actor,
-                    action=e.action,
-                    target_schema=e.target_schema,
-                    target_table=e.target_table,
-                    target_id=e.target_id,
-                    before_value=e.before_value,
-                    after_value=e.after_value,
-                    parent_audit_id=e.parent_audit_id,
-                    operation_id=e.operation_id,
-                    context_json=e.context_json,
-                    is_undo=e.is_undo,
-                    undoes_operation_id=e.undoes_operation_id,
-                )
-                for e in detail.events
-            ],
+            events=[audit_event_payload(e) for e in detail.events],
             can_undo=detail.can_undo,
             undo_blocked_by=detail.undo_blocked_by,
         ),
@@ -486,26 +468,6 @@ def _export_status_section() -> ExportsStatus:
     with get_database(read_only=True) as db:
         readiness = ExportService(db).status()
     return status_adapters.exports_status(readiness)
-
-
-def _audit_event_payload(event: Any) -> SystemAuditEventPayload:
-    """Project one existing AuditService row into the classified wire row."""
-    return SystemAuditEventPayload(
-        audit_id=event.audit_id,
-        occurred_at=event.occurred_at,
-        actor=event.actor,
-        action=event.action,
-        target_schema=event.target_schema,
-        target_table=event.target_table,
-        target_id=event.target_id,
-        before_value=event.before_value,
-        after_value=event.after_value,
-        parent_audit_id=event.parent_audit_id,
-        operation_id=event.operation_id,
-        context_json=event.context_json,
-        is_undo=event.is_undo,
-        undoes_operation_id=event.undoes_operation_id,
-    )
 
 
 def _audit_position(
@@ -722,7 +684,7 @@ async def system_audit_coarse(
                 snapshot=snapshot,
                 after=after,
             )
-            page = [_audit_event_payload(event) for event in events[:limit]]
+            page = [audit_event_payload(event) for event in events[:limit]]
             has_more = len(events) > limit
             snapshot_key = (
                 snapshot
@@ -842,7 +804,7 @@ async def system_audit_coarse(
     payload = AuditDetail(
         operation_id=None,
         audit_id=audit_id_value,
-        events=[_audit_event_payload(event) for event in events],
+        events=[audit_event_payload(event) for event in events],
         can_undo=None,
         undo_blocked_by=None,
     )
