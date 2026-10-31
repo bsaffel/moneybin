@@ -206,6 +206,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # gh marks every release final unless told otherwise, which would
+          # show a release candidate as the repository's latest release.
+          prerelease=()
+          if [[ "$GITHUB_REF_NAME" =~ (a|b|rc)[0-9]+$ ]]; then
+            prerelease=(--prerelease)
+          fi
           gh release create "$GITHUB_REF_NAME" dist/* \
             --title "$GITHUB_REF_NAME" \
-            --notes "See CHANGELOG.md for this release's changes."
+            --notes "See CHANGELOG.md for this release's changes." \
+            "${prerelease[@]}"
