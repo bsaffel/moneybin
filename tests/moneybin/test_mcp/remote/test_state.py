@@ -1,0 +1,458 @@
+"""Encrypted delegation state remains unusable after loss or rollback."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from cryptography.fernet import Fernet
+from key_value.aio.stores.disk import DiskStore
+from key_value.aio.wrappers.encryption.fernet import FernetEncryptionWrapper
+
+from moneybin.mcp.remote.models import GrantApproval, ProfileDeployment
+from moneybin.mcp.remote.state import RemoteStateError, RemoteStateStore
+from moneybin.privacy.authorization import VerifiedConnection
+from moneybin.privacy.taxonomy import DataClass
+from moneybin.secrets import SecretNotFoundError, SecretStore
+
+pytestmark = pytest.mark.unit
+_LIMIT = 64 * 1024 * 1024
+
+
+class MemorySecrets(SecretStore):
+    """Synthetic secure-store boundary; never calls an OS backend."""
+
+    def __init__(self) -> None:
+        """Create an explicitly pinned synthetic remote namespace."""
+        self._profile = "alpha"
+        self._service = "moneybin-alpha"
+        self._username_prefix = ""
+        self._allow_env_fallback = False
+        self.values: dict[str, str] = {}
+
+    def get_key(self, name: str) -> str:
+        try:
+            return self.values[name]
+        except KeyError:
+            raise SecretNotFoundError("Synthetic secret missing") from None
+
+    def set_key(self, name: str, value: str) -> None:
+        self.values[name] = value
+
+
+def _deployment(tmp_path: Path, profile: str = "alpha") -> ProfileDeployment:
+    return ProfileDeployment(
+        profile_id=profile,
+        resource_url=f"https://mcp-{profile}.example.test/mcp",
+        identity_issuer=f"https://id-{profile}.example.test",
+        owner_subject="owner-subject",
+        state_dir=tmp_path / profile,
+    )
+
+
+def _connection(deployment: ProfileDeployment) -> VerifiedConnection:
+    return VerifiedConnection(
+        issuer=deployment.identity_issuer,
+        subject=deployment.owner_subject,
+        client_id="verified-client",
+        connection_id="server-connection",
+        resource=deployment.resource_url,
+    )
+
+
+def _approval(deployment: ProfileDeployment) -> GrantApproval:
+    return GrantApproval(
+        connection=_connection(deployment),
+        operations=frozenset({"reports_get"}),
+        classes=frozenset({DataClass.AGGREGATE}),
+        purpose="Synthetic analysis",
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+        policy_version="policy-1",
+    )
+
+
+async def test_encrypted_roundtrip_survives_restart(tmp_path: Path) -> None:
+    deployment = _deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=_LIMIT
+    )
+    grant = await store.put_grant(_approval(deployment))
+    await store.close()
+    reopened = await RemoteStateStore.open(deployment, secrets, max_size_bytes=_LIMIT)
+    assert await reopened.get_grant(_connection(deployment)) == grant
+    raw = DiskStore(directory=deployment.state_dir, max_size=_LIMIT, auto_create=False)
+    payload = await raw.get("authority")
+    assert payload is not None
+    assert "__encrypted_data__" in payload
+    assert "Synthetic analysis" not in str(payload)
+    upstream = FernetEncryptionWrapper(
+        raw, fernet=Fernet(secrets.values["remote-mcp:storage"].encode("ascii"))
+    )
+    document = await upstream.get("authority")
+    assert document is not None
+    assert "lease" not in str(document)
+    await raw.close()
+    await reopened.close()
+
+
+async def test_open_never_bootstraps_missing_secrets(tmp_path: Path) -> None:
+    secrets = MemorySecrets()
+    with pytest.raises(RemoteStateError):
+        await RemoteStateStore.open(
+            _deployment(tmp_path), secrets, max_size_bytes=_LIMIT
+        )
+    assert secrets.values == {}
+
+
+@pytest.mark.parametrize("damage", ["missing", "plaintext", "corrupt"])
+async def test_missing_plaintext_or_corrupt_authority_denies(
+    tmp_path: Path, damage: str
+) -> None:
+    deployment = _deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=_LIMIT
+    )
+    await store.put_grant(_approval(deployment))
+    raw = DiskStore(directory=deployment.state_dir, max_size=_LIMIT, auto_create=False)
+    if damage == "missing":
+        await raw.delete("authority")
+    elif damage == "plaintext":
+        upstream = FernetEncryptionWrapper(
+            raw, fernet=Fernet(secrets.values["remote-mcp:storage"].encode("ascii"))
+        )
+        plaintext = await upstream.get("authority")
+        assert plaintext is not None
+        await raw.put("authority", plaintext)
+    else:
+        await raw.put(
+            "authority",
+            {"__encrypted_data__": "bad", "__encryption_version__": 1},
+        )
+    with pytest.raises(RemoteStateError):
+        await store.get_grant(_connection(deployment))
+    await raw.close()
+    await store.close()
+
+
+async def test_revocation_persists_without_financial_database(tmp_path: Path) -> None:
+    deployment = _deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=_LIMIT
+    )
+    grant = await store.put_grant(_approval(deployment))
+    with patch("moneybin.database.get_database", side_effect=RuntimeError("locked")):
+        assert await store.revoke(grant.id) == 1
+    await store.close()
+    reopened = await RemoteStateStore.open(deployment, secrets, max_size_bytes=_LIMIT)
+    assert await reopened.get_grant(_connection(deployment)) is None
+    assert await reopened.revoke(grant.id) == 0
+    await reopened.close()
+
+
+async def test_restored_pre_revocation_document_cannot_restore_authority(
+    tmp_path: Path,
+) -> None:
+    deployment = _deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=_LIMIT
+    )
+    grant = await store.put_grant(_approval(deployment))
+    raw = DiskStore(directory=deployment.state_dir, max_size=_LIMIT, auto_create=False)
+    snapshot = await raw.get("authority")
+    assert snapshot is not None
+    await store.revoke(grant.id)
+    await raw.put("authority", snapshot)
+    with pytest.raises(RemoteStateError):
+        await store.get_grant(_connection(deployment))
+    with pytest.raises(RemoteStateError):
+        await RemoteStateStore.open(deployment, secrets, max_size_bytes=_LIMIT)
+    await store.rotate_epoch()
+    assert await store.get_grant(_connection(deployment)) is None
+    replacement = await store.put_grant(_approval(deployment))
+    assert replacement.epoch != grant.epoch
+    await raw.close()
+    await store.close()
+
+
+async def test_silent_disk_write_failure_invalidates_previous_document(
+    tmp_path: Path,
+) -> None:
+    deployment = _deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=_LIMIT
+    )
+    grant = await store.put_grant(_approval(deployment))
+    # DiskStore 0.4.6 ignores a false set result: anchor/readback must catch it.
+    with patch("key_value.aio.stores.disk.store._disk_cache_set", return_value=False):
+        with pytest.raises(RemoteStateError):
+            await store.revoke(grant.id)
+    with pytest.raises(RemoteStateError):
+        await store.get_grant(_connection(deployment))
+    with pytest.raises(RemoteStateError):
+        await RemoteStateStore.open(deployment, secrets, max_size_bytes=_LIMIT)
+    await store.rotate_epoch()
+    assert await store.get_grant(_connection(deployment)) is None
+    await store.close()
+
+
+async def test_disk_error_is_sanitized_and_old_grant_not_used(tmp_path: Path) -> None:
+    deployment = _deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=_LIMIT
+    )
+    grant = await store.put_grant(_approval(deployment))
+    with patch.object(DiskStore, "put", AsyncMock(side_effect=OSError("PRIVATE"))):
+        with pytest.raises(RemoteStateError) as caught:
+            await store.revoke(grant.id)
+    assert "PRIVATE" not in str(caught.value)
+    assert caught.value.__cause__ is None
+    with pytest.raises(RemoteStateError):
+        await store.get_grant(_connection(deployment))
+    await store.close()
+
+
+@pytest.mark.parametrize(
+    "field", ["issuer", "subject", "resource", "client_id", "connection_id"]
+)
+async def test_only_exact_verified_connection_receives_grant(
+    tmp_path: Path, field: str
+) -> None:
+    deployment = _deployment(tmp_path)
+    store = await RemoteStateStore.initialize(
+        deployment, MemorySecrets(), max_size_bytes=_LIMIT
+    )
+    await store.put_grant(_approval(deployment))
+    connection = _connection(deployment).model_copy(update={field: "different"})
+    assert await store.get_grant(connection) is None
+    await store.close()
+
+
+async def test_wrong_deployment_cannot_open_authentication_state(
+    tmp_path: Path,
+) -> None:
+    deployment = _deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=_LIMIT
+    )
+    other = deployment.model_copy(update={"owner_subject": "other-owner"})
+    with pytest.raises(RemoteStateError):
+        await RemoteStateStore.open(other, secrets, max_size_bytes=_LIMIT)
+    await store.close()
+
+
+async def test_revoke_all_covers_each_current_connection(tmp_path: Path) -> None:
+    deployment = _deployment(tmp_path)
+    store = await RemoteStateStore.initialize(
+        deployment, MemorySecrets(), max_size_bytes=_LIMIT
+    )
+    approval = _approval(deployment)
+    await store.put_grant(approval)
+    other = approval.model_copy(
+        update={
+            "connection": approval.connection.model_copy(
+                update={"connection_id": "other"}
+            )
+        }
+    )
+    await store.put_grant(other)
+    assert await store.revoke(None) == 2
+    assert await store.get_grant(approval.connection) is None
+    assert await store.get_grant(other.connection) is None
+    await store.close()
+
+
+async def test_initialization_cannot_overwrite_existing_authority(
+    tmp_path: Path,
+) -> None:
+    deployment = _deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=_LIMIT
+    )
+    grant = await store.put_grant(_approval(deployment))
+    with pytest.raises(RemoteStateError):
+        await RemoteStateStore.initialize(deployment, secrets, max_size_bytes=_LIMIT)
+    assert await store.get_grant(_connection(deployment)) == grant
+    await store.close()
+
+
+async def test_expired_grant_is_denied_at_lookup(tmp_path: Path) -> None:
+    deployment = _deployment(tmp_path)
+    store = await RemoteStateStore.initialize(
+        deployment, MemorySecrets(), max_size_bytes=_LIMIT
+    )
+    approval = _approval(deployment)
+    await store.put_grant(approval)
+    with patch("moneybin.mcp.remote.state.datetime") as clock:
+        clock.now.return_value = approval.expires_at
+        assert await store.get_grant(approval.connection) is None
+    await store.close()
+
+
+@pytest.mark.parametrize("field", ["issuer", "subject", "resource"])
+async def test_approval_for_another_owner_or_resource_is_rejected(
+    tmp_path: Path, field: str
+) -> None:
+    deployment = _deployment(tmp_path)
+    store = await RemoteStateStore.initialize(
+        deployment, MemorySecrets(), max_size_bytes=_LIMIT
+    )
+    approval = _approval(deployment)
+    wrong = approval.model_copy(
+        update={"connection": approval.connection.model_copy(update={field: "wrong"})}
+    )
+    with pytest.raises(RemoteStateError):
+        await store.put_grant(wrong)
+    await store.close()
+
+
+@pytest.mark.parametrize("limit", [1, 16384])
+async def test_document_limit_or_backend_eviction_never_admits_authority(
+    tmp_path: Path, limit: int
+) -> None:
+    with pytest.raises(RemoteStateError):
+        await RemoteStateStore.initialize(
+            _deployment(tmp_path), MemorySecrets(), max_size_bytes=limit
+        )
+
+
+async def test_failed_readback_poisoned_until_explicit_recovery(tmp_path: Path) -> None:
+    deployment = _deployment(tmp_path)
+    store = await RemoteStateStore.initialize(
+        deployment, MemorySecrets(), max_size_bytes=_LIMIT
+    )
+    # First get loads existing state; the second is the persistence readback.
+    original = DiskStore.get
+    reads = 0
+
+    async def failed_readback(self: DiskStore, key: str, **kwargs: object) -> object:
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            raise OSError("PRIVATE")
+        return await original(self, key)
+
+    with patch.object(DiskStore, "get", failed_readback):
+        with pytest.raises(RemoteStateError):
+            await store.put_grant(_approval(deployment))
+    with pytest.raises(RemoteStateError):
+        await store.get_grant(_connection(deployment))
+    await store.rotate_epoch()
+    assert await store.get_grant(_connection(deployment)) is None
+    await store.close()
+
+
+@pytest.mark.parametrize("name", ["remote-mcp:storage", "remote-mcp:signing"])
+async def test_removed_secure_key_blocks_already_open_store(
+    tmp_path: Path, name: str
+) -> None:
+    deployment = _deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=_LIMIT
+    )
+    await store.put_grant(_approval(deployment))
+    del secrets.values[name]
+    with pytest.raises(RemoteStateError):
+        await store.get_grant(_connection(deployment))
+    await store.close()
+
+
+async def test_denied_secure_store_is_not_treated_as_uninitialized(
+    tmp_path: Path,
+) -> None:
+    from moneybin.secrets import SecretUnavailableError
+
+    secrets = MemorySecrets()
+    with patch.object(secrets, "get_key", side_effect=SecretUnavailableError("denied")):
+        with pytest.raises(RemoteStateError):
+            await RemoteStateStore.initialize(
+                _deployment(tmp_path), secrets, max_size_bytes=_LIMIT
+            )
+    assert secrets.values == {}
+
+
+async def test_crash_between_recovery_key_rotation_and_disk_write_denies_restart(
+    tmp_path: Path,
+) -> None:
+    deployment = _deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=_LIMIT
+    )
+    await store.put_grant(_approval(deployment))
+    original_set = secrets.set_key
+
+    def fail_signing_rotation(name: str, value: str) -> None:
+        if name == "remote-mcp:signing":
+            raise OSError("Synthetic secure-store interruption")
+        original_set(name, value)
+
+    with patch.object(secrets, "set_key", fail_signing_rotation):
+        with pytest.raises(RemoteStateError):
+            await store.rotate_epoch()
+    with pytest.raises(RemoteStateError):
+        await RemoteStateStore.open(deployment, secrets, max_size_bytes=_LIMIT)
+    with pytest.raises(RemoteStateError):
+        await store.get_grant(_connection(deployment))
+    await store.rotate_epoch()
+    assert await store.get_grant(_connection(deployment)) is None
+    await store.close()
+
+
+@pytest.mark.parametrize(
+    ("seconds", "admitted"), [(0, False), (1, True), (604800, True), (604801, False)]
+)
+async def test_persistence_enforces_bounded_approval_lifetime(
+    tmp_path: Path, seconds: int, admitted: bool
+) -> None:
+    deployment = _deployment(tmp_path)
+    store = await RemoteStateStore.initialize(
+        deployment, MemorySecrets(), max_size_bytes=_LIMIT
+    )
+    now = datetime.now(UTC)
+    approval = _approval(deployment).model_copy(
+        update={"expires_at": now + timedelta(seconds=seconds)}
+    )
+    with patch("moneybin.mcp.remote.state.datetime") as clock:
+        clock.now.return_value = now
+        if admitted:
+            grant = await store.put_grant(approval)
+            assert await store.get_grant(approval.connection) == grant
+        else:
+            with pytest.raises(RemoteStateError):
+                await store.put_grant(approval)
+            assert await store.get_grant(approval.connection) is None
+    await store.close()
+
+
+async def test_observed_corrupt_state_marks_store_unavailable(tmp_path: Path) -> None:
+    deployment = _deployment(tmp_path)
+    store = await RemoteStateStore.initialize(
+        deployment, MemorySecrets(), max_size_bytes=_LIMIT
+    )
+    raw = DiskStore(directory=deployment.state_dir, max_size=_LIMIT, auto_create=False)
+    await raw.delete("authority")
+    with pytest.raises(RemoteStateError):
+        await store.get_grant(_connection(deployment))
+    assert store.is_available is False
+    await raw.close()
+    await store.close()
+
+
+async def test_closed_store_is_unavailable(tmp_path: Path) -> None:
+    store = await RemoteStateStore.initialize(
+        _deployment(tmp_path), MemorySecrets(), max_size_bytes=_LIMIT
+    )
+    assert store.is_available is True
+    await store.close()
+    assert store.is_available is False

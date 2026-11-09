@@ -16,8 +16,10 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    HttpUrl,
     SecretStr,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -308,12 +310,234 @@ MIN_CONFIRMATION_TTL_SECONDS: int = 30
 DEFAULT_CONFIRMATION_TTL_SECONDS: int = 300
 MAX_CONFIRMATION_TTL_SECONDS: int = 900
 DEFAULT_ELICITATION_WAIT_SECONDS: float = 120.0
+DEFAULT_MCP_TOOL_TIMEOUT_SECONDS: float = 30.0
+MAX_REMOTE_UNLOCK_LEASE_SECONDS: int = 28800
+MAX_REMOTE_GRANT_SECONDS: int = 604800
+
+
+def validate_remote_url(value: str, *, issuer: bool = False) -> str:
+    """Reject ambiguous spellings while preserving the exact configured URL."""
+    from urllib.parse import urlsplit
+
+    parsed = HttpUrl(value)
+    canonical = str(parsed)
+    if not urlsplit(value).path:
+        canonical = canonical.removesuffix("/")
+    if (
+        parsed.scheme != "https"
+        or parsed.username is not None
+        or parsed.password is not None
+        or "?" in value
+        or "#" in value
+        or value != canonical
+        or (issuer and parsed.path not in (None, "/"))
+        or (not issuer and parsed.path != "/mcp")
+    ):
+        raise ValueError("Remote endpoint must be an exact canonical HTTPS URL")
+    return value
+
+
+class RemoteMCPConfig(BaseModel):
+    """Opt-in profile deployment and finite remote authority limits."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", allow_inf_nan=False, hide_input_in_errors=True
+    )
+
+    enabled: bool = Field(
+        default=False,
+        description="Explicit opt-in to this profile's remote MCP deployment.",
+    )
+    resource_url: str | None = Field(
+        default=None,
+        description="Exact canonical public HTTPS MCP resource URL ending in /mcp.",
+    )
+    identity_issuer: str | None = Field(
+        default=None,
+        description="Pinned canonical HTTPS identity issuer on a distinct origin.",
+    )
+    owner_subject: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=1024,
+        description="Verified owner subject pinned within the configured identity issuer.",
+    )
+    state_dir: Path | None = Field(
+        default=None,
+        description="Absolute profile-owned directory for encrypted remote authentication state.",
+    )
+    unlock_lease_seconds: int = Field(
+        default=3600,
+        gt=0,
+        le=MAX_REMOTE_UNLOCK_LEASE_SECONDS,
+        description="Locally approved unlock lease duration in seconds; never renewed automatically.",
+    )
+    grant_seconds: int = Field(
+        default=86400,
+        gt=0,
+        le=MAX_REMOTE_GRANT_SECONDS,
+        description="Connection and disclosure approval duration in seconds.",
+    )
+    access_token_seconds: int = Field(
+        default=300,
+        gt=0,
+        le=300,
+        description="Downstream access token lifetime in seconds; cannot extend grant authority.",
+    )
+    authorization_seconds: int = Field(
+        default=300,
+        gt=0,
+        le=300,
+        description="Pending browser authorization transaction lifetime in seconds.",
+    )
+    max_pending_authorizations: int = Field(
+        default=100,
+        gt=0,
+        le=100,
+        description="Maximum simultaneous pending authorization transactions per profile.",
+    )
+    max_request_bytes: int = Field(
+        default=1048576,
+        gt=0,
+        le=1048576,
+        description="Maximum remote request body size in bytes.",
+    )
+    max_result_bytes: int = Field(
+        default=4194304,
+        gt=0,
+        le=4194304,
+        description="Maximum complete serialized result size in bytes before release.",
+    )
+    protected_requests_per_minute: int = Field(
+        default=60,
+        gt=0,
+        le=60,
+        description="Protected operation rate limit per minute per connection grant.",
+    )
+    protected_burst: int = Field(
+        default=10,
+        gt=0,
+        le=10,
+        description="Maximum protected operation burst per connection grant.",
+    )
+    max_concurrent_operations: int = Field(
+        default=4,
+        gt=0,
+        le=4,
+        description="Maximum concurrent protected operations per profile.",
+    )
+    anonymous_requests_per_minute: int = Field(
+        default=20,
+        gt=0,
+        le=20,
+        description="Anonymous authentication and registration rate limit per minute per profile.",
+    )
+    anonymous_burst: int = Field(
+        default=5,
+        gt=0,
+        le=5,
+        description="Maximum anonymous authentication and registration burst per profile.",
+    )
+    send_timeout_seconds: float = Field(
+        default=5,
+        gt=0,
+        le=5,
+        description="Deadline in seconds for a protected ASGI send to complete.",
+    )
+    heartbeat_seconds: float = Field(
+        default=1,
+        gt=0,
+        le=1,
+        description="Session owner heartbeat interval in seconds.",
+    )
+    heartbeat_max_age_seconds: float = Field(
+        default=3,
+        gt=0,
+        le=3,
+        description="Maximum heartbeat age in seconds before remote authority is denied.",
+    )
+    stop_grace_seconds: float = Field(
+        default=5,
+        gt=0,
+        le=5,
+        description="Owned companion shutdown grace in seconds before forced termination.",
+    )
+    metadata_timeout_seconds: float = Field(
+        default=5,
+        gt=0,
+        le=5,
+        description="OIDC and admitted client metadata request deadline in seconds.",
+    )
+    max_metadata_bytes: int = Field(
+        default=262144,
+        gt=0,
+        le=262144,
+        description="Maximum OIDC or admitted client metadata response size in bytes.",
+    )
+    max_auth_storage_bytes: int = Field(
+        default=67108864,
+        gt=0,
+        le=67108864,
+        description="Maximum encrypted remote authentication storage size in bytes per profile.",
+    )
+
+    @field_validator("resource_url", "identity_issuer")
+    @classmethod
+    def _canonical_url(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return None
+        return validate_remote_url(value, issuer=info.field_name == "identity_issuer")
+
+    @field_validator("owner_subject")
+    @classmethod
+    def _nonblank_owner(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("Owner subject must not be blank")
+        return value
+
+    @field_validator("state_dir")
+    @classmethod
+    def _absolute_state_dir(cls, value: Path | None) -> Path | None:
+        if value is not None and (not value.is_absolute() or ".." in value.parts):
+            raise ValueError("Remote state directory must be absolute")
+        return value
+
+    @model_validator(mode="after")
+    def _deployment_is_complete(self) -> "RemoteMCPConfig":
+        from urllib.parse import urlsplit
+
+        if self.enabled and any(
+            value is None
+            for value in (
+                self.resource_url,
+                self.identity_issuer,
+                self.owner_subject,
+                self.state_dir,
+            )
+        ):
+            raise ValueError("Enabled remote access requires a complete deployment")
+        if self.resource_url and self.identity_issuer:
+            if (
+                urlsplit(self.resource_url).netloc
+                == urlsplit(self.identity_issuer).netloc
+            ):
+                raise ValueError(
+                    "Remote resource and identity require distinct origins"
+                )
+        if self.heartbeat_seconds >= self.heartbeat_max_age_seconds:
+            raise ValueError("Heartbeat interval must be below its maximum age")
+        return self
 
 
 class MCPConfig(BaseModel):
     """MCP server runtime configuration."""
 
     model_config = ConfigDict(frozen=True)
+
+    remote: RemoteMCPConfig = Field(
+        default_factory=RemoteMCPConfig,
+        description="Optional profile-scoped authenticated remote MCP deployment settings.",
+    )
 
     max_rows: int = Field(
         default=1000, ge=1, description="Maximum rows returned by any MCP query tool"
@@ -362,7 +586,7 @@ class MCPConfig(BaseModel):
         ),
     )
     tool_timeout_seconds: float = Field(
-        default=30.0,
+        default=DEFAULT_MCP_TOOL_TIMEOUT_SECONDS,
         gt=0.0,
         description=(
             "Hard wall-clock cap for any single MCP tool dispatch. On timeout, "
@@ -389,6 +613,15 @@ class MCPConfig(BaseModel):
                 f"timed-out write tool's worker commit after the caller gave up."
             )
         return v
+
+    @model_validator(mode="after")
+    def _remote_tool_deadline_is_bounded(self) -> "MCPConfig":
+        if self.remote.enabled and (
+            not math.isfinite(self.tool_timeout_seconds)
+            or self.tool_timeout_seconds > DEFAULT_MCP_TOOL_TIMEOUT_SECONDS
+        ):
+            raise ValueError("Remote tool deadline must be finite and bounded")
+        return self
 
 
 class AIConfig(BaseModel):

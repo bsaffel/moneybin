@@ -1,0 +1,367 @@
+"""Encrypted delegation authority; the profile owner must hold its process lock."""
+
+from __future__ import annotations
+
+import asyncio
+import secrets as random_secrets
+from datetime import UTC, datetime
+from typing import Any, Literal
+from uuid import uuid4
+
+from cryptography.fernet import Fernet
+from key_value.aio.errors import CorruptedDataError
+from key_value.aio.stores.disk import DiskStore
+from key_value.aio.wrappers.encryption.fernet import FernetEncryptionWrapper
+from pydantic import BaseModel, ConfigDict, Field
+
+from moneybin.config import MAX_REMOTE_GRANT_SECONDS
+from moneybin.mcp.remote.models import GrantApproval, ProfileDeployment
+from moneybin.privacy.authorization import VerifiedConnection
+from moneybin.secrets import (
+    REMOTE_MCP_AUTHORITY_ANCHOR_KEY,
+    REMOTE_MCP_SIGNING_KEY,
+    REMOTE_MCP_STORAGE_KEY,
+    SecretNotFoundError,
+    SecretStore,
+    SecretUnavailableError,
+)
+
+_AUTHORITY_KEY = "authority"
+_ERROR = "Remote authority is unavailable; explicit local recovery is required."
+
+
+class RemoteStateError(Exception):
+    """Authority storage cannot safely admit a connection."""
+
+
+class RemoteGrant(BaseModel):
+    """Immutable delegation revision, independent of any database unlock lease."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    approval: GrantApproval
+    revision: int = Field(ge=1)
+    revoked: bool
+    epoch: str
+
+
+class _Anchor(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    epoch: str = Field(min_length=1)
+    revision: int = Field(ge=0)
+    status: Literal["pending", "ready"]
+
+
+class _AuthorityDocument(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    deployment: ProfileDeployment
+    epoch: str
+    revision: int = Field(ge=0)
+    grants: tuple[RemoteGrant, ...] = ()
+
+
+class _StrictFernetWrapper(FernetEncryptionWrapper):
+    """Reject the upstream 0.4.6 plaintext-compatibility path."""
+
+    def _decrypt_value(self, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is not None and set(value) != {
+            "__encrypted_data__",
+            "__encryption_version__",
+        }:
+            raise CorruptedDataError("Encrypted authority envelope required")
+        return super()._decrypt_value(value)
+
+
+class RemoteStateStore:
+    """One profile's authority document with a secure-store rollback anchor.
+
+    The owner serializes writes here; its supervisor must exclude other processes.
+    ``max_size_bytes`` bounds document admission and configures backend eviction;
+    it is not a guaranteed cap on SQLite overhead or transient filesystem usage.
+    Unlock leases are never persisted. No provider refresh store is managed here.
+    """
+
+    def __init__(
+        self,
+        deployment: ProfileDeployment,
+        secrets: SecretStore,
+        *,
+        max_size_bytes: int,
+        disk: DiskStore,
+        encryption: _StrictFernetWrapper,
+    ) -> None:
+        """Bind owned disk resources to one explicit deployment."""
+        self.deployment = deployment
+        self._secrets = secrets
+        self._max_size_bytes = max_size_bytes
+        self._disk = disk
+        self._encryption = encryption
+        self._lock = asyncio.Lock()
+        self._failed = False
+        self._closed = False
+
+    @property
+    def is_available(self) -> bool:
+        """Whether this store has observed no failure and remains open."""
+        return not (self._failed or self._closed)
+
+    @classmethod
+    async def initialize(
+        cls,
+        deployment: ProfileDeployment,
+        secrets: SecretStore,
+        *,
+        max_size_bytes: int,
+    ) -> RemoteStateStore:
+        """Initialize only explicitly provisioned, previously unused storage."""
+        try:
+            for name in (
+                REMOTE_MCP_AUTHORITY_ANCHOR_KEY,
+                REMOTE_MCP_STORAGE_KEY,
+                REMOTE_MCP_SIGNING_KEY,
+            ):
+                try:
+                    deployment.get_secret(secrets, name)
+                except SecretUnavailableError:
+                    raise
+                except SecretNotFoundError:
+                    continue
+                raise RemoteStateError(_ERROR)
+            if deployment.state_dir.exists() and any(deployment.state_dir.iterdir()):
+                raise RemoteStateError(_ERROR)
+            key = Fernet.generate_key().decode("ascii")
+            secrets.set_key(REMOTE_MCP_STORAGE_KEY, key)
+            secrets.set_key(REMOTE_MCP_SIGNING_KEY, random_secrets.token_urlsafe(32))
+            store = cls._build(deployment, secrets, max_size_bytes, key, create=True)
+            try:
+                await store._commit(
+                    _AuthorityDocument(
+                        deployment=deployment, epoch=uuid4().hex, revision=0
+                    )
+                )
+            except Exception:
+                await store.close()
+                raise
+            return store
+        except Exception:  # secure store and disk backends vary
+            raise RemoteStateError(_ERROR) from None
+
+    @classmethod
+    async def open(
+        cls,
+        deployment: ProfileDeployment,
+        secrets: SecretStore,
+        *,
+        max_size_bytes: int,
+    ) -> RemoteStateStore:
+        """Read existing authority without creating keys or restoring a lease."""
+        try:
+            key = deployment.get_secret(secrets, REMOTE_MCP_STORAGE_KEY)
+            deployment.get_secret(secrets, REMOTE_MCP_SIGNING_KEY)
+            deployment.get_secret(secrets, REMOTE_MCP_AUTHORITY_ANCHOR_KEY)
+            store = cls._build(deployment, secrets, max_size_bytes, key, create=False)
+            try:
+                await store._load()
+            except Exception:
+                await store.close()
+                raise
+            return store
+        except Exception:  # secure store and disk backends vary
+            raise RemoteStateError(_ERROR) from None
+
+    @classmethod
+    def _build(
+        cls,
+        deployment: ProfileDeployment,
+        secrets: SecretStore,
+        limit: int,
+        key: str,
+        *,
+        create: bool,
+    ) -> RemoteStateStore:
+        if isinstance(limit, bool) or limit <= 0:
+            raise RemoteStateError(_ERROR)
+        fernet = Fernet(key.encode("ascii"))
+        disk = DiskStore(
+            directory=deployment.state_dir, max_size=limit, auto_create=create
+        )
+        return cls(
+            deployment,
+            secrets,
+            max_size_bytes=limit,
+            disk=disk,
+            encryption=_StrictFernetWrapper(
+                disk, fernet=fernet, raise_on_decryption_error=True
+            ),
+        )
+
+    def _anchor(self) -> _Anchor:
+        return _Anchor.model_validate_json(
+            self.deployment.get_secret(self._secrets, REMOTE_MCP_AUTHORITY_ANCHOR_KEY)
+        )
+
+    async def _load(self) -> _AuthorityDocument:
+        try:
+            if self._failed or self._closed:
+                raise RemoteStateError(_ERROR)
+            anchor = self._anchor()
+            if anchor.status != "ready":
+                raise RemoteStateError(_ERROR)
+            key = self.deployment.get_secret(self._secrets, REMOTE_MCP_STORAGE_KEY)
+            self.deployment.get_secret(self._secrets, REMOTE_MCP_SIGNING_KEY)
+            self._encryption = _StrictFernetWrapper(
+                self._disk, fernet=Fernet(key.encode("ascii"))
+            )
+            payload = await self._encryption.get(_AUTHORITY_KEY)
+            document = _AuthorityDocument.model_validate(payload)
+            if (
+                document.deployment != self.deployment
+                or document.epoch != anchor.epoch
+                or document.revision != anchor.revision
+                or self._anchor() != anchor
+                or any(
+                    grant.epoch != document.epoch
+                    or grant.revision > document.revision
+                    or not self._matches_deployment(grant.approval.connection)
+                    for grant in document.grants
+                )
+            ):
+                raise RemoteStateError(_ERROR)
+            return document
+        except Exception:  # persistence/validation must fail closed
+            self._failed = True
+            raise RemoteStateError(_ERROR) from None
+
+    def _matches_deployment(self, connection: VerifiedConnection) -> bool:
+        return (
+            connection.issuer == self.deployment.identity_issuer
+            and connection.subject == self.deployment.owner_subject
+            and connection.resource == self.deployment.resource_url
+        )
+
+    async def _commit(self, document: _AuthorityDocument) -> None:
+        try:
+            if self._closed:
+                raise RemoteStateError(_ERROR)
+            payload = document.model_dump(mode="json")
+            if len(document.model_dump_json().encode("utf-8")) > self._max_size_bytes:
+                raise RemoteStateError(_ERROR)
+            pending = _Anchor(
+                epoch=document.epoch, revision=document.revision, status="pending"
+            )
+            # Write-ahead anchor is outside disk backups; never roll it back.
+            self._secrets.set_key(
+                REMOTE_MCP_AUTHORITY_ANCHOR_KEY, pending.model_dump_json()
+            )
+            if self._anchor() != pending:
+                raise RemoteStateError(_ERROR)
+            await self._encryption.put(_AUTHORITY_KEY, payload)
+            if await self._encryption.get(_AUTHORITY_KEY) != payload:
+                raise RemoteStateError(_ERROR)
+            ready = pending.model_copy(update={"status": "ready"})
+            self._secrets.set_key(
+                REMOTE_MCP_AUTHORITY_ANCHOR_KEY, ready.model_dump_json()
+            )
+            if self._anchor() != ready:
+                raise RemoteStateError(_ERROR)
+        except Exception:  # backend writes can fail after partial save
+            self._failed = True
+            raise RemoteStateError(_ERROR) from None
+
+    async def get_grant(self, connection: VerifiedConnection) -> RemoteGrant | None:
+        """Read current delegation for this exact verified recipient."""
+        async with self._lock:
+            document = await self._load()
+            return next(
+                (
+                    grant
+                    for grant in reversed(document.grants)
+                    if grant.approval.connection == connection
+                    and not grant.revoked
+                    and grant.approval.expires_at > datetime.now(UTC)
+                ),
+                None,
+            )
+
+    async def put_grant(self, approval: GrantApproval) -> RemoteGrant:
+        """Persist one current approval only after durable encrypted readback."""
+        async with self._lock:
+            document = await self._load()
+            remaining = (approval.expires_at - datetime.now(UTC)).total_seconds()
+            if (
+                not self._matches_deployment(approval.connection)
+                or not 0 < remaining <= MAX_REMOTE_GRANT_SECONDS
+            ):
+                raise RemoteStateError(_ERROR)
+            revision = document.revision + 1
+            grant = RemoteGrant(
+                id=uuid4().hex,
+                approval=approval,
+                revision=revision,
+                revoked=False,
+                epoch=document.epoch,
+            )
+            grants = tuple(
+                old
+                for old in document.grants
+                if old.approval.connection != approval.connection
+            ) + (grant,)
+            await self._commit(
+                document.model_copy(update={"revision": revision, "grants": grants})
+            )
+            return grant
+
+    async def revoke(self, grant_id: str | None) -> int:
+        """Revoke one or every live grant without accessing financial data."""
+        async with self._lock:
+            document = await self._load()
+            affected = tuple(
+                grant
+                for grant in document.grants
+                if not grant.revoked and (grant_id is None or grant.id == grant_id)
+            )
+            if not affected:
+                return 0
+            revision = document.revision + 1
+            ids = {grant.id for grant in affected}
+            grants = tuple(
+                grant.model_copy(update={"revoked": True, "revision": revision})
+                if grant.id in ids
+                else grant
+                for grant in document.grants
+            )
+            await self._commit(
+                document.model_copy(update={"revision": revision, "grants": grants})
+            )
+            return len(affected)
+
+    async def rotate_epoch(self) -> None:
+        """Explicit local recovery invalidates grants and rotates purpose keys."""
+        async with self._lock:
+            try:
+                key = Fernet.generate_key().decode("ascii")
+                self._secrets.set_key(REMOTE_MCP_STORAGE_KEY, key)
+                self._secrets.set_key(
+                    REMOTE_MCP_SIGNING_KEY, random_secrets.token_urlsafe(32)
+                )
+                self._encryption = _StrictFernetWrapper(
+                    self._disk, fernet=Fernet(key.encode("ascii"))
+                )
+                await self._commit(
+                    _AuthorityDocument(
+                        deployment=self.deployment, epoch=uuid4().hex, revision=0
+                    )
+                )
+                self._failed = False
+            except Exception:  # recovery may stop between secure writes
+                self._failed = True
+                raise RemoteStateError(_ERROR) from None
+
+    async def close(self) -> None:
+        """Close owned disk resources without preserving process authority."""
+        async with self._lock:
+            self._closed = True
+            await self._disk.close()
