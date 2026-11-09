@@ -1,4 +1,4 @@
-<!-- Last reviewed: 2026-09-18 -->
+<!-- Remote MCP and Dashboard scope reviewed: 2026-10-30; other scope: 2026-09-18 -->
 # Roadmap
 
 MoneyBin is pre-v1 and solo-maintained. The AGPL license guarantees the code
@@ -27,7 +27,7 @@ product without real financial data.
 | **M3 — Productization & Distribution** | Evaluation, packaging, web UI, and the opt-in hosted tier | The full suite is green; the anonymized real-data parity check passes; privacy and security checks pass. | 🚧 |
 
 Three releases cut across those gates: **Public Beta** (installable, guided
-CLI setup, sync you host yourself), **Early Access** (feature-complete, adds
+CLI setup, self-hosted sync and authenticated remote MCP), **Early Access** (feature-complete, adds
 the minimal browser surface and MoneyBin-hosted sync), and **General
 Availability** (v1, publicized). [Release stages](#release-stages) has the bar
 for each.
@@ -52,11 +52,13 @@ for each.
 | **M3A** | Safe evaluator path: `moneybin demo` and first-run | 🚧 demo shipped; first-run work remains |
 | **M3B** | Packaging and tester distribution (PyPI, MCP Registry, and `.mcpb` for Public Beta; brew follows) | 🚧 release automation in place; no published package yet |
 | **M3C** | Local web UI for review, data quality, accounts, reports | 📐 — [ui-architecture.md](specs/ui-architecture.md) |
-| **M3D, M3H, M3J** | Remote MCP with auth (unlocks ChatGPT web and claude.ai connectors), opt-in hosted tier, self-host operations | 🗓️ planned; remote MCP and hosted sync are Early Access |
+| **M3D** | Authenticated remote MCP for cloud clients | 📐 — [authenticated-remote-mcp.md](specs/authenticated-remote-mcp.md); self-hosted Public Beta first, hosted identity in Early Access |
+| **M3H, M3J** | Opt-in hosted tier and broader self-host/headless operations | 🗓️ planned; MoneyBin-hosted service is Early Access |
 | **M3E–M3G, M3I** | Migration guides, doc polish and landing, agent context resource, extension contributor UX | 🚧/🗓️ per increment |
 | **M3K–M3M** | CLI/MCP UX standards, shared UI architecture, MCP App surface | 📐/🗓️ per increment |
 | **M3N** | MCP first-run setup (elicitation-driven profile creation) | ✅ shipped |
 | **M3O** | First-party directory listings (Claude Connectors Directory, ChatGPT Apps) | 📐 — [ai-client-compatibility.md](specs/ai-client-compatibility.md) |
+| **M3P** | Native Claude Dashboards: live and self-contained cloud snapshots | 📐 — [claude-dashboard-integration.md](specs/claude-dashboard-integration.md); native compatibility gates remain open |
 
 Deliberately, the **front end is sequenced after the engine and the reports**. A narrow review console ships earlier (M3A, pulled forward) — but as a *testing and trust* surface, not a user-acquisition play. We'd rather be complete and correct than first.
 
@@ -66,8 +68,8 @@ Three releases, in order. Each one's bar is a set of conditions, not a date.
 
 | Release | What it is | Public contracts |
 |---|---|---|
-| **Public Beta** | Installable test build. Guided CLI setup, local stdio MCP, sync through a server you host with your own Plaid credentials. No announcement. | May still change without a migration path. |
-| **Early Access** | Feature-complete. Adds the minimal browser surface (M3A on M3L), MoneyBin-hosted sync, and authenticated remote MCP (M3D). | Freeze here: CLI commands, MCP tools, `core`/`app` schema, on-disk formats. |
+| **Public Beta** | Installable self-hosted test build. Guided CLI setup, local stdio MCP, authenticated self-hosted remote MCP, and sync through a server you host with your own Plaid credentials. No MoneyBin Cloud login required. No announcement. | May still change without a migration path. |
+| **Early Access** | Feature-complete. Adds the minimal browser surface (M3A on M3L) and MoneyBin-hosted services with Auth0 identity. | Freeze here: CLI commands, MCP tools, `core`/`app` schema, on-disk formats. |
 | **General Availability** | v1, publicized. Early Access plus the remaining investment, tax and asset, everyday-planning, and extensibility work. | Changes need a migration or deprecation path. |
 
 #### Public Beta bar
@@ -79,10 +81,16 @@ Public Beta precedes the milestone gates above. Its bar is deliberately narrower
 3. **Self-hosted Plaid round-trip** — link → sync → reconciled balances on a real account, through a sync server the user runs with their own Plaid credentials. Built and validated end-to-end against a Production Plaid account by the author; not yet exercised by a non-author user.
 4. **Guided CLI setup** — the first-run wizard and `moneybin demo` preset (from M3A) take a fresh install to a doctor-checked first result.
 5. **Distribution** — PyPI (that half of M3B), the official MCP Registry entry, and the `.mcpb` bundle. Availability, not promotion.
+6. **Authenticated self-hosted MCP** — the M3D consent, profile isolation, unlock/revocation, real Claude/ChatGPT client, and operational acceptance criteria pass without a MoneyBin Cloud account. Hosted deployment remains Early Access.
 
 The full test suite, `system doctor`, and privacy/security checks must be green for the release artifacts, and no `sql_query` projection may return a CRITICAL value unmasked. Deliberate bit-by-bit reconstruction through filter conditions is a documented limit (`privacy-data-classification.md` → "What the masking protects against"). **Distribution is not launch**: no announcement, no landing push — marketing waits until the product proves itself in daily use.
 
-The minimal web surface was on this bar until 2026-09-18 and now belongs to Early Access, along with authenticated remote MCP. Remote MCP needs a hosted endpoint, and hosted sync is Early Access. *(The web surface was originally a minimal MCP-app surface (M3M); it was re-pointed web-first on 2026-06-12 — a spike proved MoneyBin's MCP-App server contract works but shipping hosts don't render MCP Apps yet. See M3M below.)*
+The minimal web surface remains Early Access. Authenticated remote MCP now targets
+self-hosted Public Beta under [its security contract](specs/authenticated-remote-mcp.md);
+public HTTPS reachability does not require MoneyBin-hosted compute. The transport's
+consent, isolation, real-client, and operational acceptance gates must pass before
+it is supported. Hosted service remains Early Access. Native Claude Dashboard
+behavior is a separate [integration contract](specs/claude-dashboard-integration.md).
 
 The distribution channels split on one line: **does the channel require a vendor human-review workflow?** Self-serve channels that don't — PyPI, the `.mcpb` bundle, the Claude Code plugin, a Homebrew tap, the MCP Registry — are *tester distribution*: they may be prepared and made available to testers ahead of Public Beta. Only first-party directory listings that do require human review (M3O) are held until Public Beta is validated. (Full ladder: [`ai-client-compatibility.md`](specs/ai-client-compatibility.md).)
 
@@ -195,7 +203,7 @@ M3 layers packaging, distribution, and the web UI on top of the M1 engine and M2
 | **M3A** | Evaluator/testing surface (**pulled forward**) | 🗓️ | `moneybin demo` preset + first-run wizard + a **narrow** Web review console (categorization/import/doctor/lineage), **built on M3L**. Ships early as a *testing/trust* surface so the M1 core is legible — but it's productization, hence M3. The CLI wizard and demo preset are Public Beta items; the web console is Early Access (see [Release stages](#release-stages)). Demo preset shipped: [`demo-preset.md`](specs/demo-preset.md) (✅ `moneybin demo`). |
 | **M3B** | Install & packaging | 🗓️ | PyPI Trusted Publishing + Homebrew formula + `.mcpb` bundle. PyPI, the MCP Registry entry, and the `.mcpb` bundle are Public Beta items; Homebrew follows. Packaging ladder + per-client blessed paths designed in [`ai-client-compatibility.md`](specs/ai-client-compatibility.md) (Claude Code plugin/marketplace, MCP Registry publish, install-badge deep links, Antigravity T1 install). At close, README/docs also add earned quality-gate trust signals (doctor, scenario suite, CI/security checks, privacy/redaction, audit/undo) per [`user-facing-doc-polish.md`](specs/user-facing-doc-polish.md) Requirement 19 — linked only when the underlying check exists and is inspectable. |
 | **M3C** | Full Web UI | 🗓️ | Extends the M3A console to the complete dashboard surface, backed by real domains; **built on M3L**. The same web UI is planned to run locally and on the hosted tier. |
-| **M3D** | Remote / HTTP MCP transport + auth | 🗓️ | Early Access. Unlocks ChatGPT web (mobile MCP undocumented as of Jul 2026 — re-verify at M3D); identity via Auth0/OIDC, MoneyBin-owned authorization/consent. Auth design inputs (OAuth 2.1+PKCE floor, DCR→CIMD, Auth0-`OAuthProxy` vs WorkOS) in [`ai-client-compatibility.md`](specs/ai-client-compatibility.md). |
+| **M3D** | Authenticated remote MCP | 📐 | Self-hosted Public Beta: proposed per-profile Pocket ID/OIDC, independent HTTP/identity deployments, harness or foreground CLI launch, session-owned lifecycle, one owner, MoneyBin consent/unlock/revocation, real Claude and ChatGPT web acceptance. Hosted identity uses Auth0 in Early Access. [`authenticated-remote-mcp.md`](specs/authenticated-remote-mcp.md) (draft). |
 | **M3E** | Migration guides | 🗓️ | Mint/Tiller/YNAB/Actual/Maybe/OFX; each gated on its import path being real. |
 | **M3F** | Doc polish + landing + screenshots + demo video | 🚧 | Earned positioning — after the core is real. Doc polish shipped — [`user-facing-doc-polish.md`](specs/user-facing-doc-polish.md) (implemented). Landing page, screenshots, and demo video remain undone, gated on the founder reopening the public-preview posture question — see [Post-launch / Beyond v1](#post-launch--beyond-v1). |
 | **M3G** | Generated agent financial-context briefing | 🗓️ | Briefing layer from warehouse state; any MCP exposure remains unnamed until bounded-registry admission. |
@@ -207,8 +215,9 @@ M3 layers packaging, distribution, and the web UI on top of the M1 engine and M2
 | **M3M** | MCP App surface | 🗓️ | MoneyBin's own dashboards rendered inside an MCP host (Claude, ChatGPT, …), built on M3L's `ui-core`. **Paused on an upstream host fix (2026-06-12):** a walking-skeleton spike verified MoneyBin's server side end-to-end (FastMCP `_meta.ui` + `ui://` serving), but shipping hosts don't render MCP Apps yet ([ext-apps #671](https://github.com/modelcontextprotocol/ext-apps/issues/671), [claude-ai-mcp #165](https://github.com/anthropics/claude-ai-mcp/issues/165)). Web shell (M3A/M3C) ships first; resumes when a host renders. Verdict: [`ui-architecture.md`](specs/ui-architecture.md) open question #1. |
 | **M3N** | MCP first-run setup (**pulled forward**) | ✅ | `mcp serve` always boots with no profile; first tool call drives elicitation-based profile creation on capable clients (Claude Desktop), one structured `setup_required` envelope on tools-only clients. Fixes the interactive wizard corrupting the JSON-RPC stream. Pulled forward for the near-term distribution surface. [`mcp-first-run-setup.md`](specs/mcp-first-run-setup.md). |
 | **M3O** | First-party directory listings | 📐 | Claude Connectors Directory + ChatGPT Apps SDK (distributed to users as "Plugins") — the only channels that reach ordinary consumer users. Gated on M3D (authenticated remote) + a human-review workflow, so **held until Public Beta is validated** (no officially-reviewed listing before the product is tested). Self-serve channels (PyPI, `.mcpb`, Claude Code plugin, Homebrew, MCP Registry) ship earlier as tester distribution. [`ai-client-compatibility.md`](specs/ai-client-compatibility.md) (draft). |
+| **M3P** | Native Claude Dashboard integration | 📐 | Live queries consume M3D; private cloud snapshots hold approved data and need no ongoing MoneyBin connection. The local export/import snapshot route is independent of M3D. Native-template compatibility and persistence must be verified. [`claude-dashboard-integration.md`](specs/claude-dashboard-integration.md) (draft). |
 
-> **Pre-Distribution gate.** M3 work proceeds once the full suite is green, the anonymized real-data parity check passes, `system doctor` is clean on a real profile, and privacy/PII/security checks pass. The Public Beta items (M3A demo/wizard, M3B PyPI, MCP Registry, and `.mcpb`) — and the other self-serve, no-vendor-review tester-distribution channels (Claude Code plugin, Homebrew) — deliberately precede this gate; see [Release stages](#release-stages) above. The rest of M3, including the human-reviewed directory listings (M3O), waits. **v1 is General Availability.**
+> **Pre-Distribution gate.** M3 work proceeds once the full suite is green, the anonymized real-data parity check passes, `system doctor` is clean on a real profile, and privacy/PII/security checks pass. The Public Beta items (M3A demo/wizard, M3B PyPI, MCP Registry, `.mcpb`, and self-hosted M3D under its security acceptance criteria) — and the other self-serve, no-vendor-review tester-distribution channels (Claude Code plugin, Homebrew) — deliberately precede this gate; see [Release stages](#release-stages) above. The rest of M3, including hosted deployment and the human-reviewed directory listings (M3O), waits. **v1 is General Availability.**
 
 **A note on extensibility.** The contributor surface — adding reports, analysis packages, and providers — is a stated differentiator, deliberately narrower than a general plugin SDK. The framework is M1 engine work (M1Q); the reference packages (`assets`, `us_tax`) are M2 (M2M); the contributor-facing tooling and docs are M3 (M3I). Contract specified in [`extension-contracts.md`](specs/extension-contracts.md).
 

@@ -176,7 +176,7 @@ so it lives at rung 7's gate, not rung 2's.
 | 3 | **Claude Code plugin + self-hosted marketplace** (`.claude-plugin/marketplace.json` in a MoneyBin repo; bundles the MCP server now, skills later) | all Claude Code users, `/plugin install` | none (self-hosted marketplace needs no Anthropic approval) | M3B — **tester-eligible** |
 | 4 | **Official MCP Registry publish** (`server.json`, `pypi` registryType, namespace via GitHub OIDC or DNS) → aggregators (Smithery, Glama) pick it up; **install deep-link badges** (Cursor, VS Code) in README | discovery everywhere | none (self-serve namespace verification, like PyPI) | M3B — **tester-eligible** |
 | 5 | **Docker image**; Docker MCP Catalog when demand justifies (Gateway is invite-only — catalog listing alone is fine) | self-host crowd; Docker Desktop users | catalog submission is reviewed → treat as gated | M3B (later) / gated |
-| 6 | **Hosted remote MCP + OAuth** | claude.ai, ChatGPT web/mobile, Cowork remote, mobile | n/a (our own infra) | **M3D** |
+| 6 | **Authenticated remote MCP** | claude.ai, ChatGPT web Developer Mode, other verified cloud clients | Self-hosted first; hosted service later | **M3D** — [transport and authorization contract](authenticated-remote-mcp.md) |
 | 7 | **Directory listings** (Claude Connectors Directory; ChatGPT Apps SDK → "Plugins"; `.mcpb` directory submission) | ordinary consumer users | **human review** | **M3O — gated on the first public release** |
 
 ### Rung 1 (PyPI / `uvx`) — build state and durable decisions
@@ -218,34 +218,29 @@ config-writing, which remains a fully current pattern (Anthropic's
 The public contract is the distribution ladder above. Its release sequencing and
 implementation breakdown are intentionally not part of this document.
 
-## M3D — remote MCP + auth (design inputs sharpened)
+## M3D — authenticated remote MCP
 
-The existing M3D row stands ("identity via Auth0/OIDC, MoneyBin-owned
-authorization/consent"). This review sharpens the shape:
+[Authenticated remote MCP](authenticated-remote-mcp.md) owns the transport and
+authorization contract. Self-hosted Public Beta proposes managed local Pocket ID
+through FastMCP's OIDC/OAuth bridge, subject to acceptance; hosted Early Access
+uses Auth0. Remote availability follows the owning harness-started or foreground
+CLI MCP session. Each profile has an independent HTTP server, identity service
+and state, and stable HTTPS endpoint. MoneyBin owns profile
+access, consent, unlock, and revocation in both deployments. A MoneyBin Cloud
+account is not required for self-hosting.
 
-- **Spec floor:** OAuth 2.1 + PKCE, RFC 9728 protected-resource metadata (PRM),
-  RFC 8414 AS metadata, RFC 8707 resource indicators. **Dynamic Client
-  Registration (DCR) is a SHOULD** with ~4% real-world AS support; the **Client
-  ID Metadata Document (CIMD)** approach (spec 2025-11-25) is the practical
-  alternative both Claude and ChatGPT prefer. Track the 2026-07-28 spec
-  release's six auth-hardening SEPs.
-- **Provider decision (one-way door).** Two viable paths: (a) **Auth0 via
-  FastMCP `OAuthProxy`** — Auth0 lacks native DCR, the proxy bridges it; keeps
-  one identity stack across MoneyBin surfaces (sync broker already validates
-  Auth0-minted OIDC JWTs). (b) **WorkOS AuthKit via FastMCP
-  `RemoteAuthProvider`** — the most MCP-spec-complete turnkey IdP
-  (DCR + PKCE + resource indicators + PRM + CIMD) but a second identity
-  system. **Recommendation: (a)** — identity-stack coherence is worth more
-  than spec-surface completeness, and FastMCP's proxy is the documented
-  pattern for exactly this. Cost: the proxy layer is one more moving part, and
-  CIMD support should be verified against Auth0 + FastMCP before commit.
-- **Client-validation work items:** claude.ai custom connector (all plans,
-  Free capped at 1 — a real trial channel) and ChatGPT Developer Mode
-  (re-verify the read-vs-write plan tiering, which vendor docs state
-  inconsistently as of July 2026).
-- **Consent gate is a prerequisite, not a follow-up** (see Egress posture).
+- **Protocol floor:** OAuth 2.1 + PKCE, protected-resource and authorization-server
+  discovery, resource-bound tokens, and verified client registration/redirects.
+- **Client acceptance:** real Claude custom-connector and ChatGPT web Developer
+  Mode read and consented-write workflows, using synthetic data and the supported
+  client versions. Recheck account/plan capabilities during those trials.
+- **Consent gate is a prerequisite** for Medium/High remote disclosure.
 - **Deprecate `--transport sse`** when authenticated HTTP ships (CLI
   deprecation policy: alias + warning one minor release).
+
+[Claude Dashboard integration](claude-dashboard-integration.md) separately owns
+native Dashboard live/snapshot compatibility. A working remote connector does
+not prove the native template's persistence or refresh behavior.
 
 ## M3O — first-party directory listings (new increment)
 
@@ -277,15 +272,12 @@ organizational prerequisites. Sequenced last, deliberately.
 
 ## Egress posture
 
-Per the privacy framework: **cloud clients get remote MCP only behind
-authentication plus the sensitivity consent gate** (the planned
-medium/high-tier downgrade for cloud consumers in
-[`privacy-and-ai-trust.md`](privacy-and-ai-trust.md) becomes an M3D
-prerequisite, not a fast-follow). Local-first remains the headline; remote is
-opt-in with visible consent. The unauthenticated transports stay behind
-`--insecure` until removed. No tunnel-based workaround (ngrok/Cloudflare to a
-live profile) is ever documented as a recommended path — dev-only, ephemeral,
-demo data.
+Cloud clients get remote MCP only behind authentication and enforced sensitivity
+consent. Remote access is opt-in; both live results and captured snapshots can
+reach the cloud service. A protected self-hosted HTTPS ingress, including the
+optional Funnel recipe, must satisfy [the remote security contract](authenticated-remote-mcp.md).
+The current unauthenticated `--insecure` transport remains development-only and
+must never be exposed as a substitute for that contract.
 
 ## Distribution target
 
