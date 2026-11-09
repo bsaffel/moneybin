@@ -356,6 +356,7 @@ CREATE TABLE IF NOT EXISTS core.fct_investment_transactions (
     price DECIMAL(28, 10),
     amount DECIMAL(18, 2),
     fees DECIMAL(18, 2),
+    reconciliation_status VARCHAR,
     currency_code VARCHAR,
     provider_type VARCHAR,
     provider_subtype VARCHAR,
@@ -380,6 +381,7 @@ CREATE TABLE IF NOT EXISTS core.fct_investment_lots (
     cost_basis_total DECIMAL(18, 2),
     cost_basis_remaining DECIMAL(18, 2),
     cost_basis_method VARCHAR,
+    reconciliation_status VARCHAR,
     currency_code VARCHAR,
     is_open BOOLEAN,
     source_transaction_id VARCHAR,
@@ -406,6 +408,7 @@ CREATE TABLE IF NOT EXISTS core.fct_realized_gains (
     term VARCHAR,
     cost_basis_method VARCHAR,
     basis_incomplete BOOLEAN,
+    reconciliation_status VARCHAR,
     currency_code VARCHAR,
     updated_at TIMESTAMPTZ
 );
@@ -453,6 +456,7 @@ CREATE TABLE IF NOT EXISTS core.fct_currency_lots (
     source_conversion_id VARCHAR,
     source_investment_transaction_id VARCHAR,
     source_transfer_id VARCHAR,
+    reconciliation_status VARCHAR,
     currency_code VARCHAR,
     acquisition_type VARCHAR,
     cost_basis_method VARCHAR,
@@ -475,6 +479,7 @@ CREATE TABLE IF NOT EXISTS core.fct_realized_fx_gains (
     account_id VARCHAR,
     conversion_id VARCHAR,
     currency_lot_id VARCHAR,
+    reconciliation_status VARCHAR,
     currency_code VARCHAR,
     home_currency VARCHAR,
     cost_basis_method VARCHAR,
@@ -505,6 +510,7 @@ SELECT CAST(NULL AS VARCHAR) AS account_id,
        CAST(NULL AS DECIMAL(28, 10)) AS quantity,
        CAST(NULL AS DECIMAL(18, 2)) AS cost_basis,
        CAST(NULL AS DECIMAL(28, 10)) AS average_cost,
+       CAST(NULL AS VARCHAR) AS reconciliation_status,
        CAST(NULL AS VARCHAR) AS currency_code,
        CAST(NULL AS DECIMAL(18, 2)) AS market_value,
        CAST(NULL AS DECIMAL(18, 2)) AS unrealized_gain,
@@ -624,6 +630,18 @@ def create_core_dim_stub_views(db: Database) -> None:
     db.execute(CORE_FCT_EXCHANGE_RATES_DAILY_DDL)
     db.execute(CORE_FCT_EXCHANGE_RATES_STUB_DDL)
     db.execute(CORE_FCT_EXCHANGE_RATES_EFFECTIVE_STUB_DDL)
+    from sqlmesh.core.dialect import parse
+
+    for name in ("alias_investment_event_ids", "alias_investment_transaction_ids"):
+        text = (SQLMESH_ROOT / "models" / "core" / f"{name}.sql").read_text()
+        query = next(
+            node
+            for node in parse(text, default_dialect="duckdb")
+            if isinstance(node, exp.Query)
+        )
+        db.execute(
+            f"CREATE OR REPLACE VIEW core.{name} AS {query.sql(dialect='duckdb')}"
+        )  # fixed shipped model names and parsed query
 
 
 def create_core_tables(db: Database) -> None:
@@ -867,6 +885,8 @@ def install_prep_view(db: Database, name: str) -> None:
     from sqlglot import exp
     from sqlmesh.core.dialect import parse
 
+    if name == "stg_plaid__investment_transactions":
+        install_prep_view(db, "stg_plaid__investment_revisions")
     db.execute("CREATE SCHEMA IF NOT EXISTS prep")
     path = SQLMESH_ROOT / "models" / "prep" / f"{name}.sql"
     query = next(

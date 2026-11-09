@@ -7,7 +7,7 @@ Expectations are hand-derived from the seeded rows, not read back from the model
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import datetime
 
 import pytest
 
@@ -19,146 +19,26 @@ from moneybin.investments.source_overlap import (
     stale_source_choice_accounts,
 )
 from moneybin.services.account_service import CLEAR, AccountService
-from moneybin.services.investment_service import InvestmentService
+from moneybin.services.investment_membership_service import InvestmentMembershipService
 from moneybin.services.mutation_context import operation
 from moneybin.services.transform_service import TransformService
 from moneybin.services.undo_service import UndoService
+from tests.moneybin.test_investments._overlap_seed import (
+    ACCOUNT as _ACCOUNT,
+)
+from tests.moneybin.test_investments._overlap_seed import (
+    seed_manual_buy as _seed_manual_buy,
+)
+from tests.moneybin.test_investments._overlap_seed import (
+    seed_overlap as _seed_overlap,
+)
+from tests.moneybin.test_investments._overlap_seed import (
+    seed_security as _seed_security,
+)
 
 pytestmark = pytest.mark.integration
 
-_ACCOUNT = "acc_choice"
 _ORPHAN = "acc_orphan"
-_SECURITY = "sec_choice_0001"
-_PROVIDER_KEY = f"prov_{_SECURITY}"
-_ORIGIN = "item_choice"
-_TRADE_DATE = date(2026, 1, 5)
-
-
-def _seed_security(db: Database) -> None:
-    db.execute(
-        """
-        INSERT INTO app.securities (security_id, name, security_type, ticker)
-        VALUES (?, 'Choice Fund', 'etf', 'CHC')
-        """,  # test fixture, not executing user SQL
-        [_SECURITY],
-    )
-    # The accepted binding that resolves the provider's security id (and the
-    # price row below) onto the canonical security.
-    db.execute(
-        """
-        INSERT INTO app.security_links
-            (link_id, security_id, ref_kind, ref_value, source_type,
-             status, decided_by, decided_at)
-        VALUES (?, ?, 'plaid_security_id', ?, 'plaid',
-                'accepted', 'auto', CURRENT_TIMESTAMP)
-        """,  # test fixture, not executing user SQL
-        [f"link_{_PROVIDER_KEY}", _SECURITY, _PROVIDER_KEY],
-    )
-    db.execute(
-        """
-        INSERT INTO raw.security_prices
-            (provider_security_key, price_date, quote_currency, source_type,
-             source_origin, close, price_basis, extracted_at, loaded_at)
-        VALUES (?, CURRENT_DATE, 'USD', 'plaid', ?, 120.00, 'raw',
-                CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        """,  # test fixture, not executing user SQL
-        [_PROVIDER_KEY, _ORIGIN],
-    )
-
-
-def _seed_plaid_account(db: Database) -> None:
-    """One source account so ``acc_choice`` resolves to a core.dim_accounts row."""
-    db.execute(
-        """
-        INSERT INTO raw.plaid_accounts
-            (account_id, account_type, account_subtype, institution_name,
-             official_name, mask, source_file, source_type, source_origin,
-             extracted_at, loaded_at)
-        VALUES (?, 'investment', 'brokerage', 'TestBank', 'Choice Brokerage',
-                '1234', 'sync_test', 'plaid', ?,
-                CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        """,  # test fixture, not executing user SQL
-        [_ACCOUNT, _ORIGIN],
-    )
-
-
-def _seed_manual_buy(db: Database, *, account_id: str, txn_id: str) -> None:
-    db.execute(
-        """
-        INSERT INTO raw.manual_investment_transactions (
-            source_transaction_id, import_id, account_id, security_id,
-            security_ref, type, trade_date, quantity, price, amount, fees,
-            created_by, investment_transaction_id, currency_code, created_at
-        ) VALUES (?, ?, ?, ?, 'CHC', 'buy', ?::DATE, 10, 100.00, -1000.00, 0.00,
-                  'test', ?, 'USD', TIMESTAMP '2026-01-06 09:00:00')
-        """,  # test fixture, not executing user SQL
-        [txn_id, f"imp_{txn_id}", account_id, _SECURITY, _TRADE_DATE, txn_id],
-    )
-
-
-def _seed_plaid_buy(db: Database, *, loaded_at: str) -> None:
-    """A Plaid buy on the canonical id; ``amount`` is Plaid's positive cash-out."""
-    db.execute(
-        """
-        INSERT INTO raw.plaid_investment_transactions (
-            investment_transaction_id, account_id, security_id,
-            investment_transaction_type, investment_transaction_subtype,
-            transaction_date, quantity, price, amount, fees, iso_currency_code,
-            observation_version, source_type, source_origin
-        ) VALUES ('itx_choice_buy', ?, ?, 'buy', 'buy', ?,
-                  10, 100.00, 1000.00, 0.00, 'USD', 'plaid_fixture', 'plaid', ?)
-        """,  # test fixture, not executing user SQL
-        [_ACCOUNT, _PROVIDER_KEY, _TRADE_DATE, _ORIGIN],
-    )
-    db.execute(
-        """
-        INSERT INTO raw.plaid_investment_transaction_receipts (
-            investment_transaction_id, source_origin, source_file,
-            observation_version, extracted_at, loaded_at
-        ) VALUES ('itx_choice_buy', ?, 'sync_test', 'plaid_fixture',
-                  CURRENT_TIMESTAMP, ?::TIMESTAMP)
-        """,  # test fixture, not executing user SQL
-        [_ORIGIN, loaded_at],
-    )
-
-
-def _seed_snapshot(db: Database, *, quantity: str) -> None:
-    """The broker's snapshot: a receipt plus the holding it accounts for."""
-    db.execute(
-        """
-        INSERT INTO raw.plaid_investment_holdings_snapshots (
-            source_origin, source_file, holdings_date, holdings_count,
-            transactions_window_start, source_type, extracted_at, loaded_at
-        ) VALUES (?, 'sync_job_1', CURRENT_DATE, 1, DATE '2026-01-01', 'plaid',
-                  CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        """,  # test fixture, not executing user SQL
-        [_ORIGIN],
-    )
-    db.execute(
-        """
-        INSERT INTO raw.plaid_investment_holdings (
-            account_id, security_id, holdings_date, institution_price,
-            institution_price_as_of, institution_value, cost_basis, quantity,
-            iso_currency_code, transactions_window_start, source_file,
-            source_type, source_origin, extracted_at, loaded_at
-        ) VALUES (?, ?, CURRENT_DATE, 120.00, CURRENT_DATE, NULL, NULL, ?,
-                  'USD', DATE '2026-01-01', 'sync_job_1', 'plaid', ?,
-                  CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        """,  # test fixture, not executing user SQL
-        [_ACCOUNT, _PROVIDER_KEY, quantity, _ORIGIN],
-    )
-
-
-def _seed_overlap(db: Database, *, snapshot_quantity: str | None = None) -> None:
-    """One manual and one Plaid buy on ``acc_choice``, built into the models."""
-    _seed_security(db)
-    _seed_plaid_account(db)
-    _seed_manual_buy(db, account_id=_ACCOUNT, txn_id="manual_choice_buy")
-    _seed_plaid_buy(db, loaded_at="2026-02-01 09:00:00")
-    if snapshot_quantity is not None:
-        _seed_snapshot(db, quantity=snapshot_quantity)
-    result = TransformService(db).apply()
-    assert result.applied, f"transform failed: {result.error}"
 
 
 def _ledger(db: Database, account_id: str = _ACCOUNT) -> list[tuple[str, str | None]]:
@@ -176,7 +56,7 @@ def _ledger(db: Database, account_id: str = _ACCOUNT) -> list[tuple[str, str | N
 
 def _status(db: Database) -> str:
     row = db.execute(
-        "SELECT valuation_status FROM core.dim_holdings WHERE account_id = ?",
+        "SELECT reconciliation_status FROM core.dim_holdings WHERE account_id = ?",
         [_ACCOUNT],
     ).fetchone()
     assert row is not None, "the position produced no dim_holdings row"
@@ -187,7 +67,7 @@ def test_no_choice_keeps_both_sources(db: Database) -> None:
     _seed_overlap(db)
 
     assert _ledger(db) == [("manual", None), ("plaid", None)]
-    assert _status(db) == "source_overlap"
+    assert _status(db) == "unreconciled"
 
 
 def test_manual_choice_keeps_only_recorded_rows(db: Database) -> None:
@@ -197,30 +77,53 @@ def test_manual_choice_keeps_only_recorded_rows(db: Database) -> None:
     assert ("plaid", "opening_bootstrap") in _ledger(db)
 
     AccountService(db).settings_update(
-        _ACCOUNT, actor="test", investment_source_type="manual"
+        _ACCOUNT,
+        actor="test",
+        investment_source_type="manual",
+        verify_source_choice=InvestmentMembershipService(db)
+        .preview_source_choice(_ACCOUNT, "manual")
+        .verify,
     )
 
     assert _ledger(db) == [("manual", None)]
-    assert _status(db) != "source_overlap"
-    assert _ACCOUNT not in InvestmentService(db)._source_overlap_accounts()  # pyright: ignore[reportPrivateUsage]  # the claim under test is the overlap predicate lifting
+    assert _status(db) == "reconciled"
 
 
 def test_plaid_choice_keeps_synced_rows_and_bootstrap(db: Database) -> None:
     _seed_overlap(db, snapshot_quantity="15")
 
     AccountService(db).settings_update(
-        _ACCOUNT, actor="test", investment_source_type="plaid"
+        _ACCOUNT,
+        actor="test",
+        investment_source_type="plaid",
+        verify_source_choice=InvestmentMembershipService(db)
+        .preview_source_choice(_ACCOUNT, "plaid")
+        .verify,
     )
 
     assert _ledger(db) == [("plaid", None), ("plaid", "opening_bootstrap")]
-    assert _status(db) != "source_overlap"
+    assert _status(db) == "reconciled"
 
 
 def test_clear_returns_rows_with_a_newer_watermark(db: Database) -> None:
     _seed_overlap(db)
     service = AccountService(db)
-    service.settings_update(_ACCOUNT, actor="test", investment_source_type="manual")
-    service.settings_update(_ACCOUNT, actor="test", investment_source_type=CLEAR)
+    service.settings_update(
+        _ACCOUNT,
+        actor="test",
+        investment_source_type="manual",
+        verify_source_choice=InvestmentMembershipService(db)
+        .preview_source_choice(_ACCOUNT, "manual")
+        .verify,
+    )
+    service.settings_update(
+        _ACCOUNT,
+        actor="test",
+        investment_source_type=CLEAR,
+        verify_source_choice=InvestmentMembershipService(db)
+        .preview_source_choice(_ACCOUNT, None)
+        .verify,
+    )
 
     row = db.execute(
         """
@@ -251,7 +154,7 @@ def test_clear_returns_rows_with_a_newer_watermark(db: Database) -> None:
     ).fetchone()
     assert holding is not None
     assert holding[0] >= changed_at
-    assert _status(db) == "source_overlap", "clearing should bring the overlap back"
+    assert _status(db) == "unreconciled", "clearing should bring the overlap back"
 
 
 def _fail_restatement(*_args: object, committed_change: str) -> None:
@@ -274,7 +177,12 @@ def test_failed_restate_leaves_a_stale_choice_until_refresh(
     )
     with pytest.raises(UserError) as failed:
         AccountService(db).settings_update(
-            _ACCOUNT, actor="test", investment_source_type="manual"
+            _ACCOUNT,
+            actor="test",
+            investment_source_type="manual",
+            verify_source_choice=InvestmentMembershipService(db)
+            .preview_source_choice(_ACCOUNT, "manual")
+            .verify,
         )
     assert failed.value.code == error_codes.REFRESH_MODEL_FAILED
 
@@ -294,10 +202,24 @@ def test_a_built_choice_is_not_stale(db: Database) -> None:
     _seed_overlap(db)
     service = AccountService(db)
 
-    service.settings_update(_ACCOUNT, actor="test", investment_source_type="manual")
+    service.settings_update(
+        _ACCOUNT,
+        actor="test",
+        investment_source_type="manual",
+        verify_source_choice=InvestmentMembershipService(db)
+        .preview_source_choice(_ACCOUNT, "manual")
+        .verify,
+    )
     assert stale_source_choice_accounts(db) == []
 
-    service.settings_update(_ACCOUNT, actor="test", investment_source_type=CLEAR)
+    service.settings_update(
+        _ACCOUNT,
+        actor="test",
+        investment_source_type=CLEAR,
+        verify_source_choice=InvestmentMembershipService(db)
+        .preview_source_choice(_ACCOUNT, None)
+        .verify,
+    )
     assert stale_source_choice_accounts(db) == []
 
     result = TransformService(db).apply()
@@ -311,7 +233,12 @@ def test_failed_restate_after_a_clear_is_stale_until_refresh(
     """Clearing a choice only adds rows back, so no wrong-source row exists to see."""
     _seed_overlap(db)
     AccountService(db).settings_update(
-        _ACCOUNT, actor="test", investment_source_type="manual"
+        _ACCOUNT,
+        actor="test",
+        investment_source_type="manual",
+        verify_source_choice=InvestmentMembershipService(db)
+        .preview_source_choice(_ACCOUNT, "manual")
+        .verify,
     )
     assert _ledger(db) == [("manual", None)]
 
@@ -320,7 +247,12 @@ def test_failed_restate_after_a_clear_is_stale_until_refresh(
     )
     with pytest.raises(UserError) as failed:
         AccountService(db).settings_update(
-            _ACCOUNT, actor="test", investment_source_type=CLEAR
+            _ACCOUNT,
+            actor="test",
+            investment_source_type=CLEAR,
+            verify_source_choice=InvestmentMembershipService(db)
+            .preview_source_choice(_ACCOUNT, None)
+            .verify,
         )
     assert failed.value.code == error_codes.REFRESH_MODEL_FAILED
 
@@ -348,7 +280,12 @@ def test_undo_of_a_choice_advances_the_account_watermark(db: Database) -> None:
     )
     with operation() as op:
         AccountService(db).settings_update(
-            _ACCOUNT, actor="test", investment_source_type="manual"
+            _ACCOUNT,
+            actor="test",
+            investment_source_type="manual",
+            verify_source_choice=InvestmentMembershipService(db)
+            .preview_source_choice(_ACCOUNT, "manual")
+            .verify,
         )
     UndoService(db).undo(op, actor="test")
 
@@ -365,11 +302,21 @@ def test_undo_of_a_choice_advances_the_account_watermark(db: Database) -> None:
     assert row[2] >= row[1]
 
 
-def test_row_without_a_dim_accounts_match_stays(db: Database) -> None:
-    """A NULL choice means every source, including for an account dim has never seen."""
+def test_unbound_account_is_not_published_as_golden_history(db: Database) -> None:
+    """Unresolved account evidence stays in Raw until canonical binding exists."""
     _seed_security(db)
     _seed_manual_buy(db, account_id=_ORPHAN, txn_id="manual_orphan_buy")
+    raw_before = db.execute(
+        "SELECT * FROM raw.manual_investment_transactions"
+    ).fetchall()
     result = TransformService(db).apply()
     assert result.applied, f"transform failed: {result.error}"
 
-    assert _ledger(db, _ORPHAN) == [("manual", None)]
+    assert _ledger(db, _ORPHAN) == []
+    assert (
+        db.execute("SELECT * FROM raw.manual_investment_transactions").fetchall()
+        == raw_before
+    )
+    assert db.execute(
+        "SELECT COUNT(*) FROM app.investment_event_members WHERE retired_at IS NULL"
+    ).fetchone() == (0,)

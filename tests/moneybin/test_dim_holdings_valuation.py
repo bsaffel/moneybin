@@ -7,14 +7,19 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from moneybin.database import SQLMESH_ROOT, Database, sqlmesh_context
+from moneybin.database import SQLMESH_ROOT, Database
 from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
-from moneybin.services.investment_service import InvestmentService
+from moneybin.services.account_service import AccountService
+from moneybin.services.investment_membership_service import InvestmentMembershipService
 from tests.moneybin.sqlmesh_model_helpers import rendered_model_sql
+from tests.moneybin.test_investments.comparison_helpers import seed_account_metadata
+from tests.moneybin.test_stg_plaid_investments import (
+    _publish_investment_fixture,  # pyright: ignore[reportPrivateUsage]  # canonical fixture prerequisites and real refresh
+)
 
 pytestmark = pytest.mark.integration
 
@@ -90,9 +95,7 @@ def _seed_security(db: Database, *, security_id: str = _DEFAULT_SECURITY_ID) -> 
 
 _POSITION_TRADE_DATE = date(2026, 1, 5)
 
-# The two fixture timestamps behind the overlap-watermark case. Spelled here as
-# constants because the assertion is an equality against them, not a comparison
-# against whatever the model happened to produce.
+# Historical Raw observation times; Golden freshness follows actual publication.
 _OVERLAP_HELD_LOT_AT = "2026-01-06 09:00:00+00:00"
 _OVERLAP_SECOND_SOURCE_AT = "2026-02-10 09:00:00+00:00"
 
@@ -210,9 +213,8 @@ def _seed_broker_snapshot(
     divergence under test would not fire and the assertion would pass for the wrong
     reason.
 
-    ``account_id`` is written as the canonical id directly:
-    prep.stg_plaid__investment_holdings COALESCEs to the source-native id when no
-    account_link resolves, so this needs no account binding. ``security_id`` is the
+    The publication helper binds the native ``account_id`` to the synthetic
+    canonical Account before the real refresh. ``security_id`` is the
     PROVIDER id; the default resolves to canonvti0000001 through the
     'plaid_security_id' link ``_seed_price`` writes, and any other value stays
     unresolved (canonical NULL) — which is what a phantom-position fixture wants: the
@@ -261,9 +263,7 @@ def _seed_plaid_buy(
     double-count anything, so it is not a source overlap. This one carries
     ``buy``/``buy``, which staging maps and includes.
 
-    ``account_id`` is written as the canonical id directly:
-    prep.stg_plaid__investment_transactions COALESCEs to the source-native id
-    when no account_link resolves, so this needs no binding. ``amount`` is
+    The publication helper supplies the scoped Account binding. ``amount`` is
     POSITIVE, Plaid's own convention for cash out; staging owns the one sign
     flip and the ledger sees -1000.00. ``security_id`` is passed as the provider
     key so ``_seed_price``'s ``plaid_security_id`` link resolves it onto the
@@ -448,12 +448,43 @@ def _account_quantities(db: Database, account_id: str) -> tuple[object, object]:
 class _ValuationCases:
     db: Database
     anchor: date
+    held_published_at: datetime
+    overlap_published_at: datetime
 
 
 @dataclass(frozen=True)
 class _ValuationTemplate:
     path: Path
     anchor: date
+    held_published_at: datetime
+    overlap_published_at: datetime
+
+
+def _publish_at_database_clock(db: Database, native_reference: str) -> datetime:
+    """Observe the real transaction clock before the target membership is written."""
+    begin = db.begin
+    publication_clock: datetime | None = None
+
+    def observe_begin() -> None:
+        nonlocal publication_clock
+        begin()
+        row = db.execute(
+            """
+            SELECT CURRENT_TIMESTAMP, NOT EXISTS (
+                SELECT 1 FROM app.investment_event_members
+                WHERE native_reference = ? AND retired_at IS NULL
+            )
+            """,
+            [native_reference],
+        ).fetchone()
+        assert row is not None
+        if row[1]:
+            publication_clock = row[0]
+
+    with patch.object(db, "begin", side_effect=observe_begin):
+        _publish_investment_fixture(db)
+    assert publication_clock is not None
+    return publication_clock
 
 
 @pytest.fixture(scope="module")
@@ -785,6 +816,24 @@ def valuation_cases_template(
     )
     _seed_price(db, security_id=unknown_security, price_date=anchor, close="120.00")
 
+    unchosen_security = security("unknown_currency_unchosen")
+    unchosen_account = account("unknown_currency_unchosen")
+    _seed_position(
+        db,
+        account_id=unchosen_account,
+        security_id=unchosen_security,
+        transaction_id=f"{origin('unknown_currency_unchosen')}_unknown",
+        currency_code=None,
+        quantity="5",
+    )
+    _seed_price(db, security_id=unchosen_security, price_date=anchor, close="120.00")
+    _seed_plaid_buy(
+        db,
+        account_id=unchosen_account,
+        security_id=unchosen_security,
+        source_origin=origin("unknown_currency_unchosen"),
+    )
+
     # Source overlap: one account whose investment ledger arrives from BOTH a
     # manual import and a Plaid sync, on one security. Both feeds price cleanly
     # and the close resolves, so a blank figure here can only come from the
@@ -871,14 +920,6 @@ def valuation_cases_template(
         price_date=anchor,
         close="120.00",
     )
-    _seed_plaid_buy(
-        db,
-        account_id=account("overlap_watermark"),
-        security_id=security("overlap_watermark_b"),
-        source_origin=origin("overlap_watermark"),
-        loaded_at=_OVERLAP_SECOND_SOURCE_AT,
-    )
-
     # Its unaffected twin: one account, one source, one pinned input and no
     # price or snapshot — so its watermark is exactly its lot's, and inheriting
     # the overlap account's newer timestamp would be visible immediately.
@@ -912,10 +953,33 @@ def valuation_cases_template(
     )
     _seed_price(db, security_id=mixed_security, price_date=anchor, close="120.00")
 
-    with sqlmesh_context(db) as ctx:
-        ctx.plan(auto_apply=True, no_prompts=True)
+    # Establish identity before either publication; the late event changes only overlap.
+    seed_account_metadata(
+        db,
+        account("overlap_watermark"),
+        origin=origin("overlap_watermark"),
+    )
+    held_published_at = _publish_at_database_clock(
+        db, f"{origin('clean_watermark')}_buy"
+    )
+
+    _seed_plaid_buy(
+        db,
+        account_id=account("overlap_watermark"),
+        security_id=security("overlap_watermark_b"),
+        source_origin=origin("overlap_watermark"),
+        loaded_at=_OVERLAP_SECOND_SOURCE_AT,
+    )
+    overlap_published_at = _publish_at_database_clock(
+        db, f"itx_buy_{account('overlap_watermark')}"
+    )
     db.close()
-    return _ValuationTemplate(path=db.path, anchor=anchor)
+    return _ValuationTemplate(
+        path=db.path,
+        anchor=anchor,
+        held_published_at=held_published_at,
+        overlap_published_at=overlap_published_at,
+    )
 
 
 @pytest.fixture()
@@ -937,7 +1001,12 @@ def valuation_cases(
         read_only=False,
     )
     request.addfinalizer(db.close)
-    return _ValuationCases(db=db, anchor=valuation_cases_template.anchor)
+    return _ValuationCases(
+        db=db,
+        anchor=valuation_cases_template.anchor,
+        held_published_at=valuation_cases_template.held_published_at,
+        overlap_published_at=valuation_cases_template.overlap_published_at,
+    )
 
 
 def _install_calendar_view(db: Database, instant: str) -> None:
@@ -1590,6 +1659,7 @@ def test_manual_account_without_a_snapshot_still_values(
     )
     assert status == _expected_status(elapsed)
     assert market_value == Decimal("1200.00")
+    assert _reconciliation_status(db, _case_account("manual_only")) == "reconciled"
 
 
 @pytest.mark.slow
@@ -1751,51 +1821,83 @@ def test_mixed_currency_lots_withhold_the_value(
     )
 
 
+def _reconciliation_status(db: Database, account_id: str) -> object:
+    rows = db.execute(
+        "SELECT reconciliation_status FROM core.dim_holdings WHERE account_id = ?",
+        [account_id],
+    ).fetchall()
+    assert len(rows) == 1, f"expected one dim_holdings row for {account_id}: {rows}"
+    return rows[0][0]
+
+
 @pytest.mark.slow
-def test_two_source_ledgers_withhold_every_figure(
+def test_unresolved_currency_in_an_unchosen_source_does_not_withhold(
     valuation_cases: _ValuationCases,
 ) -> None:
-    """A position whose account carries two source ledgers publishes nothing.
-
-    The double-count reaches quantity, cost basis, market value and gain alike,
-    so the row makes no valuation claim at all — and says ``source_overlap``
-    rather than ``withheld``, because the remedy is to remove one of the two
-    feeds, not to reconcile a share count.
-    """
+    """A source choice excludes unresolved quantity evidence from the other feed."""
     db = valuation_cases.db
-    market_value, gain, price_date, source, days, status = _holding(
+    account = _case_account("unknown_currency_unchosen")
+    _assert_withheld_publishes_nothing(_holding(db, account))
+
+    AccountService(db).settings_update(
+        account,
+        investment_source_type="plaid",
+        verify_source_choice=InvestmentMembershipService(db)
+        .preview_source_choice(account, "plaid")
+        .verify,
+        actor="test",
+    )
+    row = _holding(db, account)
+    assert row[:2] == (Decimal("1200.00"), Decimal("200.00"))
+    assert row[-1] == _expected_status((_db_today(db) - valuation_cases.anchor).days)
+
+
+@pytest.mark.slow
+def test_overlapping_account_publishes_valuation_and_is_unreconciled(
+    valuation_cases: _ValuationCases,
+) -> None:
+    """Two source ledgers annotate the row; they never blank it."""
+    db = valuation_cases.db
+    elapsed = (_db_today(db) - valuation_cases.anchor).days
+    market_value, _gain, price_date, source, days, status = _holding(
         db, _case_account("source_overlap")
     )
 
-    assert status == "source_overlap"
-    assert market_value is None
-    assert gain is None
-    assert price_date is None, "a held-back row must not advertise a price date"
-    assert source is None, "a held-back row must not advertise a price source"
-    assert days is None, "a held-back row must not advertise price freshness"
-    # Proves the blank is the withhold and not an absent price: the close is
-    # sitting in core.fct_security_prices, resolved, one model over.
-    assert (
-        _resolved_close(db, _case_security("source_overlap"), valuation_cases.anchor)
-        is not None
+    assert status == _expected_status(elapsed)
+    assert status in ("valued", "carried_forward")
+    assert market_value is not None
+    assert price_date is not None
+    assert source is not None
+    assert days is not None
+    assert _reconciliation_status(db, _case_account("source_overlap")) == (
+        "unreconciled"
     )
 
 
 @pytest.mark.slow
-def test_source_overlap_outranks_a_quantity_divergence(
+def test_withheld_and_unreconciled_coexist(
     valuation_cases: _ValuationCases,
 ) -> None:
-    """When both hold, the account-level fault is the one reported.
-
-    A quantity that disagrees with the broker is a *symptom* here — the ledger
-    counted every buy twice, so of course the count is wrong. Reporting
-    ``withheld`` would send the user to reconcile a share count that reconciling
-    cannot fix.
-    """
+    """A share-count dispute on a mixed-source account is both, independently."""
     db = valuation_cases.db
-    *_, status = _holding(db, _case_account("overlap_beats_withheld"))
+    row = _holding(db, _case_account("overlap_beats_withheld"))
 
-    assert status == "source_overlap"
+    _assert_withheld_publishes_nothing(row)
+    assert _reconciliation_status(db, _case_account("overlap_beats_withheld")) == (
+        "unreconciled"
+    )
+
+
+@pytest.mark.slow
+def test_valuation_status_never_reads_source_overlap(
+    valuation_cases: _ValuationCases,
+) -> None:
+    rows = valuation_cases.db.execute(
+        "SELECT DISTINCT valuation_status FROM core.dim_holdings"
+    ).fetchall()
+    statuses = {str(r[0]) for r in rows}
+    assert "source_overlap" not in statuses
+    assert statuses <= {"valued", "carried_forward", "unpriced", "withheld"}
 
 
 @pytest.mark.slow
@@ -1816,6 +1918,7 @@ def test_a_single_source_ledger_still_values(
 
     assert status == _expected_status(elapsed)
     assert market_value == Decimal("1200.00")
+    assert _reconciliation_status(db, _case_account("plaid_only")) == "reconciled"
 
 
 @pytest.mark.slow
@@ -1855,26 +1958,27 @@ def test_an_opening_bootstrap_is_not_a_second_source_ledger(
 
     *_, status = _holding(db, account_id)
     assert status != "source_overlap"
+    assert _reconciliation_status(db, account_id) == "reconciled"
 
 
 @pytest.mark.slow
 def test_an_overlap_flip_advances_the_row_watermark(
     valuation_cases: _ValuationCases,
 ) -> None:
-    """A status change caused by a sibling position still moves updated_at.
+    """A marker change caused by a sibling position still moves updated_at.
 
-    The overlap flag is ACCOUNT-scoped, so a second-source event recorded
-    against security B flips security A from a valued row to ``source_overlap``
-    while none of A's own lots, price, or snapshot timestamps move. A watermark
+    The reconciliation flag is ACCOUNT-scoped, so a second-source event recorded
+    against security B flips security A to ``unreconciled`` while none of A's
+    own price or snapshot timestamps move; the lots carry the account-level
+    fold and dim_holdings inherits it. A watermark
     folding only position-scoped inputs would report A as unchanged, and an
     incremental consumer querying by the documented row watermark — the
     contract ``core-updated-at-convention.md`` sets and this model's own column
     comment repeats — would keep serving the pre-flip figure.
 
-    The held security here has no price and no broker snapshot, so the only
-    other candidate timestamps are its own lot's and the account-level overlap
-    input's. The equality below can therefore only hold if the overlap input is
-    folded in.
+    The held security here has no price and no broker snapshot, so its lot
+    is the only candidate timestamp. The equality below can therefore only
+    hold if the ledger folds the account's newest row into the lot.
     """
     db = valuation_cases.db
     account_id = _case_account("overlap_watermark")
@@ -1882,7 +1986,7 @@ def test_an_overlap_flip_advances_the_row_watermark(
 
     row = db.execute(
         """
-        SELECT updated_at, valuation_status
+        SELECT updated_at, reconciliation_status
         FROM core.dim_holdings
         WHERE account_id = ? AND security_id = ?
         """,
@@ -1901,27 +2005,26 @@ def test_an_overlap_flip_advances_the_row_watermark(
     ).fetchone()
     assert lot_row is not None
 
-    # Preconditions: the scenario really is "the row's own inputs did not move".
-    assert status == "source_overlap", "the sibling event did not flip this row"
-    assert lot_row[0] == datetime.fromisoformat(_OVERLAP_HELD_LOT_AT), (
-        "fixture no longer pins the held position's own freshness"
+    # Preconditions: the flip came from the sibling, not from A's own events.
+    assert status == "unreconciled", "the sibling event did not flip this row"
+    # The lot itself inherits the ledger's account-level fold (D6), so it already
+    # carries the second source's time; dim_holdings must pass that through.
+    assert lot_row[0] == valuation_cases.overlap_published_at
+    assert valuation_cases.held_published_at < valuation_cases.overlap_published_at, (
+        "the second-source publication must be newer for this to prove anything"
     )
-    assert datetime.fromisoformat(_OVERLAP_HELD_LOT_AT) < datetime.fromisoformat(
-        _OVERLAP_SECOND_SOURCE_AT
-    ), "the second-source event must be the newer input for this to prove anything"
 
-    assert updated_at == datetime.fromisoformat(_OVERLAP_SECOND_SOURCE_AT)
+    assert updated_at == valuation_cases.overlap_published_at
 
 
 @pytest.mark.slow
 def test_a_single_source_row_keeps_its_own_watermark(
     valuation_cases: _ValuationCases,
 ) -> None:
-    """The overlap term contributes only where the overlap exists.
+    """The account-level fold reaches only unreconciled accounts.
 
-    ``source_overlap_accounts`` holds only overlapping accounts, so a
-    single-source position LEFT JOINs to nothing and falls back to its own
-    inputs. Without that scoping every row in the database would inherit
+    A single-source position's lots carry no ledger fold and fall back to their
+    own inputs. Without that scoping every row in the database would inherit
     whatever the freshest overlapping ledger row happened to be — a watermark
     that advances on an unrelated account's fault is as useless as one that
     misses its own.
@@ -1936,46 +2039,4 @@ def test_a_single_source_row_keeps_its_own_watermark(
         [_case_account("clean_watermark")],
     ).fetchone()
     assert row is not None
-    assert row[0] == datetime.fromisoformat(_OVERLAP_HELD_LOT_AT)
-
-
-@pytest.mark.slow
-def test_both_overlap_implementations_agree_on_the_same_ledger(
-    valuation_cases: _ValuationCases,
-) -> None:
-    """One overlap predicate, two implementations, the same verdict.
-
-    ``core.dim_holdings`` decides the withhold in SQL. ``InvestmentService``
-    re-derives the same account set in Python for the ``lots`` and ``gains``
-    reads, because those two models carry no status column of their own — a
-    row-level trust marker across the three derived investment models is a
-    separate design decision. Two implementations of one predicate drift, and
-    the load-bearing half is the exclusion nobody would guess: an
-    ``opening_bootstrap`` row is MoneyBin's own reconstruction of a pre-window
-    position, not a second observation, and must not count on either side.
-
-    Compared over the accounts ``dim_holdings`` can speak for. Its grain is
-    OPEN positions, so the Python set is legitimately the wider of the two —
-    that is why the gains surface reads the ledger rather than this view.
-
-    Reaches for the private helper deliberately: the claim under test is that
-    two *implementations* agree, and the fixture accounts carry no
-    ``core.dim_accounts`` rows, so the public reads cannot resolve them.
-    """
-    db = valuation_cases.db
-
-    holdings_rows = db.execute(
-        "SELECT account_id, valuation_status FROM core.dim_holdings"
-    ).fetchall()
-    sql_side = {str(r[0]) for r in holdings_rows if r[1] == "source_overlap"}
-    open_accounts = {str(r[0]) for r in holdings_rows}
-    python_side = InvestmentService(db)._source_overlap_accounts()  # pyright: ignore[reportPrivateUsage]  # the claim under test is that two implementations agree
-
-    # Preconditions: both sides really evaluated something, and the fixture
-    # holds accounts of each verdict — a green comparison of two empty sets
-    # would prove nothing.
-    assert _case_account("source_overlap") in sql_side
-    assert _case_account("bootstrap_only") in open_accounts
-    assert _case_account("plaid_only") in open_accounts
-
-    assert open_accounts & python_side == sql_side
+    assert row[0] == valuation_cases.held_published_at
