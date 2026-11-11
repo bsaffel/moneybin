@@ -11,9 +11,57 @@ from pathlib import Path
 
 import pytest
 
-from moneybin.mcp.remote.supervisor import ProfileOwnership, ProfileOwnershipError
+from moneybin.services.remote_access.supervisor import (
+    ProfileOwnership,
+    ProfileOwnershipError,
+)
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_child_environment_is_explicit_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool
+) -> None:
+    import json
+
+    from moneybin.mcp.remote.processes import OwnedProcess
+
+    monkeypatch.setenv("MONEYBIN_TEST_AMBIENT", "must-not-inherit")
+    environment = {"IDENTITY_SECRET": "literal-$value;keep"}
+    with ProfileOwnership(tmp_path / "alpha") as owner:
+        arguments = [
+            "-c",
+            "import json,os,pathlib; pathlib.Path('env').write_text(json.dumps({key:os.environ.get(key) for key in ('MONEYBIN_TEST_AMBIENT','IDENTITY_SECRET')}))",
+        ]
+        if explicit:
+            child = OwnedProcess.launch(
+                owner, Path(sys.executable), arguments, environment=environment
+            )
+        else:
+            child = OwnedProcess.launch(owner, Path(sys.executable), arguments)
+        assert child.process.wait(timeout=5) == 0
+        actual = json.loads((owner.state_dir / "env").read_text())
+        assert actual["MONEYBIN_TEST_AMBIENT"] is None
+        assert actual.get("IDENTITY_SECRET") == (
+            environment["IDENTITY_SECRET"] if explicit else None
+        )
+
+
+@pytest.mark.parametrize(
+    "environment", [{"bad=key": "x"}, {"key": "nul\x00value"}, {"": "value"}]
+)
+def test_child_rejects_invalid_environment_without_echoing_values(
+    tmp_path: Path, environment: dict[str, str]
+) -> None:
+    from moneybin.mcp.remote.processes import OwnedProcess, OwnedProcessError
+
+    with ProfileOwnership(tmp_path / "alpha") as owner:
+        with pytest.raises(OwnedProcessError, match="environment") as error:
+            OwnedProcess.launch(
+                owner, Path(sys.executable), ("-c", "pass"), environment=environment
+            )
+        assert "value" not in str(error.value)
 
 
 def test_child_runs_in_profile_with_literal_arguments(tmp_path: Path) -> None:
@@ -159,7 +207,7 @@ def test_owner_sigkill_does_not_release_surviving_child_lock(tmp_path: Path) -> 
     script = """
 import sys
 from pathlib import Path
-from moneybin.mcp.remote.supervisor import ProfileOwnership
+from moneybin.services.remote_access.supervisor import ProfileOwnership
 from moneybin.mcp.remote.processes import OwnedProcess
 owner = ProfileOwnership(Path(sys.argv[1]))
 child = OwnedProcess.launch(owner, Path(sys.executable),

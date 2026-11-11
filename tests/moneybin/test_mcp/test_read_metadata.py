@@ -17,7 +17,6 @@ from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.authority import RemoteAuthority, RemoteRequest
 from moneybin.mcp.remote.context import remote_request_scope
 from moneybin.mcp.remote.egress import RemoteEgressDeniedError, authorize_envelope
-from moneybin.mcp.remote.state import RemoteStateStore
 from moneybin.mcp.tools.accounts import accounts_coarse
 from moneybin.mcp.tools.transactions import transactions_coarse
 from moneybin.privacy.authorization import (
@@ -41,6 +40,7 @@ from moneybin.protocol.envelope import ResponseEnvelope
 from moneybin.protocol.pagination import encode_keyset_cursor
 from moneybin.services.account_service import AccountService
 from moneybin.services.categorization import CategorizationService
+from moneybin.services.remote_access.state import RemoteStateStore
 from moneybin.services.transaction_service import (
     OperationalTransactionResult,
     Transaction,

@@ -4,20 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import math
-import os
-import select
-import stat
 import time
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 
+from moneybin.mcp.remote.owner_liveness import (
+    HEARTBEAT_INTERVAL_SECONDS,
+    MAX_OWNER_AGE_SECONDS,
+    OwnerHeartbeatWriter,
+    OwnerLiveness,
+)
 from moneybin.mcp.remote.processes import OwnedProcess
-from moneybin.mcp.remote.supervisor import ProfileOwnership
+from moneybin.services.remote_access.supervisor import ProfileOwnership
 
-_MAX_RECORD_BYTES = 128
 _POLL_SECONDS = 0.02
-_MAX_OWNER_AGE_SECONDS = 3.0
 
 
 class SessionGuardianError(RuntimeError):
@@ -32,6 +34,20 @@ class ChildPlan:
     arguments: tuple[str, ...]
     healthy: Callable[[OwnedProcess], Awaitable[None]]
     cwd: Path | None = None
+    environment: Mapping[str, str] = field(default_factory=dict, repr=False)
+    pass_fds: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Retain a private immutable snapshot until the native child starts."""
+        object.__setattr__(
+            self, "environment", MappingProxyType(dict(self.environment))
+        )
+        descriptors = tuple(self.pass_fds)
+        if any(type(fd) is not int or fd < 3 for fd in descriptors) or len(
+            set(descriptors)
+        ) != len(descriptors):
+            raise ValueError("Explicit distinct child descriptors are required.")
+        object.__setattr__(self, "pass_fds", descriptors)
 
 
 class SessionGuardian:
@@ -40,7 +56,8 @@ class SessionGuardian:
     The owner transfers its ordinary pipe's read descriptor to this guardian.
     It must write ASCII ``heartbeat <time.monotonic()>\n`` records with strictly
     increasing timestamps, at intervals shorter than ``heartbeat_timeout``.
-    Only this guardian inherits the read end; children never inherit either end.
+    Only this guardian inherits the root read end; children inherit only their
+    explicit descriptors. An optional separate worker writer follows root health.
     EOF, incomplete/stale records, or any child death permanently close the
     deployment. This is intended to run separately from the stdio owner; launching
     that guardian and recovering after the guardian itself dies are separate work.
@@ -60,25 +77,22 @@ class SessionGuardian:
         invalidate: Callable[[], Awaitable[None]],
         ingress_probe: Callable[[], Awaitable[None]],
         owner_fd: int,
-        heartbeat_timeout: float = _MAX_OWNER_AGE_SECONDS,
-        probe_timeout: float = _MAX_OWNER_AGE_SECONDS,
+        worker_heartbeat: OwnerHeartbeatWriter | None = None,
+        heartbeat_timeout: float = MAX_OWNER_AGE_SECONDS,
+        probe_timeout: float = MAX_OWNER_AGE_SECONDS,
         stop_timeout: float = 5.0,
     ) -> None:
         """Use an already acquired private profile; consume the validated pipe."""
         for bound in (heartbeat_timeout, probe_timeout, stop_timeout):
             if not math.isfinite(bound) or bound <= 0:
                 raise ValueError("Finite positive supervision bounds required.")
-        if heartbeat_timeout > _MAX_OWNER_AGE_SECONDS:
-            raise ValueError("Owner liveness must expire within three seconds.")
-        if not stat.S_ISFIFO(os.fstat(owner_fd).st_mode):
-            raise ValueError("An ordinary owner-liveness pipe is required.")
-        os.set_blocking(owner_fd, False)
+        self._owner_liveness = OwnerLiveness(owner_fd, max_age=heartbeat_timeout)
+        self._worker_heartbeat = worker_heartbeat
         self._owner = owner
         self._private_plans = (*companions, backend)
         self._ingress = ingress
         self._invalidate = invalidate
         self._ingress_probe = ingress_probe
-        self._owner_fd = owner_fd
         self._heartbeat_timeout = heartbeat_timeout
         self._probe_timeout = probe_timeout
         self._stop_timeout = stop_timeout
@@ -90,8 +104,6 @@ class SessionGuardian:
         self._closed = asyncio.Event()
         self._running = False
         self._failure: SessionGuardianError | None = None
-        self._buffer = b""
-        self._last_stamp: float | None = None
 
     @property
     def children(self) -> tuple[OwnedProcess, ...]:
@@ -101,7 +113,7 @@ class SessionGuardian:
     @property
     def running(self) -> bool:
         """True only after all private and ingress checks pass."""
-        return self._running and self._shutdown is None
+        return self._running and self._shutdown is None and self._owner_liveness.alive
 
     @property
     def failure(self) -> SessionGuardianError | None:
@@ -116,13 +128,20 @@ class SessionGuardian:
         if self._shutdown is not None:
             raise SessionGuardianError("Remote session has ended.")
         self._check_children()
+        self._read_owner()
         child = OwnedProcess.launch(
-            self._owner, plan.executable, plan.arguments, cwd=plan.cwd
+            self._owner,
+            plan.executable,
+            plan.arguments,
+            cwd=plan.cwd,
+            environment=plan.environment,
+            pass_fds=plan.pass_fds,
         )
         self._children.append(child)
         async with asyncio.timeout(self._probe_timeout):
             await plan.healthy(child)
         self._check_children()
+        self._read_owner()
 
     async def start(self) -> None:
         """Prove owner and private backend health before starting public ingress."""
@@ -151,54 +170,41 @@ class SessionGuardian:
         finally:
             self._startup = None
 
-    def _read_owner(self) -> None:
-        if select.select([self._owner_fd], [], [], 0)[0]:
-            record = os.read(self._owner_fd, _MAX_RECORD_BYTES + 1)
-            if not record:
-                raise SessionGuardianError("Remote session owner disconnected.")
-            self._buffer += record
-            while b"\n" in self._buffer:
-                line, self._buffer = self._buffer.split(b"\n", 1)
-                if len(line) + 1 > _MAX_RECORD_BYTES:
-                    raise ValueError
-                kind, raw_stamp = line.split(b" ")
-                stamp = float(raw_stamp)
-                if (
-                    kind != b"heartbeat"
-                    or raw_stamp.strip() != raw_stamp
-                    or not math.isfinite(stamp)
-                    or not 0 <= time.monotonic() - stamp < self._heartbeat_timeout
-                    or (self._last_stamp is not None and stamp <= self._last_stamp)
-                ):
-                    raise ValueError
-                self._last_stamp = stamp
-                self._ready.set()
-            if len(self._buffer) >= _MAX_RECORD_BYTES:
-                raise ValueError
-        if (
-            self._last_stamp is not None
-            and time.monotonic() - self._last_stamp >= self._heartbeat_timeout
-        ):
-            raise SessionGuardianError("Remote session owner heartbeat expired.")
+    def _read_owner(self) -> bool:
+        ready = self._owner_liveness.poll()
+        if ready:
+            self._ready.set()
+        return ready
 
     async def _watch(self) -> None:
-        initial_deadline = time.monotonic() + self._heartbeat_timeout
+        next_heartbeat = 0.0
         try:
             while True:
-                self._read_owner()
+                ready = self._read_owner()
                 self._check_children()
-                if self._last_stamp is None and time.monotonic() >= initial_deadline:
-                    raise SessionGuardianError("Remote session owner is unavailable.")
+                now = time.monotonic()
+                if (
+                    ready
+                    and self._worker_heartbeat is not None
+                    and now >= next_heartbeat
+                ):
+                    self._owner_liveness.check()
+                    self._worker_heartbeat.write()
+                    # Leave scheduling room below the one-second emission bound.
+                    next_heartbeat = now + HEARTBEAT_INTERVAL_SECONDS / 2
                 await asyncio.sleep(_POLL_SECONDS)
         except asyncio.CancelledError:
+            await self.close()
             return
         except Exception:
             self._failure = SessionGuardianError("Remote session supervision failed.")
             await self.close()
 
     async def close(self) -> None:
-        """Invalidate first, stop ingress then private children, and release ownership."""
+        """Stop worker heartbeats, invalidate, then stop and reap private children."""
         if self._shutdown is None:
+            if self._worker_heartbeat is not None:
+                self._worker_heartbeat.close()
             current = asyncio.current_task()
             for task in (self._startup, self._watchdog):
                 if task is not None and task is not current and not task.done():
@@ -223,7 +229,7 @@ class SessionGuardian:
                     self._failure = SessionGuardianError("Remote child cleanup failed.")
             self._owner.close()
         finally:
-            os.close(self._owner_fd)
+            self._owner_liveness.close()
             self._closed.set()
 
     async def wait_closed(self) -> None:

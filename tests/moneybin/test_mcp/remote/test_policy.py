@@ -8,11 +8,11 @@ import pytest
 from pydantic import JsonValue
 
 from moneybin.mcp.remote.authority import RemoteAccessDeniedError, RemoteRequest
-from moneybin.mcp.remote.models import GrantApproval
-from moneybin.mcp.remote.state import RemoteGrant
 from moneybin.mcp.surface import STANDARD_TOOL_NAMES
 from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.privacy.taxonomy import DataClass
+from moneybin.services.remote_access.models import GrantApproval
+from moneybin.services.remote_access.state import RemoteGrant
 
 READ_CASES: list[tuple[str, dict[str, JsonValue], str]] = [
     ("reports", {}, "reports.read"),

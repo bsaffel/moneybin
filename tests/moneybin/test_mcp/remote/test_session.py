@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from moneybin.mcp.remote.processes import OwnedProcess
-from moneybin.mcp.remote.supervisor import ProfileOwnership
+from moneybin.services.remote_access.supervisor import ProfileOwnership
 
 if TYPE_CHECKING:
     from moneybin.mcp.remote.session import ChildPlan, SessionGuardian
@@ -161,6 +161,56 @@ async def test_backends_are_healthy_before_ingress_and_close_invalidates_first(
         assert all(child.process.returncode is not None for child in guardian.children)
         await guardian.close()
         assert _events(owner).count("invalidate") == 1
+
+
+async def test_child_plan_snapshots_and_passes_private_environment(
+    tmp_path: Path,
+) -> None:
+    from moneybin.mcp.remote.session import ChildPlan, SessionGuardian
+
+    with ProfileOwnership(tmp_path / "alpha") as owner:
+        environment = {"IDENTITY_SECRET": "synthetic-private-value"}
+
+        async def healthy(child: OwnedProcess) -> None:
+            while not (owner.state_dir / "environment").exists():
+                child.check_running()
+                await asyncio.sleep(0.005)
+
+        plan = ChildPlan(
+            executable=Path(sys.executable),
+            arguments=(
+                "-c",
+                "import os,pathlib,time; pathlib.Path('environment').write_text(os.environ['IDENTITY_SECRET']); time.sleep(60)",
+            ),
+            healthy=healthy,
+            environment=environment,
+        )
+        environment.clear()
+        assert "synthetic-private-value" not in repr(plan)
+        assert "environment=" not in repr(plan)
+        reader, writer = os.pipe()
+
+        async def no_op() -> None:
+            return
+
+        guardian = SessionGuardian(
+            owner=owner,
+            companions=(),
+            backend=plan,
+            ingress=_plan(owner, "ingress"),
+            invalidate=no_op,
+            ingress_probe=no_op,
+            owner_fd=reader,
+        )
+        try:
+            os.write(writer, f"heartbeat {time.monotonic()}\n".encode())
+            await guardian.start()
+            assert (
+                owner.state_dir / "environment"
+            ).read_text() == "synthetic-private-value"
+        finally:
+            await guardian.close()
+            os.close(writer)
 
 
 @pytest.mark.parametrize(
@@ -394,8 +444,8 @@ async def test_saved_ingress_validation_is_bounded_and_mismatch_rolls_back(
     tmp_path: Path, owner_pipe: tuple[int, int], change: str
 ) -> None:
     from moneybin.mcp.remote.ingress import TailscaleIngress
-    from moneybin.mcp.remote.models import ProfileDeployment
     from moneybin.mcp.remote.session import SessionGuardianError
+    from moneybin.services.remote_access.models import ProfileDeployment
 
     with ProfileOwnership(tmp_path / "alpha") as owner:
         plan = TailscaleIngress(
@@ -450,5 +500,412 @@ async def test_saved_ingress_validation_is_bounded_and_mismatch_rolls_back(
                 with pytest.raises(SessionGuardianError):
                     await guardian.start()
                 assert all(c.process.returncode is not None for c in guardian.children)
+        finally:
+            await guardian.close()
+
+
+async def test_fresh_owner_record_cannot_revive_session_after_blocked_startup(
+    tmp_path: Path, owner_pipe: tuple[int, int]
+) -> None:
+    from moneybin.mcp.remote.session import SessionGuardianError
+
+    async def blocked_readback() -> None:
+        time.sleep(0.55)
+        os.write(owner_pipe[1], f"heartbeat {time.monotonic()}\n".encode())
+
+    with ProfileOwnership(tmp_path / "alpha") as owner:
+        guardian = _guardian(
+            owner, owner_pipe[0], timeout=0.5, readback=blocked_readback
+        )
+        try:
+            with pytest.raises(SessionGuardianError):
+                await guardian.start()
+            assert not guardian.running
+            assert "invalidate" in _events(owner)
+            assert all(
+                child.process.returncode is not None for child in guardian.children
+            )
+        finally:
+            await guardian.close()
+
+
+@pytest.mark.parametrize(
+    "descriptors", [(True,), (-1,), (0,), (1,), (2,), (3, 3), (3.1,)]
+)
+def test_child_plan_rejects_ambiguous_or_duplicate_inheritance(
+    tmp_path: Path, descriptors: tuple[int, ...]
+) -> None:
+    from moneybin.mcp.remote.session import ChildPlan
+
+    async def healthy(child: OwnedProcess) -> None:
+        return
+
+    with pytest.raises(ValueError):
+        ChildPlan(
+            executable=Path(sys.executable),
+            arguments=(),
+            healthy=healthy,
+            pass_fds=descriptors,
+        )
+
+
+async def test_worker_heartbeat_starts_before_backend_health_and_only_worker_inherits(
+    tmp_path: Path, owner_pipe: tuple[int, int]
+) -> None:
+    from moneybin.mcp.remote.owner_liveness import OwnerHeartbeatWriter
+    from moneybin.mcp.remote.session import ChildPlan, SessionGuardian
+
+    worker_reader, worker_writer = os.pipe()
+    writer = OwnerHeartbeatWriter(worker_writer)
+    with ProfileOwnership(tmp_path / "alpha") as owner:
+
+        def plan(name: str, *, worker: bool) -> ChildPlan:
+            script = """
+import os,pathlib,sys,time
+name=sys.argv[1]
+fds=[int(value) for value in sys.argv[2:]]
+opened=[]
+for fd in fds:
+    try:
+        os.fstat(fd)
+        opened.append(fd)
+    except OSError:
+        pass
+pathlib.Path(name+'.fds').write_text(','.join(str(fd) for fd in opened))
+if name=='backend':
+    record=os.read(fds[0],128)
+    assert record.startswith(b'heartbeat ') and record.endswith(b'\\n')
+pathlib.Path(name+'.ready').touch()
+while True:
+    time.sleep(.02)
+"""
+
+            async def healthy(child: OwnedProcess) -> None:
+                while not (owner.state_dir / f"{name}.ready").exists():
+                    child.check_running()
+                    await asyncio.sleep(0.005)
+                assert not guardian.running
+
+            return ChildPlan(
+                executable=Path(sys.executable),
+                arguments=(
+                    "-c",
+                    script,
+                    name,
+                    str(worker_reader),
+                    str(worker_writer),
+                    str(owner_pipe[0]),
+                    str(owner_pipe[1]),
+                ),
+                healthy=healthy,
+                pass_fds=(worker_reader,) if worker else (),
+            )
+
+        async def no_op() -> None:
+            return
+
+        guardian = SessionGuardian(
+            owner=owner,
+            companions=(),
+            backend=plan("backend", worker=True),
+            ingress=plan("ingress", worker=False),
+            invalidate=no_op,
+            ingress_probe=no_op,
+            owner_fd=owner_pipe[0],
+            worker_heartbeat=writer,
+            stop_timeout=0.1,
+        )
+        try:
+            await guardian.start()
+            assert guardian.running
+            assert (owner.state_dir / "backend.fds").read_text() == str(worker_reader)
+            assert (owner.state_dir / "ingress.fds").read_text() == ""
+        finally:
+            await guardian.close()
+            os.close(worker_reader)
+        with pytest.raises(OSError):
+            os.fstat(worker_writer)
+
+
+@pytest.mark.parametrize("root_failure", ["eof", "stale", "malformed"])
+async def test_root_failure_closes_worker_pipe_before_invalidation(
+    tmp_path: Path, owner_pipe: tuple[int, int], root_failure: str
+) -> None:
+    from moneybin.mcp.remote.owner_liveness import (
+        OwnerHeartbeatWriter,
+        OwnerLiveness,
+        OwnerLivenessError,
+    )
+    from moneybin.mcp.remote.session import SessionGuardian
+
+    reader, writer_fd = os.pipe()
+    worker = OwnerLiveness(reader)
+    writer = OwnerHeartbeatWriter(writer_fd)
+    with ProfileOwnership(tmp_path / "alpha") as owner:
+        invalidated = asyncio.Event()
+
+        async def invalidate() -> None:
+            with pytest.raises(OSError):
+                os.fstat(writer_fd)
+            with pytest.raises(OwnerLivenessError):
+                worker.check()
+            invalidated.set()
+
+        async def no_op() -> None:
+            return
+
+        guardian = SessionGuardian(
+            owner=owner,
+            companions=(),
+            backend=_plan(owner, "backend"),
+            ingress=_plan(owner, "ingress"),
+            invalidate=invalidate,
+            ingress_probe=no_op,
+            owner_fd=owner_pipe[0],
+            heartbeat_timeout=0.3,
+            worker_heartbeat=writer,
+            stop_timeout=0.1,
+        )
+        try:
+            await guardian.start()
+            assert worker.alive
+            if root_failure == "eof":
+                os.close(owner_pipe[1])
+            elif root_failure == "malformed":
+                os.write(owner_pipe[1], b"malformed\n")
+            await asyncio.wait_for(guardian.wait_closed(), 1)
+            assert invalidated.is_set()
+            assert guardian.failure is not None
+            assert not worker.alive
+            assert all(
+                child.process.returncode is not None for child in guardian.children
+            )
+        finally:
+            await guardian.close()
+            worker.close()
+
+
+async def test_cancelled_startup_closes_worker_writer_before_invalidation(
+    tmp_path: Path, owner_pipe: tuple[int, int]
+) -> None:
+    from moneybin.mcp.remote.owner_liveness import OwnerHeartbeatWriter, OwnerLiveness
+    from moneybin.mcp.remote.session import ChildPlan, SessionGuardian
+
+    reader, writer_fd = os.pipe()
+    worker = OwnerLiveness(reader)
+    writer = OwnerHeartbeatWriter(writer_fd)
+    with ProfileOwnership(tmp_path / "alpha") as owner:
+        entered = asyncio.Event()
+        invalidated = asyncio.Event()
+
+        async def hung(child: OwnedProcess) -> None:
+            await _plan(owner, "backend").healthy(child)
+            assert worker.alive
+            entered.set()
+            await asyncio.Event().wait()
+
+        async def invalidate() -> None:
+            with pytest.raises(OSError):
+                os.fstat(writer_fd)
+            invalidated.set()
+
+        async def no_op() -> None:
+            return
+
+        backend = _plan(owner, "backend")
+        guardian = SessionGuardian(
+            owner=owner,
+            companions=(),
+            backend=ChildPlan(
+                executable=backend.executable, arguments=backend.arguments, healthy=hung
+            ),
+            ingress=_plan(owner, "ingress"),
+            invalidate=invalidate,
+            ingress_probe=no_op,
+            owner_fd=owner_pipe[0],
+            worker_heartbeat=writer,
+            stop_timeout=0.1,
+        )
+        task = asyncio.create_task(guardian.start())
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 1)
+            assert invalidated.is_set()
+            assert not worker.alive
+            assert not (owner.state_dir / "ingress.ready").exists()
+        finally:
+            await guardian.close()
+            worker.close()
+
+
+async def test_worker_writer_waits_for_root_and_renews_only_while_root_is_live(
+    tmp_path: Path,
+) -> None:
+    from moneybin.mcp.remote.owner_liveness import OwnerHeartbeatWriter
+    from moneybin.mcp.remote.session import SessionGuardian
+
+    root_reader, root_writer = os.pipe()
+    worker_reader, worker_writer = os.pipe()
+    os.set_blocking(worker_reader, False)
+    writer = OwnerHeartbeatWriter(worker_writer)
+    with ProfileOwnership(tmp_path / "alpha") as owner:
+
+        async def no_op() -> None:
+            return
+
+        guardian = SessionGuardian(
+            owner=owner,
+            companions=(),
+            backend=_plan(owner, "backend"),
+            ingress=_plan(owner, "ingress"),
+            invalidate=no_op,
+            ingress_probe=no_op,
+            owner_fd=root_reader,
+            worker_heartbeat=writer,
+            stop_timeout=0.1,
+        )
+        start = asyncio.create_task(guardian.start())
+
+        async def root_heartbeats() -> None:
+            while True:
+                os.write(root_writer, f"heartbeat {time.monotonic()}\n".encode())
+                await asyncio.sleep(0.1)
+
+        producer: asyncio.Task[None] | None = None
+        try:
+            await asyncio.sleep(0.04)
+            with pytest.raises(BlockingIOError):
+                os.read(worker_reader, 4096)
+            assert not guardian.children
+            producer = asyncio.create_task(root_heartbeats())
+            await asyncio.wait_for(start, 1)
+            initial = os.read(worker_reader, 4096).splitlines()
+            assert len(initial) == 1
+            async with asyncio.timeout(1.2):
+                while True:
+                    try:
+                        renewal = os.read(worker_reader, 4096).splitlines()
+                        break
+                    except BlockingIOError:
+                        await asyncio.sleep(0.01)
+            assert len(renewal) == 1
+            assert float(renewal[0].split()[1]) > float(initial[0].split()[1])
+            await guardian.close()
+            assert os.read(worker_reader, 4096) == b""
+        finally:
+            if producer is not None:
+                producer.cancel()
+                with suppress(asyncio.CancelledError):
+                    await producer
+            await guardian.close()
+            os.close(root_writer)
+            os.close(worker_reader)
+
+
+async def test_slow_child_check_cannot_emit_heartbeat_after_root_expiry(
+    tmp_path: Path, owner_pipe: tuple[int, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from moneybin.mcp.remote.owner_liveness import OwnerHeartbeatWriter
+    from moneybin.mcp.remote.session import SessionGuardian, SessionGuardianError
+
+    worker_reader, worker_writer = os.pipe()
+    writer = OwnerHeartbeatWriter(worker_writer)
+    with ProfileOwnership(tmp_path / "alpha") as owner:
+        observed: list[bytes] = []
+
+        async def invalidate() -> None:
+            observed.append(os.read(worker_reader, 4096))
+
+        async def no_op() -> None:
+            return
+
+        guardian = SessionGuardian(
+            owner=owner,
+            companions=(),
+            backend=_plan(owner, "backend"),
+            ingress=_plan(owner, "ingress"),
+            invalidate=invalidate,
+            ingress_probe=no_op,
+            owner_fd=owner_pipe[0],
+            heartbeat_timeout=0.2,
+            worker_heartbeat=writer,
+            stop_timeout=0.1,
+        )
+        # Stall the real monitor boundary without replacing its child checks.
+        actual_check = guardian._check_children  # pyright: ignore[reportPrivateUsage]
+        delayed = False
+
+        def delayed_check() -> None:
+            nonlocal delayed
+            actual_check()
+            if not delayed:
+                delayed = True
+                time.sleep(0.25)
+
+        monkeypatch.setattr(guardian, "_check_children", delayed_check)
+        try:
+            with pytest.raises(SessionGuardianError):
+                await asyncio.wait_for(guardian.start(), 1)
+            assert observed == [b""]
+        finally:
+            await guardian.close()
+            os.close(worker_reader)
+
+
+@pytest.mark.parametrize("owner_failure", ["expired", "eof"])
+async def test_owner_loss_during_backend_health_never_launches_ingress(
+    tmp_path: Path,
+    owner_pipe: tuple[int, int],
+    owner_failure: str,
+) -> None:
+    from moneybin.mcp.remote.session import (
+        ChildPlan,
+        SessionGuardian,
+        SessionGuardianError,
+    )
+
+    with ProfileOwnership(tmp_path / "alpha") as owner:
+        backend = _plan(owner, "backend")
+
+        async def healthy(child: OwnedProcess) -> None:
+            await backend.healthy(child)
+            # Deliberately block the guardian loop: the watchdog cannot run
+            # between this health callback and the next child launch.
+            if owner_failure == "expired":
+                time.sleep(0.3)
+            else:
+                os.close(owner_pipe[1])
+
+        async def invalidate() -> None:
+            _record(owner, "invalidate")
+
+        async def ingress_probe() -> None:
+            return None
+
+        guardian = SessionGuardian(
+            owner=owner,
+            companions=(),
+            backend=ChildPlan(
+                executable=backend.executable,
+                arguments=backend.arguments,
+                healthy=healthy,
+            ),
+            ingress=_plan(owner, "ingress"),
+            invalidate=invalidate,
+            ingress_probe=ingress_probe,
+            owner_fd=owner_pipe[0],
+            heartbeat_timeout=0.2,
+            probe_timeout=1,
+            stop_timeout=0.1,
+        )
+        try:
+            with pytest.raises(SessionGuardianError):
+                await guardian.start()
+            assert len(guardian.children) == 1
+            assert all(
+                child.process.returncode is not None for child in guardian.children
+            )
         finally:
             await guardian.close()

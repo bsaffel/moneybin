@@ -79,10 +79,11 @@ MCP server runtime configuration.
 | `MONEYBIN_MCP__REMOTE__MAX_RESULT_BYTES` | int (> 0, ≤ 4194304) | `4194304` | Maximum complete serialized result size in bytes before release. |
 | `MONEYBIN_MCP__REMOTE__PROTECTED_REQUESTS_PER_MINUTE` | int (> 0, ≤ 60) | `60` | Protected operation rate limit per minute per connection grant. |
 | `MONEYBIN_MCP__REMOTE__PROTECTED_BURST` | int (> 0, ≤ 10) | `10` | Maximum protected operation burst per connection grant. |
+| `MONEYBIN_MCP__REMOTE__MAX_HTTP_CONCURRENCY` | int (> 0, ≤ 8) | `8` | Maximum admitted HTTP requests, including body parsing and authentication, held through final send; not a cap on pre-header connections. |
 | `MONEYBIN_MCP__REMOTE__MAX_CONCURRENT_OPERATIONS` | int (> 0, ≤ 4) | `4` | Maximum concurrent protected operations per profile. |
 | `MONEYBIN_MCP__REMOTE__ANONYMOUS_REQUESTS_PER_MINUTE` | int (> 0, ≤ 20) | `20` | Anonymous authentication and registration rate limit per minute per profile. |
 | `MONEYBIN_MCP__REMOTE__ANONYMOUS_BURST` | int (> 0, ≤ 5) | `5` | Maximum anonymous authentication and registration burst per profile. |
-| `MONEYBIN_MCP__REMOTE__SEND_TIMEOUT_SECONDS` | float (> 0, ≤ 5) | `5` | Deadline in seconds for a protected ASGI send to complete. |
+| `MONEYBIN_MCP__REMOTE__SEND_TIMEOUT_SECONDS` | float (> 0, ≤ 5) | `5` | Deadline in seconds for a protected or refused HTTP send to complete. |
 | `MONEYBIN_MCP__REMOTE__HEARTBEAT_SECONDS` | float (> 0, ≤ 1) | `1` | Session owner heartbeat interval in seconds. |
 | `MONEYBIN_MCP__REMOTE__HEARTBEAT_MAX_AGE_SECONDS` | float (> 0, ≤ 3) | `3` | Maximum heartbeat age in seconds before remote authority is denied. |
 | `MONEYBIN_MCP__REMOTE__STOP_GRACE_SECONDS` | float (> 0, ≤ 5) | `5` | Owned companion shutdown grace in seconds before forced termination. |

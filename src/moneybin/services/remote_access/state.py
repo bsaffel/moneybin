@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import secrets as random_secrets
+import stat
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -19,8 +21,6 @@ from key_value.aio.wrappers.encryption.fernet import FernetEncryptionWrapper
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from moneybin.config import MAX_REMOTE_GRANT_SECONDS
-from moneybin.mcp.remote.models import GrantApproval, ProfileDeployment
-from moneybin.mcp.remote.supervisor import ProfileOwnership
 from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.secrets import (
     REMOTE_MCP_AUTHORITY_ANCHOR_KEY,
@@ -29,6 +29,11 @@ from moneybin.secrets import (
     SecretNotFoundError,
     SecretStore,
     SecretUnavailableError,
+)
+from moneybin.services.remote_access.models import GrantApproval, ProfileDeployment
+from moneybin.services.remote_access.supervisor import (
+    ProfileOwnership,
+    open_state_directory,
 )
 
 _AUTHORITY_KEY = "authority"
@@ -156,13 +161,14 @@ class RemoteStateStore:
             if ownership is not None:
                 if ownership.state_dir != deployment.state_dir:
                     raise RemoteStateError(_ERROR)
-                ownership.assert_bootstrap_empty()
-            elif deployment.state_dir.exists() and any(deployment.state_dir.iterdir()):
-                raise RemoteStateError(_ERROR)
+                ownership.assert_authority_bootstrap()
+            cls._check_authority_directory(
+                deployment, initialize=True, owned=ownership is not None
+            )
             key = Fernet.generate_key().decode("ascii")
             secrets.set_key(REMOTE_MCP_STORAGE_KEY, key)
             secrets.set_key(REMOTE_MCP_SIGNING_KEY, random_secrets.token_urlsafe(32))
-            store = cls._build(deployment, secrets, max_size_bytes, key, create=True)
+            store = cls._build(deployment, secrets, max_size_bytes, key)
             try:
                 await store._commit(
                     _AuthorityDocument(
@@ -189,7 +195,8 @@ class RemoteStateStore:
             key = deployment.get_secret(secrets, REMOTE_MCP_STORAGE_KEY)
             deployment.get_secret(secrets, REMOTE_MCP_SIGNING_KEY)
             deployment.get_secret(secrets, REMOTE_MCP_AUTHORITY_ANCHOR_KEY)
-            store = cls._build(deployment, secrets, max_size_bytes, key, create=False)
+            cls._check_authority_directory(deployment, initialize=False)
+            store = cls._build(deployment, secrets, max_size_bytes, key)
             try:
                 await store._load()
             except Exception:
@@ -199,6 +206,50 @@ class RemoteStateStore:
         except Exception:  # secure store and disk backends vary
             raise RemoteStateError(_ERROR) from None
 
+    @staticmethod
+    def _check_authority_directory(
+        deployment: ProfileDeployment, *, initialize: bool, owned: bool = False
+    ) -> None:
+        root = open_state_directory(deployment.state_dir, create=initialize)
+        try:
+            if initialize and not owned and set(os.listdir(root)) - {"authority"}:
+                raise RemoteStateError(_ERROR)
+            if initialize:
+                try:
+                    os.mkdir("authority", mode=0o700, dir_fd=root)
+                except FileExistsError:
+                    pass
+            descriptor = os.open(
+                "authority",
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                dir_fd=root,
+            )
+            try:
+                info = os.fstat(descriptor)
+                named = os.stat("authority", dir_fd=root, follow_symlinks=False)
+                if (
+                    info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o700
+                    or (info.st_dev, info.st_ino) != (named.st_dev, named.st_ino)
+                    or (initialize and os.listdir(descriptor))
+                ):
+                    raise RemoteStateError(_ERROR)
+                if not initialize:
+                    # DiskStore otherwise creates cache.db even with auto_create=False.
+                    cache = os.stat(
+                        "cache.db", dir_fd=descriptor, follow_symlinks=False
+                    )
+                    if (
+                        not stat.S_ISREG(cache.st_mode)
+                        or cache.st_uid != os.geteuid()
+                        or cache.st_nlink != 1
+                    ):
+                        raise RemoteStateError(_ERROR)
+            finally:
+                os.close(descriptor)
+        finally:
+            os.close(root)
+
     @classmethod
     def _build(
         cls,
@@ -206,14 +257,12 @@ class RemoteStateStore:
         secrets: SecretStore,
         limit: int,
         key: str,
-        *,
-        create: bool,
     ) -> RemoteStateStore:
         if isinstance(limit, bool) or limit <= 0:
             raise RemoteStateError(_ERROR)
         fernet = Fernet(key.encode("ascii"))
         disk = DiskStore(
-            directory=deployment.state_dir, max_size=limit, auto_create=create
+            directory=deployment.authority_dir, max_size=limit, auto_create=False
         )
         return cls(
             deployment,
@@ -321,6 +370,46 @@ class RemoteStateStore:
                 ),
                 None,
             )
+
+    async def get_grant_record(
+        self, connection: VerifiedConnection
+    ) -> RemoteGrant | None:
+        """Inspect the latest record including inactive terms; never auth admission."""
+        async with self._lock:
+            document = await self._load()
+            return next(
+                (
+                    grant
+                    for grant in reversed(document.grants)
+                    if grant.approval.connection == connection
+                ),
+                None,
+            )
+
+    async def _connection_entries(
+        self, *, limit: int, after: str | None
+    ) -> tuple[tuple[str, ManagedEntry], ...]:
+        """Read a bounded internal slice of verified OAuth bindings only."""
+        if not 1 <= limit <= 6:
+            raise RemoteStateError(_ERROR)
+        async with self._lock:
+            document = await self._load()
+            records = sorted(
+                (
+                    record
+                    for record in document.oauth_records
+                    if record.collection == "moneybin-remote-connections"
+                    and not record.managed_entry().is_expired
+                ),
+                key=lambda record: record.key,
+            )
+            if after is not None and not any(record.key == after for record in records):
+                raise RemoteStateError(_ERROR)
+            return tuple(
+                (record.key, record.managed_entry())
+                for record in records
+                if after is None or record.key > after
+            )[:limit]
 
     async def put_grant(self, approval: GrantApproval) -> RemoteGrant:
         """Persist one current approval only after durable encrypted readback."""

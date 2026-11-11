@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import subprocess  # noqa: S404  # fixed synthetic child programs, no shell
 import sys
@@ -11,14 +12,17 @@ from pathlib import Path
 
 import pytest
 
-from moneybin.mcp.remote.supervisor import ProfileOwnership, ProfileOwnershipError
+from moneybin.services.remote_access.supervisor import (
+    ProfileOwnership,
+    ProfileOwnershipError,
+)
 
 pytestmark = pytest.mark.unit
 
 _HOLD = """
 import sys
 from pathlib import Path
-from moneybin.mcp.remote.supervisor import ProfileOwnership
+from moneybin.services.remote_access.supervisor import ProfileOwnership
 with ProfileOwnership(Path(sys.argv[1])):
     print('owned', flush=True)
     sys.stdin.readline()
@@ -189,17 +193,40 @@ def test_unsafe_lock_files_are_rejected(tmp_path: Path, kind: str) -> None:
     assert target.read_text() == "unrelated"
 
 
-def test_lock_file_is_not_truncated_or_unlinked(tmp_path: Path) -> None:
+def test_lock_inode_is_retained_and_only_exclusive_owner_updates_generation(
+    tmp_path: Path,
+) -> None:
     state = tmp_path / "alpha"
     state.mkdir(mode=0o700)
     lock = state / "ownership.lock"
-    lock.write_text("retained lock inode")
+    previous = "retained lock inode with prior metadata longer than the generation"
+    lock.write_text(previous)
     lock.chmod(0o600)
     inode = lock.stat().st_ino
-    with ProfileOwnership(state):
-        assert lock.read_text() == "retained lock inode"
+    descriptor = os.open(lock, os.O_RDWR)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(ProfileOwnershipError):
+            ProfileOwnership(state)
+        assert lock.read_text() == previous
+        assert lock.stat().st_ino == inode
+    finally:
+        os.close(descriptor)
+    with ProfileOwnership(state) as first:
+        first_record = first.generation.encode("ascii") + b"\n"
+        assert lock.read_bytes() == first_record
+        assert lock.stat().st_ino == inode
+        with pytest.raises(ProfileOwnershipError):
+            ProfileOwnership(state)
+        assert lock.read_bytes() == first_record
+        assert lock.stat().st_ino == inode
     assert lock.stat().st_ino == inode
-    assert lock.read_text() == "retained lock inode"
+    assert lock.read_bytes() == first_record
+    with ProfileOwnership(state) as second:
+        assert second.generation != first.generation
+        assert lock.read_bytes() == second.generation.encode("ascii") + b"\n"
+        assert lock.stat().st_ino == inode
+    assert lock.stat().st_ino == inode
 
 
 def test_release_requires_owned_children_to_be_reaped(tmp_path: Path) -> None:
@@ -339,7 +366,7 @@ def test_replaced_lock_file_invalidates_owner_operations(tmp_path: Path) -> None
 
 
 def test_operator_socket_validation_does_not_claim_or_mutate(tmp_path: Path) -> None:
-    from moneybin.mcp.remote.supervisor import validate_control_socket
+    from moneybin.services.remote_access.supervisor import validate_control_socket
 
     with ProfileOwnership(tmp_path / "alpha") as owner:
         path = owner.backend_path("control.sock")
@@ -354,7 +381,7 @@ def test_operator_socket_validation_does_not_claim_or_mutate(tmp_path: Path) -> 
 def test_operator_socket_validation_rejects_non_socket(
     tmp_path: Path, kind: str
 ) -> None:
-    from moneybin.mcp.remote.supervisor import validate_control_socket
+    from moneybin.services.remote_access.supervisor import validate_control_socket
 
     state = tmp_path / "alpha"
     state.mkdir(mode=0o700)
@@ -368,7 +395,7 @@ def test_operator_socket_validation_rejects_non_socket(
 
 
 def test_read_only_state_validation_does_not_create_directory(tmp_path: Path) -> None:
-    from moneybin.mcp.remote.supervisor import validate_state_directory
+    from moneybin.services.remote_access.supervisor import validate_state_directory
 
     state = tmp_path / "alpha"
     with pytest.raises(ProfileOwnershipError):
@@ -380,10 +407,260 @@ def test_read_only_state_validation_does_not_create_directory(tmp_path: Path) ->
 
 
 def test_read_only_state_validation_rejects_unsafe_directory(tmp_path: Path) -> None:
-    from moneybin.mcp.remote.supervisor import validate_state_directory
+    from moneybin.services.remote_access.supervisor import validate_state_directory
 
     state = tmp_path / "alpha"
     state.mkdir(mode=0o755)
     state.chmod(0o755)
     with pytest.raises(ProfileOwnershipError):
         validate_state_directory(state)
+
+
+def test_borrowed_close_preserves_primary_runtime_and_socket(tmp_path: Path) -> None:
+    with ProfileOwnership(tmp_path / "alpha") as primary:
+        path = primary.endpoint_path("identity.sock")
+        bind_socket(path.parent, path.name)
+        primary.record_socket(path)
+        borrowed = ProfileOwnership.borrow(
+            primary.state_dir,
+            generation=primary.generation,
+            lock_fd=primary.duplicate_lock_fd(),
+        )
+        borrowed.record_socket(path)
+        assert (
+            borrowed.endpoint_path("worker.sock") == primary.runtime_dir / "worker.sock"
+        )
+        borrowed.close()
+        assert path.is_socket()
+        assert primary.runtime_dir.is_dir()
+        with pytest.raises(ProfileOwnershipError):
+            ProfileOwnership(primary.state_dir)
+    assert not path.exists()
+
+
+def test_borrow_rejects_existing_runtime_from_an_older_generation(
+    tmp_path: Path,
+) -> None:
+    with ProfileOwnership(tmp_path / "alpha") as primary:
+        stale_generation = "b" * 32
+        (primary.state_dir / f"runtime-{stale_generation}").mkdir(mode=0o700)
+        with pytest.raises(ProfileOwnershipError):
+            ProfileOwnership.borrow(
+                primary.state_dir,
+                generation=stale_generation,
+                lock_fd=primary.duplicate_lock_fd(),
+            )
+
+
+@pytest.mark.parametrize("record", [b"", b"b" * 32 + b"\n", b"x" * 100, b"\x00"])
+def test_borrow_rejects_corrupted_generation_record(
+    tmp_path: Path, record: bytes
+) -> None:
+    with ProfileOwnership(tmp_path / "alpha") as primary:
+        (primary.state_dir / "ownership.lock").write_bytes(record)
+        with pytest.raises(ProfileOwnershipError):
+            ProfileOwnership.borrow(
+                primary.state_dir,
+                generation=primary.generation,
+                lock_fd=primary.duplicate_lock_fd(),
+            )
+
+
+def test_generation_record_preserves_shared_descriptor_offset_and_lock_inode(
+    tmp_path: Path,
+) -> None:
+    with ProfileOwnership(tmp_path / "alpha") as primary:
+        lock = primary.state_dir / "ownership.lock"
+        inode = lock.stat().st_ino
+        assert lock.read_bytes() == primary.generation.encode("ascii") + b"\n"
+        descriptor = primary.duplicate_lock_fd()
+        os.lseek(descriptor, 7, os.SEEK_SET)
+        borrowed = ProfileOwnership.borrow(
+            primary.state_dir, generation=primary.generation, lock_fd=descriptor
+        )
+        assert os.lseek(descriptor, 0, os.SEEK_CUR) == 7
+        borrowed.close()
+        assert lock.stat().st_ino == inode
+
+
+@pytest.mark.parametrize("operation", ["pwrite", "short_write", "ftruncate", "fsync"])
+def test_generation_write_failure_releases_lock_and_refuses_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    def fail(*_: object) -> int:
+        if operation == "short_write":
+            return 1
+        raise OSError("synthetic disk failure")
+
+    state = tmp_path / "alpha"
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "pwrite" if operation == "short_write" else operation, fail)
+        with pytest.raises(ProfileOwnershipError):
+            ProfileOwnership(state)
+        assert not list(state.glob("runtime-*"))
+        assert {path.name for path in state.iterdir()} == {"ownership.lock"}
+        descriptor = os.open(state / "ownership.lock", os.O_RDWR)
+        generation = (state / "ownership.lock").read_text().strip() or "a" * 32
+        with pytest.raises(ProfileOwnershipError):
+            ProfileOwnership.borrow(state, generation=generation, lock_fd=descriptor)
+        with pytest.raises(OSError):
+            os.fstat(descriptor)
+    with ProfileOwnership(state):
+        pass
+
+
+def test_authority_bootstrap_admits_only_known_private_provider_directories(
+    tmp_path: Path,
+) -> None:
+    with ProfileOwnership(tmp_path / "alpha") as owner:
+        owner.assert_authority_bootstrap()
+        for name in ("tailscale", "identity-data", "authority"):
+            (owner.state_dir / name).mkdir(mode=0o700)
+        (owner.state_dir / "tailscale" / "tailscaled.state").write_text("synthetic")
+        (owner.state_dir / "identity-data" / "identity.db").write_text("synthetic")
+        owner.assert_authority_bootstrap()
+        with pytest.raises(ProfileOwnershipError):
+            owner.assert_bootstrap_empty()
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["unknown", "legacy", "symlink", "mode", "authority", "runtime", "socket", "lock"],
+)
+def test_authority_bootstrap_rejects_unsafe_or_occupied_namespaces(
+    tmp_path: Path, kind: str
+) -> None:
+    with ProfileOwnership(tmp_path / "alpha") as owner:
+        if kind == "unknown":
+            (owner.state_dir / "config.json").write_text("synthetic")
+        elif kind == "legacy":
+            (owner.state_dir / "cache.db").touch()
+        elif kind == "symlink":
+            (owner.state_dir / "tailscale").symlink_to(
+                owner.runtime_dir, target_is_directory=True
+            )
+        elif kind == "mode":
+            (owner.state_dir / "identity-data").mkdir(mode=0o755)
+            (owner.state_dir / "identity-data").chmod(0o755)
+        elif kind == "authority":
+            directory = owner.state_dir / "authority"
+            directory.mkdir(mode=0o700)
+            (directory / "cache.db").touch()
+        elif kind == "runtime":
+            (owner.runtime_dir / "unknown").touch()
+        elif kind == "socket":
+            path = owner.backend_path("control.sock")
+            bind_socket(path.parent, path.name)
+            owner.record_socket(path)
+        else:
+            lock = owner.state_dir / "ownership.lock"
+            lock.rename(lock.with_name("retired.lock"))
+            lock.touch(mode=0o600)
+        with pytest.raises(ProfileOwnershipError):
+            owner.assert_authority_bootstrap()
+
+
+def test_authority_bootstrap_rejects_live_registered_children(tmp_path: Path) -> None:
+    from moneybin.mcp.remote.processes import OwnedProcess
+
+    with ProfileOwnership(tmp_path / "alpha") as owner:
+        child = OwnedProcess.launch(
+            owner, Path(sys.executable), ("-c", "import time;time.sleep(60)")
+        )
+        try:
+            with pytest.raises(ProfileOwnershipError):
+                owner.assert_authority_bootstrap()
+        finally:
+            child.stop(timeout=0.1)
+        owner.assert_authority_bootstrap()
+
+
+@pytest.mark.parametrize(
+    "kind", ["closed", "reopened", "profile", "generation", "unlocked"]
+)
+def test_borrow_rejects_forged_or_mismatched_capability(
+    tmp_path: Path, kind: str
+) -> None:
+    with ProfileOwnership(tmp_path / "alpha") as primary:
+        descriptor = primary.duplicate_lock_fd()
+        state, generation = primary.state_dir, primary.generation
+        if kind == "closed":
+            os.close(descriptor)
+        elif kind in {"reopened", "unlocked"}:
+            os.close(descriptor)
+            if kind == "unlocked":
+                primary.close()
+                # Keep an otherwise valid runtime so rejection proves that a
+                # fresh lock acquisition cannot manufacture inherited authority.
+                primary.runtime_dir.mkdir(mode=0o700)
+            descriptor = os.open(state / "ownership.lock", os.O_RDWR)
+        elif kind == "profile":
+            state = tmp_path / "beta"
+            state.mkdir(mode=0o700)
+        else:
+            generation = "b" * 32
+        with pytest.raises(ProfileOwnershipError):
+            ProfileOwnership.borrow(state, generation=generation, lock_fd=descriptor)
+        # Failed adoption consumes its descriptor as well.
+        with pytest.raises(OSError):
+            os.fstat(descriptor)
+
+
+def test_subprocess_borrow_holds_lock_after_original_owner_exit(tmp_path: Path) -> None:
+    state = tmp_path / "alpha"
+    worker = """
+import os,sys
+from pathlib import Path
+from moneybin.services.remote_access.supervisor import ProfileOwnership
+state=Path(sys.argv[1])
+owner=ProfileOwnership.borrow(state,generation=sys.argv[2],lock_fd=int(sys.argv[3]))
+(state/'ready').touch()
+print(os.getpid(),flush=True)
+sys.stdin.readline()
+owner.close()
+(state/'closed').touch()
+"""
+    script = """
+import os,subprocess,sys,time
+from pathlib import Path
+from moneybin.services.remote_access.supervisor import ProfileOwnership
+owner=ProfileOwnership(Path(sys.argv[1]))
+fd=owner.duplicate_lock_fd()
+child=subprocess.Popen([sys.executable,'-c',sys.argv[2],str(owner.state_dir),owner.generation,str(fd)],pass_fds=(fd,))
+while not (owner.state_dir/'ready').exists():
+    if child.poll() is not None:
+        sys.exit(child.returncode)
+    time.sleep(.01)
+os._exit(0)
+"""
+    original = subprocess.Popen(  # noqa: S603  # fixed synthetic ownership handoff
+        [sys.executable, "-c", script, str(state), worker],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    worker_pid: int | None = None
+    try:
+        assert original.stdout is not None and original.stdin is not None
+        worker_pid = int(original.stdout.readline())
+        assert original.wait(timeout=5) == 0
+        with pytest.raises(ProfileOwnershipError):
+            ProfileOwnership(state)
+        runtime = list(state.glob("runtime-*"))
+        original.stdin.write("close\n")
+        original.stdin.flush()
+        assert original.stdout.read() == ""
+        assert (state / "closed").exists()
+        assert len(runtime) == 1 and runtime[0].is_dir()
+        with ProfileOwnership(state):
+            pass
+        worker_pid = None
+    finally:
+        if original.poll() is None:
+            original.kill()
+        if worker_pid is not None:
+            import signal
+
+            os.kill(worker_pid, signal.SIGKILL)
+        original.communicate(timeout=5)

@@ -27,7 +27,6 @@ from moneybin.mcp.confirmation import (
 from moneybin.mcp.remote.authority import RemoteAccessDeniedError, RemoteAuthority
 from moneybin.mcp.remote.context import remote_request_scope
 from moneybin.mcp.remote.egress import authorize_envelope
-from moneybin.mcp.remote.state import RemoteStateStore
 from moneybin.mcp.tools.taxonomy import (
     _taxonomy_binding,  # pyright: ignore[reportPrivateUsage]  # exercise actual taxonomy binding
     taxonomy_set_coarse,
@@ -42,6 +41,7 @@ from moneybin.services.categorization import (
     CategoryStateTarget,
     TaxonomyTargetPlan,
 )
+from moneybin.services.remote_access.state import RemoteStateStore
 from tests.moneybin.db_helpers import create_core_tables
 from tests.moneybin.test_mcp.remote.test_state import (
     MemorySecrets,

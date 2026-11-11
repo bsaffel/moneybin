@@ -13,10 +13,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from moneybin.config import MAX_REMOTE_UNLOCK_LEASE_SECONDS, RemoteMCPConfig
-from moneybin.mcp.remote.models import GrantApproval, ProfileDeployment
-from moneybin.mcp.remote.observability import record_denial, record_revocation
-from moneybin.mcp.remote.state import RemoteGrant, RemoteStateStore
+from moneybin.mcp.remote.observability import (
+    record_approval,
+    record_denial,
+    record_owner_decision,
+    record_revocation,
+)
 from moneybin.privacy.authorization import VerifiedConnection
+from moneybin.services.remote_access.models import GrantApproval, ProfileDeployment
+from moneybin.services.remote_access.state import RemoteGrant, RemoteStateStore
 from moneybin.services.request_lifetime import RequestLifetime
 
 _MAX_DENIED_CONNECTIONS = 1000
@@ -24,6 +29,14 @@ _MAX_DENIED_CONNECTIONS = 1000
 
 class RemoteAccessDeniedError(RuntimeError):
     """Remote authority is absent, expired or invalidated."""
+
+
+@dataclass(frozen=True)
+class UnlockIntent:
+    """An explicit owner action pinned to one live authority and lifecycle."""
+
+    owner: object = field(repr=False)
+    revision: int
 
 
 @dataclass(frozen=True, eq=False)
@@ -46,12 +59,15 @@ class RemoteAuthority:
         *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         monotonic: Callable[[], float] = time.monotonic,
+        session_healthy: Callable[[], bool] | None = None,
     ) -> None:
         """Start locked with no inherited monitor, lease or request authority."""
         self._state = state
         self._config = config
         self._now = now
         self._monotonic = monotonic
+        self._session_healthy = session_healthy
+        self._session_failed = False
         self._mutex = threading.RLock()
         self._administration = asyncio.Lock()
         self._heartbeat: float | None = None
@@ -66,6 +82,7 @@ class RemoteAuthority:
         self._capacity_failed = False
         self._storage_failed = False
         self._draining = 0
+        self._unlock_revision = 0
 
     @property
     def deployment(self) -> ProfileDeployment:
@@ -73,12 +90,26 @@ class RemoteAuthority:
         return self._state.deployment
 
     def _invalidate(self) -> None:
+        self._unlock_revision += 1
         self._lease_id = None
         self._lease_wall_end = None
         for request in self._requests:
             request.lifetime.cancel()
 
+    def _check_session(self) -> None:
+        if self._session_healthy is None:
+            return
+        try:
+            healthy = self._session_healthy() is True
+        except Exception:
+            healthy = False
+        if not healthy or self._session_failed:
+            self._session_failed = True
+            self._invalidate()
+            raise RemoteAccessDeniedError("Remote session is unavailable.")
+
     def _clock(self) -> tuple[datetime, float]:
+        self._check_session()
         wall, ticks = self._now(), self._monotonic()
         if wall.tzinfo is None or wall.utcoffset() is None or not math.isfinite(ticks):
             self._invalidate()
@@ -94,9 +125,13 @@ class RemoteAuthority:
             ):
                 self._invalidate()
         self._last_clock = wall, ticks
-        if (
+        if self._heartbeat is not None and not (
+            0 <= ticks - self._heartbeat < self._config.heartbeat_max_age_seconds
+        ):
+            self._heartbeat = None
+            self._invalidate()
+        if self._lease_id is not None and (
             self._heartbeat is None
-            or not 0 <= ticks - self._heartbeat < self._config.heartbeat_max_age_seconds
             or ticks >= self._lease_end
             or (self._lease_wall_end is not None and wall >= self._lease_wall_end)
         ):
@@ -115,20 +150,57 @@ class RemoteAuthority:
             self._invalidate()
             self._heartbeat = None
 
-    def unlock(self, duration: timedelta) -> str:
+    def invalidate_unlock_intents(self) -> None:
+        """Cancel pending positive authority without withdrawing an active lease."""
+        with self._mutex:
+            self._unlock_revision += 1
+
+    def deny_now(self) -> None:
+        """Withdraw live authority immediately while preserving monitor liveness."""
+        with self._mutex:
+            self._invalidate()
+
+    def _unlock_available(self, ticks: float) -> bool:
+        return (
+            self._heartbeat is not None
+            and 0 <= ticks - self._heartbeat < self._config.heartbeat_max_age_seconds
+            and not self._draining
+            and not self._capacity_failed
+            and not self._storage_failed
+            and self._state.is_available
+        )
+
+    def begin_unlock(self) -> UnlockIntent:
+        """Snapshot lifecycle before potentially blocking credential verification."""
+        with self._mutex:
+            _, ticks = self._clock()
+            if not self._unlock_available(ticks):
+                raise RemoteAccessDeniedError(
+                    "Remote lifecycle monitor is unavailable."
+                )
+            return UnlockIntent(self, self._unlock_revision)
+
+    def status(self) -> tuple[bool, datetime | None, bool]:
+        """Return lock, expiry and availability without exposing lease authority."""
+        with self._mutex:
+            _, ticks = self._clock()
+            available = self._unlock_available(ticks)
+            if not available and self._lease_id is not None:
+                self._invalidate()
+            return self._lease_id is None, self._lease_wall_end, available
+
+    def unlock(self, duration: timedelta, *, intent: UnlockIntent | None = None) -> str:
         """Create a bounded lease after the operator verifies local key access."""
         seconds = duration.total_seconds()
         if not 0 < seconds <= MAX_REMOTE_UNLOCK_LEASE_SECONDS:
             raise ValueError("Remote unlock duration exceeds the allowed bound.")
         with self._mutex:
             wall, ticks = self._clock()
-            if (
-                self._heartbeat is None
-                or ticks - self._heartbeat >= self._config.heartbeat_max_age_seconds
-                or self._draining
-                or self._capacity_failed
-                or self._storage_failed
-                or not self._state.is_available
+            if not self._unlock_available(ticks) or (
+                intent is not None
+                and (
+                    intent.owner is not self or intent.revision != self._unlock_revision
+                )
             ):
                 raise RemoteAccessDeniedError(
                     "Remote lifecycle monitor is unavailable."
@@ -137,13 +209,17 @@ class RemoteAuthority:
             self._lease_id = secrets.token_urlsafe(24)
             self._lease_end = ticks + seconds
             self._lease_wall_end = wall + duration
-            return self._lease_id
+            lease_id = self._lease_id
+        record_owner_decision("remote.unlocked")
+        return lease_id
 
     async def register_request(
         self, connection: VerifiedConnection, operation: str
     ) -> RemoteRequest:
         """Load durable delegation before admitting a request to the live lease."""
         async with self._administration:
+            with self._mutex:
+                self._check_session()
             try:
                 grant = await self._state.get_grant(connection)
             except (Exception, asyncio.CancelledError):
@@ -234,6 +310,7 @@ class RemoteAuthority:
         """Replace delegation only through a new explicit local approval."""
         async with self._administration:
             with self._mutex:
+                self._clock()
                 if self._capacity_failed or self._storage_failed:
                     raise RemoteAccessDeniedError("Remote authority is unavailable.")
                 requests = tuple(
@@ -245,10 +322,15 @@ class RemoteAuthority:
                     request.lifetime.cancel()
                     self._revoked.add(request.grant.id)
             try:
-                return await self._state.put_grant(approval)
+                grant = await self._state.put_grant(approval)
             except (Exception, asyncio.CancelledError):
                 await self._deny_after_storage_failure()
                 raise
+            else:
+                record_approval(self.deployment, grant)
+                with self._mutex:
+                    self._check_session()
+                return grant
             finally:
                 await self._drain(requests)
 
@@ -291,6 +373,7 @@ class RemoteAuthority:
         finally:
             with self._mutex:
                 self._draining -= 1
+        record_owner_decision("remote.locked")
 
     async def revoke(self, grant_id: str | None) -> None:
         """Persist denial and drain in-flight boundaries before acknowledging."""

@@ -5,10 +5,13 @@ from __future__ import annotations
 import math
 import os
 import subprocess  # noqa: S404  # explicit executables and argv, never a shell
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from moneybin.mcp.remote.supervisor import ProfileOwnership, ProfileOwnershipError
+from moneybin.services.remote_access.supervisor import (
+    ProfileOwnership,
+    ProfileOwnershipError,
+)
 
 
 class OwnedProcessError(RuntimeError):
@@ -46,6 +49,7 @@ class OwnedProcess:
         *,
         cwd: Path | None = None,
         pass_fds: tuple[int, ...] = (),
+        environment: Mapping[str, str] | None = None,
     ) -> OwnedProcess:
         """Launch ordinary-user code with only explicit descriptors inherited."""
         if not executable.is_absolute() or ".." in executable.parts:
@@ -53,6 +57,17 @@ class OwnedProcess:
                 "An explicit absolute child executable is required."
             )
         working_directory = _working_directory(owner, cwd)
+        child_environment = {} if environment is None else dict(environment)
+        if any(
+            type(key) is not str
+            or not key
+            or "=" in key
+            or "\x00" in key
+            or type(value) is not str
+            or "\x00" in value
+            for key, value in child_environment.items()
+        ):
+            raise OwnedProcessError("An explicit valid child environment is required.")
         descriptor = owner.duplicate_lock_fd()
         try:
             child = subprocess.Popen(  # noqa: S603  # validated executable and argv
@@ -63,6 +78,7 @@ class OwnedProcess:
                 stderr=subprocess.DEVNULL,
                 close_fds=True,
                 pass_fds=(*pass_fds, descriptor),
+                env=child_environment,
             )
             try:
                 owner.register_child(child)

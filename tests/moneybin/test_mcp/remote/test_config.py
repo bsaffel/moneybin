@@ -48,6 +48,7 @@ def test_remote_disabled_by_default() -> None:
         "protected_requests_per_minute": 60,
         "protected_burst": 10,
         "max_concurrent_operations": 4,
+        "max_http_concurrency": 8,
         "anonymous_requests_per_minute": 20,
         "anonymous_burst": 5,
         "send_timeout_seconds": 5,
@@ -172,8 +173,8 @@ def test_remote_reuses_a_finite_bounded_tool_deadline(
 
 
 def test_distinct_profile_secret_names(tmp_path: Path) -> None:
-    from moneybin.mcp.remote.models import ProfileDeployment
     from moneybin.secrets import REMOTE_MCP_STORAGE_KEY, SecretStore
+    from moneybin.services.remote_access.models import ProfileDeployment
 
     deployment = ProfileDeployment.model_validate(deployment_data(tmp_path))
     a = SecretStore.for_remote("demo-a")
@@ -211,8 +212,8 @@ def test_remote_does_not_auto_resolve_profile() -> None:
 def test_remote_authority_anchor_uses_profile_bound_secure_storage(
     tmp_path: Path,
 ) -> None:
-    from moneybin.mcp.remote.models import ProfileDeployment
     from moneybin.secrets import REMOTE_MCP_AUTHORITY_ANCHOR_KEY, SecretStore
+    from moneybin.services.remote_access.models import ProfileDeployment
 
     deployment = ProfileDeployment.model_validate(deployment_data(tmp_path))
     entries = {("moneybin-demo-a", "remote-mcp:authority-anchor"): "synthetic-anchor"}
@@ -232,12 +233,12 @@ def test_remote_authority_anchor_uses_profile_bound_secure_storage(
 def test_remote_secret_never_uses_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from moneybin.mcp.remote.models import ProfileDeployment
     from moneybin.secrets import (
         REMOTE_MCP_STORAGE_KEY,
         SecretNotFoundError,
         SecretStore,
     )
+    from moneybin.services.remote_access.models import ProfileDeployment
 
     deployment = ProfileDeployment.model_validate(deployment_data(tmp_path))
     store = SecretStore.for_remote("demo-a")
@@ -277,9 +278,9 @@ def test_remote_validation_error_does_not_echo_configuration() -> None:
 
 
 def test_deployment_and_approval_are_immutable(tmp_path: Path) -> None:
-    from moneybin.mcp.remote.models import GrantApproval, ProfileDeployment
     from moneybin.privacy.authorization import VerifiedConnection
     from moneybin.privacy.taxonomy import DataClass
+    from moneybin.services.remote_access.models import GrantApproval, ProfileDeployment
 
     deployment = ProfileDeployment.model_validate(deployment_data(tmp_path))
     connection = VerifiedConnection(

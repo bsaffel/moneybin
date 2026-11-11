@@ -31,7 +31,6 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
-from moneybin.mcp.remote.operator import withdraw_remote_access
 from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.consent import ConsentMode
 from moneybin.privacy.log import (
@@ -68,6 +67,7 @@ from moneybin.services.consent_service import (
     ConsentTargetResult,
 )
 from moneybin.services.mutation_context import current_operation_id
+from moneybin.services.remote_access.withdrawal import withdraw_remote_access
 from moneybin.temporal import format_utc
 from moneybin.vocabulary import ConsentFeatureCategory
 

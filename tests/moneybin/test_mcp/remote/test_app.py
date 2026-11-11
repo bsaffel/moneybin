@@ -114,13 +114,13 @@ async def test_actual_bearer_read_uses_original_grant_through_final_send(
 
     from moneybin.mcp._registration import register
     from moneybin.mcp.remote.context import current_remote_context
-    from moneybin.mcp.remote.models import GrantApproval
     from moneybin.privacy.authorization import (
         DISCLOSURE_POLICY_VERSION,
         VerifiedConnection,
     )
     from moneybin.privacy.taxonomy import DataClass
     from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
+    from moneybin.services.remote_access.models import GrantApproval
     from tests.moneybin.test_mcp.remote.test_egress import SafePayload
 
     proxy, _, issue, _, _, authority, _, deployment, config, *_ = remote_harness
@@ -351,3 +351,127 @@ async def test_invalid_bearer_uses_anonymous_budget_but_verified_rpc_bypasses_it
             )
             assert verified.status_code == 200
             assert "result" in verified.json()
+
+
+@pytest.mark.parametrize(
+    "path, count", [("/mcp", 8), ("/token", 4), ("/register", 4), ("/discovery", 8)]
+)
+async def test_http_cap_precedes_body_and_app_and_releases_on_cancel(
+    remote_harness: tuple[Any, ...], path: str, count: int
+) -> None:
+    import asyncio
+
+    from starlette.types import Message, Receive, Scope, Send
+
+    proxy, _, _, _, _, authority, _, deployment, config, *_ = remote_harness
+    with patch(
+        "moneybin.mcp.remote.app.get_current_profile",
+        return_value=deployment.profile_id,
+    ):
+        app = create_remote_app(deployment, config, authority, proxy)
+    app._config = config.model_copy(update={"max_http_concurrency": count})  # pyright: ignore[reportPrivateUsage]  # lower admission cap
+    entered = asyncio.Queue[None]()
+    hold = asyncio.Event()
+    downstream_calls = 0
+    body_reads = 0
+
+    async def receive() -> Message:
+        nonlocal body_reads
+        body_reads += 1
+        entered.put_nowait(None)
+        await hold.wait()
+        return {"type": "http.request", "body": b"{}"}
+
+    async def downstream(scope: Scope, receive: Receive, send: Send) -> None:
+        nonlocal downstream_calls
+        downstream_calls += 1
+
+    async def discard(message: Message) -> None:
+        pass
+
+    app._app = downstream  # pyright: ignore[reportPrivateUsage]  # observe boundary before auth
+    scope: Scope = {"type": "http", "method": "POST", "path": path}
+    active = [
+        asyncio.create_task(app(dict(scope), receive, discard)) for _ in range(count)
+    ]
+    try:
+        async with asyncio.timeout(2):
+            for _ in range(count):
+                await entered.get()
+        refused: list[Message] = []
+
+        async def record(message: Message) -> None:
+            refused.append(message)
+
+        await asyncio.wait_for(app(dict(scope), receive, record), 1)
+        assert refused[0]["status"] == 503
+        assert refused[-1]["body"] == b'{"error":"invalid_remote_request"}'
+        assert body_reads == count
+        assert downstream_calls == 0
+        await app({"type": "lifespan"}, receive, discard)
+        assert downstream_calls == 1
+        active[0].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await active[0]
+        replacement = asyncio.create_task(app(dict(scope), receive, discard))
+        active.append(replacement)
+        await asyncio.wait_for(entered.get(), 1)
+        assert body_reads == count + 1
+    finally:
+        for task in active:
+            task.cancel()
+        await asyncio.gather(*active, return_exceptions=True)
+
+
+async def test_http_cap_holds_until_final_send_and_bounds_rejection_send(
+    remote_harness: tuple[Any, ...],
+) -> None:
+    import asyncio
+
+    from starlette.types import Message, Receive, Scope, Send
+
+    proxy, _, _, _, _, authority, _, deployment, config, *_ = remote_harness
+    with patch(
+        "moneybin.mcp.remote.app.get_current_profile",
+        return_value=deployment.profile_id,
+    ):
+        app = create_remote_app(deployment, config, authority, proxy)
+    app._config = config.model_copy(update={"send_timeout_seconds": 0.01})  # pyright: ignore[reportPrivateUsage]  # fast bounded send test
+    sending = asyncio.Queue[None]()
+    release = asyncio.Event()
+
+    async def receive() -> Message:
+        raise AssertionError("GET must not read a body")
+
+    async def blocked_send(message: Message) -> None:
+        sending.put_nowait(None)
+        await release.wait()
+
+    async def downstream(scope: Scope, receive: Receive, send: Send) -> None:
+        await send({"type": "http.response.body", "body": b"synthetic"})
+
+    app._app = downstream  # pyright: ignore[reportPrivateUsage]  # simulate final transport drain
+    scope: Scope = {"type": "http", "method": "GET", "path": "/discovery"}
+    active = [
+        asyncio.create_task(app(dict(scope), receive, blocked_send)) for _ in range(8)
+    ]
+    try:
+        async with asyncio.timeout(2):
+            for _ in range(8):
+                await sending.get()
+        async with asyncio.timeout(1):
+            with pytest.raises(TimeoutError):
+                await app(dict(scope), receive, blocked_send)
+        assert all(not task.done() for task in active)
+        release.set()
+        await asyncio.gather(*active)
+        emitted: list[Message] = []
+
+        async def record(message: Message) -> None:
+            emitted.append(message)
+
+        await app(dict(scope), receive, record)
+        assert emitted[-1]["body"] == b"synthetic"
+    finally:
+        release.set()
+        await asyncio.gather(*active, return_exceptions=True)

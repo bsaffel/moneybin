@@ -77,13 +77,13 @@ async def test_final_send_retains_permit_and_releases_on_completion_or_cancellat
 ) -> None:
     from moneybin.mcp._registration import register
     from moneybin.mcp.remote.limits import RemoteLimitError
-    from moneybin.mcp.remote.models import GrantApproval
     from moneybin.privacy.authorization import (
         DISCLOSURE_POLICY_VERSION,
         VerifiedConnection,
     )
     from moneybin.privacy.taxonomy import DataClass
     from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
+    from moneybin.services.remote_access.models import GrantApproval
     from tests.moneybin.test_mcp.remote.test_egress import SafePayload
 
     proxy, _, issue, _, _, authority, _, deployment, config, *_ = remote_harness

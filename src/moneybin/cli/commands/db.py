@@ -45,6 +45,7 @@ from moneybin.cli.utils import (
 from moneybin.crypto_constants import ENCRYPTION_KEY_BYTES, KEY_NAME, SALT_NAME
 from moneybin.progress import ProgressEvent
 from moneybin.protocol.envelope import build_envelope
+from moneybin.services.remote_access.quiescence import guard_database_mutation
 
 from .migrate import app as migrate_app
 from .stubs import _not_implemented
@@ -934,6 +935,7 @@ def db_restore(
 
 
 @app.command("lock")
+@guard_database_mutation
 def db_lock() -> None:
     """Clear the cached encryption key from OS keychain."""
     from moneybin.database import (  # defer to avoid cold-start cost
@@ -962,6 +964,7 @@ def db_lock() -> None:
 
 
 @app.command("unlock")
+@guard_database_mutation
 def db_unlock() -> None:
     """Derive key from passphrase and cache in OS keychain."""
     import base64
@@ -1107,6 +1110,7 @@ def db_key_show(
 
 
 @key_app.command("rotate")
+@guard_database_mutation
 def db_key_rotate(
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt"),
 ) -> None:

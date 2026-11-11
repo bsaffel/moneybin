@@ -412,6 +412,12 @@ class ProfileService:
                 f"Cannot delete the active profile '{normalized}'. "
                 "Switch to another profile first: moneybin profile switch <name>"
             )
+        from moneybin.config import MoneyBinSettings
+        from moneybin.services.remote_access.quiescence import (
+            require_remote_removal_before_delete,
+        )
+
+        require_remote_removal_before_delete(MoneyBinSettings(profile=normalized))
         # Capture the opaque sync id to clear credentials before removing it.
         sync_id_file = profile_dir / "profile_id"
         sync_profile_id = (

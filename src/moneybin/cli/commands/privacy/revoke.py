@@ -18,12 +18,12 @@ from moneybin.cli.utils import handle_cli_errors
 from moneybin.config import get_settings
 from moneybin.database import get_database
 from moneybin.errors import UserError
-from moneybin.mcp.remote.operator import withdraw_remote_access
 from moneybin.privacy.disclosure import host_for_recipient_name, known_host_names
 from moneybin.privacy.payloads.consent import ConsentMutationPayload
 from moneybin.privacy.revocation import RemoteWithdrawalReceipt, bind_remote_withdrawal
 from moneybin.protocol.envelope import build_envelope
 from moneybin.services.consent_service import ConsentService
+from moneybin.services.remote_access.withdrawal import withdraw_remote_access
 
 from ._presentation import emit_receipt, require_confirmation
 

@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 from pydantic import JsonValue
 
-from moneybin.mcp.remote import control
-from moneybin.mcp.remote.models import GrantApproval
 from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.privacy.taxonomy import DataClass
+from moneybin.services.remote_access import control
+from moneybin.services.remote_access.models import GrantApproval
 
 
 @pytest.fixture

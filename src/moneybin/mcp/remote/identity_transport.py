@@ -11,8 +11,11 @@ from pathlib import Path
 import httpx2
 
 from moneybin.config import RemoteMCPConfig
-from moneybin.mcp.remote.models import ProfileDeployment
-from moneybin.mcp.remote.supervisor import ProfileOwnership, ProfileOwnershipError
+from moneybin.services.remote_access.models import ProfileDeployment
+from moneybin.services.remote_access.supervisor import (
+    ProfileOwnership,
+    ProfileOwnershipError,
+)
 
 _ENDPOINTS = frozenset({
     ("GET", b"/.well-known/openid-configuration"),

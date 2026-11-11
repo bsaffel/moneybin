@@ -20,11 +20,11 @@ from moneybin.mcp.remote.authority import RemoteAccessDeniedError, RemoteAuthori
 from moneybin.mcp.remote.context import remote_request_scope
 from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
 from moneybin.mcp.remote.limits import RemoteLimitError, RemoteLimits
-from moneybin.mcp.remote.models import ProfileDeployment
 from moneybin.mcp.remote.observability import RemoteObservation, RemoteOutcome
 from moneybin.mcp.remote.policy import authorize_operation, resolve_operation
 from moneybin.mcp.remote.protocol_guard import ExactResourceGuard
 from moneybin.privacy.authorization import VerifiedConnection
+from moneybin.services.remote_access.models import ProfileDeployment
 
 HOLDER_SCOPE_KEY = "moneybin.remote.request"
 _OBSERVATION_SCOPE_KEY = "moneybin.remote.observation"
@@ -232,12 +232,19 @@ class RemoteApp:
         self._authority = authority
         self._config = config
         self._limits = limits
+        self._active_http = 0
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Keep the original request registered until actual HTTP sends finish."""
         if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
+        # This event-loop-local admission has no await or queued waiter.
+        if self._active_http >= self._config.max_http_concurrency:
+            async with asyncio.timeout(self._config.send_timeout_seconds):
+                await _refuse(send, 503)
+            return
+        self._active_http += 1
         observation = RemoteObservation()
         scope[_OBSERVATION_SCOPE_KEY] = observation
         outcome: RemoteOutcome | None = None
@@ -254,6 +261,7 @@ class RemoteApp:
             outcome = "error"
             raise
         finally:
+            self._active_http -= 1
             observation.finish(outcome)
 
     async def _serve_http(

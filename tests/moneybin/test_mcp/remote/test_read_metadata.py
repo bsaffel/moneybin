@@ -18,7 +18,6 @@ from moneybin.database import Database
 from moneybin.mcp.remote.authority import RemoteAuthority
 from moneybin.mcp.remote.context import remote_request_scope
 from moneybin.mcp.remote.egress import RemoteEgressDeniedError, authorize_envelope
-from moneybin.mcp.remote.state import RemoteStateStore
 from moneybin.mcp.tools.sql import sql_schema
 from moneybin.mcp.tools.taxonomy import taxonomy_coarse
 from moneybin.privacy.authorization import (
@@ -30,6 +29,7 @@ from moneybin.privacy.payloads.categories import CategoryRow
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ResponseEnvelope
 from moneybin.services.categorization import CategorizationService
+from moneybin.services.remote_access.state import RemoteStateStore
 from tests.moneybin.db_helpers import create_core_tables
 from tests.moneybin.test_mcp.remote.test_state import (
     MemorySecrets,

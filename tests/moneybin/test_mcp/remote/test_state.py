@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -11,11 +14,11 @@ from cryptography.fernet import Fernet
 from key_value.aio.stores.disk import DiskStore
 from key_value.aio.wrappers.encryption.fernet import FernetEncryptionWrapper
 
-from moneybin.mcp.remote.models import GrantApproval, ProfileDeployment
-from moneybin.mcp.remote.state import RemoteStateError, RemoteStateStore
 from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.secrets import SecretNotFoundError, SecretStore
+from moneybin.services.remote_access.models import GrantApproval, ProfileDeployment
+from moneybin.services.remote_access.state import RemoteStateError, RemoteStateStore
 
 pytestmark = pytest.mark.unit
 _LIMIT = 64 * 1024 * 1024
@@ -23,7 +26,7 @@ _LIMIT = 64 * 1024 * 1024
 
 async def test_initialization_under_exclusive_profile_ownership(tmp_path: Path) -> None:
     """The lock must precede storage initialization without blocking bootstrap."""
-    from moneybin.mcp.remote.supervisor import ProfileOwnership
+    from moneybin.services.remote_access.supervisor import ProfileOwnership
 
     deployment = make_deployment(tmp_path)
     with ProfileOwnership(deployment.state_dir) as ownership:
@@ -43,7 +46,7 @@ async def test_owned_initialization_refuses_existing_unknown_data(
     tmp_path: Path,
 ) -> None:
     """Ownership is not permission to overwrite interrupted or foreign state."""
-    from moneybin.mcp.remote.supervisor import ProfileOwnership
+    from moneybin.services.remote_access.supervisor import ProfileOwnership
 
     deployment = make_deployment(tmp_path)
     secrets = MemorySecrets()
@@ -77,7 +80,7 @@ async def test_revoke_connection_covers_expired_grants_without_other_connections
     )
     await store.put_grant(first)
     other_grant = await store.put_grant(other)
-    with patch("moneybin.mcp.remote.state.datetime") as clock:
+    with patch("moneybin.services.remote_access.state.datetime") as clock:
         clock.now.return_value = first.expires_at
         assert await store.get_grant(first.connection) is None
         assert await store.revoke_connection(first.connection) == 1
@@ -148,7 +151,9 @@ async def test_encrypted_roundtrip_survives_restart(tmp_path: Path) -> None:
     await store.close()
     reopened = await RemoteStateStore.open(deployment, secrets, max_size_bytes=_LIMIT)
     assert await reopened.get_grant(make_connection(deployment)) == grant
-    raw = DiskStore(directory=deployment.state_dir, max_size=_LIMIT, auto_create=False)
+    raw = DiskStore(
+        directory=deployment.authority_dir, max_size=_LIMIT, auto_create=False
+    )
     payload = await raw.get("authority")
     assert payload is not None
     assert "__encrypted_data__" in payload
@@ -182,7 +187,9 @@ async def test_missing_plaintext_or_corrupt_authority_denies(
         deployment, secrets, max_size_bytes=_LIMIT
     )
     await store.put_grant(make_approval(deployment))
-    raw = DiskStore(directory=deployment.state_dir, max_size=_LIMIT, auto_create=False)
+    raw = DiskStore(
+        directory=deployment.authority_dir, max_size=_LIMIT, auto_create=False
+    )
     if damage == "missing":
         await raw.delete("authority")
     elif damage == "plaintext":
@@ -228,7 +235,9 @@ async def test_restored_pre_revocation_document_cannot_restore_authority(
         deployment, secrets, max_size_bytes=_LIMIT
     )
     grant = await store.put_grant(make_approval(deployment))
-    raw = DiskStore(directory=deployment.state_dir, max_size=_LIMIT, auto_create=False)
+    raw = DiskStore(
+        directory=deployment.authority_dir, max_size=_LIMIT, auto_create=False
+    )
     snapshot = await raw.get("authority")
     assert snapshot is not None
     await store.revoke(grant.id)
@@ -357,7 +366,7 @@ async def test_expired_grant_is_denied_at_lookup(tmp_path: Path) -> None:
     )
     approval = make_approval(deployment)
     await store.put_grant(approval)
-    with patch("moneybin.mcp.remote.state.datetime") as clock:
+    with patch("moneybin.services.remote_access.state.datetime") as clock:
         clock.now.return_value = approval.expires_at
         assert await store.get_grant(approval.connection) is None
     await store.close()
@@ -488,7 +497,7 @@ async def test_persistence_enforces_bounded_approval_lifetime(
     approval = make_approval(deployment).model_copy(
         update={"expires_at": now + timedelta(seconds=seconds)}
     )
-    with patch("moneybin.mcp.remote.state.datetime") as clock:
+    with patch("moneybin.services.remote_access.state.datetime") as clock:
         clock.now.return_value = now
         if admitted:
             grant = await store.put_grant(approval)
@@ -505,7 +514,9 @@ async def test_observed_corrupt_state_marks_store_unavailable(tmp_path: Path) ->
     store = await RemoteStateStore.initialize(
         deployment, MemorySecrets(), max_size_bytes=_LIMIT
     )
-    raw = DiskStore(directory=deployment.state_dir, max_size=_LIMIT, auto_create=False)
+    raw = DiskStore(
+        directory=deployment.authority_dir, max_size=_LIMIT, auto_create=False
+    )
     await raw.delete("authority")
     with pytest.raises(RemoteStateError):
         await store.get_grant(make_connection(deployment))
@@ -521,3 +532,198 @@ async def test_closed_store_is_unavailable(tmp_path: Path) -> None:
     assert store.is_available is True
     await store.close()
     assert store.is_available is False
+
+
+async def test_authority_namespace_preserves_bootstrapped_provider_state(
+    tmp_path: Path,
+) -> None:
+    from moneybin.services.remote_access.supervisor import ProfileOwnership
+
+    deployment = make_deployment(tmp_path)
+    secrets = MemorySecrets()
+    with ProfileOwnership(deployment.state_dir) as ownership:
+        for name in ("tailscale", "identity-data"):
+            provider = deployment.state_dir / name
+            provider.mkdir(mode=0o700)
+            (provider / "provider-state").write_bytes(b"synthetic-provider-state")
+        store = await RemoteStateStore.initialize(
+            deployment, secrets, max_size_bytes=_LIMIT, ownership=ownership
+        )
+        await store.put_grant(make_approval(deployment))
+        await store.close()
+        assert (deployment.state_dir / "authority" / "cache.db").is_file()
+        assert not (deployment.state_dir / "cache.db").exists()
+        for name in ("tailscale", "identity-data"):
+            assert (deployment.state_dir / name / "provider-state").read_bytes() == (
+                b"synthetic-provider-state"
+            )
+        reopened = await RemoteStateStore.open(
+            deployment, secrets, max_size_bytes=_LIMIT
+        )
+        assert await reopened.get_grant(make_connection(deployment)) is not None
+        await reopened.close()
+
+
+@pytest.mark.parametrize("damage", ["occupied", "symlink", "file", "wrong-mode"])
+async def test_initialization_rejects_unsafe_authority_without_rotating_keys(
+    tmp_path: Path, damage: str
+) -> None:
+    from moneybin.services.remote_access.supervisor import ProfileOwnership
+
+    deployment = make_deployment(tmp_path)
+    secrets = MemorySecrets()
+    target = tmp_path / "outside"
+    target.mkdir(mode=0o700)
+    marker = target / "preserve"
+    marker.write_bytes(b"untouched")
+    with ProfileOwnership(deployment.state_dir) as ownership:
+        authority = deployment.state_dir / "authority"
+        if damage == "symlink":
+            authority.symlink_to(target, target_is_directory=True)
+        elif damage == "file":
+            authority.write_bytes(b"untouched")
+        else:
+            authority.mkdir(mode=0o700 if damage == "occupied" else 0o755)
+            if damage == "occupied":
+                (authority / "preserve").write_bytes(b"untouched")
+        with pytest.raises(RemoteStateError):
+            await RemoteStateStore.initialize(
+                deployment, secrets, max_size_bytes=_LIMIT, ownership=ownership
+            )
+        assert secrets.values == {}
+        assert marker.read_bytes() == b"untouched"
+        if damage == "occupied":
+            assert (authority / "preserve").read_bytes() == b"untouched"
+        elif damage == "file":
+            assert authority.read_bytes() == b"untouched"
+        elif damage == "symlink":
+            assert authority.is_symlink()
+        else:
+            assert authority.stat().st_mode & 0o777 == 0o755
+
+
+@pytest.mark.parametrize("damage", ["missing", "symlink", "file", "wrong-mode"])
+async def test_open_rejects_unsafe_namespace_without_creating_or_rotating_keys(
+    tmp_path: Path, damage: str
+) -> None:
+    deployment = make_deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=_LIMIT
+    )
+    await store.close()
+    authority = deployment.state_dir / "authority"
+    authority.rename(tmp_path / "preserved-authority")
+    if damage == "symlink":
+        authority.symlink_to(tmp_path / "preserved-authority", target_is_directory=True)
+    elif damage == "file":
+        authority.write_bytes(b"untouched")
+    elif damage == "wrong-mode":
+        authority.mkdir(mode=0o755)
+    before = secrets.values.copy()
+    with pytest.raises(RemoteStateError):
+        await RemoteStateStore.open(deployment, secrets, max_size_bytes=_LIMIT)
+    with pytest.raises(RemoteStateError):
+        await RemoteStateStore.initialize(deployment, secrets, max_size_bytes=_LIMIT)
+    assert secrets.values == before
+    assert (tmp_path / "preserved-authority" / "cache.db").is_file()
+    if damage == "missing":
+        assert not authority.exists()
+    elif damage == "file":
+        assert authority.read_bytes() == b"untouched"
+    elif damage == "symlink":
+        assert authority.is_symlink()
+    else:
+        assert list(authority.iterdir()) == []
+        assert authority.stat().st_mode & 0o777 == 0o755
+
+
+async def test_legacy_flat_authority_is_refused_without_migration(
+    tmp_path: Path,
+) -> None:
+    deployment = make_deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=_LIMIT
+    )
+    await store.close()
+    authority = deployment.state_dir / "authority"
+    for child in authority.iterdir():
+        shutil.move(child, deployment.state_dir / child.name)
+    authority.rmdir()
+    before_files = {p.name: p.read_bytes() for p in deployment.state_dir.iterdir()}
+    before_keys = secrets.values.copy()
+    with pytest.raises(RemoteStateError):
+        await RemoteStateStore.open(deployment, secrets, max_size_bytes=_LIMIT)
+    with pytest.raises(RemoteStateError):
+        await RemoteStateStore.initialize(deployment, secrets, max_size_bytes=_LIMIT)
+    assert secrets.values == before_keys
+    assert {
+        p.name: p.read_bytes() for p in deployment.state_dir.iterdir()
+    } == before_files
+    assert not authority.exists()
+
+
+def test_authority_path_does_not_change_deployment_serialization_or_digest(
+    tmp_path: Path,
+) -> None:
+    deployment = make_deployment(tmp_path)
+    expected = {
+        "profile_id": "alpha",
+        "resource_url": "https://mcp-alpha.example.test/mcp",
+        "identity_issuer": "https://id-alpha.example.test",
+        "owner_subject": "owner-subject",
+        "state_dir": str(tmp_path / "alpha"),
+    }
+    assert deployment.authority_dir == tmp_path / "alpha" / "authority"
+    assert deployment.model_dump(mode="json") == expected
+    assert (
+        deployment.identity_digest
+        == hashlib.sha256(
+            json.dumps(expected, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+    )
+
+
+async def test_unowned_helper_preserves_unknown_root_files(tmp_path: Path) -> None:
+    deployment = make_deployment(tmp_path)
+    deployment.state_dir.mkdir(mode=0o700)
+    marker = deployment.state_dir / "cache.db"
+    marker.write_bytes(b"unrecognized-flat-authority")
+    secrets = MemorySecrets()
+    with pytest.raises(RemoteStateError):
+        await RemoteStateStore.initialize(deployment, secrets, max_size_bytes=_LIMIT)
+    assert marker.read_bytes() == b"unrecognized-flat-authority"
+    assert list(deployment.state_dir.iterdir()) == [marker]
+    assert secrets.values == {}
+
+
+async def test_open_does_not_create_cache_in_empty_namespace(tmp_path: Path) -> None:
+    deployment = make_deployment(tmp_path)
+    secrets = MemorySecrets()
+    store = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=_LIMIT
+    )
+    await store.close()
+    deployment.authority_dir.rename(tmp_path / "preserved-authority")
+    deployment.authority_dir.mkdir(mode=0o700)
+    before = secrets.values.copy()
+    with pytest.raises(RemoteStateError):
+        await RemoteStateStore.open(deployment, secrets, max_size_bytes=_LIMIT)
+    assert list(deployment.authority_dir.iterdir()) == []
+    assert secrets.values == before
+
+
+async def test_initialization_accepts_existing_empty_private_namespace(
+    tmp_path: Path,
+) -> None:
+    deployment = make_deployment(tmp_path)
+    deployment.state_dir.mkdir(mode=0o700)
+    deployment.authority_dir.mkdir(mode=0o700)
+    store = await RemoteStateStore.initialize(
+        deployment, MemorySecrets(), max_size_bytes=_LIMIT
+    )
+    assert store.is_available
+    assert deployment.state_dir.stat().st_mode & 0o777 == 0o700
+    assert deployment.authority_dir.stat().st_mode & 0o777 == 0o700
+    await store.close()

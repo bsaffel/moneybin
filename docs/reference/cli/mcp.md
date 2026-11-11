@@ -15,6 +15,7 @@ Usage: `moneybin mcp [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin mcp list-tools`](#moneybin-mcp-list-tools) | List all registered MCP tools. |
 | [`moneybin mcp list-prompts`](#moneybin-mcp-list-prompts) | List all registered MCP prompts. |
 | [`moneybin mcp serve`](#moneybin-mcp-serve) | Start the MoneyBin MCP server. |
+| [`moneybin mcp remote`](#moneybin-mcp-remote) | Control this profile's existing remote session |
 | [`moneybin mcp config`](#moneybin-mcp-config) | MCP server configuration |
 
 ## moneybin mcp install
@@ -152,6 +153,98 @@ Usage: `moneybin mcp serve [OPTIONS]`
 |---|---|---|---|
 | `--transport, -t` | text | `stdio` | MCP transport. Default: stdio (local stdin/stdout — the supported path for AI clients). The network transports (sse, streamable-http) are UNAUTHENTICATED and require --insecure. |
 | `--insecure` | flag |  | Allow an UNAUTHENTICATED network transport (sse/streamable-http). Opens a port with no authentication — anyone who can reach it can read and write your financial data. Localhost-only, trusted networks only. Ignored for stdio. |
+
+## moneybin mcp remote
+
+Control this profile's existing remote session
+
+Usage: `moneybin mcp remote [OPTIONS] COMMAND [ARGS]...`
+
+**Commands**
+
+| Command | Purpose |
+|---|---|
+| [`moneybin mcp remote status`](#moneybin-mcp-remote-status) | Read safe session status. |
+| [`moneybin mcp remote connections`](#moneybin-mcp-remote-connections) | Read one page of complete recipient terms. |
+| [`moneybin mcp remote unlock`](#moneybin-mcp-remote-unlock) | Approve a finite unlock lease at a local interactive terminal. |
+| [`moneybin mcp remote lock`](#moneybin-mcp-remote-lock) | Withdraw unlock authority and drain admitted work. |
+| [`moneybin mcp remote revoke`](#moneybin-mcp-remote-revoke) | Withdraw one grant or all grants after explicit confirmation. |
+
+## moneybin mcp remote status
+
+Read safe session status. Quiet preserves results; no optional chatter.
+
+Scalar status has no row projection; --json-fields does not apply.
+
+Usage: `moneybin mcp remote status [OPTIONS]`
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
+| `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
+| `--json-fields` | text |  | Comma-separated fields to include in JSON output (e.g. id,date,amount). Only applies with --output json. Available fields are documented in each command's --help text. |
+| `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
+
+## moneybin mcp remote connections
+
+Read one page of complete recipient terms. Quiet preserves all results.
+
+Available fields: connection, approval, grant_id, revoked, expired.
+
+Usage: `moneybin mcp remote connections [OPTIONS]`
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `--limit` | int (≥ 1, ≤ 5) | `5` | Recipients per page (1–5) |
+| `--cursor` | text |  | Opaque cursor from the previous page |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
+| `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
+| `--json-fields` | text |  | Comma-separated fields to include in JSON output (e.g. id,date,amount). Only applies with --output json. Available fields are documented in each command's --help text. |
+| `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
+
+## moneybin mcp remote unlock
+
+Approve a finite unlock lease at a local interactive terminal.
+
+Usage: `moneybin mcp remote unlock [OPTIONS]`
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `--duration` | text |  | Required. Positive integer with s, m, or h (e.g. 1h); bounded by profile maximum |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
+
+## moneybin mcp remote lock
+
+Withdraw unlock authority and drain admitted work.
+
+Usage: `moneybin mcp remote lock [OPTIONS]`
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
+
+## moneybin mcp remote revoke
+
+Withdraw one grant or all grants after explicit confirmation.
+
+Usage: `moneybin mcp remote revoke [OPTIONS]`
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `--grant` | text |  | Grant ID to withdraw |
+| `--all` | flag |  | Withdraw all profile grants |
+| `--yes, -y` | flag |  | Explicitly confirm withdrawal |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin mcp config
 

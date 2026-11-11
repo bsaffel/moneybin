@@ -11,7 +11,7 @@ from pydantic import SecretStr
 
 from moneybin.mcp.remote.identity import NativeIdentityRecipe
 from moneybin.mcp.remote.ingress import TailscaleIngress
-from moneybin.mcp.remote.models import ProfileDeployment
+from moneybin.services.remote_access.models import ProfileDeployment
 
 
 def _recipe(tmp_path: Path, **changes: Any) -> NativeIdentityRecipe:

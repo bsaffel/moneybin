@@ -27,7 +27,10 @@ from pydantic import (
 )
 
 from moneybin.config import MAX_REMOTE_UNLOCK_LEASE_SECONDS
-from moneybin.mcp.remote.models import GrantApproval
+from moneybin.services.remote_access.models import (
+    CONNECTION_PAGE_MAX_ITEMS,
+    GrantApproval,
+)
 
 CONTROL_MAX_BYTES = 16 * 1024
 CONTROL_DEADLINE_SECONDS = 5.0
@@ -43,11 +46,23 @@ class _Request(BaseModel):
         frozen=True, extra="forbid", strict=True, hide_input_in_errors=True
     )
 
+    deployment_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
 
 class StatusRequest(_Request):
     """Read safe operational status from this server's profile."""
 
     command: Literal["status"] = "status"
+
+
+class ConnectionsRequest(_Request):
+    """Inspect only this owner's bounded, verified OAuth connection catalog."""
+
+    command: Literal["connections"] = "connections"
+    limit: int = Field(
+        default=CONNECTION_PAGE_MAX_ITEMS, ge=1, le=CONNECTION_PAGE_MAX_ITEMS
+    )
+    after: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class LockRequest(_Request):
@@ -56,12 +71,17 @@ class LockRequest(_Request):
     command: Literal["lock"] = "lock"
 
 
+class StopRequest(_Request):
+    """Deny authority and request worker shutdown after publication drains."""
+
+    command: Literal["stop"] = "stop"
+
+
 class RevokeRequest(_Request):
     """Withdraw one grant, or all grants when no ID is supplied."""
 
     command: Literal["revoke"] = "revoke"
     grant_id: str | None = Field(default=None, min_length=1, max_length=256)
-    deployment_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class UnlockRequest(_Request):
@@ -81,7 +101,13 @@ class ApproveRequest(_Request):
 
 
 ControlRequest = Annotated[
-    StatusRequest | LockRequest | RevokeRequest | UnlockRequest | ApproveRequest,
+    StatusRequest
+    | ConnectionsRequest
+    | LockRequest
+    | StopRequest
+    | RevokeRequest
+    | UnlockRequest
+    | ApproveRequest,
     Field(discriminator="command"),
 ]
 ControlHandler = Callable[[ControlRequest], Awaitable[dict[str, JsonValue]]]

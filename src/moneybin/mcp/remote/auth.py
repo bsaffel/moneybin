@@ -9,8 +9,9 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import secrets as random_secrets
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from hashlib import sha256
 from importlib.metadata import version as package_version
 from typing import Any, cast
@@ -40,8 +41,6 @@ from starlette.responses import HTMLResponse, RedirectResponse
 from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.authority import RemoteAuthority
 from moneybin.mcp.remote.metadata import BoundedMetadataClient
-from moneybin.mcp.remote.models import ProfileDeployment
-from moneybin.mcp.remote.state import RemoteStateError, RemoteStateStore
 from moneybin.mcp.remote.transactions import (
     TRANSACTION_COLLECTION,
     VOLATILE_OAUTH_COLLECTIONS,
@@ -53,6 +52,13 @@ from moneybin.secrets import (
     REMOTE_MCP_SIGNING_KEY,
     SecretStore,
 )
+from moneybin.services.remote_access.models import (
+    CONNECTION_PAGE_MAX_ITEMS,
+    ConnectionPage,
+    ConnectionSummary,
+    ProfileDeployment,
+)
+from moneybin.services.remote_access.state import RemoteStateError, RemoteStateStore
 
 _TOKEN_BINDINGS = "moneybin-remote-token-bindings"  # noqa: S105  # collection name only
 _CONNECTIONS = "moneybin-remote-connections"
@@ -134,10 +140,13 @@ class RemoteOIDCProxy(OIDCProxy):
         signing_key: str,
         client_secret: str,
         approved_redirect_uris: tuple[str, ...],
+        upstream_transport_factory: Callable[[], httpx2.AsyncBaseTransport]
+        | None = None,
     ) -> None:
         """Bind one deployment to explicit secure storage and validated discovery."""
         self._deployment = deployment
         self._config = config
+        self._upstream_transport_factory = upstream_transport_factory
         self._state = state
         self._authority = authority
         self._discovery = discovery
@@ -209,6 +218,11 @@ class RemoteOIDCProxy(OIDCProxy):
             client_secret=secret.get_secret_value(),
             token_endpoint_auth_method=self._token_endpoint_auth_method,
             config=self._config,
+            transport=(
+                self._upstream_transport_factory()
+                if self._upstream_transport_factory is not None
+                else None
+            ),
         )
 
     @asynccontextmanager
@@ -297,6 +311,84 @@ class RemoteOIDCProxy(OIDCProxy):
             raise _unavailable()
         return claims
 
+    def _owned_connection(self, connection: VerifiedConnection) -> bool:
+        return (
+            connection.issuer == self._deployment.identity_issuer
+            and connection.subject == self._deployment.owner_subject
+            and connection.resource == self._deployment.resource_url
+        )
+
+    async def is_known_connection(self, connection: VerifiedConnection) -> bool:
+        """Admit approval only for an exact durable, still eligible OAuth identity."""
+        try:
+            if not self._state.is_available or not self._owned_connection(connection):
+                return False
+            raw = await self._storage.get(
+                connection.connection_id, collection=_CONNECTIONS
+            )
+            if raw is None:
+                return False
+            binding = _Binding.model_validate(raw, strict=True)
+            record = await self._state.get_grant_record(connection)
+            return (
+                binding.connection == connection
+                and not binding.revoked
+                and (record is None or not record.revoked)
+            )
+        except Exception:
+            return False
+
+    async def connections(
+        self, *, limit: int = CONNECTION_PAGE_MAX_ITEMS, after: str | None = None
+    ) -> ConnectionPage:
+        """Project only verified identities and complete current owner approval terms."""
+        try:
+            if type(limit) is not int or not 1 <= limit <= CONNECTION_PAGE_MAX_ITEMS:
+                raise ValueError
+            if after is not None and not 1 <= len(after) <= 256:
+                raise ValueError
+            entries = await self._state._connection_entries(  # pyright: ignore[reportPrivateUsage]  # internal provider-only projection
+                limit=limit + 1, after=after
+            )
+            rows: list[ConnectionSummary] = []
+            for key, entry in entries[:limit]:
+                binding = _Binding.model_validate(entry.value_as_dict, strict=True)
+                connection = binding.connection
+                if key != connection.connection_id or not self._owned_connection(
+                    connection
+                ):
+                    raise ValueError
+                grant = await self._state.get_grant_record(connection)
+                row = ConnectionSummary(
+                    connection=connection,
+                    approval=None if grant is None else grant.approval,
+                    grant_id=None if grant is None else grant.id,
+                    revoked=binding.revoked or (grant is not None and grant.revoked),
+                    expired=grant is not None
+                    and grant.approval.expires_at <= datetime.now(UTC),
+                )
+                candidate = rows + [row]
+                cursor = (
+                    connection.connection_id if len(entries) > len(candidate) else None
+                )
+                try:
+                    ConnectionPage(items=tuple(candidate), next_cursor=cursor)
+                except ValueError:
+                    if not rows:
+                        raise
+                    return ConnectionPage(
+                        items=tuple(rows), next_cursor=rows[-1].connection.connection_id
+                    )
+                rows = candidate
+            return ConnectionPage(
+                items=tuple(rows),
+                next_cursor=rows[-1].connection.connection_id
+                if len(entries) > len(rows)
+                else None,
+            )
+        except Exception:
+            raise ValueError("Connection catalog is unavailable.") from None
+
     async def _lookup(self, token: str, *, refresh: bool = False) -> _Binding | None:
         digest = _fingerprint(token)
         reference = await self._storage.get(digest, collection=_TOKEN_BINDINGS)
@@ -311,6 +403,7 @@ class RemoteOIDCProxy(OIDCProxy):
         expected = binding.refresh_hash if refresh else binding.access_hash
         if (
             binding.revoked
+            or not await self.is_known_connection(binding.connection)
             or digest != expected
             or reference.get("connection_id") != binding.connection.connection_id
         ):
@@ -523,6 +616,7 @@ async def create_remote_auth(
     *,
     approved_redirect_uris: tuple[str, ...],
     metadata_client: BoundedMetadataClient,
+    upstream_transport_factory: Callable[[], httpx2.AsyncBaseTransport] | None = None,
 ) -> RemoteOIDCProxy:
     """Construct an unserved profile proxy from explicit secrets and bounded metadata."""
     if package_version("fastmcp") != _ADMITTED_FASTMCP_VERSION:
@@ -607,4 +701,5 @@ async def create_remote_auth(
         signing_key=signing_key,
         client_secret=client_secret,
         approved_redirect_uris=approved_redirect_uris,
+        upstream_transport_factory=upstream_transport_factory,
     )

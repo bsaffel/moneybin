@@ -20,8 +20,11 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from moneybin.config import RemoteMCPConfig
-from moneybin.mcp.remote.models import ProfileDeployment
-from moneybin.mcp.remote.supervisor import ProfileOwnership, ProfileOwnershipError
+from moneybin.services.remote_access.models import ProfileDeployment
+from moneybin.services.remote_access.supervisor import (
+    ProfileOwnership,
+    ProfileOwnershipError,
+)
 
 ISSUER = "https://node-a.tail123.ts.net:8443"
 DISCOVERY = ISSUER + "/.well-known/openid-configuration"

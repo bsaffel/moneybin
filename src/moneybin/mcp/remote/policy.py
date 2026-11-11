@@ -37,6 +37,13 @@ _CATEGORY_OPERATIONS: Mapping[str, str] = {
 _TAXONOMY_ITEMS = TypeAdapter(list[TaxonomyStateRequest])
 
 
+def supported_operations() -> frozenset[str]:
+    """Return the closed permission catalog used by remote admission."""
+    return frozenset(_READ_OPERATIONS.values()) | frozenset(
+        _CATEGORY_OPERATIONS.values()
+    )
+
+
 def _deny() -> RemoteAccessDeniedError:
     return RemoteAccessDeniedError("Remote operation is not permitted.")
 

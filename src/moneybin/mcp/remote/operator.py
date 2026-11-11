@@ -1,159 +1,199 @@
-"""Local profile-wide withdrawal, before any financial database is opened."""
+"""Pinned local owner commands; only explicit unlock verifies the financial key."""
 
 from __future__ import annotations
 
 import asyncio
-import json
-import os
-import stat
-import sys
+from collections.abc import Awaitable, Callable
+from datetime import timedelta
 from pathlib import Path
+from typing import Protocol
 
-from moneybin import error_codes
-from moneybin.config import RemoteMCPConfig
-from moneybin.errors import UserError
+from pydantic import JsonValue
+
 from moneybin.mcp.remote.authority import RemoteAuthority
-from moneybin.mcp.remote.control import (
+from moneybin.mcp.remote.policy import supported_operations
+from moneybin.privacy.authorization import DISCLOSURE_POLICY_VERSION, VerifiedConnection
+from moneybin.privacy.taxonomy import DataClass
+from moneybin.secrets import SecretStore
+from moneybin.services.remote_access.control import (
+    CONTROL_DEADLINE_SECONDS,
+    ConnectionsRequest,
     ControlHandler,
     ControlRequest,
     LocalControlError,
+    LockRequest,
     RevokeRequest,
-    request_control,
+    StatusRequest,
+    StopRequest,
+    UnlockRequest,
 )
-from moneybin.mcp.remote.models import ProfileDeployment
-from moneybin.mcp.remote.state import RemoteStateStore
-from moneybin.mcp.remote.supervisor import ProfileOwnership, validate_state_directory
-from moneybin.privacy.revocation import RemoteWithdrawalReceipt
-from moneybin.secrets import SecretStore
-from moneybin.utils.user_config import normalize_profile_name
+from moneybin.services.remote_access.models import ConnectionPage, ProfileDeployment
 
 _CONTROL_NAME = "control.sock"
-_DEADLINE_SECONDS = 5
-_MAX_REPLY_BYTES = 16384
 
 
-class RemoteWithdrawalError(UserError):
-    """A ledger mutation must not claim unverified remote withdrawal."""
+def _verify_local_key(path: Path, store: SecretStore) -> None:
+    from moneybin.database import verify_database_key
 
-    def __init__(self) -> None:
-        """Use a fixed local message without exposing auth state or paths."""
-        super().__init__(
-            "Remote access withdrawal could not be verified; the consent ledger was not changed.",
-            code=error_codes.INFRA_SETUP_REQUIRED,
-            hint="Inspect this profile's local remote-access session before retrying.",
-        )
+    verify_database_key(path, secret_store=store)
 
 
-def _has_control_socket(deployment: ProfileDeployment) -> bool:
-    try:
-        (deployment.state_dir / _CONTROL_NAME).lstat()
-    except FileNotFoundError:
-        return False
-    return True
+class ConnectionCatalog(Protocol):
+    """A provider projection, never a client-supplied identity registry."""
+
+    def __call__(self, *, limit: int, after: str | None) -> Awaitable[ConnectionPage]:
+        """Return complete bounded terms for verified recipients."""
+        ...
 
 
-def _validate_control_socket(deployment: ProfileDeployment) -> None:
-    validate_state_directory(deployment.state_dir)
-    info = (deployment.state_dir / _CONTROL_NAME).lstat()
-    if (
-        not stat.S_ISSOCK(info.st_mode)
-        or info.st_uid != os.geteuid()
-        or stat.S_IMODE(info.st_mode) != 0o600
-    ):
-        raise RemoteWithdrawalError()
+class LocalOperator:
+    """Owner-only commands pinned to one deployment and financial database."""
 
+    def __init__(
+        self,
+        deployment: ProfileDeployment,
+        authority: RemoteAuthority,
+        *,
+        database_path: Path,
+        session_healthy: Callable[[], bool],
+        verified_connection: Callable[[VerifiedConnection], Awaitable[bool]],
+        connection_catalog: ConnectionCatalog | None = None,
+        verify_key: Callable[[Path, SecretStore], None] | None = None,
+        stop_requested: Callable[[], None] | None = None,
+    ) -> None:
+        """Configure authority without reading credentials or opening a database."""
+        if authority.deployment != deployment or not database_path.is_absolute():
+            raise LocalControlError("Local authority identity does not match.")
+        self._deployment = deployment
+        self._authority = authority
+        self._database_path = database_path
+        self._session_healthy = session_healthy
+        self._verified_connection = verified_connection
+        self._connection_catalog = connection_catalog
+        self._verify_key = verify_key or _verify_local_key
+        self._commands = asyncio.Lock()
+        self._stop_requested = stop_requested
+        self._stopping = False
 
-async def _withdraw_live(deployment: ProfileDeployment) -> bool:
-    """Use a short relative UDS path without changing the caller's cwd.
-
-    Darwin limits Unix socket paths to 104 bytes. A bounded helper uses the
-    already validated profile directory as cwd; IPC still verifies peer UID.
-    """
-    _validate_control_socket(deployment)
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "moneybin.mcp.remote.operator",
-        "--withdraw-session",
-        deployment.identity_digest,
-        cwd=deployment.state_dir,
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-        close_fds=True,
-    )
-    try:
-        async with asyncio.timeout(_DEADLINE_SECONDS):
-            if process.stdout is None:
-                return False
-            response = await process.stdout.read(_MAX_REPLY_BYTES + 1)
-            if len(response) > _MAX_REPLY_BYTES:
-                return False
-            if await process.wait() != 0:
-                return False
-        payload = json.loads(response)
-        return payload == {
-            "withdrawn": True,
-            "deployment_digest": deployment.identity_digest,
+    def _status(self) -> dict[str, JsonValue]:
+        locked, expiry, available = self._authority.status()
+        return {
+            "profile": self._deployment.profile_id,
+            "resource": self._deployment.resource_url,
+            "issuer": self._deployment.identity_issuer,
+            "locked": locked,
+            "expires_at": None if expiry is None else expiry.isoformat(),
+            "available": available and self._session_healthy(),
         }
-    finally:
-        if process.returncode is None:
-            process.kill()
-        await process.wait()
 
+    async def handle(self, request: ControlRequest) -> dict[str, JsonValue]:
+        """Apply identity checks before any effect, including intent invalidation."""
+        if request.deployment_digest != self._deployment.identity_digest:
+            raise LocalControlError("Local authority identity does not match.")
+        if isinstance(request, StopRequest):
+            if self._stop_requested is None:
+                raise LocalControlError("Local worker stop is unsupported.")
+            self._stopping = True
+        if isinstance(request, (LockRequest, StopRequest)) or (
+            isinstance(request, RevokeRequest) and request.grant_id is None
+        ):
+            self._authority.deny_now()
+        elif isinstance(request, RevokeRequest):
+            self._authority.invalidate_unlock_intents()
+        result = await self._apply(request)
+        return {**result, "deployment_digest": self._deployment.identity_digest}
 
-async def withdraw_remote_access(
-    profile: str, config: RemoteMCPConfig
-) -> RemoteWithdrawalReceipt:
-    """Withdraw all grants through the live owner or exclusively owned storage.
-
-    Disabling a configured deployment does not bypass withdrawal. This function
-    never initializes auth storage, creates keys, or opens the financial DB.
-    """
-    try:
-        if normalize_profile_name(profile) != profile:
-            raise RemoteWithdrawalError()
-        resource = config.resource_url
-        issuer = config.identity_issuer
-        subject = config.owner_subject
-        state_dir = config.state_dir
-        fields = (resource, issuer, subject, state_dir)
-        if all(value is None for value in fields):
-            return RemoteWithdrawalReceipt(profile=profile, withdrawn=False)
-        if resource is None or issuer is None or subject is None or state_dir is None:
-            raise RemoteWithdrawalError()
-        deployment = ProfileDeployment(
-            profile_id=profile,
-            resource_url=resource,
-            identity_issuer=issuer,
-            owner_subject=subject,
-            state_dir=state_dir,
-        )
-        if _has_control_socket(deployment):
-            if not await _withdraw_live(deployment):
-                raise RemoteWithdrawalError()
-        else:
-            with ProfileOwnership(deployment.state_dir):
-                store = await RemoteStateStore.open(
-                    deployment,
-                    SecretStore.for_remote(profile),
-                    max_size_bytes=config.max_auth_storage_bytes,
+    async def _apply(self, request: ControlRequest) -> dict[str, JsonValue]:
+        async with asyncio.timeout(CONTROL_DEADLINE_SECONDS), self._commands:
+            if self._stopping and request.command in {"unlock", "approve"}:
+                raise LocalControlError("Local worker is stopping.")
+            if isinstance(request, StatusRequest):
+                return self._status()
+            if isinstance(request, ConnectionsRequest):
+                if self._connection_catalog is None or not self._session_healthy():
+                    raise LocalControlError("Connection catalog is unavailable.")
+                page = await self._connection_catalog(
+                    limit=request.limit, after=request.after
                 )
+                if not self._session_healthy() or any(
+                    row.connection.issuer != self._deployment.identity_issuer
+                    or row.connection.subject != self._deployment.owner_subject
+                    or row.connection.resource != self._deployment.resource_url
+                    for row in page.items
+                ):
+                    raise LocalControlError("Connection catalog is unavailable.")
+                return page.model_dump(mode="json")
+            if isinstance(request, (LockRequest, StopRequest)):
+                from moneybin.database import invalidate_encryption_key_cache
+
                 try:
-                    await store.revoke(None)
+                    await self._authority.lock()
                 finally:
-                    await store.close()
-        return RemoteWithdrawalReceipt(profile=profile, withdrawn=True)
-    except Exception:
-        raise RemoteWithdrawalError() from None
+                    invalidate_encryption_key_cache()
+                if isinstance(request, StopRequest):
+                    if self._stop_requested is None:
+                        raise LocalControlError("Local worker stop is unsupported.")
+                    self._stop_requested()
+                    return {"stopping": True}
+                return self._status()
+            if isinstance(request, RevokeRequest):
+                await self._authority.revoke(request.grant_id)
+                return {
+                    "withdrawn": True,
+                    "deployment_digest": self._deployment.identity_digest,
+                }
+            if isinstance(request, UnlockRequest):
+                if not self._session_healthy():
+                    raise LocalControlError("Local session is unavailable.")
+                intent = self._authority.begin_unlock()
+                try:
+                    await asyncio.to_thread(
+                        self._verify_key,
+                        self._database_path,
+                        SecretStore(profile=self._deployment.profile_id),
+                    )
+                    if not self._session_healthy():
+                        raise LocalControlError("Local session is unavailable.")
+                    self._authority.unlock(
+                        timedelta(seconds=request.duration_seconds), intent=intent
+                    )
+                except Exception:
+                    raise LocalControlError(
+                        "Local unlock could not be verified."
+                    ) from None
+                return self._status()
+            else:
+                approval = request.approval
+                connection = approval.connection
+                if (
+                    connection.issuer != self._deployment.identity_issuer
+                    or connection.subject != self._deployment.owner_subject
+                    or connection.resource != self._deployment.resource_url
+                    or approval.policy_version != DISCLOSURE_POLICY_VERSION
+                    or not approval.operations
+                    or not approval.operations <= supported_operations()
+                    or not approval.classes
+                    or not approval.classes
+                    <= frozenset(DataClass) - {DataClass.UNRESOLVED, DataClass.FLOORED}
+                    or not self._session_healthy()
+                ):
+                    raise LocalControlError("Local approval terms are not authorized.")
+                if (
+                    await self._verified_connection(connection) is not True
+                    or not self._session_healthy()
+                ):
+                    raise LocalControlError("Local approval terms are not authorized.")
+                grant = await self._authority.approve(approval)
+                return {
+                    "grant_id": grant.id,
+                    "expires_at": grant.approval.expires_at.isoformat(),
+                }
 
 
 def make_withdrawal_handler(
     deployment: ProfileDeployment, authority: RemoteAuthority
 ) -> ControlHandler:
     """Pin control identity before any durable withdrawal or live drain."""
-    from pydantic import JsonValue
-
     if authority.deployment != deployment:
         raise LocalControlError("Local authority identity does not match.")
 
@@ -167,32 +207,3 @@ def make_withdrawal_handler(
         return {"withdrawn": True, "deployment_digest": deployment.identity_digest}
 
     return handle
-
-
-async def _withdraw_session(deployment_digest: str) -> None:
-    reply = await request_control(
-        Path(_CONTROL_NAME),
-        RevokeRequest(grant_id=None, deployment_digest=deployment_digest),
-    )
-    result = reply.result
-    acknowledged = (
-        reply.ok
-        and result is not None
-        and result.get("withdrawn") is True
-        and result.get("deployment_digest") == deployment_digest
-    )
-    sys.stdout.write(
-        json.dumps({
-            "withdrawn": bool(acknowledged),
-            "deployment_digest": deployment_digest,
-        })
-    )
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] != "--withdraw-session":
-        raise SystemExit(2)
-    try:
-        asyncio.run(_withdraw_session(sys.argv[2]))
-    except Exception:
-        raise SystemExit(1) from None

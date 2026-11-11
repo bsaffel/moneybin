@@ -13,7 +13,7 @@ from key_value.aio.protocols.key_value import AsyncKeyValue
 from key_value.aio.stores.disk import DiskStore
 from key_value.aio.wrappers.encryption.fernet import FernetEncryptionWrapper
 
-from moneybin.mcp.remote.state import RemoteStateError, RemoteStateStore
+from moneybin.services.remote_access.state import RemoteStateError, RemoteStateStore
 from tests.moneybin.test_mcp.remote.test_state import (
     MemorySecrets,
     make_approval,
@@ -42,7 +42,9 @@ async def test_oauth_records_survive_restart_inside_encrypted_authority(
     assert await reopened.oauth_storage().get(
         "synthetic-refresh", collection="refresh"
     ) == {"token": "synthetic-token"}
-    raw = DiskStore(directory=deployment.state_dir, max_size=_LIMIT, auto_create=False)
+    raw = DiskStore(
+        directory=deployment.authority_dir, max_size=_LIMIT, auto_create=False
+    )
     payload = await raw.get("authority")
     assert payload is not None
     assert "synthetic-refresh" not in str(payload)
@@ -139,7 +141,7 @@ async def test_grant_write_purges_expired_oauth_records(tmp_path: Path) -> None:
     with time_machine.travel(now + timedelta(seconds=1), tick=False):
         await state.put_grant(make_approval(deployment))
         raw = DiskStore(
-            directory=deployment.state_dir, max_size=_LIMIT, auto_create=False
+            directory=deployment.authority_dir, max_size=_LIMIT, auto_create=False
         )
         decrypted = FernetEncryptionWrapper(
             raw, fernet=Fernet(secrets.values["remote-mcp:storage"].encode("ascii"))
@@ -213,7 +215,9 @@ async def test_restoring_older_oauth_document_cannot_restore_a_deleted_token(
     )
     storage = state.oauth_storage()
     await storage.put("token", {"active": True}, collection="refresh")
-    raw = DiskStore(directory=deployment.state_dir, max_size=_LIMIT, auto_create=False)
+    raw = DiskStore(
+        directory=deployment.authority_dir, max_size=_LIMIT, auto_create=False
+    )
     snapshot = await raw.get("authority")
     assert snapshot is not None
     await storage.delete("token", collection="refresh")
@@ -233,7 +237,9 @@ async def test_oauth_read_does_not_treat_damaged_authority_as_empty(
     state = await RemoteStateStore.initialize(
         deployment, MemorySecrets(), max_size_bytes=_LIMIT
     )
-    raw = DiskStore(directory=deployment.state_dir, max_size=_LIMIT, auto_create=False)
+    raw = DiskStore(
+        directory=deployment.authority_dir, max_size=_LIMIT, auto_create=False
+    )
     if damage == "missing":
         await raw.delete("authority")
     else:
@@ -342,8 +348,12 @@ async def test_oauth_records_are_isolated_between_profile_deployments(
         "owner": "beta"
     }
     # Copying valid encrypted state and its keys still cannot rebind a profile.
-    alpha_raw = DiskStore(directory=alpha.state_dir, max_size=_LIMIT, auto_create=False)
-    beta_raw = DiskStore(directory=beta.state_dir, max_size=_LIMIT, auto_create=False)
+    alpha_raw = DiskStore(
+        directory=alpha.authority_dir, max_size=_LIMIT, auto_create=False
+    )
+    beta_raw = DiskStore(
+        directory=beta.authority_dir, max_size=_LIMIT, auto_create=False
+    )
     snapshot = await alpha_raw.get("authority")
     assert snapshot is not None
     await beta_raw.put("authority", snapshot)

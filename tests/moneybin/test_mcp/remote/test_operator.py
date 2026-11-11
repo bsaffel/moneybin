@@ -12,11 +12,12 @@ import pytest
 
 from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.authority import RemoteAuthority
-from moneybin.mcp.remote.control import (
+from moneybin.mcp.remote.operator import make_withdrawal_handler
+from moneybin.services.remote_access.control import (
     LocalControlServer,
 )
-from moneybin.mcp.remote.state import RemoteStateStore
-from moneybin.mcp.remote.supervisor import ProfileOwnership
+from moneybin.services.remote_access.state import RemoteStateStore
+from moneybin.services.remote_access.supervisor import ProfileOwnership
 from tests.moneybin.test_mcp.remote.test_state import (
     MemorySecrets,
     make_approval,
@@ -28,7 +29,7 @@ pytestmark = pytest.mark.unit
 
 def operator():
     """Import inside each test so a missing implementation is an explicit RED."""
-    return importlib.import_module("moneybin.mcp.remote.operator")
+    return importlib.import_module("moneybin.services.remote_access.withdrawal")
 
 
 async def test_unconfigured_remote_is_noop_without_secrets_or_db() -> None:
@@ -165,7 +166,7 @@ async def test_live_withdrawal_uses_real_private_ipc_and_durable_authority(
 
             server = LocalControlServer(
                 ownership.backend_path("control.sock"),
-                module.make_withdrawal_handler(deployment, authority),
+                make_withdrawal_handler(deployment, authority),
             )
             try:
                 await server.start()

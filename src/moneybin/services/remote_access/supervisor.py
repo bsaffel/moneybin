@@ -18,6 +18,7 @@ _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _LOCK_NAME = "ownership.lock"
 _BACKEND_NAMES = frozenset({"mcp.sock", "identity.sock", "pocket.sock", "control.sock"})
 _ENDPOINT_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\Z")
+_GENERATION = re.compile(r"[a-f0-9]{32}\Z")
 
 
 class ProfileOwnershipError(RuntimeError):
@@ -36,8 +37,8 @@ def _private_directory(info: os.stat_result) -> bool:
     )
 
 
-def _open_state_directory(path: Path, *, create: bool) -> int:
-    """Walk directory descriptors so no path component follows a symlink."""
+def open_state_directory(path: Path, *, create: bool) -> int:
+    """Return a caller-owned directory fd without following any path symlink."""
     if not path.is_absolute() or ".." in path.parts or path == Path("/"):
         raise ProfileOwnershipError("An explicit absolute state directory is required.")
     descriptor = os.open("/", _DIRECTORY_FLAGS)
@@ -79,7 +80,7 @@ def _open_state_directory(path: Path, *, create: bool) -> int:
 def validate_state_directory(state_dir: Path) -> None:
     """Verify an existing private state directory without claiming or creating it."""
     try:
-        descriptor = _open_state_directory(state_dir, create=False)
+        descriptor = open_state_directory(state_dir, create=False)
     except OSError:
         raise ProfileOwnershipError("Remote state directory is unavailable.") from None
     os.close(descriptor)
@@ -89,7 +90,7 @@ def validate_control_socket(state_dir: Path) -> Path:
     """Validate private operator socket ownership without claiming the profile."""
     descriptor: int | None = None
     try:
-        descriptor = _open_state_directory(state_dir, create=False)
+        descriptor = open_state_directory(state_dir, create=False)
         info = os.stat("control.sock", dir_fd=descriptor, follow_symlinks=False)
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
             raise ProfileOwnershipError("Remote operator socket is unavailable.")
@@ -121,8 +122,9 @@ class ProfileOwnership:
         self._generation = secrets.token_hex(16)
         self._runtime_name = f"runtime-{self._generation}"
         self._closed = False
+        self._borrowed = False
         try:
-            self._state_fd = _open_state_directory(state_dir, create=True)
+            self._state_fd = open_state_directory(state_dir, create=True)
             self._lock_fd = os.open(
                 _LOCK_NAME,
                 os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
@@ -143,6 +145,13 @@ class ProfileOwnership:
                 raise ProfileOwnershipError("Remote ownership lock changed.")
             for name in _BACKEND_NAMES:
                 self._require_absent(self._state_fd, name)
+            # Metadata binds this held lock to a runtime; it never replaces flock
+            # as the ownership authority or supports orphaned-session recovery.
+            record = self._generation.encode("ascii") + b"\n"
+            if os.pwrite(self._lock_fd, record, 0) != len(record):
+                raise ProfileOwnershipError("Remote generation write did not complete.")
+            os.ftruncate(self._lock_fd, len(record))
+            os.fsync(self._lock_fd)
             os.mkdir(self._runtime_name, mode=0o700, dir_fd=self._state_fd)
             self._runtime_fd = os.open(
                 self._runtime_name, _DIRECTORY_FLAGS, dir_fd=self._state_fd
@@ -155,6 +164,76 @@ class ProfileOwnership:
             self._close_descriptors()
             raise ProfileOwnershipError(
                 "Remote profile ownership is unavailable."
+            ) from None
+
+    @classmethod
+    def borrow(
+        cls, state_dir: Path, *, generation: str, lock_fd: int
+    ) -> ProfileOwnership:
+        """Consume an inherited flock descriptor without acquiring cleanup ownership.
+
+        The descriptor must share the primary owner's locked open-file description.
+        A separately opened descriptor to the same inode is not a capability.
+        Closing this view never unlinks endpoints, removes runtime, or unlocks the
+        shared descriptor explicitly; inherited workers retain lock continuity.
+        """
+        owner = cls.__new__(cls)
+        owner._state_dir = state_dir
+        owner._state_fd = None
+        owner._runtime_fd = None
+        owner._lock_fd = None
+        owner._runtime_identity = None
+        owner._children = []
+        owner._sockets = {}
+        owner._generation = generation
+        owner._runtime_name = f"runtime-{generation}"
+        owner._closed = False
+        owner._borrowed = True
+        try:
+            # Validate before opening anything: a closed fd must not be reused
+            # for one of the directory descriptors we are about to open.
+            info = os.fstat(lock_fd)
+            owner._lock_fd = lock_fd
+            if (
+                not _GENERATION.fullmatch(generation)
+                or not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600
+                or os.pread(lock_fd, len(generation) + 2, 0)
+                != generation.encode("ascii") + b"\n"
+            ):
+                raise ProfileOwnershipError("Inherited ownership is unavailable.")
+            owner._state_fd = open_state_directory(state_dir, create=False)
+            probe = os.open(
+                _LOCK_NAME,
+                os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC,
+                dir_fd=owner._state_fd,
+            )
+            try:
+                if _identity(os.fstat(probe)) != _identity(info):
+                    raise ProfileOwnershipError("Inherited ownership changed.")
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    raise ProfileOwnershipError("Inherited ownership is not locked.")
+                # Reopened fds conflict, whereas dup/pass_fds retain the held lock.
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(probe)
+            owner._runtime_fd = os.open(
+                owner._runtime_name, _DIRECTORY_FLAGS, dir_fd=owner._state_fd
+            )
+            owner._runtime_identity = _identity(os.fstat(owner._runtime_fd))
+            if not owner._runtime_matches():
+                raise ProfileOwnershipError("Inherited runtime is unavailable.")
+            return owner
+        except (OSError, ProfileOwnershipError):
+            owner._close_descriptors()
+            raise ProfileOwnershipError(
+                "Inherited profile ownership is unavailable."
             ) from None
 
     @property
@@ -244,6 +323,41 @@ class ProfileOwnership:
                 "Remote bootstrap state is not empty and owned."
             )
 
+    def assert_authority_bootstrap(self) -> None:
+        """Admit empty authority beside only explicitly known private provider state."""
+        error = "Remote authority bootstrap state is not empty and owned."
+        providers = {"tailscale", "identity-data", "authority"}
+        if (
+            not self._runtime_matches()
+            or self._state_fd is None
+            or self._runtime_fd is None
+            or any(child.poll() is None for child in self._children)
+        ):
+            raise ProfileOwnershipError(error)
+        try:
+            entries = set(os.listdir(self._state_fd))
+            if not entries <= {
+                _LOCK_NAME,
+                self._runtime_name,
+                *providers,
+            } or os.listdir(self._runtime_fd):
+                raise ProfileOwnershipError(error)
+            for name in providers & entries:
+                descriptor = os.open(name, _DIRECTORY_FLAGS, dir_fd=self._state_fd)
+                try:
+                    info = os.fstat(descriptor)
+                    named = os.stat(name, dir_fd=self._state_fd, follow_symlinks=False)
+                    if (
+                        not _private_directory(info)
+                        or _identity(info) != _identity(named)
+                        or (name == "authority" and os.listdir(descriptor))
+                    ):
+                        raise ProfileOwnershipError(error)
+                finally:
+                    os.close(descriptor)
+        except OSError:
+            raise ProfileOwnershipError(error) from None
+
     def register_child(
         self, child: subprocess.Popen[str] | subprocess.Popen[bytes]
     ) -> None:
@@ -256,7 +370,7 @@ class ProfileOwnership:
         if self._closed or self._state_fd is None or self._lock_fd is None:
             return False
         try:
-            current_state = _open_state_directory(self._state_dir, create=False)
+            current_state = open_state_directory(self._state_dir, create=False)
             try:
                 if _identity(os.fstat(current_state)) != _identity(
                     os.fstat(self._state_fd)
@@ -280,6 +394,9 @@ class ProfileOwnership:
     def close(self) -> None:
         """Clean only this generation, after all registered child handles are reaped."""
         if self._closed:
+            return
+        if self._borrowed:
+            self._close_descriptors()
             return
         if any(child.poll() is None for child in self._children):
             raise ProfileOwnershipError(

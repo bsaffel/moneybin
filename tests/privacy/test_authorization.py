@@ -4,7 +4,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from moneybin.mcp.remote.models import GrantApproval
 from moneybin.privacy.authorization import (
     DISCLOSURE_POLICY_VERSION,
     DisclosureDeniedError,
@@ -12,6 +11,7 @@ from moneybin.privacy.authorization import (
     authorize_disclosure,
 )
 from moneybin.privacy.taxonomy import DataClass, Tier
+from moneybin.services.remote_access.models import GrantApproval
 
 _NOW = datetime(2026, 11, 8, tzinfo=UTC)
 

@@ -432,6 +432,12 @@ class RemoteMCPConfig(BaseModel):
         le=10,
         description="Maximum protected operation burst per connection grant.",
     )
+    max_http_concurrency: int = Field(
+        default=8,
+        gt=0,
+        le=8,
+        description="Maximum admitted HTTP requests, including body parsing and authentication, held through final send; not a cap on pre-header connections.",
+    )
     max_concurrent_operations: int = Field(
         default=4,
         gt=0,
@@ -454,7 +460,7 @@ class RemoteMCPConfig(BaseModel):
         default=5,
         gt=0,
         le=5,
-        description="Deadline in seconds for a protected ASGI send to complete.",
+        description="Deadline in seconds for a protected or refused HTTP send to complete.",
     )
     heartbeat_seconds: float = Field(
         default=1,

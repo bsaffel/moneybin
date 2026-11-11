@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import secrets as random_secrets
 import time
@@ -27,11 +28,11 @@ from pydantic import AnyUrl
 from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.authority import RemoteAuthority
 from moneybin.mcp.remote.metadata import BoundedMetadataClient
-from moneybin.mcp.remote.models import GrantApproval
-from moneybin.mcp.remote.state import RemoteStateStore
 from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.secrets import REMOTE_MCP_OIDC_CLIENT_SECRET
+from moneybin.services.remote_access.models import GrantApproval
+from moneybin.services.remote_access.state import RemoteStateStore
 from tests.moneybin.test_mcp.remote.test_state import MemorySecrets, make_deployment
 
 CALLBACK = "https://client.example.test/callback"
@@ -138,14 +139,15 @@ async def harness(tmp_path: Path) -> AsyncGenerator[tuple[Any, ...]]:
     async def upstream_client() -> AsyncGenerator[Upstream]:
         yield Upstream()
 
-    async def issue():
+    async def issue(client_info: OAuthClientInformationFull | None = None):
+        issued_client = client_info or client
         now = time.time()
         code = random_secrets.token_urlsafe(32)
         await proxy.transactions.put(
             key=code,
             value=ClientCode(
                 code=code,
-                client_id="synthetic-client",
+                client_id=issued_client.client_id,
                 redirect_uri=CALLBACK,
                 code_challenge="A" * 43,
                 code_challenge_method="S256",
@@ -156,9 +158,9 @@ async def harness(tmp_path: Path) -> AsyncGenerator[tuple[Any, ...]]:
             ).model_dump(),
             collection="mcp-authorization-codes",
         )
-        authorization = await proxy.load_authorization_code(client, code)
+        authorization = await proxy.load_authorization_code(issued_client, code)
         assert authorization is not None
-        return await proxy.exchange_authorization_code(client, authorization)
+        return await proxy.exchange_authorization_code(issued_client, authorization)
 
     with patch.object(proxy, "_upstream_oauth_client", upstream_client):
         yield (
@@ -663,6 +665,159 @@ async def test_untested_fastmcp_version_fails_closed(harness: tuple[Any, ...]) -
                 approved_redirect_uris=(CALLBACK,),
                 metadata_client=http,
             )
+
+
+class OwnedTokenTransport(httpx2.AsyncBaseTransport):
+    """Record synthetic OAuth wire requests and expose owned cleanup behavior."""
+
+    def __init__(self, failure: str | None = None) -> None:
+        """Optionally stall token IO or cleanup to exercise the adapter deadline."""
+        self.failure = failure
+        self.requests: list[httpx2.Request] = []
+        self.started = asyncio.Event()
+        self.close_started = False
+        self.closed = False
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if self.closed:
+            raise httpx2.TransportError("Synthetic transport is closed")
+        self.requests.append(request)
+        self.started.set()
+        if self.failure in {"timeout", "cancellation"}:
+            await asyncio.Event().wait()
+        return httpx2.Response(
+            500 if self.failure == "status" else 200,
+            json={
+                "access_token": "synthetic-access",
+                "token_type": "Bearer",
+                "expires_in": 60,
+            },
+            request=request,
+        )
+
+    async def aclose(self) -> None:
+        self.close_started = True
+        if self.failure == "cleanup_timeout":
+            await asyncio.Event().wait()
+        self.closed = True
+
+
+@pytest.mark.parametrize("method", ["fetch_token", "refresh_token"])
+async def test_factory_owns_fresh_transport_for_each_maintained_token_request(
+    harness: tuple[Any, ...], method: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from moneybin.mcp.remote.auth import RemoteOIDCProxy, create_remote_auth
+
+    _, _, _, _, state, authority, _, deployment, config, secret_store, http = harness
+    transports: list[OwnedTokenTransport] = []
+
+    def transport_factory() -> OwnedTokenTransport:
+        transport = OwnedTokenTransport()
+        transports.append(transport)
+        return transport
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://untrusted-proxy.example.test:8080")
+    monkeypatch.setattr(
+        "httpx2._client.get_environment_proxies",
+        lambda: (_ for _ in ()).throw(AssertionError("Ambient proxy lookup")),
+    )
+    proxy = await create_remote_auth(
+        deployment,
+        config,
+        secret_store,
+        state,
+        authority,
+        approved_redirect_uris=(CALLBACK,),
+        metadata_client=http,
+        upstream_transport_factory=transport_factory,
+    )
+    assert transports == []
+    context = RemoteOIDCProxy._upstream_oauth_client  # pyright: ignore[reportPrivateUsage]  # pinned maintained extension seam
+    for index in range(2):
+        async with context(proxy) as upstream:
+            token = await getattr(upstream, method)(
+                url=str(proxy.oidc_config.token_endpoint),
+                **(
+                    {"code": "synthetic-code", "redirect_uri": CALLBACK}
+                    if method == "fetch_token"
+                    else {"refresh_token": "synthetic-refresh", "scope": "openid"}
+                ),
+            )
+            assert token["access_token"] == "synthetic-access"  # noqa: S105  # synthetic fixture
+            assert not transports[index].closed
+        assert transports[index].closed
+    assert len(transports) == 2 and transports[0] is not transports[1]
+    for transport in transports:
+        assert len(transport.requests) == 1
+        request = transport.requests[0]
+        assert request.method == "POST"
+        assert str(request.url) == "https://id-alpha.example.test/token"
+        assert request.headers["authorization"] == "Basic " + base64.b64encode(
+            b"upstream-app:synthetic-client-secret"
+        ).decode("ascii")
+        assert parse_qs(request.content.decode()) == (
+            {
+                "grant_type": ["authorization_code"],
+                "code": ["synthetic-code"],
+                "redirect_uri": [CALLBACK],
+            }
+            if method == "fetch_token"
+            else {
+                "grant_type": ["refresh_token"],
+                "refresh_token": ["synthetic-refresh"],
+                "scope": ["openid"],
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "failure", ["timeout", "status", "cancellation", "cleanup_timeout"]
+)
+async def test_factory_owned_transport_cleanup_is_bounded_on_failure(
+    harness: tuple[Any, ...], failure: str
+) -> None:
+    from moneybin.mcp.remote.auth import RemoteOIDCProxy, create_remote_auth
+
+    _, _, _, _, state, authority, _, deployment, _, secret_store, http = harness
+    config = RemoteMCPConfig(
+        upstream_client_id="upstream-app", metadata_timeout_seconds=0.02
+    )
+    transport = OwnedTokenTransport(failure)
+    proxy = await create_remote_auth(
+        deployment,
+        config,
+        secret_store,
+        state,
+        authority,
+        approved_redirect_uris=(CALLBACK,),
+        metadata_client=http,
+        upstream_transport_factory=lambda: transport,
+    )
+    context = RemoteOIDCProxy._upstream_oauth_client  # pyright: ignore[reportPrivateUsage]  # pinned maintained extension seam
+
+    async def request_token() -> None:
+        async with context(proxy) as upstream:
+            await upstream.fetch_token(
+                url=str(proxy.oidc_config.token_endpoint), code="synthetic-code"
+            )
+
+    started = asyncio.get_running_loop().time()
+    task = asyncio.create_task(request_token())
+    if failure == "cancellation":
+        await transport.started.wait()
+        task.cancel()
+    error = (
+        asyncio.CancelledError
+        if failure == "cancellation"
+        else httpx2.HTTPStatusError
+        if failure == "status"
+        else TimeoutError
+    )
+    with pytest.raises(error):
+        await task
+    assert asyncio.get_running_loop().time() - started < 0.5
+    assert transport.close_started
+    assert transport.closed is (failure != "cleanup_timeout")
 
 
 @pytest.mark.parametrize("failure", ["timeout", "status"])

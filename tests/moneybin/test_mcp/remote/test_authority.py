@@ -4,16 +4,21 @@ import asyncio
 import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock, PropertyMock, create_autospec, patch
 
 import pytest
 
 from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.authority import RemoteAccessDeniedError, RemoteAuthority
-from moneybin.mcp.remote.models import GrantApproval
-from moneybin.mcp.remote.state import RemoteGrant, RemoteStateError, RemoteStateStore
 from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.privacy.taxonomy import DataClass
+from moneybin.services.remote_access.models import GrantApproval, ProfileDeployment
+from moneybin.services.remote_access.state import (
+    RemoteGrant,
+    RemoteStateError,
+    RemoteStateStore,
+)
 from moneybin.services.request_lifetime import PublicationCancelledError
 
 
@@ -70,8 +75,15 @@ def grant(connection: VerifiedConnection, clock: Clock) -> RemoteGrant:
 
 
 @pytest.fixture
-def state(grant: RemoteGrant) -> RemoteStateStore:
+def state(grant: RemoteGrant, tmp_path: Path) -> RemoteStateStore:
     store = create_autospec(RemoteStateStore, instance=True)
+    store.deployment = ProfileDeployment(
+        profile_id="synthetic-profile",
+        resource_url=grant.approval.connection.resource,
+        identity_issuer=grant.approval.connection.issuer,
+        owner_subject=grant.approval.connection.subject,
+        state_dir=tmp_path,
+    )
     store.get_grant = AsyncMock(return_value=grant)
     store.revoke = AsyncMock(return_value=1)
     return store
@@ -748,3 +760,143 @@ async def test_failed_durable_revocation_is_not_recorded_as_completed(
         )
         or 0
     ) == before
+
+
+@pytest.mark.parametrize(
+    "barrier", ["dispatch", "commit", "send", "unlock", "approval"]
+)
+async def test_owner_deadline_checked_at_each_boundary_without_watch_task(
+    state: RemoteStateStore,
+    clock: Clock,
+    connection: VerifiedConnection,
+    grant: RemoteGrant,
+    barrier: str,
+) -> None:
+    import os
+
+    from moneybin.mcp.remote.owner_liveness import OwnerLiveness
+
+    reader, writer = os.pipe()
+    owner = OwnerLiveness(reader, monotonic=clock.monotonic)
+    try:
+        os.write(writer, f"heartbeat {clock.ticks}\n".encode())
+        authority = RemoteAuthority(
+            state,
+            RemoteMCPConfig(),
+            now=clock.now,
+            monotonic=clock.monotonic,
+            session_healthy=lambda: owner.alive,
+        )
+        activate(authority)
+        request = await authority.register_request(connection, "reports.read")
+        # The native observer remains fresh while the separate owner watcher stalls.
+        clock.advance(2.9)
+        authority.heartbeat()
+        clock.advance(0.1)
+        os.write(writer, f"heartbeat {clock.ticks}\n".encode())
+        with pytest.raises(RemoteAccessDeniedError):
+            if barrier == "dispatch":
+                await authority.register_request(connection, "reports.read")
+            elif barrier == "commit":
+                with authority.publication(request):
+                    pytest.fail("Expired owner reached commit")
+            elif barrier == "send":
+                async with authority.send_publication(request):
+                    pytest.fail("Expired owner reached send")
+            elif barrier == "unlock":
+                authority.unlock(timedelta(minutes=1))
+            else:
+                await authority.approve(grant.approval)
+        with pytest.raises(RemoteAccessDeniedError):
+            authority.heartbeat()
+        with pytest.raises(RemoteAccessDeniedError):
+            authority.begin_unlock()
+    finally:
+        owner.close()
+        os.close(writer)
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_session_health_failure_is_sticky(
+    state: RemoteStateStore, clock: Clock, raises: bool
+) -> None:
+    healthy = True
+
+    def session_health() -> bool:
+        if not healthy and raises:
+            raise RuntimeError("seeded-private-failure")
+        return healthy
+
+    authority = RemoteAuthority(
+        state,
+        RemoteMCPConfig(),
+        now=clock.now,
+        monotonic=clock.monotonic,
+        session_healthy=session_health,
+    )
+    activate(authority)
+    healthy = False
+    with pytest.raises(
+        RemoteAccessDeniedError, match="^Remote session is unavailable.$"
+    ):
+        authority.status()
+    healthy = True
+    with pytest.raises(RemoteAccessDeniedError):
+        authority.unlock(timedelta(minutes=1))
+
+
+async def test_owner_loss_during_approval_storage_cannot_acknowledge_success(
+    state: RemoteStateStore, grant: RemoteGrant, clock: Clock
+) -> None:
+    healthy = True
+
+    async def persist(_: GrantApproval) -> RemoteGrant:
+        nonlocal healthy
+        healthy = False
+        return grant
+
+    state.put_grant = AsyncMock(side_effect=persist)
+    authority = RemoteAuthority(
+        state,
+        RemoteMCPConfig(),
+        now=clock.now,
+        monotonic=clock.monotonic,
+        session_healthy=lambda: healthy,
+    )
+    with pytest.raises(RemoteAccessDeniedError):
+        await authority.approve(grant.approval)
+    from moneybin.privacy.log import read_privacy_events
+
+    assert [event["action"] for event in read_privacy_events({}, max_rows=10)] == [
+        "remote.approved"
+    ]
+
+
+async def test_successful_owner_decisions_are_audited(
+    authority: RemoteAuthority, state: RemoteStateStore, grant: RemoteGrant
+) -> None:
+    from moneybin.privacy.log import read_privacy_events
+
+    state.put_grant = AsyncMock(return_value=grant)
+    activate(authority)
+    await authority.approve(grant.approval)
+    await authority.lock()
+    assert [event["action"] for event in read_privacy_events({}, max_rows=10)] == [
+        "remote.locked",
+        "remote.approved",
+        "remote.unlocked",
+    ]
+
+
+async def test_failed_approval_is_not_audited_as_approved(
+    authority: RemoteAuthority, state: RemoteStateStore, grant: RemoteGrant
+) -> None:
+    from moneybin.privacy.log import read_privacy_events
+
+    state.put_grant = AsyncMock(side_effect=RemoteStateError("synthetic"))
+    with pytest.raises(RemoteStateError):
+        await authority.approve(grant.approval)
+    assert all(
+        event["action"] != "remote.approved"
+        for event in read_privacy_events({}, max_rows=10)
+    )

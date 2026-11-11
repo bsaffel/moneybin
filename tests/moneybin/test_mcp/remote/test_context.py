@@ -14,12 +14,12 @@ from moneybin.mcp.remote.authority import (
     RemoteRequest,
 )
 from moneybin.mcp.remote.context import confirmation_context, remote_request_scope
-from moneybin.mcp.remote.state import RemoteStateStore
 from moneybin.privacy.authorization import (
     DISCLOSURE_POLICY_VERSION,
     DisclosureDeniedError,
 )
 from moneybin.privacy.taxonomy import DataClass
+from moneybin.services.remote_access.state import RemoteStateStore
 from moneybin.services.request_lifetime import (
     current_request_lifetime,
     has_publication_authority,

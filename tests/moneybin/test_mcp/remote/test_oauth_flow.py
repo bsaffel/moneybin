@@ -31,12 +31,12 @@ from moneybin.mcp.remote.auth import (
 )
 from moneybin.mcp.remote.authority import RemoteAccessDeniedError, RemoteAuthority
 from moneybin.mcp.remote.metadata import BoundedMetadataClient
-from moneybin.mcp.remote.models import GrantApproval, ProfileDeployment
 from moneybin.mcp.remote.protocol_guard import ExactResourceGuard
-from moneybin.mcp.remote.state import RemoteStateStore
 from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.secrets import REMOTE_MCP_OIDC_CLIENT_SECRET
+from moneybin.services.remote_access.models import GrantApproval, ProfileDeployment
+from moneybin.services.remote_access.state import RemoteStateStore
 from tests.moneybin.test_mcp.remote.test_state import MemorySecrets, make_deployment
 
 _CALLBACK = "https://client.example.test/callback"

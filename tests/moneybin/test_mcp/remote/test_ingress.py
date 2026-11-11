@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from moneybin.mcp.remote.ingress import TailscaleIngress
-from moneybin.mcp.remote.models import ProfileDeployment
+from moneybin.services.remote_access.models import ProfileDeployment
 
 
 def _deployment(tmp_path: Path, **changes: Any) -> ProfileDeployment:
@@ -50,7 +50,7 @@ def _serve_config() -> dict[str, Any]:
 
 def test_commands_use_owned_daemon_state_and_generation_socket(tmp_path: Path) -> None:
     ingress = _ingress(tmp_path)
-    socket_name = "tailscale-" + "a" * 32 + ".sock"
+    socket_name = "runtime-" + "a" * 32 + "/tailscale.sock"
     assert ingress.cwd == tmp_path / "profile-a"
     assert ingress.local_api_socket == ingress.cwd / socket_name
     assert ingress.daemon_argv == (
@@ -94,6 +94,30 @@ def test_commands_use_owned_daemon_state_and_generation_socket(tmp_path: Path) -
         ),
     )
     assert not ingress.cwd.exists()
+
+
+def test_local_api_socket_is_owned_and_cleaned_with_its_generation(
+    tmp_path: Path,
+) -> None:
+    from moneybin.services.remote_access.supervisor import ProfileOwnership
+    from tests.moneybin.test_mcp.remote.test_supervisor import bind_socket
+
+    with ProfileOwnership(tmp_path / "profile-a") as owner:
+        ingress = TailscaleIngress(
+            deployment=_deployment(tmp_path),
+            generation=owner.generation,
+            cli_path=Path("/synthetic/tailscale"),
+            daemon_path=Path("/synthetic/tailscaled"),
+        )
+        path = ingress.local_api_socket
+        assert path == owner.endpoint_path("tailscale.sock")
+        relative = str(path.relative_to(ingress.cwd))
+        assert len(relative.encode()) < 104
+        assert f"--socket={relative}" in ingress.daemon_argv
+        assert f"--socket={relative}" in ingress.status_argv
+        bind_socket(path.parent, path.name)
+        owner.record_socket(path)
+    assert not path.exists()
 
 
 @pytest.mark.parametrize(

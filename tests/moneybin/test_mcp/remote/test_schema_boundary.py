@@ -11,10 +11,10 @@ import pytest
 from moneybin.mcp.remote.app import create_remote_app
 from moneybin.mcp.remote.context import remote_request_scope
 from moneybin.mcp.remote.egress import RemoteEgressDeniedError, authorize_known_floor
-from moneybin.mcp.remote.models import GrantApproval
 from moneybin.mcp.tools.sql import sql_schema
 from moneybin.privacy.authorization import DISCLOSURE_POLICY_VERSION, VerifiedConnection
 from moneybin.privacy.taxonomy import DataClass
+from moneybin.services.remote_access.models import GrantApproval
 from tests.moneybin.test_mcp.remote.test_auth import harness as _auth_harness
 
 remote_harness = _auth_harness

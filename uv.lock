@@ -1908,6 +1908,7 @@ dependencies = [
     { name = "typer" },
     { name = "tzdata" },
     { name = "tzlocal" },
+    { name = "uvicorn" },
 ]
 
 [package.optional-dependencies]
@@ -1915,6 +1916,7 @@ remote = [
     { name = "fastmcp" },
     { name = "pyobjc-core", marker = "sys_platform == 'darwin'" },
     { name = "pyobjc-framework-cocoa", marker = "sys_platform == 'darwin'" },
+    { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
@@ -1990,6 +1992,8 @@ requires-dist = [
     { name = "typer", specifier = ">=0.27.3" },
     { name = "tzdata", specifier = "==2026.4" },
     { name = "tzlocal", specifier = "==5.4.4" },
+    { name = "uvicorn", specifier = ">=0.53.0,<0.54" },
+    { name = "uvicorn", marker = "extra == 'remote'", specifier = "==0.53.0" },
 ]
 provides-extras = ["remote"]
 

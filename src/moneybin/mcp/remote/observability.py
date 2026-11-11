@@ -1,8 +1,12 @@
 """Bounded, content-free telemetry through actual remote publication completion."""
 
+from __future__ import annotations
+
+import hashlib
+import json
 import threading
 import time
-from typing import Literal, cast, get_args
+from typing import TYPE_CHECKING, Literal, cast, get_args
 
 from starlette.types import Message, Send
 
@@ -18,6 +22,10 @@ from moneybin.privacy.log import (
     build_remote_access_event,
     write_privacy_event,
 )
+
+if TYPE_CHECKING:
+    from moneybin.services.remote_access.models import ProfileDeployment
+    from moneybin.services.remote_access.state import RemoteGrant
 
 _OPERATIONS = frozenset(get_args(RemoteAuditOperation.__value__))
 _REASONS = frozenset(get_args(RemoteAuditReason.__value__))
@@ -65,6 +73,42 @@ def record_revocation() -> None:
     write_privacy_event(
         build_remote_access_event(action="remote.revoked", reason="owner")
     )
+
+
+def record_owner_decision(action: Literal["remote.locked", "remote.unlocked"]) -> None:
+    """Keep explicit local lease decisions separate from coalesced refusals."""
+    write_privacy_event(build_remote_access_event(action=action, reason="owner"))
+
+
+def record_approval(deployment: ProfileDeployment, grant: RemoteGrant) -> None:
+    """Audit persisted terms using opaque deployment-bound references only.
+
+    The deployment digest includes the opaque owner binding. Domain separation
+    prevents a client or grant identifier from becoming another reference type;
+    no free-form approval purpose, policy label or provider claim is retained.
+    """
+
+    def reference(kind: str, value: str) -> str:
+        encoded = json.dumps(
+            [deployment.identity_digest, kind, value], separators=(",", ":")
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    approval = grant.approval
+    operations = sorted({_operation(operation) for operation in approval.operations})
+    classes = sorted(item.value for item in approval.classes)
+    event = build_remote_access_event(action="remote.approved", reason="owner")
+    event.update({
+        "profile_ref": reference("profile", ""),
+        "client_ref": reference("client", approval.connection.client_id),
+        "grant_ref": reference("grant", grant.id),
+        "operations": operations,
+        "operation_count": len(operations),
+        "classes": classes,
+        "class_count": len(classes),
+        "expires_at": approval.expires_at.isoformat(),
+    })
+    write_privacy_event(event)
 
 
 class RemoteObservation:
