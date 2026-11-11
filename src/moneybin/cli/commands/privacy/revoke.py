@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import typer
 
+from moneybin import error_codes
 from moneybin.cli.output import (
     OutputFormat,
     output_option,
@@ -13,9 +15,13 @@ from moneybin.cli.output import (
     render_or_json,
 )
 from moneybin.cli.utils import handle_cli_errors
+from moneybin.config import get_settings
 from moneybin.database import get_database
+from moneybin.errors import UserError
+from moneybin.mcp.remote.operator import withdraw_remote_access
 from moneybin.privacy.disclosure import host_for_recipient_name, known_host_names
 from moneybin.privacy.payloads.consent import ConsentMutationPayload
+from moneybin.privacy.revocation import RemoteWithdrawalReceipt, bind_remote_withdrawal
 from moneybin.protocol.envelope import build_envelope
 from moneybin.services.consent_service import ConsentService
 
@@ -103,19 +109,41 @@ def privacy_revoke(
         confirmed = require_confirmation(
             yes=yes,
             output=output,
-            prompt=f"Revoke consent for '{category}' (backend '{resolved_backend}')?",
+            prompt=(
+                (
+                    "Withdraw all remote access for this profile and revoke consent for "
+                    if category == "mcp-data-sharing"
+                    else "Revoke consent for "
+                )
+                + f"'{category}' (backend '{resolved_backend}')?"
+            ),
         )
         if not confirmed:
             emit_receipt(
                 "Consent revoke cancelled", [("Outcome", "No consent was revoked")]
             )
             raise typer.Exit(0)
-        with get_database(read_only=False) as db:
-            result = ConsentService(db).revoke_consent(
-                feature_category=category,
-                backend=resolved_backend,
-                actor="cli.privacy_revoke",
-            )
+        settings = get_settings()
+        receipt = (
+            asyncio.run(withdraw_remote_access(settings.profile, settings.mcp.remote))
+            if category == "mcp-data-sharing"
+            else RemoteWithdrawalReceipt(profile=settings.profile, withdrawn=False)
+        )
+        try:
+            with bind_remote_withdrawal(receipt), get_database(read_only=False) as db:
+                result = ConsentService(db).revoke_consent(
+                    feature_category=category,
+                    backend=resolved_backend,
+                    actor="cli.privacy_revoke",
+                )
+        except Exception as exc:
+            if not receipt.withdrawn:
+                raise
+            raise UserError(
+                "Remote access withdrawn; consent ledger update incomplete.",
+                code=error_codes.INFRA_UNCLASSIFIED_ERROR,
+                hint="Remote access remains withdrawn. Retry to update the consent ledger.",
+            ) from exc
     payload = ConsentMutationPayload(
         feature_category=category,
         backend=result.backend,
@@ -130,6 +158,11 @@ def privacy_revoke(
         [
             ("Category", category),
             ("Backend", result.backend),
+            *(
+                [("Remote access", "Withdrawn for this profile")]
+                if receipt.withdrawn
+                else []
+            ),
             (
                 "Outcome",
                 "Revoked"

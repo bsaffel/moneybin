@@ -33,10 +33,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date as _date
 from decimal import Decimal
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, cast, get_type_hints
 
 from fastmcp import FastMCP
-from pydantic import Field, StrictBool
+from pydantic import Field, JsonValue, StrictBool
 
 from moneybin import error_codes
 from moneybin.adapters.rematch_report import (
@@ -57,6 +57,17 @@ from moneybin.mcp.decorator import mcp_tool
 from moneybin.orchestration.account_mutations import update_account_settings
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.privacy.classified_envelope import build_classified_envelope
+from moneybin.privacy.envelope_metadata import summary_disclosures
+from moneybin.privacy.introspection import PrivacyContractError
+from moneybin.privacy.metadata import (
+    ClassifiedValue,
+    classified_value,
+    encoded_value,
+    formatted_text,
+    mapping_value,
+    public_literal,
+    sequence_value,
+)
 from moneybin.privacy.payloads.accounts import (
     AccountDetail,
     AccountLinksHistoryPayload,
@@ -76,6 +87,7 @@ from moneybin.privacy.payloads.accounts import (
     AccountsListView,
     AccountsResolveView,
     AccountsSummaryView,
+    AccountSummary,
     AccountSummaryStats,
     BalanceAssertionStatePayload,
 )
@@ -86,6 +98,7 @@ from moneybin.privacy.payloads.balances import (
     BalanceObservationListPayload,
 )
 from moneybin.privacy.sensitivity import Sensitivity
+from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import (
     UNSET,
     ResponseEnvelope,
@@ -99,6 +112,7 @@ from moneybin.protocol.pagination import (
     canonical_iso_date,
     canonicalize_keyset_element,
     decode_keyset_cursor,
+    encode_keyset_cursor,
     paginate_keyset,
     validate_keyset_position,
     validate_keyset_shape,
@@ -1259,6 +1273,106 @@ def _account_actions(
     return list(dict.fromkeys(selected))
 
 
+def _account_cursor_encoding(value: JsonValue) -> str:
+    source = cast(dict[str, Any], value)
+    return encode_keyset_cursor(
+        namespace="accounts",
+        scope=source["scope"],
+        snapshot=tuple(source["snapshot"]),
+        after=tuple(source["after"]),
+        total=source["total"],
+    )
+
+
+def _account_read_metadata[T](
+    envelope: ResponseEnvelope[T],
+    *,
+    rows: list[AccountSummary] | None = None,
+    page: list[AccountSummary] | None = None,
+    position: KeysetPosition | None = None,
+    include_closed: bool = False,
+    limit: int = 100,
+) -> ResponseEnvelope[T]:
+    """Prove only reviewed hints and cursors whose identifiers came from rows."""
+    try:
+        facts = summary_disclosures(envelope.summary)
+        hints = [
+            public_literal("Use accounts_balances for current balances"),
+            public_literal(
+                "Use reports(report_id='core:spending_trend') to drill into spending"
+            ),
+            public_literal(
+                "No accounts matched the query. Try a broader query or call the `accounts` tool."
+            ),
+            public_literal(
+                "Top match has low confidence; verify with the user before taking action."
+            ),
+            public_literal(
+                "Refine the account query or increase limit to inspect more candidates."
+            ),
+        ]
+        if envelope.next_cursor is not None:
+            if not rows or not page:
+                raise PrivacyContractError("Account cursor has no source rows.")
+            snapshot = (
+                position.snapshot[0]
+                if position is not None
+                else min(row.account_id for row in rows)
+            )
+            if snapshot not in {row.account_id for row in rows}:
+                raise PrivacyContractError("Account cursor snapshot is not witnessed.")
+            identifier = get_type_hints(AccountSummary, include_extras=True)[
+                "account_id"
+            ]
+            included = classified_value(
+                include_closed, contract_type=Annotated[bool, DataClass.TXN_TYPE]
+            )
+            source = mapping_value({
+                "scope": mapping_value({
+                    "filters": mapping_value({"include_closed": included}),
+                    "view": classified_value(
+                        "list", contract_type=Annotated[str, DataClass.TXN_TYPE]
+                    ),
+                }),
+                "snapshot": sequence_value([
+                    classified_value(snapshot, contract_type=identifier)
+                ]),
+                "after": sequence_value([
+                    classified_value(page[-1].account_id, contract_type=identifier)
+                ]),
+                "total": classified_value(
+                    envelope.summary.total_count,
+                    contract_type=Annotated[int, DataClass.AGGREGATE],
+                ),
+            })
+            cursor = encoded_value(
+                envelope.next_cursor, source, _account_cursor_encoding
+            )
+            facts["next_cursor"] = cursor
+            hints.append(
+                formatted_text(
+                    "Continue with accounts(view='list', include_closed={included}, limit={limit}, cursor='{cursor}')",
+                    included=included,
+                    limit=classified_value(
+                        limit, contract_type=Annotated[int, DataClass.AGGREGATE]
+                    ),
+                    cursor=cursor,
+                )
+            )
+        selected: list[ClassifiedValue] = []
+        for action in envelope.actions:
+            proof = next((item for item in hints if item.matches(action)), None)
+            if proof is None:
+                raise PrivacyContractError("Account hint has no reviewed source.")
+            selected.append(proof)
+        facts["actions"] = sequence_value(selected)
+        envelope.metadata_disclosures = facts
+    except PrivacyContractError:
+        # Local wire remains useful; remote egress refuses an unproven extra.
+        envelope.metadata_disclosures = None
+    return envelope
+
+
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.CRITICAL)
 async def accounts_coarse(
     view: Literal["list", "detail", "summary", "resolve"] = "list",
@@ -1319,6 +1433,7 @@ async def accounts_coarse(
             code=error_codes.ACCOUNT_LIMIT_NOT_ALLOWED,
         )
 
+    envelope: ResponseEnvelope[AccountsCoarsePayload]
     if view == "list":
         filters: dict[str, object] = {"include_closed": bool(include_closed)}
         position = _coarse_position(
@@ -1344,7 +1459,7 @@ async def accounts_coarse(
             directions=_ACCOUNT_LIST_KEY_DIRECTIONS,
         )
         payload = AccountsListView(rows=page)
-        return _coarse_envelope(
+        envelope = _coarse_envelope(
             payload,
             contract_type=AccountsListView,
             total_count=total_count,
@@ -1358,6 +1473,14 @@ async def accounts_coarse(
                 include_closed=bool(include_closed),
             ),
         )
+        return _account_read_metadata(
+            envelope,
+            rows=response.data.rows,
+            page=page,
+            position=position,
+            include_closed=bool(include_closed),
+            limit=limit,
+        )
 
     if view == "detail":
         account_id = await _resolve_account_reference(
@@ -1366,7 +1489,7 @@ async def accounts_coarse(
         )
         response = await _run_account_read(accounts_get, account_id)
         payload = AccountsDetailView(account=response.data)
-        return _coarse_envelope(
+        envelope = _coarse_envelope(
             payload,
             contract_type=AccountsDetailView,
             total_count=response.summary.total_count,
@@ -1374,11 +1497,12 @@ async def accounts_coarse(
             display_currency=response.summary.display_currency,
             actions=response.actions,
         )
+        return _account_read_metadata(envelope)
 
     if view == "summary":
         response = await _run_account_read(accounts_summary)
         payload = AccountsSummaryView(summary=response.data)
-        return _coarse_envelope(
+        envelope = _coarse_envelope(
             payload,
             contract_type=AccountsSummaryView,
             total_count=response.summary.total_count,
@@ -1386,6 +1510,7 @@ async def accounts_coarse(
             display_currency=response.summary.display_currency,
             actions=response.actions,
         )
+        return _account_read_metadata(envelope)
 
     response = await _run_account_read(
         _resolve_accounts,
@@ -1401,7 +1526,7 @@ async def accounts_coarse(
             "Refine the account query or increase limit to inspect more candidates."
         )
     payload = AccountsResolveView(matches=page)
-    return _coarse_envelope(
+    envelope = _coarse_envelope(
         payload,
         contract_type=AccountsResolveView,
         total_count=total_count,
@@ -1410,6 +1535,7 @@ async def accounts_coarse(
         display_currency=response.summary.display_currency,
         actions=actions,
     )
+    return _account_read_metadata(envelope)
 
 
 def _history_period(start: _date | None, end: _date | None) -> str | None:

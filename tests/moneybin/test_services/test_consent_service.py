@@ -539,3 +539,81 @@ def test_stale_terms_regrant_logs_consent_revoke(
     assert [(e["feature_category"], e["backend"]) for e in revokes] == [
         (_HOST_CATEGORY, "local:claude-ai")
     ]
+
+
+@pytest.mark.parametrize("mutation", ["single", "all", "batch"])
+def test_remote_revocation_cannot_bypass_withdrawal(
+    db: Database, monkeypatch: pytest.MonkeyPatch, mutation: str
+) -> None:
+    """Configured deployments need durable withdrawal before any ledger mutation."""
+    monkeypatch.setenv(
+        "MONEYBIN_MCP__REMOTE__RESOURCE_URL", "https://mcp.example.com/mcp"
+    )
+    clear_settings_cache()
+    set_current_profile("test")
+    svc = ConsentService(db)
+    grant = svc.grant_consent(
+        feature_category="mcp-data-sharing",
+        backend="anthropic",
+        consent_mode=ConsentMode.PERSISTENT,
+        actor="test",
+    )
+    with pytest.raises(UserError, match="withdraw"):
+        if mutation == "single":
+            svc.revoke_consent(
+                feature_category="mcp-data-sharing", backend="anthropic", actor="test"
+            )
+        elif mutation == "all":
+            svc.revoke_all(actor="test")
+        else:
+            plan = svc.plan_targets(
+                ["mcp-data-sharing"], state="revoked", backend="anthropic"
+            )
+            svc.apply_targets(plan, actor="test", operation_id="op_withdrawal")
+    assert [row.grant_id for row in svc.status().active_grants] == [
+        grant.grant.grant_id
+    ]
+
+
+@pytest.mark.parametrize("mutation", ["single", "all", "batch"])
+def test_remote_revocation_accepts_profile_receipt(
+    db: Database, monkeypatch: pytest.MonkeyPatch, mutation: str
+) -> None:
+    from moneybin.privacy.revocation import (
+        RemoteWithdrawalReceipt,
+        bind_remote_withdrawal,
+    )
+
+    monkeypatch.setenv(
+        "MONEYBIN_MCP__REMOTE__RESOURCE_URL", "https://mcp.example.com/mcp"
+    )
+    clear_settings_cache()
+    set_current_profile("test")
+    svc = ConsentService(db)
+    for backend in ("anthropic", "other"):
+        svc.grant_consent(
+            feature_category="mcp-data-sharing",
+            backend=backend,
+            consent_mode=ConsentMode.PERSISTENT,
+            actor="test",
+        )
+    with bind_remote_withdrawal(
+        RemoteWithdrawalReceipt(profile="test", withdrawn=True)
+    ):
+        if mutation == "single":
+            svc.revoke_consent(
+                feature_category="mcp-data-sharing", backend="anthropic", actor="test"
+            )
+        elif mutation == "all":
+            svc.revoke_all(
+                actor="test",
+                expected_grant_ids={g.grant_id for g in svc.status().active_grants},
+            )
+        else:
+            plan = svc.plan_targets(
+                ["mcp-data-sharing"], state="revoked", backend="anthropic"
+            )
+            svc.apply_targets(plan, actor="test", operation_id="op_withdrawal")
+    assert {g.backend for g in svc.status().active_grants} == (
+        set() if mutation == "all" else {"other"}
+    )

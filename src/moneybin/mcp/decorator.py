@@ -45,6 +45,7 @@ from moneybin.privacy.classified_envelope import classify
 from moneybin.privacy.introspection import PrivacyContractError, derive_tier
 from moneybin.privacy.log import build_tool_call_event, write_privacy_event
 from moneybin.privacy.redaction import has_active_transform, redact_typed
+from moneybin.privacy.revocation import RemoteWithdrawalPartialError
 from moneybin.privacy.sensitivity import (
     Sensitivity,
     log_tool_call,
@@ -318,15 +319,21 @@ def _build_unclassified_failure_envelope(
 
 
 def _build_timeout_envelope(
-    fn_name: str, elapsed_s: float, timeout_s: float
+    fn_name: str, elapsed_s: float, timeout_s: float, *, remote_withdrawn: bool = False
 ) -> ResponseEnvelope[Any]:
+    prefix = (
+        "Remote access withdrawn; consent ledger outcome unverified. "
+        if remote_withdrawn
+        else ""
+    )
     err = UserError(
-        f"Tool {fn_name} exceeded {timeout_s:.1f}s cap",
+        f"{prefix}Tool {fn_name} exceeded {timeout_s:.1f}s cap",
         code=error_codes.INFRA_TIMED_OUT,
         details={
             "tool": fn_name,
             "elapsed_s": round(elapsed_s, 3),
             "timeout_s": timeout_s,
+            **({"remote_access_withdrawn": True} if remote_withdrawn else {}),
         },
     )
     return build_error_envelope(error=err, sensitivity="low")
@@ -775,7 +782,17 @@ def mcp_tool(
                     )
                     raise
                 timeout_env = _stamp_sensitivity(
-                    _build_timeout_envelope(fn.__name__, elapsed, timeout_s)
+                    _build_timeout_envelope(
+                        fn.__name__,
+                        elapsed,
+                        timeout_s,
+                        remote_withdrawn=isinstance(
+                            exc.__cause__.__cause__
+                            if exc.__cause__ is not None
+                            else None,
+                            RemoteWithdrawalPartialError,
+                        ),
+                    )
                 )
                 await _emit_privacy_event(timeout_env)
                 return timeout_env

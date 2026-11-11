@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import secrets as random_secrets
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
 
 from cryptography.fernet import Fernet
+from key_value.aio._utils.managed_entry import ManagedEntry
 from key_value.aio.errors import CorruptedDataError
+from key_value.aio.protocols.key_value import AsyncKeyValue
+from key_value.aio.stores.base import BaseStore
 from key_value.aio.stores.disk import DiskStore
 from key_value.aio.wrappers.encryption.fernet import FernetEncryptionWrapper
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from moneybin.config import MAX_REMOTE_GRANT_SECONDS
 from moneybin.mcp.remote.models import GrantApproval, ProfileDeployment
+from moneybin.mcp.remote.supervisor import ProfileOwnership
 from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.secrets import (
     REMOTE_MCP_AUTHORITY_ANCHOR_KEY,
@@ -54,6 +59,22 @@ class _Anchor(BaseModel):
     status: Literal["pending", "ready"]
 
 
+class _OAuthRecord(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    collection: str
+    key: str
+    value: dict[str, Any]
+    created_at: AwareDatetime | None = None
+    expires_at: AwareDatetime | None = None
+
+    def managed_entry(self) -> ManagedEntry:
+        """Restore the maintained store metadata and expiry behavior."""
+        return ManagedEntry(
+            value=self.value, created_at=self.created_at, expires_at=self.expires_at
+        )
+
+
 class _AuthorityDocument(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -61,6 +82,7 @@ class _AuthorityDocument(BaseModel):
     epoch: str
     revision: int = Field(ge=0)
     grants: tuple[RemoteGrant, ...] = ()
+    oauth_records: tuple[_OAuthRecord, ...] = ()
 
 
 class _StrictFernetWrapper(FernetEncryptionWrapper):
@@ -81,7 +103,7 @@ class RemoteStateStore:
     The owner serializes writes here; its supervisor must exclude other processes.
     ``max_size_bytes`` bounds document admission and configures backend eviction;
     it is not a guaranteed cap on SQLite overhead or transient filesystem usage.
-    Unlock leases are never persisted. No provider refresh store is managed here.
+    Unlock leases are never persisted. Provider refresh lifecycle is owned by OAuth.
     """
 
     def __init__(
@@ -115,6 +137,7 @@ class RemoteStateStore:
         secrets: SecretStore,
         *,
         max_size_bytes: int,
+        ownership: ProfileOwnership | None = None,
     ) -> RemoteStateStore:
         """Initialize only explicitly provisioned, previously unused storage."""
         try:
@@ -130,7 +153,11 @@ class RemoteStateStore:
                 except SecretNotFoundError:
                     continue
                 raise RemoteStateError(_ERROR)
-            if deployment.state_dir.exists() and any(deployment.state_dir.iterdir()):
+            if ownership is not None:
+                if ownership.state_dir != deployment.state_dir:
+                    raise RemoteStateError(_ERROR)
+                ownership.assert_bootstrap_empty()
+            elif deployment.state_dir.exists() and any(deployment.state_dir.iterdir()):
                 raise RemoteStateError(_ERROR)
             key = Fernet.generate_key().decode("ascii")
             secrets.set_key(REMOTE_MCP_STORAGE_KEY, key)
@@ -246,6 +273,15 @@ class RemoteStateStore:
         try:
             if self._closed:
                 raise RemoteStateError(_ERROR)
+            document = document.model_copy(
+                update={
+                    "oauth_records": tuple(
+                        record
+                        for record in document.oauth_records
+                        if not record.managed_entry().is_expired
+                    )
+                }
+            )
             payload = document.model_dump(mode="json")
             if len(document.model_dump_json().encode("utf-8")) > self._max_size_bytes:
                 raise RemoteStateError(_ERROR)
@@ -316,12 +352,25 @@ class RemoteStateStore:
 
     async def revoke(self, grant_id: str | None) -> int:
         """Revoke one or every live grant without accessing financial data."""
+        return await self._revoke_matching(
+            lambda grant: grant_id is None or grant.id == grant_id
+        )
+
+    async def revoke_connection(self, connection: VerifiedConnection) -> int:
+        """Revoke this recipient's stored grants, including expired delegations."""
+        if not self._matches_deployment(connection):
+            raise RemoteStateError(_ERROR)
+        return await self._revoke_matching(
+            lambda grant: grant.approval.connection == connection
+        )
+
+    async def _revoke_matching(self, matches: Callable[[RemoteGrant], bool]) -> int:
         async with self._lock:
             document = await self._load()
             affected = tuple(
                 grant
                 for grant in document.grants
-                if not grant.revoked and (grant_id is None or grant.id == grant_id)
+                if not grant.revoked and matches(grant)
             )
             if not affected:
                 return 0
@@ -337,6 +386,86 @@ class RemoteStateStore:
                 document.model_copy(update={"revision": revision, "grants": grants})
             )
             return len(affected)
+
+    def oauth_storage(self) -> AsyncKeyValue:
+        """Expose FastMCP records through the same encrypted authority boundary."""
+        return _OAuthStorage(self)
+
+    async def get_oauth_entry(self, collection: str, key: str) -> ManagedEntry | None:
+        """Read maintained metadata for the OAuth storage adapter."""
+        async with self._lock:
+            document = await self._load()
+            return next(
+                (
+                    record.managed_entry()
+                    for record in document.oauth_records
+                    if (record.collection, record.key) == (collection, key)
+                ),
+                None,
+            )
+
+    async def put_oauth_entry(
+        self, collection: str, key: str, entry: ManagedEntry
+    ) -> None:
+        """Persist one managed record for the OAuth storage adapter."""
+        async with self._lock:
+            document = await self._load()
+            record = _OAuthRecord(
+                collection=collection,
+                key=key,
+                value=entry.value_as_dict,
+                created_at=entry.created_at,
+                expires_at=entry.expires_at,
+            )
+            records = tuple(
+                old
+                for old in document.oauth_records
+                if (old.collection, old.key) != (collection, key)
+            ) + (record,)
+            await self._commit(
+                document.model_copy(
+                    update={"revision": document.revision + 1, "oauth_records": records}
+                )
+            )
+
+    async def delete_oauth_entry(self, collection: str, key: str) -> bool:
+        """Delete one managed record for the OAuth storage adapter."""
+        async with self._lock:
+            document = await self._load()
+            records = tuple(
+                record
+                for record in document.oauth_records
+                if (record.collection, record.key) != (collection, key)
+            )
+            if len(records) == len(document.oauth_records):
+                return False
+            await self._commit(
+                document.model_copy(
+                    update={"revision": document.revision + 1, "oauth_records": records}
+                )
+            )
+            return True
+
+    async def clear_collections(self, collections: tuple[str, ...]) -> int:
+        """Owner-held startup invalidation of explicitly named OAuth collections."""
+        async with self._lock:
+            document = await self._load()
+            records = tuple(
+                record
+                for record in document.oauth_records
+                if record.collection not in collections
+            )
+            removed = len(document.oauth_records) - len(records)
+            if removed:
+                await self._commit(
+                    document.model_copy(
+                        update={
+                            "revision": document.revision + 1,
+                            "oauth_records": records,
+                        }
+                    )
+                )
+            return removed
 
     async def rotate_epoch(self) -> None:
         """Explicit local recovery invalidates grants and rotates purpose keys."""
@@ -365,3 +494,25 @@ class RemoteStateStore:
         async with self._lock:
             self._closed = True
             await self._disk.close()
+
+
+class _OAuthStorage(BaseStore):
+    """Use maintained bulk and TTL behavior over anchored profile authority."""
+
+    def __init__(self, state: RemoteStateStore) -> None:
+        """Borrow authority without taking ownership of its lifecycle."""
+        self._state = state
+        super().__init__(stable_api=True)
+
+    async def _get_managed_entry(
+        self, *, collection: str, key: str
+    ) -> ManagedEntry | None:
+        return await self._state.get_oauth_entry(collection, key)
+
+    async def _put_managed_entry(
+        self, *, collection: str, key: str, managed_entry: ManagedEntry
+    ) -> None:
+        await self._state.put_oauth_entry(collection, key, managed_entry)
+
+    async def _delete_managed_entry(self, *, collection: str, key: str) -> bool:
+        return await self._state.delete_oauth_entry(collection, key)

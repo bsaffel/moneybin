@@ -356,6 +356,12 @@ class RemoteMCPConfig(BaseModel):
         default=None,
         description="Pinned canonical HTTPS identity issuer on a distinct origin.",
     )
+    upstream_client_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=2048,
+        description="Provisioned Pocket ID application ID; distinct from the downstream MCP client.",
+    )
     owner_subject: str | None = Field(
         default=None,
         min_length=1,
@@ -401,6 +407,12 @@ class RemoteMCPConfig(BaseModel):
         gt=0,
         le=1048576,
         description="Maximum remote request body size in bytes.",
+    )
+    request_body_timeout_seconds: float = Field(
+        default=5,
+        gt=0,
+        le=5,
+        description="Deadline in seconds for a complete remote HTTP request body.",
     )
     max_result_bytes: int = Field(
         default=4194304,
@@ -488,11 +500,11 @@ class RemoteMCPConfig(BaseModel):
             return None
         return validate_remote_url(value, issuer=info.field_name == "identity_issuer")
 
-    @field_validator("owner_subject")
+    @field_validator("owner_subject", "upstream_client_id")
     @classmethod
     def _nonblank_owner(cls, value: str | None) -> str | None:
         if value is not None and not value.strip():
-            raise ValueError("Owner subject must not be blank")
+            raise ValueError("Remote identity configuration must not be blank")
         return value
 
     @field_validator("state_dir")

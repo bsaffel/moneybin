@@ -7,6 +7,7 @@ from typing import Any
 
 from moneybin.database import Database
 from moneybin.errors import NextStep
+from moneybin.privacy.metadata import classified_next_step, public_literal
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.reports._framework.contract import (
     Binding,
@@ -311,17 +312,21 @@ def balance_drift(
     """
 
     actions: list[NextStep] = [
-        NextStep(
-            reason="filtering to one account",
+        classified_next_step(
+            reason=public_literal("filtering to one account"),
             cli=("reports", "balance-drift", "--account", "<name or id>"),
-            mcp="reports(report_id='core:balance_drift', "
-            "parameters={'account': '<name or id>'})",
+            mcp=public_literal(
+                "reports(report_id='core:balance_drift', "
+                "parameters={'account': '<name or id>'})"
+            ),
             verb="Rerun",
         ),
-        NextStep(
-            reason="showing drift rows",
+        classified_next_step(
+            reason=public_literal("showing drift rows"),
             cli=("reports", "balance-drift", "--status", "drift"),
-            mcp="reports(report_id='core:balance_drift', parameters={'status': 'drift'})",
+            mcp=public_literal(
+                "reports(report_id='core:balance_drift', parameters={'status': 'drift'})"
+            ),
             verb="Rerun",
         ),
     ]

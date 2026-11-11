@@ -23,6 +23,7 @@ from moneybin.reports._framework.catalog import (
     profile_home_currency,
     result_to_payload,
 )
+from moneybin.reports._framework.execute import attach_report_disclosures
 
 
 @mcp_tool(
@@ -88,7 +89,7 @@ def reports(
     # here — `applied_rates` and `home_currency` included, or the one
     # report-reading surface an agent actually calls silently drops the
     # provenance its own tool description promises.
-    return build_envelope(
+    envelope = build_envelope(
         data=payload,
         sensitivity=tier_to_sensitivity(result.tier).value,
         total_count=result.total_count,
@@ -103,6 +104,7 @@ def reports(
         applied_rates=[rate.as_provenance() for rate in result.applied_rates] or None,
         home_currency=result.home_currency,
     )
+    return attach_report_disclosures(result, envelope)
 
 
 def register_reports_tools(mcp: FastMCP) -> None:

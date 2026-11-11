@@ -13,6 +13,7 @@ import logging
 import textwrap
 import time
 from pathlib import Path
+from weakref import WeakSet
 
 from fastmcp import FastMCP
 
@@ -55,6 +56,7 @@ mcp.add_middleware(ValidationErrorMiddleware(server=mcp))
 
 
 _tools_registered = False
+_registered_servers: WeakSet[FastMCP] = WeakSet()
 
 # Longest a starting server waits for another server's schema heal on the same
 # profile. Must stay under the MCP host's initialize timeout: the MCP TypeScript
@@ -255,7 +257,7 @@ def close_db() -> None:
         pass  # stderr already closed during MCP stdio shutdown
 
 
-def register_core_tools() -> None:
+def register_core_tools(server: FastMCP | None = None) -> None:
     """Register all MCP tools.
 
     Full registered surface is visible at connect — client-driven progressive
@@ -265,7 +267,10 @@ def register_core_tools() -> None:
     Idempotent — safe to call multiple times within a process.
     """
     global _tools_registered
-    if _tools_registered:
+    target = server if server is not None else mcp
+    if (target is mcp and _tools_registered) or (
+        target is not mcp and target in _registered_servers
+    ):
         return
 
     from moneybin.mcp.prompts import register_prompts
@@ -304,26 +309,28 @@ def register_core_tools() -> None:
     # was cut; tax data ingestion will be re-designed. See ``moneybin-mcp.md``
     # §17 "Dependency tracker".
 
-    register_system_tools(mcp)
-    register_profile_tools(mcp)
-    register_reports_tools(mcp)
-    register_accounts_tools(mcp)
-    register_investments_tools(mcp)
-    register_transactions_tools(mcp)
-    register_transactions_categorize_tools(mcp)
-    register_transactions_categorize_assist_tools(mcp)
-    register_curation_tools(mcp)
-    register_review_tools(mcp)
-    register_taxonomy_tools(mcp)
-    register_import_tools(mcp)
-    register_sync_tools(mcp)
-    register_export_tools(mcp)
-    register_prompts(mcp)
+    register_system_tools(target)
+    register_profile_tools(target)
+    register_reports_tools(target)
+    register_accounts_tools(target)
+    register_investments_tools(target)
+    register_transactions_tools(target)
+    register_transactions_categorize_tools(target)
+    register_transactions_categorize_assist_tools(target)
+    register_curation_tools(target)
+    register_review_tools(target)
+    register_taxonomy_tools(target)
+    register_import_tools(target)
+    register_sync_tools(target)
+    register_export_tools(target)
+    register_prompts(target)
 
-    register_gsheet_tools(mcp)
-    register_privacy_tools(mcp)
-    register_refresh_tools(mcp)
-    register_sql_tools(mcp)
+    register_gsheet_tools(target)
+    register_privacy_tools(target)
+    register_refresh_tools(target)
+    register_sql_tools(target)
 
     logger.info("Registered MCP tools — full surface visible at connect")
-    _tools_registered = True
+    _registered_servers.add(target)
+    if target is mcp:
+        _tools_registered = True

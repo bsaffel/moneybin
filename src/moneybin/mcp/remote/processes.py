@@ -1,0 +1,100 @@
+"""Exact native child handles with profile lock continuity and bounded shutdown."""
+
+from __future__ import annotations
+
+import math
+import os
+import subprocess  # noqa: S404  # explicit executables and argv, never a shell
+from collections.abc import Sequence
+from pathlib import Path
+
+from moneybin.mcp.remote.supervisor import ProfileOwnership, ProfileOwnershipError
+
+
+class OwnedProcessError(RuntimeError):
+    """An owned native child could not start, remain live, or stop safely."""
+
+
+def _working_directory(owner: ProfileOwnership, cwd: Path | None) -> Path:
+    selected = owner.state_dir if cwd is None else cwd
+    if not selected.is_absolute():
+        selected = owner.state_dir / selected
+    if ".." in selected.parts or not selected.is_relative_to(owner.state_dir):
+        raise OwnedProcessError("Child working directory must remain in its profile.")
+    # Validate each component before Popen, including a relative cwd target.
+    current = Path("/")
+    for component in selected.parts[1:]:
+        current = current / component
+        if current.is_symlink() or not current.is_dir():
+            raise OwnedProcessError("Child working directory is unavailable.")
+    return selected
+
+
+class OwnedProcess:
+    """Own one Popen handle; never signal a PID discovered from persisted state."""
+
+    def __init__(self, process: subprocess.Popen[bytes]) -> None:
+        """Retain the exact child handle supplied by the launcher."""
+        self.process = process
+
+    @classmethod
+    def launch(
+        cls,
+        owner: ProfileOwnership,
+        executable: Path,
+        arguments: Sequence[str],
+        *,
+        cwd: Path | None = None,
+        pass_fds: tuple[int, ...] = (),
+    ) -> OwnedProcess:
+        """Launch ordinary-user code with only explicit descriptors inherited."""
+        if not executable.is_absolute() or ".." in executable.parts:
+            raise OwnedProcessError(
+                "An explicit absolute child executable is required."
+            )
+        working_directory = _working_directory(owner, cwd)
+        descriptor = owner.duplicate_lock_fd()
+        try:
+            child = subprocess.Popen(  # noqa: S603  # validated executable and argv
+                [str(executable), *arguments],
+                cwd=working_directory,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                pass_fds=(*pass_fds, descriptor),
+            )
+            try:
+                owner.register_child(child)
+            except ProfileOwnershipError:
+                child.kill()
+                child.wait(timeout=5)
+                raise
+        except OSError:
+            raise OwnedProcessError("Owned child could not start.") from None
+        finally:
+            os.close(descriptor)
+        return cls(child)
+
+    def check_running(self) -> None:
+        """Treat every unrequested exit as deployment failure, including exit zero."""
+        if self.process.poll() is not None:
+            raise OwnedProcessError("Owned child exited unexpectedly.")
+
+    def stop(self, *, timeout: float = 5.0) -> None:
+        """Terminate, then kill and reap the same child with two finite waits."""
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise OwnedProcessError("A finite positive shutdown timeout is required.")
+        if self.process.poll() is not None:
+            return
+        try:
+            self.process.terminate()
+            self.process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            try:
+                self.process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                raise OwnedProcessError(
+                    "Owned child did not stop within its bound."
+                ) from None

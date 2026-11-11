@@ -95,6 +95,10 @@ from moneybin.services.entity_reference import (
     MissingEntity,
     resolve_entity_reference,
 )
+from moneybin.services.request_lifetime import (
+    current_request_lifetime,
+    publication_barrier,
+)
 from moneybin.tables import (
     BUDGETS,
     CATEGORIES,
@@ -2740,7 +2744,8 @@ class MatchApplier:
                     force=target.force,
                     actor=actor,
                 )
-            self._db.commit()
+            with publication_barrier(current_request_lifetime()):
+                self._db.commit()
             # Recorded only after the transaction commits, so a rollback never counts.
             for mapping in source_mappings.values():
                 CATEGORY_SOURCE_MAPPING_OUTCOMES_TOTAL.labels(

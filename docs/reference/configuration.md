@@ -66,6 +66,7 @@ MCP server runtime configuration.
 | `MONEYBIN_MCP__REMOTE__ENABLED` | bool | `false` | Explicit opt-in to this profile's remote MCP deployment. |
 | `MONEYBIN_MCP__REMOTE__RESOURCE_URL` | text (optional) | unset | Exact canonical public HTTPS MCP resource URL ending in /mcp. |
 | `MONEYBIN_MCP__REMOTE__IDENTITY_ISSUER` | text (optional) | unset | Pinned canonical HTTPS identity issuer on a distinct origin. |
+| `MONEYBIN_MCP__REMOTE__UPSTREAM_CLIENT_ID` | text (optional) (min length 1, max length 2048) | unset | Provisioned Pocket ID application ID; distinct from the downstream MCP client. |
 | `MONEYBIN_MCP__REMOTE__OWNER_SUBJECT` | text (optional) (min length 1, max length 1024) | unset | Verified owner subject pinned within the configured identity issuer. |
 | `MONEYBIN_MCP__REMOTE__STATE_DIR` | Path (optional) | unset | Absolute profile-owned directory for encrypted remote authentication state. |
 | `MONEYBIN_MCP__REMOTE__UNLOCK_LEASE_SECONDS` | int (> 0, ≤ 28800) | `3600` | Locally approved unlock lease duration in seconds; never renewed automatically. |
@@ -74,6 +75,7 @@ MCP server runtime configuration.
 | `MONEYBIN_MCP__REMOTE__AUTHORIZATION_SECONDS` | int (> 0, ≤ 300) | `300` | Pending browser authorization transaction lifetime in seconds. |
 | `MONEYBIN_MCP__REMOTE__MAX_PENDING_AUTHORIZATIONS` | int (> 0, ≤ 100) | `100` | Maximum simultaneous pending authorization transactions per profile. |
 | `MONEYBIN_MCP__REMOTE__MAX_REQUEST_BYTES` | int (> 0, ≤ 1048576) | `1048576` | Maximum remote request body size in bytes. |
+| `MONEYBIN_MCP__REMOTE__REQUEST_BODY_TIMEOUT_SECONDS` | float (> 0, ≤ 5) | `5` | Deadline in seconds for a complete remote HTTP request body. |
 | `MONEYBIN_MCP__REMOTE__MAX_RESULT_BYTES` | int (> 0, ≤ 4194304) | `4194304` | Maximum complete serialized result size in bytes before release. |
 | `MONEYBIN_MCP__REMOTE__PROTECTED_REQUESTS_PER_MINUTE` | int (> 0, ≤ 60) | `60` | Protected operation rate limit per minute per connection grant. |
 | `MONEYBIN_MCP__REMOTE__PROTECTED_BURST` | int (> 0, ≤ 10) | `10` | Maximum protected operation burst per connection grant. |

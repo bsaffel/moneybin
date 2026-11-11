@@ -23,7 +23,7 @@ import logging
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
-from typing import Annotated, Literal, cast
+from typing import Annotated, Any, Literal, LiteralString, cast, get_type_hints
 
 from fastmcp import FastMCP
 from pydantic import BeforeValidator, Field, JsonValue
@@ -43,6 +43,19 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.privacy.envelope_metadata import summary_disclosures
+from moneybin.privacy.introspection import PrivacyContractError, extract_data_classes
+from moneybin.privacy.metadata import (
+    ClassifiedValue,
+    classified_value,
+    encoded_value,
+    formatted_text,
+    mapping_value,
+    public_literal,
+    sequence_value,
+)
+from moneybin.privacy.payloads.accounts import AccountSummary
+from moneybin.privacy.payloads.categories import MerchantRow
 from moneybin.privacy.payloads.transactions import (
     MatchesHistoryPayload,
     MatchesPendingPayload,
@@ -54,11 +67,13 @@ from moneybin.privacy.payloads.transactions import (
     TransactionGetPayload,
     TransactionRow,
 )
+from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.protocol.pagination import (
     KeysetPosition,
     build_keyset_page,
     decode_keyset_cursor,
+    encode_keyset_cursor,
 )
 from moneybin.protocol.write_contracts import AnnotationRequest
 from moneybin.services.account_resolution_types import matchable_account_name
@@ -76,6 +91,7 @@ from moneybin.services.transaction_service import (
     AnnotationBatchResult,
     AnnotationPlan,
     OperationalTransactionResult,
+    Transaction,
     TransactionGetResult,
     TransactionService,
     transaction_keyset_bounds,
@@ -351,6 +367,263 @@ def _transaction_actions(
     return actions
 
 
+def _transaction_text_fact(value: str | None, source_contract: Any) -> ClassifiedValue:
+    """Retain the source class where the cursor contract represents it as text."""
+    classes = extract_data_classes(source_contract)
+    if len(classes) != 1:
+        raise PrivacyContractError("Transaction query source is ambiguous.")
+    return classified_value(
+        value, contract_type=Annotated[str | None, next(iter(classes))]
+    )
+
+
+def _same_account_query(value: JsonValue) -> str:
+    if (
+        not isinstance(value, list)
+        or not value
+        or not isinstance(value[0], str)
+        or any(item != value[0] for item in value)
+    ):
+        raise PrivacyContractError("Account query redaction changed a searched field.")
+    return value[0]
+
+
+def _account_query_fact(
+    reference: str | None, resolved_id: str | None
+) -> ClassifiedValue:
+    fields = get_type_hints(AccountSummary, include_extras=True)
+    if reference is None or reference == resolved_id:
+        return _transaction_text_fact(reference, fields["account_id"])
+    # The resolver searches all four fields, not an assumed account-number field.
+    sources = sequence_value([
+        _transaction_text_fact(reference, fields[name])
+        for name in (
+            "display_name",
+            "institution_name",
+            "account_type",
+            "account_subtype",
+        )
+    ])
+    return encoded_value(reference, sources, _same_account_query)
+
+
+def _transaction_cursor_encoding(value: JsonValue) -> str:
+    source = cast(dict[str, Any], value)
+    return encode_keyset_cursor(
+        namespace="transactions",
+        scope=source["scope"],
+        snapshot=tuple(source["snapshot"]),
+        after=tuple(source["after"]),
+        total=source["total"],
+    )
+
+
+def _transaction_continuation(value: JsonValue) -> str:
+    return "Continue with transactions(" + ", ".join(cast(list[str], value)) + ")"
+
+
+def _transaction_read_metadata(
+    envelope: ResponseEnvelope[TransactionGetPayload],
+    *,
+    account: str | None,
+    account_id: str | None,
+    merchant: str | None,
+    merchant_id: str | None,
+    category: str | None,
+    text: str | None,
+    start: date | None,
+    end: date | None,
+    min_amount: Decimal | None,
+    max_amount: Decimal | None,
+    limit: int,
+    rows: list[Transaction],
+    snapshot: tuple[str, str] | None,
+) -> ResponseEnvelope[TransactionGetPayload]:
+    """Bind metadata to actual query sources without changing local cursor bytes."""
+    try:
+        facts = summary_disclosures(envelope.summary)
+        row_types = get_type_hints(TransactionRow, include_extras=True)
+        start_fact = _transaction_text_fact(
+            start.isoformat() if start else None, row_types["transaction_date"]
+        )
+        end_fact = _transaction_text_fact(
+            end.isoformat() if end else None, row_types["transaction_date"]
+        )
+        if envelope.summary.period is not None:
+            if start is not None and end is not None:
+                period = formatted_text(
+                    "{start} to {end}", start=start_fact, end=end_fact
+                )
+            elif start is not None:
+                period = formatted_text("from {start}", start=start_fact)
+            else:
+                period = formatted_text("through {end}", end=end_fact)
+            if not period.matches(envelope.summary.period):
+                raise PrivacyContractError("Transaction period source changed.")
+            facts["summary.period"] = period
+        actions = [
+            public_literal(
+                "Use reports(report_id='core:spending_trend') for category breakdowns"
+            ),
+            public_literal(
+                "Use transactions_categorize_commit to categorize uncategorized transactions"
+            ),
+        ]
+        if envelope.next_cursor is not None:
+            if not rows or snapshot is None:
+                raise PrivacyContractError(
+                    "Transaction cursor snapshot is not witnessed."
+                )
+            account_fact = _account_query_fact(account, account_id)
+            merchant_types = get_type_hints(MerchantRow, include_extras=True)
+            merchant_fact = _transaction_text_fact(
+                merchant,
+                merchant_types[
+                    "merchant_id"
+                    if merchant is not None and merchant == merchant_id
+                    else "canonical_name"
+                ],
+            )
+            category_fact = _transaction_text_fact(category, row_types["category"])
+            text_fact = _transaction_text_fact(text, row_types["description"])
+            minimum = _transaction_text_fact(
+                str(min_amount) if min_amount is not None else None, row_types["amount"]
+            )
+            maximum = _transaction_text_fact(
+                str(max_amount) if max_amount is not None else None, row_types["amount"]
+            )
+
+            def normalized(value: JsonValue) -> str | None:
+                return (
+                    cast(str, value).casefold().strip() if value is not None else None
+                )
+
+            # encoded_value requires a string; nullable facts already represent absence.
+            normalized_account = (
+                encoded_value(
+                    account.casefold().strip(),
+                    account_fact,
+                    lambda value: cast(str, normalized(value)),
+                )
+                if account is not None
+                else account_fact
+            )
+            normalized_merchant = (
+                encoded_value(
+                    merchant.casefold().strip(),
+                    merchant_fact,
+                    lambda value: cast(str, normalized(value)),
+                )
+                if merchant is not None
+                else merchant_fact
+            )
+            normalized_text = (
+                encoded_value(
+                    text.casefold(),
+                    text_fact,
+                    lambda value: cast(str, value).casefold(),
+                )
+                if text is not None
+                else text_fact
+            )
+            scope = mapping_value({
+                "account": normalized_account,
+                "category": category_fact,
+                "end": end_fact,
+                "max_amount": maximum,
+                "merchant": normalized_merchant,
+                "min_amount": minimum,
+                "start": start_fact,
+                "text": normalized_text,
+            })
+            source = mapping_value({
+                "scope": scope,
+                "snapshot": sequence_value([
+                    _transaction_text_fact(snapshot[0], row_types["transaction_date"]),
+                    _transaction_text_fact(snapshot[1], row_types["transaction_id"]),
+                ]),
+                "after": sequence_value([
+                    _transaction_text_fact(
+                        rows[-1].transaction_date, row_types["transaction_date"]
+                    ),
+                    _transaction_text_fact(
+                        rows[-1].transaction_id, row_types["transaction_id"]
+                    ),
+                ]),
+                "total": classified_value(
+                    envelope.summary.total_count,
+                    contract_type=Annotated[int, DataClass.AGGREGATE],
+                ),
+            })
+            cursor = encoded_value(
+                envelope.next_cursor, source, _transaction_cursor_encoding
+            )
+            facts["next_cursor"] = cursor
+            fragments: list[ClassifiedValue] = []
+            # These parameter names are reviewed code literals, never user keys.
+            continuation_sources: tuple[
+                tuple[LiteralString, str | None, ClassifiedValue], ...
+            ] = (
+                ("account", account, account_fact),
+                ("start", start.isoformat() if start else None, start_fact),
+                ("end", end.isoformat() if end else None, end_fact),
+                ("merchant", merchant, merchant_fact),
+                ("category", category, category_fact),
+                (
+                    "min_amount",
+                    str(min_amount) if min_amount is not None else None,
+                    minimum,
+                ),
+                (
+                    "max_amount",
+                    str(max_amount) if max_amount is not None else None,
+                    maximum,
+                ),
+                ("text", text, text_fact),
+            )
+            for name, raw, fact in continuation_sources:
+                if raw is not None:
+                    part = (
+                        fact
+                        if name in {"min_amount", "max_amount"}
+                        else encoded_value(repr(raw), fact, repr)
+                    )
+                    fragments.append(
+                        formatted_text(
+                            "{name}={value}", name=public_literal(name), value=part
+                        )
+                    )
+            fragments.append(
+                formatted_text(
+                    "limit={limit}",
+                    limit=classified_value(
+                        limit, contract_type=Annotated[int, DataClass.AGGREGATE]
+                    ),
+                )
+            )
+            fragments.append(
+                formatted_text(
+                    "cursor={cursor}",
+                    cursor=encoded_value(repr(envelope.next_cursor), cursor, repr),
+                )
+            )
+            continuation = encoded_value(
+                envelope.actions[-1],
+                sequence_value(fragments),
+                _transaction_continuation,
+            )
+            actions.append(continuation)
+        action_fact = sequence_value(actions)
+        if not action_fact.matches(envelope.actions):
+            raise PrivacyContractError("Transaction action source changed.")
+        facts["actions"] = action_fact
+        envelope.metadata_disclosures = facts
+    except PrivacyContractError:
+        # Preserve local results; strict remote egress refuses missing evidence.
+        envelope.metadata_disclosures = None
+    return envelope
+
+
 @mcp_tool(read_only=True)
 def transactions_coarse(
     account: str | None = None,
@@ -455,9 +728,30 @@ def transactions_coarse(
             next_cursor=next_cursor,
         ),
     )
-    return replace(
+    envelope = replace(
         envelope,
         summary=replace(envelope.summary, has_more=next_cursor is not None),
+    )
+    cursor_snapshot = (
+        (page_transactions[0].transaction_date, page_transactions[0].transaction_id)
+        if position is None and page_transactions
+        else result.verified_snapshot
+    )
+    return _transaction_read_metadata(
+        envelope,
+        account=account,
+        account_id=account_id,
+        merchant=merchant,
+        merchant_id=merchant_id,
+        category=category,
+        text=text,
+        start=start,
+        end=end,
+        min_amount=min_amount,
+        max_amount=max_amount,
+        limit=limit,
+        rows=page_transactions,
+        snapshot=cursor_snapshot,
     )
 
 

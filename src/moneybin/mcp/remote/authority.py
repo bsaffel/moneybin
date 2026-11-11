@@ -13,10 +13,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from moneybin.config import MAX_REMOTE_UNLOCK_LEASE_SECONDS, RemoteMCPConfig
-from moneybin.mcp.remote.models import GrantApproval
+from moneybin.mcp.remote.models import GrantApproval, ProfileDeployment
+from moneybin.mcp.remote.observability import record_denial, record_revocation
 from moneybin.mcp.remote.state import RemoteGrant, RemoteStateStore
 from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.services.request_lifetime import RequestLifetime
+
+_MAX_DENIED_CONNECTIONS = 1000
 
 
 class RemoteAccessDeniedError(RuntimeError):
@@ -59,7 +62,15 @@ class RemoteAuthority:
         self._requests: set[RemoteRequest] = set()
         self._grants: dict[str, RemoteGrant] = {}
         self._revoked: set[str] = set()
+        self._denied_connections: set[VerifiedConnection] = set()
+        self._capacity_failed = False
+        self._storage_failed = False
         self._draining = 0
+
+    @property
+    def deployment(self) -> ProfileDeployment:
+        """Immutable identity of the owned authority store."""
+        return self._state.deployment
 
     def _invalidate(self) -> None:
         self._lease_id = None
@@ -115,6 +126,8 @@ class RemoteAuthority:
                 self._heartbeat is None
                 or ticks - self._heartbeat >= self._config.heartbeat_max_age_seconds
                 or self._draining
+                or self._capacity_failed
+                or self._storage_failed
                 or not self._state.is_available
             ):
                 raise RemoteAccessDeniedError(
@@ -140,9 +153,12 @@ class RemoteAuthority:
                 wall, _ = self._clock()
                 if (
                     self._lease_id is None
+                    or self._capacity_failed
+                    or self._storage_failed
                     or grant is None
                     or grant.revoked
                     or grant.id in self._revoked
+                    or connection in self._denied_connections
                     or grant.approval.connection != connection
                     or operation not in grant.approval.operations
                     or wall >= grant.approval.expires_at
@@ -164,9 +180,12 @@ class RemoteAuthority:
             self._invalidate()
         if (
             self._lease_id is None
+            or self._capacity_failed
+            or self._storage_failed
             or request not in self._requests
             or request.lease_id != self._lease_id
             or request.grant.id in self._revoked
+            or request.grant.approval.connection in self._denied_connections
             or self._grants.get(request.grant.id) != request.grant
             or wall >= request.grant.approval.expires_at
         ):
@@ -201,14 +220,22 @@ class RemoteAuthority:
         """Drain surviving workers before retiring their request from revocation."""
         with self._mutex:
             request.lifetime.cancel()
-        await self._drain((request,))
-        with self._mutex:
-            self._requests.discard(request)
+        try:
+            await self._drain((request,))
+        finally:
+            # The shielded drain completes before propagating cancellation.
+            with self._mutex:
+                self._requests.discard(request)
+                if not any(r.grant.id == request.grant.id for r in self._requests):
+                    self._grants.pop(request.grant.id, None)
+                    self._revoked.discard(request.grant.id)
 
     async def approve(self, approval: GrantApproval) -> RemoteGrant:
         """Replace delegation only through a new explicit local approval."""
         async with self._administration:
             with self._mutex:
+                if self._capacity_failed or self._storage_failed:
+                    raise RemoteAccessDeniedError("Remote authority is unavailable.")
                 requests = tuple(
                     r
                     for r in self._requests
@@ -241,7 +268,9 @@ class RemoteAuthority:
             raise asyncio.CancelledError
 
     async def _deny_after_storage_failure(self) -> None:
+        record_denial("storage")
         with self._mutex:
+            self._storage_failed = True
             self._invalidate()
             self._draining += 1
             requests = tuple(self._requests)
@@ -276,7 +305,7 @@ class RemoteAuthority:
                     self._invalidate()
                     self._revoked.update(self._grants)
                     self._draining += 1
-                else:
+                elif requests:
                     self._revoked.add(grant_id)
                 for request in requests:
                     request.lifetime.cancel()
@@ -292,3 +321,37 @@ class RemoteAuthority:
                     if grant_id is None:
                         with self._mutex:
                             self._draining -= 1
+            record_revocation()
+
+    async def revoke_connection(self, connection: VerifiedConnection) -> None:
+        """Deny and drain the exact recipient even when its delegation expired."""
+        async with self._administration:
+            overflow = False
+            with self._mutex:
+                if connection not in self._denied_connections:
+                    if len(self._denied_connections) < _MAX_DENIED_CONNECTIONS:
+                        self._denied_connections.add(connection)
+                    elif not self._capacity_failed:
+                        # Never evict a revoked identity: restart locked on overflow.
+                        self._capacity_failed = True
+                        self._invalidate()
+                        overflow = True
+                requests = tuple(
+                    request
+                    for request in self._requests
+                    if self._capacity_failed
+                    or request.grant.approval.connection == connection
+                )
+                for request in requests:
+                    request.lifetime.cancel()
+                    self._revoked.add(request.grant.id)
+            if overflow:
+                record_denial("capacity")
+            try:
+                await self._state.revoke_connection(connection)
+            except (Exception, asyncio.CancelledError):
+                await self._deny_after_storage_failure()
+                raise
+            finally:
+                await self._drain(requests)
+            record_revocation()

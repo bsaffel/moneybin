@@ -1,6 +1,13 @@
-"""Transport-neutral verified recipient identity for shared disclosure policy."""
+"""Transport-neutral recipient identity and bounded disclosure authorization."""
+
+from datetime import datetime
+from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from moneybin.privacy.taxonomy import DataClass, Tier
+
+DISCLOSURE_POLICY_VERSION = "remote-disclosure-v1"
 
 
 class VerifiedConnection(BaseModel):
@@ -20,3 +27,66 @@ class VerifiedConnection(BaseModel):
         if not value.strip():
             raise ValueError("Verified identity fields must not be blank")
         return value
+
+
+class DisclosureApproval(Protocol):
+    """Current bounded terms supplied by the consent authority."""
+
+    @property
+    def connection(self) -> VerifiedConnection:
+        """The verified recipient covered by this approval."""
+        ...
+
+    @property
+    def classes(self) -> frozenset[DataClass]:
+        """The exact approved financial data classes."""
+        ...
+
+    @property
+    def purpose(self) -> str:
+        """The owner's approved disclosure purpose."""
+        ...
+
+    @property
+    def expires_at(self) -> datetime:
+        """The aware approval expiry instant."""
+        ...
+
+    @property
+    def policy_version(self) -> str:
+        """The consent terms the owner actually approved."""
+        ...
+
+
+class DisclosureDeniedError(RuntimeError):
+    """Current disclosure terms do not cover the requested release."""
+
+
+def authorize_disclosure(
+    connection: VerifiedConnection,
+    classes: frozenset[DataClass],
+    purpose: str,
+    now: datetime,
+    *,
+    approval: DisclosureApproval | None,
+) -> None:
+    """Check current terms; callers must still apply always-on Critical masking."""
+    if (
+        approval is None
+        or not classes
+        or not purpose.strip()
+        or now.tzinfo is None
+        or now.utcoffset() is None
+        or approval.expires_at.tzinfo is None
+        or approval.expires_at.utcoffset() is None
+        or approval.connection != connection
+        or approval.purpose != purpose
+        or approval.policy_version != DISCLOSURE_POLICY_VERSION
+        or now >= approval.expires_at
+        or not frozenset(
+            item for item in classes if item.tier in (Tier.MEDIUM, Tier.HIGH)
+        ).issubset(approval.classes)
+    ):
+        raise DisclosureDeniedError(
+            "Disclosure requires current local approval for this connection."
+        )

@@ -19,7 +19,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from types import MappingProxyType
-from typing import Any, Protocol, cast
+from typing import Any, Protocol, cast, get_type_hints
 
 import duckdb
 from pydantic import JsonValue
@@ -28,7 +28,21 @@ from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import NextStep, RecoveryAction, UserError, next_step_text
 from moneybin.log_sanitizer import sql_digest
-from moneybin.privacy.payloads.sync_completeness import SyncCompleteness
+from moneybin.privacy.envelope_metadata import summary_disclosures
+from moneybin.privacy.metadata import (
+    ClassifiedValue,
+    classified_next_step,
+    classified_value,
+    encoded_value,
+    formatted_text,
+    public_literal,
+    sequence_value,
+)
+from moneybin.privacy.payloads.reports import ReportOutputColumn, ReportResultPayload
+from moneybin.privacy.payloads.sync_completeness import (
+    SyncCompleteness,
+    SyncCompletenessReason,
+)
 from moneybin.privacy.redaction import MaskStrength, mask_strength, redact_records
 from moneybin.privacy.sensitivity import tier_to_sensitivity
 from moneybin.privacy.sql_lineage import derive_query_tier
@@ -108,6 +122,15 @@ class ReportResult:
     #: prints — a caveat's remedy an agent can call without parsing a hint.
     recovery_actions: tuple[RecoveryAction, ...] = ()
     sync_completeness: SyncCompleteness | None = None
+    action_disclosures: tuple[ClassifiedValue | None, ...] = field(
+        default=(), repr=False, compare=False
+    )
+    degraded_disclosure: ClassifiedValue | None = field(
+        default=None, repr=False, compare=False
+    )
+    recovery_disclosures: tuple[ClassifiedValue | None, ...] = field(
+        default=(), repr=False, compare=False
+    )
 
     @property
     def classes_returned(self) -> list[str]:
@@ -123,7 +146,7 @@ class ReportResult:
         what each does with the envelope differs), so it lives here next to the
         fields it reads.
         """
-        return build_envelope(
+        envelope = build_envelope(
             data=self.records,
             sensitivity=tier_to_sensitivity(self.tier).value,
             total_count=self.total_count,
@@ -139,6 +162,66 @@ class ReportResult:
             home_currency=self.home_currency,
             sync_completeness=self.sync_completeness,
         )
+        return attach_report_disclosures(self, envelope)
+
+
+def next_step_disclosures(
+    actions: Sequence[NextStep | str],
+) -> tuple[ClassifiedValue | None, ...]:
+    """Retain authored evidence; a raw string or unproven step stays unproven."""
+    return tuple(
+        action.mcp_disclosure if isinstance(action, NextStep) else None
+        for action in actions
+    )
+
+
+def merged_degraded_disclosure(
+    *parts: tuple[str | None, ClassifiedValue | None],
+) -> ClassifiedValue | None:
+    """Join only the exact proven reasons that the existing wire join emits."""
+    populated = [(text, fact) for text, fact in parts if text]
+    if not populated or any(
+        fact is None or not fact.matches(text) for text, fact in populated
+    ):
+        return None
+    facts = [fact for _, fact in populated if fact is not None]
+    rendered = "; ".join(text for text, _ in populated)
+    return encoded_value(
+        rendered,
+        sequence_value(facts),
+        lambda values: "; ".join(str(value) for value in cast(list[JsonValue], values)),
+    )
+
+
+def attach_report_disclosures(
+    result: ReportResult, envelope: ResponseEnvelope[Any]
+) -> ResponseEnvelope[Any]:
+    """Attach internal source evidence without changing either surface's wire."""
+    facts = summary_disclosures(envelope.summary)
+    if result.period is not None:
+        facts["summary.period"] = classified_value(
+            result.period,
+            contract_type=get_type_hints(ReportResultPayload, include_extras=True)[
+                "period"
+            ],
+        )
+    action_facts = result.action_disclosures or next_step_disclosures(result.actions)
+    for key, values, evidence in (
+        ("actions", envelope.actions, action_facts),
+        ("recovery_actions", envelope.recovery_actions, result.recovery_disclosures),
+    ):
+        if (
+            values
+            and len(values) == len(evidence)
+            and all(isinstance(fact, ClassifiedValue) for fact in evidence)
+        ):
+            facts[key] = sequence_value([
+                fact for fact in evidence if isinstance(fact, ClassifiedValue)
+            ])
+    if result.degraded_reason and result.degraded_disclosure is not None:
+        facts["summary.degraded_reason"] = result.degraded_disclosure
+    envelope.metadata_disclosures = facts
+    return envelope
 
 
 # A declaration is read off the class's own __dict__, never inherited, so a
@@ -197,6 +280,15 @@ class CatalogReportExecution:
     #: See ``ReportResult.recovery_actions``.
     recovery_actions: tuple[RecoveryAction, ...] = ()
     sync_completeness: SyncCompleteness | None = None
+    action_disclosures: tuple[ClassifiedValue | None, ...] = field(
+        default=(), repr=False, compare=False
+    )
+    degraded_disclosure: ClassifiedValue | None = field(
+        default=None, repr=False, compare=False
+    )
+    recovery_disclosures: tuple[ClassifiedValue | None, ...] = field(
+        default=(), repr=False, compare=False
+    )
     #: The row cap this execution still owes, or ``None`` once one has been
     #: applied. Set only on the converting path, where the cap has to wait for
     #: ``on_converted`` — see ``truncate_execution``.
@@ -332,6 +424,10 @@ def convert_execution(
         total_count=max(execution.total_count - removed, len(outcome.records)),
         applied_rates=outcome.applied_rates,
         actions=[*execution.actions, *outcome.actions],
+        action_disclosures=(
+            *(execution.action_disclosures or next_step_disclosures(execution.actions)),
+            *next_step_disclosures(outcome.actions),
+        ),
         # A fallback leaves the rows in their own currencies, so the currency
         # already derived from those rows is still the true answer. Overwriting
         # it with the failed conversion's ``None`` would report a mixed result
@@ -339,6 +435,7 @@ def convert_execution(
         # asking. Only a conversion that happened replaces it.
         display_currency=outcome.display_currency or execution.display_currency,
         degraded_reason=outcome.degraded_reason,
+        degraded_disclosure=outcome.degraded_disclosure,
         home_currency=home_currency,
         reporting_date=today,
     )
@@ -563,6 +660,7 @@ def build_catalog_execution(
         else len(limited),
         truncated=truncated,
         actions=actions or [],
+        action_disclosures=next_step_disclosures(actions or []),
         period=period,
         output_columns=spec.columns,
         semantics=spec.semantics,
@@ -600,13 +698,34 @@ def inspection_hint(report_id: str, columns: tuple[str, ...]) -> NextStep:
     agent at a tool that does not exist is worse than saying nothing — so
     ``mcp`` carries the same CLI command an MCP-side agent is told to run.
     """
-    return NextStep(
-        reason=(
-            f"the derived class of each column and why {', '.join(columns)} "
-            f"{'is' if len(columns) == 1 else 'are'} masked"
+    names = sequence_value([
+        classified_value(
+            name,
+            contract_type=get_type_hints(ReportOutputColumn, include_extras=True)[
+                "name"
+            ],
+        )
+        for name in columns
+    ])
+    joined = encoded_value(
+        ", ".join(columns),
+        names,
+        lambda values: ", ".join(str(value) for value in cast(list[JsonValue], values)),
+    )
+    identity = classified_value(
+        report_id,
+        contract_type=get_type_hints(ReportResultPayload, include_extras=True)[
+            "report_id"
+        ],
+    )
+    return classified_next_step(
+        reason=formatted_text(
+            "the derived class of each column and why {columns} {verb} masked",
+            columns=joined,
+            verb=public_literal("is" if len(columns) == 1 else "are"),
         ),
         cli=("reports", "explain", report_id),
-        mcp=f"moneybin reports explain {report_id}",
+        mcp=formatted_text("moneybin reports explain {report_id}", report_id=identity),
     )
 
 
@@ -616,10 +735,10 @@ def inspection_hint(report_id: str, columns: tuple[str, ...]) -> NextStep:
 #: "no usable" rather than "none set": `_conversion_target` falls back to None on
 #: a stored code that fails validation too, so a profile with a malformed setting
 #: reaches this hint with one set. Both states have the same remedy.
-HOME_CURRENCY_HINT = NextStep(
-    reason="converted totals; this profile has no usable home currency",
+HOME_CURRENCY_HINT = classified_next_step(
+    reason=public_literal("converted totals; this profile has no usable home currency"),
     cli=("profile", "set", "home_currency", "<CODE>"),
-    mcp="profile_set(home_currency='<CODE>')",
+    mcp=public_literal("profile_set(home_currency='<CODE>')"),
 )
 
 
@@ -667,8 +786,13 @@ def redact_catalog_execution(
     # that positions its own hints did so deliberately.
     masked = masked_columns(execution.output_classes)
     actions = list(execution.actions)
+    action_facts = list(
+        execution.action_disclosures or next_step_disclosures(execution.actions)
+    )
     if masked:
-        actions.append(inspection_hint(execution.report_id, masked))
+        hint = inspection_hint(execution.report_id, masked)
+        actions.append(hint)
+        action_facts.append(hint.mcp_disclosure)
 
     # The same shape for the other silently-empty result: a report that declares
     # a home-basis column on a profile that has chosen no home currency returns
@@ -683,6 +807,7 @@ def redact_catalog_execution(
         )
     ):
         actions.append(HOME_CURRENCY_HINT)
+        action_facts.append(HOME_CURRENCY_HINT.mcp_disclosure)
 
     return CatalogReportResult(
         report_id=execution.report_id,
@@ -696,13 +821,16 @@ def redact_catalog_execution(
         total_count=execution.total_count,
         truncated=execution.truncated,
         actions=actions,
+        action_disclosures=tuple(action_facts),
         period=execution.period,
         display_currency=execution.display_currency,
         degraded=execution.degraded_reason is not None,
         degraded_reason=execution.degraded_reason,
+        degraded_disclosure=execution.degraded_disclosure,
         applied_rates=execution.applied_rates,
         home_currency=_priced_home_currency(execution),
         recovery_actions=execution.recovery_actions,
+        recovery_disclosures=execution.recovery_disclosures,
         sync_completeness=execution.sync_completeness,
     )
 
@@ -792,6 +920,13 @@ def execute_catalog_report(
     if scope.transaction_scope:
         if coverage.complete:
             return execution
+        reason = public_literal(
+            "Some transaction data may be incomplete. Run system doctor for details."
+        )
+        action = public_literal(
+            "Run system_status(sections=['doctor']) "
+            "(CLI: 'moneybin system doctor') for details and recovery"
+        )
         return replace(
             execution,
             degraded_reason="; ".join(
@@ -803,11 +938,22 @@ def execute_catalog_report(
                     ),
                 )
             ),
+            degraded_disclosure=merged_degraded_disclosure(
+                (execution.degraded_reason, execution.degraded_disclosure),
+                (str(reason.value), reason),
+            ),
             actions=[
                 *execution.actions,
                 "Run system_status(sections=['doctor']) "
                 "(CLI: 'moneybin system doctor') for details and recovery",
             ],
+            action_disclosures=(
+                *(
+                    execution.action_disclosures
+                    or next_step_disclosures(execution.actions)
+                ),
+                action,
+            ),
         )
     if not coverage.applicable:
         return execution
@@ -816,16 +962,46 @@ def execute_catalog_report(
     reason = "Local sync coverage is incomplete: " + ", ".join(
         reason.kind for reason in coverage.reasons
     )
+    kinds = sequence_value([
+        classified_value(
+            item.kind,
+            contract_type=get_type_hints(SyncCompletenessReason, include_extras=True)[
+                "kind"
+            ],
+        )
+        for item in coverage.reasons
+    ])
+    reason_fact = encoded_value(
+        reason,
+        kinds,
+        lambda values: (
+            "Local sync coverage is incomplete: "
+            + ", ".join(str(value) for value in cast(list[JsonValue], values))
+        ),
+    )
+    action = public_literal(
+        "Run system_status(sections=['doctor']) "
+        "(CLI: 'moneybin system doctor') and inspect sync_status "
+        "for source coverage and local account setup"
+    )
     return replace(
         execution,
         sync_completeness=coverage,
         degraded_reason="; ".join(filter(None, (execution.degraded_reason, reason))),
+        degraded_disclosure=merged_degraded_disclosure(
+            (execution.degraded_reason, execution.degraded_disclosure),
+            (reason, reason_fact),
+        ),
         actions=[
             *execution.actions,
             "Run system_status(sections=['doctor']) "
             "(CLI: 'moneybin system doctor') and inspect sync_status "
             "for source coverage and local account setup",
         ],
+        action_disclosures=(
+            *(execution.action_disclosures or next_step_disclosures(execution.actions)),
+            action,
+        ),
     )
 
 

@@ -39,9 +39,38 @@ def _wire_result_adapter(
 
     @functools.wraps(fn)
     async def wire_result(*args: Any, **kwargs: Any) -> ToolResult:
-        with privacy_actor_scope(privacy_actor):
-            envelope = cast(ResponseEnvelope[Any], await fn(*args, **kwargs))
+        from moneybin.mcp.remote.context import current_remote_context
+        from moneybin.mcp.remote.egress import (
+            authorize_envelope,
+            authorize_known_floor,
+            mark_authorized_output,
+            refusal_envelope,
+        )
+
+        disclosure_classes = None
+        if current_remote_context() is None:
+            with privacy_actor_scope(privacy_actor):
+                envelope = cast(ResponseEnvelope[Any], await fn(*args, **kwargs))
+        else:
+            try:
+                classes = authorize_known_floor(fn)
+                with privacy_actor_scope(privacy_actor):
+                    envelope = cast(ResponseEnvelope[Any], await fn(*args, **kwargs))
+                envelope = authorize_envelope(envelope, static_classes=classes)
+                from moneybin.privacy.taxonomy import DataClass
+
+                disclosure_classes = (
+                    classes
+                    if classes is not None
+                    else frozenset(
+                        DataClass(item) for item in envelope.classes_returned or []
+                    )
+                )
+            except Exception:
+                envelope = refusal_envelope()
         content_json = envelope.to_json()
+        if current_remote_context() is not None:
+            mark_authorized_output(content_json, classes=disclosure_classes)
         return ToolResult(
             content=content_json,
             structured_content=json.loads(content_json),

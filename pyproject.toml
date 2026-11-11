@@ -146,6 +146,13 @@ dependencies = [
     "py-key-value-aio[disk]>=0.4.6,<0.5",
 ]
 
+[project.optional-dependencies]
+remote = [
+    "fastmcp==4.1.6",
+    "pyobjc-core==12.2.2; sys_platform == 'darwin'",
+    "pyobjc-framework-Cocoa==12.2.2; sys_platform == 'darwin'",
+]
+
 [project.urls]
 Homepage = "https://github.com/bsaffel/moneybin"
 Repository = "https://github.com/bsaffel/moneybin"

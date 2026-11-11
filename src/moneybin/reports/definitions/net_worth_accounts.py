@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from moneybin.database import Database
 from moneybin.errors import NextStep
+from moneybin.privacy.metadata import classified_next_step, public_literal
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.reports._framework.contract import (
     OutputColumn,
@@ -237,15 +238,15 @@ def net_worth_accounts(
         ORDER BY balance_date, account_name, account_id
     """  # noqa: S608  # TableRef interpolation, static column list
     actions: list[NextStep] = [
-        NextStep(
-            reason="the single home-currency total",
+        classified_next_step(
+            reason=public_literal("the single home-currency total"),
             cli=("reports", "net-worth"),
-            mcp="reports(report_id='core:net_worth')",
+            mcp=public_literal("reports(report_id='core:net_worth')"),
         ),
-        NextStep(
-            reason="the currency-level breakdown",
+        classified_next_step(
+            reason=public_literal("the currency-level breakdown"),
             cli=("reports", "net-worth-currencies"),
-            mcp="reports(report_id='core:net_worth_currencies')",
+            mcp=public_literal("reports(report_id='core:net_worth_currencies')"),
         ),
     ]
     return ReportQuery(

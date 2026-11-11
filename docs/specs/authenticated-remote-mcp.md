@@ -96,6 +96,24 @@ context. Adding another hosted identity system is outside this scope.
 - Safe metadata retrieval: no client-selected local/private-network fetches,
   unbounded redirects, arbitrary issuers, or unvalidated resource audiences.
 
+The initial HTTP transport uses stateless JSON responses. Standalone GET
+streams, event replay, data-bearing progress, and server elicitation remain
+disabled. Each message carries its own verified connection and request lifetime
+through the final HTTP send. This avoids relying on a framework session whose
+identity comparison does not include the MoneyBin connection ID. Clients must
+pass acceptance against this transport before being listed as supported.
+
+Schema discovery remains withheld remotely until its source classifications
+cover imported aliases, filename-derived view names, headers, and catalog
+comments. Its existing aggregate label does not establish that runtime metadata
+is public. Tool discovery remains unchanged; local schema behavior is preserved.
+
+The optional `remote` dependency extra selects FastMCP 4.1.6. Remote startup
+refuses untested FastMCP versions; local stdio retains its existing dependency
+contract. The OAuth adapter inherits the maintained provider's protocol methods
+and configures a bounded HTTP client with environment proxies and redirects
+disabled. Dependency upgrades must repeat the protocol and egress checks.
+
 The proxy's upstream OIDC session and downstream MCP tokens are distinct trust
 boundaries. Configure and test both. Upstream tokens and client secrets never
 appear in MCP results or artifacts. Do not disable library consent or browser
@@ -108,8 +126,10 @@ Library token expiry or upstream logout alone does not implement MoneyBin's
 immediate grant-revocation boundary.
 
 Authentication failures follow MCP/OAuth HTTP semantics, including the metadata
-challenge. Tool-level refusals after successful authentication preserve the
-existing `status="error"` envelope. Error details must not expose profile
+challenge. Classified tool refusals preserve the existing `status="error"`
+envelope. Admission or final-publication denial may return a content-free HTTP
+refusal; after response headers have entered send, the connection closes rather
+than publishing a replacement result. Error details must not expose profile
 existence, financial values, token contents, or internal filesystem paths to
 unauthorized callers.
 
@@ -236,6 +256,12 @@ operation, exact arguments, resolved targets, and blast radius. Existing timeout
 and replay protections remain. A confirmation from another connection, profile,
 or earlier unlock cannot authorize a mutation. Approval occurs outside an open
 database transaction. Unsupported client approval flows refuse safely.
+
+The initial JSON transport refuses confirmation-required mutations before
+requesting approval or issuing/redeeming a confirmation token. Approved category
+creation and activation changes can proceed; category deletion that requires
+human confirmation remains a local operation until a reviewed remote approval
+flow is available.
 
 Stop the profile worker when dropping its in-process key/connection references
 is necessary. Do not promise reliable zeroization of Python-managed memory or
@@ -479,7 +505,7 @@ This includes companion internal listeners: configure Pocket ID's actor
 listener independently for each profile and keep it private, even when its
 HTTP listener uses a private Unix socket.
 
-Tailscale Funnel is a candidate optional ingress recipe. It supplies public reachability,
+Tailscale Funnel is the selected optional self-host ingress recipe. It supplies public reachability,
 not owner identity. Tailscale Serve can support private operator access but cannot
 be the sole path for cloud MCP clients. Ordinary public HTTPS reverse-proxy
 deployment must also work. Never expose the existing sync-server local
@@ -491,6 +517,39 @@ listeners to ports 443, 8443, and 10000 and tailnet DNS names; its macOS variant
 and multi-profile endpoint configuration require validation. Do not reintroduce
 a shared application gateway to work around those limits. If a recipe cannot
 meet this contract, keep it unsupported and document a tested alternative.
+
+The standard recipe uses an independent ordinary-user `tailscaled` process for
+each profile, with userspace networking, durable node identity, an explicit
+profile LocalAPI socket, and separate provider state. One node exposes MCP and
+identity on distinct allowed HTTPS ports; different profiles use different node
+DNS names. Pocket ID administration remains private. MoneyBin never addresses
+the default system Tailscale socket.
+
+During explicit setup, the owner authorizes administrator CLI commands against
+that profile's daemon to persist forwarding to fixed private Unix sockets. This
+does not grant ongoing sudo access or install a root MoneyBin service. Routine
+launches read and validate the saved node identity and exact forwarding map;
+they do not rewrite it. The custom `tsnet` companion is not part of this recipe.
+Actual administrator setup and end-to-end native acceptance remain release
+gates, separate from source inspection and synthetic tests.
+
+Private backend readiness precedes daemon startup because persisted forwarding
+can resume as soon as the node comes online. Profile ownership covers startup,
+child lifetime, reaping, and inode-checked socket cleanup. Surviving companions
+retain the ownership lock; an unsafe orphan prevents replacement startup rather
+than allowing another deployment to reuse its sockets. Owner-pipe expiry denies
+authority and stops the session; neither a heartbeat nor process restart
+creates a new unlock lease.
+
+Local privacy revocation withdraws every remote grant for the selected profile
+when `mcp-data-sharing` is revoked, regardless of the named legacy AI backend.
+The ledger update remains backend-specific. Revoke-all confirms withdrawal
+before opening the database, then retains its exact selected-grant confirmation.
+Remote withdrawal stays effective if the ledger is locked, fails, or is later
+cancelled. Local MCP first uses human elicitation for this database-independent
+withdrawal, then retains exact ledger confirmation; clients without elicitation
+are directed to the local privacy CLI. Private control checks the immutable
+deployment identity before mutation and in its durable acknowledgment.
 
 All tunable configuration belongs under `MoneyBinSettings`; secrets use
 `SecretStore`. Startup must validate the profile, owner binding, public resource
@@ -525,6 +584,11 @@ Audit grant/consent decisions, denial reasons, operation IDs, safe client/profil
 IDs, sensitivity classes, counts, timestamps, and revocation events. Application,
 ingress, and identity-service logs must exclude secrets, authorization codes,
 token-bearing URLs, result values, SQL literals, and sensitive labels.
+
+Repeated identical denial events are coalesced for 60 seconds within each
+profile process, using only the closed reason/operation vocabulary. Metrics
+count every refusal. Grant decisions and completed revocations are not
+coalesced; denial floods cannot require one audit append per rejected request.
 
 Use `metrics/registry.py` for authorization and consent denials, locked-profile
 denials, revocation, rate limiting, request duration, and in-flight request counts.

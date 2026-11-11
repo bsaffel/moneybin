@@ -1,5 +1,7 @@
 """Immutable deployment identity and bounded connection approval."""
 
+import hashlib
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -30,6 +32,14 @@ class ProfileDeployment(BaseModel):
     identity_issuer: str
     owner_subject: str
     state_dir: Path
+
+    @property
+    def identity_digest(self) -> str:
+        """Bind local control to every immutable deployment field."""
+        encoded = json.dumps(
+            self.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+        )
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
     @model_validator(mode="after")
     def _valid_deployment(self) -> "ProfileDeployment":

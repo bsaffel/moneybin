@@ -25,6 +25,7 @@ from moneybin.privacy.disclosure import (
     terms_version_for,
 )
 from moneybin.privacy.log import build_consent_event, write_privacy_event
+from moneybin.privacy.revocation import require_remote_withdrawal
 from moneybin.repositories.consent_repo import ConsentRepo
 from moneybin.services.mutation_context import operation
 
@@ -210,6 +211,8 @@ class ConsentService:
         """
         self.validate_category(feature_category)
         resolved_backend = self.resolve_backend(backend)
+        if feature_category == "mcp-data-sharing":
+            require_remote_withdrawal(get_settings().profile)
         count = self._repo.revoke(
             feature_category=feature_category, backend=resolved_backend, actor=actor
         )
@@ -340,6 +343,7 @@ class ConsentService:
         detail the audit log already records. A single wildcard event would
         lose that granularity.
         """
+        require_remote_withdrawal(get_settings().profile)
         revoked = self._repo.revoke_all(
             actor=actor, expected_grant_ids=expected_grant_ids
         )
@@ -411,6 +415,8 @@ class ConsentService:
         verify: Callable[[ConsentTargetPlan], None] | None = None,
     ) -> ConsentTargetResult:
         """Revalidate and commit a consent set in one operation and transaction."""
+        if plan.state == "revoked" and "mcp-data-sharing" in plan.categories:
+            require_remote_withdrawal(get_settings().profile)
         changed: list[str] = []
         with operation(operation_id):
             self._db.begin()

@@ -1,0 +1,817 @@
+"""Only classified payloads cross the canonical remote envelope boundary."""
+
+import json
+from dataclasses import dataclass, replace
+from typing import Annotated, Any, cast
+from unittest.mock import Mock
+
+import pytest
+
+from moneybin.mcp._registration import (
+    _wire_result_adapter,  # pyright: ignore[reportPrivateUsage]
+)
+from moneybin.mcp.remote.authority import RemoteAuthority, RemoteRequest
+from moneybin.mcp.remote.context import remote_request_scope
+from moneybin.privacy.taxonomy import DataClass
+from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
+from tests.moneybin.test_mcp.remote.test_context import (
+    active_request as _context_request,
+)
+
+authorized_request = _context_request
+
+
+@dataclass
+class SafePayload:
+    """A synthetic identifier-only response."""
+
+    record_id: Annotated[str, DataClass.RECORD_ID]
+
+
+@dataclass
+class SensitivePayload:
+    """A synthetic financial response requiring approval."""
+
+    amount: Annotated[str, DataClass.TXN_AMOUNT]
+
+
+@pytest.mark.parametrize("nested", ["DIFFERENT_PRIVATE_CURSOR", None])
+async def test_nested_cursor_cannot_diverge_from_its_top_level_witness(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest], nested: str | None
+) -> None:
+    from moneybin.mcp.remote.egress import RemoteEgressDeniedError, authorize_envelope
+    from moneybin.privacy.metadata import public_literal
+
+    authority, request = authorized_request
+    envelope = build_envelope(
+        data={"transactions": [], "next_cursor": nested}, next_cursor="same-cursor"
+    )
+    envelope.metadata_disclosures = {"next_cursor": public_literal("same-cursor")}
+    with remote_request_scope(authority, request, profile_id="alpha"):
+        with pytest.raises(RemoteEgressDeniedError, match="cursor"):
+            authorize_envelope(
+                envelope, static_classes=frozenset({DataClass.AGGREGATE})
+            )
+
+
+async def test_static_floor_refuses_before_tool_execution(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+) -> None:
+    authority, request = authorized_request
+    executed = False
+
+    async def tool() -> ResponseEnvelope[SensitivePayload]:
+        nonlocal executed
+        executed = True
+        return build_envelope(data=SensitivePayload("SENTINEL"))
+
+    with remote_request_scope(authority, request, profile_id="alpha"):
+        result = await _wire_result_adapter(tool)()
+    assert not executed
+    assert "SENTINEL" not in str(result)
+    assert result.structured_content is not None
+    assert result.structured_content["status"] == "error"
+
+
+@pytest.mark.parametrize(
+    "extra", ["actions", "error", "recovery_actions", "period", "next_cursor"]
+)
+async def test_unclassified_extra_paths_refuse_complete_envelope(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+    extra: str,
+) -> None:
+    from moneybin.protocol.envelope import ErrorDetail
+
+    authority, request = authorized_request
+
+    async def tool() -> ResponseEnvelope[SafePayload]:
+        envelope = build_envelope(data=SafePayload("PAYLOAD-SENTINEL"))
+        if extra == "period":
+            envelope.summary = replace(envelope.summary, period="EXTRA-SENTINEL")
+        elif extra == "error":
+            envelope = envelope.with_error(
+                ErrorDetail(code="synthetic", message="EXTRA-SENTINEL")
+            )
+        else:
+            setattr(
+                envelope,
+                extra,
+                ["EXTRA-SENTINEL"] if extra != "next_cursor" else "EXTRA-SENTINEL",
+            )
+        return envelope
+
+    with remote_request_scope(authority, request, profile_id="alpha"):
+        result = await _wire_result_adapter(tool)()
+    assert "SENTINEL" not in str(result)
+    assert result.structured_content is not None
+    assert result.structured_content["status"] == "error"
+
+
+async def test_safe_payload_has_identical_text_and_structured_json(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+) -> None:
+    authority, request = authorized_request
+
+    async def tool() -> ResponseEnvelope[SafePayload]:
+        return build_envelope(data=SafePayload("record-1"))
+
+    with remote_request_scope(authority, request, profile_id="alpha"):
+        result = await _wire_result_adapter(tool)()
+    assert result.structured_content is not None
+    assert result.structured_content["data"] == {"record_id": "record-1"}
+    assert json.loads(result.content[0].text) == result.structured_content
+
+
+async def test_dynamic_classes_are_authorized_before_serialization(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+) -> None:
+    authority, request = authorized_request
+
+    async def tool() -> ResponseEnvelope[Any]:
+        return build_envelope(
+            data={"amount": "SENTINEL"}, classes_returned=["txn_amount"]
+        )
+
+    tool._mcp_dynamic_classification = True  # type: ignore[attr-defined]
+    with remote_request_scope(authority, request, profile_id="alpha"):
+        result = await _wire_result_adapter(tool)()
+    assert "SENTINEL" not in str(result)
+    assert result.structured_content is not None
+    assert result.structured_content["status"] == "error"
+
+
+async def test_local_stdio_keeps_existing_extra_fields() -> None:
+    async def tool() -> ResponseEnvelope[SafePayload]:
+        return build_envelope(data=SafePayload("local"), actions=["local hint"])
+
+    result = await _wire_result_adapter(tool)()
+    assert result.structured_content is not None
+    assert result.structured_content["actions"] == ["local hint"]
+
+
+def publication_messages(holder: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build a canonical protected JSON response, never a real financial row."""
+    envelope = {"status": "ok", "data": {"record_id": "SENTINEL"}}
+    holder.authorized_json = json.dumps(envelope)
+    body = json.dumps({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "content": [{"type": "text", "text": holder.authorized_json}],
+            "structuredContent": envelope,
+        },
+    }).encode()
+    return {"type": "http.response.start", "status": 200, "headers": []}, {
+        "type": "http.response.body",
+        "body": body,
+    }
+
+
+async def test_revoked_after_serialization_before_send_releases_no_bytes(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+) -> None:
+    from moneybin.config import RemoteMCPConfig
+    from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
+
+    authority, request = authorized_request
+    holder = RequestHolder(request)
+    emitted: list[Any] = []
+
+    async def send(message: Any) -> None:
+        emitted.append(message)
+
+    guarded = GuardedSend(
+        send, authority=authority, holder=holder, config=RemoteMCPConfig()
+    )
+    start, body = publication_messages(holder)
+    await guarded(start)
+    await authority.lock()
+    await guarded(body)
+    assert emitted[0]["status"] == 403
+    assert "SENTINEL" not in str(emitted)
+
+
+async def test_revocation_waits_for_entered_send_and_blocks_following_body(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+) -> None:
+    import asyncio
+
+    from moneybin.config import RemoteMCPConfig
+    from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
+
+    authority, request = authorized_request
+    holder = RequestHolder(request)
+    entered, release = asyncio.Event(), asyncio.Event()
+    emitted: list[Any] = []
+
+    async def send(message: Any) -> None:
+        if message["type"] == "http.response.start":
+            entered.set()
+            await release.wait()
+        emitted.append(message)
+
+    guarded = GuardedSend(
+        send, authority=authority, holder=holder, config=RemoteMCPConfig()
+    )
+    start, body = publication_messages(holder)
+    await guarded(start)
+    publication = asyncio.create_task(guarded(body))
+    await entered.wait()
+    revoke = asyncio.create_task(authority.lock())
+    await asyncio.sleep(0)
+    assert not revoke.done()
+    release.set()
+    await revoke
+    await publication
+    assert [message["type"] for message in emitted] == ["http.response.start"]
+
+
+async def test_bounded_receiver_timeout_drains_entered_send(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+) -> None:
+    import asyncio
+
+    from moneybin.config import RemoteMCPConfig
+    from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
+
+    authority, request = authorized_request
+    holder = RequestHolder(request)
+    entered = asyncio.Event()
+
+    async def send(message: Any) -> None:
+        entered.set()
+        await asyncio.Event().wait()
+
+    guarded = GuardedSend(
+        send,
+        authority=authority,
+        holder=holder,
+        config=RemoteMCPConfig(send_timeout_seconds=0.01),
+    )
+    start, body = publication_messages(holder)
+    await guarded(start)
+    publication = asyncio.create_task(guarded(body))
+    await entered.wait()
+    await asyncio.wait_for(authority.lock(), timeout=1)
+    await publication
+
+
+async def test_overflow_and_unclassified_framework_results_release_no_sentinel(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+) -> None:
+    from moneybin.config import RemoteMCPConfig
+    from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
+
+    authority, request = authorized_request
+    for limit in (1, 10000):
+        holder = RequestHolder(request)
+        emitted: list[Any] = []
+
+        async def send(message: Any, sink: list[Any] = emitted) -> None:
+            sink.append(message)
+
+        guarded = GuardedSend(
+            send,
+            authority=authority,
+            holder=holder,
+            config=RemoteMCPConfig(max_result_bytes=limit),
+        )
+        await guarded({"type": "http.response.start", "status": 200, "headers": []})
+        await guarded({
+            "type": "http.response.body",
+            "body": b'{"result":{"content":[{"type":"text","text":"SENTINEL"}]}}',
+        })
+        assert "SENTINEL" not in str(emitted)
+        assert emitted[0]["status"] == 403
+
+
+async def test_protected_wrapper_and_headers_cannot_bypass_canonical_value(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+) -> None:
+    from moneybin.config import RemoteMCPConfig
+    from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
+
+    authority, request = authorized_request
+    holder = RequestHolder(request)
+    emitted: list[Any] = []
+
+    async def send(message: Any) -> None:
+        emitted.append(message)
+
+    guarded = GuardedSend(
+        send, authority=authority, holder=holder, config=RemoteMCPConfig()
+    )
+    start, body = publication_messages(holder)
+    start["headers"] = [(b"private-header", b"HEADER-SENTINEL")]
+    document = json.loads(body["body"])
+    document["result"]["_meta"] = {"private": "WRAPPER-SENTINEL"}
+    body["body"] = json.dumps(document).encode()
+    await guarded(start)
+    await guarded(body)
+    assert "SENTINEL" not in str(emitted)
+    assert emitted[0]["status"] == 403
+
+
+async def test_empty_holder_does_not_authorize_arbitrary_protocol_body(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+) -> None:
+    from moneybin.config import RemoteMCPConfig
+    from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
+
+    authority, _ = authorized_request
+    emitted: list[Any] = []
+
+    async def send(message: Any) -> None:
+        emitted.append(message)
+
+    guarded = GuardedSend(
+        send,
+        authority=authority,
+        holder=RequestHolder(),
+        config=RemoteMCPConfig(),
+        protocol_method="tools/list",
+    )
+    await guarded({"type": "http.response.start", "status": 200, "headers": []})
+    await guarded({"type": "http.response.body", "body": b'{"secret":"SENTINEL"}'})
+    assert "SENTINEL" not in str(emitted)
+
+
+async def test_policy_version_changed_after_serialization_blocks_release(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from moneybin.config import RemoteMCPConfig
+    from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
+
+    authority, request = authorized_request
+    holder = RequestHolder(request)
+    emitted: list[Any] = []
+
+    async def send(message: Any) -> None:
+        emitted.append(message)
+
+    guarded = GuardedSend(
+        send, authority=authority, holder=holder, config=RemoteMCPConfig()
+    )
+    start, body = publication_messages(holder)
+    holder.disclosure_classes = frozenset({DataClass.RECORD_ID})
+    await guarded(start)
+    monkeypatch.setattr(
+        "moneybin.privacy.authorization.DISCLOSURE_POLICY_VERSION", "policy-v2"
+    )
+    await guarded(body)
+    assert "SENTINEL" not in str(emitted)
+
+
+@dataclass
+class CriticalPayload:
+    """A synthetic identifier still requires the ordinary Critical transform."""
+
+    account: Annotated[str, DataClass.ACCOUNT_IDENTIFIER]
+
+
+async def test_static_critical_mask_is_preserved_on_both_remote_content_surfaces(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from moneybin.mcp.decorator import mcp_tool
+
+    authority, request = authorized_request
+    monkeypatch.setattr("moneybin.mcp.decorator.write_privacy_event", Mock())
+
+    @mcp_tool()
+    async def critical_tool() -> ResponseEnvelope[CriticalPayload]:
+        return build_envelope(data=CriticalPayload("123456789012"))
+
+    with remote_request_scope(authority, request, profile_id="alpha"):
+        result = await _wire_result_adapter(critical_tool)()
+    assert result.structured_content is not None
+    assert result.structured_content["data"] == {"account": "****9012"}
+    assert "123456789012" not in str(result)
+    assert json.loads(result.content[0].text) == result.structured_content
+
+
+async def test_actual_dynamic_sql_retains_lineage_mask_before_remote_serialization(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+    mcp_db: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from moneybin.database import get_database
+    from moneybin.mcp.tools.sql import sql_query
+
+    authority, request = authorized_request
+    monkeypatch.setattr("moneybin.mcp.decorator.write_privacy_event", Mock())
+    from collections.abc import Generator
+    from contextlib import contextmanager
+
+    from moneybin.database import Database
+
+    with get_database(read_only=False) as db:
+        db.execute("UPDATE core.dim_accounts SET routing_number = ?", ["123456789"])
+
+        @contextmanager
+        def prepared_fixture_database(*args: Any, **kwargs: Any) -> Generator[Database]:
+            # The minimal MCP fixture omits production readiness stamps; this
+            # test owns a pre-opened synthetic handle to exercise real SQL lineage.
+            yield db
+
+        monkeypatch.setattr(
+            "moneybin.mcp.tools.sql.get_database", prepared_fixture_database
+        )
+        with remote_request_scope(authority, request, profile_id="alpha"):
+            result = await _wire_result_adapter(sql_query)(
+                query="SELECT routing_number FROM core.dim_accounts LIMIT 1"
+            )
+    assert result.structured_content is not None
+    assert result.structured_content["status"] == "ok", result.structured_content
+    assert result.structured_content["data"] == [{"routing_number": "*****"}]
+    assert "123456789" not in str(result)
+    assert json.loads(result.content[0].text) == result.structured_content
+
+
+async def test_empty_holder_requires_provenance_even_for_protocol_shaped_data(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+) -> None:
+    from moneybin.config import RemoteMCPConfig
+    from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
+
+    authority, _ = authorized_request
+    emitted: list[Any] = []
+
+    async def send(message: Any) -> None:
+        emitted.append(message)
+
+    guarded = GuardedSend(
+        send,
+        authority=authority,
+        holder=RequestHolder(),
+        config=RemoteMCPConfig(),
+        protocol_method="tools/list",
+    )
+    await guarded({"type": "http.response.start", "status": 200, "headers": []})
+    await guarded({
+        "type": "http.response.body",
+        "body": b'{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"private","description":"SENTINEL"}]}}',
+    })
+    assert "SENTINEL" not in str(emitted)
+
+
+async def test_public_response_failure_after_start_does_not_start_second_response(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+) -> None:
+    from moneybin.config import RemoteMCPConfig
+    from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
+
+    authority, _ = authorized_request
+    emitted: list[Any] = []
+
+    async def send(message: Any) -> None:
+        emitted.append(message)
+        if message["type"] == "http.response.body":
+            raise RuntimeError("Synthetic receiver failure")
+
+    guarded = GuardedSend(
+        send,
+        authority=authority,
+        holder=RequestHolder(public_result={}),
+        config=RemoteMCPConfig(),
+        protocol_method="ping",
+    )
+    await guarded({"type": "http.response.start", "status": 200, "headers": []})
+    await guarded({
+        "type": "http.response.body",
+        "body": b'{"jsonrpc":"2.0","id":1,"result":{}}',
+    })
+    assert [message["type"] for message in emitted].count("http.response.start") == 1
+
+
+async def approve_metadata_classes(
+    authority: RemoteAuthority, request: RemoteRequest, *classes: DataClass
+) -> RemoteRequest:
+    """Replace synthetic consent explicitly and obtain its new immutable request."""
+    approval = request.grant.approval.model_copy(update={"classes": frozenset(classes)})
+    await authority.approve(approval)
+    return await authority.register_request(approval.connection, request.operation)
+
+
+@pytest.mark.parametrize("data_class", [DataClass.DESCRIPTION, DataClass.TXN_AMOUNT])
+async def test_metadata_action_fact_requires_its_actual_disclosure_class(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+    data_class: DataClass,
+) -> None:
+    from moneybin.privacy.metadata import (
+        classified_value,
+        formatted_text,
+        sequence_value,
+    )
+
+    authority, request = authorized_request
+    fact = sequence_value([
+        formatted_text(
+            "Inspect {value}",
+            value=classified_value(
+                "PRIVATE-SENTINEL", contract_type=Annotated[str, data_class]
+            ),
+        )
+    ])
+
+    async def tool() -> ResponseEnvelope[SafePayload]:
+        envelope = build_envelope(
+            data=SafePayload("PAYLOAD-SENTINEL"), actions=cast(list[str], fact.value)
+        )
+        envelope.metadata_disclosures = {"actions": fact}
+        return envelope
+
+    with remote_request_scope(authority, request, profile_id="alpha"):
+        result = await _wire_result_adapter(tool)()
+    assert "SENTINEL" not in str(result)
+
+
+async def test_matching_reviewed_metadata_is_authorized_without_wire_provenance(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+) -> None:
+    from moneybin.privacy.metadata import (
+        classified_value,
+        formatted_text,
+        public_literal,
+        sequence_value,
+    )
+
+    authority, original = authorized_request
+    request = await approve_metadata_classes(authority, original, DataClass.DESCRIPTION)
+    actions = sequence_value([
+        formatted_text(
+            "Inspect {value}",
+            value=classified_value(
+                "approved note", contract_type=Annotated[str, DataClass.DESCRIPTION]
+            ),
+        )
+    ])
+
+    async def tool() -> ResponseEnvelope[SafePayload]:
+        envelope = build_envelope(
+            data=SafePayload("record-1"),
+            actions=cast(list[str], actions.value),
+            period="Public period",
+        )
+        envelope.metadata_disclosures = {
+            "actions": actions,
+            "summary.period": public_literal("Public period"),
+        }
+        return envelope
+
+    with remote_request_scope(authority, request, profile_id="alpha"):
+        result = await _wire_result_adapter(tool)()
+    assert result.structured_content is not None
+    assert result.structured_content["actions"] == ["Inspect approved note"]
+    assert result.structured_content["summary"]["period"] == "Public period"
+    assert "metadata_disclosures" not in str(result)
+    assert json.loads(result.content[0].text) == result.structured_content
+
+
+@pytest.mark.parametrize(
+    "problem",
+    ["unknown_path", "wrong_type", "mismatch", "mutated_value", "unused_fact"],
+)
+async def test_metadata_fact_must_cover_exact_known_actual_wire_value(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+    problem: str,
+) -> None:
+    from moneybin.privacy.metadata import public_literal, sequence_value
+
+    authority, request = authorized_request
+    actions = sequence_value([public_literal("Reviewed instruction")])
+
+    async def tool() -> ResponseEnvelope[SafePayload]:
+        envelope = build_envelope(
+            data=SafePayload("PAYLOAD-SENTINEL"), actions=["Reviewed instruction"]
+        )
+        envelope.metadata_disclosures = {"actions": actions}
+        if problem == "unknown_path":
+            envelope.metadata_disclosures = {"data.private": actions}
+        elif problem == "wrong_type":
+            envelope.metadata_disclosures = {
+                "actions": {"classes": [], "value": envelope.actions}
+            }
+        elif problem == "mismatch":
+            envelope.actions = ["EXTRA-SENTINEL"]
+        elif problem == "mutated_value":
+            envelope.actions.append("EXTRA-SENTINEL")
+        else:
+            envelope.metadata_disclosures = {
+                "actions": actions,
+                "next_cursor": public_literal("Unused"),
+            }
+        return envelope
+
+    with remote_request_scope(authority, request, profile_id="alpha"):
+        result = await _wire_result_adapter(tool)()
+    assert "SENTINEL" not in str(result)
+    assert result.structured_content is not None
+    assert result.structured_content["status"] == "error"
+
+
+@dataclass
+class RecoveryArguments:
+    """An explicitly classified synthetic recovery parameter."""
+
+    note: Annotated[str, DataClass.USER_NOTE]
+
+
+@dataclass
+class RecoveryWitness:
+    """The complete recovery value has no free-key unclassified arguments."""
+
+    tool: Annotated[str, DataClass.TXN_TYPE]
+    arguments: RecoveryArguments
+    rationale: Annotated[str, DataClass.DESCRIPTION]
+    confidence: Annotated[str, DataClass.TXN_TYPE]
+    idempotent: Annotated[bool, DataClass.AGGREGATE]
+
+
+async def test_recovery_arguments_require_complete_typed_provenance(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+) -> None:
+    from moneybin.errors import RecoveryAction
+    from moneybin.privacy.metadata import classified_value, sequence_value
+
+    authority, original = authorized_request
+    request = await approve_metadata_classes(
+        authority, original, DataClass.USER_NOTE, DataClass.DESCRIPTION
+    )
+    fact = sequence_value([
+        classified_value(
+            RecoveryWitness(
+                "synthetic_action",
+                RecoveryArguments("approved note"),
+                "Synthetic recovery",
+                "certain",
+                False,
+            ),
+            contract_type=RecoveryWitness,
+        )
+    ])
+
+    async def tool() -> ResponseEnvelope[SafePayload]:
+        envelope = build_envelope(
+            data=SafePayload("record-1"),
+            recovery_actions=[
+                RecoveryAction(
+                    tool="synthetic_action",
+                    arguments={"note": "approved note"},
+                    rationale="Synthetic recovery",
+                    confidence="certain",
+                    idempotent=False,
+                )
+            ],
+        )
+        envelope.metadata_disclosures = {"recovery_actions": fact}
+        return envelope
+
+    with remote_request_scope(authority, request, profile_id="alpha"):
+        result = await _wire_result_adapter(tool)()
+    assert result.structured_content is not None
+    assert result.structured_content["recovery_actions"][0]["arguments"] == {
+        "note": "approved note"
+    }
+
+
+async def test_approved_partial_error_keeps_authorized_data_and_error(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+) -> None:
+    from moneybin.errors import ErrorDetail
+    from moneybin.privacy.metadata import (
+        classified_value,
+        mapping_value,
+        public_literal,
+    )
+
+    authority, original = authorized_request
+    request = await approve_metadata_classes(authority, original, DataClass.DESCRIPTION)
+    error_fact = mapping_value({
+        "code": public_literal("synthetic"),
+        "message": classified_value(
+            "approved error", contract_type=Annotated[str, DataClass.DESCRIPTION]
+        ),
+    })
+
+    async def tool() -> ResponseEnvelope[SafePayload]:
+        envelope = build_envelope(data=SafePayload("record-1")).with_error(
+            ErrorDetail(code="synthetic", message="approved error")
+        )
+        envelope.metadata_disclosures = {"error": error_fact}
+        return envelope
+
+    with remote_request_scope(authority, request, profile_id="alpha"):
+        result = await _wire_result_adapter(tool)()
+    assert result.structured_content is not None
+    assert result.structured_content["data"] == {"record_id": "record-1"}
+    assert result.structured_content["error"]["message"] == "approved error"
+    assert result.structured_content["status"] == "error"
+
+
+async def test_metadata_classes_are_pinned_with_actual_json_for_final_policy_check(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from moneybin.config import RemoteMCPConfig
+    from moneybin.mcp.remote.app import HOLDER_SCOPE_KEY
+    from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
+    from moneybin.privacy.metadata import classified_value, sequence_value
+
+    authority, original = authorized_request
+    request = await approve_metadata_classes(authority, original, DataClass.DESCRIPTION)
+    holder = RequestHolder(request)
+    monkeypatch.setattr(
+        "fastmcp.server.dependencies.get_http_request",
+        lambda: SimpleNamespace(scope={HOLDER_SCOPE_KEY: holder}),
+    )
+    actions = sequence_value([
+        classified_value(
+            "APPROVED-METADATA-SENTINEL",
+            contract_type=Annotated[str, DataClass.DESCRIPTION],
+        )
+    ])
+
+    async def tool() -> ResponseEnvelope[SafePayload]:
+        envelope = build_envelope(
+            data=SafePayload("record-1"), actions=cast(list[str], actions.value)
+        )
+        envelope.metadata_disclosures = {"actions": actions}
+        return envelope
+
+    with remote_request_scope(authority, request, profile_id="alpha"):
+        result = await _wire_result_adapter(tool)()
+    assert holder.disclosure_classes == frozenset({
+        DataClass.RECORD_ID,
+        DataClass.DESCRIPTION,
+    })
+    assert holder.authorized_json is not None
+    emitted: list[Any] = []
+
+    async def send(message: Any) -> None:
+        emitted.append(message)
+
+    guarded = GuardedSend(
+        send, authority=authority, holder=holder, config=RemoteMCPConfig()
+    )
+    await guarded({"type": "http.response.start", "status": 200, "headers": []})
+    monkeypatch.setattr(
+        "moneybin.privacy.authorization.DISCLOSURE_POLICY_VERSION", "new-policy"
+    )
+    await guarded({
+        "type": "http.response.body",
+        "body": json.dumps({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "content": [{"type": "text", "text": result.content[0].text}],
+                "structuredContent": result.structured_content,
+            },
+        }).encode(),
+    })
+    assert emitted[0]["status"] == 403
+    assert "SENTINEL" not in str(emitted)
+
+
+async def test_metadata_value_change_after_authorization_cannot_be_pinned(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from moneybin.mcp.remote.app import HOLDER_SCOPE_KEY
+    from moneybin.mcp.remote.egress import (
+        RemoteEgressDeniedError,
+        RequestHolder,
+        authorize_envelope,
+        mark_authorized_output,
+    )
+    from moneybin.privacy.metadata import public_literal, sequence_value
+
+    authority, request = authorized_request
+    holder = RequestHolder(request)
+    monkeypatch.setattr(
+        "fastmcp.server.dependencies.get_http_request",
+        lambda: SimpleNamespace(scope={HOLDER_SCOPE_KEY: holder}),
+    )
+    fact = sequence_value([public_literal("Reviewed instruction")])
+    envelope = build_envelope(
+        data=SafePayload("record-1"), actions=["Reviewed instruction"]
+    )
+    envelope.metadata_disclosures = {"actions": fact}
+    with remote_request_scope(authority, request, profile_id="alpha"):
+        authorize_envelope(envelope, static_classes=frozenset({DataClass.RECORD_ID}))
+        # The object and the public fact.value copy can both change; immutable
+        # witness bytes continue to describe only the previously reviewed value.
+        envelope.actions.append("MUTATION-SENTINEL")
+        copy = fact.value
+        assert isinstance(copy, list)
+        copy.append("MUTATION-SENTINEL")
+        with pytest.raises(RemoteEgressDeniedError):
+            mark_authorized_output(
+                envelope.to_json(), classes=frozenset({DataClass.RECORD_ID})
+            )
+    assert holder.authorized_json is None

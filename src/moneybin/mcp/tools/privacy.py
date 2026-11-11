@@ -13,6 +13,8 @@ deferred — these tools record and report consent only.
 from __future__ import annotations
 
 import asyncio
+import shlex
+from contextlib import nullcontext
 from typing import Annotated, Literal, cast
 
 from fastmcp import FastMCP
@@ -29,6 +31,7 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.remote.operator import withdraw_remote_access
 from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.consent import ConsentMode
 from moneybin.privacy.log import (
@@ -46,6 +49,11 @@ from moneybin.privacy.payloads.consent import (
     PrivacyLogView,
     PrivacyStatusPayload,
     PrivacyStatusView,
+)
+from moneybin.privacy.revocation import (
+    RemoteWithdrawalPartialError,
+    RemoteWithdrawalReceipt,
+    bind_remote_withdrawal,
 )
 from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
@@ -449,6 +457,112 @@ async def privacy_consent_set_coarse(
             "mode is only valid when granting consent.",
             code=error_codes.MUTATION_INVALID_INPUT,
         )
+    if confirmation_token is not None and state != "revoked":
+        raise UserError(
+            "confirmation_token is only valid for consent revocation.",
+            code=error_codes.MUTATION_INVALID_INPUT,
+        )
+    receipt = (
+        await _withdraw_remote_consent(list(categories), backend)
+        if state == "revoked"
+        else None
+    )
+    try:
+        with bind_remote_withdrawal(receipt) if receipt is not None else nullcontext():
+            return await _set_consent_targets(
+                categories, state, backend, mode, confirmation_token
+            )
+    except asyncio.CancelledError as exc:
+        if receipt is None or not receipt.withdrawn:
+            raise
+        raise exc from RemoteWithdrawalPartialError()
+    except UserError as exc:
+        if receipt is None or not receipt.withdrawn:
+            raise
+        raise UserError(
+            "Remote access withdrawn; " + exc.message,
+            code=exc.code,
+            hint=exc.hint,
+            details=exc.details,
+            recovery_actions=exc.recovery_actions,
+        ) from None
+    except Exception:
+        if receipt is None or not receipt.withdrawn:
+            raise
+        raise UserError(
+            "Remote access withdrawn; consent ledger update could not be verified.",
+            code=error_codes.INFRA_UNCLASSIFIED_ERROR,
+            hint="Remote access remains withdrawn. Inspect the consent ledger locally.",
+        ) from None
+
+
+async def _withdraw_remote_consent(
+    categories: list[str], backend: str | None
+) -> RemoteWithdrawalReceipt | None:
+    """Obtain owner approval outside the DB before profile-wide withdrawal."""
+    settings = get_settings()
+    remote = settings.mcp.remote
+    if "mcp-data-sharing" not in categories or all(
+        value is None
+        for value in (
+            remote.resource_url,
+            remote.identity_issuer,
+            remote.owner_subject,
+            remote.state_dir,
+        )
+    ):
+        return None
+    normalized = sorted(category.strip() for category in categories)
+    if not normalized or len(set(normalized)) != len(normalized):
+        raise UserError(
+            "Each consent category may appear only once.",
+            code=error_codes.MUTATION_INVALID_INPUT,
+        )
+    for category in normalized:
+        ConsentService.validate_category(category)
+    resolved_backend = ConsentService.resolve_backend(backend)
+    binding = ConfirmationBinding(
+        arguments={
+            "categories": cast(JsonValue, normalized),
+            "backend": resolved_backend,
+            "withdraw_all_profile_remote_access": True,
+        },
+        resolved_ids=(),
+        actor="mcp",
+        profile=settings.profile,
+        authorization_context="local-profile",
+        operation_kind="privacy_remote_withdrawal",
+        blast_radius={"profile_remote_deployments": 1},
+    )
+    grant = await grant_confirmation_or_raise(
+        binding=binding,
+        message="Withdraw ALL remote MCP access for this MoneyBin profile before opening the consent ledger? Remote access stays withdrawn if the ledger is locked or you cancel its later update.",
+        confirmation_token=None,
+        elicitation_only=True,
+        cli_equivalent=shlex.join([
+            "moneybin",
+            "--profile",
+            settings.profile,
+            "privacy",
+            "revoke",
+            "mcp-data-sharing",
+            "--backend",
+            resolved_backend,
+        ]),
+        cli_note="That command withdraws all profile remote access and updates only mcp-data-sharing for this backend. Review other requested categories separately.",
+    )
+    grant.verify(binding)
+    return await withdraw_remote_access(settings.profile, remote)
+
+
+async def _set_consent_targets(
+    categories: list[ConsentFeatureCategory],
+    state: Literal["granted", "revoked"],
+    backend: str | None,
+    mode: Literal["persistent", "one-time"],
+    confirmation_token: str | None,
+) -> ResponseEnvelope[ConsentSetPayload]:
+    """Retain the existing exact-ledger confirmation and transaction boundary."""
     operation_id = current_operation_id()
     plan = await asyncio.to_thread(
         _preview_consent_targets,

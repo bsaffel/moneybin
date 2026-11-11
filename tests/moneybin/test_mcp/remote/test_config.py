@@ -34,6 +34,7 @@ def test_remote_disabled_by_default() -> None:
             "identity_issuer",
             "owner_subject",
             "state_dir",
+            "upstream_client_id",
         }
     ) == {
         "unlock_lease_seconds": 3600,
@@ -42,6 +43,7 @@ def test_remote_disabled_by_default() -> None:
         "authorization_seconds": 300,
         "max_pending_authorizations": 100,
         "max_request_bytes": 1048576,
+        "request_body_timeout_seconds": 5,
         "max_result_bytes": 4194304,
         "protected_requests_per_minute": 60,
         "protected_burst": 10,
@@ -56,6 +58,17 @@ def test_remote_disabled_by_default() -> None:
         "max_metadata_bytes": 262144,
         "max_auth_storage_bytes": 67108864,
     }
+
+
+def test_remote_upstream_application_id_is_configuration_not_recipient() -> None:
+    from moneybin.config import RemoteMCPConfig
+
+    configured = RemoteMCPConfig(upstream_client_id="synthetic-pocket-app")
+    assert configured.upstream_client_id == "synthetic-pocket-app"
+    assert RemoteMCPConfig().upstream_client_id is None
+    for value in ("", " ", "x" * 2049):
+        with pytest.raises(ValidationError):
+            RemoteMCPConfig(upstream_client_id=value)
 
 
 def test_remote_config_requires_https_owner_and_finite_limits(tmp_path: Path) -> None:

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections.abc import Callable, Generator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 
 
@@ -66,6 +66,26 @@ _current_request_lifetime: ContextVar[RequestLifetime | None] = ContextVar(
     "current_request_lifetime",
     default=None,
 )
+_publication_authority: ContextVar[
+    Callable[[], AbstractContextManager[None]] | None
+] = ContextVar("publication_authority", default=None)
+
+
+def has_publication_authority() -> bool:
+    """Whether final publication is restricted by an external request authority."""
+    return _publication_authority.get() is not None
+
+
+@contextmanager
+def publication_authority_scope(
+    authority: Callable[[], AbstractContextManager[None]],
+) -> Generator[None]:
+    """Bind final authorization alongside cancellation in copied worker contexts."""
+    token = _publication_authority.set(authority)
+    try:
+        yield
+    finally:
+        _publication_authority.reset(token)
 
 
 @contextmanager
@@ -88,8 +108,10 @@ def publication_barrier(
     lifetime: RequestLifetime | None,
 ) -> Generator[None]:
     """Use the lifetime's barrier, or a no-op outside managed requests."""
-    if lifetime is None:
-        yield
-        return
-    with lifetime.publication_barrier():
-        yield
+    authority = _publication_authority.get()
+    with authority() if authority is not None else nullcontext():
+        if lifetime is None:
+            yield
+            return
+        with lifetime.publication_barrier():
+            yield
