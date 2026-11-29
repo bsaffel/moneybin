@@ -5,7 +5,7 @@
 - **Delivery:** M1G.5 prerequisite; coordinated pre-v1 breaking migration.
 
 The coordinated implementation is present; integration verification and delivery
-remain in progress. Fresh profiles are expected after the upcoming SQL baseline.
+remain in progress. Fresh profiles are expected after the V082 SQL baseline.
 Any retained-profile conversion is a separately prepared, explicitly authorized
 one-time offline operation; it is not an installed application feature.
 
@@ -110,9 +110,9 @@ Standalone `db shell`, `db ui` and `db query` sessions also initialize UTC.
 
 The installed application has no UTC inspection, preparation, conversion or
 conversion-recovery commands, no conversion migration and no opener bypass.
-Old incompatible profiles are refused. Create fresh profiles after the planned
+Old incompatible profiles are refused. Create fresh profiles after the V082
 SQL baseline, or arrange separate offline maintenance when retaining history
-is necessary. The SQL baseline and profile resets require separate approval.
+is necessary. Profile resets require separate approval.
 
 Completed converter source is preserved as a local reference, not a supported
 standalone utility. If needed, reconstruct a compatible isolated maintenance
