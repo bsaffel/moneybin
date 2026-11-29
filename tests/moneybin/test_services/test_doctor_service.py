@@ -2246,12 +2246,7 @@ def test_unreported_holdings_warn(
 def test_unreported_holdings_ignores_closed_position_at_broker(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A broker row reporting quantity 0 (a closed position) must not surface.
-
-    ``is_short_or_nonpositive`` (the opening-lot bootstrap) already treats
-    ``held_qty <= 0`` as expected data, not a gap — a closed position at the
-    broker is not a position MoneyBin might secretly be holding.
-    """
+    """A broker row reporting zero shares is a closed position."""
     db.execute("CREATE SCHEMA IF NOT EXISTS prep")
     db.execute(
         "CREATE TABLE prep.stg_plaid__investment_holdings "
@@ -7019,6 +7014,27 @@ def test_unproposed_check_skips_without_echoing_the_raw_cause() -> None:
     assert result.detail is not None
     assert "SAFEWAY" not in result.detail
     assert "81.27" not in result.detail
+
+
+@pytest.mark.integration
+def test_overlap_check_sets_reconciliation_gauge_and_marks_unreconciled(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.moneybin.test_investments._overlap_seed import seed_overlap
+
+    seed_overlap(db)
+    result = _investment_result(db, monkeypatch, "investment_source_overlap")
+
+    assert (
+        REGISTRY.get_sample_value(
+            "moneybin_reconciliation_unreconciled_accounts", {"ledger": "investment"}
+        )
+        == 1.0
+    )
+    detail = result.detail or ""
+    assert "holdings, lots and gains double-count and are marked unreconciled" in detail
+    assert detail.count("double-count") == 1
+    assert "withheld" not in detail
 
 
 @pytest.mark.parametrize("include_in_net_worth", [True, False])
