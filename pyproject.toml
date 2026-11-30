@@ -106,7 +106,7 @@ dependencies = [
     #   certifi:      PYSEC-2026-4320 (via httpx, requests)            — fixed in 2026.10.19
     "cryptography>=50.0.1",
     "pygments>=2.21.0",
-    "pyjwt>=2.14.0",
+    "pyjwt>=2.15.1",
     "joserfc>=1.7.6",
     "pillow>=13.0.0",
     "anyio>=4.15.1",
