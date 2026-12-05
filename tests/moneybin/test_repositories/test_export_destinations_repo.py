@@ -22,8 +22,6 @@ from moneybin.repositories.gsheet_connections_repo import GSheetConnectionsRepo
 from moneybin.services.entity_reference import AmbiguousEntity, MissingEntity
 from moneybin.services.mutation_context import operation
 from moneybin.services.undo_service import UndoService
-from moneybin.sql.migrations.V041__create_app_export_destinations import migrate
-from tests.moneybin.migration_helpers import run_migration
 from tests.moneybin.test_repositories.conftest import audit_rows_for
 
 _audit_rows_for = partial(audit_rows_for, include_parent_audit_id=False)
@@ -31,7 +29,6 @@ _audit_rows_for = partial(audit_rows_for, include_parent_audit_id=False)
 
 @pytest.fixture()
 def repo(db: Database) -> ExportDestinationsRepo:
-    run_migration(db, migrate)
     return ExportDestinationsRepo(db)
 
 

@@ -9,7 +9,7 @@ would dilute the dashboard signal for "a real migration ran here."
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -27,13 +27,17 @@ def test_checkpoint_fires_after_migrations_apply(tmp_path: Path) -> None:
     before = DB_CHECKPOINT_TOTAL.labels(reason="post_migration")._value.get()  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
     mock_store = MagicMock()
     mock_store.get_key.return_value = "mig-checkpoint-key"
-    # no_auto_upgrade=False -> migrations run on init
-    database = Database(
-        tmp_path / "mig.duckdb",
-        read_only=False,
-        secret_store=mock_store,
-        no_auto_upgrade=False,
-    )
+    # A fresh baseline applies nothing, so a post-baseline migration must exist.
+    ladder = tmp_path / "ladder"
+    ladder.mkdir()
+    (ladder / "V999__checkpoint_probe.sql").write_text("SELECT 1;")
+    with patch("moneybin.migrations._MIGRATIONS_DIR", ladder):
+        database = Database(
+            tmp_path / "mig.duckdb",
+            read_only=False,
+            secret_store=mock_store,
+            no_auto_upgrade=False,
+        )
     try:
         after = DB_CHECKPOINT_TOTAL.labels(reason="post_migration")._value.get()  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
         assert after >= before + 1, (
