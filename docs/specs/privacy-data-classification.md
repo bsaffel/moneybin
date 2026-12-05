@@ -152,7 +152,7 @@ compares `duckdb_columns()` against `CLASSIFICATION` in both directions.
 | (app, account_settings) | holder_category | TXN_TYPE | `'personal' / 'business' / 'joint'` — low-cardinality categorical classifier. Same on `core.dim_accounts`. |
 | (app, account_settings) | last_four | INSTITUTION_ACCOUNT_NUMBER | last four digits of the account number; protecting the visible portion of the account number under the account-number class is the conservative read. Same on `core.dim_accounts`. |
 | (app, account_settings) | official_name | INSTITUTION | mirrors Plaid `official_name` (e.g. "Adv Plus Banking") — institution-side branding for the account, not a number; not actionable as an account-lookup key. |
-| (app, audit_log) | before_value, after_value | TXN_AMOUNT | JSON snapshots of mutated rows; can carry amounts, balances, descriptions — classified by the highest-sensitivity content they may contain. HIGH tier is conservative; revisit if a tighter scoping per-action emerges. |
+| (app, audit_log) | before_value, after_value | COMPOSITE_IDENTIFIER | JSON snapshots of mutated rows, including `account_links.ref_value`; `sql_query` sees JSON text, so it masks them whole. Audit surfaces mask per column instead and declare what survives as TXN_AMOUNT (see `privacy-data-protection.md` → Audit Log Output). |
 | (app, audit_log) | context_json | DESCRIPTION | freeform JSON for AI-call provenance and operational extras; treated as MEDIUM free-text. |
 | (app, audit_log) | target_schema | RECORD_ID | catalog identifier (`'app'`, `'core'`), not a transaction type. |
 | (app, audit_log) | target_table | RECORD_ID | catalog identifier (e.g., `'fct_transactions'`), not a transaction type. |
@@ -217,8 +217,8 @@ introduce new members before locking in formatting behavior:
   they need distinct redaction from generic transaction-type enums.
   Currently `TXN_TYPE`.
 - **`JSON_SNAPSHOT`** (HIGH) — for `audit_log.before_value` /
-  `after_value` (mixed-content blobs). Currently `TXN_AMOUNT` (correct
-  tier, wrong class — PR 2's redaction will format these as money).
+  `after_value` (mixed-content blobs). The column is currently
+  `COMPOSITE_IDENTIFIER`; audit surfaces mask per column.
 - **`PAYMENT_INSTRUMENT`** (CRITICAL) — for `check_number`. Currently
   parked at `DESCRIPTION` (MEDIUM) — a knowing underclassification
   pending the new class. Check numbers aren't account numbers, so

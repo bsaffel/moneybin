@@ -18,11 +18,12 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from moneybin.database import Database
 from moneybin.metrics.registry import audit_events_emitted_total
+from moneybin.privacy.redaction import mask_audit_identifier, redact_audit_image
 from moneybin.services.mutation_context import current_operation_id
 from moneybin.tables import AUDIT_LOG
 from moneybin.temporal import format_utc
@@ -54,23 +55,35 @@ class AuditEvent:
     is_undo: bool = False
     undoes_operation_id: str | None = None
 
+    def masked(self) -> AuditEvent:
+        """Return the copy a surface may show; undo keeps reading the stored images."""
+        schema, table = self.target_schema, self.target_table
+        return replace(
+            self,
+            target_id=mask_audit_identifier(self.target_id),
+            before_value=redact_audit_image(schema, table, self.before_value),
+            after_value=redact_audit_image(schema, table, self.after_value),
+            context_json=redact_audit_image(None, None, self.context_json),
+        )
+
     def to_dict(self) -> dict[str, Any]:
-        """Serialize to a JSON-friendly dict (CLI/MCP envelope payload)."""
+        """Serialize the masked event to a JSON-friendly CLI envelope payload."""
+        event = self.masked()
         return {
-            "audit_id": self.audit_id,
-            "occurred_at": self.occurred_at,
-            "actor": self.actor,
-            "action": self.action,
-            "target_schema": self.target_schema,
-            "target_table": self.target_table,
-            "target_id": self.target_id,
-            "before_value": self.before_value,
-            "after_value": self.after_value,
-            "parent_audit_id": self.parent_audit_id,
-            "operation_id": self.operation_id,
-            "context_json": self.context_json,
-            "is_undo": self.is_undo,
-            "undoes_operation_id": self.undoes_operation_id,
+            "audit_id": event.audit_id,
+            "occurred_at": event.occurred_at,
+            "actor": event.actor,
+            "action": event.action,
+            "target_schema": event.target_schema,
+            "target_table": event.target_table,
+            "target_id": event.target_id,
+            "before_value": event.before_value,
+            "after_value": event.after_value,
+            "parent_audit_id": event.parent_audit_id,
+            "operation_id": event.operation_id,
+            "context_json": event.context_json,
+            "is_undo": event.is_undo,
+            "undoes_operation_id": event.undoes_operation_id,
         }
 
 

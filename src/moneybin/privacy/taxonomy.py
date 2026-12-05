@@ -249,9 +249,13 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
     ("app", "audit_log"): {
         "action": DataClass.TXN_TYPE,
         "actor": DataClass.TXN_TYPE,
-        "after_value": DataClass.TXN_AMOUNT,
+        # Full row images of any audited table, including account_links.ref_value.
+        # COMPOSITE_IDENTIFIER for the same reason as match_signals: sql_query sees
+        # JSON text and cannot mask per column. Audit reads mask per column through
+        # redact_audit_image and show the rest of the image.
+        "after_value": DataClass.COMPOSITE_IDENTIFIER,
         "audit_id": DataClass.RECORD_ID,
-        "before_value": DataClass.TXN_AMOUNT,
+        "before_value": DataClass.COMPOSITE_IDENTIFIER,
         "context_json": DataClass.DESCRIPTION,
         "is_undo": DataClass.TXN_TYPE,
         "occurred_at": DataClass.TIMESTAMP_OBSERVABILITY,

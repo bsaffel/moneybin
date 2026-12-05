@@ -50,7 +50,7 @@ def _filter_scope(**filters: object) -> str:
 def _audit_detail(events: Sequence[AuditEvent], *, title: str) -> object:
     """Build full audit images as a single pageable answer."""
     lines = [title]
-    for event in events:
+    for event in (e.masked() for e in events):
         lines.extend([
             "",
             f"Audit ID: {event.audit_id}",
@@ -162,7 +162,7 @@ def system_audit_list(
                         event.action,
                         f"{event.target_schema}.{event.target_table}:{event.target_id or '-'}",
                     )
-                    for event in events
+                    for event in (e.masked() for e in events)
                 ],
                 terminal=get_terminal_policy(no_pager=no_pager),
             )
