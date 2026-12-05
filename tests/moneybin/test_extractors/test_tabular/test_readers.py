@@ -126,7 +126,7 @@ class TestCSVReader:
             tmp_path / "wf.csv",
             '"04/16/2026","150.00","*","","RECURRING TRANSFER FROM ACME"\n'
             '"04/15/2026","-150.00","*","","RECURRING TRANSFER TO ACME"\n'
-            '"04/14/2026","-50.00","*","","BILL PAY ACME 8230"\n',
+            '"04/14/2026","-50.00","*","","BILL PAY ACME 1234"\n',
         )
         info = FormatInfo(file_type="csv", delimiter=",", encoding="utf-8")
         result = read_file(f, info)
@@ -412,7 +412,7 @@ class TestReadResultTransparency:
             tmp_path / "wf.csv",
             '"04/16/2026","150.00","*","","RECURRING TRANSFER FROM ACME"\n'
             '"04/15/2026","-150.00","*","","RECURRING TRANSFER TO ACME"\n'
-            '"04/14/2026","-50.00","*","","BILL PAY ACME 8230"\n',
+            '"04/14/2026","-50.00","*","","BILL PAY ACME 1234"\n',
         )
         info = FormatInfo(file_type="csv", delimiter=",", encoding="utf-8")
         result = read_file(f, info)
@@ -435,7 +435,7 @@ class TestReadResultTransparency:
             tmp_path / "wf.csv",
             '"04/16/2026","150.00","*","","RECURRING TRANSFER FROM ACME"\n'
             '"04/15/2026","-150.00","*","","RECURRING TRANSFER TO ACME"\n'
-            '"04/14/2026","-50.00","*","","BILL PAY ACME 8230"\n',
+            '"04/14/2026","-50.00","*","","BILL PAY ACME 1234"\n',
         )
         info = FormatInfo(file_type="csv", delimiter=",", encoding="utf-8")
         result = read_file(f, info)
