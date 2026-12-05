@@ -25,6 +25,7 @@ from moneybin.investments.source_overlap import (
     investment_source_choice_counts,
     investment_source_overlap,
     stale_source_choice_accounts,
+    unreconciled_investment_accounts,
 )
 from moneybin.metrics.registry import (
     DUPLICATE_ACCOUNT_PAIRS,
@@ -34,6 +35,7 @@ from moneybin.metrics.registry import (
     NET_WORTH_UNANCHORED_ACCOUNTS,
     NET_WORTH_UNPRICED_DATES,
     PROFILE_CURRENCIES,
+    RECONCILIATION_UNRECONCILED_ACCOUNTS,
     UNKNOWN_CURRENCY_ROWS,
 )
 from moneybin.services.account_resolution_types import is_reserved_account_name
@@ -1579,9 +1581,9 @@ class DoctorService:
     def _run_opening_lot_review(self) -> InvariantResult:
         """Positions the opening-lot bootstrap refused to synthesize.
 
-        Covers short/non-positive quantity, NULL basis, and
-        ``sold_out_prewindow`` gaps the bootstrap declined to reconstruct
-        rather than guess (``prep.stg_plaid__opening_lot_review``).
+        A known zero alone is a closed position. Short lots, negative or
+        unknown quantities, splits, and unreconciled share activity require
+        review, including disposals with no holdings snapshot for the position.
         ``security_id`` falls back to ``source_security_key`` (the same
         fallback ``_run_investment_unreported_holdings`` uses) — an unbound
         security is exactly the kind of gap this check exists to surface, and
@@ -1615,9 +1617,10 @@ class DoctorService:
                 status="warn",
                 detail=(
                     f"{len(rows)} position(s) not bootstrapped "
-                    "(short/split/negative-gap) — held basis may be missing; "
-                    "treat cost basis for these (account, security) pairs as "
-                    "incomplete until you can supply the opening lot manually"
+                    "due to a short lot, negative or unknown quantity, split, "
+                    "or unreconciled share activity. Check the affected "
+                    "positions and disposals against your broker records "
+                    "before relying on their cost basis."
                 ),
                 affected_ids=[f"{r[0]}:{r[1]} ({r[2]})" for r in rows],
             )
@@ -1782,6 +1785,12 @@ class DoctorService:
                 ).set(count)
         except Exception:  # telemetry never fails a check
             logger.warning("! Could not refresh the investment source choice gauge")
+        try:
+            RECONCILIATION_UNRECONCILED_ACCOUNTS.labels(ledger="investment").set(
+                unreconciled_investment_accounts(self._db)
+            )
+        except Exception:  # telemetry never fails a check
+            logger.warning("! Could not refresh the reconciliation gauge")
         if accounts or stale:
             parts: list[str] = []
             if accounts:
@@ -1789,10 +1798,11 @@ class DoctorService:
                 parts.append(
                     f"{len(accounts)} account{'s' if many else ''} "
                     f"{'have' if many else 'has'} investment history from two "
-                    "sources (recorded and synced). Lots and gains double-count "
-                    "and holdings are withheld until you choose which history "
-                    "each account keeps: moneybin accounts set <account> "
-                    "--investment-source-type manual|plaid. Choosing deletes "
+                    "sources (recorded and synced). "
+                    f"{'Their' if many else 'Its'} holdings, lots and gains "
+                    "double-count and are marked unreconciled until you choose "
+                    "which history each account keeps: moneybin accounts set "
+                    "<account> --investment-source-type manual|plaid. Choosing deletes "
                     "nothing, and clearing the setting brings both back"
                 )
             if stale:
@@ -1966,11 +1976,10 @@ class DoctorService:
         place this direction is visible — scoped to each item's newest
         snapshot (mirrors ``dim_holdings.sql``'s own scoping) so a position
         the broker has since stopped reporting (sold, disconnected) is not
-        flagged as a live gap. ``h.quantity > 0`` excludes a broker row
-        reporting a CLOSED position (quantity 0 or NULL, both allowed by the
-        raw DDL) — the same "holds nothing" case
-        ``is_short_or_nonpositive`` already treats as expected data upstream
-        (the opening-lot bootstrap), not a secretly-held position.
+        flagged as a live gap. A known zero alone is a closed position.
+        This check requires positive evidence of shares held. Opening-lot
+        review handles unknown quantities, shorts, splits, and unreconciled
+        share activity at the first snapshot.
         """
         name = "investment_unreported_holdings"
         try:
@@ -2182,12 +2191,12 @@ class DoctorService:
         place users go to ask "is anything wrong with my data?". A position whose
         feed key never bound simply reads blank forever.
 
-        Scoped to ``unpriced`` alone. ``withheld`` and ``source_overlap`` also
-        publish no value, but their remedies are reconciling a share count and
-        removing one of two source ledgers — not adding a price source — and
-        routing either here would send the user to fix something that was never
-        broken. ``carried_forward`` has a usable price whose age the staleness
-        surface carries.
+        Scoped to ``unpriced`` alone. ``withheld`` also publishes no value, but
+        its remedy is reconciling a share count — not adding a price source —
+        and routing it here would send the user to fix something that was never
+        broken. Mixed-source accounts publish a priced figure marked
+        unreconciled. ``carried_forward`` has a usable price whose age the
+        staleness surface carries.
 
         Reported per security rather than per position: the remedy — bind a feed
         key or record a mark — applies to the security, so one holding in three
@@ -2239,10 +2248,9 @@ class DoctorService:
         so that reporting an age is not mistaken for judging one.
 
         Scoped to ``carried_forward``. ``valued`` means the close is dated today
-        and can never be stale; ``unpriced``, ``withheld`` and ``source_overlap``
-        publish no value, and their remedies — a price source, a reconciled
-        share count, one fewer source ledger — are owned
-        by their own checks.
+        and can never be stale; ``unpriced`` and ``withheld`` publish no
+        value, and their remedies — a price source, a reconciled share count —
+        are owned by their own checks.
 
         The threshold resolves per security type rather than globally: markets
         close ~114 days a year, so an equity threshold tight enough to catch a
