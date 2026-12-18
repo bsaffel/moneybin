@@ -164,8 +164,9 @@ def test_calendar_bounds_follow_dst(
     [
         (date(2011, 12, 30), date(2011, 12, 31), "Pacific/Apia"),
         (date(2011, 12, 29), date(2011, 12, 30), "Pacific/Apia"),
-        (date(2026, 11, 1), date(2026, 11, 2), "America/Havana"),
-        (date(2026, 10, 31), date(2026, 11, 1), "America/Havana"),
+        # Past transitions: tzdata releases revise upcoming ones (2026f did).
+        (date(2025, 11, 2), date(2025, 11, 3), "America/Havana"),
+        (date(2025, 11, 1), date(2025, 11, 2), "America/Havana"),
     ],
 )
 def test_calendar_bounds_reject_missing_or_ambiguous_midnight(
