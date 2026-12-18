@@ -188,6 +188,7 @@ moneybin = [
     "sql/schema/comment_plans.json",
     "sql/migrations/*.sql",
     "sql/migrations/*.py",
+    "sql/migrations/alpha_baseline.json",
     "sqlmesh/config.py",
     "sqlmesh/external_models.yaml",
     "sqlmesh/macros/*.py",
