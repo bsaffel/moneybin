@@ -22,6 +22,13 @@ import pytest
 
 from moneybin.privacy.taxonomy import CLASSIFICATION, DataClass
 
+# Whole-masked as raw JSON in the registry; the typed surface masks per column
+# before building the payload, so its surviving values keep their own class.
+_MASKED_AT_PROJECTION = {
+    ("SystemAuditEventPayload", "before_value"),
+    ("SystemAuditEventPayload", "after_value"),
+}
+
 
 def _all_payload_classes() -> list[type]:
     """Discover every dataclass exported from ``moneybin.privacy.payloads.*``."""
@@ -96,6 +103,8 @@ def test_payload_fields_match_registry(payload_cls: type) -> None:
         if annotated_meta is None:
             # Container field with no top-level Annotated (e.g. list[Row]) —
             # the nested Row class is tested in its own parametrize iteration.
+            continue
+        if (payload_cls.__name__, f.name) in _MASKED_AT_PROJECTION:
             continue
         if f.name not in registry:
             # No registry column for this field name — aggregate / shaped.

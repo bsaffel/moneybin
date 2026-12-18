@@ -41,7 +41,7 @@ from typing import Annotated, Any, cast, get_args, get_origin, get_type_hints
 from pydantic import BaseModel
 
 from moneybin.log_sanitizer import mask_pii_shaped
-from moneybin.privacy.taxonomy import DataClass, Tier
+from moneybin.privacy.taxonomy import CLASSIFICATION, MONEY_CLASSES, DataClass, Tier
 
 logger = logging.getLogger(__name__)
 
@@ -265,6 +265,58 @@ _TRANSFORMS: dict[DataClass, Any] = {
     # net, masking only account/routing/SSN shapes (see FLOORED's docstring).
     DataClass.FLOORED: _mask_floored,
 }
+
+
+# Column names critical anywhere in the registry. An audit context, or an image
+# from a table with no registry entry, has no per-column class to consult.
+_AUDIT_CRITICAL_KEYS = frozenset(
+    column
+    for columns in CLASSIFICATION.values()
+    for column, data_class in columns.items()
+    if data_class.tier is Tier.CRITICAL
+)
+
+
+def _redact_audit_value(value: Any, declared: Mapping[str, DataClass]) -> Any:
+    """Apply column classes to one image, flooring everything they leave readable."""
+    if isinstance(value, dict):
+        redacted: dict[Any, Any] = {}
+        for key, item in cast(dict[Any, Any], value).items():
+            data_class = declared.get(key)
+            if data_class in MONEY_CLASSES:
+                masked_item = item
+            elif data_class is not None and data_class.tier is Tier.CRITICAL:
+                masked_item = _TRANSFORMS[data_class](item, None)
+            elif data_class is None and key in _AUDIT_CRITICAL_KEYS:
+                masked_item = _mask_unresolved(item, None)
+            else:
+                masked_item = _redact_audit_value(item, {})
+            redacted[_mask_floored(key, None)] = masked_item
+        return redacted
+    if isinstance(value, list):
+        return [_redact_audit_value(item, {}) for item in cast(list[Any], value)]
+    return _mask_floored(value, None)
+
+
+def redact_audit_image[T: Mapping[str, Any]](
+    schema: str | None, table: str | None, image: T | None
+) -> T | None:
+    """Mask one audit row image by its target table's classes; ``None`` stays ``None``.
+
+    A stored image keeps the full row because undo replays it, and its column
+    may hold anything the target table holds. So a surface masks per column here
+    rather than treating the JSON as one value. ``account_id`` is RECORD_ID but
+    holds the source-native key until an account resolves, hence the floor.
+    """
+    if image is None:
+        return None
+    declared = CLASSIFICATION.get((schema or "", table or ""), {})
+    return _redact_audit_value(image, declared)
+
+
+def mask_audit_identifier(target_id: str | None) -> str | None:
+    """Floor an audit target id, which is the source-native key on some account rows."""
+    return _mask_floored(target_id, None)
 
 
 class MaskStrength(IntEnum):
