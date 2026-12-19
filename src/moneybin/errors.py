@@ -313,6 +313,7 @@ def classify_user_error(exc: BaseException) -> UserError | None:
         SchemaDriftError,
         database_key_error_hint,
     )
+    from moneybin.migrations import UnsupportedDatabaseError
     from moneybin.secrets import (  # keeps errors.py import-light
         SecretNotFoundError,
         SecretStorageUnavailableError,
@@ -320,6 +321,12 @@ def classify_user_error(exc: BaseException) -> UserError | None:
     )
     from moneybin.temporal_contract import UTCUpgradeRequiredError
 
+    if isinstance(exc, UnsupportedDatabaseError):
+        return UserError(
+            str(exc),
+            code=error_codes.INFRA_DATABASE_BASELINE_UNSUPPORTED,
+            hint="Keep the original file until a restored or upgraded copy opens.",
+        )
     if isinstance(exc, UTCUpgradeRequiredError):
         return UserError(
             str(exc),

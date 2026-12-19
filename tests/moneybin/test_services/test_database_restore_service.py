@@ -117,6 +117,28 @@ def test_restore_preserves_preexisting_backup(
     ).exists()
 
 
+def test_restore_refuses_pre_baseline_backup_before_replacement(
+    restore_files: tuple[Path, Path, Path], mock_secret_store: MagicMock
+) -> None:
+    from moneybin.migrations import UnsupportedDatabaseError
+    from moneybin.services.database_restore_service import restore_encrypted_database
+
+    source, destination, backup = restore_files
+    with Database(
+        source, secret_store=mock_secret_store, read_only=False, no_auto_upgrade=True
+    ) as db:
+        db.execute("DELETE FROM app.schema_migrations")
+    destination_bytes = destination.read_bytes()
+
+    with pytest.raises(UnsupportedDatabaseError):
+        restore_encrypted_database(
+            source, destination, secret_store=mock_secret_store, backup_path=backup
+        )
+
+    assert destination.read_bytes() == destination_bytes
+    assert not backup.exists()
+
+
 @pytest.mark.parametrize("failure", [OSError, KeyboardInterrupt])
 def test_restore_preserves_replaced_backup_on_copy_failure(
     restore_files: tuple[Path, Path, Path],
