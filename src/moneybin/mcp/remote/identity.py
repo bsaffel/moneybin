@@ -1,4 +1,4 @@
-"""Pure Pocket ID 2.19.2 and Caddy 2.11.9 plans for private profile backends."""
+"""Pure Pocket ID environment and Caddy 2.11.9 plans for private backends."""
 
 from __future__ import annotations
 
@@ -123,19 +123,21 @@ class NativeIdentityRecipe:
         return plaintext
 
     def pocket_environment(self, encryption_key: SecretStr) -> dict[str, str]:
-        """Ordinary locked runtime environment; no provisioning API credential."""
+        """Pocket ID 3.2.0 environment; no ordinary provisioning API credential."""
         return {
             "APP_ENV": "production",
             "APP_URL": self.ingress.deployment.identity_issuer,
             "ENCRYPTION_KEY": self._secret(encryption_key),
             "UNIX_SOCKET": "pocket.sock",
             "UNIX_SOCKET_MODE": "0600",
-            "DB_CONNECTION_STRING": "identity-data/pocket-id.db",
+            "DB_CONNECTION_STRING": "identity-data",
+            "CACHE_PATH": "identity-data/cache",
             "UPLOAD_PATH": "identity-data/uploads",
-            "GEOLITE_DB_PATH": "identity-data/GeoLite2-City.mmdb",
             "HOST": "127.0.0.1",
-            "ACTORS_HOST": "127.0.0.1",
-            "ACTORS_PORT": str(self.actor_port),
+            "CLUSTER_ADDRESS": "127.0.0.1",
+            "CLUSTER_PORT": str(self.actor_port),
+            "FRANCIS_RUNTIME_ADDRESS": "embedded",
+            "HA_ENABLED": "false",
             # Gin only supports IP/CIDR proxy trust; the UDS peer has no IP.
             "TRUST_PROXY": "false",
             "ANALYTICS_DISABLED": "true",

@@ -3,8 +3,9 @@
 import json
 import re
 import subprocess  # noqa: S404  # Compare the standard DEVNULL constant only.
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 from pydantic import SecretStr
@@ -81,10 +82,14 @@ def test_pocket_native_environment_is_private_and_secret_free_in_argv(
     assert env["UNIX_SOCKET_MODE"] == "0600"
     assert env["APP_URL"] == "https://node-a.tail123.ts.net:8443"
     assert env["ENCRYPTION_KEY"] == key.get_secret_value()
-    assert env["DB_CONNECTION_STRING"] == "identity-data/pocket-id.db"
+    assert env["DB_CONNECTION_STRING"] == "identity-data"
+    assert env["CACHE_PATH"] == "identity-data/cache"
     assert env["UPLOAD_PATH"] == "identity-data/uploads"
-    assert env["ACTORS_HOST"] == "127.0.0.1"
-    assert env["ACTORS_PORT"] == "24567"
+    assert env["CLUSTER_ADDRESS"] == "127.0.0.1"
+    assert env["CLUSTER_PORT"] == "24567"
+    assert env["FRANCIS_RUNTIME_ADDRESS"] == "embedded"
+    assert env["HA_ENABLED"] == "false"
+    assert {"ACTORS_HOST", "ACTORS_PORT", "GEOLITE_DB_PATH"}.isdisjoint(env)
     assert env["TRUST_PROXY"] == "false"
     assert env["WEBAUTHN_USER_VERIFICATION"] == "required"
     assert env["ALLOW_INSECURE_CALLBACK_URLS"] == "false"
@@ -92,6 +97,72 @@ def test_pocket_native_environment_is_private_and_secret_free_in_argv(
     assert recipe.output_stdio == (subprocess.DEVNULL, subprocess.DEVNULL)
     assert key.get_secret_value() not in repr(recipe)
     assert key.get_secret_value() not in json.dumps(recipe.caddy_config())
+    assert not recipe.cwd.exists()
+
+
+def test_two_profiles_keep_embedded_actor_ports_and_storage_separate(
+    tmp_path: Path,
+) -> None:
+    first = _recipe(tmp_path)
+    second = replace(
+        first,
+        actor_port=24568,
+        ingress=replace(
+            first.ingress,
+            generation="b" * 32,
+            deployment=ProfileDeployment(
+                profile_id="synthetic-b",
+                resource_url="https://node-b.tail123.ts.net/mcp",
+                identity_issuer="https://node-b.tail123.ts.net:8443",
+                owner_subject="synthetic-owner-b",
+                state_dir=tmp_path / "profile-b",
+            ),
+        ),
+    )
+    encryption = SecretStr("synthetic-encryption-key-for-tests-only")
+    first_env = first.pocket_environment(encryption)
+    second_env = second.pocket_environment(encryption)
+    assert (first_env["CLUSTER_PORT"], second_env["CLUSTER_PORT"]) == ("24567", "24568")
+    assert first_env["CLUSTER_ADDRESS"] == second_env["CLUSTER_ADDRESS"] == "127.0.0.1"
+    assert (
+        first_env["FRANCIS_RUNTIME_ADDRESS"]
+        == second_env["FRANCIS_RUNTIME_ADDRESS"]
+        == "embedded"
+    )
+    for name, relative in (
+        ("DB_CONNECTION_STRING", "identity-data"),
+        ("CACHE_PATH", "identity-data/cache"),
+        ("UPLOAD_PATH", "identity-data/uploads"),
+    ):
+        assert first.cwd / first_env[name] == tmp_path / "profile-a" / relative
+        assert second.cwd / second_env[name] == tmp_path / "profile-b" / relative
+        assert first.cwd / first_env[name] != second.cwd / second_env[name]
+    assert not first.cwd.exists()
+    assert not second.cwd.exists()
+
+
+def test_environment_generation_never_opens_storage_or_launches_processes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = _recipe(tmp_path)
+    encryption = SecretStr("synthetic-encryption-key-for-tests-only")
+    bootstrap = SecretStr("synthetic-bootstrap-key-for-tests-only")
+
+    def forbidden(*args: Any, **kwargs: Any) -> NoReturn:
+        raise AssertionError("Pure environment generation attempted IO")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("builtins.open", forbidden)
+        patch.setattr("os.open", forbidden)
+        patch.setattr("os.mkdir", forbidden)
+        patch.setattr(Path, "open", forbidden)
+        patch.setattr(Path, "mkdir", forbidden)
+        patch.setattr(subprocess, "Popen", forbidden)
+        patch.setattr(subprocess, "run", forbidden)
+        ordinary = recipe.pocket_environment(encryption)
+        private = recipe.private_bootstrap_environment(encryption, bootstrap)
+    assert ordinary["DB_CONNECTION_STRING"] == "identity-data"
+    assert private == {**ordinary, "STATIC_API_KEY": bootstrap.get_secret_value()}
     assert not recipe.cwd.exists()
 
 
