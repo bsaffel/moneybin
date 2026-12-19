@@ -50,12 +50,15 @@ class WithheldAccounts:
                 f"{self.account_count} imported account(s) with "
                 f"{self.transaction_count} transaction(s) are not linked to a "
                 "MoneyBin account, so they are left out of accounts, "
-                "transactions and reports. The imported data is still stored."
+                "transactions and reports. Net worth, income and spending totals "
+                "are incomplete until they are linked. The imported data is still "
+                "stored."
             )
         if self.manual_count:
             parts.append(
                 f"{self.manual_count} manual transaction(s) belong to an account "
-                "MoneyBin no longer has, so they are left out. If an undo removed "
+                "MoneyBin no longer has, so they are left out and totals are "
+                "incomplete. If an undo removed "
                 "the account, find it with `moneybin system audit history` and "
                 "reverse it with `moneybin system audit undo`."
             )

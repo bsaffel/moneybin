@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import sqlglot
+from sqlglot import exp
 
 from moneybin.adapters.refresh_adapters import refresh_envelope
 from moneybin.cli.commands.system.doctor import (
@@ -14,7 +17,7 @@ from moneybin.cli.commands.system.doctor import (
 )
 from moneybin.cli.utils import warn_withheld_accounts
 from moneybin.config import get_settings
-from moneybin.database import Database, sqlmesh_context
+from moneybin.database import SQLMESH_ROOT, Database, sqlmesh_context
 from moneybin.orchestration.refresh import expand_steps, refresh
 from moneybin.privacy.sql_query import execute_sql_query
 from moneybin.services.account_resolver import AccountResolver
@@ -164,6 +167,7 @@ def test_every_surface_reports_the_repair(
     ]
 
     assert any("import_files(" in action for action in envelope.actions)
+    assert any("Net worth" in action for action in envelope.actions)
     assert status.accounts_count == 0
     assert status.withheld.account_count == 1
     assert check.status == "warn"
@@ -230,3 +234,61 @@ def test_notice_keeps_a_long_digit_path_runnable(
     captured = capsys.readouterr()
     assert f"import files '{path}'" in captured.err
     assert captured.out == ""
+
+
+# A manual entry stores the canonical id itself, so it has no source key to leak.
+_MANUAL_MODELS = {"stg_manual__transactions", "stg_manual__investment_transactions"}
+
+
+def _unlinked_account_projections(sql: str) -> list[str]:
+    """The ``account_id`` projections that are not a bare account_links column."""
+    body = re.sub(r"^.*?MODEL\s*\(.*?\);\s*", "", sql, count=1, flags=re.DOTALL)
+    query = sqlglot.parse_one(body, dialect="duckdb")
+    assert isinstance(query, exp.Query)
+    selects = (
+        [s for s in query.find_all(exp.Select) if s.parent_select is None]
+        if isinstance(query, exp.SetOperation)
+        else [query]
+    )
+    found: list[str] = []
+    for select in selects:
+        aliases = {
+            table.alias_or_name
+            for table in select.find_all(exp.Table)
+            if table.name == "account_links" and table.parent_select is select
+        }
+        for projection in select.expressions:
+            if projection.alias_or_name != "account_id":
+                continue
+            column = projection.unalias()
+            if not isinstance(column, exp.Column) or column.table not in aliases:
+                found.append(projection.sql("duckdb"))
+    return found
+
+
+def test_every_staging_model_takes_account_id_from_the_link() -> None:
+    """A new source must not put its own account key in ``account_id``."""
+    checked: set[str] = set()
+    exempt: set[str] = set()
+    for path in (SQLMESH_ROOT / "models" / "prep").glob("stg_*.sql"):
+        sql = path.read_text()
+        if path.stem in _MANUAL_MODELS:
+            exempt.add(path.stem)
+            continue
+        assert _unlinked_account_projections(sql) == [], path.name
+        if re.search(r"^  \w+\.account_id,", sql, flags=re.MULTILINE):
+            checked.add(path.stem)
+    assert exempt == _MANUAL_MODELS
+    assert {"stg_ofx__accounts", "stg_tabular__transactions"} <= checked
+    assert len(checked) >= 15  # 12 changed here, 3 SimpleFIN
+
+
+@pytest.mark.parametrize(
+    "projection",
+    ["COALESCE(links.account_id, a.account_id) AS account_id", "a.account_id"],
+)
+def test_the_guard_catches_a_source_key(projection: str) -> None:
+    sql = (SQLMESH_ROOT / "models" / "prep" / "stg_ofx__accounts.sql").read_text()
+    assert sql.count("  links.account_id,") == 1
+    broken = sql.replace("  links.account_id,", f"  {projection},")
+    assert len(_unlinked_account_projections(broken)) == 1
