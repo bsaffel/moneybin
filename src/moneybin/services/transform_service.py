@@ -521,7 +521,6 @@ class TransformService:
                 error_type = type(e).__name__
                 # Neither envelope nor log carries str(e): it can embed paths,
                 # SQL fragments and values the formatter does not mask.
-
                 logger.warning(
                     f"Transforms failed after {elapsed:.2f}s: "
                     f"{error_type} at {exception_origin(e.__cause__ or e)}"
@@ -597,7 +596,6 @@ class TransformService:
             except Exception as e:  # match apply()'s safe result contract
                 elapsed = time.monotonic() - t0
                 error_type = type(e).__name__
-
                 logger.warning(
                     f"Transform restatement failed after {elapsed:.2f}s: "
                     f"{error_type} at {exception_origin(e.__cause__ or e)}"
