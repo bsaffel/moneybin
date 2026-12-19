@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Literal
 
 import duckdb
 
+from moneybin.errors import exception_origin
 from moneybin.tables import SCHEMA_MIGRATIONS, VERSIONS
 
 if TYPE_CHECKING:
@@ -279,12 +280,15 @@ class MigrationResult:
     Attributes:
         applied_count: Number of migrations successfully applied.
         failed_migration: Filename of the failed migration, if any.
-        error_message: Human-readable details for display to the user.
+        error_message: Human-readable details for display to the user. Can
+            carry engine error text, so it is never logged.
+        log_message: The same failure in a form that is safe to log.
     """
 
     applied_count: int = 0
     failed_migration: str | None = None
     error_message: str | None = None
+    log_message: str | None = None
 
     @property
     def failed(self) -> bool:
@@ -293,7 +297,8 @@ class MigrationResult:
 
     def log_failure(self) -> None:
         """Log the failure details with standard icon formatting."""
-        msg = self.error_message or f"Migration {self.failed_migration} failed"
+        name = self.failed_migration or "stuck migration"
+        msg = self.log_message or f"Migration {name} failed"
         logger.error(f"❌ {msg}")
         logger.info("💡 See logs for details")
         logger.error("🐛 Report issues at https://github.com/bsaffel/moneybin/issues")
@@ -725,7 +730,8 @@ class MigrationRunner:
         try:
             self.check_stuck()
         except MigrationError as exc:
-            return MigrationResult(error_message=str(exc))
+            # Stuck-row messages are written here and carry no engine text.
+            return MigrationResult(error_message=str(exc), log_message=str(exc))
 
         pending = self.pending()
         if not pending:
@@ -740,6 +746,11 @@ class MigrationRunner:
             except MigrationError as exc:
                 result.failed_migration = migration.filename
                 result.error_message = str(exc)
+                cause = exc.__cause__ or exc
+                result.log_message = (
+                    f"Migration {migration.filename} failed: "
+                    f"{type(cause).__name__} at {exception_origin(cause)}"
+                )
                 break
 
         return result
