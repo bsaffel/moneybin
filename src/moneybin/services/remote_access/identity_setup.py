@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from pydantic import SecretStr
 
-from moneybin.config import RemoteMCPConfig
+from moneybin.config import RemoteMCPConfig, get_base_dir
 from moneybin.secrets import (
     SecretNotFoundError,
     SecretStorageUnavailableError,
     SecretStore,
     SecretUnavailableError,
+)
+from moneybin.services.profile_config import (
+    canonical_profile_directory,
+    read_profile_config,
 )
 from moneybin.services.remote_access.credentials import (
     RemoteOIDCCredential,
@@ -49,6 +55,82 @@ class IdentitySetupReceipt:
     owner_id: str
     client_id: str
     secret_id: str
+
+
+@contextmanager
+def _identity_setup_ownership(
+    bootstrap: ProfileBootstrap, *, create: bool
+) -> Generator[tuple[ProfileBootstrap, ProfileOwnership]]:
+    try:
+        # Model copies and constructed instances may have bypassed validation.
+        bootstrap = ProfileBootstrap.model_validate(bootstrap.model_dump())
+        selected = get_base_dir() / "profiles" / bootstrap.profile_id
+        profile = canonical_profile_directory(selected)
+        profile_before = profile.lstat()
+        marker = profile / "config.yaml"
+        marker_before = marker.lstat()
+        read_profile_config(profile)
+    except (OSError, ValueError):
+        raise IdentitySetupError(_ERROR) from None
+    with ProfileOwnership(
+        bootstrap.state_dir, create=create, profile_dir=profile
+    ) as ownership:
+        try:
+            current_profile = canonical_profile_directory(selected)
+            profile_after = current_profile.lstat()
+            marker_after = marker.lstat()
+            if (
+                current_profile != profile
+                or (profile_before.st_dev, profile_before.st_ino)
+                != (profile_after.st_dev, profile_after.st_ino)
+                or (marker_before.st_dev, marker_before.st_ino)
+                != (marker_after.st_dev, marker_after.st_ino)
+            ):
+                raise IdentitySetupError(_ERROR)
+            read_profile_config(profile)
+        except (OSError, ValueError):
+            raise IdentitySetupError(_ERROR) from None
+        yield bootstrap, ownership
+
+
+@contextmanager
+def create_identity_setup(
+    *, bootstrap: ProfileBootstrap, owner_id: str, client_id: str
+) -> Generator[tuple[ProfileOwnership, PreparedIdentitySetup]]:
+    """Create intentions and retain ownership until caller-owned children are reaped.
+
+    Callers writing configuration must acquire its lock before entering, never
+    while holding yielded ownership. This helper does not write configuration.
+    """
+    with _identity_setup_ownership(bootstrap, create=True) as (validated, ownership):
+        created = SetupJournal.create(
+            bootstrap=validated,
+            ownership=ownership,
+            owner_id=owner_id,
+            client_id=client_id,
+        )
+        prepared = PreparedIdentitySetup.open(bootstrap=validated, ownership=ownership)
+        if (
+            prepared.journal.owner_id != created.owner_id
+            or prepared.journal.client_id != created.client_id
+        ):
+            raise IdentitySetupError(_ERROR)
+        yield ownership, prepared
+
+
+@contextmanager
+def resume_identity_setup(
+    *, bootstrap: ProfileBootstrap
+) -> Generator[tuple[ProfileOwnership, PreparedIdentitySetup]]:
+    """Open existing intentions, retaining ownership through caller child shutdown.
+
+    Configuration writers must acquire its lock before entering this context.
+    """
+    with _identity_setup_ownership(bootstrap, create=False) as (validated, ownership):
+        yield (
+            ownership,
+            PreparedIdentitySetup.open(bootstrap=validated, ownership=ownership),
+        )
 
 
 @dataclass(frozen=True, init=False)
