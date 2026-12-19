@@ -455,9 +455,9 @@ moneybin sync status                               # connected institutions, las
 See [Choosing a bank connection](choosing-a-bank-connection.md) to compare
 institution coverage, costs, and supported data before subscribing.
 
-SimpleFIN delivery is in progress for Early Access. Synthetic acceptance passes
-locally; final delivery review, deployment and consenting non-author live
-acceptance remain open. Use a reviewed, compatible broker/client pair.
+The SimpleFIN client and broker implementations have merged. Early Access
+still requires deployment verification and live acceptance by a consenting
+non-author.
 
 SimpleFIN sync uses the same MoneyBin sync journey through `moneybin-sync`.
 You provide your own SimpleFIN Bridge subscription. The setup token is entered
@@ -475,11 +475,16 @@ response. Legacy Plaid contract-v1 handling remains guarded; a downgraded client
 must not ingest part of a mixed-provider job.
 
 ```bash
-moneybin sync login
-moneybin sync link --provider simplefin
+moneybin sync login --server <broker-url>
+moneybin sync link --provider simplefin --no-pull
 moneybin sync status
 moneybin sync pull --connection-id <connection-id>
 ```
+
+Use `--server` on first login or when changing servers. The example skips
+the automatic pull so you can verify the connection ID in `sync status` before
+requesting data. Without `--no-pull`, text mode already pulls the new connection
+when you finish linking in the browser.
 
 Review each account's identity, type and subtype using the existing account
 review/settings workflow before relying on totals. SimpleFIN does not provide
