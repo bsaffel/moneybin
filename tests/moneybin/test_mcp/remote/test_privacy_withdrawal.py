@@ -196,3 +196,56 @@ async def test_client_cancellation_after_withdrawal_still_propagates(
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["service", "mcp", "offline", "removed"])
+async def test_cleared_or_remapped_owner_refuses_before_ledger_or_auth_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, surface: str
+) -> None:
+    from moneybin.config import MoneyBinSettings
+    from moneybin.services.remote_access.control import LocalControlError
+    from moneybin.services.remote_access.state import RemoteStateStore
+    from moneybin.services.remote_access.supervisor import ProfileOwnership
+    from moneybin.services.remote_access.withdrawal import (
+        RemoteWithdrawalError,
+        revoke_remote_access,
+        withdraw_remote_access,
+    )
+
+    monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
+    profile = tmp_path / "profiles" / "alpha"
+    profile.mkdir(parents=True, mode=0o700)
+    settings = MoneyBinSettings(profile="alpha")
+    monkeypatch.setattr(privacy, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        privacy,
+        "_preview_consent_targets",
+        Mock(side_effect=AssertionError("ledger opened")),
+    )
+    monkeypatch.setattr(
+        RemoteStateStore, "open", AsyncMock(side_effect=AssertionError("auth opened"))
+    )
+    with ProfileOwnership(tmp_path / "state-a", profile_dir=profile):
+        if surface == "removed":
+            profile.rmdir()
+        if surface in {"service", "removed"}:
+            with pytest.raises(RemoteWithdrawalError):
+                await withdraw_remote_access("alpha", RemoteMCPConfig())
+        elif surface == "offline":
+            remote = RemoteMCPConfig(
+                resource_url="https://resource.example.test/mcp",
+                identity_issuer="https://identity.example.test",
+                owner_subject="synthetic-owner",
+                state_dir=profile / "state-b",
+            )
+            (profile / "state-b").mkdir(mode=0o700)
+            with pytest.raises(LocalControlError):
+                await revoke_remote_access("alpha", remote)
+            assert not (profile / "state-b" / "ownership.lock").exists()
+        else:
+            response = await privacy.privacy_consent_set_coarse(
+                categories=["mcp-data-sharing"], state="revoked"
+            )
+            assert response.error is not None
+            assert response.error.code == error_codes.INFRA_SETUP_REQUIRED

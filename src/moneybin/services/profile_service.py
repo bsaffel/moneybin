@@ -413,38 +413,51 @@ class ProfileService:
                 "Switch to another profile first: moneybin profile switch <name>"
             )
         from moneybin.config import MoneyBinSettings
+        from moneybin.services.profile_config import canonical_profile_directory
         from moneybin.services.remote_access.quiescence import (
+            quiesce_remote_mutation,
             require_remote_removal_before_delete,
         )
 
-        require_remote_removal_before_delete(MoneyBinSettings(profile=normalized))
-        # Capture the opaque sync id to clear credentials before removing it.
-        sync_id_file = profile_dir / "profile_id"
-        sync_profile_id = (
-            sync_id_file.read_text().strip() if sync_id_file.exists() else None
-        )
-        # Clear broker credentials while the profile identity still exists, so
-        # a denied cleanup leaves enough information for a safe retry.
-        if sync_profile_id:
-            from moneybin.connectors.sync_client import SyncClient
+        selected = MoneyBinSettings(profile=normalized)
+        require_remote_removal_before_delete(selected)
+        target = canonical_profile_directory(profile_dir)
+        if canonical_profile_directory(selected.profile_dir) != target:
+            raise ValueError("Profile settings do not match the deletion target")
+        with quiesce_remote_mutation(
+            settings=selected, database_path=selected.database.path
+        ):
+            fresh = MoneyBinSettings(profile=normalized)
+            if canonical_profile_directory(fresh.profile_dir) != target:
+                raise ValueError("Profile settings do not match the deletion target")
+            require_remote_removal_before_delete(fresh)
+            # Capture the opaque sync id to clear credentials before removing it.
+            sync_id_file = target / "profile_id"
+            sync_profile_id = (
+                sync_id_file.read_text().strip() if sync_id_file.exists() else None
+            )
+            # Clear broker credentials while the profile identity still exists, so
+            # a denied cleanup leaves enough information for a safe retry.
+            if sync_profile_id:
+                from moneybin.connectors.sync_client import SyncClient
 
-            SyncClient.clear_tokens_for_profile(sync_profile_id)
-        # Keep the root for cleanup retries, but preserve keys until all data is gone.
-        for entry in profile_dir.iterdir():
-            if entry.is_dir() and not entry.is_symlink():
-                shutil.rmtree(entry)
-            else:
-                entry.unlink()
-        from moneybin.crypto_constants import KEY_NAME, SALT_NAME
-        from moneybin.secrets import SecretNotFoundError, SecretStore
+                SyncClient.clear_tokens_for_profile(sync_profile_id)
+            # Keep the root for cleanup retries, but preserve keys until all data is gone.
+            for entry in target.iterdir():
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+            from moneybin.crypto_constants import KEY_NAME, SALT_NAME
+            from moneybin.secrets import SecretNotFoundError, SecretStore
 
-        store = SecretStore(profile=normalized)
-        for key_name in (KEY_NAME, SALT_NAME):
-            try:
-                store.delete_key(key_name)
-            except SecretNotFoundError:
-                pass
-        profile_dir.rmdir()
+            store = SecretStore(profile=normalized)
+            for key_name in (KEY_NAME, SALT_NAME):
+                try:
+                    store.delete_key(key_name)
+                except SecretNotFoundError:
+                    pass
+            target.rmdir()
         logger.debug(f"Deleted profile directory: {normalized}")
 
     def show(
@@ -485,8 +498,7 @@ class ProfileService:
     def set(self, name: str, key: str, value: str) -> None:
         """Set a config value in a profile's config.yaml.
 
-        Only supports two-level dot-notation keys (``section.field``) that
-        ``MoneyBinSettings`` declares; the value is coerced to the field's type.
+        Supports declared ``section.field`` keys and ``mcp.remote.enabled``; the value is coerced to the field's type.
 
         Args:
             name: Profile name (normalized before lookup).
@@ -503,29 +515,41 @@ class ProfileService:
         profile_dir = self._profile_dir(name)
         if not profile_dir.exists():
             raise ProfileNotFoundError(f"Profile '{normalized}' not found")
-        config_path = profile_dir / "config.yaml"
-        data = _read_yaml(config_path)
-        parts = key.split(".")
-        if len(parts) != 2:
-            raise ValueError(
-                f"Key must be section.field (e.g., 'logging.level'), got: {key}"
+        from moneybin.services.profile_config import profile_config_transaction
+
+        with profile_config_transaction(profile_dir) as transaction:
+            data = transaction.read()
+            parts = key.split(".")
+            nested_enable = key == "mcp.remote.enabled"
+            if len(parts) != 2 and not nested_enable:
+                raise ValueError(
+                    f"Key must be section.field (e.g., 'logging.level'), got: {key}"
+                )
+            if not all(_SAFE_KEY.match(part) for part in parts):
+                raise ValueError(
+                    f"Key parts must be lowercase identifiers, got: {key!r}"
+                )
+            section, field = parts[:2]
+            saved = data.get(section)
+            section_dict = (
+                cast(dict[str, object], saved) if isinstance(saved, dict) else {}
             )
-        section, field = parts
-        if not _SAFE_KEY.match(section) or not _SAFE_KEY.match(field):
-            raise ValueError(f"Key parts must be lowercase identifiers, got: {key!r}")
-        # Validated before the file is touched: settings load this file, so an
-        # undeclared key would be inert and a bad value would break every command.
-        saved = data.get(section)
-        coerced_value = validate_profile_setting(
-            section,
-            field,
-            value,
-            cast(dict[str, object], saved) if isinstance(saved, dict) else None,
-        )
-        if section not in data or not isinstance(data[section], dict):
-            data[section] = {}
-        section_dict: dict[str, object] = data[section]  # type: ignore[assignment]  # narrowed above
-        section_dict[field] = coerced_value
-        with open(config_path, "w") as f:
-            yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
+            if nested_enable:
+                remote = section_dict.get("remote")
+                remote_dict = (
+                    cast(dict[str, object], remote) if isinstance(remote, dict) else {}
+                )
+                validated = validate_profile_setting(
+                    section, field, {**remote_dict, "enabled": value}, section_dict
+                )
+                section_dict["remote"] = {
+                    **remote_dict,
+                    "enabled": validated["enabled"],
+                }
+            else:
+                section_dict[field] = validate_profile_setting(
+                    section, field, value, section_dict
+                )
+            data[section] = section_dict
+            transaction.replace(data)
         logger.info(f"Set {key} for profile {normalized}")

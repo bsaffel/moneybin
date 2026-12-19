@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
+import hashlib
 import os
 import re
 import secrets
@@ -10,6 +12,8 @@ import stat
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING
+
+from moneybin.utils.user_config import normalize_profile_name
 
 if TYPE_CHECKING:
     import subprocess
@@ -37,8 +41,8 @@ def _private_directory(info: os.stat_result) -> bool:
     )
 
 
-def open_state_directory(path: Path, *, create: bool) -> int:
-    """Return a caller-owned directory fd without following any path symlink."""
+def _open_owned_directory(path: Path, *, create: bool, private: bool) -> int:
+    """Open an owned directory through safe, non-symlink path components."""
     if not path.is_absolute() or ".." in path.parts or path == Path("/"):
         raise ProfileOwnershipError("An explicit absolute state directory is required.")
     descriptor = os.open("/", _DIRECTORY_FLAGS)
@@ -57,7 +61,11 @@ def open_state_directory(path: Path, *, create: bool) -> int:
                 # replacing the next, privately owned directory component.
                 sticky_root = info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX)
                 if final:
-                    safe = _private_directory(info)
+                    safe = (
+                        _private_directory(info)
+                        if private
+                        else info.st_uid == os.geteuid() and not info.st_mode & 0o022
+                    )
                 else:
                     safe = info.st_uid in (0, os.geteuid()) and (
                         not info.st_mode & 0o022 or sticky_root
@@ -75,6 +83,201 @@ def open_state_directory(path: Path, *, create: bool) -> int:
     except BaseException:
         os.close(descriptor)
         raise
+
+
+def open_state_directory(path: Path, *, create: bool) -> int:
+    """Return a caller-owned private fd without following any path symlink."""
+    return _open_owned_directory(path, create=create, private=True)
+
+
+def _private_lock(info: os.stat_result) -> bool:
+    return (
+        stat.S_ISREG(info.st_mode)
+        and info.st_uid == os.geteuid()
+        and info.st_nlink == 1
+        and stat.S_IMODE(info.st_mode) == 0o600
+    )
+
+
+class ProfileLifetimeFence:
+    """Hold a fixed sibling flock until the last inherited descriptor closes."""
+
+    def __init__(self, profile_dir: Path) -> None:
+        """Acquire exclusion independent of the profile's configurable state root."""
+        self._parent_fd: int | None = None
+        self._fd: int | None = None
+        try:
+            self._open_parent(profile_dir)
+            self._fd = os.open(
+                self._name,
+                os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                0o600,
+                dir_fd=self._parent_fd,
+            )
+            self._validate_lock()
+            fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self._validate_lock()
+        except BaseException as exc:
+            self.close()
+            if isinstance(exc, OSError):
+                raise ProfileOwnershipError(
+                    "Profile lifetime ownership is unavailable."
+                ) from None
+            raise
+
+    def _open_parent(self, profile_dir: Path) -> None:
+        try:
+            if (
+                not profile_dir.is_absolute()
+                or ".." in profile_dir.parts
+                or normalize_profile_name(profile_dir.name) != profile_dir.name
+            ):
+                raise ProfileOwnershipError(
+                    "An explicit normalized profile is required."
+                )
+            parent = profile_dir.parent.resolve(strict=True)
+            self._profile_dir = parent / profile_dir.name
+            profile_digest = hashlib.sha256(
+                profile_dir.name.encode("ascii")
+            ).hexdigest()
+            self._name = f".remote-{profile_digest}.lock"
+            self._parent_fd = _open_owned_directory(parent, create=False, private=False)
+            self._validate_profile()
+        except (OSError, ValueError):
+            raise ProfileOwnershipError(
+                "Profile lifetime directory is unavailable."
+            ) from None
+
+    def _validate_profile(self) -> None:
+        if self._parent_fd is None:
+            raise ProfileOwnershipError("Profile lifetime ownership has ended.")
+        current_parent = _open_owned_directory(
+            self._profile_dir.parent, create=False, private=False
+        )
+        try:
+            if _identity(os.fstat(current_parent)) != _identity(
+                os.fstat(self._parent_fd)
+            ):
+                raise ProfileOwnershipError("Profile lifetime directory changed.")
+        finally:
+            os.close(current_parent)
+        try:
+            info = os.stat(
+                self._profile_dir.name, dir_fd=self._parent_fd, follow_symlinks=False
+            )
+        except FileNotFoundError:
+            # Deleting a profile never moves the sibling lifetime authority.
+            return
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_mode & 0o022
+        ):
+            raise ProfileOwnershipError("Profile lifetime directory changed.")
+
+    def _validate_lock(self) -> None:
+        if self._fd is None:
+            raise ProfileOwnershipError("Profile lifetime ownership has ended.")
+        self._validate_profile()
+        info = os.fstat(self._fd)
+        named = os.stat(self._name, dir_fd=self._parent_fd, follow_symlinks=False)
+        if not _private_lock(info) or _identity(info) != _identity(named):
+            raise ProfileOwnershipError("Profile lifetime lock is unavailable.")
+
+    @classmethod
+    def borrow(cls, profile_dir: Path, *, fd: int) -> ProfileLifetimeFence:
+        """Consume a duplicate of an already held fence, never a reopened inode."""
+        fence = cls.__new__(cls)
+        fence._parent_fd = None
+        fence._fd = None
+        try:
+            os.fstat(fd)
+            fence._fd = fd
+            fence._open_parent(profile_dir)
+            fence._validate_lock()
+            probe = os.open(
+                fence._name,
+                os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC,
+                dir_fd=fence._parent_fd,
+            )
+            try:
+                if _identity(os.fstat(probe)) != _identity(os.fstat(fd)):
+                    raise ProfileOwnershipError("Inherited lifetime lock changed.")
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    raise ProfileOwnershipError(
+                        "Inherited lifetime lock is not locked."
+                    )
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fence._validate_lock()
+            finally:
+                os.close(probe)
+            return fence
+        except BaseException as exc:
+            fence.close()
+            if isinstance(exc, OSError):
+                raise ProfileOwnershipError(
+                    "Inherited profile lifetime is unavailable."
+                ) from None
+            raise
+
+    @property
+    def profile_dir(self) -> Path:
+        """Canonical profile identity bound to this fence."""
+        return self._profile_dir
+
+    def require_profile(self, profile_dir: Path) -> None:
+        """Require a live fence for this exact normalized, non-symlink profile."""
+        try:
+            self._validate_lock()
+            if (
+                profile_dir.is_symlink()
+                or profile_dir.parent.resolve(strict=True) / profile_dir.name
+                != self._profile_dir
+            ):
+                raise ProfileOwnershipError(
+                    "Lifetime fence belongs to another profile."
+                )
+        except OSError:
+            raise ProfileOwnershipError(
+                "Profile lifetime ownership is unavailable."
+            ) from None
+
+    def duplicate_fd(self) -> int:
+        """Return a caller-owned duplicate; closing it never explicitly unlocks."""
+        self.require_profile(self._profile_dir)
+        if self._fd is None:
+            raise ProfileOwnershipError("Profile lifetime ownership has ended.")
+        return os.dup(self._fd)
+
+    def close(self) -> None:
+        """Release only our descriptors; inherited duplicates retain the flock."""
+        for attribute in ("_fd", "_parent_fd"):
+            descriptor = getattr(self, attribute)
+            if descriptor is not None:
+                os.close(descriptor)
+                setattr(self, attribute, None)
+
+    def __enter__(self) -> ProfileLifetimeFence:
+        """Close our references if entry revalidation cannot admit the guard."""
+        try:
+            self.require_profile(self._profile_dir)
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Close this reference without releasing inherited process ownership."""
+        self.close()
 
 
 def validate_state_directory(state_dir: Path) -> None:
@@ -110,9 +313,12 @@ class ProfileOwnership:
     release, so a caller must finish shutdown before leaving the context.
     """
 
-    def __init__(self, state_dir: Path, *, create: bool = True) -> None:
+    def __init__(
+        self, state_dir: Path, *, create: bool = True, profile_dir: Path | None = None
+    ) -> None:
         """Acquire a profile's private state directory and new runtime generation."""
         self._state_dir = state_dir
+        self._lifetime: ProfileLifetimeFence | None = None
         self._state_fd: int | None = None
         self._lock_fd: int | None = None
         self._runtime_fd: int | None = None
@@ -124,6 +330,8 @@ class ProfileOwnership:
         self._closed = False
         self._borrowed = False
         try:
+            if profile_dir is not None:
+                self._lifetime = ProfileLifetimeFence(profile_dir)
             self._state_fd = open_state_directory(state_dir, create=create)
             self._lock_fd = os.open(
                 _LOCK_NAME,
@@ -160,15 +368,23 @@ class ProfileOwnership:
             if not _private_directory(runtime):
                 raise ProfileOwnershipError("Remote runtime directory is not private.")
             self._runtime_identity = _identity(runtime)
-        except (OSError, ProfileOwnershipError):
+        except BaseException as exc:
             self._close_descriptors()
-            raise ProfileOwnershipError(
-                "Remote profile ownership is unavailable."
-            ) from None
+            if isinstance(exc, (OSError, ProfileOwnershipError)):
+                raise ProfileOwnershipError(
+                    "Remote profile ownership is unavailable."
+                ) from None
+            raise
 
     @classmethod
     def borrow(
-        cls, state_dir: Path, *, generation: str, lock_fd: int
+        cls,
+        state_dir: Path,
+        *,
+        generation: str,
+        lock_fd: int,
+        profile_dir: Path | None = None,
+        lifetime_fd: int | None = None,
     ) -> ProfileOwnership:
         """Consume an inherited flock descriptor without acquiring cleanup ownership.
 
@@ -179,6 +395,7 @@ class ProfileOwnership:
         """
         owner = cls.__new__(cls)
         owner._state_dir = state_dir
+        owner._lifetime = None
         owner._state_fd = None
         owner._runtime_fd = None
         owner._lock_fd = None
@@ -189,11 +406,23 @@ class ProfileOwnership:
         owner._runtime_name = f"runtime-{generation}"
         owner._closed = False
         owner._borrowed = True
+        pending_lifetime = lifetime_fd if lifetime_fd != lock_fd else None
         try:
             # Validate before opening anything: a closed fd must not be reused
             # for one of the directory descriptors we are about to open.
             info = os.fstat(lock_fd)
             owner._lock_fd = lock_fd
+            if lifetime_fd == lock_fd:
+                raise ProfileOwnershipError(
+                    "Inherited ownership descriptors must differ."
+                )
+            if (profile_dir is None) != (lifetime_fd is None):
+                raise ProfileOwnershipError("Inherited lifetime requires a profile.")
+            if profile_dir is not None and lifetime_fd is not None:
+                pending_lifetime = None
+                owner._lifetime = ProfileLifetimeFence.borrow(
+                    profile_dir, fd=lifetime_fd
+                )
             if (
                 not _GENERATION.fullmatch(generation)
                 or not stat.S_ISREG(info.st_mode)
@@ -230,11 +459,24 @@ class ProfileOwnership:
             if not owner._runtime_matches():
                 raise ProfileOwnershipError("Inherited runtime is unavailable.")
             return owner
-        except (OSError, ProfileOwnershipError):
+        except BaseException as exc:
             owner._close_descriptors()
-            raise ProfileOwnershipError(
-                "Inherited profile ownership is unavailable."
-            ) from None
+            if pending_lifetime is not None:
+                try:
+                    os.close(pending_lifetime)
+                except OSError as close_error:
+                    if close_error.errno != errno.EBADF:
+                        raise
+            if isinstance(exc, (OSError, ProfileOwnershipError)):
+                raise ProfileOwnershipError(
+                    "Inherited profile ownership is unavailable."
+                ) from None
+            raise
+
+    @property
+    def profile_dir(self) -> Path | None:
+        """Canonical profile identity, when lifetime ownership was required."""
+        return None if self._lifetime is None else self._lifetime.profile_dir
 
     @property
     def state_dir(self) -> Path:
@@ -310,6 +552,12 @@ class ProfileOwnership:
             raise ProfileOwnershipError("Remote profile ownership has ended.")
         return os.dup(self._lock_fd)
 
+    def duplicate_lifetime_fd(self) -> int | None:
+        """Return a child-owned reference to stable profile lifetime exclusion."""
+        if self._closed:
+            raise ProfileOwnershipError("Remote profile ownership has ended.")
+        return None if self._lifetime is None else self._lifetime.duplicate_fd()
+
     def assert_bootstrap_empty(self) -> None:
         """Permit new authentication state only beside our own empty runtime."""
         if (
@@ -370,6 +618,8 @@ class ProfileOwnership:
         if self._closed or self._state_fd is None or self._lock_fd is None:
             return False
         try:
+            if self._lifetime is not None:
+                self._lifetime.require_profile(self._lifetime.profile_dir)
             current_state = open_state_directory(self._state_dir, create=False)
             try:
                 if _identity(os.fstat(current_state)) != _identity(
@@ -440,6 +690,9 @@ class ProfileOwnership:
             if descriptor is not None:
                 os.close(descriptor)
                 setattr(self, attribute, None)
+        if self._lifetime is not None:
+            self._lifetime.close()
+            self._lifetime = None
         self._closed = True
 
     def __enter__(self) -> ProfileOwnership:

@@ -8,6 +8,8 @@ type validation, and clear error handling.
 import math
 import os
 from collections.abc import Callable
+from contextvars import ContextVar
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Literal, cast, get_args
 
@@ -1235,7 +1237,7 @@ def _secret_refusal(section: str, name: str) -> str:
 
 
 def validate_profile_setting(
-    section: str, name: str, raw: str, saved: dict[str, Any] | None = None
+    section: str, name: str, raw: object, saved: dict[str, Any] | None = None
 ) -> Any:
     """Return ``raw`` as the value config.yaml should hold for ``section.name``.
 
@@ -1287,6 +1289,13 @@ def _load_profile_config(
         loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as e:
         raise ValueError(f"{path} is not valid YAML: {e}") from e
+    return _validate_profile_config(settings_cls, path, loaded)
+
+
+def _validate_profile_config(
+    settings_cls: type[BaseSettings], path: Path, loaded: object
+) -> dict[str, Any]:
+    """Validate disk and candidate YAML identically at their source boundary."""
     if loaded is None:
         return {}
     if not isinstance(loaded, dict):
@@ -1311,6 +1320,25 @@ def _load_profile_config(
             raise ValueError(f"{path}: {rejected}")
         values[str(section)] = declared
     return values
+
+
+_profile_yaml_override: ContextVar[tuple[str, dict[str, object]] | None] = ContextVar(
+    "profile_yaml_override", default=None
+)
+
+
+def profile_settings_with_yaml(
+    profile: str, candidate: dict[str, object]
+) -> "MoneyBinSettings":
+    """Resolve a candidate at the YAML slot, preserving operator precedence."""
+    from moneybin.utils.user_config import normalize_profile_name
+
+    normalized = normalize_profile_name(profile)
+    token = _profile_yaml_override.set((normalized, deepcopy(candidate)))
+    try:
+        return MoneyBinSettings(profile=normalized)
+    finally:
+        _profile_yaml_override.reset(token)
 
 
 def _profile_dotenv_source(
@@ -1569,7 +1597,11 @@ class MoneyBinSettings(BaseSettings):
 
         def profile_config() -> dict[str, Any]:
             """Provide values saved to the profile's config.yaml."""
-            return _load_profile_config(settings_cls, profile_dir / "config.yaml")
+            override = _profile_yaml_override.get()
+            path = profile_dir / "config.yaml"
+            if override is not None and override[0] == profile:
+                return _validate_profile_config(settings_cls, path, override[1])
+            return _load_profile_config(settings_cls, path)
 
         # Return sources in priority order: the first source wins.
         return (

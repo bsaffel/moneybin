@@ -560,3 +560,9 @@ async def test_explicit_live_revocation_uses_real_bound_ipc(
             finally:
                 await server.close()
                 await state.close()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_lifetime_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
+    (tmp_path / "profiles").mkdir(parents=True, mode=0o700, exist_ok=True)

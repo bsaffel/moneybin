@@ -240,3 +240,128 @@ sys.stdin.read()
         if owner.poll() is None:
             owner.kill()
         owner.communicate(timeout=5)
+
+
+def test_surviving_child_keeps_stable_profile_fence_after_owner_exit(
+    tmp_path: Path,
+) -> None:
+    import select
+
+    profile = tmp_path / "profiles" / "alpha"
+    profile.mkdir(mode=0o700, parents=True)
+    state = tmp_path / "old-state"
+    read_gate, write_gate = os.pipe()
+    read_ready, write_ready = os.pipe()
+    script = """
+import os, sys
+from pathlib import Path
+from moneybin.services.remote_access.supervisor import ProfileOwnership
+from moneybin.mcp.remote.processes import OwnedProcess
+owner = ProfileOwnership(Path(sys.argv[1]), profile_dir=Path(sys.argv[2]))
+child = OwnedProcess.launch(owner, Path(sys.executable),
+    ['-c', 'import os,sys; os.write(int(sys.argv[2]),b"ready"); os.read(int(sys.argv[1]),1)', sys.argv[3], sys.argv[4]],
+    pass_fds=(int(sys.argv[3]),int(sys.argv[4])))
+print(child.process.pid, flush=True)
+sys.stdin.read(1)
+os._exit(0)
+"""
+    parent = subprocess.Popen(  # noqa: S603  # fixed synthetic local process tree
+        [
+            sys.executable,
+            "-c",
+            script,
+            str(state),
+            str(profile),
+            str(read_gate),
+            str(write_ready),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        pass_fds=(read_gate, write_ready),
+        text=True,
+    )
+    os.close(read_gate)
+    os.close(write_ready)
+    child_pid: int | None = None
+    try:
+        assert parent.stdout is not None
+        assert parent.stdin is not None
+        child_pid = int(parent.stdout.readline())
+        assert select.select([read_ready], [], [], 5)[0]
+        assert os.read(read_ready, 5) == b"ready"
+        parent.stdin.write("x")
+        parent.stdin.flush()
+        assert parent.wait(timeout=5) == 0
+        with pytest.raises(ProfileOwnershipError):
+            ProfileOwnership(tmp_path / "new-state", profile_dir=profile)
+        os.close(write_gate)
+        write_gate = -1
+        assert select.select([read_ready], [], [], 5)[0]
+        assert os.read(read_ready, 1) == b""
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                with ProfileOwnership(tmp_path / "new-state", profile_dir=profile):
+                    break
+            except ProfileOwnershipError:
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+    finally:
+        if write_gate != -1:
+            os.close(write_gate)
+        os.close(read_ready)
+        if child_pid is not None:
+            try:
+                os.kill(child_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if parent.poll() is None:
+            parent.kill()
+        parent.communicate(timeout=5)
+
+
+def test_cancelled_child_registration_reaps_child_before_releasing_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from moneybin.mcp.remote.processes import OwnedProcess
+
+    profile = tmp_path / "profiles" / "alpha"
+    profile.mkdir(mode=0o700, parents=True)
+    children: list[subprocess.Popen[str] | subprocess.Popen[bytes]] = []
+
+    def cancel_registration(
+        child: subprocess.Popen[str] | subprocess.Popen[bytes],
+    ) -> None:
+        children.append(child)
+        raise KeyboardInterrupt
+
+    owner = ProfileOwnership(tmp_path / "state", profile_dir=profile)
+    monkeypatch.setattr(owner, "register_child", cancel_registration)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            OwnedProcess.launch(
+                owner, Path(sys.executable), ["-c", "import time; time.sleep(60)"]
+            )
+        assert len(children) == 1
+        assert children[0].poll() is not None
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+        owner.close()
+    with ProfileOwnership(tmp_path / "other-state", profile_dir=profile):
+        pass
+
+
+def test_spawn_failure_does_not_leak_lifetime_duplicate(tmp_path: Path) -> None:
+    from moneybin.mcp.remote.processes import OwnedProcess, OwnedProcessError
+
+    profile = tmp_path / "profiles" / "alpha"
+    profile.mkdir(mode=0o700, parents=True)
+    with ProfileOwnership(tmp_path / "state", profile_dir=profile) as owner:
+        with pytest.raises(OwnedProcessError):
+            OwnedProcess.launch(owner, tmp_path / "missing", [])
+    with ProfileOwnership(tmp_path / "other-state", profile_dir=profile):
+        pass

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 import time
 from collections.abc import Callable, Coroutine, Generator
 from concurrent.futures import ThreadPoolExecutor
@@ -43,14 +44,24 @@ class RemoteQuiescenceError(UserError):
         )
 
 
-@dataclass(frozen=True)
+@dataclass
 class _HeldMutation:
-    deployment: ProfileDeployment
+    deployment: ProfileDeployment | None
     database_path: Path
-    ownership: ProfileOwnership
+    ownership: ProfileOwnership | None
+    profile_dir: Path
+    owner: object
+    active: bool = True
 
 
 _held: ContextVar[_HeldMutation | None] = ContextVar("remote_mutation", default=None)
+
+
+def _mutation_owner() -> object:
+    try:
+        return asyncio.current_task() or threading.current_thread()
+    except RuntimeError:
+        return threading.current_thread()
 
 
 def _run[T](function: Callable[[], Coroutine[Any, Any, T]]) -> T:
@@ -111,41 +122,67 @@ def quiesce_remote_mutation(
     with ExitStack() as stack:
         try:
             deployment = _deployment(settings)
-            if deployment is None and _held.get() is not None:
-                raise RemoteQuiescenceError()
-            if deployment is not None:
-                from moneybin.services.remote_access.control_client import (
-                    RemoteOperatorClient,
-                )
-                from moneybin.services.remote_access.supervisor import (
-                    ProfileOwnership,
-                    ProfileOwnershipError,
-                    validate_state_directory,
-                )
-
-                path = database_path.resolve()
-                if path != settings.database.path.resolve():
+            path = database_path.resolve()
+            profile_dir = settings.profile_dir
+            existing = _held.get()
+            if existing is not None and (
+                not existing.active or existing.owner is not _mutation_owner()
+            ):
+                existing = None
+            if existing is not None:
+                if (
+                    existing.deployment != deployment
+                    or existing.database_path != path
+                    or existing.profile_dir != profile_dir
+                ):
                     raise RemoteQuiescenceError()
-                existing = _held.get()
-                if existing is not None:
-                    if (
-                        existing.deployment != deployment
-                        or existing.database_path != path
-                    ):
-                        raise RemoteQuiescenceError()
+                if existing.ownership is not None:
                     os.close(existing.ownership.duplicate_lock_fd())
-                else:
+            else:
+                if deployment is not None:
+                    from moneybin.services.remote_access.control_client import (
+                        RemoteOperatorClient,
+                    )
+                    from moneybin.services.remote_access.supervisor import (
+                        validate_state_directory,
+                    )
+
+                    if path != settings.database.path.resolve():
+                        raise RemoteQuiescenceError()
                     validate_state_directory(deployment.state_dir)
                     validate_state_directory(deployment.authority_dir)
                     try:
                         _run(RemoteOperatorClient(deployment).stop)
                     except Exception:
-                        # An absent/dead control socket is safe only when exclusive
-                        # lock acquisition and existing authority validation succeed.
                         logger.debug(
                             "Remote stop unavailable; checking exclusive process ownership."
                         )
-                    deadline = time.monotonic() + settings.mcp.remote.stop_grace_seconds
+                deadline = time.monotonic() + settings.mcp.remote.stop_grace_seconds
+                if profile_dir.parent.exists():
+                    from moneybin.services.remote_access.supervisor import (
+                        ProfileLifetimeFence,
+                        ProfileOwnershipError,
+                    )
+
+                    while True:
+                        try:
+                            fence = ProfileLifetimeFence(profile_dir)
+                            break
+                        except ProfileOwnershipError:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                raise RemoteQuiescenceError() from None
+                            time.sleep(min(0.025, remaining))
+                    stack.enter_context(fence)
+                elif deployment is not None:
+                    raise RemoteQuiescenceError()
+                ownership = None
+                if deployment is not None:
+                    from moneybin.services.remote_access.supervisor import (
+                        ProfileOwnership,
+                        ProfileOwnershipError,
+                    )
+
                     while True:
                         try:
                             ownership = ProfileOwnership(deployment.state_dir)
@@ -157,8 +194,13 @@ def quiesce_remote_mutation(
                             time.sleep(min(0.025, remaining))
                     stack.enter_context(ownership)
                     _run(lambda: _validate_authority(settings, deployment))
-                    token = _held.set(_HeldMutation(deployment, path, ownership))
-                    stack.callback(_held.reset, token)
+                held = _HeldMutation(
+                    deployment, path, ownership, profile_dir, _mutation_owner()
+                )
+                token = _held.set(held)
+                stack.callback(_held.reset, token)
+                # Child tasks copy the reference, so invalidate it before release.
+                stack.callback(setattr, held, "active", False)
         except UserError:
             raise
         except Exception:

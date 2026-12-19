@@ -11,7 +11,12 @@ from pathlib import Path
 
 from moneybin.mcp.remote.processes import OwnedProcess
 from moneybin.mcp.remote.session import ChildPlan
-from moneybin.mcp.remote.worker import WORKER_SPEC_MAX_BYTES, WorkerSpec
+from moneybin.mcp.remote.worker import (
+    WORKER_SPEC_MAX_BYTES,
+    WorkerSpec,
+    _WorkerLaunch,  # pyright: ignore[reportPrivateUsage]  # private descriptor transport shared only with worker launch
+)
+from moneybin.services.remote_access.launch_gate import ProfileLaunch
 from moneybin.services.remote_access.supervisor import ProfileOwnership
 
 
@@ -56,6 +61,7 @@ def prepare_worker_backend(
     spec: WorkerSpec,
     *,
     owner_fd: int,
+    launch: ProfileLaunch,
     healthy: Callable[[OwnedProcess], Awaitable[None]],
 ) -> Generator[ChildPlan]:
     """Yield one guardian backend; retain no caller descriptor ownership.
@@ -75,15 +81,21 @@ def prepare_worker_backend(
             or vars(spec).keys() != WorkerSpec.model_fields.keys()
         ):
             raise ValueError
-        payload = spec.model_dump_json(warnings="error").encode("utf-8")
+        envelope = _WorkerLaunch(
+            spec=spec,
+            moneybin_home=launch.moneybin_home,
+            enabled_from_process_env=launch.enabled_from_process_env,
+        )
+        payload = envelope.model_dump_json(warnings="error").encode("utf-8")
         if not payload or len(payload) > WORKER_SPEC_MAX_BYTES:
             raise ValueError
-        checked = WorkerSpec.model_validate_json(payload, strict=True)
+        checked = _WorkerLaunch.model_validate_json(payload, strict=True).spec
         if checked != spec or checked.deployment.state_dir != owner.state_dir:
             raise ValueError
     except (OSError, ValueError, TypeError):
         raise WorkerLaunchError(_ERROR) from None
 
+    launch.require(owner, spec.deployment, spec.config, spec.database_path)
     descriptors: dict[str, int] = {}
 
     def close(name: str) -> None:
@@ -94,12 +106,18 @@ def prepare_worker_backend(
     try:
         try:
             descriptors["lock"] = owner.duplicate_lock_fd()
+            lifetime = owner.duplicate_lifetime_fd()
+            if lifetime is None:
+                raise ValueError
+            descriptors["lifetime"] = lifetime
             descriptors["owner"] = os.dup(owner_fd)
             descriptors["spec"], descriptors["writer"] = os.pipe()
             os.set_blocking(descriptors["writer"], False)
         except (OSError, ValueError):
             raise WorkerLaunchError(_ERROR) from None
-        inherited = tuple(descriptors[name] for name in ("spec", "lock", "owner"))
+        inherited = tuple(
+            descriptors[name] for name in ("spec", "lock", "owner", "lifetime")
+        )
         started = False
 
         async def ready(child: OwnedProcess) -> None:
@@ -107,7 +125,7 @@ def prepare_worker_backend(
             if started:
                 raise WorkerLaunchError(_ERROR)
             started = True
-            for name in ("spec", "lock", "owner"):
+            for name in ("spec", "lock", "owner", "lifetime"):
                 close(name)
             try:
                 await _feed_spec(descriptors["writer"], payload)
@@ -127,6 +145,8 @@ def prepare_worker_backend(
                 str(inherited[1]),
                 "--owner-fd",
                 str(inherited[2]),
+                "--lifetime-fd",
+                str(inherited[3]),
                 "--generation",
                 owner.generation,
             ),

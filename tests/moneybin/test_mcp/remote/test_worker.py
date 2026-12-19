@@ -369,15 +369,20 @@ def test_private_spec_descriptor_rejects_duplicate_json_and_oversize(
     from moneybin.mcp.remote.worker import (
         WorkerSpec,
         WorkerUnavailableError,
-        _read_spec,  # pyright: ignore[reportPrivateUsage]  # private FD parser boundary
+        _read_launch,  # pyright: ignore[reportPrivateUsage]  # private FD parser boundary
     )
 
     spec = make_spec(tmp_path)
     assert isinstance(spec, WorkerSpec)
-    payload = spec.model_dump_json().encode()
+    from moneybin.mcp.remote.worker import _WorkerLaunch  # pyright: ignore[reportPrivateUsage]  # private descriptor schema test
+
+    launch = _WorkerLaunch(
+        spec=spec, moneybin_home=tmp_path, enabled_from_process_env=False
+    )
+    payload = launch.model_dump_json().encode()
     path = tmp_path / "private-spec.json"
     for document in (
-        payload[:-1] + b',"database_path":"/tmp/other.duckdb"}',
+        payload[:-1] + b',"moneybin_home":"/tmp/other"}',
         b" " * 32769,
     ):
         path.write_bytes(document)
@@ -385,14 +390,14 @@ def test_private_spec_descriptor_rejects_duplicate_json_and_oversize(
         descriptor = os.open(path, os.O_RDONLY)
         try:
             with pytest.raises(WorkerUnavailableError):
-                _read_spec(descriptor)
+                _read_launch(descriptor)
         finally:
             os.close(descriptor)
     path.write_bytes(payload)
     path.chmod(0o600)
     descriptor = os.open(path, os.O_RDONLY)
     try:
-        assert _read_spec(descriptor) == spec
+        assert _read_launch(descriptor) == launch
     finally:
         os.close(descriptor)
 
@@ -506,12 +511,15 @@ def test_isolated_module_entry_rejects_serialized_hooks_without_output(
     import subprocess  # noqa: S404  # fixed private module rejection fixture
     import sys
 
-    from moneybin.mcp.remote.worker import WorkerSpec
+    from moneybin.mcp.remote.worker import WorkerSpec, _WorkerLaunch  # pyright: ignore[reportPrivateUsage]  # private launch descriptor rejection
 
     spec = make_spec(tmp_path)
     assert isinstance(spec, WorkerSpec)
     payload = (
-        spec.model_dump_json()[:-1] + ',"observer_factory":"seeded-private-value"}'
+        _WorkerLaunch(
+            spec=spec, moneybin_home=tmp_path, enabled_from_process_env=False
+        ).model_dump_json()[:-1]
+        + ',"observer_factory":"seeded-private-value"}'
     )
     path = tmp_path / "spec.json"
     path.write_text(payload)
@@ -519,6 +527,7 @@ def test_isolated_module_entry_rejects_serialized_hooks_without_output(
     descriptor = os.open(path, os.O_RDONLY)
     reader, writer = os.pipe()
     lock_fd = os.open(path, os.O_RDONLY)
+    lifetime_fd = os.open(path, os.O_RDONLY)
     try:
         result = subprocess.run(  # noqa: S603  # fixed isolated module and synthetic FDs
             [
@@ -532,10 +541,12 @@ def test_isolated_module_entry_rejects_serialized_hooks_without_output(
                 str(lock_fd),
                 "--owner-fd",
                 str(reader),
+                "--lifetime-fd",
+                str(lifetime_fd),
                 "--generation",
                 "synthetic",
             ],
-            pass_fds=(descriptor, lock_fd, reader),
+            pass_fds=(descriptor, lock_fd, reader, lifetime_fd),
             capture_output=True,
             text=True,
             env={},
@@ -545,5 +556,229 @@ def test_isolated_module_entry_rejects_serialized_hooks_without_output(
         assert result.returncode == 1
         assert result.stdout == result.stderr == ""
     finally:
-        for fd in (descriptor, lock_fd, reader, writer):
+        for fd in (descriptor, lock_fd, reader, writer, lifetime_fd):
             os.close(fd)
+
+
+@pytest.mark.parametrize("source", ["yaml", "dotenv", "env", "saved-false"])
+def test_worker_selects_fresh_pinned_home_and_refuses_saved_false_over_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    from moneybin import config as application_config
+    from moneybin.mcp.remote.worker import (
+        WorkerSpec,
+        WorkerUnavailableError,
+        _settings_for_launch,  # pyright: ignore[reportPrivateUsage]  # real worker fresh-source validation
+        _WorkerLaunch,  # pyright: ignore[reportPrivateUsage]  # private worker transport boundary
+    )
+    from tests.moneybin.test_services.test_remote_launch_gate import saved_profile
+
+    home = tmp_path / "selected-home"
+    profile, deployment, config, database = saved_profile(
+        home,
+        tmp_path / "remote",
+        enabled=False
+        if source == "saved-false"
+        else (True if source == "yaml" else None),
+    )
+    wrong = tmp_path / "wrong-home"
+    saved_profile(wrong, tmp_path / "wrong-remote", enabled=False)
+    monkeypatch.setenv("MONEYBIN_HOME", str(wrong))
+    monkeypatch.setenv("MONEYBIN_MCP__REMOTE__ENABLED", "false")
+    spec = WorkerSpec(
+        deployment=deployment,
+        config=config,
+        database_path=database,
+        approved_redirect_uris=("https://client.example.test/callback",),
+    )
+    if source == "dotenv":
+        (home / f".env.{profile}").write_text("MONEYBIN_MCP__REMOTE__ENABLED=true\n")
+    stale = MoneyBinSettings.model_construct(
+        profile=profile,
+        database=DatabaseConfig(path=database),
+        mcp=MCPConfig(remote=config),
+    )
+    monkeypatch.setattr(application_config, "_current_settings", stale)
+    launch = _WorkerLaunch(
+        spec=spec,
+        moneybin_home=home,
+        enabled_from_process_env=source in {"env", "saved-false"},
+    )
+    if source == "saved-false":
+        with pytest.raises(WorkerUnavailableError):
+            _settings_for_launch(launch)
+    else:
+        fresh = _settings_for_launch(launch)
+        assert fresh is not stale
+        assert fresh.profile_dir == home / "profiles" / profile
+        assert fresh.database.path == database
+        assert fresh.mcp.remote == config
+    assert not deployment.state_dir.exists()
+    assert not database.exists()
+
+
+async def test_failed_borrow_does_not_reclose_reused_state_and_lifetime_descriptors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import suppress
+
+    from moneybin.mcp.remote.worker import (
+        WorkerSpec,
+        WorkerUnavailableError,
+        _WorkerLaunch,  # pyright: ignore[reportPrivateUsage]  # private worker handoff regression
+        run_worker,
+    )
+    from moneybin.services.remote_access.supervisor import ProfileOwnershipError
+    from tests.moneybin.test_services.test_remote_launch_gate import (
+        launch_owner,
+        permit_for,
+    )
+
+    sentinel = tmp_path / "unrelated-open-file"
+    sentinel.write_text("synthetic unrelated descriptor")
+    original_borrow = ProfileOwnership.borrow
+    reopened: list[int] = []
+
+    def failed_then_reused(
+        state_dir: Path,
+        *,
+        generation: str,
+        lock_fd: int,
+        profile_dir: Path | None = None,
+        lifetime_fd: int | None = None,
+    ) -> ProfileOwnership:
+        try:
+            return original_borrow(
+                state_dir,
+                generation=generation,
+                lock_fd=lock_fd,
+                profile_dir=profile_dir,
+                lifetime_fd=lifetime_fd,
+            )
+        except ProfileOwnershipError:
+            assert lifetime_fd is not None
+            source = os.open(sentinel, os.O_RDONLY)
+            try:
+                for descriptor in (lock_fd, lifetime_fd):
+                    os.dup2(source, descriptor)
+                    reopened.append(descriptor)
+            finally:
+                if source not in reopened:
+                    os.close(source)
+            raise
+
+    monkeypatch.setattr(ProfileOwnership, "borrow", failed_then_reused)
+    with launch_owner(tmp_path / "remote") as owner:
+        permit = permit_for(owner)
+        spec = WorkerSpec(
+            deployment=permit.deployment,
+            config=permit.settings.mcp.remote,
+            database_path=permit.settings.database.path,
+            approved_redirect_uris=("https://client.example.test/callback",),
+        )
+        launch = _WorkerLaunch(
+            spec=spec,
+            moneybin_home=permit.moneybin_home,
+            enabled_from_process_env=permit.enabled_from_process_env,
+        )
+        reader, writer = os.pipe()
+        lock_fd = owner.duplicate_lock_fd()
+        lifetime_fd = owner.duplicate_lifetime_fd()
+        assert lifetime_fd is not None
+        try:
+            with pytest.raises(WorkerUnavailableError):
+                await run_worker(
+                    spec,
+                    generation="invalid-generation",
+                    lock_fd=lock_fd,
+                    owner_fd=reader,
+                    lifetime_fd=lifetime_fd,
+                    launch=launch,
+                )
+            assert reopened == [lock_fd, lifetime_fd]
+            expected = sentinel.stat()
+            for descriptor in reopened:
+                actual = os.fstat(descriptor)
+                assert (actual.st_dev, actual.st_ino) == (
+                    expected.st_dev,
+                    expected.st_ino,
+                )
+        finally:
+            os.close(writer)
+            for descriptor in reopened:
+                with suppress(OSError):
+                    os.close(descriptor)
+
+
+def test_gated_worker_load_accepts_safe_owned_profiles_parent_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from moneybin.mcp.remote.worker import (
+        WorkerSpec,
+        _settings_for_launch,  # pyright: ignore[reportPrivateUsage]  # real worker source loading under held admission
+        _WorkerLaunch,  # pyright: ignore[reportPrivateUsage]  # private worker handoff source binding
+    )
+    from moneybin.services.profile_config import canonical_profile_directory
+    from moneybin.services.remote_access.launch_gate import profile_launch
+    from tests.moneybin.test_services.test_remote_launch_gate import saved_profile
+
+    home = tmp_path / "home"
+    home.mkdir()
+    profiles = tmp_path / "owned-profiles"
+    profiles.mkdir()
+    (home / "profiles").symlink_to(profiles, target_is_directory=True)
+    profile, deployment, config, database = saved_profile(home, tmp_path / "remote")
+    monkeypatch.setenv("MONEYBIN_HOME", str(home))
+    spec = WorkerSpec(
+        deployment=deployment,
+        config=config,
+        database_path=database,
+        approved_redirect_uris=("https://client.example.test/callback",),
+    )
+    with profile_launch(profile, deployment, config, database) as permit:
+        permit.require(permit.owner, deployment, config, database)
+        launch = _WorkerLaunch(
+            spec=spec,
+            moneybin_home=permit.moneybin_home,
+            enabled_from_process_env=permit.enabled_from_process_env,
+        )
+        selected = _settings_for_launch(launch)
+        assert canonical_profile_directory(selected.profile_dir) == profiles / profile
+        assert permit.owner.profile_dir == profiles / profile
+        assert selected.mcp.remote == config
+        assert selected.database.path == database
+    assert not database.exists()
+
+
+async def test_spec_refusal_before_borrow_closes_untransferred_descriptors(
+    tmp_path: Path,
+) -> None:
+    from moneybin.mcp.remote.worker import (
+        WorkerSpec,
+        WorkerUnavailableError,
+        run_worker,
+    )
+
+    spec = make_spec(tmp_path)
+    assert isinstance(spec, WorkerSpec)
+    invalid = spec.model_copy(
+        update={"config": spec.config.model_copy(update={"enabled": False})}
+    )
+    reader, writer = os.pipe()
+    lock_fd = os.open(os.devnull, os.O_RDONLY)
+    lifetime_fd = os.open(os.devnull, os.O_RDONLY)
+    try:
+        with pytest.raises(WorkerUnavailableError):
+            await run_worker(
+                invalid,
+                generation="invalid",
+                lock_fd=lock_fd,
+                owner_fd=reader,
+                lifetime_fd=lifetime_fd,
+            )
+        for descriptor in (reader, lock_fd, lifetime_fd):
+            with pytest.raises(OSError):
+                os.fstat(descriptor)
+        os.fstat(writer)
+    finally:
+        os.close(writer)

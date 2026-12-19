@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import math
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
+from moneybin.config import get_base_dir
 from moneybin.mcp.remote.owner_liveness import (
     HEARTBEAT_INTERVAL_SECONDS,
     MAX_OWNER_AGE_SECONDS,
@@ -17,7 +20,16 @@ from moneybin.mcp.remote.owner_liveness import (
     OwnerLiveness,
 )
 from moneybin.mcp.remote.processes import OwnedProcess
+from moneybin.services.profile_config import async_profile_config_transaction
+from moneybin.services.remote_access.launch_gate import (
+    ProfileLaunch,
+    ProfileLaunchError,
+    admit_profile_launch,
+)
 from moneybin.services.remote_access.supervisor import ProfileOwnership
+
+if TYPE_CHECKING:
+    from moneybin.mcp.remote.worker import WorkerSpec
 
 _POLL_SECONDS = 0.02
 
@@ -71,6 +83,7 @@ class SessionGuardian:
         self,
         *,
         owner: ProfileOwnership,
+        spec: WorkerSpec,
         companions: tuple[ChildPlan, ...],
         backend: ChildPlan,
         ingress: ChildPlan,
@@ -89,6 +102,8 @@ class SessionGuardian:
         self._owner_liveness = OwnerLiveness(owner_fd, max_age=heartbeat_timeout)
         self._worker_heartbeat = worker_heartbeat
         self._owner = owner
+        self._spec = spec
+        self._launch_permit: ProfileLaunch | None = None
         self._private_plans = (*companions, backend)
         self._ingress = ingress
         self._invalidate = invalidate
@@ -129,6 +144,14 @@ class SessionGuardian:
             raise SessionGuardianError("Remote session has ended.")
         self._check_children()
         self._read_owner()
+        if self._launch_permit is None:
+            raise SessionGuardianError("Remote startup admission is unavailable.")
+        self._launch_permit.require(
+            self._owner,
+            self._spec.deployment,
+            self._spec.config,
+            self._spec.database_path,
+        )
         child = OwnedProcess.launch(
             self._owner,
             plan.executable,
@@ -143,10 +166,17 @@ class SessionGuardian:
         self._check_children()
         self._read_owner()
 
-    async def start(self) -> None:
+    async def start(self, launch: ProfileLaunch) -> None:
         """Prove owner and private backend health before starting public ingress."""
         if self._watchdog is not None or self._shutdown is not None:
             raise SessionGuardianError("Remote session cannot be restarted.")
+        launch.require(
+            self._owner,
+            self._spec.deployment,
+            self._spec.config,
+            self._spec.database_path,
+        )
+        self._launch_permit = launch
         self._startup = asyncio.current_task()
         self._watchdog = asyncio.create_task(self._watch())
         try:
@@ -237,3 +267,41 @@ class SessionGuardian:
         await self._closed.wait()
         if self._shutdown is not None:
             await asyncio.shield(self._shutdown)
+
+
+@asynccontextmanager
+async def profile_session(
+    profile: str,
+    spec: WorkerSpec,
+    build: Callable[[ProfileLaunch], SessionGuardian],
+    *,
+    startup_timeout: float,
+) -> AsyncGenerator[SessionGuardian]:
+    """Hold configuration through readiness and ownership through child reaping."""
+    if profile != spec.deployment.profile_id:
+        raise ProfileLaunchError("Remote startup admission is unavailable.")
+    if not math.isfinite(startup_timeout) or startup_timeout <= 0:
+        raise ValueError("Finite positive startup bound required.")
+    with ExitStack() as ownership:
+        async with AsyncExitStack() as configuration:
+            transaction = await configuration.enter_async_context(
+                async_profile_config_transaction(get_base_dir() / "profiles" / profile)
+            )
+            launch = ownership.enter_context(
+                admit_profile_launch(
+                    profile,
+                    spec.deployment,
+                    spec.config,
+                    spec.database_path,
+                    transaction=transaction,
+                )
+            )
+            guardian = build(launch)
+            try:
+                async with asyncio.timeout(startup_timeout):
+                    await guardian.start(launch)
+                launch.end_startup()
+                await configuration.aclose()
+                yield guardian
+            finally:
+                await guardian.close()

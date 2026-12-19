@@ -8,10 +8,7 @@ import subprocess  # noqa: S404  # explicit executables and argv, never a shell
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from moneybin.services.remote_access.supervisor import (
-    ProfileOwnership,
-    ProfileOwnershipError,
-)
+from moneybin.services.remote_access.supervisor import ProfileOwnership
 
 
 class OwnedProcessError(RuntimeError):
@@ -69,7 +66,12 @@ class OwnedProcess:
         ):
             raise OwnedProcessError("An explicit valid child environment is required.")
         descriptor = owner.duplicate_lock_fd()
+        lifetime_descriptor: int | None = None
         try:
+            lifetime_descriptor = owner.duplicate_lifetime_fd()
+            inherited = (*pass_fds, descriptor)
+            if lifetime_descriptor is not None:
+                inherited = (*inherited, lifetime_descriptor)
             child = subprocess.Popen(  # noqa: S603  # validated executable and argv
                 [str(executable), *arguments],
                 cwd=working_directory,
@@ -77,18 +79,20 @@ class OwnedProcess:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 close_fds=True,
-                pass_fds=(*pass_fds, descriptor),
+                pass_fds=inherited,
                 env=child_environment,
             )
             try:
                 owner.register_child(child)
-            except ProfileOwnershipError:
+            except BaseException:
                 child.kill()
                 child.wait(timeout=5)
                 raise
         except OSError:
             raise OwnedProcessError("Owned child could not start.") from None
         finally:
+            if lifetime_descriptor is not None:
+                os.close(lifetime_descriptor)
             os.close(descriptor)
         return cls(child)
 

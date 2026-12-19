@@ -168,6 +168,7 @@ Usage: `moneybin mcp remote [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin mcp remote connections`](#moneybin-mcp-remote-connections) | Read one page of complete recipient terms. |
 | [`moneybin mcp remote unlock`](#moneybin-mcp-remote-unlock) | Approve a finite unlock lease at a local interactive terminal. |
 | [`moneybin mcp remote lock`](#moneybin-mcp-remote-lock) | Withdraw unlock authority and drain admitted work. |
+| [`moneybin mcp remote disable`](#moneybin-mcp-remote-disable) | Stop this profile's deployment and keep remote access disabled on restart. |
 | [`moneybin mcp remote revoke`](#moneybin-mcp-remote-revoke) | Withdraw one grant or all grants after explicit confirmation. |
 
 ## moneybin mcp remote status
@@ -224,6 +225,18 @@ Usage: `moneybin mcp remote unlock [OPTIONS]`
 Withdraw unlock authority and drain admitted work.
 
 Usage: `moneybin mcp remote lock [OPTIONS]`
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
+
+## moneybin mcp remote disable
+
+Stop this profile's deployment and keep remote access disabled on restart.
+
+Usage: `moneybin mcp remote disable [OPTIONS]`
 
 **Options**
 

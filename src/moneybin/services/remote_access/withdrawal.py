@@ -5,7 +5,7 @@ from __future__ import annotations
 from pydantic import JsonValue
 
 from moneybin import error_codes
-from moneybin.config import RemoteMCPConfig
+from moneybin.config import RemoteMCPConfig, get_base_dir
 from moneybin.errors import UserError
 from moneybin.privacy.revocation import RemoteWithdrawalReceipt
 from moneybin.secrets import SecretStore
@@ -13,7 +13,10 @@ from moneybin.services.remote_access.control import LocalControlError, RevokeReq
 from moneybin.services.remote_access.control_client import RemoteOperatorClient
 from moneybin.services.remote_access.models import ProfileDeployment
 from moneybin.services.remote_access.state import RemoteStateStore
-from moneybin.services.remote_access.supervisor import ProfileOwnership
+from moneybin.services.remote_access.supervisor import (
+    ProfileLifetimeFence,
+    ProfileOwnership,
+)
 from moneybin.utils.user_config import normalize_profile_name
 
 _CONTROL_NAME = "control.sock"
@@ -75,7 +78,10 @@ async def revoke_remote_access(
             if not await _withdraw_live(deployment, request.grant_id):
                 raise LocalControlError(_ERROR)
         else:
-            with ProfileOwnership(deployment.state_dir, create=False):
+            with (
+                ProfileLifetimeFence(get_base_dir() / "profiles" / profile),
+                ProfileOwnership(deployment.state_dir, create=False),
+            ):
                 if _has_control_socket(deployment):
                     raise LocalControlError(_ERROR)
                 store = await RemoteStateStore.open(
@@ -109,6 +115,10 @@ async def withdraw_remote_access(
         state_dir = config.state_dir
         fields = (resource, issuer, subject, state_dir)
         if all(value is None for value in fields):
+            profile_dir = get_base_dir() / "profiles" / profile
+            if profile_dir.parent.exists():
+                with ProfileLifetimeFence(profile_dir):
+                    pass
             return RemoteWithdrawalReceipt(profile=profile, withdrawn=False)
         if resource is None or issuer is None or subject is None or state_dir is None:
             raise RemoteWithdrawalError()

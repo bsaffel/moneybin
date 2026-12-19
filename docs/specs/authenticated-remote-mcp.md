@@ -461,6 +461,12 @@ service coordinator. Each session starts and stops only its own deployment.
 The cost is additional processes and separate identity enrollment/recovery per
 profile; the benefit is independent lifecycle and application failure handling.
 
+For macOS, supply verified, unmodified upstream Tailscale executables through
+MoneyBin's distribution. MoneyBin owns signing, security updates, and rollback;
+Homebrew is not a prerequisite. Each profile runs its own helper with private
+state and sockets, independently of a personal Tailscale installation. Final
+artifact verification and native acceptance gate distribution.
+
 Each profile retains stable, opaque public resource and identity URLs across
 restarts, with distinct HTTPS origins between profile deployments. The ingress
 recipe must establish supported hostnames or explicit ports; differing paths
@@ -563,6 +569,27 @@ state, lock state, and exposure; enable/disable access; revoke one/all grants;
 and rotate/recover authentication state. Reuse the existing `mcp`/`privacy`
 operator namespaces rather than exposing new MCP administration tools. Exact
 command spelling belongs in the reviewed surface contract before implementation.
+
+`moneybin mcp remote disable` stops the selected profile deployment and persists
+`mcp.remote.enabled: false`. Serialize settings writers and startup using the
+same profile configuration lock. Reject effective configuration overrides that
+force enablement before sending STOP. A STOP acknowledgement proves intent;
+exclusive deployment ownership proves that the previous processes exited.
+Use a stable lifetime lock under the profile's canonical parent directory in
+addition to the configurable state-directory lock. Every owned child inherits
+the lifetime descriptor, so changing configuration or recreating a profile
+directory cannot hide a surviving deployment. Acquire configuration ownership,
+then profile lifetime ownership, then state-directory ownership.
+Save atomically, synchronize the file and its directory, and verify both the
+saved value and fresh effective settings while ownership remains held.
+
+Startup checks the saved disable setting under the same ownership before any
+companion, worker, or ingress starts. An explicitly saved `false` vetoes remote
+startup even when a later process supplies a positive environment override;
+reenablement requires an explicit settings change. Disable preserves grants,
+identity, local stdio, and financial data. Report unverified shutdown separately
+from a stopped deployment whose durable disable could not be verified. A failed
+durability check must not report success or restore enablement.
 
 Protect proxy signing keys, OIDC client secrets, stored tokens, and browser/session
 state with maintained encrypted storage. Keep authentication recovery separate

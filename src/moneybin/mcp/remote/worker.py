@@ -35,11 +35,16 @@ from moneybin.mcp.remote.metadata import BoundedMetadataClient
 from moneybin.mcp.remote.operator import LocalOperator
 from moneybin.mcp.remote.owner_liveness import OwnerLiveness
 from moneybin.secrets import SecretStore
+from moneybin.services.profile_config import (
+    canonical_profile_directory,
+    read_profile_config,
+)
 from moneybin.services.remote_access.control import (
     ControlRequest,
     LocalControlServer,
     StatusRequest,
 )
+from moneybin.services.remote_access.launch_gate import persisted_disabled
 from moneybin.services.remote_access.models import ProfileDeployment
 from moneybin.services.remote_access.state import RemoteStateStore
 from moneybin.services.remote_access.supervisor import ProfileOwnership
@@ -114,6 +119,53 @@ class WorkerSpec(BaseModel):
         return self
 
 
+class _WorkerLaunch(BaseModel):
+    """Private transport selectors derived exclusively from startup admission."""
+
+    model_config = ConfigDict(
+        frozen=True, strict=True, extra="forbid", hide_input_in_errors=True
+    )
+    spec: WorkerSpec
+    moneybin_home: Path
+    enabled_from_process_env: bool
+
+    @model_validator(mode="after")
+    def _canonical_home(self) -> Self:
+        if (
+            not self.moneybin_home.is_absolute()
+            or self.moneybin_home.resolve() != self.moneybin_home
+        ):
+            raise ValueError(_UNAVAILABLE)
+        return self
+
+
+def _settings_for_launch(launch: _WorkerLaunch) -> MoneyBinSettings:
+    """Load fresh sources at the admitted home without reentering the config lock."""
+    try:
+        os.environ["MONEYBIN_HOME"] = str(launch.moneybin_home)
+        if launch.enabled_from_process_env:
+            os.environ["MONEYBIN_MCP__REMOTE__ENABLED"] = "true"
+        else:
+            os.environ.pop("MONEYBIN_MCP__REMOTE__ENABLED", None)
+        spec = launch.spec
+        profile_dir = canonical_profile_directory(
+            launch.moneybin_home / "profiles" / spec.deployment.profile_id
+        )
+        if persisted_disabled(read_profile_config(profile_dir)):
+            raise ValueError
+        selected = MoneyBinSettings(profile=spec.deployment.profile_id)
+        if (
+            selected.profile != spec.deployment.profile_id
+            or canonical_profile_directory(selected.profile_dir) != profile_dir
+            or selected.database.path != spec.database_path
+            or selected.mcp.remote != spec.config
+        ):
+            raise ValueError
+        return selected
+    except (OSError, ValueError, RuntimeError):
+        raise WorkerUnavailableError(_UNAVAILABLE) from None
+
+
 async def run_worker(
     spec: WorkerSpec,
     *,
@@ -122,6 +174,8 @@ async def run_worker(
     owner_fd: int,
     secret_store: SecretStore | None = None,
     settings: MoneyBinSettings | None = None,
+    launch: _WorkerLaunch | None = None,
+    lifetime_fd: int | None = None,
     observer_factory: Callable[[RemoteMCPConfig], Awaitable[asyncio.subprocess.Process]]
     | None = None,
     verify_key: Callable[[Path, SecretStore], None] | None = None,
@@ -132,6 +186,7 @@ async def run_worker(
     authority: RemoteAuthority | None = None
     owner: OwnerLiveness | None = None
     ownership: ProfileOwnership | None = None
+    ownership_handed_off = False
     tasks: list[asyncio.Task[object]] = []
     prior_settings = application_config._current_settings  # pyright: ignore[reportPrivateUsage]  # explicit in-process synthetic settings seam
     prior_profile = application_config._current_profile  # pyright: ignore[reportPrivateUsage]  # preserve unset synthetic process state without profile resolution
@@ -162,8 +217,20 @@ async def run_worker(
     try:
         # Revalidate even model_copy/model_construct cannot smuggle a partial spec.
         spec = WorkerSpec.model_validate_json(spec.model_dump_json(), strict=True)
+        profile_dir = (
+            canonical_profile_directory(
+                launch.moneybin_home / "profiles" / spec.deployment.profile_id
+            )
+            if launch is not None
+            else None
+        )
+        ownership_handed_off = True
         ownership = ProfileOwnership.borrow(
-            spec.deployment.state_dir, generation=generation, lock_fd=lock_fd
+            spec.deployment.state_dir,
+            generation=generation,
+            lock_fd=lock_fd,
+            profile_dir=profile_dir,
+            lifetime_fd=lifetime_fd,
         )
         owner = OwnerLiveness(owner_fd)
         await owner.wait_ready()
@@ -180,6 +247,10 @@ async def run_worker(
                 raise WorkerUnavailableError(_UNAVAILABLE)
             # Shared tool bodies resolve this same cache; no real profile file/env read.
             application_config._current_settings = settings  # pyright: ignore[reportPrivateUsage]  # explicit in-process synthetic settings seam
+        else:
+            if launch is None or launch.spec != spec:
+                raise WorkerUnavailableError(_UNAVAILABLE)
+            application_config._current_settings = _settings_for_launch(launch)  # pyright: ignore[reportPrivateUsage]  # worker validates fresh sources before shared tool cache
         selected = application_config.get_settings()
         if (
             selected.profile != spec.deployment.profile_id
@@ -323,9 +394,12 @@ async def run_worker(
                 os.close(owner_fd)
         if ownership is not None:
             ownership.close()
-        else:
+        elif not ownership_handed_off:
             with suppress(OSError):
                 os.close(lock_fd)
+            if lifetime_fd is not None:
+                with suppress(OSError):
+                    os.close(lifetime_fd)
         if prior_profile is None:
             application_config.clear_current_profile()
         else:
@@ -346,7 +420,7 @@ def _no_spec_constant(_: str) -> JsonValue:
     raise ValueError(_UNAVAILABLE)
 
 
-def _read_spec(descriptor: int) -> WorkerSpec:
+def _read_payload(descriptor: int) -> bytes:
     """Read one private FD under a total deadline, closed schema and byte cap."""
     try:
         info = os.fstat(descriptor)
@@ -379,8 +453,16 @@ def _read_spec(descriptor: int) -> WorkerSpec:
             object_pairs_hook=_unique_spec_object,
             parse_constant=_no_spec_constant,
         )
-        return WorkerSpec.model_validate_json(payload, strict=True)
+        return bytes(payload)
     except Exception:
+        raise WorkerUnavailableError(_UNAVAILABLE) from None
+
+
+def _read_launch(descriptor: int) -> _WorkerLaunch:
+    """Validate the closed private launch envelope before selecting a home."""
+    try:
+        return _WorkerLaunch.model_validate_json(_read_payload(descriptor), strict=True)
+    except ValueError:
         raise WorkerUnavailableError(_UNAVAILABLE) from None
 
 
@@ -394,18 +476,20 @@ def main() -> int:
     parser.add_argument("--spec-fd", type=int, required=True)
     parser.add_argument("--lock-fd", type=int, required=True)
     parser.add_argument("--owner-fd", type=int, required=True)
+    parser.add_argument("--lifetime-fd", type=int, required=True)
     parser.add_argument("--generation", required=True)
     try:
         args, extra = parser.parse_known_args()
         if (
             not sys.flags.isolated
             or extra
-            or min(args.spec_fd, args.lock_fd, args.owner_fd) < 3
-            or len({args.spec_fd, args.lock_fd, args.owner_fd}) != 3
+            or min(args.spec_fd, args.lock_fd, args.owner_fd, args.lifetime_fd) < 3
+            or len({args.spec_fd, args.lock_fd, args.owner_fd, args.lifetime_fd}) != 4
         ):
             return 1
         try:
-            spec = _read_spec(args.spec_fd)
+            launch = _read_launch(args.spec_fd)
+            spec = launch.spec
         finally:
             os.close(args.spec_fd)
         os.chdir(spec.deployment.state_dir)
@@ -422,6 +506,8 @@ def main() -> int:
                 generation=args.generation,
                 lock_fd=args.lock_fd,
                 owner_fd=args.owner_fd,
+                launch=launch,
+                lifetime_fd=args.lifetime_fd,
             )
 
         asyncio.run(run())

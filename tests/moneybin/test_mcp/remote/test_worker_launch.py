@@ -18,7 +18,6 @@ from typing import Any
 
 import pytest
 
-from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.processes import OwnedProcess, OwnedProcessError
 from moneybin.mcp.remote.session import ChildPlan, SessionGuardian, SessionGuardianError
 from moneybin.mcp.remote.worker import WorkerSpec
@@ -26,8 +25,11 @@ from moneybin.mcp.remote.worker_launch import (
     WorkerLaunchError,
     prepare_worker_backend,
 )
-from moneybin.services.remote_access.models import ProfileDeployment
 from moneybin.services.remote_access.supervisor import ProfileOwnership
+from tests.moneybin.test_services.test_remote_launch_gate import (
+    launch_owner,
+    permit_for,
+)
 
 
 @pytest.fixture
@@ -42,24 +44,11 @@ def owner_pipe() -> Iterator[tuple[int, int]]:
 
 
 def spec_for(owner: ProfileOwnership, *, redirects: int = 1) -> WorkerSpec:
-    deployment = ProfileDeployment(
-        profile_id="synthetic-worker-launch",
-        resource_url="https://mcp.example.test/mcp",
-        identity_issuer="https://id.example.test",
-        owner_subject="synthetic-owner",
-        state_dir=owner.state_dir,
-    )
+    launch = permit_for(owner)
     return WorkerSpec(
-        deployment=deployment,
-        config=RemoteMCPConfig(
-            enabled=True,
-            resource_url=deployment.resource_url,
-            identity_issuer=deployment.identity_issuer,
-            owner_subject=deployment.owner_subject,
-            state_dir=deployment.state_dir,
-            upstream_client_id="synthetic-client",
-        ),
-        database_path=owner.state_dir / "never-opened.duckdb",
+        deployment=launch.deployment,
+        config=launch.settings.mcp.remote,
+        database_path=launch.settings.database.path,
         approved_redirect_uris=tuple(
             f"https://client.example.test/{index}/" + "x" * 1700
             for index in range(redirects)
@@ -80,9 +69,13 @@ def assert_closed(descriptors: tuple[int, ...]) -> None:
 def test_plan_uses_isolated_worker_exact_descriptors_and_no_prefill(
     tmp_path: Path, owner_pipe: tuple[int, int]
 ) -> None:
-    with ProfileOwnership(tmp_path / "remote") as owner:
+    with launch_owner(tmp_path / "remote") as owner:
         with prepare_worker_backend(
-            owner, spec_for(owner), owner_fd=owner_pipe[0], healthy=healthy_noop
+            owner,
+            spec_for(owner),
+            launch=permit_for(owner),
+            owner_fd=owner_pipe[0],
+            healthy=healthy_noop,
         ) as plan:
             assert plan.executable == Path(sys.executable)
             assert plan.arguments[:3] == ("-I", "-m", "moneybin.mcp.remote.worker")
@@ -91,14 +84,16 @@ def test_plan_uses_isolated_worker_exact_descriptors_and_no_prefill(
                 "--spec-fd",
                 "--lock-fd",
                 "--owner-fd",
+                "--lifetime-fd",
                 "--generation",
             }
             assert options["--generation"] == owner.generation
             descriptors = tuple(
-                int(options[name]) for name in ("--spec-fd", "--lock-fd", "--owner-fd")
+                int(options[name])
+                for name in ("--spec-fd", "--lock-fd", "--owner-fd", "--lifetime-fd")
             )
             assert plan.pass_fds == descriptors
-            assert len(set(descriptors)) == 3
+            assert len(set(descriptors)) == 4
             assert all(descriptor >= 3 for descriptor in descriptors)
             assert owner_pipe[0] not in descriptors
             assert stat.S_ISFIFO(os.fstat(descriptors[0]).st_mode)
@@ -127,7 +122,7 @@ def test_invalid_handoff_refuses_before_allocating_pipe(
     monkeypatch: pytest.MonkeyPatch,
     invalid: str,
 ) -> None:
-    with ProfileOwnership(tmp_path / "remote") as owner:
+    with launch_owner(tmp_path / "remote") as owner:
         spec = spec_for(owner, redirects=20 if invalid == "overlimit" else 1)
         if invalid == "wrong-owner":
             spec = spec.model_copy(
@@ -152,7 +147,11 @@ def test_invalid_handoff_refuses_before_allocating_pipe(
         try:
             with pytest.raises(WorkerLaunchError):
                 with prepare_worker_backend(
-                    owner, spec, owner_fd=descriptor, healthy=healthy_noop
+                    owner,
+                    spec,
+                    launch=permit_for(owner),
+                    owner_fd=descriptor,
+                    healthy=healthy_noop,
                 ):
                     pytest.fail("Invalid handoff accepted")
         finally:
@@ -164,17 +163,18 @@ def test_invalid_handoff_refuses_before_allocating_pipe(
 _READER = r"""
 import argparse,json,os,stat,time
 from pathlib import Path
-from moneybin.mcp.remote.worker import _read_spec
+from moneybin.mcp.remote.worker import _read_launch
 from moneybin.mcp.remote.owner_liveness import OwnerLiveness,OwnerLivenessError
 from moneybin.services.remote_access.supervisor import ProfileOwnership
 parser=argparse.ArgumentParser()
-for name in ('spec-fd','lock-fd','owner-fd'): parser.add_argument('--'+name,type=int)
+for name in ('spec-fd','lock-fd','owner-fd','lifetime-fd'): parser.add_argument('--'+name,type=int)
 parser.add_argument('--generation')
 args=parser.parse_args()
 time.sleep(.1)
-spec=_read_spec(args.spec_fd)
+launch=_read_launch(args.spec_fd)
+spec=launch.spec
 os.close(args.spec_fd)
-owner=ProfileOwnership.borrow(spec.deployment.state_dir,generation=args.generation,lock_fd=args.lock_fd)
+owner=ProfileOwnership.borrow(spec.deployment.state_dir,generation=args.generation,lock_fd=args.lock_fd,profile_dir=launch.moneybin_home/"profiles"/spec.deployment.profile_id,lifetime_fd=args.lifetime_fd)
 lock=os.fstat(args.lock_fd)
 copies=0
 for fd in range(3,128):
@@ -221,7 +221,7 @@ async def test_large_spec_reaches_synthetic_child_with_eof_and_lock_continuity(
         return original_write(descriptor, payload[:511])
 
     monkeypatch.setattr(os, "write", partial_write)
-    with ProfileOwnership(tmp_path / "remote") as owner:
+    with launch_owner(tmp_path / "remote") as owner:
         spec = spec_for(owner, redirects=16)
         assert len(spec.model_dump_json().encode()) > 27000
 
@@ -229,7 +229,11 @@ async def test_large_spec_reaches_synthetic_child_with_eof_and_lock_continuity(
             await wait_ready(owner, child)
 
         with prepare_worker_backend(
-            owner, spec, owner_fd=owner_pipe[0], healthy=healthy
+            owner,
+            spec,
+            launch=permit_for(owner),
+            owner_fd=owner_pipe[0],
+            healthy=healthy,
         ) as plan:
             selected = synthetic_plan(plan)
             child = OwnedProcess.launch(
@@ -264,7 +268,7 @@ async def test_large_spec_reaches_synthetic_child_with_eof_and_lock_continuity(
 def test_pipe_allocation_failure_closes_partial_duplicate_set(
     tmp_path: Path, owner_pipe: tuple[int, int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with ProfileOwnership(tmp_path / "remote") as owner:
+    with launch_owner(tmp_path / "remote") as owner:
         duplicates: list[int] = []
         original_dup = os.dup
 
@@ -280,10 +284,14 @@ def test_pipe_allocation_failure_closes_partial_duplicate_set(
         monkeypatch.setattr(os, "pipe", unavailable_pipe)
         with pytest.raises(WorkerLaunchError):
             with prepare_worker_backend(
-                owner, spec_for(owner), owner_fd=owner_pipe[0], healthy=healthy_noop
+                owner,
+                spec_for(owner),
+                launch=permit_for(owner),
+                owner_fd=owner_pipe[0],
+                healthy=healthy_noop,
             ):
                 pytest.fail("Allocation failure accepted")
-        assert len(duplicates) == 2
+        assert len(duplicates) == 5
         assert_closed(tuple(duplicates))
         os.fstat(owner_pipe[0])
 
@@ -291,7 +299,8 @@ def test_pipe_allocation_failure_closes_partial_duplicate_set(
 async def test_existing_guardian_failure_reaps_child_and_adapter_does_not_reclose_fds(
     tmp_path: Path, owner_pipe: tuple[int, int]
 ) -> None:
-    owner = ProfileOwnership(tmp_path / "remote")
+    owner_context = launch_owner(tmp_path / "remote")
+    owner = owner_context.__enter__()
     root_reader, root_writer = os.pipe()
     from moneybin.mcp.remote.owner_liveness import OwnerHeartbeatWriter
 
@@ -308,10 +317,15 @@ async def test_existing_guardian_failure_reaps_child_and_adapter_does_not_reclos
     reused: list[int] = []
     try:
         with prepare_worker_backend(
-            owner, spec_for(owner), owner_fd=owner_pipe[0], healthy=fail
+            owner,
+            spec_for(owner),
+            launch=permit_for(owner),
+            owner_fd=owner_pipe[0],
+            healthy=fail,
         ) as plan:
             guardian = SessionGuardian(
                 owner=owner,
+                spec=spec_for(owner),
                 companions=(),
                 backend=synthetic_plan(plan),
                 ingress=synthetic_plan(plan),
@@ -321,7 +335,7 @@ async def test_existing_guardian_failure_reaps_child_and_adapter_does_not_reclos
                 probe_timeout=5,
             )
             with pytest.raises(SessionGuardianError):
-                await guardian.start()
+                await guardian.start(permit_for(owner))
             assert all(child.process.poll() is not None for child in guardian.children)
             assert not owner.runtime_dir.exists()
             assert_closed(plan.pass_fds)
@@ -333,16 +347,21 @@ async def test_existing_guardian_failure_reaps_child_and_adapter_does_not_reclos
             os.close(descriptor)
         root_heartbeat.close()
         owner.close()
+        owner_context.__exit__(None, None, None)
 
 
 def test_exec_failure_leaves_only_caller_owned_pipe(
     tmp_path: Path, owner_pipe: tuple[int, int]
 ) -> None:
-    with ProfileOwnership(tmp_path / "remote") as owner:
+    with launch_owner(tmp_path / "remote") as owner:
         inherited: tuple[int, ...] = ()
         with pytest.raises(OwnedProcessError):
             with prepare_worker_backend(
-                owner, spec_for(owner), owner_fd=owner_pipe[0], healthy=healthy_noop
+                owner,
+                spec_for(owner),
+                launch=permit_for(owner),
+                owner_fd=owner_pipe[0],
+                healthy=healthy_noop,
             ) as plan:
                 inherited = plan.pass_fds
                 OwnedProcess.launch(
@@ -360,7 +379,7 @@ def test_exec_failure_leaves_only_caller_owned_pipe(
 async def test_cancelled_feed_closes_pipe_and_unregisters_writer(
     tmp_path: Path, owner_pipe: tuple[int, int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with ProfileOwnership(tmp_path / "remote") as owner:
+    with launch_owner(tmp_path / "remote") as owner:
         writes: list[int] = []
 
         def blocked_write(descriptor: int, payload: Any) -> int:
@@ -368,7 +387,11 @@ async def test_cancelled_feed_closes_pipe_and_unregisters_writer(
             raise BlockingIOError
 
         with prepare_worker_backend(
-            owner, spec_for(owner), owner_fd=owner_pipe[0], healthy=healthy_noop
+            owner,
+            spec_for(owner),
+            launch=permit_for(owner),
+            owner_fd=owner_pipe[0],
+            healthy=healthy_noop,
         ) as plan:
             selected = synthetic_plan(plan, script="import time; time.sleep(30)")
             child = OwnedProcess.launch(
@@ -400,3 +423,94 @@ async def test_cancelled_feed_closes_pipe_and_unregisters_writer(
                 running.cancel()
                 await asyncio.gather(running, return_exceptions=True)
                 child.stop(timeout=0.2)
+
+
+def test_worker_handoff_requires_same_active_permit_before_descriptors(
+    tmp_path: Path, owner_pipe: tuple[int, int]
+) -> None:
+    from moneybin.services.remote_access.launch_gate import ProfileLaunchError
+    from tests.moneybin.test_services.test_remote_launch_gate import (
+        launch_owner,
+        permit_for,
+    )
+
+    with launch_owner(tmp_path / "fenced") as owner:
+        spec = spec_for(owner)
+        with pytest.raises(TypeError):
+            with prepare_worker_backend(
+                owner, spec, owner_fd=owner_pipe[0], healthy=healthy_noop
+            ):  # pyright: ignore[reportCallIssue]  # intentional omitted startup permit
+                pytest.fail("Unguarded handoff admitted")
+        launch = permit_for(owner)
+        launch.end_startup()
+        with pytest.raises(ProfileLaunchError):
+            with prepare_worker_backend(
+                owner, spec, launch=launch, owner_fd=owner_pipe[0], healthy=healthy_noop
+            ):
+                pytest.fail("Expired handoff admitted")
+
+
+@pytest.mark.parametrize("source", ["yaml", "dotenv", "nested", "json"])
+async def test_private_worker_handoff_pins_selected_home_and_positive_env_without_secrets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    owner_pipe: tuple[int, int],
+    source: str,
+) -> None:
+    from moneybin.services.remote_access.launch_gate import profile_launch
+    from tests.moneybin.test_services.test_remote_launch_gate import saved_profile
+
+    home = tmp_path / "selected-home"
+    profile, deployment, config, database = saved_profile(
+        home, tmp_path / "remote", enabled=True if source == "yaml" else None
+    )
+    saved_profile(
+        tmp_path / "wrong-default-home", tmp_path / "wrong-remote", enabled=False
+    )
+    monkeypatch.setenv("MONEYBIN_HOME", str(home))
+    monkeypatch.setenv("UNRELATED_SECRET", "never-propagate")
+    if source == "nested":
+        monkeypatch.setenv("MONEYBIN_MCP__REMOTE__ENABLED", "true")
+    elif source == "json":
+        monkeypatch.setenv("MONEYBIN_MCP", '{"remote":{"enabled":true}}')
+    elif source == "dotenv":
+        (home / f".env.{profile}").write_text("MONEYBIN_MCP__REMOTE__ENABLED=true\n")
+    spec = WorkerSpec(
+        deployment=deployment,
+        config=config,
+        database_path=database,
+        approved_redirect_uris=("https://client.example.test/callback",),
+    )
+    script = """import json,os,time
+from pathlib import Path
+from moneybin.mcp.remote.worker import _read_launch
+launch=_read_launch(int(__import__('sys').argv[2]))
+Path('ready.json').write_text(json.dumps({'home':str(launch.moneybin_home),'positive':launch.enabled_from_process_env,'payload':launch.model_dump_json(),'secret':os.environ.get('UNRELATED_SECRET')}))
+time.sleep(30)
+"""
+    with profile_launch(profile, deployment, config, database) as launch:
+
+        async def healthy(child: OwnedProcess) -> None:
+            await wait_ready(launch.owner, child)
+
+        with prepare_worker_backend(
+            launch.owner, spec, launch=launch, owner_fd=owner_pipe[0], healthy=healthy
+        ) as plan:
+            selected = synthetic_plan(plan, script=script)
+            assert dict(plan.environment) == {}
+            child = OwnedProcess.launch(
+                launch.owner,
+                selected.executable,
+                selected.arguments,
+                environment=selected.environment,
+                pass_fds=selected.pass_fds,
+            )
+            try:
+                await selected.healthy(child)
+                report = json.loads((deployment.state_dir / "ready.json").read_text())
+                assert report["home"] == str(home.resolve())
+                assert report["positive"] is (source in {"nested", "json"})
+                assert report["secret"] is None
+                assert "never-propagate" not in report["payload"]
+            finally:
+                child.stop(timeout=0.1)

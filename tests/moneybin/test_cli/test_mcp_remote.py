@@ -24,6 +24,9 @@ runner = CliRunner()
 def operator(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> Iterator[dict[str, Any]]:
+    home = tmp_path / "home"
+    (home / "profiles" / "synthetic").mkdir(parents=True, mode=0o700)
+    monkeypatch.setenv("MONEYBIN_HOME", str(home))
     remote = RemoteMCPConfig(
         enabled=False,
         resource_url="https://remote.example/mcp",

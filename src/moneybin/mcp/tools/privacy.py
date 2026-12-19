@@ -502,7 +502,9 @@ async def _withdraw_remote_consent(
     """Obtain owner approval outside the DB before profile-wide withdrawal."""
     settings = get_settings()
     remote = settings.mcp.remote
-    if "mcp-data-sharing" not in categories or all(
+    if "mcp-data-sharing" not in categories:
+        return None
+    if all(
         value is None
         for value in (
             remote.resource_url,
@@ -511,6 +513,7 @@ async def _withdraw_remote_consent(
             remote.state_dir,
         )
     ):
+        await withdraw_remote_access(settings.profile, remote)
         return None
     normalized = sorted(category.strip() for category in categories)
     if not normalized or len(set(normalized)) != len(normalized):

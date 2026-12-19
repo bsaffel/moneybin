@@ -380,10 +380,14 @@ def test_selected_remote_profile_cannot_be_bypassed_by_other_secret_profile(
 
 def test_default_database_cli_import_does_not_require_remote_extras(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import subprocess  # noqa: S404  # isolated import-only synthetic child
     import sys
 
+    isolated_home = tmp_path / "new-home"
+    isolated_home.mkdir(mode=0o700)
+    monkeypatch.setenv("MONEYBIN_HOME", str(isolated_home))
     script = """import importlib.abc
 import sys
 class BlockRemote(importlib.abc.MetaPathFinder):
@@ -456,3 +460,207 @@ def test_nested_service_cannot_drop_the_held_deployment(
                 settings=unconfigured, database_path=configured.database.path
             ):
                 pytest.fail("nested service dropped held deployment")
+
+
+@pytest.mark.parametrize("cleared", [False, True])
+def test_lifetime_owner_blocks_mutation_after_binding_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleared: bool
+) -> None:
+    monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
+    profile = tmp_path / "profiles" / "alpha"
+    profile.mkdir(parents=True, mode=0o700)
+    settings = settings_for(tmp_path, RemoteMCPConfig(stop_grace_seconds=0.05))
+    if not cleared:
+        remote = RemoteMCPConfig(
+            stop_grace_seconds=0.05,
+            resource_url="https://resource.example.test/mcp",
+            identity_issuer="https://identity.example.test",
+            owner_subject="synthetic-owner",
+            state_dir=profile / "state-b",
+        )
+        settings = settings_for(tmp_path, remote)
+        from moneybin.services.remote_access.models import ProfileDeployment
+
+        deployment = ProfileDeployment(
+            profile_id="alpha",
+            **remote.model_dump(
+                include={
+                    "resource_url",
+                    "identity_issuer",
+                    "owner_subject",
+                    "state_dir",
+                }
+            ),
+        )
+        secrets = MemorySecrets()
+
+        async def initialize() -> None:
+            with ProfileOwnership(deployment.state_dir) as owner:
+                store = await RemoteStateStore.initialize(
+                    deployment,
+                    secrets,
+                    max_size_bytes=remote.max_auth_storage_bytes,
+                    ownership=owner,
+                )
+                await store.close()
+
+        asyncio.run(initialize())
+        monkeypatch.setattr(SecretStore, "for_remote", Mock(return_value=secrets))
+        monkeypatch.setattr(
+            RemoteOperatorClient, "stop", AsyncMock(return_value={"stopping": True})
+        )
+    with ProfileOwnership(profile / "state-a", profile_dir=profile):
+        with pytest.raises(quiescence.RemoteQuiescenceError):
+            with quiescence.quiesce_remote_mutation(
+                settings=settings, database_path=settings.database.path
+            ):
+                pytest.fail("financial mutation reached with a live profile owner")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_lifetime_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
+    (tmp_path / "profiles").mkdir(parents=True, mode=0o700, exist_ok=True)
+
+
+def test_registered_local_profile_fence_needs_no_optional_remote_imports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess  # noqa: S404  # isolated synthetic import boundary
+    import sys
+
+    home = tmp_path / "registered-home"
+    profile = home / "profiles" / "synthetic"
+    profile.mkdir(parents=True, mode=0o700)
+    (profile / "config.yaml").write_text("mcp: {}\n")
+    monkeypatch.setenv("MONEYBIN_HOME", str(home))
+    script = """import importlib.abc
+import sys
+class BlockOptionalRemote(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.startswith(('moneybin.mcp.remote.', 'moneybin.services.remote_access.')) and fullname not in ('moneybin.services.remote_access.quiescence', 'moneybin.services.remote_access.supervisor'):
+            raise ImportError('optional remote dependency imported: ' + fullname)
+sys.meta_path.insert(0, BlockOptionalRemote())
+from moneybin.cli.commands.db import db_lock
+from moneybin.config import MoneyBinSettings
+from moneybin.services.remote_access import quiescence
+from moneybin.services.remote_access.supervisor import ProfileLifetimeFence, ProfileOwnershipError
+settings = MoneyBinSettings(profile='synthetic')
+quiescence.get_settings = lambda: settings
+@quiescence.guard_database_mutation
+def mutation():
+    try:
+        with ProfileLifetimeFence(settings.profile_dir):
+            raise AssertionError('mutation did not retain lifetime fence')
+    except ProfileOwnershipError:
+        return 'protected'
+assert mutation() == 'protected'
+import moneybin.secrets
+class MemorySecrets:
+    deleted = False
+    def delete_key(self, name):
+        self.deleted = True
+financial = MemorySecrets()
+moneybin.secrets.SecretStore = lambda: financial
+db_lock()
+assert financial.deleted
+"""
+    result = subprocess.run(  # noqa: S603  # fixed child script without shell
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=10
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.asyncio
+async def test_copied_mutation_context_cannot_reuse_an_expired_empty_guard(
+    tmp_path: Path,
+) -> None:
+    from moneybin.services.remote_access.supervisor import ProfileLifetimeFence
+
+    settings = settings_for(tmp_path, RemoteMCPConfig(stop_grace_seconds=0.05))
+    release_child = asyncio.Event()
+
+    async def child() -> None:
+        await release_child.wait()
+        with pytest.raises(quiescence.RemoteQuiescenceError):
+            with quiescence.quiesce_remote_mutation(
+                settings=settings, database_path=settings.database.path
+            ):
+                pytest.fail("expired inherited guard bypassed the live profile owner")
+
+    with quiescence.quiesce_remote_mutation(
+        settings=settings, database_path=settings.database.path
+    ):
+        task = asyncio.create_task(child())
+    with ProfileLifetimeFence(settings.profile_dir):
+        release_child.set()
+        await asyncio.wait_for(task, timeout=1)
+
+
+def test_empty_guard_keeps_true_synchronous_nesting_protected(tmp_path: Path) -> None:
+    from moneybin.services.remote_access.supervisor import ProfileLifetimeFence
+
+    settings = settings_for(tmp_path, RemoteMCPConfig(stop_grace_seconds=0.05))
+    with quiescence.quiesce_remote_mutation(
+        settings=settings, database_path=settings.database.path
+    ):
+        with quiescence.quiesce_remote_mutation(
+            settings=settings, database_path=settings.database.path
+        ):
+            with pytest.raises(ProfileOwnershipError):
+                ProfileLifetimeFence(settings.profile_dir)
+        with pytest.raises(ProfileOwnershipError):
+            ProfileLifetimeFence(settings.profile_dir)
+    with ProfileLifetimeFence(settings.profile_dir):
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("execution", ["task", "thread"])
+async def test_copied_active_context_cannot_borrow_another_execution_guard(
+    tmp_path: Path, execution: str
+) -> None:
+    settings = settings_for(tmp_path, RemoteMCPConfig(stop_grace_seconds=0.05))
+
+    def child_mutation() -> None:
+        with pytest.raises(quiescence.RemoteQuiescenceError):
+            with quiescence.quiesce_remote_mutation(
+                settings=settings, database_path=settings.database.path
+            ):
+                pytest.fail("another execution reused the active outer guard")
+
+    async def child_task() -> None:
+        child_mutation()
+
+    with quiescence.quiesce_remote_mutation(
+        settings=settings, database_path=settings.database.path
+    ):
+        if execution == "task":
+            await asyncio.wait_for(asyncio.create_task(child_task()), timeout=1)
+        else:
+            await asyncio.wait_for(asyncio.to_thread(child_mutation), timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_expired_copied_context_acquires_its_own_fresh_guard(
+    tmp_path: Path,
+) -> None:
+    from moneybin.services.remote_access.supervisor import ProfileLifetimeFence
+
+    settings = settings_for(tmp_path, RemoteMCPConfig(stop_grace_seconds=0.05))
+    release_child = asyncio.Event()
+
+    async def child() -> None:
+        await release_child.wait()
+        with quiescence.quiesce_remote_mutation(
+            settings=settings, database_path=settings.database.path
+        ):
+            with pytest.raises(ProfileOwnershipError):
+                ProfileLifetimeFence(settings.profile_dir)
+
+    with quiescence.quiesce_remote_mutation(
+        settings=settings, database_path=settings.database.path
+    ):
+        task = asyncio.create_task(child())
+    release_child.set()
+    await asyncio.wait_for(task, timeout=1)

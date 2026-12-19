@@ -67,21 +67,27 @@ def _unavailable() -> UserError:
     )
 
 
-def _operator() -> tuple[RemoteOperatorClient, MoneyBinSettings]:
-    # Optional remote dependencies and deployment configuration load only on execution.
-    from moneybin.config import MoneyBinSettings, get_current_profile
-    from moneybin.services.remote_access.control_client import RemoteOperatorClient
-    from moneybin.services.remote_access.models import ProfileDeployment
+def _selected_profile() -> str:
+    from moneybin.config import get_current_profile
     from moneybin.utils.user_config import get_default_profile, normalize_profile_name
 
     try:
-        try:
-            profile = get_current_profile(auto_resolve=False)
-        except RuntimeError:
-            profile = get_default_profile()
-        if not profile:
-            raise _unavailable()
-        profile = normalize_profile_name(profile)
+        profile = get_current_profile(auto_resolve=False)
+    except RuntimeError:
+        profile = get_default_profile()
+    if not profile:
+        raise _unavailable()
+    return normalize_profile_name(profile)
+
+
+def _operator() -> tuple[RemoteOperatorClient, MoneyBinSettings]:
+    # Optional remote dependencies and deployment configuration load only on execution.
+    from moneybin.config import MoneyBinSettings
+    from moneybin.services.remote_access.control_client import RemoteOperatorClient
+    from moneybin.services.remote_access.models import ProfileDeployment
+
+    try:
+        profile = _selected_profile()
         settings = MoneyBinSettings(profile=profile)
         remote = settings.mcp.remote
         if any(
@@ -118,14 +124,20 @@ def _request[T](request: Coroutine[Any, Any, T]) -> T:
 def _render(
     data: dict[str, JsonValue] | list[dict[str, JsonValue]],
     output: OutputFormat,
-    settings: MoneyBinSettings,
+    settings: MoneyBinSettings | None,
     *,
     json_fields: str | None = None,
     next_cursor: str | None = None,
     no_pager: bool = True,
 ) -> None:
     envelope = build_envelope(data=data, next_cursor=next_cursor)
-    policy = get_terminal_policy(settings=settings.cli, no_pager=no_pager)
+    if settings is None:
+        from moneybin.config import CLISettings
+
+        cli_settings = CLISettings()
+    else:
+        cli_settings = settings.cli
+    policy = get_terminal_policy(settings=cli_settings, no_pager=no_pager)
 
     def human(_: Any) -> None:
         records = data if isinstance(data, list) else [data]
@@ -271,6 +283,17 @@ def remote_lock(output: OutputFormat = output_option) -> None:
     with _control_errors(output):
         client, settings = _operator()
         _render(_request(client.lock()), output, settings)
+
+
+@app.command("disable")
+def remote_disable(output: OutputFormat = output_option) -> None:
+    """Stop this profile's deployment and keep remote access disabled on restart."""
+    with _control_errors(output):
+        from moneybin.services.remote_access.disable import disable_remote_access
+
+        profile = _selected_profile()
+        receipt = _request(disable_remote_access(profile))
+        _render(receipt.model_dump(mode="json"), output, None)
 
 
 @app.command("revoke")
