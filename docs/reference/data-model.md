@@ -154,7 +154,7 @@ Canonical accounts dimension. Grain: one row per `account_id`. A `VIEW` over the
 
 Logical grain key: `account_id`.
 
-The three staging views union into one set, then group on the canonical id — the `app.account_links` id when the source record is bound to one, its own source-native key when it is not. Each column is then merged across the group on its own, not taken wholesale from one winning row:
+The three staging views union into one set, then group on the canonical id from `app.account_links`. A source record with no accepted link is left out until it is linked; `moneybin system doctor` reports it with the command that restores it. Each column is then merged across the group on its own, not taken wholesale from one winning row:
 
 - **Structured bank fields** (`routing_number`, `institution_fid`, `last_four`, and the displayed `source_type` / `source_file`) — first non-null by source strength, then recency: `ARG_MIN` over `(source_rank, -EPOCH_US(extracted_at))`, with `ofx` = 0, `plaid` = 1, everything else 2.
 - **`institution_slug`** — resolved-first, then recency. A slug `seeds.institutions` resolved outranks raw text however recently the raw text arrived; ranking by recency alone would let one unregistered spelling in a later spreadsheet overwrite the canonical slug and stop the account matching itself on the next import.

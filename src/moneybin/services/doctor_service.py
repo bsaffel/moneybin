@@ -206,9 +206,10 @@ def _publishable_account_id(account_id: str) -> str:
     Two separate problems, one helper, because both are properties of the same
     untrusted value and splitting them invites fixing one surface only:
 
-    1. **Disclosure.** An unresolved account's ``account_id`` is its
-       source-native key (a real OFX ``<ACCTID>``), so digit runs are masked
-       by ``mask_embedded_account_number``.
+    1. **Disclosure.** In a profile not refreshed since staging began requiring
+       an account link, an ``account_id`` can be a source-native key (a real OFX
+       ``<ACCTID>``), so digit runs are masked by
+       ``mask_embedded_account_number``.
     2. **Injection.** That key is imported-file content, and it is interpolated
        into a backtick-quoted ``moneybin accounts links run`` suggestion that
        reaches CLI stdout and the MCP response verbatim. A backtick would close

@@ -244,8 +244,8 @@ glance before being pasted into an issue.
 replays them. Every audit read masks a copy (`AuditEvent.masked`): critical columns
 by the target table's classes, then the digit-shape floor on what remains,
 including `context_json`. The floor skips numeric amounts, FX rates, and ids MoneyBin mints,
-so a digit-heavy record id stays usable. Account ids stay floored because an
-unresolved account carries its source-native key there; `target_id` is floored only
+so a digit-heavy record id stays usable. Account ids stay floored because a
+row written before staging required an account link can hold the source-native key there; `target_id` is floored only
 for account-keyed and unknown tables. `sql_query` cannot mask JSON per column, so
 it whole-masks both image columns. `moneybin db query` remains the operator bypass.
 

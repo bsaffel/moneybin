@@ -1750,9 +1750,8 @@ def _refuse_contradicted_bindings(
         # Masked for the reason _pinned_native_key's refusal is, and one more:
         # `existing` is not even caller input. The caller never typed it, so
         # echoing it verbatim discloses an id they had not seen — and neither id
-        # is guaranteed to be a minted surrogate, because
-        # stg_tabular__transactions falls back to the source-native key when
-        # nothing resolves. Masked, not dropped: the caller still has to learn
+        # is guaranteed to be a minted surrogate: a link written before staging
+        # required one can still point at a source-native key. Masked, not dropped: the caller still has to learn
         # which account to bind to instead.
         masked_existing = _mask_caller_keys([existing])
         raise ValueError(
