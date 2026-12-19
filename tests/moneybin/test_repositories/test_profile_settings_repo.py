@@ -12,13 +12,10 @@ from moneybin.database import Database
 from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 from moneybin.services.mutation_context import operation
 from moneybin.services.undo_service import UndoService
-from moneybin.sql.migrations.V044__create_app_profile_settings import migrate
-from tests.moneybin.migration_helpers import run_migration
 
 
 @pytest.fixture()
 def repo(db: Database) -> ProfileSettingsRepo:
-    run_migration(db, migrate)
     return ProfileSettingsRepo(db)
 
 
