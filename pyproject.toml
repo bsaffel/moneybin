@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 # Documentation: https://packaging.python.org/en/latest/specifications/core-metadata/
-name = "moneybin"
+name = "moneybin-finance"
 version = "0.1.0"
 description = "Local-first, AI-native personal finance data platform built on DuckDB, SQLMesh, and MCP."
 readme = "README.md"
@@ -58,7 +58,7 @@ dependencies = [
     "sqlglot>=30.8.0",
     # Database and data manipulation
     "duckdb>=1.5.5",
-    "polars>=2.0.0",
+    "polars>=2.2.0",
     "pyarrow>=25.0.1",
     # API integrations
     "ofxparse>=0.21",
@@ -107,12 +107,12 @@ dependencies = [
     "cryptography>=50.0.1",
     "pygments>=2.21.0",
     "pyjwt>=2.15.1",
-    "joserfc>=1.7.6",
+    "joserfc>=1.8.0",
     "pillow>=13.0.0",
     "anyio>=4.15.1",
     "soupsieve>=4.1.3",
     "starlette>=1.10.0",
-    "certifi>=2026.10.19",
+    "certifi>=2026.11.20",
     # Secret management and key derivation
     "keyring>=25.7.0",
     "argon2-cffi>=25.1.0",
@@ -139,7 +139,7 @@ dependencies = [
     # Used instead of stdlib `re` because stdlib has no `timeout=` parameter.
     # The `regex` package's timeout= enforces a wall-clock bound per match,
     # preventing ReDoS against untrusted document text. (Req 9b dynamic bound)
-    "regex>=2026.9.10",
+    "regex>=2026.12.2",
     # Direct runtime dependency: db kill uses Process identity guards to refuse
     # PID reuse between its confirmed preview and SIGTERM.
     "psutil>=7.2.2",
@@ -163,7 +163,7 @@ include = ["moneybin*"]
 
 [tool.setuptools.package-data]
 # Every file the runtime loads from disk rather than imports. Without these a
-# `pip install moneybin` cannot create a profile, migrate a schema, run a
+# `pip install moneybin-finance` cannot create a profile, migrate a schema, run a
 # transform, or generate demo data.
 #
 # These MUST be in-package globs. A pattern that escapes the package directory
@@ -188,6 +188,7 @@ moneybin = [
     "sql/schema/comment_plans.json",
     "sql/migrations/*.sql",
     "sql/migrations/*.py",
+    "sql/migrations/alpha_baseline.json",
     "sqlmesh/config.py",
     "sqlmesh/external_models.yaml",
     "sqlmesh/macros/*.py",
