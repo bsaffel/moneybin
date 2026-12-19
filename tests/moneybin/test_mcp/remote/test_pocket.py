@@ -276,6 +276,39 @@ async def test_no_credentials_refuses_enrollment_completion(backend: Backend) ->
             await client.verify_owner_credentials(_spec())
 
 
+async def test_verify_only_owner_and_client_never_create(backend: Backend) -> None:
+    backend.users[OWNER] = _owner()
+    backend.clients[CLIENT] = _client()
+    async with _provisioner(backend) as client:
+        owner = await client.verify_owner(_spec())
+        application = await client.verify_oidc_client(CLIENT, callback_url=CALLBACK)
+    assert owner.owner_id == OWNER
+    assert application.client_id == CLIENT
+    assert application.created_now is False
+    assert application.created_secret is None
+    assert [(m, p) for m, p, _, _ in backend.requests] == [
+        ("GET", f"/api/users/{OWNER}"),
+        ("GET", "/api/signup/setup"),
+        ("GET", f"/api/oidc/clients/{CLIENT}"),
+    ]
+
+
+@pytest.mark.parametrize("missing", ["owner", "client"])
+async def test_verify_only_missing_identity_never_creates(
+    backend: Backend, missing: str
+) -> None:
+    from moneybin.services.remote_access.pocket import PocketProvisioningError
+
+    async with _provisioner(backend) as client:
+        with pytest.raises(PocketProvisioningError):
+            if missing == "owner":
+                await client.verify_owner(_spec())
+            else:
+                await client.verify_oidc_client(CLIENT, callback_url=CALLBACK)
+    assert len(backend.requests) == 1
+    assert backend.requests[0][0] == "GET"
+
+
 async def test_client_creation_and_existing_receipt_never_reveal_secret(
     backend: Backend,
 ) -> None:
@@ -287,6 +320,8 @@ async def test_client_creation_and_existing_receipt_never_reveal_secret(
         assert VALUE not in created.model_dump_json()
         existing = await client.ensure_oidc_client(CLIENT, callback_url=CALLBACK)
         assert existing.created_secret is None
+        assert created.created_now is True
+        assert existing.created_now is False
     assert (
         len([
             m

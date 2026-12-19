@@ -100,6 +100,7 @@ class PocketClientReceipt(_Receipt):
 
     client_id: str
     callback_url: str
+    created_now: bool = False
     created_secret: PocketClientSecret | None = None
 
 
@@ -285,6 +286,15 @@ class PocketProvisioner:
                 raise PocketProvisioningError(_ERROR)
             return PocketOwnerReceipt(owner_id=spec.owner_id)
 
+    async def verify_owner(self, spec: PocketOwnerSpec) -> PocketOwnerReceipt:
+        """Read the exact owner and closed setup without creating either."""
+        async with self._operation():
+            await self._read_owner(spec)
+            status = await self._request("GET", "/api/signup/setup", expected=404)
+            if _object(status).get("code") != "setup_not_available":
+                raise PocketProvisioningError(_ERROR)
+            return PocketOwnerReceipt(owner_id=spec.owner_id)
+
     async def mint_enrollment_token(self, spec: PocketOwnerSpec) -> SecretStr:
         """Mint five-minute one-time login material; this is not a revocation API."""
         async with self._operation():
@@ -362,6 +372,7 @@ class PocketProvisioner:
                 "GET", f"/api/oidc/clients/{client_id}", missing_code="not_found"
             )
             created_secret = None
+            created_now = data is None
             if data is None:
                 created = _object(
                     await self._request(
@@ -379,8 +390,19 @@ class PocketProvisioner:
             return PocketClientReceipt(
                 client_id=client_id,
                 callback_url=callback_url,
+                created_now=created_now,
                 created_secret=created_secret,
             )
+
+    async def verify_oidc_client(
+        self, client_id: str, *, callback_url: str
+    ) -> PocketClientReceipt:
+        """Read the exact client policy without creating a client or secret."""
+        async with self._operation():
+            policy = self._client_policy(client_id, callback_url)
+            data = await self._request("GET", f"/api/oidc/clients/{client_id}")
+            self._verify_client(data, policy)
+            return PocketClientReceipt(client_id=client_id, callback_url=callback_url)
 
     async def list_client_secrets(
         self, client_id: str
