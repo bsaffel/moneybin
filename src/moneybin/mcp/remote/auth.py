@@ -48,10 +48,10 @@ from moneybin.mcp.remote.transactions import (
 )
 from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.secrets import (
-    REMOTE_MCP_OIDC_CLIENT_SECRET,
     REMOTE_MCP_SIGNING_KEY,
     SecretStore,
 )
+from moneybin.services.remote_access.credentials import load_remote_oidc_credential
 from moneybin.services.remote_access.models import (
     CONNECTION_PAGE_MAX_ITEMS,
     ConnectionPage,
@@ -636,7 +636,12 @@ async def create_remote_auth(
             pass
         if loopback:
             raise ValueError("Public HTTPS client callbacks are required")
-    client_secret = deployment.get_secret(secrets, REMOTE_MCP_OIDC_CLIENT_SECRET)
+    credential = load_remote_oidc_credential(
+        secrets,
+        profile=deployment.profile_id,
+        expected_client_id=config.upstream_client_id,
+    )
+    client_secret = credential.secret.get_secret_value()
     signing_key = deployment.get_secret(secrets, REMOTE_MCP_SIGNING_KEY)
     if not client_secret or not signing_key:
         raise ValueError("Explicit remote authentication secrets are required")

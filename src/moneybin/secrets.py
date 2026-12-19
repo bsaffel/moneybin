@@ -130,6 +130,19 @@ class SecretStore:
 
     def get_remote_key(self, name: RemoteSecretName, *, profile: str) -> str:
         """Require the exact remote profile namespace before accessing a key."""
+        self._validate_remote_namespace(name, profile=profile)
+        return self.get_key(name)
+
+    def set_remote_key(
+        self, name: RemoteSecretName, value: str, *, profile: str
+    ) -> None:
+        """Require the exact remote namespace before a single secure-store write."""
+        self._validate_remote_namespace(name, profile=profile)
+        self.set_key(name, value)
+
+    def _validate_remote_namespace(
+        self, name: RemoteSecretName, *, profile: str
+    ) -> None:
         if (
             self.profile != profile
             or self._service != f"{_SERVICE_PREFIX}-{profile}"
@@ -144,7 +157,6 @@ class SecretStore:
             REMOTE_MCP_AUTHORITY_ANCHOR_KEY,
         }:
             raise ValueError("Unknown remote secret reference")
-        return self.get_key(name)
 
     @classmethod
     def for_sync(cls, profile_id: str | None) -> "SecretStore":

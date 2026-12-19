@@ -22,6 +22,7 @@ import time_machine
 from fastmcp import FastMCP
 from joserfc import jwt
 from joserfc.jwk import RSAKey
+from pydantic import SecretStr
 
 from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.auth import (
@@ -34,10 +35,15 @@ from moneybin.mcp.remote.metadata import BoundedMetadataClient
 from moneybin.mcp.remote.protocol_guard import ExactResourceGuard
 from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.privacy.taxonomy import DataClass
-from moneybin.secrets import REMOTE_MCP_OIDC_CLIENT_SECRET
+from moneybin.services.remote_access.credentials import (
+    RemoteOIDCCredential,
+    save_remote_oidc_credential,
+)
 from moneybin.services.remote_access.models import GrantApproval, ProfileDeployment
 from moneybin.services.remote_access.state import RemoteStateStore
 from tests.moneybin.test_mcp.remote.test_state import MemorySecrets, make_deployment
+
+FIXTURE_RECORD_ID = "11111111-1111-4111-8111-111111111111"
 
 _CALLBACK = "https://client.example.test/callback"
 _VERIFIER = "synthetic-downstream-verifier-" + "a" * 43
@@ -208,7 +214,15 @@ async def flow(
     deployment = make_deployment(tmp_path)
     config = RemoteMCPConfig(upstream_client_id="synthetic-upstream")
     store = MemorySecrets()
-    store.set_key(REMOTE_MCP_OIDC_CLIENT_SECRET, "synthetic-client-secret")
+    save_remote_oidc_credential(
+        store,
+        profile=deployment.profile_id,
+        credential=RemoteOIDCCredential(
+            client_id="synthetic-upstream",
+            secret_id=FIXTURE_RECORD_ID,
+            secret=SecretStr("synthetic-client-secret"),
+        ),
+    )
     state = await RemoteStateStore.initialize(
         deployment, store, max_size_bytes=config.max_auth_storage_bytes
     )

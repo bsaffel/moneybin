@@ -23,7 +23,7 @@ from joserfc import jwt
 from joserfc.jwk import RSAKey
 from mcp.server.auth.provider import TokenError
 from mcp.shared.auth import OAuthClientInformationFull
-from pydantic import AnyUrl
+from pydantic import AnyUrl, SecretStr
 
 from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.authority import RemoteAuthority
@@ -31,9 +31,15 @@ from moneybin.mcp.remote.metadata import BoundedMetadataClient
 from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.secrets import REMOTE_MCP_OIDC_CLIENT_SECRET
+from moneybin.services.remote_access.credentials import (
+    RemoteOIDCCredential,
+    save_remote_oidc_credential,
+)
 from moneybin.services.remote_access.models import GrantApproval
 from moneybin.services.remote_access.state import RemoteStateStore
 from tests.moneybin.test_mcp.remote.test_state import MemorySecrets, make_deployment
+
+FIXTURE_RECORD_ID = "11111111-1111-4111-8111-111111111111"
 
 CALLBACK = "https://client.example.test/callback"
 
@@ -44,7 +50,15 @@ async def harness(tmp_path: Path) -> AsyncGenerator[tuple[Any, ...]]:
 
     deployment = make_deployment(tmp_path)
     secret_store = MemorySecrets()
-    secret_store.set_key(REMOTE_MCP_OIDC_CLIENT_SECRET, "synthetic-client-secret")
+    save_remote_oidc_credential(
+        secret_store,
+        profile=deployment.profile_id,
+        credential=RemoteOIDCCredential(
+            client_id="upstream-app",
+            secret_id=FIXTURE_RECORD_ID,
+            secret=SecretStr("synthetic-client-secret"),
+        ),
+    )
     config = RemoteMCPConfig(upstream_client_id="upstream-app")
     state = await RemoteStateStore.initialize(
         deployment, secret_store, max_size_bytes=config.max_auth_storage_bytes
@@ -865,3 +879,49 @@ async def test_upstream_operation_has_total_deadline_and_closes_on_failure(
                 )
     assert asyncio.get_running_loop().time() - started < 0.5
     assert transport.closed
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "legacy-secret-sentinel",
+        '{"version":1,"client_id":"other-client","secret_id":"11111111-1111-4111-8111-111111111111","secret":"private-secret-sentinel"}',
+        '{"version":2,"client_id":"upstream-app","secret_id":"11111111-1111-4111-8111-111111111111","secret":"private-secret-sentinel"}',
+    ],
+)
+async def test_factory_refuses_unbound_credentials_before_provider_io(
+    tmp_path: Path, stored: str
+) -> None:
+    from moneybin.mcp.remote.auth import create_remote_auth
+
+    deployment = make_deployment(tmp_path)
+    secrets = MemorySecrets()
+    config = RemoteMCPConfig(upstream_client_id="upstream-app")
+    state = await RemoteStateStore.initialize(
+        deployment, secrets, max_size_bytes=config.max_auth_storage_bytes
+    )
+    secrets.set_key(REMOTE_MCP_OIDC_CLIENT_SECRET, stored)
+
+    def unexpected(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError("Provider IO happened before credential validation")
+
+    metadata = BoundedMetadataClient(
+        allowed_urls=[deployment.identity_issuer + "/.well-known/openid-configuration"],
+        config=config,
+        transport=httpx2.MockTransport(unexpected),
+    )
+    try:
+        with pytest.raises(ValueError, match="credential") as error:
+            await create_remote_auth(
+                deployment,
+                config,
+                secrets,
+                state,
+                RemoteAuthority(state, config),
+                approved_redirect_uris=(CALLBACK,),
+                metadata_client=metadata,
+            )
+        assert "sentinel" not in str(error.value)
+    finally:
+        await metadata.aclose()
+        await state.close()

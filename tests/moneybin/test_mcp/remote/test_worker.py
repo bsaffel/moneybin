@@ -127,6 +127,8 @@ from moneybin.config import DatabaseConfig, MCPConfig, MoneyBinSettings, RemoteM
 from moneybin.services.remote_access.control import StatusRequest, StopRequest, UnlockRequest, request_control
 from moneybin.services.remote_access.models import ProfileDeployment
 from moneybin.mcp.remote.owner_liveness import OwnerHeartbeatWriter
+from pydantic import SecretStr
+from moneybin.services.remote_access.credentials import RemoteOIDCCredential, save_remote_oidc_credential
 from moneybin.services.remote_access.state import RemoteStateStore
 from moneybin.services.remote_access.supervisor import ProfileOwnership
 from moneybin.mcp.remote.worker import WorkerSpec, run_worker
@@ -197,7 +199,12 @@ async def main():
         mcp=MCPConfig(remote=config),
     )
     secrets = MemorySecrets(profile)
-    secrets.set_key(REMOTE_MCP_OIDC_CLIENT_SECRET, "synthetic-secret-seed")
+    save_remote_oidc_credential(
+        secrets, profile=profile, credential=RemoteOIDCCredential(
+            client_id="synthetic-client", secret_id="11111111-1111-4111-8111-111111111111",
+            secret=SecretStr("synthetic-secret-seed"),
+        ),
+    )
     verify_calls = []
     def verify(path, secret_store):
         assert path == spec.database_path and secret_store is secrets

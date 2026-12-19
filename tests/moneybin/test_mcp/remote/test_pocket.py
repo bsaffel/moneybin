@@ -453,14 +453,29 @@ async def test_explicit_caller_remote_store_persists_returned_secret(
     async with _provisioner(backend) as client:
         receipt = await client.ensure_oidc_client(CLIENT, callback_url=CALLBACK)
         assert receipt.created_secret is not None
-        store.set_key(
-            REMOTE_MCP_OIDC_CLIENT_SECRET,
-            receipt.created_secret.secret.get_secret_value(),
+        from moneybin.services.remote_access.credentials import (
+            RemoteOIDCCredential,
+            load_remote_oidc_credential,
+            save_remote_oidc_credential,
         )
-    assert (
-        store.get_remote_key(REMOTE_MCP_OIDC_CLIENT_SECRET, profile="synthetic")
-        == VALUE
+
+        save_remote_oidc_credential(
+            store,
+            profile="synthetic",
+            credential=RemoteOIDCCredential(
+                client_id=CLIENT,
+                secret_id=receipt.created_secret.secret_id,
+                secret=receipt.created_secret.secret,
+            ),
+        )
+    stored = load_remote_oidc_credential(
+        store,
+        profile="synthetic",
+        expected_client_id=CLIENT,
     )
+    assert stored.secret.get_secret_value() == VALUE
+    assert stored.secret_id == receipt.created_secret.secret_id
+
     assert list(store.values) == [REMOTE_MCP_OIDC_CLIENT_SECRET]
 
 
