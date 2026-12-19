@@ -14,6 +14,16 @@ from moneybin.migrations import Migration
 runner = CliRunner()
 
 
+@pytest.fixture(autouse=True)
+def _baseline_supported():  # pyright: ignore[reportUnusedFunction]  # pytest autouse
+    """These tests mock the database, so the catalog read is stubbed too."""
+    with patch(
+        "moneybin.cli.commands.migrate.check_baseline_support",
+        return_value="fresh-baseline",
+    ):
+        yield
+
+
 def _pager_policy(*, no_pager: bool = False) -> TerminalPolicy:
     """Make a synthetic terminal small enough that complete reads page.
 

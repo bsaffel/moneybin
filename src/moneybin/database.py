@@ -34,6 +34,7 @@ from typing import Any, Literal
 
 import duckdb
 
+from moneybin import DISTRIBUTION_NAME
 from moneybin.db_lock._types import CheckpointReason, OperationType
 
 # SQLMesh resolves MAX_FORK_WORKERS at import via os.sched_getaffinity, which
@@ -730,6 +731,7 @@ class Database:
                 )
                 self._conn.execute(f"USE {_DATABASE_ALIAS}")
                 self._check_temporal_contract(allow_empty=False)
+                self._check_baseline_support()
                 if remote_request:
                     self._check_remote_readiness()
                 stack.pop_all()
@@ -743,7 +745,8 @@ class Database:
         # ahead of write_lock for the get_database() path, but direct
         # Database() construction (tests, embedded callers) reaches here
         # without it. Keep both — exist_ok=True makes the second a no-op.
-        db_path.parent.mkdir(parents=False, exist_ok=True)
+        if not remote_request:
+            db_path.parent.mkdir(parents=False, exist_ok=True)
 
         is_new = not db_path.exists()
 
@@ -769,6 +772,9 @@ class Database:
                 )
                 == "empty"
             )
+            # Before init_schemas: an unsupported database must stay unmodified.
+            if not fresh_contract:
+                self._check_baseline_support()
 
             if remote_request:
                 self._check_remote_readiness()
@@ -809,7 +815,11 @@ class Database:
                 MigrationRunner,
                 get_current_versions,
                 record_version,
+                stamp_alpha_baseline,
             )
+
+            if fresh_contract:
+                stamp_alpha_baseline(self)
 
             skip_upgrade = no_auto_upgrade
             if skip_upgrade is None:
@@ -824,12 +834,17 @@ class Database:
             # the only trigger — so a DB opened pre-V003 stayed pre-V003
             # forever if the version hadn't moved between releases. Any
             # unapplied migration (or a version mismatch) drives the runner.
-            current_pkg_version = importlib.metadata.version("moneybin")
+            current_pkg_version = importlib.metadata.version(DISTRIBUTION_NAME)
             stored_versions = get_current_versions(self)
             stored_pkg_version = stored_versions.get("moneybin")
             runner = MigrationRunner(self)
             pending = runner.pending()
-            needs_upgrade = bool(pending) or stored_pkg_version != current_pkg_version
+            # pending() hides a failed row with unchanged code; apply_all reports it.
+            needs_upgrade = (
+                bool(pending)
+                or runner.has_failed_rows()
+                or stored_pkg_version != current_pkg_version
+            )
 
             if skip_upgrade:
                 # A never-before-opened database (stored_pkg_version is None)
@@ -963,21 +978,28 @@ class Database:
         )
         try:
             versions = get_current_versions(self)
-            if versions.get("moneybin") != importlib.metadata.version("moneybin"):
+            if versions.get("moneybin") != importlib.metadata.version(
+                DISTRIBUTION_NAME
+            ):
                 raise DatabaseUpgradeRequiredError(message)
             rows = self.execute(
-                f"""SELECT version, checksum, success, content_hash
+                f"""SELECT version, filename, checksum, success, content_hash
                 FROM {SCHEMA_MIGRATIONS.full_name}"""  # noqa: S608  # TableRef constant
             ).fetchall()
         except duckdb.Error as e:
             raise DatabaseUpgradeRequiredError(message) from e
 
         applied = {row[0]: row[1:] for row in rows}
-        migrations = discover_migrations()
-        if not migrations:
+        if any(row[3] is not True for row in rows):
             raise DatabaseUpgradeRequiredError(message)
+        migrations = discover_migrations()
         for migration in migrations:
-            expected = (migration.checksum, True, short_hash(migration.content))
+            expected = (
+                migration.filename,
+                migration.checksum,
+                True,
+                short_hash(migration.content),
+            )
             if applied.get(migration.version) != expected:
                 raise DatabaseUpgradeRequiredError(message)
 
@@ -988,7 +1010,15 @@ class Database:
             inspect_temporal_contract,
         )
 
-        contract = inspect_temporal_contract(self.conn)
+        try:
+            contract = inspect_temporal_contract(self.conn)
+        except OSError as e:
+            if not has_publication_authority():
+                raise
+            raise DatabaseUpgradeRequiredError(
+                "Remote database access requires locally installed migration "
+                "support. Run local database maintenance before retrying."
+            ) from e
         if contract != "utc" and not (allow_empty and contract == "empty"):
             raise UTCUpgradeRequiredError(
                 "This profile requires UTC compatibility before MoneyBin "
@@ -997,6 +1027,12 @@ class Database:
                 "ordinary migrations cannot safely infer them."
             )
         return contract
+
+    def _check_baseline_support(self) -> None:
+        """Refuse history the absorbed baseline can't vouch for."""
+        from moneybin.migrations import check_baseline_support
+
+        check_baseline_support(self)
 
     def _check_permissions(self, db_path: Path) -> None:
         """Warn if database file has overly permissive permissions.
@@ -1686,7 +1722,8 @@ def _open_write_locked(
     # parents=False preserves the invariant that the profile root already
     # exists (created by ProfileService.create): we create only the leaf
     # profile directory, never a deleted tree.
-    db_path.parent.mkdir(parents=False, exist_ok=True)
+    if not has_publication_authority():
+        db_path.parent.mkdir(parents=False, exist_ok=True)
 
     # Write path: enter the write_lock context manager into an ExitStack and
     # stash stack.close on the returned Database. The lock outlives this
@@ -1770,9 +1807,10 @@ def _read_only_ladder_is_behind(db: "Database") -> bool:
         stored_pkg_version = get_current_versions(db).get("moneybin")
         if stored_pkg_version is None:
             return False
-        if stored_pkg_version != importlib.metadata.version("moneybin"):
+        if stored_pkg_version != importlib.metadata.version(DISTRIBUTION_NAME):
             return True
-        return bool(MigrationRunner(db).pending())
+        runner = MigrationRunner(db)
+        return bool(runner.pending()) or runner.has_failed_rows()
     except duckdb.Error:
         return True
 

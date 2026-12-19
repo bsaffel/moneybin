@@ -1,10 +1,8 @@
 """The SQL blank test means exactly what Python's ``str.strip()`` means.
 
-Five sites carry the same character class: the two staging models that null
-a blank category out on import, and V054, V055 and V056, which backfill the
-same rule onto stored splits, merchant defaults, the categorizations a blank
-merchant default produced, and the canonical ``category_id`` references that
-outlive all three snapshots. They exist because ``validate_category_text``
+Two staging models carry the same character class to null a blank category out
+on import; a future migration backfilling the rule would join them. They exist
+because ``validate_category_text``
 refuses a blank on the write path using ``str.strip()`` — if the SQL class and
 ``str.strip()`` disagree on any character, a value the validator calls blank
 survives import as a non-NULL category and stays hidden from
@@ -41,8 +39,7 @@ import pytest
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 #: The character class each site uses to decide "entirely whitespace". Matches
-#: the staging models' REGEXP_REPLACE anchor and the migrations' _BLANK
-#: constant alike.
+#: the staging models' REGEXP_REPLACE anchor.
 _CLASS_IN_SOURCE = re.compile(r"(\[\\p\{Z\}[^\]]*\])")
 
 #: Where a copy of the rule can legitimately live.
@@ -56,7 +53,7 @@ _SEARCH_ROOTS = (
 #: this PR was in review and had to be remembered into the list by hand — so
 #: the sites are discovered by the class they carry, and a new copy is covered
 #: the moment it is written.
-_KNOWN_SITE_COUNT = 5
+_KNOWN_SITE_COUNT = 2
 
 
 def _discover_sites() -> tuple[Path, ...]:

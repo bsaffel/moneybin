@@ -77,7 +77,7 @@ Concretely:
 - **Orchestration sits one layer above services.** `src/moneybin/orchestration/` holds pipelines that compose several services into one operation — today, the `refresh` cascade. An orchestrator imports services; a service does not import an orchestrator. `tests/moneybin/test_architecture/test_orchestration_layering.py` enforces that direction and enumerates every upward import that predates the package, whether written at a module top or deferred into a method body.
 - **`moneybin-sync` is reached only via the sync client** (`src/moneybin/connectors/sync_client.py`) when `moneybin sync *` commands or `sync_*` MCP tools fire. File-based imports (OFX, CSV, PDF) and inbox watch never touch the network.
 - **The categorization service** runs from three callers: the orchestrator during `refresh` (best-effort, after SQLMesh apply), the `transactions categorize *` CLI commands, and the `transactions_categorize_*` MCP tools.
-- **The migration runner** runs at process startup (inside `Database.__init__`, gated by `no_auto_upgrade`) and as a manual command (`db migrate apply`). Every process that opens the database checks the migration log first.
+- **The migration runner** runs at process startup (inside `Database.__init__`, gated by `no_auto_upgrade`) and as a manual command (`db migrate apply`). Every process that opens the database checks the migration log first, and refuses a database that did not reach the V082 baseline.
 
 ## What's running when
 

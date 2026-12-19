@@ -2113,6 +2113,32 @@ class TestDbRestoreCommand:
         assert not (tmp_path / "backups").exists()
         assert "Database was replaced" not in result.output
 
+    def test_restore_refuses_pre_baseline_backup_with_recovery(
+        self,
+        runner: CliRunner,
+        mocker: Any,
+        tmp_path: Path,
+        mock_secret_store: MagicMock,
+    ) -> None:
+        from moneybin.database import Database
+
+        destination, source = _encrypted_restore_fixture(tmp_path, mock_secret_store)
+        _make_settings_mock(destination, mocker)
+        mocker.patch("moneybin.secrets.SecretStore", return_value=mock_secret_store)
+        with Database(
+            source,
+            secret_store=mock_secret_store,
+            read_only=False,
+            no_auto_upgrade=True,
+        ) as db:
+            db.execute("DELETE FROM app.schema_migrations")
+        original = destination.read_bytes()
+        result = runner.invoke(app, ["restore", "--from", str(source), "--yes"])
+        assert result.exit_code == 1
+        assert destination.read_bytes() == original
+        assert "Restore refused before replacement" in result.output
+        assert "fresh profile" in result.output
+
     def test_restore_copy_failure_does_not_claim_replacement(
         self,
         runner: CliRunner,

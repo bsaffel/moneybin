@@ -301,29 +301,29 @@ The full treatment (malware, AI-vendor data flow, the forgotten-passphrase trap)
 
 MoneyBin applies schema migrations automatically on first open after a package update. You don't normally invoke the migration system; the power-user commands are there when you want to.
 
-`db migrate status` reports applied, pending, and drift state; `db migrate apply` runs what is pending, and `--dry-run` previews it. The flags are in the [`db` CLI reference](../reference/cli/db.md). Status on a current profile:
+`db migrate status` reports applied, pending, and drift state; `db migrate apply` runs what is pending, and `--dry-run` previews it. The flags are in the [`db` CLI reference](../reference/cli/db.md). Status on a new profile:
 
 ```console
 $ uv run moneybin db migrate status
 Migration status
-Applied migrations: 65
-Pending migrations: 0
-Version moneybin:   0.1.0
-Version sqlmesh:    0.236.2
-┏━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ id   ┃ applied at                 ┃ name                                                         ┃
-┡━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ V002 │ 2026-09-27 11:53:54.393900 │ V002__backfill_gold_keys.sql (success), 2ms                  │
-│ V007 │ 2026-09-27 11:53:54.409043 │ V007__transaction_curation.py (success), 2ms                 │
-│ V017 │ 2026-09-27 11:53:54.433083 │ V017__drop_w2_forms.sql (success), 0ms                       │
-│ V064 │ 2026-09-27 11:53:54.505368 │ V064__drop_ofx_institutions.py (success), 0ms                │
-└──────┴────────────────────────────┴──────────────────────────────────────────────────────────────┘
+Baseline:             V082 (fresh-baseline)
+Applied migrations:   1
+Pending migrations:   0
+Version moneybin:     0.1.0
+Version sqlmesh:      0.236.3
+Version utc_contract: 2
+┏━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ id   ┃ applied at                             ┃ name                                ┃
+┡━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ V082 │ 2026-10-31 03:38:22.401611+00:00 [UTC] │ V082__alpha_baseline (success), 0ms │
+└──────┴────────────────────────────────────────┴─────────────────────────────────────┘
 ```
 
-61 of the 65 table rows are cut; each has the same shape. The four shown are rows short enough to print on one line at 100 columns — a longer file name wraps onto a second line in the `name` column, and the timestamp is never split. Numbering is not contiguous — a purged migration leaves its number unused.
+A new profile records one baseline row. A profile that already reached V082 keeps its 79 rows and reports `absorbed-ladder`.
 
 Behavior:
 
+- **Baseline.** V001–V082 are absorbed into the schema files. A database that did not reach V082 is refused before any write, and the message names the revision that can bring a copy forward.
 - **Forward-only.** Migrations apply in version order; there is no down-migration. Recovery from a bad migration is "restore from backup, fix the code, re-apply".
 - **Atomic per step.** Each migration runs inside a transaction; a failure rolls back that step. Subsequent migrations don't run until the failure is resolved.
 - **Self-heal on body changes.** If a previously-failed migration's body has changed since the failure (e.g. you pulled a fix), the runner clears the stale failure row and retries automatically — no manual cleanup required.

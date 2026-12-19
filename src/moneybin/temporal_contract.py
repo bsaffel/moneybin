@@ -16,6 +16,7 @@ from pydantic import ConfigDict, PlainSerializer, TypeAdapter
 from pydantic.dataclasses import dataclass
 from sqlglot import expressions as exp
 
+from moneybin.migrations import load_alpha_baseline
 from moneybin.tables import (
     OFX_BALANCES,
     OFX_TRANSACTIONS,
@@ -100,7 +101,10 @@ def _utc_schema_complete(connection: duckdb.DuckDBPyConnection) -> bool:
         (OFX_BALANCES.schema, OFX_BALANCES.name, "statement_end_source_date"),
         (OFX_BALANCES.schema, OFX_BALANCES.name, "ledger_balance_source_date"),
     }
-    return not naive and _expected_instant_columns() <= aware and source_dates <= dates
+    # The baseline's set, not current DDL: a later migration adding an instant must
+    # get to run, and this gate executes first. The naive scan still covers it.
+    required = load_alpha_baseline().instant_columns
+    return not naive and required <= aware and source_dates <= dates
 
 
 def inspect_temporal_contract(

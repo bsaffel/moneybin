@@ -2,6 +2,18 @@
 
 Migration files that apply schema changes to MoneyBin's DuckDB database.
 
+## Alpha baseline
+
+V001–V082 were absorbed into `src/moneybin/sql/schema/` and removed from this
+directory. Their history stays in Git at the `source_revision` recorded in
+`alpha_baseline.json`, and that manifest records each absorbed filename and
+SHA-256. New migrations start at V083. Do not edit the manifest: it is the record
+that lets an upgraded database prove it reached the baseline.
+
+A post-baseline migration runs on fresh and upgraded databases alike. Update the
+schema file too, and write the migration so it no-ops when the schema file
+already made the change.
+
 ## Naming Convention
 
 ```

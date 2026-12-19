@@ -1,26 +1,7 @@
 """Sync operational recovery is durable, additive and privacy protected."""
 
-import importlib
-
 from moneybin.database import Database
 from moneybin.privacy.sql_query import execute_sql_query
-from tests.moneybin.migration_helpers import run_migration
-
-
-def test_sync_job_state_schema_matches_additive_migration(db: Database) -> None:
-    """Fresh and upgraded profiles must support the identical recovery phases."""
-    assert db.execute(
-        "SELECT count(*) FROM duckdb_tables() WHERE schema_name='app' AND table_name='sync_job_state'"
-    ).fetchone() == (1,), "durable sync recovery table is missing"
-    query = "SELECT column_name, data_type, is_nullable, column_default FROM duckdb_columns() WHERE schema_name='app' AND table_name='sync_job_state' ORDER BY column_index"
-    fresh = db.execute(query).fetchall()
-    db.execute("DROP TABLE app.sync_job_state")
-    migration = importlib.import_module(
-        "moneybin.sql.migrations.V080__add_sync_job_state"
-    )
-    run_migration(db, migration.migrate)
-    run_migration(db, migration.migrate)
-    assert db.execute(query).fetchall() == fresh
 
 
 def test_nested_job_evidence_is_whole_value_protected(db: Database) -> None:

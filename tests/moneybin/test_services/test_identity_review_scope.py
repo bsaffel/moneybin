@@ -2,7 +2,6 @@
 
 from datetime import date
 from decimal import Decimal
-from importlib import import_module
 
 import pytest
 
@@ -12,9 +11,6 @@ from moneybin.investments.cost_basis import compute_lot_id
 from moneybin.repositories.lot_selections_repo import LotSelectionsRepo
 from moneybin.services.account_links_service import AccountLinksService
 from moneybin.services.security_links_service import SecurityLinksService
-from tests.moneybin.db_helpers import create_core_dim_stub_views
-from tests.moneybin.migration_helpers import run_migration
-from tests.moneybin.test_migration_v061 import seed_legacy_manual_identity_schema
 from tests.moneybin.test_services.test_account_identity_selections import (
     seed_account_selections,
 )
@@ -112,47 +108,6 @@ def test_security_merge_scopes_missing_lot_to_its_disposal(
         assert db.execute("SELECT COUNT(*) FROM app.audit_log").fetchone() == audit
 
 
-@pytest.mark.parametrize("identity", ["unrelated", "a", "b", None])
-def test_upgrade_scopes_missing_lot_to_its_disposal(
-    db: Database, identity: str | None
-) -> None:
-    seed_legacy_manual_identity_schema(db)
-    create_core_dim_stub_views(db)
-    db.execute("""INSERT INTO app.account_link_decisions
-        (decision_id, provisional_account_id, candidate_account_id, status,
-         decided_by, decided_at)
-        VALUES ('historical_merge', 'a', 'b', 'accepted', 'user', CURRENT_TIMESTAMP)""")
-    add_dangling_selection(db, identity)
-    raw = db.execute(
-        "SELECT * FROM raw.manual_investment_transactions ORDER BY 1"
-    ).fetchall()
-    links = db.execute("SELECT * FROM app.security_links ORDER BY link_id").fetchall()
-    selections = db.execute("SELECT * FROM app.lot_selections ORDER BY 1, 2").fetchall()
-    migration = import_module("moneybin.sql.migrations.V061__immutable_manual_identity")
-    if identity == "unrelated":
-        run_migration(db, migration.migrate)
-        constraints = db.execute("""SELECT constraint_text FROM duckdb_constraints()
-            WHERE schema_name = 'app' AND table_name = 'security_links'""").fetchall()
-        assert any("manual_investment_transaction_id" in row[0] for row in constraints)
-    else:
-        with pytest.raises(RuntimeError, match="lot selection"):
-            run_migration(db, migration.migrate)
-    assert (
-        db.execute(
-            "SELECT * FROM raw.manual_investment_transactions ORDER BY 1"
-        ).fetchall()
-        == raw
-    )
-    assert (
-        db.execute("SELECT * FROM app.security_links ORDER BY link_id").fetchall()
-        == links
-    )
-    assert (
-        db.execute("SELECT * FROM app.lot_selections ORDER BY 1, 2").fetchall()
-        == selections
-    )
-
-
 @pytest.mark.parametrize("identity", ["unrelated", "a", "b"])
 def test_account_preview_checks_live_selection_scope(
     db: Database, identity: str
@@ -218,26 +173,3 @@ def test_security_preview_checks_live_selection_scope(
             SecurityLinksService(db).accept_impact(
                 merge_setup["decision_id"], into=merge_setup["survivor"]
             )
-
-
-@pytest.mark.parametrize("identity", ["unrelated", "a", "b"])
-def test_upgrade_checks_frozen_disposal_scope(db: Database, identity: str) -> None:
-    seed_legacy_manual_identity_schema(db)
-    create_core_dim_stub_views(db)
-    db.execute("""INSERT INTO app.account_link_decisions
-        (decision_id, provisional_account_id, candidate_account_id, status,
-         decided_by, decided_at)
-        VALUES ('historical_merge', 'a', 'b', 'accepted', 'user', CURRENT_TIMESTAMP)""")
-    add_dangling_selection(db, "unrelated")
-    db.execute(
-        """UPDATE raw.manual_investment_transactions
-        SET investment_transaction_id = 'dangling_sell', account_id = ?
-        WHERE source_transaction_id = 'two'""",
-        [identity],
-    )
-    migration = import_module("moneybin.sql.migrations.V061__immutable_manual_identity")
-    if identity == "unrelated":
-        run_migration(db, migration.migrate)
-    else:
-        with pytest.raises(RuntimeError, match="lot selection"):
-            run_migration(db, migration.migrate)

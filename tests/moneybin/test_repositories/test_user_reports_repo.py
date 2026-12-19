@@ -23,9 +23,7 @@ from moneybin.repositories.user_reports_repo import (
     mint_user_report_id,
 )
 from moneybin.services.undo_service import UndoService
-from moneybin.sql.migrations.V045__create_app_user_reports import migrate
 from moneybin.tables import USER_REPORTS
-from tests.moneybin.migration_helpers import run_migration
 from tests.moneybin.test_repositories.conftest import audit_rows_for, metric_for
 
 _UNKNOWN_SEMANTICS = ReportSemantics(
@@ -106,7 +104,6 @@ class _StubUUID:
 
 @pytest.fixture()
 def repo(db: Database) -> UserReportsRepo:
-    run_migration(db, migrate)
     return UserReportsRepo(db)
 
 
@@ -349,7 +346,6 @@ def test_a_deleted_report_is_restored_by_undo(
 
 def test_create_rolls_back_when_audit_raises(db: Database) -> None:
     """An unaudited saved report must not survive the transaction."""
-    run_migration(db, migrate)
     audit = MagicMock()
     audit.record_audit_event.side_effect = RuntimeError("simulated audit failure")
     repo = UserReportsRepo(db, audit=audit)

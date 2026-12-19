@@ -1,0 +1,1195 @@
+{
+  "version": 82,
+  "filename": "V082__alpha_baseline",
+  "source_revision": "65ea33199277bfa6078483b12c35772597819c7f",
+  "absorbed": [
+    {
+      "version": 1,
+      "filename": "V001__rename_ofx_transaction_id.py",
+      "sha256": "ef5c565f5826596119f390711c6813182ebf98cd12a69893f1fba0d6798b17fe"
+    },
+    {
+      "version": 2,
+      "filename": "V002__backfill_gold_keys.sql",
+      "sha256": "730c3cc83c481739359faaba4aafb700488b1769c626bc99938a122a6f31b577"
+    },
+    {
+      "version": 3,
+      "filename": "V003__ofx_import_batch_columns.py",
+      "sha256": "8330aed3a6328e9d6a8eec30e5c5721033b6306e623ce1dc46330376b88b148d"
+    },
+    {
+      "version": 6,
+      "filename": "V006__migrate_app_merchants_to_user_merchants.py",
+      "sha256": "1ee1da73f79c1c52f3838eb212a776fcc65658f29fea042c9274b029335cc173"
+    },
+    {
+      "version": 7,
+      "filename": "V007__transaction_curation.py",
+      "sha256": "9d10ae07527bc7aff8fdb4807f7957431b17212d84bf2c7a1375617699823d3d"
+    },
+    {
+      "version": 8,
+      "filename": "V008__user_merchants_exemplars.py",
+      "sha256": "ef04d92c6ca1246cd5da5afae6fec18b7b25b19b77d2c5101dd9ff20dfe16deb"
+    },
+    {
+      "version": 9,
+      "filename": "V009__purge_redundant_table_migrations.py",
+      "sha256": "d2a25d21186fc2e3c09d5507a64cbd67886949b0081e7b73bededd2db5cdffd0"
+    },
+    {
+      "version": 10,
+      "filename": "V010__add_updated_at_to_user_tables.py",
+      "sha256": "fd623304536e79c064bef565bd5364412adc393d20111dbb30d3809eb1d07ac8"
+    },
+    {
+      "version": 11,
+      "filename": "V011__add_updated_at_to_balance_assertions.py",
+      "sha256": "8e0439b101d9bc2943615a013931fca7fd5b334a8f5c74f0506c702b0956209a"
+    },
+    {
+      "version": 12,
+      "filename": "V012__drop_merchant_overrides.py",
+      "sha256": "e2000b60aa176fd7158dcf07a289d09c8850d6e411018e41e706bf1260f05db7"
+    },
+    {
+      "version": 13,
+      "filename": "V013__add_content_hash_to_schema_migrations.py",
+      "sha256": "b425ac150c2874f2a3306cdb6d7033769961cc344f3f9b1e44000d263f1d3251"
+    },
+    {
+      "version": 14,
+      "filename": "V014__add_category_id_columns.py",
+      "sha256": "779d1ef7cf27b0d571deba59fccba3891a856a6c5b654bbdb24fe34da8e5ee42"
+    },
+    {
+      "version": 15,
+      "filename": "V015__relax_user_categories_text_unique.py",
+      "sha256": "62dd87983b62e11d72f82fe0b871e58e3d3968578d870cdcb437a452c67fea2c"
+    },
+    {
+      "version": 16,
+      "filename": "V016__add_rule_id_to_proposed_rules.py",
+      "sha256": "a47c4d90b8e6a4bda1f30e11460932b0a9b45a7541c4f9eee985ab6e0174086b"
+    },
+    {
+      "version": 17,
+      "filename": "V017__drop_w2_forms.sql",
+      "sha256": "02d164caefb7016e4ab5fbbd1835005e900a3e7221d232738918fbdd1002a7ef"
+    },
+    {
+      "version": 18,
+      "filename": "V018__drop_rule_deactivations.py",
+      "sha256": "512171f1a548bb76ba857d0dda349067222ae190dee5bed1e01efac99dc70c76"
+    },
+    {
+      "version": 19,
+      "filename": "V019__add_deleted_from_source_at_to_tabular.py",
+      "sha256": "1b947e8ba34453121a61236baf78f2ff186bf694b889b282069551b5f99f0ad0"
+    },
+    {
+      "version": 20,
+      "filename": "V020__create_app_gsheet_connections.py",
+      "sha256": "be880b490f616b9146410c3854eafd8948e2d602a6f0c621fc3f5229f0d90256"
+    },
+    {
+      "version": 21,
+      "filename": "V021__create_raw_gsheet_seeds.py",
+      "sha256": "8c4ce6bc05f77c967e5d1217d0a9a7dfb731a4463ec6d4cdd3d34e6a6e5a22f1"
+    },
+    {
+      "version": 22,
+      "filename": "V022__create_app_ai_consent_grants.py",
+      "sha256": "155888ee6fab641ad4c1320aaa8ae3c44833987181a847edd4dafcd3988d666f"
+    },
+    {
+      "version": 23,
+      "filename": "V023__add_operation_id_to_audit_log.py",
+      "sha256": "f825c0a257c15a3bbb02281ace3707768226530bbc33c7f6b8fe9fb8309cade8"
+    },
+    {
+      "version": 24,
+      "filename": "V024__add_undo_columns_to_audit_log.py",
+      "sha256": "b4221193236dc3fef8fbc30869c2ccc9ba72eff5bc7a7fc4c6d344d1baf5fe5f"
+    },
+    {
+      "version": 25,
+      "filename": "V025__add_pdf_seeds.sql",
+      "sha256": "23404f0425da7ae0208d1a40527a4e51f594ad6b7644989697044a2741b16067"
+    },
+    {
+      "version": 26,
+      "filename": "V026__add_transaction_id_to_manual_transactions.py",
+      "sha256": "869dcd6b30bba38764a12a0ca7983df02e159285c6af8c2dbd36b3a6db86f2dd"
+    },
+    {
+      "version": 27,
+      "filename": "V027__add_app_pdf_formats.sql",
+      "sha256": "501c1f6fbbc3ad357fad2c46dd795e7d48188375544479f0fb6a3f0c7446e675"
+    },
+    {
+      "version": 28,
+      "filename": "V028__add_source_origin_to_ofx_accounts.py",
+      "sha256": "6289a078dfd0dc5d05fdaad8c727754207cccc6414e182d1e942cb390d841f16"
+    },
+    {
+      "version": 29,
+      "filename": "V029__add_source_origin_to_ofx_balances.py",
+      "sha256": "485b209fec8597b9961b5ad3d1c6531f466c94d8fdc0947ab28a112760fb0bec"
+    },
+    {
+      "version": 30,
+      "filename": "V030__add_plaid_transaction_fields.py",
+      "sha256": "c379ca3696b2a532da46274926d764d037be8132aaab7a03beb27bb516f2ba4f"
+    },
+    {
+      "version": 31,
+      "filename": "V031__create_merchant_link_tables.py",
+      "sha256": "3fc862c0e7fd2957124f899c31f454b1beb2989657346ae4df6a338749c693ee"
+    },
+    {
+      "version": 32,
+      "filename": "V032__add_category_source_map_and_class.py",
+      "sha256": "1f2b23d25ada3816f4beb510d2d5c7f32920e5bfe037647eadd2ca2b36c70ea6"
+    },
+    {
+      "version": 33,
+      "filename": "V033__add_transaction_categories_source_type.py",
+      "sha256": "ac8322957938ed4ff6f4c49df2ee383c59d708b59d4797f05d6f2e4120452579"
+    },
+    {
+      "version": 34,
+      "filename": "V034__add_investment_tables.py",
+      "sha256": "67e6b8538cf99bb6f99b9f311db32d0b238370bfa0843a438d6aa8efcf4ca9d9"
+    },
+    {
+      "version": 35,
+      "filename": "V035__add_securities_created_by.py",
+      "sha256": "e87290c4e668b333af944dc9c4d79cb6428180055217ebc4a686c12fc8f30a10"
+    },
+    {
+      "version": 36,
+      "filename": "V036__rename_iso_currency_code_to_currency_code.py",
+      "sha256": "1f2f90d63a71713a96eda93369074978a10d4b487021f4a65618c13274450aa3"
+    },
+    {
+      "version": 37,
+      "filename": "V037__add_currency_code_to_ofx_tables.py",
+      "sha256": "d09e9e1d188febfe35d981620f32d34229609c782a2c939344794538894b56f2"
+    },
+    {
+      "version": 38,
+      "filename": "V038__add_iso_currency_code_to_plaid_balances.py",
+      "sha256": "08b2457e9a5c05fd2c7f0a386df729b175b125cd8de13354d210103e8a75f62e"
+    },
+    {
+      "version": 39,
+      "filename": "V039__create_categorization_decisions.py",
+      "sha256": "3fdf7d470a3ba2f04c027176ceca25895019448f118cd49ee01015a1ae01e5f2"
+    },
+    {
+      "version": 40,
+      "filename": "V040__create_import_previews.py",
+      "sha256": "540819ba12994ef60efd97f62c9d6916a35d19152fc62570793e595ba6ec4529"
+    },
+    {
+      "version": 41,
+      "filename": "V041__create_app_export_destinations.py",
+      "sha256": "cb34231f4b3a3ce4b200f77f33da27a348bb6070cff681bfea849c8b530e1d90"
+    },
+    {
+      "version": 42,
+      "filename": "V042__widen_security_link_ref_kinds.py",
+      "sha256": "19474cd83b2bb2c43e0a3305af18a6da556f0cfc9d83f8fda4255dbc3fe5bf26"
+    },
+    {
+      "version": 43,
+      "filename": "V043__create_app_security_price_overrides.py",
+      "sha256": "481fd67256d6f08ab64fff8fd689bb8e74f637cc27a120169e8a0e23b8559340"
+    },
+    {
+      "version": 44,
+      "filename": "V044__create_app_profile_settings.py",
+      "sha256": "0eba9dc45e2ee1a5f32d19114bc3f728fd30c52799f12cbf23228c278f6d7b5c"
+    },
+    {
+      "version": 45,
+      "filename": "V045__create_app_user_reports.py",
+      "sha256": "6265611e822cde39e139d1fb3f1754ac3dc37bf25c148f5c605a20e03f2d95e8"
+    },
+    {
+      "version": 46,
+      "filename": "V046__add_file_sha256_to_import_log.py",
+      "sha256": "6e6e08bb8f6b135a8a33e420aab93f07b0e5411c0497feabb2da91a5509611a7"
+    },
+    {
+      "version": 47,
+      "filename": "V047__add_fitid_repaired_to_ofx_transactions.py",
+      "sha256": "09abac628bc109782d296c6e29128d4182dae6d532203b1b6dff96a6768f7581"
+    },
+    {
+      "version": 48,
+      "filename": "V048__create_raw_exchange_rates.py",
+      "sha256": "4cd65fa38792bd0a4da51cd3b080c3e932ac69f69cbfaef95f31d38119cf09af"
+    },
+    {
+      "version": 49,
+      "filename": "V049__create_app_exchange_rate_overrides.py",
+      "sha256": "7685ed1555dca0824dae6b72307645be70f6fa811b9097c61a736a68f3840f70"
+    },
+    {
+      "version": 50,
+      "filename": "V050__add_plaid_account_identity_fields.py",
+      "sha256": "40d7c8af508681cd2b7ede10a06900bb980854e1a6f417f36e4dfd1a9592c559"
+    },
+    {
+      "version": 51,
+      "filename": "V051__add_display_names_to_account_link_decisions.sql",
+      "sha256": "688a9cf221ad962912915b499a6bebc614c6673ece7f52335b3b757c7a93cb91"
+    },
+    {
+      "version": 52,
+      "filename": "V052__add_account_label_to_tabular_accounts.py",
+      "sha256": "e65945494af9e9928270ee4b26a39665fdd5cc3c289c086f5a91c9f9e28205c6"
+    },
+    {
+      "version": 53,
+      "filename": "V053__drop_manual_investment_currency_default.py",
+      "sha256": "9c46d78457988a8c578f0d7866532676e8fc185d323ef265b20fd7d84a74987b"
+    },
+    {
+      "version": 54,
+      "filename": "V054__backfill_blank_split_categories.py",
+      "sha256": "659255218c0646eae56933412072566492b3b9e50a4c4e2ece7e3a9f091968d1"
+    },
+    {
+      "version": 55,
+      "filename": "V055__backfill_blank_merchant_categories.py",
+      "sha256": "0fd3efbb3d9da94dba7400314890c9b283414d0a67ef288047b502313fc29559"
+    },
+    {
+      "version": 56,
+      "filename": "V056__clear_blank_taxonomy_references.py",
+      "sha256": "c7dbe9736c7bef8053805ac5d9e8985c53687d1dc5c0b21aedb762f9caf93ce4"
+    },
+    {
+      "version": 57,
+      "filename": "V057__create_app_rule_conflicts.py",
+      "sha256": "7b6f4908b486378c053dd879c727856f018c65926dbacb0fe98f86d659939f1c"
+    },
+    {
+      "version": 58,
+      "filename": "V058__add_plaid_balance_wire_fields.py",
+      "sha256": "9a74ff353502c6ea5b68d2a66bd4a42336aea0f2f443cd56744c91c26ee55b91"
+    },
+    {
+      "version": 59,
+      "filename": "V059__add_currency_conversion_shape.py",
+      "sha256": "63bc9122400de4f7e4f06d03dbb4846aae56b1fea9325f5780bc159890150cf1"
+    },
+    {
+      "version": 60,
+      "filename": "V060__investment_observation_receipts.py",
+      "sha256": "e052be636cc44b75e834283eb4f322d08ca0e006964d1b9089fd251cbc4d409b"
+    },
+    {
+      "version": 61,
+      "filename": "V061__immutable_manual_identity.py",
+      "sha256": "3f6708fd3bb90dcaf9bedca549e4338110efcc0f4855c9e16311a83a4df0827c"
+    },
+    {
+      "version": 62,
+      "filename": "V062__add_profile_display_currency_targets.py",
+      "sha256": "3a8fa74cf68dd021aa4d6d66f7bc2017939e3c9199aa24d30661d90953b2618d"
+    },
+    {
+      "version": 63,
+      "filename": "V063__add_account_settings_archived_at.py",
+      "sha256": "b9228817c6836e5f64d125e9f323a6a4beafcff3d5e8788a9d17d1bf61861439"
+    },
+    {
+      "version": 64,
+      "filename": "V064__drop_ofx_institutions.py",
+      "sha256": "fa5e4ec3a07db5e2ed0d0db144b14361d1a2f6c818eaa963223cf8dddf48ca2a"
+    },
+    {
+      "version": 65,
+      "filename": "V065__investment_match_proposals.py",
+      "sha256": "235053383fadab216e03dc49bb637f0c31c0af6bc56e30ba5f2baff53a86edb1"
+    },
+    {
+      "version": 66,
+      "filename": "V066__move_import_log_to_app_schema.py",
+      "sha256": "29625c8d0642872013309392de78d9d3fe197046332a0b74bcd09003fe05d767"
+    },
+    {
+      "version": 67,
+      "filename": "V067__add_source_subcategory_code.py",
+      "sha256": "5f95b7513b0440b258b0810f0b7788268c0d7a94797bfae54f06bc6ccec63fe3"
+    },
+    {
+      "version": 68,
+      "filename": "V068__key_category_source_map_by_origin.py",
+      "sha256": "a13207e0fc54478e714febbdfabde6d418763b87da7ac58c8e3a0c86a47a946f"
+    },
+    {
+      "version": 69,
+      "filename": "V069__add_investment_source_type.py",
+      "sha256": "092fa28788bb1655f2d625f6971103a8b436aa139d7afe0a2b5325434129c60d"
+    },
+    {
+      "version": 70,
+      "filename": "V070__allow_ignored_category_source_mapping.py",
+      "sha256": "aafc0d7fac8005e02e9263482ab940918ffbd8096f5e3327072ca1b6015e0a85"
+    },
+    {
+      "version": 72,
+      "filename": "V072__create_raw_exchange_rate_currencies.py",
+      "sha256": "3b50ad520c2d6541e77f113834343a8e789040fbfeae608a6a2dfd21c687b81d"
+    },
+    {
+      "version": 73,
+      "filename": "V073__create_raw_exchange_rate_coverage.py",
+      "sha256": "e5ec2690e87412ae583fe7037765a7790a93c6a12779511faf2e4bbb501ddacb"
+    },
+    {
+      "version": 74,
+      "filename": "V074__add_archived_changed_at.py",
+      "sha256": "baaf89d882d3897fd15f4251587993c94c12f0d90965561cb538b3acc14aee38"
+    },
+    {
+      "version": 75,
+      "filename": "V075__add_ledger_setting_change_stamps.py",
+      "sha256": "f4984492c4785290595c8efb818a9a514ad2d97bdabbfef11bfac38581861f22"
+    },
+    {
+      "version": 76,
+      "filename": "V076__add_simplefin_raw.py",
+      "sha256": "ee358aaecc3849284a83d50fb23fb73e3921f1420e1a3e39574930cc86bdb9af"
+    },
+    {
+      "version": 77,
+      "filename": "V077__add_account_type_override.py",
+      "sha256": "4fd0b9f8601dbd0002200a9bbcfd318581c32612e7d924fe5f45460afd07ed9e"
+    },
+    {
+      "version": 78,
+      "filename": "V078__add_simplefin_account_label.py",
+      "sha256": "563fc68f1305d9cad7617c6183dfb9a1bfbab0306412775a5e155197aecb40e4"
+    },
+    {
+      "version": 79,
+      "filename": "V079__add_simplefin_institution_label.py",
+      "sha256": "b8d247268a4c8039d5a110dccb61062850e410dd12666307b826bd2294061753"
+    },
+    {
+      "version": 80,
+      "filename": "V080__add_sync_job_state.py",
+      "sha256": "59c930c1ef4533a3109711c13f615f81bd91068b57159d4c1c86c25d05ef7ea6"
+    },
+    {
+      "version": 81,
+      "filename": "V081__add_consent_recipient_kind.py",
+      "sha256": "8c9a5698309d90068a0e2393bd395e04d623b6908476ca47243b624a44afe2c2"
+    },
+    {
+      "version": 82,
+      "filename": "V082__investment_membership.py",
+      "sha256": "1429a8b7a7dad1c5bfe38e02b4e9d01f8d48c9ff031552ba8771da0569cf4222"
+    }
+  ],
+  "retired": [
+    {
+      "version": 71,
+      "filename": "V071__add_simplefin_institution_label.py"
+    }
+  ],
+  "instant_columns": [
+    [
+      "app",
+      "account_link_decisions",
+      "decided_at"
+    ],
+    [
+      "app",
+      "account_link_decisions",
+      "reversed_at"
+    ],
+    [
+      "app",
+      "account_links",
+      "decided_at"
+    ],
+    [
+      "app",
+      "account_links",
+      "reversed_at"
+    ],
+    [
+      "app",
+      "account_settings",
+      "account_subtype_changed_at"
+    ],
+    [
+      "app",
+      "account_settings",
+      "account_type_changed_at"
+    ],
+    [
+      "app",
+      "account_settings",
+      "archived_changed_at"
+    ],
+    [
+      "app",
+      "account_settings",
+      "currency_code_changed_at"
+    ],
+    [
+      "app",
+      "account_settings",
+      "default_cost_basis_method_changed_at"
+    ],
+    [
+      "app",
+      "account_settings",
+      "investment_source_type_changed_at"
+    ],
+    [
+      "app",
+      "account_settings",
+      "updated_at"
+    ],
+    [
+      "app",
+      "ai_consent_grants",
+      "granted_at"
+    ],
+    [
+      "app",
+      "ai_consent_grants",
+      "revoked_at"
+    ],
+    [
+      "app",
+      "audit_log",
+      "occurred_at"
+    ],
+    [
+      "app",
+      "balance_assertions",
+      "created_at"
+    ],
+    [
+      "app",
+      "balance_assertions",
+      "updated_at"
+    ],
+    [
+      "app",
+      "budgets",
+      "created_at"
+    ],
+    [
+      "app",
+      "budgets",
+      "updated_at"
+    ],
+    [
+      "app",
+      "categorization_decisions",
+      "decided_at"
+    ],
+    [
+      "app",
+      "categorization_decisions",
+      "proposed_at"
+    ],
+    [
+      "app",
+      "categorization_decisions",
+      "reversed_at"
+    ],
+    [
+      "app",
+      "categorization_rules",
+      "created_at"
+    ],
+    [
+      "app",
+      "categorization_rules",
+      "updated_at"
+    ],
+    [
+      "app",
+      "category_overrides",
+      "updated_at"
+    ],
+    [
+      "app",
+      "category_source_map",
+      "created_at"
+    ],
+    [
+      "app",
+      "category_source_map",
+      "updated_at"
+    ],
+    [
+      "app",
+      "exchange_rate_overrides",
+      "created_at"
+    ],
+    [
+      "app",
+      "exchange_rate_overrides",
+      "updated_at"
+    ],
+    [
+      "app",
+      "export_destinations",
+      "created_at"
+    ],
+    [
+      "app",
+      "export_destinations",
+      "updated_at"
+    ],
+    [
+      "app",
+      "gsheet_connections",
+      "created_at"
+    ],
+    [
+      "app",
+      "gsheet_connections",
+      "last_pull_at"
+    ],
+    [
+      "app",
+      "gsheet_connections",
+      "last_success_at"
+    ],
+    [
+      "app",
+      "gsheet_connections",
+      "updated_at"
+    ],
+    [
+      "app",
+      "import_log",
+      "completed_at"
+    ],
+    [
+      "app",
+      "import_log",
+      "reverted_at"
+    ],
+    [
+      "app",
+      "import_log",
+      "started_at"
+    ],
+    [
+      "app",
+      "import_previews",
+      "consumed_at"
+    ],
+    [
+      "app",
+      "import_previews",
+      "expires_at"
+    ],
+    [
+      "app",
+      "import_previews",
+      "issued_at"
+    ],
+    [
+      "app",
+      "import_previews",
+      "updated_at"
+    ],
+    [
+      "app",
+      "imports",
+      "updated_at"
+    ],
+    [
+      "app",
+      "investment_event_members",
+      "created_at"
+    ],
+    [
+      "app",
+      "investment_event_members",
+      "projection_changed_at"
+    ],
+    [
+      "app",
+      "investment_event_members",
+      "retired_at"
+    ],
+    [
+      "app",
+      "investment_match_decisions",
+      "accepted_at"
+    ],
+    [
+      "app",
+      "investment_match_decisions",
+      "created_at"
+    ],
+    [
+      "app",
+      "investment_match_decisions",
+      "decided_at"
+    ],
+    [
+      "app",
+      "investment_match_decisions",
+      "updated_at"
+    ],
+    [
+      "app",
+      "investment_match_field_resolutions",
+      "created_at"
+    ],
+    [
+      "app",
+      "investment_match_field_resolutions",
+      "retired_at"
+    ],
+    [
+      "app",
+      "lot_selections",
+      "created_at"
+    ],
+    [
+      "app",
+      "match_decisions",
+      "decided_at"
+    ],
+    [
+      "app",
+      "match_decisions",
+      "reversed_at"
+    ],
+    [
+      "app",
+      "merchant_link_decisions",
+      "decided_at"
+    ],
+    [
+      "app",
+      "merchant_link_decisions",
+      "reversed_at"
+    ],
+    [
+      "app",
+      "merchant_links",
+      "decided_at"
+    ],
+    [
+      "app",
+      "merchant_links",
+      "reversed_at"
+    ],
+    [
+      "app",
+      "metrics",
+      "recorded_at"
+    ],
+    [
+      "app",
+      "pdf_formats",
+      "created_at"
+    ],
+    [
+      "app",
+      "pdf_formats",
+      "last_used_at"
+    ],
+    [
+      "app",
+      "pdf_formats",
+      "updated_at"
+    ],
+    [
+      "app",
+      "profile_settings",
+      "updated_at"
+    ],
+    [
+      "app",
+      "proposed_rules",
+      "decided_at"
+    ],
+    [
+      "app",
+      "proposed_rules",
+      "proposed_at"
+    ],
+    [
+      "app",
+      "rule_conflicts",
+      "detected_at"
+    ],
+    [
+      "app",
+      "rule_conflicts",
+      "existing_rule_updated_at"
+    ],
+    [
+      "app",
+      "rule_conflicts",
+      "resolved_at"
+    ],
+    [
+      "app",
+      "schema_migrations",
+      "applied_at"
+    ],
+    [
+      "app",
+      "securities",
+      "created_at"
+    ],
+    [
+      "app",
+      "securities",
+      "updated_at"
+    ],
+    [
+      "app",
+      "security_link_decisions",
+      "decided_at"
+    ],
+    [
+      "app",
+      "security_link_decisions",
+      "reversed_at"
+    ],
+    [
+      "app",
+      "security_links",
+      "decided_at"
+    ],
+    [
+      "app",
+      "security_links",
+      "reversed_at"
+    ],
+    [
+      "app",
+      "security_price_overrides",
+      "created_at"
+    ],
+    [
+      "app",
+      "security_price_overrides",
+      "updated_at"
+    ],
+    [
+      "app",
+      "sync_job_state",
+      "acked_at"
+    ],
+    [
+      "app",
+      "sync_job_state",
+      "ingested_at"
+    ],
+    [
+      "app",
+      "sync_job_state",
+      "updated_at"
+    ],
+    [
+      "app",
+      "tabular_formats",
+      "created_at"
+    ],
+    [
+      "app",
+      "tabular_formats",
+      "last_used_at"
+    ],
+    [
+      "app",
+      "tabular_formats",
+      "updated_at"
+    ],
+    [
+      "app",
+      "transaction_categories",
+      "categorized_at"
+    ],
+    [
+      "app",
+      "transaction_id_aliases",
+      "created_at"
+    ],
+    [
+      "app",
+      "transaction_notes",
+      "created_at"
+    ],
+    [
+      "app",
+      "transaction_splits",
+      "created_at"
+    ],
+    [
+      "app",
+      "transaction_tags",
+      "applied_at"
+    ],
+    [
+      "app",
+      "user_categories",
+      "created_at"
+    ],
+    [
+      "app",
+      "user_categories",
+      "updated_at"
+    ],
+    [
+      "app",
+      "user_merchants",
+      "created_at"
+    ],
+    [
+      "app",
+      "user_merchants",
+      "updated_at"
+    ],
+    [
+      "app",
+      "user_reports",
+      "created_at"
+    ],
+    [
+      "app",
+      "user_reports",
+      "updated_at"
+    ],
+    [
+      "app",
+      "versions",
+      "installed_at"
+    ],
+    [
+      "app",
+      "versions",
+      "updated_at"
+    ],
+    [
+      "raw",
+      "exchange_rate_coverage",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "exchange_rate_currencies",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "exchange_rates",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "gsheet_seeds",
+      "deleted_from_source_at"
+    ],
+    [
+      "raw",
+      "gsheet_seeds",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "import_preview_snapshots",
+      "created_at"
+    ],
+    [
+      "raw",
+      "manual_investment_transactions",
+      "created_at"
+    ],
+    [
+      "raw",
+      "manual_transactions",
+      "created_at"
+    ],
+    [
+      "raw",
+      "ofx_accounts",
+      "extracted_at"
+    ],
+    [
+      "raw",
+      "ofx_accounts",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "ofx_balances",
+      "extracted_at"
+    ],
+    [
+      "raw",
+      "ofx_balances",
+      "ledger_balance_date"
+    ],
+    [
+      "raw",
+      "ofx_balances",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "ofx_balances",
+      "statement_end_date"
+    ],
+    [
+      "raw",
+      "ofx_balances",
+      "statement_start_date"
+    ],
+    [
+      "raw",
+      "ofx_transactions",
+      "date_posted"
+    ],
+    [
+      "raw",
+      "ofx_transactions",
+      "extracted_at"
+    ],
+    [
+      "raw",
+      "ofx_transactions",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "pdf_seeds",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "plaid_accounts",
+      "extracted_at"
+    ],
+    [
+      "raw",
+      "plaid_accounts",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "plaid_balances",
+      "extracted_at"
+    ],
+    [
+      "raw",
+      "plaid_balances",
+      "last_updated_datetime"
+    ],
+    [
+      "raw",
+      "plaid_balances",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "plaid_investment_holding_lots",
+      "extracted_at"
+    ],
+    [
+      "raw",
+      "plaid_investment_holding_lots",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "plaid_investment_holding_lots",
+      "original_purchase_datetime"
+    ],
+    [
+      "raw",
+      "plaid_investment_holdings",
+      "extracted_at"
+    ],
+    [
+      "raw",
+      "plaid_investment_holdings",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "plaid_investment_holdings_snapshots",
+      "extracted_at"
+    ],
+    [
+      "raw",
+      "plaid_investment_holdings_snapshots",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "plaid_investment_transaction_receipts",
+      "extracted_at"
+    ],
+    [
+      "raw",
+      "plaid_investment_transaction_receipts",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "plaid_investment_transactions",
+      "transaction_datetime"
+    ],
+    [
+      "raw",
+      "plaid_securities",
+      "extracted_at"
+    ],
+    [
+      "raw",
+      "plaid_securities",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "plaid_transactions",
+      "extracted_at"
+    ],
+    [
+      "raw",
+      "plaid_transactions",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "security_prices",
+      "extracted_at"
+    ],
+    [
+      "raw",
+      "security_prices",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "simplefin_accounts",
+      "fetched_at"
+    ],
+    [
+      "raw",
+      "simplefin_accounts",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "simplefin_balances",
+      "balance_at"
+    ],
+    [
+      "raw",
+      "simplefin_balances",
+      "fetched_at"
+    ],
+    [
+      "raw",
+      "simplefin_balances",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "simplefin_responses",
+      "fetched_at"
+    ],
+    [
+      "raw",
+      "simplefin_responses",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "simplefin_responses",
+      "window_end"
+    ],
+    [
+      "raw",
+      "simplefin_responses",
+      "window_start"
+    ],
+    [
+      "raw",
+      "simplefin_sync_receipts",
+      "completed_at"
+    ],
+    [
+      "raw",
+      "simplefin_sync_receipts",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "simplefin_sync_receipts",
+      "started_at"
+    ],
+    [
+      "raw",
+      "simplefin_transactions",
+      "fetched_at"
+    ],
+    [
+      "raw",
+      "simplefin_transactions",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "simplefin_transactions",
+      "posted_at"
+    ],
+    [
+      "raw",
+      "simplefin_transactions",
+      "transacted_at"
+    ],
+    [
+      "raw",
+      "tabular_accounts",
+      "extracted_at"
+    ],
+    [
+      "raw",
+      "tabular_accounts",
+      "loaded_at"
+    ],
+    [
+      "raw",
+      "tabular_transactions",
+      "deleted_from_source_at"
+    ],
+    [
+      "raw",
+      "tabular_transactions",
+      "extracted_at"
+    ],
+    [
+      "raw",
+      "tabular_transactions",
+      "loaded_at"
+    ]
+  ]
+}

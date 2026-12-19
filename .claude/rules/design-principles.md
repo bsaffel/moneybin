@@ -158,7 +158,7 @@ clocks, migrations, freshness, audit replay, pagination, exports or reporting:
 - **Migrate the entire maintained timestamp contract as a pre-v1 breaking
   change.** Update existing columns, writers, transformations and consumers
   together, including audit replay, cursors and snapshots. Expect fresh profiles
-  after the planned SQL baseline; any required conversion belongs in separately
+  after the V082 SQL baseline; any required conversion belongs in separately
   prepared one-time offline maintenance, with explicit data-operation approval.
   Resolve historical timezone provenance explicitly; breaking-change
   permission does not justify guessing missing offsets or losing evidence.
