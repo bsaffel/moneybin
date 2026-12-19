@@ -7080,7 +7080,7 @@ def test_skipped_check_logs_engine_error_type_without_its_text(
     """A DuckDB error quotes row values, so no log level may carry its message."""
     _seed_prep_unioned(doctor_db, row_count=2)
     doctor_db.execute("CREATE TABLE prep.probe_text (v VARCHAR)")
-    doctor_db.execute("INSERT INTO prep.probe_text VALUES ('SYNTHETIC CAFE 4417')")
+    doctor_db.execute("INSERT INTO prep.probe_text VALUES ('SYNTHETIC CAFE ZQ7X')")
     doctor_db.execute(
         "CREATE OR REPLACE VIEW prep.int_transactions__matched AS "
         "SELECT CAST(v AS INTEGER) AS match_group_id FROM prep.probe_text"
@@ -7092,5 +7092,5 @@ def test_skipped_check_logs_engine_error_type_without_its_text(
     assert result.status == "skipped"
     assert "dedup_reconciliation skipped: ConversionException at " in caplog.text
     assert "SYNTHETIC CAFE" not in caplog.text
-    assert "4417" not in caplog.text
+    assert "ZQ7X" not in caplog.text
     assert "Traceback" not in caplog.text

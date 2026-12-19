@@ -1849,7 +1849,7 @@ def test_gsheet_step_logs_omit_engine_error_text(
         patch("moneybin.config.get_settings"),
         patch(
             "moneybin.connectors.gsheet.pull_service.GSheetPullService",
-            side_effect=duckdb.ConversionException("bad 'SYNTHETIC CAFE 4417'"),
+            side_effect=duckdb.ConversionException("bad 'SYNTHETIC CAFE ZQ7X'"),
         ),
         patch(
             "moneybin.repositories.gsheet_connections_repo.GSheetConnectionsRepo"
@@ -1860,5 +1860,5 @@ def test_gsheet_step_logs_omit_engine_error_text(
 
     assert "ConversionException" in caplog.text
     assert "SYNTHETIC CAFE" not in caplog.text
-    assert "4417" not in caplog.text
+    assert "ZQ7X" not in caplog.text
     assert "Traceback" not in caplog.text

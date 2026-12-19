@@ -43,10 +43,6 @@ _ALLOWED: dict[_Site, tuple[int, str]] = {
         1,
         "Filesystem: format YAML shipped with the package.",
     ),
-    ("extractors/tabular/formats.py", "load_formats_from_db"): (
-        1,
-        "Format bookkeeping: column-layout definitions.",
-    ),
     ("mcp/first_run.py", "FirstRunSetupMiddleware.on_call_tool"): (
         1,
         "Profile bootstrap: database DDL, keychain and filesystem.",

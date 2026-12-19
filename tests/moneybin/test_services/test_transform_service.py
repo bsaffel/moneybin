@@ -685,7 +685,7 @@ def test_transform_failure_log_omits_exception_message(
     """An engine error can quote row values, so only type and origin are logged."""
     from contextlib import contextmanager
 
-    detail = "Could not convert string 'SYNTHETIC CAFE 4417' to INT32"
+    detail = "Could not convert string 'SYNTHETIC CAFE ZQ7X' to INT32"
 
     @contextmanager
     def fake_sqlmesh_context(_db: Database):  # type: ignore[no-untyped-def]
@@ -714,7 +714,7 @@ def test_transform_failure_log_omits_exception_message(
     assert result.error == "RuntimeError"  # envelope contract unchanged
     assert "RuntimeError at " in caplog.text
     assert "SYNTHETIC CAFE" not in caplog.text
-    assert "4417" not in caplog.text
+    assert "ZQ7X" not in caplog.text
     assert "Traceback" not in caplog.text
 
 

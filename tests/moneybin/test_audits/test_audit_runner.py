@@ -321,7 +321,7 @@ def test_broken_audit_log_omits_engine_error_text(
     context = MagicMock()
     audit = MagicMock(standalone=True)
     audit.render_audit_query.return_value.sql.return_value = (
-        "SELECT CAST('SYNTHETIC CAFE 4417' AS INTEGER)"
+        "SELECT CAST('SYNTHETIC CAFE ZQ7X' AS INTEGER)"
     )
     context.standalone_audits = {"probe_audit": audit}
 
@@ -336,4 +336,4 @@ def test_broken_audit_log_omits_engine_error_text(
 
     assert "'probe_audit' failed to run: ConversionException at " in caplog.text
     assert "SYNTHETIC CAFE" not in caplog.text
-    assert "4417" not in caplog.text
+    assert "ZQ7X" not in caplog.text

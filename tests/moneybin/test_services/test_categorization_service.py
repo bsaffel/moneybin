@@ -1097,7 +1097,7 @@ def test_categorize_items_failure_logs_omit_engine_error_text(
     """Engine error text can quote row values, so only the type is logged."""
 
     def fail(_self: object) -> object:
-        raise RuntimeError("Could not convert string 'SYNTHETIC CAFE 4417' to INT32")
+        raise RuntimeError("Could not convert string 'SYNTHETIC CAFE ZQ7X' to INT32")
 
     monkeypatch.setattr(
         "moneybin.services.categorization.matcher.CategorizationMatcher.fetch_merchants",
@@ -1110,7 +1110,7 @@ def test_categorize_items_failure_logs_omit_engine_error_text(
 
     assert "Could not batch-fetch merchants: RuntimeError at " in caplog.text
     assert "SYNTHETIC CAFE" not in caplog.text
-    assert "4417" not in caplog.text
+    assert "ZQ7X" not in caplog.text
     assert "Traceback" not in caplog.text
 
 

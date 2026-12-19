@@ -286,13 +286,13 @@ def test_pull_failure_logs_omit_engine_error_text(
 
     with patch(
         "moneybin.connectors.gsheet.adapters.transactions.TransactionsAdapter.transform",
-        side_effect=duckdb.ConversionException("bad 'SYNTHETIC CAFE 4417'"),
+        side_effect=duckdb.ConversionException("bad 'SYNTHETIC CAFE ZQ7X'"),
     ):
         assert pull_svc.pull_connection(cid).status == "failed"
 
     assert "ConversionException" in caplog.text
     assert "SYNTHETIC CAFE" not in caplog.text
-    assert "4417" not in caplog.text
+    assert "ZQ7X" not in caplog.text
     assert "Traceback" not in caplog.text
 
 

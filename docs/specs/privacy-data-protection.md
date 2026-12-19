@@ -222,6 +222,8 @@ MoneyBin does not write the encryption key into the init script or command argum
     quote row data (catalog, metadata, keychain, file system, network) may keep a
     traceback, and each is listed with its reason in
     `tests/moneybin/test_architecture/test_exception_logging_classification.py`.
+    That test covers `exc_info` and `logger.exception`; interpolation of an
+    exception into a message is checked by review.
 40. Error messages returned to users (CLI output, MCP responses) follow the same rules:
     generic descriptions, never raw financial data. CLI error handlers catch specific
     exceptions and return clean messages.

@@ -368,14 +368,14 @@ class TestCreateRules:
 
         def fail(_self: object, **_kwargs: object) -> object:
             raise RuntimeError(
-                "Could not convert string 'SYNTHETIC CAFE 4417' to INT32"
+                "Could not convert string 'SYNTHETIC CAFE ZQ7X' to INT32"
             )
 
         monkeypatch.setattr(CategorizationRulesRepo, "insert", fail)
         with caplog.at_level(logging.DEBUG):
             CategorizationService(db).create_rules([
                 CategorizationRuleInput(
-                    name="SYNTHETIC CAFE 4417",
+                    name="SYNTHETIC CAFE ZQ7X",
                     merchant_pattern="PATTERN",
                     category="Cat",
                 )
@@ -385,7 +385,7 @@ class TestCreateRules:
             caplog.text
         )
         assert "SYNTHETIC CAFE" not in caplog.text
-        assert "4417" not in caplog.text
+        assert "ZQ7X" not in caplog.text
         assert "Traceback" not in caplog.text
 
     @pytest.mark.unit
