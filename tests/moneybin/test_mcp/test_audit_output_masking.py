@@ -385,7 +385,7 @@ class TestMasked:
         assert masked.after_value["match_id"] == DIGIT_ID
 
     def test_id_like_names_without_an_id_declaration_stay_floored(self) -> None:
-        """Descriptive text and unlisted context keys cannot pass on their name."""
+        """Statement text and unlisted context keys cannot pass on their name."""
         masked = self._event(
             target_table="pdf_formats",
             after_value={"layout_fingerprint": f"header {SETTINGS_KEY}"},
@@ -428,7 +428,7 @@ class TestMasked:
     def test_amount_class_does_not_pass_a_nested_snapshot(
         self, serialize: bool
     ) -> None:
-        """``snapshot_json`` is declared TXN_AMOUNT but holds account keys."""
+        """An amount column can hold nested values, which the class does not pass."""
         snapshot: Any = {
             "accounts": [
                 {
@@ -439,9 +439,8 @@ class TestMasked:
             ]
         }
         masked = self._event(
-            target_table="import_previews",
             after_value={
-                "snapshot_json": json.dumps(snapshot) if serialize else snapshot
+                "monthly_amount": json.dumps(snapshot) if serialize else snapshot
             },
         ).masked()
         _assert_masked(repr(masked))

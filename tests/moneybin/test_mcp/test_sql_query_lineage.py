@@ -278,14 +278,16 @@ def test_metadata_query_truncation_sets_has_more(
 
 _SOURCE_KEY = "110000000:000123456789"
 _ACCOUNT_NUMBER = "000123456789"
+# No digit run reaches the 8-digit floor, so only the column class can mask it.
+_DASHED_SOURCE_KEY = "1234-5678-9012"
 
 
-def _assert_whole_masked(sql: str) -> None:
+def _assert_whole_masked(sql: str, *, absent: str = _ACCOUNT_NUMBER) -> None:
     env = _run(sql)
     assert env.error is None
     assert env.summary.sensitivity == "critical"
     assert [list(row.values()) for row in env.data] == [["*****"]]
-    assert _ACCOUNT_NUMBER not in env.to_json()
+    assert absent not in env.to_json()
 
 
 @pytest.mark.integration
@@ -294,13 +296,17 @@ def _assert_whole_masked(sql: str) -> None:
     [
         "snapshot_json",
         "snapshot_json->>'$.data.accounts[0].source_account_key'",
+        "json_extract_string(snapshot_json, '$.data.accounts[0].source_account_key')",
         "CAST(snapshot_json AS VARCHAR)",
     ],
 )
-def test_import_preview_snapshot_masked(mcp_db: object, expression: str) -> None:
+@pytest.mark.parametrize("source_key", [_SOURCE_KEY, _DASHED_SOURCE_KEY])
+def test_import_preview_snapshot_masked(
+    mcp_db: object, expression: str, source_key: str
+) -> None:
     """A preview snapshot nests source account keys that SQL sees only as text."""
     issued_at = datetime(2026, 1, 2, tzinfo=UTC)
-    snapshot = {"data": {"accounts": [{"source_account_key": _SOURCE_KEY}]}}
+    snapshot = {"data": {"accounts": [{"source_account_key": source_key}]}}
     with get_database(read_only=False) as db:
         repo = ImportPreviewsRepo(db)
         preview_id = repo.issue(
@@ -320,7 +326,8 @@ def test_import_preview_snapshot_masked(mcp_db: object, expression: str) -> None
     assert stored["snapshot_json"] == snapshot
 
     _assert_whole_masked(
-        f"SELECT {expression} AS value FROM app.import_previews"  # noqa: S608  # test literals
+        f"SELECT {expression} AS value FROM app.import_previews",  # noqa: S608  # test literals
+        absent=source_key.split(":")[-1],
     )
 
 
