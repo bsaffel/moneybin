@@ -446,16 +446,10 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "import_id": DataClass.RECORD_ID,
         "number_format": DataClass.TXN_TYPE,
         "rejection_details": (
-            # JSON [{row_number, reason}]. `reason` can embed the raw
-            # unparseable source value verbatim — transforms.py's
-            # `_extract_amounts` writes reasons like `f"Unparseable amount:
-            # {s!r}"` — so this can carry an un-redacted amount string at an
-            # unknown position, the same "worst case is a money value" shape
-            # as import_previews.snapshot_json. TXN_AMOUNT (HIGH) rather than
-            # DESCRIPTION, which the sibling structural-metadata JSON columns
-            # (tabular_formats.field_mapping/header_signature) get — those
-            # only ever hold column names, never row values.
-            DataClass.TXN_AMOUNT
+            # JSON [{row_number, reason}]. transforms.py quotes the unparseable
+            # date or amount cell verbatim in `reason`, and a misaligned or
+            # footer row can put an account number in that cell.
+            DataClass.COMPOSITE_IDENTIFIER
         ),
         "reverted_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "rows_imported": DataClass.AGGREGATE,
@@ -488,7 +482,9 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "import_id": DataClass.RECORD_ID,
         "issued_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "preview_id": DataClass.RECORD_ID,
-        "snapshot_json": DataClass.TXN_AMOUNT,
+        # Nests source account keys (`source_account_key`) inside JSON, which
+        # sql_query sees as text and cannot mask per field.
+        "snapshot_json": DataClass.COMPOSITE_IDENTIFIER,
         "updated_at": DataClass.TIMESTAMP_OBSERVABILITY,
     },
     ("app", "lot_selections"): {
@@ -804,12 +800,16 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "created_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "date_format": DataClass.TXN_TYPE,
         "document_kind": DataClass.TXN_TYPE,
-        "extraction_recipe": DataClass.DESCRIPTION,
+        # `row_region.start_anchor` is a whole statement line and can carry an
+        # account number; bridge-authored patterns are unconstrained text.
+        "extraction_recipe": DataClass.COMPOSITE_IDENTIFIER,
         "field_mapping": DataClass.DESCRIPTION,
         "front_end": DataClass.TXN_TYPE,
         "institution_name": DataClass.INSTITUTION,
         "last_used_at": DataClass.TIMESTAMP_OBSERVABILITY,
-        "layout_fingerprint": DataClass.DESCRIPTION,
+        # `headers` are raw table cells; an account-summary grid puts the
+        # account number there. Previews redact the same value before release.
+        "layout_fingerprint": DataClass.COMPOSITE_IDENTIFIER,
         "name": DataClass.RECORD_ID,
         "number_format": DataClass.TXN_TYPE,
         "routing": DataClass.TXN_TYPE,
