@@ -44,7 +44,7 @@ from moneybin.services.remote_access.models import ProfileDeployment
 from moneybin.services.remote_access.state import RemoteStateStore
 from moneybin.services.remote_access.supervisor import ProfileOwnership
 
-_SPEC_MAX_BYTES = 32768
+WORKER_SPEC_MAX_BYTES = 32768
 _POLL_SECONDS = 0.02
 _UNAVAILABLE = "Remote worker is unavailable."
 
@@ -364,15 +364,15 @@ def _read_spec(descriptor: int) -> WorkerSpec:
         os.set_blocking(descriptor, False)
         payload = bytearray()
         deadline = time.monotonic() + 5
-        while len(payload) <= _SPEC_MAX_BYTES:
+        while len(payload) <= WORKER_SPEC_MAX_BYTES:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not select.select([descriptor], [], [], remaining)[0]:
                 raise ValueError
-            chunk = os.read(descriptor, _SPEC_MAX_BYTES + 1 - len(payload))
+            chunk = os.read(descriptor, WORKER_SPEC_MAX_BYTES + 1 - len(payload))
             if not chunk:
                 break
             payload.extend(chunk)
-        if not payload or len(payload) > _SPEC_MAX_BYTES:
+        if not payload or len(payload) > WORKER_SPEC_MAX_BYTES:
             raise ValueError
         json.loads(
             payload,
