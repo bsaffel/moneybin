@@ -18,8 +18,10 @@ MODEL (
    security_id is NULL-passthrough (no COALESCE to the provider id) — the
    stg_plaid__securities / __investment_holdings precedent. A provider id in the
    canonical column sails past cost_basis.py's `if security_id is None: continue`
-   guard and silently corrupts basis; NULL is honest and detectable. An event
-   whose account has no accepted app.account_links row is left out.
+   guard and silently corrupts basis; NULL is honest and detectable. account_id
+   is NULL the same way when the account has no accepted app.account_links row.
+   The row stays, unlike in the other staging models: matching needs the evidence
+   to retire an event whose link was reversed, and core publishes none of it.
 
    Three behaviors ship a conservative default and mark their branch point
    (sync-plaid-investments.md, Open questions); all three live in the `reviewed`
@@ -297,7 +299,7 @@ SELECT
   r.extracted_at,
   r.loaded_at AS created_at
 FROM reviewed AS r
-JOIN app.account_links AS al
+LEFT JOIN app.account_links AS al
   ON al.status = 'accepted'
   AND al.ref_kind = 'source_native'
   AND al.source_type = r.source_type

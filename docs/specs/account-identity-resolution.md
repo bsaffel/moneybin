@@ -380,6 +380,9 @@ are absent from `prep` and `core`.
 - **Manual transactions** store the canonical id directly and carry no link of
   their own. Staging accepts one when that id appears in `app.account_links`,
   under any status.
+- **Plaid investment events** stay in `prep.stg_plaid__investment_revisions` with
+  a NULL `account_id`, because matching needs that evidence to retire an event
+  whose link was reversed. Such an event is unresolved and never reaches `core`.
 - **Google Sheets connections bound to one account** stamp that account's id on
   every row, so each pull writes its link. The bound id is trusted only when an
   accepted link reaches it: directly, through a merge, or as the source key of a
