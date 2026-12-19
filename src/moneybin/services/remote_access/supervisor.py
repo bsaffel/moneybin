@@ -110,7 +110,7 @@ class ProfileOwnership:
     release, so a caller must finish shutdown before leaving the context.
     """
 
-    def __init__(self, state_dir: Path) -> None:
+    def __init__(self, state_dir: Path, *, create: bool = True) -> None:
         """Acquire a profile's private state directory and new runtime generation."""
         self._state_dir = state_dir
         self._state_fd: int | None = None
@@ -124,7 +124,7 @@ class ProfileOwnership:
         self._closed = False
         self._borrowed = False
         try:
-            self._state_fd = open_state_directory(state_dir, create=True)
+            self._state_fd = open_state_directory(state_dir, create=create)
             self._lock_fd = os.open(
                 _LOCK_NAME,
                 os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,

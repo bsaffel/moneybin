@@ -290,7 +290,7 @@ def remote_revoke(
     ):
         raise typer.BadParameter("Invalid grant ID.", param_hint="--grant")
     with _control_errors(output):
-        client, settings = _operator()
+        _client, settings = _operator()
         prompt = (
             "Revoke all profile grants?"
             if all_grants
@@ -299,4 +299,14 @@ def remote_revoke(
         if not _confirm(prompt=prompt, yes=yes, output=output, settings=settings):
             _render({"cancelled": True}, output, settings)
             return
-        _render(_request(client.revoke(grant)), output, settings)
+        from moneybin.services.remote_access.withdrawal import revoke_remote_access
+
+        _render(
+            _request(
+                revoke_remote_access(
+                    settings.profile, settings.mcp.remote, grant_id=grant
+                )
+            ),
+            output,
+            settings,
+        )

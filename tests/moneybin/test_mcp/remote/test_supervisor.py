@@ -100,6 +100,17 @@ def test_private_runtime_paths_and_permissions(tmp_path: Path) -> None:
     assert (state / "ownership.lock").is_file()
 
 
+def test_existing_state_ownership_never_creates_a_missing_root(tmp_path: Path) -> None:
+    state = tmp_path / "missing"
+    with pytest.raises(ProfileOwnershipError):
+        ProfileOwnership(state, create=False)
+    assert not state.exists()
+    state.mkdir(mode=0o700)
+    with ProfileOwnership(state, create=False) as owner:
+        assert owner.runtime_dir.is_dir()
+    assert not owner.runtime_dir.exists()
+
+
 @pytest.mark.parametrize(
     "name", ["../escape", "/absolute/escape", ".", "..", "a/b", ""]
 )

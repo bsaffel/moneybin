@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -228,13 +229,84 @@ def test_revoke_explicit_confirmation_selects_exact_grants(
     operator: dict[str, Any], args: list[str], grant: str | None
 ) -> None:
     operator["result"] = {"withdrawn": True}
+    deployment = operator["deployment"]
+    deployment.state_dir.mkdir(mode=0o700)
+    (deployment.state_dir / "control.sock").write_text("presence selects mocked IPC")
     blocked = runner.invoke(app, ["remote", "revoke", *args, "-o", "json"])
     assert blocked.exit_code == 1
     assert not operator["requests"]
     result = runner.invoke(app, ["remote", "revoke", *args, "--yes", "-o", "json"])
     assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout)["data"]["withdrawn"] is True
+    assert json.loads(result.stdout)["data"] == {
+        "withdrawn": True,
+        "deployment_digest": deployment.identity_digest,
+    }
     assert operator["requests"][0]["grant_id"] == grant
+
+
+def test_offline_cli_revoke_preserves_other_grants_and_exact_json(
+    operator: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from moneybin.services.remote_access.state import RemoteStateStore
+    from moneybin.services.remote_access.supervisor import ProfileOwnership
+    from tests.moneybin.test_mcp.remote.test_state import MemorySecrets, make_approval
+
+    deployment = operator["deployment"]
+    secrets = MemorySecrets("synthetic")
+    first = make_approval(deployment)
+    other = first.model_copy(
+        update={
+            "connection": first.connection.model_copy(update={"connection_id": "other"})
+        }
+    )
+
+    async def seed() -> str:
+        with ProfileOwnership(deployment.state_dir) as owner:
+            state = await RemoteStateStore.initialize(
+                deployment, secrets, max_size_bytes=67108864, ownership=owner
+            )
+            try:
+                grant = await state.put_grant(first)
+                await state.put_grant(other)
+                return grant.id
+            finally:
+                await state.close()
+
+    grant_id = asyncio.run(seed())
+
+    def remote_store(profile: str) -> MemorySecrets:
+        assert profile == "synthetic"
+        return secrets
+
+    monkeypatch.setattr("moneybin.secrets.SecretStore.for_remote", remote_store)
+    blocked = runner.invoke(
+        app, ["remote", "revoke", "--grant", grant_id, "-o", "json"]
+    )
+    assert blocked.exit_code == 1
+
+    async def grants() -> tuple[bool, bool]:
+        state = await RemoteStateStore.open(
+            deployment, secrets, max_size_bytes=67108864
+        )
+        try:
+            return (
+                await state.get_grant(first.connection) is not None,
+                await state.get_grant(other.connection) is not None,
+            )
+        finally:
+            await state.close()
+
+    assert asyncio.run(grants()) == (True, True)
+    result = runner.invoke(
+        app, ["remote", "revoke", "--grant", grant_id, "--yes", "-o", "json"]
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["data"] == {
+        "withdrawn": True,
+        "deployment_digest": deployment.identity_digest,
+    }
+    assert asyncio.run(grants()) == (False, True)
+    assert not operator["requests"]
 
 
 def test_lock_needs_no_prompt(operator: dict[str, Any]) -> None:

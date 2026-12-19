@@ -1,12 +1,15 @@
-"""Profile-wide withdrawal shared by financial commands and MCP."""
+"""Explicit grant revocation and profile-wide privacy withdrawal."""
 
 from __future__ import annotations
+
+from pydantic import JsonValue
 
 from moneybin import error_codes
 from moneybin.config import RemoteMCPConfig
 from moneybin.errors import UserError
 from moneybin.privacy.revocation import RemoteWithdrawalReceipt
 from moneybin.secrets import SecretStore
+from moneybin.services.remote_access.control import LocalControlError, RevokeRequest
 from moneybin.services.remote_access.control_client import RemoteOperatorClient
 from moneybin.services.remote_access.models import ProfileDeployment
 from moneybin.services.remote_access.state import RemoteStateStore
@@ -14,6 +17,7 @@ from moneybin.services.remote_access.supervisor import ProfileOwnership
 from moneybin.utils.user_config import normalize_profile_name
 
 _CONTROL_NAME = "control.sock"
+_ERROR = "Local remote revocation could not be verified."
 
 
 class RemoteWithdrawalError(UserError):
@@ -36,13 +40,56 @@ def _has_control_socket(deployment: ProfileDeployment) -> bool:
     return True
 
 
-async def _withdraw_live(deployment: ProfileDeployment) -> bool:
+async def _withdraw_live(
+    deployment: ProfileDeployment, grant_id: str | None = None
+) -> bool:
     """Share the bounded deployment-bound client while preserving exact receipt terms."""
-    result = await RemoteOperatorClient(deployment).revoke()
-    return result == {
-        "withdrawn": True,
-        "deployment_digest": deployment.identity_digest,
-    }
+    result = await RemoteOperatorClient(deployment).revoke(grant_id)
+    return (
+        set(result) == {"withdrawn", "deployment_digest"}
+        and result["withdrawn"] is True
+        and result["deployment_digest"] == deployment.identity_digest
+    )
+
+
+async def revoke_remote_access(
+    profile: str, config: RemoteMCPConfig, *, grant_id: str | None = None
+) -> dict[str, JsonValue]:
+    """Revoke exact grants through live IPC or exclusively owned existing authority."""
+    try:
+        request = RevokeRequest(grant_id=grant_id)
+        if request.grant_id is not None and (
+            not request.grant_id.strip() or not request.grant_id.isprintable()
+        ):
+            raise LocalControlError(_ERROR)
+        if normalize_profile_name(profile) != profile:
+            raise LocalControlError(_ERROR)
+        deployment = ProfileDeployment.model_validate({
+            "profile_id": profile,
+            "resource_url": config.resource_url,
+            "identity_issuer": config.identity_issuer,
+            "owner_subject": config.owner_subject,
+            "state_dir": config.state_dir,
+        })
+        if _has_control_socket(deployment):
+            if not await _withdraw_live(deployment, request.grant_id):
+                raise LocalControlError(_ERROR)
+        else:
+            with ProfileOwnership(deployment.state_dir, create=False):
+                if _has_control_socket(deployment):
+                    raise LocalControlError(_ERROR)
+                store = await RemoteStateStore.open(
+                    deployment,
+                    SecretStore.for_remote(profile),
+                    max_size_bytes=config.max_auth_storage_bytes,
+                )
+                try:
+                    await store.revoke(request.grant_id)
+                finally:
+                    await store.close()
+        return {"withdrawn": True, "deployment_digest": deployment.identity_digest}
+    except Exception:
+        raise LocalControlError(_ERROR) from None
 
 
 async def withdraw_remote_access(
@@ -65,27 +112,7 @@ async def withdraw_remote_access(
             return RemoteWithdrawalReceipt(profile=profile, withdrawn=False)
         if resource is None or issuer is None or subject is None or state_dir is None:
             raise RemoteWithdrawalError()
-        deployment = ProfileDeployment(
-            profile_id=profile,
-            resource_url=resource,
-            identity_issuer=issuer,
-            owner_subject=subject,
-            state_dir=state_dir,
-        )
-        if _has_control_socket(deployment):
-            if not await _withdraw_live(deployment):
-                raise RemoteWithdrawalError()
-        else:
-            with ProfileOwnership(deployment.state_dir):
-                store = await RemoteStateStore.open(
-                    deployment,
-                    SecretStore.for_remote(profile),
-                    max_size_bytes=config.max_auth_storage_bytes,
-                )
-                try:
-                    await store.revoke(None)
-                finally:
-                    await store.close()
+        await revoke_remote_access(profile, config)
         return RemoteWithdrawalReceipt(profile=profile, withdrawn=True)
     except Exception:
         raise RemoteWithdrawalError() from None
