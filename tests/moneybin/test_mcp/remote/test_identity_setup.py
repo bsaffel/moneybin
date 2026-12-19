@@ -74,6 +74,8 @@ def _client() -> dict[str, Any]:
         "skipConsent": False,
         "requiresReauthentication": True,
         "requiresPushedAuthorizationRequests": False,
+        "disabled": False,
+        "deviceCodeEnabled": False,
         "clientType": "standard",
         "credentials": {"federatedIdentities": [], "secrets": []},
     }
@@ -115,13 +117,13 @@ class SetupBackend(Backend):
     def respond(self, method: str, path: str, body: Any) -> tuple[int, Any]:
         self.events.append(f"{method} {path}")
         status, result = super().respond(method, path, body)
-        if method == "POST" and path == "/api/oidc/clients" and status == 201:
+        if method == "POST" and path == "/api/admin/clients" and status == 201:
             if self.auto_secret:
                 self.secrets.append(_secret())
             else:
                 result.pop("createdSecret", None)
             if self.fail_client_readback:
-                self.overrides["GET", f"/api/oidc/clients/{CLIENT}"] = 500, {}
+                self.overrides["GET", f"/api/admin/clients/{CLIENT}"] = 500, {}
         if self.lose_response == (method, path):
             return 500, {"error": VALUE}
         return status, result
@@ -236,9 +238,9 @@ async def test_new_client_auto_secret_persisted_before_receipt(prepared: Any) ->
         "secret": VALUE,
     }
     assert store.events[0] == "read"
-    assert store.events.index("write") > store.events.index("POST /api/oidc/clients")
-    assert store.events[-1] == f"GET /api/oidc/clients/{CLIENT}/secrets"
-    assert "POST /api/oidc/clients/" + CLIENT + "/secrets" not in store.events
+    assert store.events.index("write") > store.events.index("POST /api/admin/clients")
+    assert store.events[-1] == f"GET /api/admin/clients/{CLIENT}/secrets"
+    assert "POST /api/admin/clients/" + CLIENT + "/secrets" not in store.events
 
 
 def _existing(backend: SetupBackend, store: MemorySecrets) -> None:
@@ -262,10 +264,10 @@ async def test_existing_binding_is_verified_with_only_reads(prepared: Any) -> No
     assert receipt.secret_id == SECRET_ID
     assert store.events == ["read", "read"]
     assert [(method, path) for method, path, _, _ in backend.requests] == [
-        ("GET", f"/api/users/{OWNER}"),
+        ("GET", f"/api/admin/users/{OWNER}"),
         ("GET", "/api/signup/setup"),
-        ("GET", f"/api/oidc/clients/{CLIENT}"),
-        ("GET", f"/api/oidc/clients/{CLIENT}/secrets"),
+        ("GET", f"/api/admin/clients/{CLIENT}"),
+        ("GET", f"/api/admin/clients/{CLIENT}/secrets"),
     ]
 
 
@@ -410,7 +412,7 @@ async def test_new_client_without_auto_secret_creates_exactly_one(
     assert receipt.secret_id == SECRET_ID
     assert [(method, path) for method, path, _, _ in backend.requests].count((
         "POST",
-        f"/api/oidc/clients/{CLIENT}/secrets",
+        f"/api/admin/clients/{CLIENT}/secrets",
     )) == 1
     assert store.events.count("write") == 1
 
@@ -426,10 +428,10 @@ async def test_interrupted_creation_refuses_retry_without_adopting(
     if loss == "client_readback":
         backend.fail_client_readback = True
     elif loss == "client_post":
-        backend.lose_response = "POST", "/api/oidc/clients"
+        backend.lose_response = "POST", "/api/admin/clients"
     else:
         backend.auto_secret = False
-        backend.lose_response = "POST", f"/api/oidc/clients/{CLIENT}/secrets"
+        backend.lose_response = "POST", f"/api/admin/clients/{CLIENT}/secrets"
     with pytest.raises(IdentitySetupError) as caught:
         await _provision(setup, backend, store)
     assert VALUE not in str(caught.value)
@@ -602,3 +604,31 @@ async def test_aware_unexpired_managed_secret_is_accepted(
     receipt = await _provision(setup, backend, store)
     assert receipt.secret_id == SECRET_ID
     assert all(method == "GET" for method, _, _, _ in backend.requests)
+
+
+async def test_duplicate_provider_problem_cannot_mutate_setup_or_store(
+    prepared: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    from moneybin.services.remote_access.identity_setup import IdentitySetupError
+
+    setup, backend, store = prepared
+    payload = json.dumps({
+        "title": "Synthetic problem",
+        "status": 404,
+        "detail": VALUE,
+        "code": "user_not_found",
+        "request_id": "synthetic-request",
+    }).replace(
+        '"code": "user_not_found"',
+        '"code": "proxy_not_found", "code": "user_not_found"',
+    )
+    backend.raw_responses["GET", f"/api/admin/users/{OWNER}"] = 404, payload.encode()
+    with pytest.raises(IdentitySetupError) as caught:
+        await _provision(setup, backend, store)
+    assert VALUE not in str(caught.value)
+    assert VALUE not in caplog.text
+    assert [(method, path) for method, path, _, _ in backend.requests] == [
+        ("GET", f"/api/admin/users/{OWNER}"),
+    ]
+    assert store.values == {}
+    assert store.events == ["read"]

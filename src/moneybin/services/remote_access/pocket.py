@@ -1,4 +1,4 @@
-"""Stepwise Pocket ID 2.19.2 provisioning over an exclusively owned private socket.
+"""Stepwise Pocket ID 3.2.0 provisioning over an exclusively owned private socket.
 
 The caller journals intended IDs before mutations and persists returned secrets in
 its explicit remote SecretStore before activation. Existing clients yield no secret;
@@ -119,6 +119,19 @@ def _object(value: Any) -> dict[str, Any]:
     return value
 
 
+def _json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise PocketProvisioningError(_ERROR)
+        result[key] = value
+    return result
+
+
+def _constant(value: str) -> Any:
+    raise PocketProvisioningError(_ERROR)
+
+
 def _secret(value: Any, *, created: bool = False) -> PocketClientSecretMetadata:
     data = _object(value)
     identifier = _uuid(data["id"])
@@ -215,6 +228,7 @@ class PocketProvisioner:
             KeyError,
             TypeError,
             ProfileOwnershipError,
+            RecursionError,
         ):
             raise PocketProvisioningError(_ERROR) from None
 
@@ -239,7 +253,28 @@ class PocketProvisioner:
                 if len(content) + len(chunk) > self._limit:
                     raise PocketProvisioningError(_ERROR)
                 content.extend(chunk)
-            result = json.loads(content) if content else None
+            result = (
+                json.loads(
+                    content.decode("utf-8"),
+                    object_pairs_hook=_json_object,
+                    parse_constant=_constant,
+                )
+                if content
+                else None
+            )
+            if response.status_code == 404:
+                problem = _object(result)
+                media = response.headers.get("content-type", "").split(";", 1)[0]
+                if (
+                    media.strip().lower() != "application/problem+json"
+                    or type(problem.get("status")) is not int
+                    or problem["status"] != 404
+                    or any(
+                        not isinstance(problem.get(field), str)
+                        for field in ("title", "detail", "code", "request_id")
+                    )
+                ):
+                    raise PocketProvisioningError(_ERROR)
             if (
                 response.status_code == 404
                 and missing_code
@@ -255,7 +290,7 @@ class PocketProvisioner:
     ) -> dict[str, Any] | None:
         data = await self._request(
             "GET",
-            f"/api/users/{spec.owner_id}",
+            f"/api/admin/users/{spec.owner_id}",
             missing_code="user_not_found" if allow_missing else None,
         )
         if data is None and allow_missing:
@@ -278,7 +313,7 @@ class PocketProvisioner:
         async with self._operation():
             if await self._read_owner(spec, allow_missing=True) is None:
                 await self._request(
-                    "POST", "/api/users", body=spec.create_payload(), expected=201
+                    "POST", "/api/admin/users", body=spec.create_payload(), expected=201
                 )
                 await self._read_owner(spec)
             status = await self._request("GET", "/api/signup/setup", expected=404)
@@ -302,7 +337,7 @@ class PocketProvisioner:
             data = _object(
                 await self._request(
                     "POST",
-                    f"/api/users/{spec.owner_id}/one-time-access-token",
+                    f"/api/admin/users/{spec.owner_id}/one-time-access-token",
                     body={"ttl": "5m"},
                     expected=201,
                 )
@@ -316,7 +351,7 @@ class PocketProvisioner:
         async with self._operation():
             await self._read_owner(spec)
             credentials = await self._request(
-                "GET", f"/api/users/{spec.owner_id}/webauthn-credentials"
+                "GET", f"/api/admin/users/{spec.owner_id}/webauthn-credentials"
             )
             if (
                 not isinstance(credentials, list)
@@ -348,6 +383,8 @@ class PocketProvisioner:
             "skipConsent": False,
             "requiresReauthentication": True,
             "requiresPushedAuthorizationRequests": False,
+            "disabled": False,
+            "deviceCodeEnabled": False,
         }
 
     @staticmethod
@@ -369,14 +406,14 @@ class PocketProvisioner:
         async with self._operation():
             policy = self._client_policy(client_id, callback_url)
             data = await self._request(
-                "GET", f"/api/oidc/clients/{client_id}", missing_code="not_found"
+                "GET", f"/api/admin/clients/{client_id}", missing_code="not_found"
             )
             created_secret = None
             created_now = data is None
             if data is None:
                 created = _object(
                     await self._request(
-                        "POST", "/api/oidc/clients", body=policy, expected=201
+                        "POST", "/api/admin/clients", body=policy, expected=201
                     )
                 )
                 self._verify_client(created, policy)
@@ -385,7 +422,7 @@ class PocketProvisioner:
                     if not isinstance(parsed, PocketClientSecret):
                         raise PocketProvisioningError(_ERROR)
                     created_secret = parsed
-                data = await self._request("GET", f"/api/oidc/clients/{client_id}")
+                data = await self._request("GET", f"/api/admin/clients/{client_id}")
             self._verify_client(data, policy)
             return PocketClientReceipt(
                 client_id=client_id,
@@ -400,7 +437,7 @@ class PocketProvisioner:
         """Read the exact client policy without creating a client or secret."""
         async with self._operation():
             policy = self._client_policy(client_id, callback_url)
-            data = await self._request("GET", f"/api/oidc/clients/{client_id}")
+            data = await self._request("GET", f"/api/admin/clients/{client_id}")
             self._verify_client(data, policy)
             return PocketClientReceipt(client_id=client_id, callback_url=callback_url)
 
@@ -410,7 +447,7 @@ class PocketProvisioner:
         """List IDs without adopting any as MoneyBin-managed credentials."""
         async with self._operation():
             _uuid(client_id)
-            data = await self._request("GET", f"/api/oidc/clients/{client_id}/secrets")
+            data = await self._request("GET", f"/api/admin/clients/{client_id}/secrets")
             if not isinstance(data, list):
                 raise PocketProvisioningError(_ERROR)
             result = tuple(_secret(item) for item in data)
@@ -425,7 +462,7 @@ class PocketProvisioner:
             result = _secret(
                 await self._request(
                     "POST",
-                    f"/api/oidc/clients/{client_id}/secrets",
+                    f"/api/admin/clients/{client_id}/secrets",
                     body={},
                     expected=201,
                 ),
@@ -444,7 +481,7 @@ class PocketProvisioner:
             _uuid(managed_secret_id)
             await self._request(
                 "DELETE",
-                f"/api/oidc/clients/{client_id}/secrets/{managed_secret_id}",
+                f"/api/admin/clients/{client_id}/secrets/{managed_secret_id}",
                 expected=204,
             )
 

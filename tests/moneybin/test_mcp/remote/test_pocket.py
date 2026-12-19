@@ -26,6 +26,17 @@ KEY = "synthetic-private-api-key"
 VALUE = "synthetic-client-secret-value"
 
 
+def problem(code: str, *, status: int = 404) -> dict[str, Any]:
+    """Match the tagged v3 ProblemDto without depending on its English messages."""
+    return {
+        "title": "Synthetic problem",
+        "status": status,
+        "detail": "Synthetic provider detail",
+        "code": code,
+        "request_id": "synthetic-request-id",
+    }
+
+
 @dataclass
 class Backend:
     """Synthetic Pocket routes reached through a real Unix HTTP connection."""
@@ -37,45 +48,54 @@ class Backend:
     secrets: list[dict[str, Any]] = field(default_factory=list)
     requests: list[tuple[str, str, dict[str, str], Any]] = field(default_factory=list)
     overrides: dict[tuple[str, str], tuple[int, Any]] = field(default_factory=dict)
+    content_types: dict[tuple[str, str], str] = field(default_factory=dict)
+    raw_responses: dict[tuple[str, str], tuple[int, bytes]] = field(
+        default_factory=dict
+    )
     delay: float = 0
 
     def respond(self, method: str, path: str, body: Any) -> tuple[int, Any]:
         if (method, path) in self.overrides:
             return self.overrides[method, path]
         if path == "/api/signup/setup":
-            return 404, {"error": "Not found", "code": "setup_not_available"}
-        if path == "/api/users" and method == "POST":
+            return 404, problem("setup_not_available")
+        if path == "/api/admin/users" and method == "POST":
             self.users[body["id"]] = body
             return 201, body
-        if path.endswith("/webauthn-credentials"):
+        if path == f"/api/admin/users/{OWNER}/webauthn-credentials":
             return 200, [{"id": SECRET_ID, "credentialID": "synthetic-credential"}]
-        if path.endswith("/one-time-access-token"):
+        if path == f"/api/admin/users/{OWNER}/one-time-access-token":
             return 201, {"token": "synthetic-one-time-token"}
-        if path.startswith("/api/users/"):
+        if path == f"/api/admin/users/{OWNER}":
             return (
                 (200, self.users[OWNER])
                 if OWNER in self.users
-                else (404, {"code": "user_not_found", "error": "User not found"})
+                else (404, problem("user_not_found"))
             )
-        if path == "/api/oidc/clients" and method == "POST":
+        if path == "/api/admin/clients" and method == "POST":
             self.clients[body["id"]] = {**body, "clientType": "standard"}
             return 201, {
                 **self.clients[body["id"]],
                 "createdSecret": {**_secret(), "secret": VALUE},
             }
-        if path.endswith("/secrets"):
+        if path == f"/api/admin/clients/{CLIENT}/secrets":
             if method == "GET":
                 return 200, self.secrets
             self.secrets.append(_secret())
             return 201, {**_secret(), "secret": VALUE}
-        if "/secrets/" in path and method == "DELETE":
+        if (
+            path == f"/api/admin/clients/{CLIENT}/secrets/{SECRET_ID}"
+            and method == "DELETE"
+        ):
             self.secrets.clear()
             return 204, None
-        return (
-            (200, self.clients[CLIENT])
-            if CLIENT in self.clients
-            else (404, {"code": "not_found", "error": "Client not found"})
-        )
+        if path == f"/api/admin/clients/{CLIENT}":
+            return (
+                (200, self.clients[CLIENT])
+                if CLIENT in self.clients
+                else (404, problem("not_found"))
+            )
+        return 404, problem("route_not_found")
 
     async def handle(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -89,10 +109,17 @@ class Backend:
             body = json.loads(raw) if raw else None
             self.requests.append((method, path, headers, body))
             await asyncio.sleep(self.delay)
-            status, result = self.respond(method, path, body)
-            payload = json.dumps(result).encode() if result is not None else b""
+            if (method, path) in self.raw_responses:
+                status, payload = self.raw_responses[method, path]
+            else:
+                status, result = self.respond(method, path, body)
+                payload = json.dumps(result).encode() if result is not None else b""
+            media = self.content_types.get(
+                (method, path),
+                "application/problem+json" if status >= 400 else "application/json",
+            )
             writer.write(
-                f"HTTP/1.1 {status} Response\r\nContent-Type: application/json\r\n"
+                f"HTTP/1.1 {status} Response\r\nContent-Type: {media}\r\n"
                 f"Content-Length: {len(payload)}\r\nConnection: close\r\n\r\n".encode()
                 + payload
             )
@@ -139,6 +166,8 @@ def _client() -> dict[str, Any]:
         "skipConsent": False,
         "requiresReauthentication": True,
         "requiresPushedAuthorizationRequests": False,
+        "disabled": False,
+        "deviceCodeEnabled": False,
         "clientType": "standard",
         "credentials": {"federatedIdentities": [], "secrets": []},
     }
@@ -198,11 +227,11 @@ async def test_owner_created_exactly_and_setup_proven_closed(
         assert result.setup_closed is True
         assert await client.ensure_owner(_spec()) == result
     assert [(m, p) for m, p, _, _ in backend.requests] == [
-        ("GET", f"/api/users/{OWNER}"),
-        ("POST", "/api/users"),
-        ("GET", f"/api/users/{OWNER}"),
+        ("GET", f"/api/admin/users/{OWNER}"),
+        ("POST", "/api/admin/users"),
+        ("GET", f"/api/admin/users/{OWNER}"),
         ("GET", "/api/signup/setup"),
-        ("GET", f"/api/users/{OWNER}"),
+        ("GET", f"/api/admin/users/{OWNER}"),
         ("GET", "/api/signup/setup"),
     ]
     assert backend.users[OWNER] == _owner()
@@ -270,7 +299,7 @@ async def test_no_credentials_refuses_enrollment_completion(backend: Backend) ->
     from moneybin.services.remote_access.pocket import PocketProvisioningError
 
     backend.users[OWNER] = _owner()
-    backend.overrides["GET", f"/api/users/{OWNER}/webauthn-credentials"] = 200, []
+    backend.overrides["GET", f"/api/admin/users/{OWNER}/webauthn-credentials"] = 200, []
     async with _provisioner(backend) as client:
         with pytest.raises(PocketProvisioningError):
             await client.verify_owner_credentials(_spec())
@@ -287,9 +316,9 @@ async def test_verify_only_owner_and_client_never_create(backend: Backend) -> No
     assert application.created_now is False
     assert application.created_secret is None
     assert [(m, p) for m, p, _, _ in backend.requests] == [
-        ("GET", f"/api/users/{OWNER}"),
+        ("GET", f"/api/admin/users/{OWNER}"),
         ("GET", "/api/signup/setup"),
-        ("GET", f"/api/oidc/clients/{CLIENT}"),
+        ("GET", f"/api/admin/clients/{CLIENT}"),
     ]
 
 
@@ -326,7 +355,7 @@ async def test_client_creation_and_existing_receipt_never_reveal_secret(
         len([
             m
             for m, p, _, _ in backend.requests
-            if m == "POST" and p == "/api/oidc/clients"
+            if m == "POST" and p == "/api/admin/clients"
         ])
         == 1
     )
@@ -383,7 +412,7 @@ async def test_provider_failures_are_bounded_content_free(
 ) -> None:
     from moneybin.services.remote_access.pocket import PocketProvisioningError
 
-    backend.overrides["GET", f"/api/users/{OWNER}"] = status, body
+    backend.overrides["GET", f"/api/admin/users/{OWNER}"] = status, body
     async with _provisioner(backend, max_metadata_bytes=limit) as client:
         with pytest.raises(PocketProvisioningError) as caught:
             await client.ensure_owner(_spec())
@@ -528,7 +557,7 @@ async def test_duplicate_secret_ids_refuse_ambiguous_provider_state(
 async def test_secret_body_malformed_response_is_sanitized(backend: Backend) -> None:
     from moneybin.services.remote_access.pocket import PocketProvisioningError
 
-    backend.overrides["POST", f"/api/oidc/clients/{CLIENT}/secrets"] = (
+    backend.overrides["POST", f"/api/admin/clients/{CLIENT}/secrets"] = (
         201,
         {"secret": VALUE, "isActive": True},
     )
@@ -548,7 +577,7 @@ async def test_existing_client_never_deletes_or_replaces_lost_secret(
         receipt = await client.ensure_oidc_client(CLIENT, callback_url=CALLBACK)
         assert receipt.created_secret is None
     assert [(method, path) for method, path, _, _ in backend.requests] == [
-        ("GET", f"/api/oidc/clients/{CLIENT}")
+        ("GET", f"/api/admin/clients/{CLIENT}")
     ]
     assert backend.secrets == [_secret()]
 
@@ -570,7 +599,7 @@ async def test_malformed_secret_identifier_is_content_free(
 ) -> None:
     from moneybin.services.remote_access.pocket import PocketProvisioningError
 
-    backend.overrides["POST", f"/api/oidc/clients/{CLIENT}/secrets"] = (
+    backend.overrides["POST", f"/api/admin/clients/{CLIENT}/secrets"] = (
         201,
         {**_secret(), "id": identifier, "secret": VALUE},
     )
@@ -593,7 +622,7 @@ async def test_existing_client_requiring_par_refuses_ordinary_oauth_flow(
         with pytest.raises(PocketProvisioningError):
             await client.ensure_oidc_client(CLIENT, callback_url=CALLBACK)
     assert [(method, path) for method, path, _, _ in backend.requests] == [
-        ("GET", f"/api/oidc/clients/{CLIENT}")
+        ("GET", f"/api/admin/clients/{CLIENT}")
     ]
 
 
@@ -605,6 +634,259 @@ async def test_client_creation_explicitly_disables_par_requirement(
     created = next(
         body
         for method, path, _, body in backend.requests
-        if method == "POST" and path == "/api/oidc/clients"
+        if method == "POST" and path == "/api/admin/clients"
     )
     assert created.get("requiresPushedAuthorizationRequests") is False
+
+
+async def test_v3_client_creation_sends_exact_disabled_device_policy(
+    backend: Backend,
+) -> None:
+    async with _provisioner(backend) as client:
+        await client.ensure_oidc_client(CLIENT, callback_url=CALLBACK)
+    created = next(
+        body
+        for method, path, _, body in backend.requests
+        if method == "POST" and path == "/api/admin/clients"
+    )
+    assert created == {
+        "id": CLIENT,
+        "name": "MoneyBin",
+        "callbackURLs": [CALLBACK],
+        "logoutCallbackURLs": [],
+        "backchannelLogoutURL": "",
+        "isPublic": False,
+        "pkceEnabled": True,
+        "skipConsent": False,
+        "requiresReauthentication": True,
+        "requiresPushedAuthorizationRequests": False,
+        "disabled": False,
+        "deviceCodeEnabled": False,
+    }
+
+
+@pytest.mark.parametrize("field", ["disabled", "deviceCodeEnabled"])
+@pytest.mark.parametrize(
+    "drift", ["missing", "enabled", "null", "zero", "one", "string"]
+)
+@pytest.mark.parametrize("operation", ["create", "ensure", "verify"])
+async def test_v3_policy_drift_refuses_before_receipt_or_secret_operation(
+    backend: Backend, field: str, drift: str, operation: str
+) -> None:
+    from moneybin.services.remote_access.pocket import PocketProvisioningError
+
+    payload = _client()
+    if drift == "missing":
+        payload.pop(field)
+    else:
+        payload[field] = {
+            "enabled": True,
+            "null": None,
+            "zero": 0,
+            "one": 1,
+            "string": "false",
+        }[drift]
+    if operation == "create":
+        backend.overrides["POST", "/api/admin/clients"] = (
+            201,
+            {**payload, "createdSecret": {**_secret(), "secret": VALUE}},
+        )
+    else:
+        backend.clients[CLIENT] = payload
+    async with _provisioner(backend) as client:
+        with pytest.raises(PocketProvisioningError) as caught:
+            if operation == "verify":
+                await client.verify_oidc_client(CLIENT, callback_url=CALLBACK)
+            else:
+                await client.ensure_oidc_client(CLIENT, callback_url=CALLBACK)
+    assert VALUE not in str(caught.value)
+    assert [method for method, _, _, _ in backend.requests] == (
+        ["GET", "POST"] if operation == "create" else ["GET"]
+    )
+    assert all(not path.endswith("/secrets") for _, path, _, _ in backend.requests)
+
+
+@pytest.mark.parametrize("endpoint", ["owner", "client", "setup"])
+@pytest.mark.parametrize(
+    "drift",
+    [
+        "legacy_body",
+        "wrong_code",
+        "body_status",
+        "string_status",
+        "missing_title",
+        "missing_detail",
+        "missing_request_id",
+        "title_type",
+        "detail_type",
+        "request_id_type",
+        "media_json",
+        "media_html",
+        "spa_body",
+    ],
+)
+async def test_v3_unrecognized_404_never_authorizes_creation_or_closed_setup(
+    backend: Backend, endpoint: str, drift: str
+) -> None:
+    from moneybin.services.remote_access.pocket import PocketProvisioningError
+
+    path, code = {
+        "owner": (f"/api/admin/users/{OWNER}", "user_not_found"),
+        "client": (f"/api/admin/clients/{CLIENT}", "not_found"),
+        "setup": ("/api/signup/setup", "setup_not_available"),
+    }[endpoint]
+    payload: Any = problem(code)
+    if drift == "legacy_body":
+        payload = {"code": code, "error": VALUE}
+    elif drift == "wrong_code":
+        payload["code"] = "proxy_not_found"
+    elif drift == "body_status":
+        payload["status"] = 403
+    elif drift == "string_status":
+        payload["status"] = "404"
+    elif drift.startswith("missing_"):
+        payload.pop(drift.removeprefix("missing_"))
+    elif drift.endswith("_type"):
+        payload[drift.removesuffix("_type")] = 123
+    elif drift == "media_json":
+        backend.content_types["GET", path] = "application/json"
+    elif drift == "media_html":
+        backend.content_types["GET", path] = "text/html"
+    else:
+        payload = "<html>synthetic provider SPA</html>"
+        backend.content_types["GET", path] = "text/html"
+    backend.overrides["GET", path] = 404, payload
+    if endpoint == "setup":
+        backend.users[OWNER] = _owner()
+    async with _provisioner(backend) as client:
+        with pytest.raises(PocketProvisioningError) as caught:
+            if endpoint == "client":
+                await client.ensure_oidc_client(CLIENT, callback_url=CALLBACK)
+            else:
+                await client.ensure_owner(_spec())
+    assert VALUE not in str(caught.value)
+    assert all(method == "GET" for method, _, _, _ in backend.requests)
+
+
+async def test_v3_problem_optional_fields_and_media_parameters_allow_exact_missing(
+    backend: Backend,
+) -> None:
+    path = f"/api/admin/users/{OWNER}"
+    original = backend.respond
+
+    def with_optional_fields(method: str, path: str, body: Any) -> tuple[int, Any]:
+        status, payload = original(method, path, body)
+        if status == 404:
+            payload = {**payload, "errors": [], "details": {"synthetic": "detail"}}
+        return status, payload
+
+    backend.respond = with_optional_fields
+    backend.content_types["GET", path] = "application/problem+json; charset=utf-8"
+    async with _provisioner(backend) as client:
+        receipt = await client.ensure_owner(_spec())
+    assert receipt.owner_id == OWNER
+    assert [method for method, route, _, _ in backend.requests if route == path] == [
+        "GET",
+        "GET",
+    ]
+
+
+async def test_v3_duplicate_client_conflict_never_returns_receipt_or_retries(
+    backend: Backend,
+) -> None:
+    from moneybin.services.remote_access.pocket import PocketProvisioningError
+
+    backend.overrides["POST", "/api/admin/clients"] = (
+        409,
+        {**problem("client_id_already_exists", status=409), "detail": VALUE},
+    )
+    async with _provisioner(backend) as client:
+        with pytest.raises(PocketProvisioningError) as caught:
+            await client.ensure_oidc_client(CLIENT, callback_url=CALLBACK)
+    assert VALUE not in str(caught.value)
+    assert [(method, path) for method, path, _, _ in backend.requests] == [
+        ("GET", f"/api/admin/clients/{CLIENT}"),
+        ("POST", "/api/admin/clients"),
+    ]
+
+
+@pytest.mark.parametrize("field", ["code", "status"])
+async def test_duplicate_404_members_never_authorize_owner_creation(
+    backend: Backend, field: str
+) -> None:
+    from moneybin.services.remote_access.pocket import PocketProvisioningError
+
+    payload = json.dumps({**problem("user_not_found"), "detail": VALUE})
+    key_value = '"code": "user_not_found"' if field == "code" else '"status": 404'
+    conflicting = (
+        '"code": "proxy_not_found", ' if field == "code" else '"status": 403, '
+    )
+    payload = payload.replace(key_value, conflicting + key_value)
+    backend.raw_responses["GET", f"/api/admin/users/{OWNER}"] = 404, payload.encode()
+    async with _provisioner(backend) as client:
+        with pytest.raises(PocketProvisioningError) as caught:
+            await client.ensure_owner(_spec())
+    assert VALUE not in str(caught.value)
+    assert [(method, path) for method, path, _, _ in backend.requests] == [
+        ("GET", f"/api/admin/users/{OWNER}"),
+    ]
+    assert backend.users == {}
+
+
+@pytest.mark.parametrize("field", ["disabled", "deviceCodeEnabled"])
+async def test_duplicate_policy_members_never_yield_verified_client(
+    backend: Backend, field: str
+) -> None:
+    from moneybin.services.remote_access.pocket import PocketProvisioningError
+
+    payload = json.dumps({**_client(), "ignored": VALUE})
+    payload = payload.replace(f'"{field}": false', f'"{field}": true, "{field}": false')
+    backend.raw_responses["GET", f"/api/admin/clients/{CLIENT}"] = 200, payload.encode()
+    async with _provisioner(backend) as client:
+        with pytest.raises(PocketProvisioningError) as caught:
+            await client.verify_oidc_client(CLIENT, callback_url=CALLBACK)
+    assert VALUE not in str(caught.value)
+    assert [(method, path) for method, path, _, _ in backend.requests] == [
+        ("GET", f"/api/admin/clients/{CLIENT}"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        "utf16",
+        "utf32",
+        "invalid_utf8",
+        "NaN",
+        "Infinity",
+        "-Infinity",
+        "deep",
+    ],
+)
+async def test_malformed_bounded_json_is_refused_without_response_disclosure(
+    backend: Backend, malformed: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    from moneybin.services.remote_access.pocket import PocketProvisioningError
+
+    document = json.dumps({**_owner(), "ignored": VALUE})
+    if malformed in {"utf16", "utf32"}:
+        payload = document.encode(malformed)
+    elif malformed == "invalid_utf8":
+        payload = document.replace(VALUE, "\xff").encode("latin-1")
+    elif malformed == "deep":
+        depth = 10000
+        payload = (
+            document[:-1] + ', "deep":' + "[" * depth + "0" + "]" * depth + "}"
+        ).encode()
+        assert len(payload) < 262144
+    else:
+        payload = (document[:-1] + f', "constant": {malformed}' + "}").encode()
+    backend.raw_responses["GET", f"/api/admin/users/{OWNER}"] = 200, payload
+    async with _provisioner(backend) as client:
+        with pytest.raises(PocketProvisioningError) as caught:
+            await client.verify_owner(_spec())
+    assert VALUE not in str(caught.value)
+    assert VALUE not in caplog.text
+    assert [(method, path) for method, path, _, _ in backend.requests] == [
+        ("GET", f"/api/admin/users/{OWNER}"),
+    ]
