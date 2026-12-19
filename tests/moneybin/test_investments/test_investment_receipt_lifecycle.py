@@ -243,6 +243,8 @@ def test_equal_time_a_b_a_receipts_reconcile_exact_golden_and_ignore_old_job_rep
 
 
 _PROCESS = """
+# Without a __file__, DuckDB thinks it is interactive and prints a progress bar to stdout.
+__file__ = 'child.py'
 import json, sys
 from pathlib import Path
 from unittest.mock import MagicMock
