@@ -308,7 +308,12 @@ class TestMasked:
         image = {"note_id": DIGIT_ID, "transaction_id": "ab1234567890cdef"}
         context = {
             "destination_id": DIGIT_ID,
+            "new_membership_ids": [DIGIT_ID],
+            "new_resolution_ids": [DIGIT_ID],
             "prior_membership_ids": [DIGIT_ID],
+            "prior_resolution_ids": [DIGIT_ID],
+            "sample_ids": [DIGIT_ID],
+            "supersedes_decision_ids": [DIGIT_ID],
             "file_sha256": "12345678" * 8,
         }
         masked = self._event(
@@ -378,3 +383,22 @@ class TestMasked:
         _assert_masked(repr(masked))
         assert masked.after_value is not None
         assert masked.after_value["match_id"] == DIGIT_ID
+
+    def test_id_like_names_without_an_id_declaration_stay_floored(self) -> None:
+        """Descriptive text and unlisted context keys cannot pass on their name."""
+        masked = self._event(
+            target_table="pdf_formats",
+            after_value={"layout_fingerprint": f"header {SETTINGS_KEY}"},
+            context_json={
+                "provider_transaction_id": SETTINGS_KEY,
+                "provider_link_ids": [SETTINGS_KEY],
+            },
+        ).masked()
+        _assert_masked(repr(masked))
+
+    def test_category_override_id_survives(self) -> None:
+        image = {"category_id": DIGIT_ID}
+        masked = self._event(
+            target_table="category_overrides", after_value=image
+        ).masked()
+        assert masked.after_value == image

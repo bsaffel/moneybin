@@ -314,21 +314,31 @@ _MINTED_COLUMNS = frozenset(
     for columns in CLASSIFICATION.values()
     for column, data_class in columns.items()
     if data_class is DataClass.RECORD_ID and _is_minted_column(column)
-) | {"sample_id"}
+)
+
+# Audit context keys that hold lists of minted ids and match no column name.
+_MINTED_CONTEXT_KEYS = frozenset({
+    "new_membership_ids",
+    "new_resolution_ids",
+    "prior_membership_ids",
+    "prior_resolution_ids",
+    "sample_ids",
+    "supersedes_decision_ids",
+})
 
 
 def _is_minted_key(key: Any, data_class: DataClass | None) -> bool:
-    """Whether an image or context key holds minted ids.
+    """Whether an image or context key is declared to hold minted ids.
 
-    An undeclared key must end in a registered column name
-    (``prior_membership_ids``), so an unknown ``*_id`` stays floored.
+    A name alone never passes: ``pdf_formats.layout_fingerprint`` is descriptive
+    text. CATEGORY is allowed for ``category_overrides.category_id``.
     """
-    if not isinstance(key, str) or not _is_minted_column(key):
-        return False
-    if data_class is not None:
-        return True
-    name = key.removesuffix("s")
-    return any(name == c or name.endswith(f"_{c}") for c in _MINTED_COLUMNS)
+    if data_class is None:
+        return key in _MINTED_COLUMNS or key in _MINTED_CONTEXT_KEYS
+    return key in _MINTED_COLUMNS and data_class in (
+        DataClass.RECORD_ID,
+        DataClass.CATEGORY,
+    )
 
 
 def _is_flat(value: Any) -> bool:
