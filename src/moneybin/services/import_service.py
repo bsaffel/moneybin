@@ -1214,7 +1214,7 @@ def _reusable_pinned_keys(
     return [key for key in candidates if key not in residue]
 
 
-def _bare_account_key(
+def bare_account_key(
     file_path: Path,
     *,
     source_bytes: bytes | None = None,
@@ -1251,7 +1251,7 @@ def rekey_bare_proposals_for_path(
     stem did not change.
     """
     digest = hashlib.sha256(moved_path.read_bytes()).hexdigest()[:12]
-    new_key = _bare_account_key(moved_path)
+    new_key = bare_account_key(moved_path)
     for proposal in account_proposals:
         if str(proposal.get("source_account_key", "")).endswith(f"-{digest}"):
             proposal["source_account_key"] = new_key
@@ -2567,7 +2567,7 @@ class ImportService:
     ) -> str:
         """The native key a pinned import with no ``--account-name`` should use.
 
-        ``_bare_account_key`` hashes the file's bytes, which identifies a
+        ``bare_account_key`` hashes the file's bytes, which identifies a
         *document*: stable for an unchanged file, different the moment a
         recurring export grows by a row. ``account_id`` is folded into
         ``transaction_id``, so a rotated key re-keys every row already imported
@@ -2607,7 +2607,7 @@ class ImportService:
         own_key = (
             label_account_key(account_name)
             if account_name
-            else _bare_account_key(file_path, source_bytes=source_bytes)
+            else bare_account_key(file_path, source_bytes=source_bytes)
         )
         if (
             resolver.accepted_native_owner(
@@ -4103,7 +4103,7 @@ class ImportService:
             # is stable across the confirm round-trip, so an --account-binding
             # answer re-enumerates and applies in Phase 2; --account-name takes
             # the branch above instead.
-            native_key = _bare_account_key(file_path, source_bytes=source_bytes)
+            native_key = bare_account_key(file_path, source_bytes=source_bytes)
             account_ids = native_key
             placeholder_name = file_path.stem or native_key
             acct_id_to_name[native_key] = placeholder_name

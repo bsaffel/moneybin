@@ -22,6 +22,7 @@ from moneybin.orchestration.refresh import expand_steps, refresh
 from moneybin.privacy.sql_query import execute_sql_query
 from moneybin.services.account_resolver import AccountResolver
 from moneybin.services.doctor_service import DoctorService
+from moneybin.services.import_confirmation import ImportConfirmationRequiredError
 from moneybin.services.import_service import ImportService
 from moneybin.services.system_service import SystemService
 from moneybin.services.withheld_accounts import (
@@ -29,6 +30,7 @@ from moneybin.services.withheld_accounts import (
     withheld_recovery_actions,
 )
 from moneybin.services.withheld_notice import Repair, WithheldAccounts
+from moneybin.utils.file import file_sha256
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
@@ -149,6 +151,140 @@ def test_file_the_inbox_archived_is_found_by_its_content(
 
     [repair] = withheld_accounts(db).repairs
     assert repair.arguments["paths"] == [str(moved)]
+
+
+_CSV = "Date,Description,Amount\n2026-01-05,Coffee,-5.00\n2026-01-06,Salary,100.00\n"
+_CSV_ACCOUNTS = (
+    "Date,Description,Amount,Account\n2026-01-05,Coffee,-5.00,Everyday\n"
+    "2026-01-06,Salary,100.00,Reserve\n"
+)
+
+
+def _import_csv(db: Database, path: Path, name: str | None = None) -> None:
+    """Import a CSV as new account(s), answering the gate as a user would."""
+
+    def run(bindings: dict[str, str] | None = None) -> None:
+        ImportService(db).import_file(
+            path,
+            refresh=False,
+            force=True,
+            confirm=True,
+            account_name=name,
+            account_bindings=bindings,
+        )
+
+    try:
+        run()
+    except ImportConfirmationRequiredError as exc:
+        proposals = exc.outcome.account_proposals
+        assert proposals
+        assert not any(p["candidates"] for p in proposals)
+        run({p["proposal_ref"]: "new" for p in proposals})
+
+
+def _raw_account_count(db: Database) -> int:
+    row = db.execute("SELECT COUNT(*) FROM raw.tabular_accounts").fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+@pytest.mark.parametrize(("content", "accounts"), [(_CSV, 1), (_CSV_ACCOUNTS, 2)])
+def test_a_file_that_keys_itself_is_just_imported_again(
+    db: Database, tmp_path: Path, content: str, accounts: int
+) -> None:
+    path = tmp_path / "export.csv"
+    path.write_text(content)
+    _import_csv(db, path)
+    db.execute("DELETE FROM app.account_links")  # the rows an undo removes
+
+    held = withheld_accounts(db)
+    assert held.account_count == accounts
+    assert held.keyed_files == ()
+    [repair] = held.repairs
+    assert repair.arguments["paths"] == [str(path)]
+    _import_csv(db, path)
+    assert not withheld_accounts(db)
+    assert _raw_account_count(db) == accounts
+
+
+def test_a_named_file_asks_for_the_same_name(db: Database, tmp_path: Path) -> None:
+    """Without the name the import would make a second account."""
+    path = tmp_path / "export.csv"
+    path.write_text(_CSV)
+    _import_csv(db, path, "Holiday Fund")
+    db.execute("DELETE FROM app.account_links")
+
+    held = withheld_accounts(db)
+    assert held.repairs == ()
+    assert withheld_recovery_actions(held) == []
+    assert f"import files {path} --account-name '<name>' --force" in held.summary
+    assert "holiday" not in held.summary.lower()
+
+    _import_csv(db, path, "Holiday Fund")
+    assert not withheld_accounts(db)
+    assert _raw_account_count(db) == 1
+
+
+def test_a_renamed_archive_copy_is_reverted_first(db: Database) -> None:
+    """The archive's collision suffix changes the key the file produces."""
+    inbox = get_settings().profile_inbox_dir
+    source = inbox / "inbox" / "export.csv"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text(_CSV)
+    _import_csv(db, source)
+    db.execute("DELETE FROM app.account_links")
+    moved = inbox / "processed" / "2026-01" / "export-1.csv"
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    source.rename(moved)
+
+    held = withheld_accounts(db)
+    assert held.repairs == ()
+    [file] = held.keyed_files
+    assert (file.path, file.named) == (str(moved), False)
+    assert f"import revert {file.import_id}" in held.summary
+
+    ImportService(db).revert_confirmed(file.import_id, verify=lambda _plan: None)
+    _import_csv(db, moved)
+    assert not withheld_accounts(db)
+    assert _raw_account_count(db) == 1
+
+
+def test_a_missing_one_account_file_gets_no_plain_repair(
+    db: Database, tmp_path: Path
+) -> None:
+    """A fresh download has other bytes, so a plain import would not match."""
+    path = tmp_path / "export.csv"
+    path.write_text(_CSV)
+    _import_csv(db, path)
+    db.execute("DELETE FROM app.account_links")
+    path.unlink()
+
+    held = withheld_accounts(db)
+    assert held.repairs == ()
+    assert held.missing_files == ()
+    assert f"{path} is no longer where it was imported from" in held.summary
+    assert "moneybin import revert" in held.summary
+
+
+@pytest.mark.parametrize(("key", "plain"), [("same", True), ("borrowed", False)])
+def test_a_pdf_is_repeated_only_under_its_own_document_key(
+    db: Database, tmp_path: Path, key: str, plain: bool
+) -> None:
+    path = tmp_path / "statement.pdf"
+    path.write_bytes(b"synthetic statement")
+    digest = file_sha256(path) if key == "same" else "0" * 64
+    db.execute(
+        """
+        INSERT INTO raw.tabular_accounts
+            (account_id, account_name, source_file, source_type, source_origin,
+             import_id, extracted_at)
+        VALUES (?, 'Statement', ?, 'pdf', 'pdf_document', 'imp_1', CURRENT_TIMESTAMP)
+        """,
+        [f"pdf_doc_{digest[:16]}", str(path)],
+    )
+    held = withheld_accounts(db)
+    assert bool(held.repairs) is plain
+    assert bool(held.keyed_files) is not plain
 
 
 def test_every_surface_reports_the_repair(

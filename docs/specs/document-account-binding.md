@@ -439,7 +439,7 @@ sites omit `incoming_transactions`, which is why no CSV proposal carries
 overlap today on *any* signal, not merely the fallback one.
 
 **What it changes.** A second bare CSV has new bytes, so a new
-`_bare_account_key`, so it gates again — and because `last_four is None`
+`bare_account_key`, so it gates again — and because `last_four is None`
 forces the review open, it skips both the institution scope and the
 25-candidate cap and offers every account in `core.dim_accounts`
 (`account_resolver.py:1422-1442`). That completeness is deliberate and stays:
@@ -941,7 +941,7 @@ missing from a change that must touch all of them.
 
 **Truncation: 16 hex characters**, matching `transaction_id` and
 `migrations.py:35`'s documented 64-bit content-hash convention, rather than
-`_bare_account_key`'s 12. The full digest stays in
+`bare_account_key`'s 12. The full digest stays in
 `app.import_log.file_sha256`, which the key is a prefix of **for file-backed
 channels only** — Plaid, Google Sheets, and manual have no `file_sha256`, so
 the two columns coexist rather than agree everywhere.
@@ -1489,7 +1489,7 @@ spec does not yet need to fix in order to be built against.
 
 **Identity derivation**
 
-- `src/moneybin/services/import_service.py` — split `_bare_account_key`
+- `src/moneybin/services/import_service.py` — split `bare_account_key`
   (`:947`) into a document-key function and a minting account-key function;
   call `accepted_native_keys_for_account` from the unpinned branch (R7); pin
   `source_origin` (R8); stop seeding any key path from the filename stem
@@ -2356,7 +2356,7 @@ reader would otherwise reopen it.
    moved (`inbox_service.py:569-574`, `import_log.py:126-143`). The only path
    actually available is therefore the inbox path — and every institution's
    `statement.csv` arrives at the same one, so binding on it would silently
-   merge two banks' accounts. That is the exact failure `_bare_account_key`
+   merge two banks' accounts. That is the exact failure `bare_account_key`
    was written to prevent (`import_service.py:934-937`). A safe route needs a
    new user-managed coordinate and new plumbing to retain it, which is the
    registered-recurring-export work in §Out of Scope.

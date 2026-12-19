@@ -27,6 +27,39 @@ class Repair:
 
 
 @dataclass(frozen=True)
+class KeyedFile:
+    """A single-account file that a plain re-import would give a new account."""
+
+    import_id: str
+    source_file: str  # where it was imported from
+    path: str | None  # None when the file can no longer be found
+    named: bool  # imported with --account-name; the name itself is never carried
+
+    @property
+    def instructions(self) -> str:
+        """How to bring this file's account back."""
+        path = shlex.quote(self.path) if self.path else "<path>"
+        lead = (
+            f"Importing {path} again by itself would create a second account."
+            if self.path
+            else f"{self.source_file} is no longer where it was imported from. Find "
+            "it or download it again first."
+        )
+        undo = (
+            f"`moneybin import revert {self.import_id}`, then "
+            f"`moneybin import files {path}`. Notes and categories you added to its "
+            "transactions do not carry over."
+        )
+        if not self.named:
+            return f"{lead} Run {undo}"
+        return (
+            f"{lead} Run `moneybin import files {path} --account-name "
+            "'<name>' --force` with the account name you gave it the first time. If "
+            f"you no longer know that name, run {undo}"
+        )
+
+
+@dataclass(frozen=True)
 class WithheldAccounts:
     """What is held back, and what repairs it. Never carries an account key."""
 
@@ -38,6 +71,7 @@ class WithheldAccounts:
     missing_files: tuple[str, ...] = ()
     #: (connection id, sheet URL) bound to an account nothing can identify.
     unidentified_sheets: tuple[tuple[str, str], ...] = ()
+    keyed_files: tuple[KeyedFile, ...] = ()
     repairs: tuple[Repair, ...] = ()
 
     def __bool__(self) -> bool:
@@ -72,6 +106,7 @@ class WithheldAccounts:
                 "each one back, or download the same dates from the institution "
                 "again, then run `moneybin import files <path> --force`."
             )
+        parts.extend(file.instructions for file in self.keyed_files)
         parts.extend(
             f"Google Sheets connection {connection_id} does not say which account "
             "it belongs to, so it has to be connected again. Find the account with "

@@ -12,6 +12,7 @@ unresolved accounts.
 
 from __future__ import annotations
 
+import json
 import logging
 from itertools import batched
 from pathlib import Path
@@ -20,7 +21,7 @@ import duckdb
 
 from moneybin.database import Database
 from moneybin.errors import RecoveryAction
-from moneybin.services.withheld_notice import Repair, WithheldAccounts
+from moneybin.services.withheld_notice import KeyedFile, Repair, WithheldAccounts
 from moneybin.tables import (
     ACCOUNT_LINKS,
     GSHEET_CONNECTIONS,
@@ -159,9 +160,18 @@ def withheld_accounts(db: Database) -> WithheldAccounts:
             source_files.add(str(source_file))
     found: list[str] = []
     missing: list[str] = []
+    keyed: list[KeyedFile] = []
+    single = _single_account_batches(db, accounts)
     for source_file in sorted(source_files):
         current = _current_path(db, source_file)
-        if current is None:
+        changed = [
+            KeyedFile(import_id, source_file, str(current) if current else None, named)
+            for import_id, key, named in single.get(source_file, [])
+            if current is None or not _plain_import_repeats(current, key)
+        ]
+        if changed:
+            keyed.extend(changed)
+        elif current is None:
             missing.append(source_file)
         else:
             found.append(str(current))
@@ -200,8 +210,62 @@ def withheld_accounts(db: Database) -> WithheldAccounts:
         manual_count=int(manual[0]) if manual else 0,
         missing_files=tuple(missing),
         unidentified_sheets=tuple(sorted(unidentified.items())),
+        keyed_files=tuple(keyed),
         repairs=tuple(repairs),
     )
+
+
+def _single_account_batches(
+    db: Database, withheld: set[tuple[str, str | None, str]]
+) -> dict[str, list[tuple[str, str, bool]]]:
+    """Withheld one-account tabular and PDF batches: file -> (import, key, named).
+
+    A file with an account column names its accounts itself, so importing it again
+    repeats their keys. A one-account file's key comes from ``--account-name``, a
+    pinned account's earlier key, or the file's own name and bytes.
+    """
+    from moneybin.services.import_service import label_account_key
+
+    batches: dict[str, list[tuple[str, str, bool]]] = {}
+    for import_id, source_type, origin, source_file, key, names in db.execute(
+        f"""
+        SELECT r.import_id, ANY_VALUE(r.source_type), ANY_VALUE(r.source_origin),
+               ANY_VALUE(r.source_file), ANY_VALUE(r.account_id),
+               ANY_VALUE(log.account_names)
+        FROM (
+            SELECT import_id, source_type, source_origin, source_file, account_id
+            FROM {TABULAR_ACCOUNTS.full_name}
+            UNION
+            SELECT import_id, source_type, source_origin, source_file, account_id
+            FROM {TABULAR_TRANSACTIONS.full_name}
+        ) AS r
+        LEFT JOIN {IMPORT_LOG.full_name} AS log ON log.import_id = r.import_id
+        WHERE r.source_type <> 'gsheet'
+        GROUP BY r.import_id
+        HAVING COUNT(DISTINCT r.account_id) = 1
+        ORDER BY r.import_id
+        """  # TableRef constants
+    ).fetchall():
+        if (source_type, origin, key) not in withheld:
+            continue
+        named = source_type != "pdf" and any(
+            label_account_key(str(name)) == key for name in json.loads(names or "[]")
+        )
+        batches.setdefault(str(source_file), []).append((
+            str(import_id),
+            str(key),
+            named,
+        ))
+    return batches
+
+
+def _plain_import_repeats(path: Path, key: str) -> bool:
+    """Whether importing ``path`` with no options gives its account ``key`` again."""
+    from moneybin.services.import_service import bare_account_key
+
+    if key.startswith("pdf_doc_"):
+        return file_sha256(path).startswith(key.removeprefix("pdf_doc_"))
+    return bare_account_key(path) == key
 
 
 def withheld_recovery_actions(held: WithheldAccounts) -> list[RecoveryAction]:
