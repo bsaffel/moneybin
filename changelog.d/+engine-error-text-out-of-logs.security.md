@@ -1,0 +1,1 @@
+Failures in health checks, transforms, categorization, refresh, imports and Google Sheets pulls now log the error type and where it was raised instead of the database engine's message, which can quote descriptions, merchant names and short identifiers.

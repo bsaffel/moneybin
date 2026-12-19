@@ -518,15 +518,13 @@ class TransformService:
             except Exception as e:  # surface SQLMesh failure as structured result
                 elapsed = time.monotonic() - t0
                 error_type = type(e).__name__
-                # Envelope carries only the type name (str(e) can embed file
-                # paths / SQL fragments and may cross to a cloud LLM). The local
-                # log carries the full message + traceback so the failure is
-                # diagnosable via `moneybin logs` — SanitizedLogFormatter masks
-                # PII patterns there. Coherent with the match/categorize steps
-                # in refresh.py, which already log {exc} + exc_info.
+                # Neither envelope nor log carries str(e): it can embed paths,
+                # SQL fragments and values the formatter does not mask.
+                from moneybin.errors import exception_origin
+
                 logger.warning(
-                    f"Transforms failed after {elapsed:.2f}s: {error_type}: {e}",
-                    exc_info=True,
+                    f"Transforms failed after {elapsed:.2f}s: "
+                    f"{error_type} at {exception_origin(e.__cause__ or e)}"
                 )
                 return ApplyResult(
                     applied=False, duration_seconds=elapsed, error=error_type
@@ -599,10 +597,11 @@ class TransformService:
             except Exception as e:  # match apply()'s safe result contract
                 elapsed = time.monotonic() - t0
                 error_type = type(e).__name__
+                from moneybin.errors import exception_origin
+
                 logger.warning(
                     f"Transform restatement failed after {elapsed:.2f}s: "
-                    f"{error_type}: {e}",
-                    exc_info=True,
+                    f"{error_type} at {exception_origin(e.__cause__ or e)}"
                 )
                 return ApplyResult(
                     applied=False, duration_seconds=elapsed, error=error_type

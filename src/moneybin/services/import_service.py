@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 from moneybin import error_codes
 from moneybin.database import Database
-from moneybin.errors import UserError, classify_user_error
+from moneybin.errors import UserError, classify_user_error, exception_origin
 from moneybin.extractors.account_identity import (
     UNNAMED_ACCOUNT_LABEL,
     AccountNameFacts,
@@ -2039,8 +2039,11 @@ class ImportService:
                 return f"{result[0]} to {result[1]}"
         except (
             Exception
-        ):  # date range is best-effort; any DB failure returns empty string
-            logger.debug(f"Could not determine date range from {table}", exc_info=True)
+        ) as e:  # date range is best-effort; any DB failure returns empty string
+            logger.debug(
+                f"Could not determine date range from {table}: "
+                f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
+            )
         return ""
 
     def run_transforms(self) -> bool:
@@ -4424,8 +4427,12 @@ class ImportService:
                     in_outer_txn=in_outer_txn,
                 )
                 logger.info(f"Auto-saved format {source_origin!r} for future imports")
-            except Exception:  # format save is best-effort; import already succeeded
-                logger.debug("Could not auto-save format", exc_info=True)
+            except Exception as e:  # format save is best-effort; import succeeded
+                # A misdetected header row puts cell values in header_signature.
+                logger.debug(
+                    f"Could not auto-save format: {type(e).__name__} "
+                    f"at {exception_origin(e.__cause__ or e)}"
+                )
 
         return result
 
@@ -5669,10 +5676,10 @@ class ImportService:
                     f"DELETE FROM {PDF_SEEDS.full_name} WHERE import_id = ?",
                     [import_id],
                 )
-            except Exception:  # cleanup is best-effort
+            except Exception as e:  # cleanup is best-effort
                 logger.warning(
-                    f"PDF cleanup DELETE failed for import_id={import_id[:8]}...",
-                    exc_info=True,
+                    f"PDF cleanup DELETE failed for import_id={import_id[:8]}...: "
+                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
             try:
                 self._import_log.finalize_import(
@@ -5681,10 +5688,10 @@ class ImportService:
                     rows_total=0,
                     rows_imported=0,
                 )
-            except Exception:  # failure-path finalize is best-effort
+            except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
-                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...",
-                    exc_info=True,
+                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...: "
+                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
             record_counter(
                 PDF_IMPORT_TOTAL,
@@ -5815,10 +5822,10 @@ class ImportService:
                 self._import_log.finalize_import(
                     import_id, status="failed", rows_total=0, rows_imported=0
                 )
-            except Exception:  # failure-path finalize is best-effort
+            except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
-                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...",
-                    exc_info=True,
+                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...: "
+                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
             record_counter(
                 PDF_IMPORT_TOTAL,
@@ -6168,20 +6175,20 @@ class ImportService:
                         f"DELETE FROM {table_ref.full_name} WHERE import_id = ?",
                         [import_id],
                     )
-                except Exception:  # cleanup is best-effort
+                except Exception as e:  # cleanup is best-effort
                     logger.warning(
                         f"PDF cleanup DELETE failed on {table_ref.full_name} "
-                        f"for import_id={import_id[:8]}...",
-                        exc_info=True,
+                        f"for import_id={import_id[:8]}...: "
+                        f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                     )
             try:
                 self._import_log.finalize_import(
                     import_id, status="failed", rows_total=0, rows_imported=0
                 )
-            except Exception:  # failure-path finalize is best-effort
+            except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
-                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...",
-                    exc_info=True,
+                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...: "
+                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
             record_counter(
                 PDF_IMPORT_TOTAL,

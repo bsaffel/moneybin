@@ -1,5 +1,6 @@
 """Integration tests for ImportService PDF import path (Phase 1: seed-only)."""
 
+import logging
 import shutil
 from pathlib import Path
 from unittest.mock import patch
@@ -281,3 +282,38 @@ def test_cleanup_failure_still_finalizes_import_log(
         f"expected import_log.status='failed', got {log[0]!r} "
         "— finalize_import must run even when cleanup DELETE raises"
     )
+
+
+@pytest.mark.integration
+def test_seed_cleanup_failure_logs_omit_exception_messages(
+    db: Database, simple_statement_pdf: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Nested cleanup logs must not echo either their own or the outer message."""
+    svc = ImportService(db)
+    real_execute = db.execute
+
+    def flaky_execute(sql: str, *args: object, **kwargs: object) -> object:
+        if "DELETE FROM raw.pdf_seeds" in sql:
+            raise RuntimeError("delete failed on -2412.55")
+        return real_execute(sql, *args, **kwargs)  # type: ignore[arg-type]
+
+    caplog.set_level(logging.DEBUG, logger="moneybin.services.import_service")
+    with (
+        patch(
+            "moneybin.extractors.pdf.seed_store.generate_seed_view_sql",
+            side_effect=ValueError("outer row -9876.54"),
+        ),
+        patch.object(db, "execute", side_effect=flaky_execute),
+        patch(
+            "moneybin.repositories.import_log_repo.ImportLogRepo.finalize_import",
+            side_effect=RuntimeError("finalize failed on -1357.90"),
+        ),
+        pytest.raises(ValueError, match="outer row"),
+    ):
+        svc.import_file(simple_statement_pdf, refresh=False)
+
+    assert "PDF cleanup DELETE failed for import_id=" in caplog.text
+    assert "PDF finalize_import(failed) raised for import_id=" in caplog.text
+    assert "RuntimeError at " in caplog.text
+    for secret in ("-2412.55", "-9876.54", "-1357.90"):
+        assert secret not in caplog.text

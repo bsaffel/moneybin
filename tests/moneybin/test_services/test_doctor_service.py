@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import json
+import logging
 import math
 import re
 from collections.abc import Generator
@@ -7068,3 +7069,28 @@ def test_sync_completeness_doctor_supplies_provider_window_and_review_recovery(
     assert "2026-09-20" in (result.detail or "")
     assert "acct" not in result.affected_ids
     assert any(action.tool == "reviews" for action in result.recovery_actions or [])
+
+
+@pytest.mark.unit
+def test_skipped_check_logs_engine_error_type_without_its_text(
+    doctor_db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A DuckDB error quotes row values, so no log level may carry its message."""
+    _seed_prep_unioned(doctor_db, row_count=2)
+    doctor_db.execute("CREATE TABLE prep.probe_text (v VARCHAR)")
+    doctor_db.execute("INSERT INTO prep.probe_text VALUES ('SYNTHETIC CAFE 4417')")
+    doctor_db.execute(
+        "CREATE OR REPLACE VIEW prep.int_transactions__matched AS "
+        "SELECT CAST(v AS INTEGER) AS match_group_id FROM prep.probe_text"
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        result = _dedup_result(doctor_db, monkeypatch)
+
+    assert result.status == "skipped"
+    assert "dedup_reconciliation skipped: ConversionException at " in caplog.text
+    assert "SYNTHETIC CAFE" not in caplog.text
+    assert "4417" not in caplog.text
+    assert "Traceback" not in caplog.text

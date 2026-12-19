@@ -4,6 +4,7 @@ Covers merchant normalization, pattern matching, rule engine, merchant
 matching, prompt construction, and response parsing.
 """
 
+import logging
 from collections import Counter
 from decimal import Decimal
 from pathlib import Path
@@ -1086,6 +1087,31 @@ def test_service_categorize_items_applies_categorization(
         CategorizationItem(transaction_id="ts1", category="Food & Drink")
     ])
     assert result.applied == 1
+
+
+def test_categorize_items_failure_logs_omit_engine_error_text(
+    real_db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Engine error text can quote row values, so only the type is logged."""
+
+    def fail(_self: object) -> object:
+        raise RuntimeError("Could not convert string 'SYNTHETIC CAFE 4417' to INT32")
+
+    monkeypatch.setattr(
+        "moneybin.services.categorization.matcher.CategorizationMatcher.fetch_merchants",
+        fail,
+    )
+    with caplog.at_level(logging.DEBUG):
+        CategorizationService(real_db).categorize_items([
+            CategorizationItem(transaction_id="ts1", category="Food & Drink")
+        ])
+
+    assert "Could not batch-fetch merchants: RuntimeError at " in caplog.text
+    assert "SYNTHETIC CAFE" not in caplog.text
+    assert "4417" not in caplog.text
+    assert "Traceback" not in caplog.text
 
 
 def test_categorize_items_returns_did_you_mean_on_invalid_category(

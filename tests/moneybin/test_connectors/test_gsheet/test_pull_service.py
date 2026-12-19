@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+from unittest.mock import patch
+
+import duckdb
 import pytest
 
 from moneybin.connectors.gsheet.connection_service import (
@@ -237,8 +241,6 @@ def test_pull_closes_import_log_and_updates_status_on_transform_failure(
     Without the connection-status update, list_healthy() keeps scheduling
     the broken connection on every refresh_run with no failure signal.
     """
-    from unittest.mock import patch
-
     pull_svc, _sheets, cid = _setup(in_memory_db)
     boom = RuntimeError("simulated transform failure")
     with patch(
@@ -273,6 +275,25 @@ def test_pull_closes_import_log_and_updates_status_on_transform_failure(
     assert conn_row["status"] == "failed"
     assert conn_row["consecutive_failure_count"] == 1
     assert conn_row["last_pull_at"] is not None
+
+
+def test_pull_failure_logs_omit_engine_error_text(
+    in_memory_db: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Engine errors quote row values; only the type and origin are logged."""
+    pull_svc, _sheets, cid = _setup(in_memory_db)
+    caplog.set_level(logging.DEBUG, logger="moneybin.connectors.gsheet.pull_service")
+
+    with patch(
+        "moneybin.connectors.gsheet.adapters.transactions.TransactionsAdapter.transform",
+        side_effect=duckdb.ConversionException("bad 'SYNTHETIC CAFE 4417'"),
+    ):
+        assert pull_svc.pull_connection(cid).status == "failed"
+
+    assert "ConversionException" in caplog.text
+    assert "SYNTHETIC CAFE" not in caplog.text
+    assert "4417" not in caplog.text
+    assert "Traceback" not in caplog.text
 
 
 def _multi_account_workbook() -> FakeWorkbook:

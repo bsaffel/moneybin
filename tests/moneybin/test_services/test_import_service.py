@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -209,3 +211,22 @@ def test_raw_data_summary_uses_source_date_for_ofx_tables(db: Database) -> None:
     stat = matching[0]
     assert stat.date_min == date(2026, 3, 1)
     assert stat.date_max == date(2026, 3, 15)
+
+
+@pytest.mark.unit
+def test_date_range_failure_log_omits_exception_message(
+    db: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A DB error message can carry financial values; only its type is logged."""
+
+    def _boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("bad row -2412.55")
+
+    svc = ImportService(db)
+    monkeypatch.setattr(db, "execute", _boom)
+    caplog.set_level(logging.DEBUG, logger="moneybin.services.import_service")
+
+    assert svc._query_date_range("raw.t", "d", Path("f.ofx")) == ""  # pyright: ignore[reportPrivateUsage]  # exercising the log site directly
+
+    assert "Could not determine date range from raw.t: RuntimeError at " in caplog.text
+    assert "-2412.55" not in caplog.text

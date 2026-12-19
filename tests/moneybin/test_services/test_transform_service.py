@@ -675,22 +675,17 @@ def test_apply_soft_fails_with_error_type_on_sqlmesh_exception(
     assert result.duration_seconds >= 0
 
 
-def test_apply_logs_exception_message_for_debuggability(
+@pytest.mark.parametrize("operation", ["apply", "restate"])
+def test_transform_failure_log_omits_exception_message(
     db: Database,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    operation: str,
 ) -> None:
-    """apply() logs the exception MESSAGE so failures are diagnosable.
-
-    The envelope stays type-name-only for privacy (locked by the test above),
-    but the local log — PII-masked by SanitizedLogFormatter — must carry the
-    detail. Without this, a `SQLMeshError` (e.g. a version-migration prompt)
-    is invisible everywhere and undebuggable. Coherent with the match/
-    categorize steps in refresh.py, which already log ``{exc}`` + exc_info.
-    """
+    """An engine error can quote row values, so only type and origin are logged."""
     from contextlib import contextmanager
 
-    detail = "version '0.235.3' ahead of '0.234.1'; run a migration"
+    detail = "Could not convert string 'SYNTHETIC CAFE 4417' to INT32"
 
     @contextmanager
     def fake_sqlmesh_context(_db: Database):  # type: ignore[no-untyped-def]
@@ -709,11 +704,18 @@ def test_apply_logs_exception_message_for_debuggability(
         fake_seed,
     )
 
-    with caplog.at_level(logging.WARNING, logger="moneybin.services.transform_service"):
-        result = TransformService(db)._apply_sqlmesh()  # type: ignore[reportPrivateUsage]  # SQLMesh primitive under test
+    service = TransformService(db)
+    with caplog.at_level(logging.DEBUG):
+        if operation == "apply":
+            result = service._apply_sqlmesh()  # type: ignore[reportPrivateUsage]  # SQLMesh primitive under test
+        else:
+            result = service.restate_models(["core.bridge_currency_conversions"])
 
     assert result.error == "RuntimeError"  # envelope contract unchanged
-    assert detail in caplog.text  # the message reached the log
+    assert "RuntimeError at " in caplog.text
+    assert "SYNTHETIC CAFE" not in caplog.text
+    assert "4417" not in caplog.text
+    assert "Traceback" not in caplog.text
 
 
 def test_import_service_run_transforms_delegates_to_refresh(

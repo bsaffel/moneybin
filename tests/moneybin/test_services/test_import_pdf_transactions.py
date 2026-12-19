@@ -14,6 +14,7 @@ is text the extractor has to actually surface.
 from __future__ import annotations
 
 import hashlib
+import logging
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -925,6 +926,58 @@ def test_pdf_resolver_failure_finalizes_import_and_records_the_failure_metric(
     assert metric._value.get() == before  # type: ignore[reportPrivateUsage]
     observations.flush("rollback")
     assert metric._value.get() == before + 1  # type: ignore[reportPrivateUsage]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("failing_stage", ["resolve", "ingest"])
+def test_pdf_cleanup_failure_logs_omit_exception_messages(
+    db: Database,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failing_stage: str,
+) -> None:
+    """Nested cleanup logs must not echo either their own or the outer message."""
+    doc = _standard_doc()
+    svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
+    real_execute = db.execute
+
+    def _outer_boom(*args: Any, **kwargs: Any) -> None:
+        raise ValueError("outer row -9876.54")
+
+    def _flaky_execute(sql: str, *args: Any, **kwargs: Any) -> Any:
+        if sql.startswith("DELETE FROM raw.tabular_"):
+            raise RuntimeError("delete failed on -2412.55")
+        return real_execute(sql, *args, **kwargs)
+
+    if failing_stage == "resolve":
+        monkeypatch.setattr(
+            "moneybin.services.import_service.AccountResolver.resolve", _outer_boom
+        )
+    else:
+        monkeypatch.setattr(db, "ingest_dataframe", _outer_boom)
+        monkeypatch.setattr(db, "execute", _flaky_execute)
+    monkeypatch.setattr(
+        "moneybin.repositories.import_log_repo.ImportLogRepo.finalize_import",
+        MagicMock(side_effect=RuntimeError("finalize failed on -1357.90")),
+    )
+    caplog.set_level(logging.DEBUG, logger="moneybin.services.import_service")
+
+    with (
+        patch(
+            "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
+            return_value=doc,
+        ),
+        pytest.raises(ValueError, match="outer row"),
+    ):
+        import_answering_gate(svc, fake_pdf, refresh=False)
+
+    assert "PDF finalize_import(failed) raised for import_id=" in caplog.text
+    if failing_stage == "ingest":
+        assert "PDF cleanup DELETE failed on " in caplog.text
+    assert "RuntimeError at " in caplog.text
+    for secret in ("-2412.55", "-9876.54", "-1357.90"):
+        assert secret not in caplog.text
 
 
 # ---------------------------------------------------------------------------

@@ -50,6 +50,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import duckdb
 
 from moneybin.database import Database
+from moneybin.errors import exception_origin
 from moneybin.matching.aliasing import resolve_curation_transaction_ids
 from moneybin.metrics.registry import (
     CATEGORIZE_APPLY_POST_COMMIT_DURATION_SECONDS,
@@ -349,8 +350,11 @@ class CategorizationOrchestrator:
                 )
                 for row in (rows or [])
             }
-        except Exception:  # best-effort; degrades to no merchant resolution
-            logger.warning("Could not batch-fetch transaction rows", exc_info=True)
+        except Exception as e:  # best-effort; degrades to no merchant resolution
+            logger.warning(
+                f"Could not batch-fetch transaction rows: {type(e).__name__} "
+                f"at {exception_origin(e.__cause__ or e)}"
+            )
 
         # Phase 3 — fetch merchants and active rules once for the whole batch.
         # Guard against any non-CatalogException (schema drift, binder errors, etc.)
@@ -361,13 +365,19 @@ class CategorizationOrchestrator:
             cached_merchants: list[Merchant] = (
                 list(raw_merchants) if raw_merchants is not None else []
             )
-        except Exception:  # best-effort; degrades to no merchant resolution
-            logger.warning("Could not batch-fetch merchants", exc_info=True)
+        except Exception as e:  # best-effort; degrades to no merchant resolution
+            logger.warning(
+                f"Could not batch-fetch merchants: {type(e).__name__} "
+                f"at {exception_origin(e.__cause__ or e)}"
+            )
             cached_merchants = []
         try:
             cached_rules = self._matcher.fetch_active_rules()
-        except Exception:  # best-effort; degrades to no rule cover checks
-            logger.warning("Could not batch-fetch active rules", exc_info=True)
+        except Exception as e:  # best-effort; degrades to no rule cover checks
+            logger.warning(
+                f"Could not batch-fetch active rules: {type(e).__name__} "
+                f"at {exception_origin(e.__cause__ or e)}"
+            )
             cached_rules = []
 
         ctx = RecordingContext(
@@ -462,10 +472,11 @@ class CategorizationOrchestrator:
                         )
                         if existing:
                             merchant_id = existing["merchant_id"]
-                    except Exception:  # merchant lookup is best-effort
+                    except Exception as e:  # merchant lookup is best-effort
                         logger.debug(
-                            f"Could not resolve merchant for {txn_id}",
-                            exc_info=True,
+                            f"Could not resolve merchant for {txn_id}: "
+                            f"{type(e).__name__} at "
+                            f"{exception_origin(e.__cause__ or e)}"
                         )
 
                 # Rung-0 (M1T): resolve by Plaid merchant_entity_id. Runs for
@@ -536,8 +547,11 @@ class CategorizationOrchestrator:
                         merchant_id=merchant_id,
                         context=ctx,
                     )
-                except Exception:  # auto-rule learning is best-effort
-                    logger.warning("auto-rule recording failed", exc_info=True)
+                except Exception as e:  # auto-rule learning is best-effort
+                    logger.warning(
+                        f"auto-rule recording failed: {type(e).__name__} "
+                        f"at {exception_origin(e.__cause__ or e)}"
+                    )
 
                 # Exemplar accumulator (categorization-matching-mechanics.md
                 # §Schema changes). When no merchant matched this row, either
@@ -581,14 +595,18 @@ class CategorizationOrchestrator:
                                 exemplars=[match_text],
                             )
                             ctx.register_new_merchant(new_row)
-                    except Exception:  # exemplar accumulation is best-effort; categorization proceeds without it
+                    except Exception as e:  # exemplar accumulation is best-effort; categorization proceeds without it
                         logger.debug(
-                            f"Could not accumulate exemplar for {txn_id}",
-                            exc_info=True,
+                            f"Could not accumulate exemplar for {txn_id}: "
+                            f"{type(e).__name__} at "
+                            f"{exception_origin(e.__cause__ or e)}"
                         )
-            except Exception:  # DuckDB raises untyped errors on constraint violations
+            except Exception as e:  # DuckDB constraint errors are untyped
                 errors += 1
-                logger.exception(f"categorize_items failed for transaction {txn_id!r}")
+                logger.error(
+                    f"categorize_items failed for transaction {txn_id!r}: "
+                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
+                )
                 error_details.append({
                     "transaction_id": txn_id,
                     "reason": "Failed to apply category — check logs for details.",
@@ -600,8 +618,11 @@ class CategorizationOrchestrator:
         if applied:
             try:
                 auto_rule_svc.check_overrides()
-            except Exception:  # override check is best-effort
-                logger.debug("auto-rule override check failed", exc_info=True)
+            except Exception as e:  # override check is best-effort
+                logger.debug(
+                    f"auto-rule override check failed: {type(e).__name__} "
+                    f"at {exception_origin(e.__cause__ or e)}"
+                )
 
         CATEGORIZE_ITEMS_TOTAL.labels(outcome="applied").inc(applied)
         CATEGORIZE_ITEMS_TOTAL.labels(outcome="skipped").inc(skipped)
@@ -644,8 +665,11 @@ class CategorizationOrchestrator:
             bindings = resolver.load_bindings()
             rejected = resolver.load_rejected()
             pending = resolver.load_pending()
-        except Exception:  # best-effort; degrades to no entity resolution
-            logger.warning("Could not initialize merchant resolver", exc_info=True)
+        except Exception as e:  # best-effort; degrades to no entity resolution
+            logger.warning(
+                f"Could not initialize merchant resolver: {type(e).__name__} "
+                f"at {exception_origin(e.__cause__ or e)}"
+            )
             return None, {}, set(), set()
         return resolver, bindings, rejected, pending
 
@@ -684,8 +708,11 @@ class CategorizationOrchestrator:
                 pending=pending,
                 applier=applier,
             )
-        except Exception:  # entity resolution is best-effort
-            logger.debug("merchant entity resolution failed", exc_info=True)
+        except Exception as e:  # entity resolution is best-effort
+            logger.debug(
+                f"merchant entity resolution failed: {type(e).__name__} "
+                f"at {exception_origin(e.__cause__ or e)}"
+            )
             return current_merchant_id, False
         if res.merchant_id is None:
             return current_merchant_id, False

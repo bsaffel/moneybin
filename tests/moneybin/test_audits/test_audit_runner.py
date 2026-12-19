@@ -13,7 +13,12 @@ that.
 
 from __future__ import annotations
 
+import logging
 import re
+from collections.abc import Generator
+from contextlib import contextmanager
+from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -305,3 +310,30 @@ def test_sign_convention_accepts_a_positive_amount_on_an_expense_category(
     )
 
     assert _violations(db, "fct_transactions_sign_convention") == []
+
+
+def test_broken_audit_log_omits_engine_error_text(
+    db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A DuckDB error quotes row values, so only type and origin are logged."""
+    context = MagicMock()
+    audit = MagicMock(standalone=True)
+    audit.render_audit_query.return_value.sql.return_value = (
+        "SELECT CAST('SYNTHETIC CAFE 4417' AS INTEGER)"
+    )
+    context.standalone_audits = {"probe_audit": audit}
+
+    @contextmanager
+    def _fake_context(_db: Database) -> Generator[Any, None, None]:
+        yield context
+
+    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_context)
+
+    with caplog.at_level(logging.DEBUG):
+        run_standalone_audits(db)
+
+    assert "'probe_audit' failed to run: ConversionException at " in caplog.text
+    assert "SYNTHETIC CAFE" not in caplog.text
+    assert "4417" not in caplog.text
