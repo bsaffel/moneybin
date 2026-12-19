@@ -1094,14 +1094,14 @@ def test_a_bound_connection_follows_a_merge(
     assert _pull_bound(in_memory_db, conn) == [("merged-away", "survivor")]
 
 
-def test_a_connection_bound_to_a_source_key_links_to_the_real_account(
+def test_a_connection_bound_to_a_source_key_never_borrows_a_matching_account(
     in_memory_db: Database, sample_connection: GSheetConnection
 ) -> None:
-    """Bound before its account was linked, when ``account_id`` was the bank's key."""
+    """Two institutions can use one key, so a match does not say whose sheet it is."""
     conn = replace(sample_connection, account_id="471166339912")
-    _link(in_memory_db, account_id="canonical-a", key="471166339912")
+    _link(in_memory_db, account_id="unrelated", key="471166339912")
 
-    assert _pull_bound(in_memory_db, conn) == [("471166339912", "canonical-a")]
+    assert _pull_bound(in_memory_db, conn) == []
 
 
 def test_a_connection_bound_to_an_unknown_account_is_not_linked_to_itself(
@@ -1113,5 +1113,5 @@ def test_a_connection_bound_to_an_unknown_account_is_not_linked_to_itself(
     conn = replace(sample_connection, account_id="471166339912")
     with caplog.at_level(logging.WARNING):
         assert _pull_bound(in_memory_db, conn) == []
-    assert "gsheet connect" in caplog.text
+    assert "moneybin system doctor" in caplog.text
     assert "471166339912" not in caplog.text

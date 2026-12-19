@@ -6,6 +6,7 @@ carrier sits on the CLI's cold-start path.
 
 from __future__ import annotations
 
+import shlex
 from dataclasses import dataclass, field
 
 
@@ -35,6 +36,8 @@ class WithheldAccounts:
     manual_count: int = 0
     #: Imported files no longer where they were imported from or archived to.
     missing_files: tuple[str, ...] = ()
+    #: (connection id, sheet URL) bound to an account nothing can identify.
+    unidentified_sheets: tuple[tuple[str, str], ...] = ()
     repairs: tuple[Repair, ...] = ()
 
     def __bool__(self) -> bool:
@@ -69,6 +72,16 @@ class WithheldAccounts:
                 "each one back, or download the same dates from the institution "
                 "again, then run `moneybin import files <path> --force`."
             )
+        parts.extend(
+            f"Google Sheets connection {connection_id} does not say which account "
+            "it belongs to, so it has to be connected again. Find the account with "
+            "`moneybin accounts list`, then run `moneybin gsheet disconnect "
+            f"{connection_id} --purge` and `moneybin gsheet connect "
+            f"{shlex.quote(url)} --account-id <id>`. The purge deletes MoneyBin's "
+            "copy of the rows, not the sheet. Notes and categories you added to "
+            "them do not carry over."
+            for connection_id, url in self.unidentified_sheets
+        )
         return " ".join(parts)
 
     @property

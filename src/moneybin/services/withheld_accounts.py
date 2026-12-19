@@ -23,6 +23,7 @@ from moneybin.errors import RecoveryAction
 from moneybin.services.withheld_notice import Repair, WithheldAccounts
 from moneybin.tables import (
     ACCOUNT_LINKS,
+    GSHEET_CONNECTIONS,
     IMPORT_LOG,
     MANUAL_TRANSACTIONS,
     OFX_ACCOUNTS,
@@ -55,7 +56,40 @@ _LINKED_TABLES: tuple[tuple[TableRef, bool], ...] = (
     (PLAID_INVESTMENT_TRANSACTIONS, True),
 )
 _FILES_PER_REPAIR = 25  # one command stays pasteable, one tool call within its list cap
+_SHEETS_URL = "https://docs.google.com/spreadsheets/d"
 _ARCHIVE_DIRS = ("processed", "failed", "pending")
+
+
+def bound_account_owner(db: Database, bound_id: str) -> str | None:
+    """The live account a Google Sheets connection's stored account id means.
+
+    A connection made while its account was unlinked stored that account's source
+    key. Matching the key against other sources' links would be a guess: two
+    institutions can use one key, and the connection does not record which it
+    meant. So only an id that is, or through a merge became, a linked account
+    counts.
+    """
+    if db.execute(
+        f"SELECT 1 FROM {ACCOUNT_LINKS.full_name} "  # TableRef constant
+        "WHERE status = 'accepted' AND account_id = ? LIMIT 1",
+        [bound_id],
+    ).fetchone():
+        return bound_id
+    merged_into = db.execute(
+        f"""
+        SELECT DISTINCT live.account_id
+        FROM {ACCOUNT_LINKS.full_name} AS moved
+        JOIN {ACCOUNT_LINKS.full_name} AS live
+          ON live.status = 'accepted' AND live.ref_kind = moved.ref_kind
+         AND live.source_type = moved.source_type
+         AND live.source_origin = moved.source_origin
+         AND live.ref_value = moved.ref_value
+        WHERE moved.status = 'reversed' AND moved.ref_kind = 'source_native'
+          AND moved.account_id = ?
+        """,  # TableRef constants, value parameterized
+        [bound_id],
+    ).fetchall()
+    return str(merged_into[0][0]) if len(merged_into) == 1 else None
 
 
 def withheld_accounts(db: Database) -> WithheldAccounts:
@@ -101,12 +135,26 @@ def withheld_accounts(db: Database) -> WithheldAccounts:
     accounts: set[tuple[str, str | None, str]] = set()
     source_files: set[str] = set()
     connections: set[str] = set()
+    unidentified: dict[str, str] = {}
+    bound = {
+        (str(row[0]), str(row[1])): f"{_SHEETS_URL}/{row[2]}/edit#gid={row[3]}"
+        for row in db.execute(
+            f"""
+            SELECT connection_id, account_id, spreadsheet_id, sheet_gid
+            FROM {GSHEET_CONNECTIONS.full_name} WHERE account_id IS NOT NULL
+            """  # TableRef constant
+        ).fetchall()
+    }
     transactions = 0
     for source_type, origin, account_id, source_file, count in rows:
         accounts.add((source_type, origin, account_id))
         transactions += int(count)
         if source_type == "gsheet":
-            connections.add(str(origin))
+            url = bound.get((str(origin), str(account_id)))
+            if url is not None and bound_account_owner(db, str(account_id)) is None:
+                unidentified[str(origin)] = url
+            else:
+                connections.add(str(origin))
         elif source_type != "plaid":
             source_files.add(str(source_file))
     found: list[str] = []
@@ -151,6 +199,7 @@ def withheld_accounts(db: Database) -> WithheldAccounts:
         transaction_count=transactions,
         manual_count=int(manual[0]) if manual else 0,
         missing_files=tuple(missing),
+        unidentified_sheets=tuple(sorted(unidentified.items())),
         repairs=tuple(repairs),
     )
 

@@ -37,7 +37,7 @@ from moneybin.extractors.tabular.transforms import (
     original_source_strings,
     transform_dataframe,
 )
-from moneybin.tables import ACCOUNT_LINKS, TABULAR_ACCOUNTS, TABULAR_TRANSACTIONS
+from moneybin.tables import TABULAR_ACCOUNTS, TABULAR_TRANSACTIONS
 
 logger = logging.getLogger(__name__)
 
@@ -488,13 +488,11 @@ def _link_bound_account(
     """Link the account a connection is bound to, so staging keeps its rows.
 
     Every row of a bound connection carries ``bound_id``, and staging joins that
-    to ``app.account_links``. ``bound_id`` is not linked to itself on trust: a
-    connection made while its account was unlinked stored the source key, which
-    can be an account number. Only an account that already holds a link counts,
-    reached directly, through a merge that moved its links, or by that key.
+    to ``app.account_links``.
     """
     from moneybin.extractors.account_identity import SourceAccount
     from moneybin.services.account_resolver import AccountResolver
+    from moneybin.services.withheld_accounts import bound_account_owner
 
     resolver = AccountResolver(db)
     source = SourceAccount(
@@ -505,41 +503,15 @@ def _link_bound_account(
     )
     if resolver.accepted_native_account_id(source) is not None:
         return
-    live = db.execute(
-        f"SELECT 1 FROM {ACCOUNT_LINKS.full_name} "  # noqa: S608  # TableRef constant
-        "WHERE status = 'accepted' AND account_id = ? LIMIT 1",
-        [bound_id],
-    ).fetchone()
-    if live is not None:
-        owners = [bound_id]
-    else:
-        owners = [
-            str(row[0])
-            for row in db.execute(
-                f"""
-                SELECT DISTINCT live.account_id FROM {ACCOUNT_LINKS.full_name} AS live
-                WHERE live.status = 'accepted' AND live.ref_kind = 'source_native'
-                  AND (live.ref_value = ? OR EXISTS (
-                      SELECT 1 FROM {ACCOUNT_LINKS.full_name} AS moved
-                      WHERE moved.status = 'reversed' AND moved.account_id = ?
-                        AND moved.ref_kind = live.ref_kind
-                        AND moved.source_type = live.source_type
-                        AND moved.source_origin = live.source_origin
-                        AND moved.ref_value = live.ref_value
-                  ))
-                """,  # noqa: S608  # TableRef constants, values parameterized
-                [bound_id, bound_id],
-            ).fetchall()
-        ]
-    if len(owners) != 1:
+    owner = bound_account_owner(db, bound_id)
+    if owner is None:
         logger.warning(
             f"gsheet connection {connection.connection_id} is bound to an account "
             "MoneyBin cannot identify, so its transactions are left out of accounts "
-            "and reports. Find the account with `moneybin accounts list`, then run "
-            "`moneybin gsheet connect <url> --account-id <id>`."
+            "and reports. Run `moneybin system doctor` for the commands that fix it."
         )
         return
-    resolver.resolve(replace(source, explicit_account_id=owners[0]))
+    resolver.resolve(replace(source, explicit_account_id=owner))
 
 
 def _register_sheet_accounts(

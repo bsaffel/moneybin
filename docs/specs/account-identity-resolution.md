@@ -385,9 +385,10 @@ are absent from `prep` and `core`.
   whose link was reversed. Such an event is unresolved and never reaches `core`.
 - **Google Sheets connections bound to one account** stamp that account's id on
   every row, so each pull writes its link. The bound id is trusted only when an
-  accepted link reaches it: directly, through a merge, or as the source key of a
-  linked account. Otherwise the pull warns and the rows stay withheld, because
-  the stored value may be an account number.
+  accepted link reaches it directly or through a merge. It is never matched
+  against other sources' keys: two institutions can use one key, and the
+  connection does not record which it meant. Otherwise the rows stay withheld
+  and the report gives the commands to connect the sheet again.
 - **Recovery is part of the contract.** `services/withheld_accounts.py` counts
   what is held back and names the repair: `import files <path> --force` with the
   file's current location (following the inbox's archive moves, matched by
