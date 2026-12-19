@@ -18,6 +18,7 @@ import duckdb
 
 from moneybin import sqlmesh_registry
 from moneybin.database import Database, sqlmesh_context
+from moneybin.errors import exception_origin
 from moneybin.metrics.registry import SQLMESH_RUN_DURATION_SECONDS
 from moneybin.seeds import refresh_views
 from moneybin.services.matching_service import MatchingService
@@ -382,7 +383,7 @@ class TransformService:
         self, *, actor: str = "system", reconcile_membership: bool = False
     ) -> StageOutcome:
         """Bootstrap comparison inputs and plan before any membership reconciliation."""
-        from moneybin.errors import classify_user_error, exception_origin
+        from moneybin.errors import classify_user_error
         from moneybin.services.investment_matching_service import (
             InvestmentMatchingService,
         )
@@ -520,7 +521,6 @@ class TransformService:
                 error_type = type(e).__name__
                 # Neither envelope nor log carries str(e): it can embed paths,
                 # SQL fragments and values the formatter does not mask.
-                from moneybin.errors import exception_origin
 
                 logger.warning(
                     f"Transforms failed after {elapsed:.2f}s: "
@@ -597,7 +597,6 @@ class TransformService:
             except Exception as e:  # match apply()'s safe result contract
                 elapsed = time.monotonic() - t0
                 error_type = type(e).__name__
-                from moneybin.errors import exception_origin
 
                 logger.warning(
                     f"Transform restatement failed after {elapsed:.2f}s: "

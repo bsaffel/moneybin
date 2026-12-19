@@ -824,6 +824,37 @@ def test_pdf_duplicate_format_name_is_swallowed(db: Database, tmp_path: Path) ->
     assert formats[0] == 1
 
 
+@pytest.mark.integration
+def test_pdf_format_save_failure_log_omits_error_text(
+    db: Database,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A rejected format write can quote statement text; the log must not."""
+    doc = _standard_doc()
+    svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
+
+    def _reject(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("bad 'SYNTHETIC CAFE ZQ7X'")
+
+    monkeypatch.setattr(svc._pdf_formats, "save_new", _reject)  # pyright: ignore[reportPrivateUsage]
+
+    with (
+        patch(
+            "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
+            return_value=doc,
+        ),
+        caplog.at_level("DEBUG"),
+    ):
+        import_answering_gate(svc, fake_pdf, refresh=False)
+
+    assert "SYNTHETIC CAFE" not in caplog.text
+    assert "ZQ7X" not in caplog.text
+    assert "PDF save_new failed" in caplog.text
+    assert "RuntimeError at" in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # Test 8: Failure during ingest cleans up tabular rows + finalizes as failed
 # ---------------------------------------------------------------------------

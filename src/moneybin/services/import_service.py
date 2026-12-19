@@ -5334,14 +5334,14 @@ class ImportService:
                 f"PDF format {name!r} recipe re-persisted with the user's sign "
                 f"override (import_id={import_id[:8]}...)"
             )
-        except Exception:  # format bump is bookkeeping; data is committed
+        except Exception as e:  # format bump is bookkeeping; data is committed
             if in_outer_txn:
                 raise
             logger.warning(
                 f"PDF bump_version failed for format {name!r} (import_id="
                 f"{import_id[:8]}...) — the sign override applied to this import "
-                f"but will not replay onto the next statement",
-                exc_info=True,
+                f"but will not replay onto the next statement"
+                f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
             )
 
     def _persist_self_healed_recipe(
@@ -5390,14 +5390,14 @@ class ImportService:
                 f"PDF format {name!r} recipe repaired by re-derivation "
                 f"(import_id={import_id[:8]}...)"
             )
-        except Exception:  # format bump is bookkeeping; data is committed
+        except Exception as e:  # format bump is bookkeeping; data is committed
             if in_outer_txn:
                 raise
             logger.warning(
                 f"PDF bump_version failed for re-derived format {name!r} "
                 f"(import_id={import_id[:8]}...) — this import landed but the "
-                f"saved recipe is still stale and will fail again",
-                exc_info=True,
+                f"saved recipe is still stale and will fail again"
+                f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
             )
 
     def _import_pdf(
@@ -6231,13 +6231,13 @@ class ImportService:
                 format_name=resolved_format_name,
                 format_source=pdf_format_source,
             )
-        except Exception:  # observability stamp must not roll back data
+        except Exception as e:  # observability stamp must not roll back data
             if in_outer_txn:
                 raise
             logger.warning(
                 f"PDF import_log.update_format failed for import_id="
-                f"{import_id[:8]}... — format columns left NULL",
-                exc_info=True,
+                f"{import_id[:8]}... — format columns left NULL"
+                f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
             )
 
         if decision.matched_format_name is not None:
@@ -6263,14 +6263,14 @@ class ImportService:
                 )
             try:
                 self._pdf_formats.record_use(decision.matched_format_name)
-            except Exception:  # observability bump must not roll back data
+            except Exception as e:  # observability bump must not roll back data
                 if in_outer_txn:
                     raise
                 logger.warning(
                     f"PDF record_use failed for format "
                     f"{decision.matched_format_name!r} (import_id="
-                    f"{import_id[:8]}...) — counter not bumped",
-                    exc_info=True,
+                    f"{import_id[:8]}...) — counter not bumped"
+                    f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
                 )
         elif not save_format:
             # First contact, but caller (CLI --no-save-format / MCP
@@ -6350,21 +6350,21 @@ class ImportService:
                         f"PDF format {format_name!r} recipe re-derived and "
                         f"bumped to a new version (import_id={import_id[:8]}...)"
                     )
-                except Exception:  # format bump is bookkeeping; data is committed
+                except Exception as e:  # format bump is bookkeeping; data is committed
                     if in_outer_txn:
                         raise
                     logger.warning(
                         f"PDF bump_version failed for format {format_name!r} "
-                        f"(import_id={import_id[:8]}...) — stale recipe persists",
-                        exc_info=True,
+                        f"(import_id={import_id[:8]}...) — stale recipe persists"
+                        f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
                     )
-            except Exception:  # format save is bookkeeping; data is committed
+            except Exception as e:  # format save is bookkeeping; data is committed
                 if in_outer_txn:
                     raise
                 logger.warning(
                     f"PDF save_new failed for format {format_name!r} "
-                    f"(import_id={import_id[:8]}...) — recipe not persisted",
-                    exc_info=True,
+                    f"(import_id={import_id[:8]}...) — recipe not persisted"
+                    f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
                 )
 
         self._import_log.finalize_import(

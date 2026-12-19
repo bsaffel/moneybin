@@ -51,18 +51,6 @@ _ALLOWED: dict[_Site, tuple[int, str]] = {
     ("metrics/persistence.py", "flush_to_duckdb"): (1, "Metrics persistence."),
     ("metrics/persistence.py", "load_from_duckdb"): (1, "Metrics persistence."),
     ("observability.py", "flush_metrics"): (1, "Metrics persistence."),
-    ("services/import_service.py", "ImportService._persist_replayed_sign_override"): (
-        1,
-        "Format bookkeeping: recipe version bump.",
-    ),
-    ("services/import_service.py", "ImportService._persist_self_healed_recipe"): (
-        1,
-        "Format bookkeeping: recipe version bump.",
-    ),
-    ("services/import_service.py", "ImportService._import_pdf_transactions"): (
-        4,
-        "Import bookkeeping: import_log and format recipe writes.",
-    ),
     ("services/import_service.py", "ImportService.revert_confirmed"): (
         1,
         "Database DDL: drops a raw view.",
