@@ -38,6 +38,7 @@ from moneybin.cli.utils import (
     format_cli_attention,
     get_terminal_policy,
     handle_cli_errors,
+    warn_withheld_accounts,
 )
 from moneybin.cli.utils import (
     generated_cli_command as generated_cli_command,
@@ -68,6 +69,7 @@ from moneybin.services.account_service import (
 from moneybin.services.balance_service import (
     BalanceService,  # noqa: F401  # re-exported for patch targets in tests  # type: ignore[reportUnusedImport]
 )
+from moneybin.services.withheld_accounts import withheld_accounts_or_none
 
 from . import balance, links
 
@@ -103,6 +105,9 @@ def accounts_list(
             result = AccountService(db).list_accounts(
                 include_archived=include_archived, type_filter=type_filter
             )
+            held = withheld_accounts_or_none(db)
+    # Both formats: a missing account is the question this command answers.
+    warn_withheld_accounts(held)
     if output == OutputFormat.JSON:
         # No explicit sensitivity: AccountSummary carries ACCOUNT_IDENTIFIER
         # (CRITICAL); render_or_json derives the real tier. A literal "medium"

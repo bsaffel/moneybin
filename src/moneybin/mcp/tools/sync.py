@@ -225,6 +225,8 @@ def _pull_actions(result: PullResult) -> list[str]:
             "system_status(sections=['doctor']) shows each source's trade counts."
         )
     actions.extend(refresh_rate_gap_hints(result.refresh_steps))
+    if result.refresh_steps is not None:
+        actions.extend(result.refresh_steps.withheld.agent_hints)
     actions.append("Use sync_status to see connection health going forward.")
     return actions
 

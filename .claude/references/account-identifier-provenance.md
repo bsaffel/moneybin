@@ -19,15 +19,13 @@ value depends on the channel and on what the caller pinned:
 | Tabular pinned with `--account-id` | The key this account is already accepted under for this `source_type`/`source_origin`, oldest decision first — the same rule as PDF, and `--account-name` does not change it. A label that keyed the row would re-key the export the moment the flag was added or dropped, and tabular derives `transaction_id` FROM this key, so every row in the overlap would double-count. The label seeds only a first import with nothing to reuse (`slugify(account_name)`, else `_bare_account_key(file_path, source_bytes)`) — which is what keeps two accounts exported to one file on separate keys. Refuses rather than guess when the account holds several keys and no label says which (`_pinned_native_key`) |
 | Other supported channel with `--account-id` pinned | The key that channel derives unpinned. `source_account_key` is ALWAYS a source-native key — a pin may substitute the one this account already answers to *in the same source*, never a canonical `account_id`; that is pre-fix residue. Whenever a pin does substitute, the key the file yields on its own is still recorded as a link (`AccountResolver._teach_unpinned_key`), so an unpinned re-import of that file still recognises the account |
 
-**`account_id` is not unconditionally MoneyBin's either.** Nine staging models
-project it as `COALESCE(links.account_id, a.account_id)`, each annotated
-*"canonical via the import-time resolver link; source-native only if
-unresolved"* — `stg_ofx__accounts.sql:25`, `stg_tabular__accounts.sql:7`,
-`stg_plaid__accounts.sql:51` and six more. `core.dim_accounts` is built from
-those models, so an account with **no resolver link** — exactly what
-`accounts links run` exists to backfill — surfaces its source-native key
-through `account_id`, a `RECORD_ID` field that every surface prints readably.
-On OFX that is a real `<ACCTID>`.
+**`account_id` in `prep` and `core` is always MoneyBin's.** Staging inner-joins
+the accepted `app.account_links` row, so an account with no link has no staging
+row rather than one carrying its source-native key. `raw.*.account_id` is still
+the source-native key. `services/withheld_accounts.py` reports what is left out
+and the command that links it; `accounts links run` does not, because it only
+proposes merges between linked accounts. Contract:
+`docs/specs/account-identity-resolution.md` → "Withheld accounts".
 
 **`proposed_account_id` on the mint path is neither.** When
 `AccountResolver.propose()` finds no account to adopt (`is_new=True`) it returns

@@ -18,8 +18,8 @@ MODEL (
    security_id is NULL-passthrough (no COALESCE to the provider id) — the
    stg_plaid__securities / __investment_holdings precedent. A provider id in the
    canonical column sails past cost_basis.py's `if security_id is None: continue`
-   guard and silently corrupts basis; NULL is honest and detectable. account_id
-   keeps the source-native fallback (the accounts precedent, app_account_links.sql).
+   guard and silently corrupts basis; NULL is honest and detectable. An event
+   whose account has no accepted app.account_links row is left out.
 
    Three behaviors ship a conservative default and mark their branch point
    (sync-plaid-investments.md, Open questions); all three live in the `reviewed`
@@ -268,7 +268,7 @@ WITH current_receipts AS (
 SELECT
   r.investment_transaction_id,
   r.observation_version,
-  COALESCE(al.account_id, r.account_id) AS account_id,
+  al.account_id,
   r.account_id AS source_account_key,
   sl.security_id AS security_id,
   r.security_id AS source_security_key,
@@ -297,7 +297,7 @@ SELECT
   r.extracted_at,
   r.loaded_at AS created_at
 FROM reviewed AS r
-LEFT JOIN app.account_links AS al
+JOIN app.account_links AS al
   ON al.status = 'accepted'
   AND al.ref_kind = 'source_native'
   AND al.source_type = r.source_type

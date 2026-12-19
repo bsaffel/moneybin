@@ -24,16 +24,16 @@ has already produced bugs that leak one while intending the other.
 
 | | `source_account_key` | `account_id`, `proposed_account_id` | `proposal_ref` (`@0`, `@1`) |
 |---|---|---|---|
-| **What it holds** | The source-native key — often the institution's, sometimes MoneyBin-synthesized or a copied pin (below) | Three different things: MoneyBin's canonical id once the account is resolved, the source-native key when it is not, and a throwaway preview id on the mint path (all below) | A position in this file's full detected source-account list — always MoneyBin's (below) |
+| **What it holds** | The source-native key — often the institution's, sometimes MoneyBin-synthesized or a copied pin (below) | MoneyBin's canonical id, or a throwaway preview id on the mint path (below). In `raw.*` the column of the same name is the source-native key | A position in this file's full detected source-account list — always MoneyBin's (below) |
 | **Privacy class** | `ACCOUNT_IDENTIFIER` → CRITICAL (`imports.py:115`) | `RECORD_ID` (`imports.py:86`, `:108`, `:122`) | `RECORD_ID` (`imports.py:121`) |
 | **In any surface** | Masked (`****6789`) | Printed readably | Printed readably |
-| **Unconditionally safe to show?** | **No** | **No** | **Yes** |
+| **Unconditionally safe to show?** | **No** | **Yes** from `prep`, `core` and `app`; **no** from `raw` | **Yes** |
 
 **None of the three holds one kind of value.** `source_account_key` is always a
 source-native key, but never uniformly the institution's: `<ACCTID>` on OFX, the
 provider's own account id on Plaid, the sheet's own key on Sheets, and
-MoneyBin-synthesized only where the channel supplies none; `account_id`
-surfaces a source-native key whenever the resolver never linked the account;
+MoneyBin-synthesized only where the channel supplies none; `account_id` is
+canonical everywhere but `raw`, because staging leaves an unlinked account out;
 `proposed_account_id` on the mint path is a preview that is never written; and
 `@N` indexes the file's full detected list, not the proposals you can see —
 renumbering the surfaced list to start at `@0` binds the wrong account. The
@@ -52,8 +52,8 @@ outside. Three rules follow:
   `actions[]` entry, error message, or sidecar that names an account inside an
   import flow uses `@N`. The source-native key is masked by the time it reaches
   a response, so an agent told to act on it has nothing to act on — it cannot
-  reconstruct `****6789` — and `account_id` is print-safe only for a resolved
-  account. `@N` is the only referent that is always both readable and MoneyBin's.
+  reconstruct `****6789` — and an account mid-import has no `account_id` yet.
+  `@N` is the only referent every proposal has.
   It is not, however, universally *bindable*: on OFX the source key is untrusted
   file content, so a key spelled `@0` is simultaneously one account's key and
   another's ref. `_resolve_binding_targets` refuses that rather than guess
@@ -89,12 +89,10 @@ outside. Three rules follow:
   fallback it publishes, either — that command substitutes a `<...>`
   placeholder for it instead, so the fallback shows neither the raw id nor
   its masked form. Taken on the same
-  arithmetic, not read off the two above: `core.dim_accounts.account_id` is
-  `COALESCE(links.account_id, a.account_id)`, so an *unresolved* account
-  surfaces its source-native key there — and that check's entire subject is the
-  account whose identity was never resolved, making unresolved the expected case
-  rather than the edge one. Publishing it raw put a possible `<ACCTID>` in CLI
-  stdout and the MCP response. Masking bounds what survives to four digits plus
+  arithmetic, not read off the two above. Staging now requires an accepted link,
+  so `core.dim_accounts.account_id` is canonical after a refresh; a profile not
+  refreshed since that change can still hold an `<ACCTID>` there, so the mask
+  stays. Masking bounds what survives to four digits plus
   non-digit characters, which is what MoneyBin already prints beside every
   account as `****1234`. The cost is that a masked id cannot be pasted back into
   the published command, so the message names `moneybin accounts list` as where

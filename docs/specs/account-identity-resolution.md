@@ -1,6 +1,7 @@
 # Cross-Source Account Identity Resolution
 
-> Last updated: 2026-08-29 — last-four rung no longer requires an
+> Last updated: 2026-12-19 — staging requires an accepted link; unlinked rows are
+> withheld and reported. 2026-08-29 — last-four rung no longer requires an
 > institution; the reissue signal requires sequential ledgers (#450);
 > accounts_created reports the stored display name (#446)
 > Status: implemented (architecture M1S.1–.6 + the capture/bind-first
@@ -342,13 +343,15 @@ via a JOIN** — keeping `raw.*` "untouched data from loaders":
 2. **`AccountResolver`** (Python, import time — replaces
    `_resolve_account_via_matcher`) consults/writes `app.account_links`, mints
    canonical ids, and writes any `app.account_link_decisions` proposals.
-3. **Staging** (`stg_{ofx,tabular,plaid}__{accounts,transactions}`) **LEFT JOINs
-   the `accepted` `app.account_links`** on `(source_type, source_origin,
+3. **Staging** (every `stg_{ofx,tabular,plaid}__*` model that projects
+   `account_id`) **INNER JOINs the `accepted` `app.account_links`** on `(source_type, source_origin,
    ref_kind='source_native', ref_value = native key)` and projects the canonical
    `account_id`. Because every source account has exactly one *accepted*
    `source_native` mapping (guard above), this is an unambiguous 1:1 translation —
    no status/active predicate needed (the pending/provisional complexity lives in
-   `account_link_decisions`, not here).
+   `account_link_decisions`, not here). A raw row with no accepted link yields
+   **no staging row**: projecting its native key instead would put an OFX account
+   number in an unmasked column. See [§Withheld accounts](#withheld-accounts).
 4. **`core.dim_accounts`** is keyed on the canonical id (Decision 4);
    `core.fct_transactions.account_id` is canonical, so cross-source dedup's
    `a.account_id = b.account_id` join finally fires.
@@ -359,6 +362,33 @@ recompute** — no `raw` mutation. A provisional account always has an accepted
 merge proposal is pending; on accept its mapping re-points and the provisional
 drops from the dimension on the next recompute (no ghost row); history survives
 in the two `app.*` tables + `app.audit_log`.
+
+### Withheld accounts
+
+A raw account has no accepted link when its import stopped between the raw load
+and the resolve step, or when the link was undone. Its rows stay in `raw` and
+are absent from `prep` and `core`.
+
+- **Why not a generated id.** Minting at refresh would create an account without
+  the duplicate-account confirmation (Decision 7) and would re-link an account
+  right after someone undid its link. A placeholder derived from the key is a
+  verifier for guessing the account number.
+- **Why not filter on the batch's import status.** OFX raw tables upsert, so a
+  failed re-import can re-stamp rows an earlier import loaded; filtering failed
+  batches would hide valid data. The link requirement already keeps the unlinked
+  rows of a failed batch out.
+- **Manual transactions** store the canonical id directly and carry no link of
+  their own. Staging accepts one when that id appears in `app.account_links`,
+  under any status.
+- **Recovery is part of the contract.** `services/withheld_accounts.py` counts
+  what is held back and names the repair: `import files <path> --force` with the
+  file's current location (following the inbox's archive moves, matched by
+  content digest), `sync pull`, or `gsheet pull`. `system doctor`,
+  `system status`, `refresh` and `accounts list` report it, on the CLI and MCP.
+  The repair runs the ordinary resolver, so a possible duplicate still asks.
+  `accounts links run` is not a repair: it proposes merges between accounts that
+  are already linked.
+- SimpleFIN follows the same rule; `sync_completeness` reports its gaps.
 
 ## Decision 3 — Resolution ladder + confidence tiers
 

@@ -8,12 +8,10 @@ AUDIT (
    fct_transactions_fk_integrity holds the same contract; this is its
    investment twin.
 
-   The orphan arises when the provider delivers an event for an account it
-   never delivered in the accounts array (Plaid eventual-consistency drift):
-   no app.account_links row is written for it, so staging's
-   COALESCE(al.account_id, r.account_id) carries the raw provider id into
-   core, where no dim_accounts row resolves it — invisible to every surface
-   that joins through the dim. First column is the violation entity ID
+   Staging withholds an event whose account has no accepted link (the
+   withheld_accounts doctor check reports those), so an orphan here means a
+   linked or manually recorded event whose account has no dim_accounts row:
+   invisible to every surface that joins through the dim. First column is the violation entity ID
    (required by DoctorService convention — see doctor_service.py). */
 SELECT
   t.investment_transaction_id

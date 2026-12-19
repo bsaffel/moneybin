@@ -138,6 +138,8 @@ class SystemStatusAccountsInfo:
     """Account count sub-object inside SystemStatusPayload."""
 
     count: Annotated[int, DataClass.AGGREGATE]
+    # Imported but unlinked, so absent from `count`; actions[] names the repair.
+    withheld: Annotated[int, DataClass.AGGREGATE] = 0
 
 
 @row_set(NO_ROW_SET)

@@ -91,7 +91,7 @@ def test_system_status_json_output_is_the_mcp_sectioned_shape() -> None:
     assert data["kind"] == "sections"
     overview, exports = data["sections"]
     assert overview["kind"] == "overview"
-    assert overview["overview"]["accounts"] == {"count": 2}
+    assert overview["overview"]["accounts"] == {"count": 2, "withheld": 0}
     assert overview["overview"]["transactions"]["date_range"] == [
         "2025-01-01",
         "2025-03-31",

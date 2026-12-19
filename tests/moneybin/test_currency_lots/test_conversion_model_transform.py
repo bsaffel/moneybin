@@ -9,6 +9,7 @@ import pytest
 
 from moneybin.database import Database
 from moneybin.services.transform_service import TransformService
+from tests.moneybin.db_helpers import link_raw_accounts
 
 pytestmark = pytest.mark.integration
 
@@ -74,6 +75,7 @@ def test_transform_materializes_exact_single_row_currency_conversion(
         """
     )
 
+    link_raw_accounts(db)
     result = TransformService(db).apply()
     assert result.applied, f"transform apply failed: {result.error}"
 

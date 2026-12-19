@@ -18,7 +18,12 @@ MODEL (
    with it, because a subcategory is a child of a category and no lone
    subcategory can resolve to a category_id. That model's header carries the
    full reasoning. One way only — a blank subcategory under a real category
-   nulls just itself. */
+   nulls just itself.
+
+   A manual entry stores the canonical account_id directly and has no link of
+   its own, so the other staging models' inner join would drop every row. It is
+   kept when the id is one MoneyBin issued, under any link status: a merge or
+   undo does not turn an issued id into a source-native key. */
 WITH cleaned AS (
   SELECT
     account_id,
@@ -50,7 +55,7 @@ WITH cleaned AS (
   FROM raw.manual_transactions
 )
 SELECT
-  COALESCE(links.account_id, t.account_id) AS account_id, /* canonical via the import-time resolver link; source-native only if unresolved */
+  COALESCE(links.account_id, t.account_id) AS account_id,
   t.account_id AS source_account_key,
   t.source_transaction_id,
   t.source_type,
@@ -78,3 +83,12 @@ LEFT JOIN app.account_links AS links
   AND links.source_type = t.source_type
   AND links.source_origin = t.source_origin
   AND links.ref_value = t.account_id
+WHERE
+  NOT links.account_id IS NULL
+  OR EXISTS(
+    SELECT
+      1
+    FROM app.account_links AS issued
+    WHERE
+      issued.account_id = t.account_id
+  )

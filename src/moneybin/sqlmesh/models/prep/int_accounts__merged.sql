@@ -217,21 +217,16 @@ WITH ofx_balance_currency AS (
     *
   FROM simplefin_accounts
 ), ranked AS (
-  /* grain_key: account_id is the CANONICAL opaque id when the account has an
-     accepted app.account_links row, and the source-native key when it does not.
-     The COALESCE here never fires: all three stg_*__accounts models already
-     project COALESCE(links.account_id, a.account_id), so account_id arrives
-     non-null either way. It is kept as a second line of defence — were a
-     staging model to stop falling back, every NULL would collapse into one bad
-     row — but nothing downstream can read it as "was this account resolved?",
-     because that fact is spent in prep and never projected. See the terminal
-     arm of display_name, which is fail-closed for exactly this reason.
+  /* grain_key: the canonical account_id. Every stg_*__accounts model takes it
+     from an accepted app.account_links row and never falls back to the
+     source-native key, so an unlinked account is absent rather than merged
+     under its account number.
      source_rank: bank-field authority ordering for the golden-record merge
      (ofx > plaid > tabular, lower rank wins); manual/gsheet contribute no
      structured bank fields. */
   SELECT
     *,
-    COALESCE(account_id, source_account_key) AS grain_key,
+    account_id AS grain_key,
     CASE source_type
       WHEN 'ofx'
       THEN 0

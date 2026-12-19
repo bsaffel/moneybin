@@ -66,6 +66,13 @@ def _recovery_command(action: RecoveryAction) -> tuple[str, ...] | None:
             "--investment-source-type",
             str(source),
         )
+    if action.tool == "import_files":
+        force = ("--force",) if args.get("force") else ()
+        return ("import", "files", *cast("list[str]", args["paths"]), *force)
+    if action.tool == "sync_pull":
+        return ("sync", "pull")
+    if action.tool == "gsheet_pull":
+        return ("gsheet", "pull", str(args["connection_id"]))
     if action.tool == "import_revert":
         # `import_id` is never known at recovery-construction time (the
         # rationale tells the agent to read it from import_status); the

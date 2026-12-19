@@ -694,6 +694,8 @@ def import_files(
     if retired := retired_transfers_action(batch.transfers_retired, operation="import"):
         actions.append(retired)
     actions.extend(refresh_rate_gap_hints(batch.refresh_steps))
+    if batch.refresh_steps is not None:
+        actions.extend(batch.refresh_steps.withheld.agent_hints)
     actions.extend(refresh_investment_hints(batch.refresh_steps))
     actions.append("Use system_status to confirm refreshed counts")
 

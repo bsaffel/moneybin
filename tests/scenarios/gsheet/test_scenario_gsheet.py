@@ -40,6 +40,7 @@ from moneybin.tables import (
     OFX_TRANSACTIONS,
     TABULAR_ACCOUNTS,
 )
+from tests.moneybin.db_helpers import link_raw_accounts
 from tests.scenarios._runner import Scenario, scenario_env
 
 pytestmark = [pytest.mark.scenarios, pytest.mark.slow]
@@ -210,6 +211,7 @@ def test_gsheet_cross_source_matching_with_ofx() -> None:
         assert raw_ofx[0] == expected["rows_in_raw_ofx"]
 
         # ── transform via SQLMesh ──────────────────────────────────────────
+        link_raw_accounts(db)
         with sqlmesh_context(db) as ctx:
             ctx.plan(auto_apply=True, no_prompts=True)
 
