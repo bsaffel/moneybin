@@ -13,7 +13,7 @@ Usage: `moneybin sync [OPTIONS] COMMAND [ARGS]...`
 |---|---|
 | [`moneybin sync login`](#moneybin-sync-login) | Authenticate with moneybin-sync via Device Authorization Flow. |
 | [`moneybin sync logout`](#moneybin-sync-logout) | Clear stored JWTs and any in-progress device authorization sessions. |
-| [`moneybin sync link`](#moneybin-sync-link) | Link a bank account via Plaid (formerly: sync connect). |
+| [`moneybin sync link`](#moneybin-sync-link) | Link or re-authenticate a bank connection via Plaid or SimpleFIN. |
 | [`moneybin sync link-status`](#moneybin-sync-link-status) | Poll a sync link session for completion (formerly: sync connect-status). |
 | [`moneybin sync disconnect`](#moneybin-sync-disconnect) | Remove a bank connection, keeping or purging its local rows. |
 | [`moneybin sync pull`](#moneybin-sync-pull) | Pull data from connected institutions. |
@@ -40,14 +40,14 @@ Usage: `moneybin sync logout [OPTIONS]`
 
 ## moneybin sync link
 
-Link a bank account via Plaid (formerly: sync connect).
+Link or re-authenticate a bank connection via Plaid or SimpleFIN.
 
-Establishes a new Plaid-mediated link to an institution, or
-re-authenticates one in error state. JSON output mode is event-driven:
-returns the initiate response immediately so an agent can present the
-link to the user and verify completion with `sync link-status` later.
-Text mode blocks until the user finishes the Plaid flow in their
-browser and returns the auto-pull summary.
+Use --provider simplefin for SimpleFIN. Enter the one-time setup token
+only in the browser form hosted by moneybin-sync.
+
+Text mode waits for the link to succeed, then attempts a pull unless you
+pass --no-pull. JSON mode returns the browser link immediately. Check completion
+with `sync link-status --session-id <session-id>` before running `sync pull`.
 
 Usage: `moneybin sync link [OPTIONS]`
 
@@ -67,9 +67,7 @@ Usage: `moneybin sync link [OPTIONS]`
 
 Poll a sync link session for completion (formerly: sync connect-status).
 
-CLI mirror of MCP sync_link_status. Single-shot — returns whatever state
-the server holds for `session_id` (pending, connected, or failed). Does
-not poll; the caller decides when to check again.
+Check the session once. In MCP, use `sync_status(session_id=...)`.
 
 Usage: `moneybin sync link-status [OPTIONS]`
 

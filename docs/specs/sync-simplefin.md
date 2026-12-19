@@ -8,8 +8,9 @@ in-progress
 
 The mediated trust boundary and contributor-facing contract were approved on
 2026-10-01. The implementation plan was approved for subagent-driven execution.
-Implementation and synthetic joint acceptance are locally verified. Final
-delivery review, deployment and non-author live acceptance remain open.
+The client and broker implementations have merged and passed synthetic
+acceptance. Early Access still requires verification of the deployed broker
+and its migrations, followed by live acceptance by a consenting non-author.
 
 ## Outcome and scope
 
