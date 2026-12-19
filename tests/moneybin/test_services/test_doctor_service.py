@@ -7094,3 +7094,19 @@ def test_skipped_check_logs_engine_error_type_without_its_text(
     assert "SYNTHETIC CAFE" not in caplog.text
     assert "ZQ7X" not in caplog.text
     assert "Traceback" not in caplog.text
+
+
+def test_audit_discovery_log_omits_engine_error_text(
+    mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+) -> None:
+    mocker.patch(
+        "moneybin.services.doctor_service.run_standalone_audits",
+        side_effect=RuntimeError("bad 'SYNTHETIC CAFE ZQ7X'"),
+    )
+    service = DoctorService(mocker.MagicMock())
+
+    with caplog.at_level("DEBUG"):
+        service._run_sqlmesh_audits(verbose=False)  # pyright: ignore[reportPrivateUsage]
+
+    assert "SYNTHETIC CAFE" not in caplog.text
+    assert "Transform audit discovery failed: RuntimeError at" in caplog.text

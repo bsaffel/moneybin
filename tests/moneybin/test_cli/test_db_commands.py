@@ -1309,6 +1309,25 @@ class TestDbRotateKeyCommand:
         assert result.exit_code == 1
         mock_store.set_key.assert_not_called()
 
+    def test_rotate_key_copy_failure_log_omits_engine_error_text(
+        self,
+        runner: CliRunner,
+        mocker: Any,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A copy failure logs the error type and origin, not the message."""
+        _, mock_conn = self._mock_rotate_deps(mocker, tmp_path)
+        mock_conn.execute.side_effect = Exception("bad 'SYNTHETIC CAFE ZQ7X'")
+
+        with caplog.at_level("DEBUG"):
+            result = runner.invoke(app, ["key", "rotate", "--yes"])
+
+        assert result.exit_code == 1
+        assert "SYNTHETIC CAFE" not in caplog.text + result.output
+        assert "ZQ7X" not in caplog.text + result.output
+        assert "Key rotation failed: Exception at" in caplog.text
+
     def test_rotate_key_copy_interrupt_removes_partial_candidate(
         self, runner: CliRunner, mocker: Any, tmp_path: Path
     ) -> None:

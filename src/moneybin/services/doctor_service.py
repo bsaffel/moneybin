@@ -3025,7 +3025,10 @@ class DoctorService:
             outcomes = run_standalone_audits(self._db)
         except Exception as e:  # SQLMesh raises broad exceptions
             # DEPRECATED: doctor-skip-on-any-exception
-            logger.warning(f"Transform audit discovery failed: {e}")
+            logger.warning(
+                f"Transform audit discovery failed: {type(e).__name__} "
+                f"at {exception_origin(e.__cause__ or e)}"
+            )
             return [
                 InvariantResult(
                     name="transform_audits_unavailable",
