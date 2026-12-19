@@ -447,6 +447,25 @@ class TestMasked:
         if not serialize:
             assert "123456789.00" in repr(masked)
 
+    @pytest.mark.parametrize("serialize", [False, True])
+    @pytest.mark.parametrize(
+        ("table", "column"),
+        [
+            ("import_previews", "snapshot_json"),
+            ("pdf_formats", "extraction_recipe"),
+        ],
+    )
+    def test_composite_json_columns_mask_whole(
+        self, table: str, column: str, serialize: bool
+    ) -> None:
+        """A dashed key passes the digit-run floor, so only the class masks it."""
+        document = {"accounts": [{"source_account_key": "1234-5678-9012"}]}
+        masked = self._event(
+            target_table=table,
+            after_value={column: json.dumps(document) if serialize else document},
+        ).masked()
+        assert masked.after_value == {column: "*****"}
+
     def test_text_in_an_amount_column_stays_floored(self) -> None:
         masked = self._event(
             after_value={"monthly_amount": f"see {SETTINGS_KEY}"}
