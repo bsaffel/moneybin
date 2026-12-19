@@ -31,14 +31,14 @@ Tier derivation summary:
   - ``InvariantResultPayload``      → Tier.MEDIUM (detail = DESCRIPTION, affected_ids = RECORD_ID)
   - ``SystemDoctorPayload``         → Tier.MEDIUM (via InvariantResultPayload)
   - ``RefreshRunPayload``           → Tier.MEDIUM (error = DESCRIPTION)
-  - ``SystemAuditEventPayload``     → Tier.HIGH (before_value, after_value = TXN_AMOUNT)
+  - ``SystemAuditEventPayload``     → Tier.HIGH (masked before_value, after_value = TXN_AMOUNT)
   - ``SystemAuditPayload``          → Tier.HIGH (via SystemAuditEventPayload)
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -48,6 +48,9 @@ from moneybin.privacy.payloads.categorize import (
 )
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.row_set import NO_ROW_SET, row_set
+
+if TYPE_CHECKING:
+    from moneybin.services.audit_service import AuditEvent
 
 # ---------------------------------------------------------------------------
 # transform_status payload
@@ -588,9 +591,10 @@ class RefreshRunPayload:
 class SystemAuditEventPayload:
     """One audit log event row inside SystemAuditPayload.
 
-    ``before_value`` and ``after_value`` are TXN_AMOUNT (Tier.HIGH) per
-    taxonomy.py ("app", "audit_log") block — audit deltas can carry
-    financial values (e.g. a budget monthly_amount change).
+    ``before_value`` and ``after_value`` are masked per column before they reach
+    this payload (``audit_event_payload``). What survives can carry financial
+    values (e.g. a budget monthly_amount change), hence TXN_AMOUNT (Tier.HIGH)
+    here rather than the registry's whole-masking class for the raw JSON column.
     """
 
     audit_id: Annotated[str, DataClass.RECORD_ID]
@@ -607,6 +611,27 @@ class SystemAuditEventPayload:
     context_json: Annotated[Any, DataClass.DESCRIPTION]
     is_undo: Annotated[bool, DataClass.TXN_TYPE]
     undoes_operation_id: Annotated[str | None, DataClass.RECORD_ID]
+
+
+def audit_event_payload(event: AuditEvent) -> SystemAuditEventPayload:
+    """Project one audit row into the classified wire row, masked."""
+    masked = event.masked()
+    return SystemAuditEventPayload(
+        audit_id=masked.audit_id,
+        occurred_at=masked.occurred_at,
+        actor=masked.actor,
+        action=masked.action,
+        target_schema=masked.target_schema,
+        target_table=masked.target_table,
+        target_id=masked.target_id,
+        before_value=masked.before_value,
+        after_value=masked.after_value,
+        parent_audit_id=masked.parent_audit_id,
+        operation_id=masked.operation_id,
+        context_json=masked.context_json,
+        is_undo=masked.is_undo,
+        undoes_operation_id=masked.undoes_operation_id,
+    )
 
 
 @row_set("events")
