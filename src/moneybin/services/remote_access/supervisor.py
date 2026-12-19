@@ -526,7 +526,9 @@ class ProfileOwnership:
         self._require_absent(self._state_fd, name)
         return self._state_dir / name
 
-    def record_socket(self, path: Path) -> None:
+    def record_socket(
+        self, path: Path, *, expected_identity: tuple[int, int] | None = None
+    ) -> None:
         """Record the bound socket inode; cleanup never follows a replacement."""
         if not self._runtime_matches():
             raise ProfileOwnershipError("Remote socket ownership is unavailable.")
@@ -541,6 +543,8 @@ class ProfileOwnership:
         info = os.stat(path.name, dir_fd=descriptor, follow_symlinks=False)
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
             raise ProfileOwnershipError("Remote endpoint is not an owned socket.")
+        if expected_identity is not None and expected_identity != _identity(info):
+            raise ProfileOwnershipError("Remote socket changed before registration.")
         previous = self._sockets.get(path)
         if previous is not None and previous != _identity(info):
             raise ProfileOwnershipError("Remote socket changed after registration.")
@@ -557,6 +561,11 @@ class ProfileOwnership:
         if self._closed:
             raise ProfileOwnershipError("Remote profile ownership has ended.")
         return None if self._lifetime is None else self._lifetime.duplicate_fd()
+
+    def require_cleanup_ownership(self) -> None:
+        """Require the live primary owner responsible for endpoint cleanup."""
+        if self._borrowed or not self._runtime_matches():
+            raise ProfileOwnershipError("Remote cleanup ownership is unavailable.")
 
     def assert_bootstrap_empty(self) -> None:
         """Permit new authentication state only beside our own empty runtime."""

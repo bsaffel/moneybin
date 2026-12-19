@@ -1,6 +1,7 @@
 """Prepare setup intentions using only isolated profile and ownership state."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -353,3 +354,240 @@ def test_create_rejects_readback_ids_differing_from_created_intentions(
     assert document["client_id"] == CLIENT
     with ProfileOwnership(bootstrap.state_dir):
         pass
+
+
+def test_lifetime_capability_accepts_new_and_resumed_setup(tmp_path: Path) -> None:
+    bootstrap = _registered(tmp_path)
+    with identity_setup.create_identity_setup(
+        bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT
+    ) as (owner, prepared):
+        assert prepared.require_owned_lifetime(owner) is None
+    with identity_setup.resume_identity_setup(bootstrap=bootstrap) as (owner, prepared):
+        assert prepared.require_owned_lifetime(owner) is None
+
+
+def test_lifetime_capability_rejects_another_owner_of_same_generation(
+    tmp_path: Path,
+) -> None:
+    bootstrap = _registered(tmp_path)
+    with identity_setup.create_identity_setup(
+        bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT
+    ) as (owner, prepared):
+        lifetime_fd = owner.duplicate_lifetime_fd()
+        assert lifetime_fd is not None
+        with ProfileOwnership.borrow(
+            bootstrap.state_dir,
+            generation=owner.generation,
+            lock_fd=owner.duplicate_lock_fd(),
+            lifetime_fd=lifetime_fd,
+            profile_dir=owner.profile_dir,
+        ) as borrowed:
+            with pytest.raises(identity_setup.IdentitySetupError):
+                prepared.require_owned_lifetime(borrowed)
+
+
+def test_lifetime_capability_rejects_new_owner_of_same_state(tmp_path: Path) -> None:
+    bootstrap = _registered(tmp_path)
+    with identity_setup.create_identity_setup(
+        bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT
+    ) as (_, prepared):
+        pass
+    with identity_setup.resume_identity_setup(bootstrap=bootstrap) as (owner, _):
+        with pytest.raises(identity_setup.IdentitySetupError):
+            prepared.require_owned_lifetime(owner)
+
+
+def test_lifetime_capability_rejects_preparation_retaining_borrowed_owner(
+    tmp_path: Path,
+) -> None:
+    bootstrap = _registered(tmp_path)
+    with identity_setup.create_identity_setup(
+        bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT
+    ) as (owner, _):
+        lifetime_fd = owner.duplicate_lifetime_fd()
+        assert lifetime_fd is not None
+        with ProfileOwnership.borrow(
+            bootstrap.state_dir,
+            generation=owner.generation,
+            lock_fd=owner.duplicate_lock_fd(),
+            lifetime_fd=lifetime_fd,
+            profile_dir=owner.profile_dir,
+        ) as borrowed:
+            prepared = identity_setup.PreparedIdentitySetup.open(
+                bootstrap=bootstrap, ownership=borrowed
+            )
+            with pytest.raises(identity_setup.IdentitySetupError):
+                prepared.require_owned_lifetime(borrowed)
+
+
+@pytest.mark.parametrize("property_name", ["generation", "state_dir"])
+def test_lifetime_capability_rejects_changed_retained_owner_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, property_name: str
+) -> None:
+    bootstrap = _registered(tmp_path)
+    with identity_setup.create_identity_setup(
+        bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT
+    ) as (owner, prepared):
+        replacement = "0" * 32 if property_name == "generation" else tmp_path / "other"
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                ProfileOwnership, property_name, property(lambda _: replacement)
+            )
+            with pytest.raises(identity_setup.IdentitySetupError):
+                prepared.require_owned_lifetime(owner)
+
+
+def test_lifetime_capability_rejects_owner_without_profile_lifetime(
+    tmp_path: Path,
+) -> None:
+    bootstrap = _registered(tmp_path)
+    with ProfileOwnership(bootstrap.state_dir) as owner:
+        SetupJournal.create(
+            bootstrap=bootstrap, ownership=owner, owner_id=OWNER, client_id=CLIENT
+        )
+        prepared = identity_setup.PreparedIdentitySetup.open(
+            bootstrap=bootstrap, ownership=owner
+        )
+        with pytest.raises(identity_setup.IdentitySetupError):
+            prepared.require_owned_lifetime(owner)
+
+
+def test_lifetime_capability_rejects_another_canonical_profile(tmp_path: Path) -> None:
+    bootstrap = _registered(tmp_path)
+    _registered(tmp_path, "other-synthetic")
+    with ProfileOwnership(
+        bootstrap.state_dir,
+        profile_dir=tmp_path / "home" / "profiles" / "other-synthetic",
+    ) as owner:
+        SetupJournal.create(
+            bootstrap=bootstrap, ownership=owner, owner_id=OWNER, client_id=CLIENT
+        )
+        prepared = identity_setup.PreparedIdentitySetup.open(
+            bootstrap=bootstrap, ownership=owner
+        )
+        with pytest.raises(identity_setup.IdentitySetupError):
+            prepared.require_owned_lifetime(owner)
+
+
+def test_lifetime_capability_rejects_home_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bootstrap = _registered(tmp_path)
+    _registered(tmp_path / "alternative")
+    with identity_setup.create_identity_setup(
+        bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT
+    ) as (owner, prepared):
+        monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path / "alternative" / "home"))
+        with pytest.raises(identity_setup.IdentitySetupError):
+            prepared.require_owned_lifetime(owner)
+
+
+def test_lifetime_capability_accepts_parent_alias_to_same_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bootstrap = _registered(tmp_path)
+    alias = tmp_path / "home-alias"
+    alias.symlink_to(tmp_path / "home", target_is_directory=True)
+    with identity_setup.create_identity_setup(
+        bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT
+    ) as (owner, prepared):
+        monkeypatch.setenv("MONEYBIN_HOME", str(alias))
+        assert prepared.require_owned_lifetime(owner) is None
+
+
+def test_lifetime_capability_rejects_redirected_profile(tmp_path: Path) -> None:
+    bootstrap = _registered(tmp_path)
+    profile = tmp_path / "home" / "profiles" / "synthetic"
+    with identity_setup.create_identity_setup(
+        bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT
+    ) as (owner, prepared):
+        previous = profile.with_name("previous")
+        profile.rename(previous)
+        profile.symlink_to(previous, target_is_directory=True)
+        with pytest.raises(identity_setup.IdentitySetupError):
+            prepared.require_owned_lifetime(owner)
+        profile.unlink()
+        previous.rename(profile)
+
+
+def test_lifetime_capability_revalidates_bootstrap_from_low_level_open(
+    tmp_path: Path,
+) -> None:
+    valid = _registered(tmp_path)
+    bootstrap = valid.model_copy(
+        update={"resource_url": "http://mcp-synthetic.example.test/mcp"}
+    )
+    with ProfileOwnership(
+        bootstrap.state_dir, profile_dir=tmp_path / "home" / "profiles" / "synthetic"
+    ) as owner:
+        SetupJournal.create(
+            bootstrap=bootstrap, ownership=owner, owner_id=OWNER, client_id=CLIENT
+        )
+        prepared = identity_setup.PreparedIdentitySetup.open(
+            bootstrap=bootstrap, ownership=owner
+        )
+        with pytest.raises(identity_setup.IdentitySetupError):
+            prepared.require_owned_lifetime(owner)
+
+
+def test_lifetime_capability_rejects_closed_ownership(tmp_path: Path) -> None:
+    bootstrap = _registered(tmp_path)
+    with identity_setup.create_identity_setup(
+        bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT
+    ) as (owner, prepared):
+        pass
+    with pytest.raises(identity_setup.IdentitySetupError):
+        prepared.require_owned_lifetime(owner)
+
+
+@pytest.mark.parametrize("unavailable", ["state", "lifetime", "missing-lifetime"])
+def test_lifetime_capability_requires_live_state_and_lifetime_descriptors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unavailable: str
+) -> None:
+    bootstrap = _registered(tmp_path)
+    with identity_setup.create_identity_setup(
+        bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT
+    ) as (owner, prepared):
+
+        def failed_descriptor() -> int | None:
+            if unavailable == "missing-lifetime":
+                return None
+            raise ProfileOwnershipError("Synthetic descriptor is closed")
+
+        method = (
+            "duplicate_lock_fd" if unavailable == "state" else "duplicate_lifetime_fd"
+        )
+        monkeypatch.setattr(owner, method, failed_descriptor)
+        with pytest.raises(identity_setup.IdentitySetupError):
+            prepared.require_owned_lifetime(owner)
+
+
+def test_lifetime_capability_closes_both_healthcheck_descriptors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bootstrap = _registered(tmp_path)
+    with identity_setup.create_identity_setup(
+        bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT
+    ) as (owner, prepared):
+        descriptors: dict[str, int] = {}
+        real_lock = owner.duplicate_lock_fd
+        real_lifetime = owner.duplicate_lifetime_fd
+
+        def tracked_lock() -> int:
+            descriptor = real_lock()
+            descriptors["state"] = descriptor
+            return descriptor
+
+        def tracked_lifetime() -> int | None:
+            descriptor = real_lifetime()
+            assert descriptor is not None
+            descriptors["lifetime"] = descriptor
+            return descriptor
+
+        monkeypatch.setattr(owner, "duplicate_lock_fd", tracked_lock)
+        monkeypatch.setattr(owner, "duplicate_lifetime_fd", tracked_lifetime)
+        assert prepared.require_owned_lifetime(owner) is None
+        assert set(descriptors) == {"state", "lifetime"}
+        for descriptor in descriptors.values():
+            with pytest.raises(OSError):
+                os.fstat(descriptor)

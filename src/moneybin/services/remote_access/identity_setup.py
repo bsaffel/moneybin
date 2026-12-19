@@ -157,6 +157,32 @@ class PreparedIdentitySetup:
         """Read and verify the existing journal before provider children start."""
         return cls(bootstrap=bootstrap, ownership=ownership)
 
+    def require_owned_lifetime(self, owner: ProfileOwnership) -> None:
+        """Require this preparation's exact live profile and state ownership."""
+        try:
+            owner.require_cleanup_ownership()
+            bootstrap = ProfileBootstrap.model_validate(
+                self.journal.bootstrap.model_dump()
+            )
+            profile = canonical_profile_directory(
+                get_base_dir() / "profiles" / bootstrap.profile_id
+            )
+            if (
+                owner is not self._ownership
+                or owner.generation != self._generation
+                or owner.state_dir != bootstrap.state_dir
+                or owner.profile_dir != profile
+            ):
+                raise IdentitySetupError(_ERROR)
+            descriptor = owner.duplicate_lock_fd()
+            os.close(descriptor)
+            lifetime = owner.duplicate_lifetime_fd()
+            if lifetime is None:
+                raise IdentitySetupError(_ERROR)
+            os.close(lifetime)
+        except (OSError, ValueError, ProfileOwnershipError):
+            raise IdentitySetupError(_ERROR) from None
+
     def _assert_owned(self) -> None:
         if self._ownership.generation != self._generation:
             raise IdentitySetupError(_ERROR)

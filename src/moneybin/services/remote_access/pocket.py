@@ -31,6 +31,7 @@ from moneybin.services.remote_access.supervisor import (
 )
 
 _ERROR = "Private identity provisioning is unavailable."
+POCKET_UNIX_SOCKET_MAX_BYTES = 103
 
 
 class PocketProvisioningError(RuntimeError):
@@ -194,7 +195,7 @@ class PocketProvisioner:
             raise PocketProvisioningError(_ERROR)
         self._validate_socket()
         socket_path = "pocket.sock" if self._relative else str(self._socket)
-        if len(os.fsencode(socket_path)) > 103:
+        if len(os.fsencode(socket_path)) > POCKET_UNIX_SOCKET_MAX_BYTES:
             raise PocketProvisioningError(_ERROR)
         issuer = httpx2.URL(bootstrap.identity_issuer)
         self._client = httpx2.AsyncClient(
