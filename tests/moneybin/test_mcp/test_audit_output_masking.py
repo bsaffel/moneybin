@@ -402,3 +402,54 @@ class TestMasked:
             target_table="category_overrides", after_value=image
         ).masked()
         assert masked.after_value == image
+
+    def test_nested_lot_selection_quantities_survive(self) -> None:
+        """The shape ``lot_selections_repo._selections_payload`` records."""
+        image = {
+            "investment_transaction_id": "txn_canary",
+            "selections": [{"lot_id": DIGIT_ID, "quantity": "1.0000000000"}],
+        }
+        masked = self._event(
+            target_table="lot_selections", before_value=image, after_value=image
+        ).masked()
+        assert masked.before_value == image
+        assert masked.after_value == image
+
+    def test_nested_investment_legs_keep_amounts_and_mask_accounts(self) -> None:
+        leg = {"account_id": SETTINGS_KEY, "quantity": "41.5000000000"}
+        masked = self._event(
+            target_table="investment_match_decisions", after_value={"legs": [leg]}
+        ).masked()
+        assert masked.after_value == {
+            "legs": [{"account_id": "****...2109", "quantity": "41.5000000000"}]
+        }
+
+    @pytest.mark.parametrize("serialize", [False, True])
+    def test_amount_class_does_not_pass_a_nested_snapshot(
+        self, serialize: bool
+    ) -> None:
+        """``snapshot_json`` is declared TXN_AMOUNT but holds account keys."""
+        snapshot: Any = {
+            "accounts": [
+                {
+                    "source_account_key": SOURCE_NATIVE,
+                    "label": f"Savings {SETTINGS_KEY}",
+                    "balance": "123456789.00",
+                }
+            ]
+        }
+        masked = self._event(
+            target_table="import_previews",
+            after_value={
+                "snapshot_json": json.dumps(snapshot) if serialize else snapshot
+            },
+        ).masked()
+        _assert_masked(repr(masked))
+        if not serialize:
+            assert "123456789.00" in repr(masked)
+
+    def test_text_in_an_amount_column_stays_floored(self) -> None:
+        masked = self._event(
+            after_value={"monthly_amount": f"see {SETTINGS_KEY}"}
+        ).masked()
+        _assert_masked(repr(masked))

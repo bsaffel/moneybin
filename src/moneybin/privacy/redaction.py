@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import re
 import types
 import typing
 from collections.abc import Mapping
@@ -277,6 +278,38 @@ _AUDIT_CRITICAL_KEYS = frozenset(
 )
 
 
+# CURRENCY includes FX rates, whose ten decimals read as an account number.
+_AMOUNT_CLASSES = MONEY_CLASSES | {DataClass.CURRENCY}
+
+# Column names registered only as amounts, for rows nested under a key with no
+# class of its own (``lot_selections`` records ``selections: [{quantity}]``).
+_AUDIT_AMOUNT_KEYS = frozenset(
+    column for columns in CLASSIFICATION.values() for column in columns
+) - frozenset(
+    column
+    for columns in CLASSIFICATION.values()
+    for column, data_class in columns.items()
+    if data_class not in _AMOUNT_CLASSES
+)
+_NUMBER = re.compile(r"-?\d+(\.\d+)?([eE][+-]?\d+)?")
+
+
+def _is_amount(key: Any, value: Any, data_class: DataClass | None) -> bool:
+    """Whether an amount column holds a plain number.
+
+    The class alone is not enough: ``import_previews.snapshot_json`` is declared
+    TXN_AMOUNT and holds account keys.
+    """
+    if data_class is None:
+        if key not in _AUDIT_AMOUNT_KEYS:
+            return False
+    elif data_class not in _AMOUNT_CLASSES:
+        return False
+    if isinstance(value, str):
+        return _NUMBER.fullmatch(value) is not None
+    return isinstance(value, int | float)
+
+
 # Tables whose audit target id is, or contains, an ``account_id``. Pinned to the
 # schema's primary keys by ``test_account_keyed_targets_match_the_schema``.
 ACCOUNT_KEYED_AUDIT_TARGETS = frozenset({
@@ -353,8 +386,7 @@ def _redact_audit_value(value: Any, declared: Mapping[str, DataClass]) -> Any:
         redacted: dict[Any, Any] = {}
         for key, item in cast(dict[Any, Any], value).items():
             data_class = declared.get(key)
-            # CURRENCY includes FX rates, whose ten decimals read as an account.
-            if data_class in MONEY_CLASSES or data_class is DataClass.CURRENCY:
+            if _is_amount(key, item, data_class):
                 masked_item = item
             elif data_class is not None and data_class.tier is Tier.CRITICAL:
                 masked_item = _TRANSFORMS[data_class](item, None)
