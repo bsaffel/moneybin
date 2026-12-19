@@ -368,8 +368,8 @@ def sync_link(
     Use --provider simplefin for SimpleFIN. Enter the one-time setup token
     only in the browser form hosted by moneybin-sync.
 
-    Text mode waits for browser completion and pulls data unless you pass
-    --no-pull. JSON mode returns the browser link immediately. Check completion
+    Text mode waits for the link to succeed, then attempts a pull unless you
+    pass --no-pull. JSON mode returns the browser link immediately. Check completion
     with `sync link-status --session-id <session-id>` before running `sync pull`.
     """
     try:

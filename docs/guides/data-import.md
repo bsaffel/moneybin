@@ -483,8 +483,9 @@ moneybin sync pull --connection-id <connection-id>
 
 Use `--server` on first login or when changing servers. The example skips
 the automatic pull so you can verify the connection ID in `sync status` before
-requesting data. Without `--no-pull`, text mode already pulls the new connection
-when you finish linking in the browser.
+requesting data. Without `--no-pull`, text mode attempts a pull after linking.
+If that pull fails, the connection stays linked. Check `moneybin sync status`
+before retrying.
 
 Review each account's identity, type and subtype using the existing account
 review/settings workflow before relying on totals. SimpleFIN does not provide
