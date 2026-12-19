@@ -60,7 +60,7 @@ class AuditEvent:
         schema, table = self.target_schema, self.target_table
         return replace(
             self,
-            target_id=mask_audit_identifier(self.target_id),
+            target_id=mask_audit_identifier(schema, table, self.target_id),
             before_value=redact_audit_image(schema, table, self.before_value),
             after_value=redact_audit_image(schema, table, self.after_value),
             context_json=redact_audit_image(None, None, self.context_json),

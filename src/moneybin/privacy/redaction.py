@@ -277,18 +277,81 @@ _AUDIT_CRITICAL_KEYS = frozenset(
 )
 
 
+# Tables whose audit target id is, or contains, an ``account_id``. Pinned to the
+# schema's primary keys by ``test_account_keyed_targets_match_the_schema``.
+ACCOUNT_KEYED_AUDIT_TARGETS = frozenset({
+    ("app", "account_settings"),
+    ("app", "balance_assertions"),
+})
+
+# Audit targets with no registry entry whose id MoneyBin mints.
+_MINTED_AUDIT_TARGETS = frozenset({
+    ("export", "run"),
+    ("raw", "manual_investment_transactions"),
+    ("raw", "manual_transactions"),
+})
+
+
+def _is_minted_column(column: str) -> bool:
+    """Whether a column's name says it holds a MoneyBin id or digest.
+
+    The digit floor must skip these: a random hex id holds an 8-digit run often
+    enough to come back masked, and a masked id cannot be looked up again. The
+    class alone cannot decide it, because RECORD_ID also covers file paths,
+    source-native transaction ids, and unresolved account ids. A bare ``target_id`` can
+    itself name an account.
+    """
+    return (
+        column.endswith(("_id", "_ids", "_sha256", "_digest", "_fingerprint"))
+        and "account" not in column
+        and "source_" not in column
+        and column != "target_id"
+    )
+
+
+_MINTED_COLUMNS = frozenset(
+    column
+    for columns in CLASSIFICATION.values()
+    for column, data_class in columns.items()
+    if data_class is DataClass.RECORD_ID and _is_minted_column(column)
+) | {"sample_id"}
+
+
+def _is_minted_key(key: Any, data_class: DataClass | None) -> bool:
+    """Whether an image or context key holds minted ids.
+
+    An undeclared key must end in a registered column name
+    (``prior_membership_ids``), so an unknown ``*_id`` stays floored.
+    """
+    if not isinstance(key, str) or not _is_minted_column(key):
+        return False
+    if data_class is not None:
+        return True
+    name = key.removesuffix("s")
+    return any(name == c or name.endswith(f"_{c}") for c in _MINTED_COLUMNS)
+
+
+def _is_flat(value: Any) -> bool:
+    """Whether a value is a scalar or a list of scalars."""
+    items = cast(list[Any], value) if isinstance(value, list) else [value]
+    return not any(isinstance(item, dict | list) for item in items)
+
+
 def _redact_audit_value(value: Any, declared: Mapping[str, DataClass]) -> Any:
     """Apply column classes to one image, flooring everything they leave readable."""
     if isinstance(value, dict):
         redacted: dict[Any, Any] = {}
         for key, item in cast(dict[Any, Any], value).items():
             data_class = declared.get(key)
-            if data_class in MONEY_CLASSES:
+            # CURRENCY includes FX rates, whose ten decimals read as an account.
+            if data_class in MONEY_CLASSES or data_class is DataClass.CURRENCY:
                 masked_item = item
             elif data_class is not None and data_class.tier is Tier.CRITICAL:
                 masked_item = _TRANSFORMS[data_class](item, None)
             elif data_class is None and key in _AUDIT_CRITICAL_KEYS:
                 masked_item = _mask_unresolved(item, None)
+            elif _is_minted_key(key, data_class) and _is_flat(item):
+                masked_item = item
             else:
                 masked_item = _redact_audit_value(item, {})
             redacted[_mask_floored(key, None)] = masked_item
@@ -314,8 +377,18 @@ def redact_audit_image[T: Mapping[str, Any]](
     return _redact_audit_value(image, declared)
 
 
-def mask_audit_identifier(target_id: str | None) -> str | None:
-    """Floor an audit target id, which is the source-native key on some account rows."""
+def mask_audit_identifier(
+    schema: str | None, table: str | None, target_id: str | None
+) -> str | None:
+    """Floor a target id that may hold a source-native key; pass a minted one.
+
+    Only an account-keyed or unknown table can carry an account number here, and
+    masking any other id breaks reading it back through ``--target-id``.
+    """
+    target = (schema or "", table or "")
+    known = target in _MINTED_AUDIT_TARGETS or target in CLASSIFICATION
+    if known and target not in ACCOUNT_KEYED_AUDIT_TARGETS:
+        return target_id
     return _mask_floored(target_id, None)
 
 

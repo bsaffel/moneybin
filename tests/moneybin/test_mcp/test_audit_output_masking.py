@@ -16,9 +16,11 @@ from moneybin.database import get_database
 from moneybin.mcp.tools.curation import system_audit
 from moneybin.mcp.tools.sql import sql_query
 from moneybin.mcp.tools.system import system_audit_coarse, system_audit_get
+from moneybin.privacy.redaction import ACCOUNT_KEYED_AUDIT_TARGETS
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.services.audit_service import AuditEvent, AuditService
 from moneybin.services.mutation_context import operation
+from moneybin.services.transaction_service import TransactionService
 from moneybin.services.undo_service import UndoService
 
 pytestmark = pytest.mark.usefixtures("mcp_db")
@@ -29,6 +31,8 @@ ACCOUNT_NUMBER = "000123456789"
 SOURCE_NATIVE = f"{ROUTING}:{ACCOUNT_NUMBER}"
 SETTINGS_KEY = "98765432109"
 CANARIES = (ROUTING, ACCOUNT_NUMBER, SOURCE_NATIVE, SETTINGS_KEY)
+# A minted id can be all digits; about 6% of 12-hex ids hold an 8-digit run.
+DIGIT_ID = "123456789012"
 
 runner = CliRunner()
 
@@ -104,6 +108,45 @@ class TestCLI:
         assert result.exit_code == 0, result.output
         _assert_masked(result.stdout)
         assert "****6789" in result.stdout
+
+
+@pytest.mark.unit
+def test_digit_heavy_note_id_survives_every_read(
+    mcp_db: Path, mocker: MockerFixture
+) -> None:
+    """A masked record id cannot be passed back to ``--target-id``."""
+    ids = mocker.patch("moneybin.services.transaction_service.uuid")
+    ids.uuid4.return_value.hex = DIGIT_ID
+    with get_database(read_only=False) as db:
+        note = TransactionService(db).add_note("T1", "x", actor="cli")
+    assert note.note_id == DIGIT_ID
+
+    result = runner.invoke(
+        audit_app, ["list", "--target-id", DIGIT_ID, "--output", "json"]
+    )
+    assert result.exit_code == 0, result.output
+    env = system_audit(filters={"action_pattern": "note.%"})
+    for events in (
+        json.loads(result.stdout)["data"],
+        env.to_dict()["data"]["events"],
+    ):
+        assert [e["target_id"] for e in events] == [DIGIT_ID]
+        assert events[0]["after_value"]["note_id"] == DIGIT_ID
+
+
+@pytest.mark.unit
+def test_account_keyed_targets_match_the_schema(mcp_db: Path) -> None:
+    """A new table keyed by an account must join the masked set."""
+    with get_database(read_only=True) as db:
+        rows = db.execute(
+            """
+            SELECT schema_name, table_name, constraint_column_names
+            FROM duckdb_constraints()
+            WHERE constraint_type = 'PRIMARY KEY' AND schema_name = 'app'
+            """
+        ).fetchall()
+    keyed = {(s, t) for s, t, cols in rows if any("account" in c for c in cols)}
+    assert keyed == ACCOUNT_KEYED_AUDIT_TARGETS
 
 
 @pytest.mark.unit
@@ -260,3 +303,78 @@ class TestMasked:
         ).masked()
         _assert_masked(repr(masked))
         assert masked.target_id == "****...2109"
+
+    def test_minted_ids_in_images_and_context_survive(self) -> None:
+        image = {"note_id": DIGIT_ID, "transaction_id": "ab1234567890cdef"}
+        context = {
+            "destination_id": DIGIT_ID,
+            "prior_membership_ids": [DIGIT_ID],
+            "file_sha256": "12345678" * 8,
+        }
+        masked = self._event(
+            target_table="transaction_notes",
+            target_id=DIGIT_ID,
+            after_value=image,
+            context_json=context,
+        ).masked()
+        assert masked.target_id == DIGIT_ID
+        assert masked.after_value == image
+        assert masked.context_json == context
+
+    @pytest.mark.parametrize(
+        ("schema", "table"),
+        [
+            ("export", "run"),
+            ("raw", "manual_transactions"),
+            ("raw", "manual_investment_transactions"),
+        ],
+    )
+    def test_minted_targets_outside_app_survive(self, schema: str, table: str) -> None:
+        masked = self._event(
+            target_schema=schema, target_table=table, target_id=DIGIT_ID
+        ).masked()
+        assert masked.target_id == DIGIT_ID
+
+    def test_exchange_rate_digits_survive(self) -> None:
+        image = {"rate": "1.0912345678"}
+        masked = self._event(
+            target_table="exchange_rate_overrides", after_value=image
+        ).masked()
+        assert masked.after_value == image
+
+    @pytest.mark.parametrize(
+        ("schema", "table", "target_id"),
+        [
+            ("app", "account_settings", SETTINGS_KEY),
+            ("app", "balance_assertions", f"{SETTINGS_KEY}|2026-01-02"),
+            ("raw", "pdf_seeds", f"/statements/{SETTINGS_KEY}.pdf"),
+            (None, None, SETTINGS_KEY),
+        ],
+    )
+    def test_account_bearing_and_unknown_targets_stay_floored(
+        self, schema: str | None, table: str | None, target_id: str
+    ) -> None:
+        masked = self._event(
+            target_schema=schema, target_table=table, target_id=target_id
+        ).masked()
+        _assert_masked(repr(masked))
+
+    def test_account_and_source_columns_stay_floored(self) -> None:
+        masked = self._event(
+            target_table="match_decisions",
+            after_value={
+                "match_id": DIGIT_ID,
+                "account_id_b": SETTINGS_KEY,
+                "source_transaction_id_a": f"{SETTINGS_KEY}-1",
+            },
+            context_json={
+                "candidate_account_id": SETTINGS_KEY,
+                "source_transaction_id": SETTINGS_KEY,
+                "unknown_id": SETTINGS_KEY,
+                "from_source_transaction_id": SETTINGS_KEY,
+                "target_id": SETTINGS_KEY,
+            },
+        ).masked()
+        _assert_masked(repr(masked))
+        assert masked.after_value is not None
+        assert masked.after_value["match_id"] == DIGIT_ID
