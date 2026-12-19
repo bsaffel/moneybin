@@ -239,6 +239,16 @@ artifact, though, so support guidance says what a masking rule should not:
 `moneybin doctor` and import output carry file paths verbatim, and are worth a
 glance before being pasted into an issue.
 
+### Audit Log Output
+`app.audit_log.before_value` and `after_value` store full row images because undo
+replays them. Every audit read masks a copy (`AuditEvent.masked`): critical columns
+by the target table's classes, then the digit-shape floor on what remains,
+including `context_json`. The floor skips numeric amounts, FX rates, and ids MoneyBin mints,
+so a digit-heavy record id stays usable. Account ids stay floored because an
+unresolved account carries its source-native key there; `target_id` is floored only
+for account-keyed and unknown tables. `sql_query` cannot mask JSON per column, so
+it whole-masks both image columns. `moneybin db query` remains the operator bypass.
+
 ### Database Backup and Restore
 41. `db backup` validates a quiescent encrypted snapshot before publishing it in
     the backup directory. It refuses active writers, pending WAL and an existing
