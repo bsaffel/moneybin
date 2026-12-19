@@ -16,7 +16,9 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+import duckdb
 import pytest
+from pytest_mock import MockerFixture
 
 from moneybin.database import Database
 from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL
@@ -42,6 +44,7 @@ from moneybin.services.account_service import CLEAR, AccountService
 from moneybin.services.doctor_service import (
     _BALANCE_ASSERTIONS_PK_EXPR,
     _SECURITY_PRICE_OVERRIDES_PK_EXPR,
+    DoctorReport,
     DoctorService,
 )
 from moneybin.tables import (
@@ -306,6 +309,63 @@ def test_proposed_rules_rule_fk_passes_for_resolved_and_null(db: Database) -> No
     _insert_proposal(proposals)  # rule_id stays NULL — not an FK violation
     result = DoctorService(db)._run_proposed_rules_rule_fk()
     assert result.status == "pass"
+
+
+@pytest.mark.parametrize(
+    ("raised", "status"),
+    [
+        (
+            duckdb.CatalogException("Table with name proposed_rules does not exist"),
+            "skipped",
+        ),
+        (duckdb.BinderException("column hunter2-secret-value not found"), "warn"),
+        (duckdb.IOException("could not read hunter2-secret-value"), "warn"),
+    ],
+)
+def test_proposed_rules_rule_fk_skips_only_missing_relation(
+    db: Database,
+    mocker: MockerFixture,
+    raised: Exception,
+    status: str,
+) -> None:
+    mocker.patch.object(db, "execute", side_effect=raised)
+    result = DoctorService(db)._run_proposed_rules_rule_fk()
+    assert result.status == status
+    assert "hunter2-secret-value" not in (result.detail or "")
+    if status == "warn":
+        assert type(raised).__name__ in (result.detail or "")
+        assert "moneybin refresh" in (result.detail or "")
+
+
+def test_query_failed_routing_on_real_duckdb_errors(db: Database) -> None:
+    """A real missing column warns (refresh first); a real missing table skips.
+
+    The missing-column shape is what an upgraded-but-unrefreshed profile looks
+    like, so it must not count as a failure that exits doctor non-zero.
+    """
+    db.execute(f"DROP TABLE {PROPOSED_RULES.full_name}")
+    db.execute(  # test fixture DDL, not user SQL
+        f"CREATE TABLE {PROPOSED_RULES.full_name} (proposed_rule_id VARCHAR)"
+    )
+    with pytest.raises(duckdb.BinderException) as raised:
+        db.execute(f"SELECT rule_id FROM {PROPOSED_RULES.full_name}")  # noqa: S608  # TableRef constant in test input, not user SQL
+    engine_message = str(raised.value)
+
+    warned = DoctorService(db)._run_proposed_rules_rule_fk()
+    assert warned.status == "warn"
+    detail = warned.detail or ""
+    assert "BinderException" in detail
+    assert "moneybin refresh" in detail
+    assert "persists after a refresh" in detail
+    assert engine_message not in detail
+    assert "Referenced column" not in detail
+    report = DoctorReport(invariants=[warned], transaction_count=0)
+    assert (report.failing, report.warning) == (0, 1)
+
+    db.execute(f"DROP TABLE {CATEGORIZATION_RULES.full_name}")
+    skipped = DoctorService(db)._run_proposed_rules_rule_fk()
+    assert skipped.status == "skipped"
+    assert skipped.detail == "FK check unavailable"
 
 
 # ---------------------------------------------------------------------------
