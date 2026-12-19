@@ -380,6 +380,11 @@ are absent from `prep` and `core`.
 - **Manual transactions** store the canonical id directly and carry no link of
   their own. Staging accepts one when that id appears in `app.account_links`,
   under any status.
+- **Google Sheets connections bound to one account** stamp that account's id on
+  every row, so each pull writes its link. The bound id is trusted only when an
+  accepted link reaches it: directly, through a merge, or as the source key of a
+  linked account. Otherwise the pull warns and the rows stay withheld, because
+  the stored value may be an account number.
 - **Recovery is part of the contract.** `services/withheld_accounts.py` counts
   what is held back and names the repair: `import files <path> --force` with the
   file's current location (following the inbox's archive moves, matched by

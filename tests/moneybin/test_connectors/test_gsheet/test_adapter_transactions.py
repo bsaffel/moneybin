@@ -17,6 +17,7 @@ from moneybin.connectors.gsheet.adapters.base import GSheetConnection
 from moneybin.connectors.gsheet.adapters.transactions import TransactionsAdapter
 from moneybin.database import Database
 from moneybin.extractors.tabular.transforms import TransformResult
+from moneybin.repositories.account_links_repo import AccountLinksRepo
 from tests.moneybin.db_helpers import create_core_tables
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -1042,3 +1043,75 @@ def test_a_dormant_account_returning_with_its_history_keeps_its_key(
         "rewards-card",
         "rewards-card",
     ]
+
+
+def _link(db: Database, *, account_id: str, key: str, status: str = "accepted") -> None:
+    AccountLinksRepo(db).insert(
+        link_id=f"{status}-{account_id}-{key}",
+        account_id=account_id,
+        ref_kind="source_native",
+        ref_value=key,
+        source_type="ofx",
+        source_origin="synthetic-bank",
+        decided_by="auto",
+        actor="test",
+        status=status,
+    )
+
+
+def _pull_bound(db: Database, conn: GSheetConnection) -> list[tuple[str, str]]:
+    adapter = TransactionsAdapter()
+    df = df_from_fixture(load_fixture("tiller_basic.yaml"))
+    adapter.load(adapter.transform(df, conn, db), conn, db, import_id="imp1")
+    return db.execute(
+        """
+        SELECT ref_value, account_id FROM app.account_links
+        WHERE source_type = 'gsheet' AND source_origin = ? AND status = 'accepted'
+        """,
+        [conn.connection_id],
+    ).fetchall()
+
+
+def test_a_bound_connection_links_its_rows_to_the_bound_account(
+    in_memory_db: Database, sample_connection: GSheetConnection
+) -> None:
+    """Staging drops rows with no link, so a pull has to write the bound one."""
+    conn = replace(sample_connection, account_id="canonical-a")
+    _link(in_memory_db, account_id="canonical-a", key="471166339912")
+
+    assert _pull_bound(in_memory_db, conn) == [("canonical-a", "canonical-a")]
+    # Every refresh pulls again.
+    assert _pull_bound(in_memory_db, conn) == [("canonical-a", "canonical-a")]
+
+
+def test_a_bound_connection_follows_a_merge(
+    in_memory_db: Database, sample_connection: GSheetConnection
+) -> None:
+    conn = replace(sample_connection, account_id="merged-away")
+    _link(in_memory_db, account_id="merged-away", key="471166339912", status="reversed")
+    _link(in_memory_db, account_id="survivor", key="471166339912")
+
+    assert _pull_bound(in_memory_db, conn) == [("merged-away", "survivor")]
+
+
+def test_a_connection_bound_to_a_source_key_links_to_the_real_account(
+    in_memory_db: Database, sample_connection: GSheetConnection
+) -> None:
+    """Bound before its account was linked, when ``account_id`` was the bank's key."""
+    conn = replace(sample_connection, account_id="471166339912")
+    _link(in_memory_db, account_id="canonical-a", key="471166339912")
+
+    assert _pull_bound(in_memory_db, conn) == [("471166339912", "canonical-a")]
+
+
+def test_a_connection_bound_to_an_unknown_account_is_not_linked_to_itself(
+    in_memory_db: Database,
+    sample_connection: GSheetConnection,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The bound value may be an account number, so it never becomes an id."""
+    conn = replace(sample_connection, account_id="471166339912")
+    with caplog.at_level(logging.WARNING):
+        assert _pull_bound(in_memory_db, conn) == []
+    assert "gsheet connect" in caplog.text
+    assert "471166339912" not in caplog.text
