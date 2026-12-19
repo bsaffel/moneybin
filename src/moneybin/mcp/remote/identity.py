@@ -126,6 +126,7 @@ class NativeIdentityRecipe:
         """Pocket ID 3.2.0 environment; no ordinary provisioning API credential."""
         return {
             "APP_ENV": "production",
+            "APP_NAME": "MoneyBin",
             "APP_URL": self.ingress.deployment.identity_issuer,
             "ENCRYPTION_KEY": self._secret(encryption_key),
             "UNIX_SOCKET": "pocket.sock",
@@ -144,6 +145,7 @@ class NativeIdentityRecipe:
             "VERSION_CHECK_DISABLED": "true",
             "ICON_LIBRARY_URL": "disabled",
             "UI_CONFIG_DISABLED": "true",
+            "ALLOW_USER_SIGNUPS": "disabled",
             "WEBAUTHN_USER_VERIFICATION": "required",
             "ALLOW_INSECURE_CALLBACK_URLS": "false",
             "LOG_LEVEL": "error",

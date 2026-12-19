@@ -37,6 +37,17 @@ def problem(code: str, *, status: int = 404) -> dict[str, Any]:
     }
 
 
+def application_configuration(*, public: bool = False) -> list[dict[str, Any]]:
+    """Use the tagged row DTO, including empty default type annotations."""
+    if public:
+        return [{"key": "uiConfigDisabled", "type": "boolean", "value": "true"}]
+    return [
+        {"key": "appName", "type": "", "value": "MoneyBin"},
+        {"key": "webauthnUserVerification", "type": "", "value": "required"},
+        {"key": "allowUserSignups", "type": "", "value": "disabled"},
+    ]
+
+
 @dataclass
 class Backend:
     """Synthetic Pocket routes reached through a real Unix HTTP connection."""
@@ -57,6 +68,10 @@ class Backend:
     def respond(self, method: str, path: str, body: Any) -> tuple[int, Any]:
         if (method, path) in self.overrides:
             return self.overrides[method, path]
+        if path == "/api/admin/application-configuration" and method == "GET":
+            return 200, application_configuration()
+        if path == "/api/application-configuration" and method == "GET":
+            return 200, application_configuration(public=True)
         if path == "/api/signup/setup":
             return 404, problem("setup_not_available")
         if path == "/api/admin/users" and method == "POST":
@@ -889,4 +904,222 @@ async def test_malformed_bounded_json_is_refused_without_response_disclosure(
     assert VALUE not in caplog.text
     assert [(method, path) for method, path, _, _ in backend.requests] == [
         ("GET", f"/api/admin/users/{OWNER}"),
+    ]
+
+
+async def test_effective_application_configuration_uses_two_private_gets(
+    backend: Backend,
+) -> None:
+    for public, path in [
+        (False, "/api/admin/application-configuration"),
+        (True, "/api/application-configuration"),
+    ]:
+        rows = application_configuration(public=public)
+        rows.extend([
+            {
+                "key": "unknown",
+                "type": "",
+                "value": "",
+                "isPublic": False,
+                "envOverride": False,
+            },
+            {"key": "assetEnvFiles", "type": "", "value": "{}"},
+        ])
+        for row in rows:
+            row.update({"isPublic": False, "envOverride": False})
+        backend.overrides["GET", path] = 200, rows
+    async with _provisioner(backend) as client:
+        assert await client.verify_application_configuration() is None
+    assert [(method, path) for method, path, _, _ in backend.requests] == [
+        ("GET", "/api/admin/application-configuration"),
+        ("GET", "/api/application-configuration"),
+    ]
+    assert all(
+        headers["host"] == "id-synthetic.example.test:8443"
+        and headers["x-api-key"] == KEY
+        for _, _, headers, _ in backend.requests
+    )
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["appName", "webauthnUserVerification", "allowUserSignups", "uiConfigDisabled"],
+)
+@pytest.mark.parametrize(
+    "drift",
+    [
+        "missing",
+        "wrong",
+        "value_bool",
+        "type_missing",
+        "type_bool",
+        "value_missing",
+        "duplicate",
+    ],
+)
+async def test_effective_application_policy_requires_exact_string_rows(
+    backend: Backend, key: str, drift: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    from moneybin.services.remote_access.pocket import PocketProvisioningError
+
+    public = key == "uiConfigDisabled"
+    path = (
+        "/api/application-configuration"
+        if public
+        else "/api/admin/application-configuration"
+    )
+    rows = application_configuration(public=public)
+    row = next(item for item in rows if item["key"] == key)
+    if drift == "missing":
+        rows.remove(row)
+    elif drift == "wrong":
+        row["value"] = VALUE
+    elif drift == "value_bool":
+        row["value"] = True
+    elif drift == "type_missing":
+        row.pop("type")
+    elif drift == "type_bool":
+        row["type"] = True
+    elif drift == "value_missing":
+        row.pop("value")
+    else:
+        rows.append(dict(row))
+    backend.overrides["GET", path] = 200, rows
+    async with _provisioner(backend) as client:
+        with pytest.raises(PocketProvisioningError) as caught:
+            await client.verify_application_configuration()
+    assert VALUE not in str(caught.value)
+    assert VALUE not in caplog.text
+    assert all(method == "GET" for method, _, _, _ in backend.requests)
+
+
+@pytest.mark.parametrize("public", [False, True])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "object",
+        "non_object",
+        "unknown_duplicate",
+        "unknown_value",
+        "key_missing",
+        "key_bool",
+    ],
+)
+async def test_effective_application_configuration_rejects_ambiguous_row_shapes(
+    backend: Backend, public: bool, shape: str
+) -> None:
+    from moneybin.services.remote_access.pocket import PocketProvisioningError
+
+    rows: Any = application_configuration(public=public)
+    if shape == "object":
+        rows = {"items": rows}
+    elif shape == "non_object":
+        rows.append("unknown")
+    elif shape == "unknown_duplicate":
+        rows.extend([{"key": "unknown", "type": "", "value": "x"}] * 2)
+    elif shape == "unknown_value":
+        rows.append({"key": "unknown", "type": "", "value": None})
+    elif shape == "key_missing":
+        rows.append({"type": "", "value": "unknown"})
+    else:
+        rows.append({"key": True, "type": "", "value": "unknown"})
+    path = (
+        "/api/application-configuration"
+        if public
+        else "/api/admin/application-configuration"
+    )
+    backend.overrides["GET", path] = 200, rows
+    async with _provisioner(backend) as client:
+        with pytest.raises(PocketProvisioningError):
+            await client.verify_application_configuration()
+
+
+@pytest.mark.parametrize("bad_type", ["", "bool", "string"])
+async def test_effective_ui_disabled_requires_provider_boolean_annotation(
+    backend: Backend, bad_type: str
+) -> None:
+    from moneybin.services.remote_access.pocket import PocketProvisioningError
+
+    backend.overrides["GET", "/api/application-configuration"] = (
+        200,
+        [{"key": "uiConfigDisabled", "type": bad_type, "value": "true"}],
+    )
+    async with _provisioner(backend) as client:
+        with pytest.raises(PocketProvisioningError):
+            await client.verify_application_configuration()
+
+
+@pytest.mark.parametrize("public", [False, True])
+@pytest.mark.parametrize("status", [302, 404, 500])
+async def test_effective_configuration_http_refusal_is_content_free(
+    backend: Backend, public: bool, status: int
+) -> None:
+    from moneybin.services.remote_access.pocket import PocketProvisioningError
+
+    path = (
+        "/api/application-configuration"
+        if public
+        else "/api/admin/application-configuration"
+    )
+    backend.overrides["GET", path] = (
+        status,
+        {**problem("not_found", status=status), "detail": VALUE},
+    )
+    async with _provisioner(backend) as client:
+        with pytest.raises(PocketProvisioningError) as caught:
+            await client.verify_application_configuration()
+    assert VALUE not in str(caught.value)
+    assert len(backend.requests) == (2 if public else 1)
+
+
+async def test_effective_configuration_shares_one_bounded_total_deadline(
+    backend: Backend,
+) -> None:
+    from moneybin.services.remote_access.pocket import PocketProvisioningError
+
+    backend.delay = 0.06
+    async with _provisioner(backend, metadata_timeout_seconds=0.09) as client:
+        with pytest.raises(PocketProvisioningError):
+            await client.verify_application_configuration()
+    assert len(backend.requests) == 2
+
+
+async def test_effective_configuration_bounds_the_second_response(
+    backend: Backend,
+) -> None:
+    from moneybin.services.remote_access.pocket import PocketProvisioningError
+
+    backend.overrides["GET", "/api/application-configuration"] = (
+        200,
+        [
+            {"key": "uiConfigDisabled", "type": "boolean", "value": "true"},
+            {"key": "unknown", "type": "", "value": VALUE * 100},
+        ],
+    )
+    async with _provisioner(backend, max_metadata_bytes=512) as client:
+        with pytest.raises(PocketProvisioningError) as caught:
+            await client.verify_application_configuration()
+    assert VALUE not in str(caught.value)
+    assert len(backend.requests) == 2
+
+
+async def test_effective_configuration_rechecks_private_socket_between_reads(
+    backend: Backend,
+) -> None:
+    from moneybin.services.remote_access.pocket import PocketProvisioningError
+
+    original = backend.respond
+
+    def change_mode(method: str, path: str, body: Any) -> tuple[int, Any]:
+        result = original(method, path, body)
+        if path == "/api/admin/application-configuration":
+            (backend.bootstrap.state_dir / "pocket.sock").chmod(0o666)
+        return result
+
+    backend.respond = change_mode
+    async with _provisioner(backend) as client:
+        with pytest.raises(PocketProvisioningError):
+            await client.verify_application_configuration()
+    assert [(method, path) for method, path, _, _ in backend.requests] == [
+        ("GET", "/api/admin/application-configuration")
     ]

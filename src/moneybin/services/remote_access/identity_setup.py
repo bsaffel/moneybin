@@ -126,6 +126,8 @@ class PreparedIdentitySetup:
                 api_key=api_key,
                 config=config,
             ) as provider:
+                self._assert_owned()
+                await provider.verify_application_configuration()
                 if credential is None:
                     self._assert_owned()
                     await provider.ensure_owner(owner_spec)

@@ -81,6 +81,8 @@ def test_pocket_native_environment_is_private_and_secret_free_in_argv(
     assert env["UNIX_SOCKET"] == "pocket.sock"
     assert env["UNIX_SOCKET_MODE"] == "0600"
     assert env["APP_URL"] == "https://node-a.tail123.ts.net:8443"
+    assert env["APP_NAME"] == "MoneyBin"
+    assert env["ALLOW_USER_SIGNUPS"] == "disabled"
     assert env["ENCRYPTION_KEY"] == key.get_secret_value()
     assert env["DB_CONNECTION_STRING"] == "identity-data"
     assert env["CACHE_PATH"] == "identity-data/cache"

@@ -40,6 +40,7 @@ from tests.moneybin.test_mcp.remote.test_pocket import (
     SECRET_ID,
     VALUE,
     Backend,
+    application_configuration,
 )
 
 pytestmark = pytest.mark.unit
@@ -238,6 +239,11 @@ async def test_new_client_auto_secret_persisted_before_receipt(prepared: Any) ->
         "secret": VALUE,
     }
     assert store.events[0] == "read"
+    assert store.events[:3] == [
+        "read",
+        "GET /api/admin/application-configuration",
+        "GET /api/application-configuration",
+    ]
     assert store.events.index("write") > store.events.index("POST /api/admin/clients")
     assert store.events[-1] == f"GET /api/admin/clients/{CLIENT}/secrets"
     assert "POST /api/admin/clients/" + CLIENT + "/secrets" not in store.events
@@ -264,6 +270,8 @@ async def test_existing_binding_is_verified_with_only_reads(prepared: Any) -> No
     assert receipt.secret_id == SECRET_ID
     assert store.events == ["read", "read"]
     assert [(method, path) for method, path, _, _ in backend.requests] == [
+        ("GET", "/api/admin/application-configuration"),
+        ("GET", "/api/application-configuration"),
         ("GET", f"/api/admin/users/{OWNER}"),
         ("GET", "/api/signup/setup"),
         ("GET", f"/api/admin/clients/{CLIENT}"),
@@ -628,7 +636,44 @@ async def test_duplicate_provider_problem_cannot_mutate_setup_or_store(
     assert VALUE not in str(caught.value)
     assert VALUE not in caplog.text
     assert [(method, path) for method, path, _, _ in backend.requests] == [
+        ("GET", "/api/admin/application-configuration"),
+        ("GET", "/api/application-configuration"),
         ("GET", f"/api/admin/users/{OWNER}"),
     ]
     assert store.values == {}
+    assert store.events == ["read"]
+
+
+@pytest.mark.parametrize("resume", [False, True])
+@pytest.mark.parametrize(
+    "key",
+    ["appName", "webauthnUserVerification", "allowUserSignups", "uiConfigDisabled"],
+)
+async def test_effective_policy_mismatch_precedes_all_provider_and_store_mutations(
+    prepared: Any, resume: bool, key: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    from moneybin.services.remote_access.identity_setup import IdentitySetupError
+
+    setup, backend, store = prepared
+    if resume:
+        _existing(backend, store)
+    before = dict(store.values)
+    public = key == "uiConfigDisabled"
+    path = (
+        "/api/application-configuration"
+        if public
+        else "/api/admin/application-configuration"
+    )
+    rows = application_configuration(public=public)
+    next(row for row in rows if row["key"] == key)["value"] = VALUE
+    backend.overrides["GET", path] = 200, rows
+    with pytest.raises(IdentitySetupError) as caught:
+        await _provision(setup, backend, store)
+    assert VALUE not in str(caught.value)
+    assert VALUE not in caplog.text
+    assert all(method == "GET" for method, _, _, _ in backend.requests)
+    assert all(
+        "application-configuration" in path for _, path, _, _ in backend.requests
+    )
+    assert store.values == before
     assert store.events == ["read"]

@@ -132,6 +132,24 @@ def _constant(value: str) -> Any:
     raise PocketProvisioningError(_ERROR)
 
 
+def _configuration_rows(value: Any) -> dict[str, tuple[str, str]]:
+    if not isinstance(value, list):
+        raise PocketProvisioningError(_ERROR)
+    result: dict[str, tuple[str, str]] = {}
+    for item in value:
+        row = _object(item)
+        if (
+            any(
+                not isinstance(row.get(field), str)
+                for field in ("key", "type", "value")
+            )
+            or row["key"] in result
+        ):
+            raise PocketProvisioningError(_ERROR)
+        result[row["key"]] = row["type"], row["value"]
+    return result
+
+
 def _secret(value: Any, *, created: bool = False) -> PocketClientSecretMetadata:
     data = _object(value)
     identifier = _uuid(data["id"])
@@ -284,6 +302,25 @@ class PocketProvisioner:
             if response.status_code != expected:
                 raise PocketProvisioningError(_ERROR)
             return result
+
+    async def verify_application_configuration(self) -> None:
+        """Require effective setup policy; this proves neither fresh UV nor activation."""
+        async with self._operation():
+            admin = _configuration_rows(
+                await self._request("GET", "/api/admin/application-configuration")
+            )
+            for key, expected in {
+                "appName": "MoneyBin",
+                "webauthnUserVerification": "required",
+                "allowUserSignups": "disabled",
+            }.items():
+                if admin.get(key, (None, None))[1] != expected:
+                    raise PocketProvisioningError(_ERROR)
+            public = _configuration_rows(
+                await self._request("GET", "/api/application-configuration")
+            )
+            if public.get("uiConfigDisabled") != ("boolean", "true"):
+                raise PocketProvisioningError(_ERROR)
 
     async def _read_owner(
         self, spec: PocketOwnerSpec, *, allow_missing: bool = False
