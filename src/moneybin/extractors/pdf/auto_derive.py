@@ -429,6 +429,22 @@ def _is_transaction_shaped(table: PdfTable) -> bool:
     return sign is not None
 
 
+def _is_replayable_rejoin(
+    header: list[str],
+    rejoined: list[str],
+    rows: list[list[str]],
+    period: tuple[date, date] | None,
+) -> bool:
+    """True when replay would keep *rejoined*: same date shape as *rows*, near *period*."""
+    pattern = _leading_date_pattern([rows[0] if rows else rejoined])
+    if pattern is None or not _re.fullmatch(pattern, rejoined[0]):
+        return False
+    return (
+        extract_rejoined_row(_build_fields(header, pattern, "us"), rejoined, period)
+        is not None
+    )
+
+
 def _synthesize_tables_from_text(doc: PdfDocument) -> list[PdfTable]:
     r"""Reconstruct candidate tables from ``doc.text_lines`` alone.
 
@@ -463,6 +479,7 @@ def _synthesize_tables_from_text(doc: PdfDocument) -> list[PdfTable]:
     date-format detection, which requires every sample to parse.
     """
     runs: dict[tuple[str, ...], list[list[str]]] = {}
+    period = _document_period(doc)
     cells_per_line = [
         _re.split(_ROW_SPLIT, line.strip()) if line.strip() else []
         for line in doc.text_lines
@@ -479,7 +496,10 @@ def _synthesize_tables_from_text(doc: PdfDocument) -> list[PdfTable]:
             if len(row) > width and desc_idx is not None:
                 rejoined = rejoin_split_description(row, width, desc_idx)
                 if rejoined is not None and _is_transaction_row(rejoined):
-                    rows.append(rejoined)
+                    # Replay skips a dated note; sample it out too, or its date
+                    # shape or distance would block derivation.
+                    if _is_replayable_rejoin(cells, rejoined, rows, period):
+                        rows.append(rejoined)
                     continue
             if len(row) != width:
                 break

@@ -1283,6 +1283,30 @@ def test_rejoined_full_year_row_must_sit_near_the_period(
     ]
 
 
+@pytest.mark.parametrize(
+    "note",
+    [
+        "06/15/2030   CERTIFICATE   MATURES SOON   500.00",
+        "01/10/2025   CERT   MATURES   5.00",
+    ],
+)
+def test_replay_skipped_note_does_not_block_yearless_derivation(note: str) -> None:
+    """A wide note replay skips must stay out of the derivation date sample."""
+    from moneybin.extractors.pdf.recipe import execute_recipe
+
+    text_lines = _named_header_statement()
+    text_lines.insert(6, note)  # inside the sampled first rows
+    recipe = derive_recipe(_make_text_only_doc(text_lines), _EMPTY_META)
+    assert recipe is not None
+    rows = execute_recipe(recipe, "\n".join(text_lines)).rows
+    assert [r["Merchant"] for r in rows] == [
+        "COFFEE SHOP",
+        "SAMPLE VENDOR",
+        "GROCERY",
+        "BOOKSTORE",
+    ]
+
+
 def test_wrapped_header_with_a_far_full_year_split_row_is_refused() -> None:
     """Shape reconstruction refuses a rejoined row that replay would skip."""
     text_lines = [
