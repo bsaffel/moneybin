@@ -1254,6 +1254,7 @@ class Database:
         try:
             yield view
         finally:
+            # DuckDB 2 requires a finished result before unregistering a view.
             self.conn.complete()
             self.conn.unregister(view)
 
