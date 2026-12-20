@@ -39,6 +39,7 @@ from moneybin.tables import (
     TABULAR_TRANSACTIONS,
     TableRef,
 )
+from moneybin.utils import slugify
 from moneybin.utils.file import file_sha256
 
 logger = logging.getLogger(__name__)
@@ -163,7 +164,10 @@ def withheld_accounts(db: Database) -> WithheldAccounts:
     keyed: list[KeyedFile] = []
     single = _single_account_batches(db, accounts)
     for source_file in sorted(source_files):
-        current = _current_path(db, source_file)
+        try:
+            current = _current_path(db, source_file)
+        except OSError:  # a blocked folder must not fail the caller's refresh
+            current = Path(source_file)
         changed = [
             KeyedFile(import_id, source_file, str(current) if current else None, named)
             for import_id, key, named in single.get(source_file, [])
@@ -263,9 +267,12 @@ def _plain_import_repeats(path: Path, key: str) -> bool:
     """Whether importing ``path`` with no options gives its account ``key`` again."""
     from moneybin.services.import_service import bare_account_key
 
-    if key.startswith("pdf_doc_"):
-        return file_sha256(path).startswith(key.removeprefix("pdf_doc_"))
-    return bare_account_key(path) == key
+    try:
+        if key.startswith("pdf_doc_"):
+            return file_sha256(path).startswith(key.removeprefix("pdf_doc_"))
+        return bare_account_key(path) == key
+    except OSError:  # unreadable: judge by the key's shape, the import will say why
+        return key.startswith(("pdf_doc_", f"{slugify(path.stem) or 'file'}-"))
 
 
 def withheld_recovery_actions(held: WithheldAccounts) -> list[RecoveryAction]:

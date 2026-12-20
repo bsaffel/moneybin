@@ -266,6 +266,32 @@ def test_a_missing_one_account_file_gets_no_plain_repair(
     assert "moneybin import revert" in held.summary
 
 
+@pytest.mark.parametrize("blocked", ["file", "folder"])
+@pytest.mark.parametrize("name", [None, "Holiday Fund"])
+def test_an_unreadable_file_does_not_break_the_report(
+    db: Database, tmp_path: Path, blocked: str, name: str | None
+) -> None:
+    """MacOS can deny a folder the import once read; refresh runs this check."""
+    folder = tmp_path / "downloads"
+    folder.mkdir()
+    path = folder / "export.csv"
+    path.write_text(_CSV)
+    _import_csv(db, path, name)
+    db.execute("DELETE FROM app.account_links")
+    target = path if blocked == "file" else folder
+    mode = target.stat().st_mode
+    target.chmod(0)
+    try:
+        held = withheld_accounts(db)
+    finally:
+        target.chmod(mode)
+    assert held.account_count == 1
+    assert [r.arguments["paths"] for r in held.repairs] == (
+        [] if name else [[str(path)]]
+    )
+    assert [file.named for file in held.keyed_files] == ([True] if name else [])
+
+
 @pytest.mark.parametrize(("key", "plain"), [("same", True), ("borrowed", False)])
 def test_a_pdf_is_repeated_only_under_its_own_document_key(
     db: Database, tmp_path: Path, key: str, plain: bool
