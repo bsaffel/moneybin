@@ -61,6 +61,7 @@ from moneybin.extractors.pdf.recipe import (
     RegionAnchors,
     YearlessDateError,
     description_index,
+    extract_rejoined_row,
     extract_row,
     is_yearless_date_format,
     rejoin_split_description,
@@ -444,8 +445,9 @@ def _synthesize_tables_from_text(doc: PdfDocument) -> list[PdfTable]:
 
     A header is any line splitting into >=3 cells whose first cell names a date
     column; its rows are the contiguous run of following lines that split to the
-    same width. Contiguity matters: trailing summary lines that happen to share
-    the column count would otherwise pollute date/number-format detection.
+    same width, or to it once a split description is rejoined. Contiguity matters:
+    trailing summary lines that happen to share the column count would otherwise
+    pollute date/number-format detection.
 
     ``text_lines`` are flattened across pages, and a multi-page statement repeats
     its column header at the top of each page, separated from the previous page's
@@ -470,8 +472,15 @@ def _synthesize_tables_from_text(doc: PdfDocument) -> list[PdfTable]:
         if len(cells) < 3 or not _DATE_COL_RE.match(cells[0]):
             continue
         width = len(cells)
+        # Any date pattern serves: only the field order decides the index.
+        desc_idx = description_index(_build_fields(cells, _DATE_FORMATS[0][1], "us"))
         rows: list[list[str]] = []
         for row in cells_per_line[idx + 1 :]:
+            if len(row) > width and desc_idx is not None:
+                rejoined = rejoin_split_description(row, width, desc_idx)
+                if rejoined is not None and _is_transaction_row(rejoined):
+                    rows.append(rejoined)
+                    continue
             if len(row) != width:
                 break
             if row == cells:
@@ -717,8 +726,9 @@ def _fit_rows_to_majority_width(
     fitted: list[list[str]] = []
     for row in rows:
         cells = rejoin_split_description(row, width, desc_idx)
+        extract = extract_row if len(row) == width else extract_rejoined_row
         try:
-            if cells is None or extract_row(fields, cells, period) is None:
+            if cells is None or extract(fields, cells, period) is None:
                 return []
         except YearlessDateError:
             return []
@@ -786,8 +796,8 @@ def _synthesize_tables_from_row_shape(doc: PdfDocument) -> list[PdfTable]:
         return []
     width = len(rows[0])
     if any(len(r) != width for r in rows):
-        # A split row ends a named header's run early, so this longer table would
-        # win on row count and change the headers a saved format is matched by.
+        # A row that can't be rejoined ends a named header's run early, so this longer
+        # table would win on row count and change the headers a saved format matches.
         if _named_transaction_tables(doc):
             return []
         return _fit_rows_to_majority_width(rows, _document_period(doc))

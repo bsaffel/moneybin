@@ -1192,6 +1192,113 @@ def test_wide_line_far_outside_the_period_is_skipped_on_replay(wide_line: str) -
     ]
 
 
+def test_first_row_split_keeps_the_named_header() -> None:
+    """A split directly under the header must not leave the named table empty."""
+    from moneybin.extractors.pdf.auto_derive import transaction_headers
+    from moneybin.extractors.pdf.recipe import execute_recipe
+
+    clean = _named_header_statement()
+    split = [line.replace("COFFEE SHOP", "COFFEE SHOP   *SOMEVENDOR") for line in clean]
+    split_doc = _make_text_only_doc(split)
+
+    assert transaction_headers(split_doc) == transaction_headers(
+        _make_text_only_doc(clean)
+    )
+    recipe = derive_recipe(split_doc, _EMPTY_META)
+    assert recipe is not None
+    assert [f.name for f in recipe.fields] == ["Trans Date", "Merchant", "Amount"]
+    rows = execute_recipe(recipe, "\n".join(split)).rows
+    assert [r["Merchant"] for r in rows] == [
+        "COFFEE SHOP *SOMEVENDOR",
+        "SAMPLE VENDOR",
+        "GROCERY",
+        "BOOKSTORE",
+    ]
+
+
+def _full_year_statement(*extra: str, vendor: str = "SAMPLE VENDOR") -> list[str]:
+    """A bank statement with a named header, year-bearing dates and one deposit."""
+    return [
+        "SAMPLE BANK",
+        "Statement Period: 01/01/2025 - 01/31/2025",
+        "Date   Description   Amount",
+        "01/02/2025   PAYROLL   100.00",
+        f"01/05/2025   {vendor}   -40.00",
+        *extra,
+        "01/08/2025   GROCERY   -30.00",
+        "01/15/2025   BOOKSTORE   -15.00",
+    ]
+
+
+def test_split_row_before_the_first_negative_amount_still_derives() -> None:
+    """The sign sample must see past a split row that follows only deposits."""
+    from moneybin.extractors.pdf.auto_derive import recipe_polarity_fits
+    from moneybin.extractors.pdf.recipe import execute_recipe
+
+    split = _full_year_statement(vendor="SAMPLE   *VENDOR")
+    split_doc = _make_text_only_doc(split)
+
+    clean_recipe = derive_recipe(
+        _make_text_only_doc(_full_year_statement()), _EMPTY_META
+    )
+    assert clean_recipe is not None
+    assert recipe_polarity_fits(clean_recipe, split_doc) is True
+
+    recipe = derive_recipe(split_doc, _EMPTY_META)
+    assert recipe is not None
+    rows = execute_recipe(recipe, "\n".join(split)).rows
+    assert [(r["Description"], r["Amount"]) for r in rows] == [
+        ("PAYROLL", Decimal("100.00")),
+        ("SAMPLE *VENDOR", Decimal("-40.00")),
+        ("GROCERY", Decimal("-30.00")),
+        ("BOOKSTORE", Decimal("-15.00")),
+    ]
+
+
+@pytest.mark.parametrize("derive_from_noted", [True, False])
+@pytest.mark.parametrize(
+    ("wide_line", "extracted"),
+    [
+        ("06/15/2030   CERTIFICATE   MATURES SOON   500.00", []),
+        ("01/06/2025   SAMPLE   *SHOP   -9.00", ["SAMPLE *SHOP"]),
+    ],
+)
+def test_rejoined_full_year_row_must_sit_near_the_period(
+    wide_line: str, extracted: list[str], derive_from_noted: bool
+) -> None:
+    """A wide note dated years away is skipped even when its date prints a year."""
+    from moneybin.extractors.pdf.recipe import execute_recipe
+
+    noted = _full_year_statement(wide_line)
+    source = noted if derive_from_noted else _full_year_statement()
+    recipe = derive_recipe(_make_text_only_doc(source), _EMPTY_META)
+    assert recipe is not None
+    rows = execute_recipe(recipe, "\n".join(noted)).rows
+    assert [r["Description"] for r in rows] == [
+        "PAYROLL",
+        "SAMPLE VENDOR",
+        *extracted,
+        "GROCERY",
+        "BOOKSTORE",
+    ]
+
+
+def test_wrapped_header_with_a_far_full_year_split_row_is_refused() -> None:
+    """Shape reconstruction refuses a rejoined row that replay would skip."""
+    text_lines = [
+        "SAMPLE CARD",
+        "Minimum Payment Due: $25.00",
+        "Opening/Closing Date   12/23/24 - 01/22/25",
+        "Date of",
+        "Transaction   Merchant Name or Description   $ Amount",
+        "12/24/2024   COFFEE SHOP   25.00",
+        "12/26/2024   SAMPLE VENDOR   40.00",
+        "06/15/2030   CERTIFICATE   MATURES SOON   500.00",
+        "01/15/2025   BOOKSTORE   15.00",
+    ]
+    assert derive_recipe(_make_text_only_doc(text_lines), _EMPTY_META) is None
+
+
 def test_normal_width_row_far_outside_the_period_still_fails_replay() -> None:
     """Only a rejoined row is skippable; a normal row must never vanish silently."""
     from moneybin.extractors.pdf.recipe import YearlessDateError, execute_recipe

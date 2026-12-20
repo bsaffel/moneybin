@@ -267,14 +267,11 @@ def group_anchors(
 def _statement_period(recipe: Recipe, document_text: str) -> tuple[date, date] | None:
     """The (opening, closing) billing dates, captured only when a field needs them.
 
-    None when no field is year-less (the period is irrelevant) or the document
-    lacks both period dates — year-less rows then fail to cast and are skipped,
-    and derive_recipe refuses to author such a recipe in the first place.
+    None when no field is a date or the document doesn't print both period dates.
+    A year-less row then fails the extraction, and derive_recipe refuses to author
+    such a recipe in the first place; a year-bearing row is accepted unchecked.
     """
-    if not any(
-        f.cast == "date" and is_yearless_date_format(f.date_format)
-        for f in recipe.fields
-    ):
+    if not any(f.cast == "date" for f in recipe.fields):
         return None
     md = capture_metadata(document_text, group_anchors(recipe.metadata_anchors))
     if md.period_start is None or md.period_end is None:
@@ -289,6 +286,14 @@ def _statement_period(recipe: Recipe, document_text: str) -> tuple[date, date] |
 # reconciliation sums amounts and can't catch a wrong date.
 _MAX_DAYS_BEFORE_PERIOD = 90
 _MAX_DAYS_AFTER_PERIOD = 45
+
+
+def _within_drift(day: date, period: tuple[date, date]) -> bool:
+    """True when *day* is close enough to *period* to be one of its postings."""
+    start, end = period
+    return (start - day).days <= _MAX_DAYS_BEFORE_PERIOD and (
+        day - end
+    ).days <= _MAX_DAYS_AFTER_PERIOD
 
 
 class YearlessDateError(ValueError):
@@ -353,11 +358,8 @@ def _resolve_yearless_date(
         candidates,
         key=lambda c: (min(abs((c - start).days), abs((c - end).days)), -c.year),
     )
-    if closest < start:
-        drift, max_drift = (start - closest).days, _MAX_DAYS_BEFORE_PERIOD
-    else:
-        drift, max_drift = (closest - end).days, _MAX_DAYS_AFTER_PERIOD
-    if drift > max_drift:
+    if not _within_drift(closest, period):
+        drift = max((start - closest).days, (closest - end).days)
         raise YearlessDateError(
             f"year-less date {raw!r} resolves {drift} days outside the billing "
             f"period — beyond posting drift; refusing to guess a year"
@@ -467,6 +469,24 @@ def extract_row(
     return row
 
 
+def extract_rejoined_row(
+    fields: list[FieldExtraction], cells: list[str], period: tuple[date, date] | None
+) -> dict[str, Any] | None:
+    """``extract_row`` for a rejoined row, or None when its date is far from *period*.
+
+    A wide line may be a dated note rather than a transaction, so it is skipped
+    where a normal-width row would fail the extraction or be kept.
+    """
+    try:
+        row = extract_row(fields, cells, period)
+    except YearlessDateError:
+        return None
+    if row is None or period is None:
+        return row
+    # description_index guarantees the leading field is a date.
+    return row if _within_drift(row[fields[0].name], period) else None
+
+
 def execute_recipe(recipe: Recipe, document_text: str) -> ExtractedRows:
     """Run recipe against document_text and return typed rows.
 
@@ -484,8 +504,8 @@ def execute_recipe(recipe: Recipe, document_text: str) -> ExtractedRows:
         )
     rows: list[dict[str, Any]] = []
     region = _carve_region(document_text, recipe.row_region)
-    # Year-less MM/DD date rows resolve their year from the statement's billing
-    # period, extracted from the document once here (None when no field needs it).
+    # Year-less dates take their year from the billing period, and rejoined rows must
+    # sit near it; extracted from the document once here.
     period = _statement_period(recipe, document_text)
     desc_idx = description_index(recipe.fields)
 
@@ -499,21 +519,15 @@ def execute_recipe(recipe: Recipe, document_text: str) -> ExtractedRows:
         except TimeoutError:
             continue
 
-        was_split = len(cells) != len(recipe.fields)
-        if was_split:
+        if len(cells) == len(recipe.fields):
+            row = extract_row(recipe.fields, cells, period)
+        else:
             if desc_idx is None:
                 continue
             rejoined = rejoin_split_description(cells, len(recipe.fields), desc_idx)
             if rejoined is None:
                 continue
-            cells = rejoined
-
-        try:
-            row = extract_row(recipe.fields, cells, period)
-        except YearlessDateError:
-            if was_split:
-                continue  # a wide note far from the cycle, not a transaction row
-            raise
+            row = extract_rejoined_row(recipe.fields, rejoined, period)
         if row is not None:
             rows.append(row)
 
