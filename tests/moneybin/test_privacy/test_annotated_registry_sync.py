@@ -29,8 +29,7 @@ _MASKED_AT_PROJECTION = {
     ("SystemAuditEventPayload", "after_value"),
 }
 
-# Whole-masked in the registry, readable on the typed surface: a person needs the
-# column mapping to check an import. Nothing masks these before the payload.
+# Whole-masked in the registry; the typed payload declares its own class.
 _READABLE_ON_TYPED_SURFACE = {
     ("GsheetDetection", "column_mapping"),
     ("ImportFormatRow", "header_signature"),

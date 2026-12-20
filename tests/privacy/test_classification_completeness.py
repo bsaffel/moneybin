@@ -154,10 +154,9 @@ _REVIEWED_READABLE_JSON = {
         "services/merchant_resolver.py: match reason and the provider's merchant name."
     ),
     ("app", "metrics", "labels"): (
-        "metrics/persistence.py flush_to_duckdb: Prometheus label sets holding "
-        "enum values, model, tool and format names, record ids, and PDF aliases derived "
-        "from file names. File names may appear under privacy-data-protection.md "
-        "'What CAN appear'."
+        "metrics/persistence.py flush_to_duckdb: Prometheus label sets of "
+        "enum values, model, tool and format names, and record ids; operational "
+        "metadata, reviewed against privacy-data-protection.md."
     ),
     ("app", "security_link_decisions", "match_signals"): (
         "services/security_resolver.py: signal name and provider security name. "
