@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 import regex as _re
@@ -59,7 +59,9 @@ from moneybin.extractors.pdf.recipe import (
     FieldExtraction,
     Recipe,
     RegionAnchors,
+    YearlessDateError,
     description_index,
+    extract_row,
     is_yearless_date_format,
     rejoin_split_description,
 )
@@ -245,7 +247,7 @@ def derive_recipe(doc: PdfDocument, _metadata: StatementMetadata) -> Recipe | No
     date_fmt, date_pattern = _detect_date_format(table)
     if date_fmt is None or date_pattern is None:
         return None
-    if is_yearless_date_format(date_fmt) and not _period_capturable(doc):
+    if is_yearless_date_format(date_fmt) and _document_period(doc) is None:
         # MM/DD rows carry no year; without the billing period the executor can't
         # resolve one, so don't author a recipe that could only emit wrong dates.
         # Declining routes the statement to the bridge instead of miswriting it.
@@ -691,7 +693,9 @@ def _shape_header_index(cells_per_line: list[list[str]]) -> int | None:
     return None
 
 
-def _fit_rows_to_majority_width(rows: list[list[str]]) -> list[PdfTable]:
+def _fit_rows_to_majority_width(
+    rows: list[list[str]], period: tuple[date, date] | None
+) -> list[PdfTable]:
     """Rejoin split descriptions so mixed-width rows form one table, or refuse.
 
     All or nothing: every row must come out as one ``execute_recipe`` will extract.
@@ -713,10 +717,10 @@ def _fit_rows_to_majority_width(rows: list[list[str]]) -> list[PdfTable]:
     fitted: list[list[str]] = []
     for row in rows:
         cells = rejoin_split_description(row, width, desc_idx)
-        if cells is None or not all(
-            _re.fullmatch(fld.pattern, cell)
-            for fld, cell in zip(fields, cells, strict=True)
-        ):
+        try:
+            if cells is None or extract_row(fields, cells, period) is None:
+                return []
+        except YearlessDateError:
             return []
         fitted.append(cells)
     return [PdfTable(page=1, header=header, rows=fitted)]
@@ -782,21 +786,27 @@ def _synthesize_tables_from_row_shape(doc: PdfDocument) -> list[PdfTable]:
         return []
     width = len(rows[0])
     if any(len(r) != width for r in rows):
-        return _fit_rows_to_majority_width(rows)
+        # A split row ends a named header's run early, so this longer table would
+        # win on row count and change the headers a saved format is matched by.
+        if _named_transaction_tables(doc):
+            return []
+        return _fit_rows_to_majority_width(rows, _document_period(doc))
     if all(_is_money_cell(r[-2]) for r in rows):
         return []  # money in the last two cells → debit/credit or running balance
     return [PdfTable(page=1, header=_synthesize_header(rows), rows=rows)]
 
 
-def _period_capturable(doc: PdfDocument) -> bool:
-    """True when the document carries both billing-period dates.
+def _document_period(doc: PdfDocument) -> tuple[date, date] | None:
+    """The document's (opening, closing) billing dates, or None unless both print.
 
     A year-less MM/DD statement is only derivable if the executor can resolve each
     row's year from the period; derive_recipe refuses to author a recipe that
     can't, routing to the bridge instead.
     """
     md = capture_metadata("\n".join(doc.text_lines))
-    return md.period_start is not None and md.period_end is not None
+    if md.period_start is None or md.period_end is None:
+        return None
+    return (md.period_start, md.period_end)
 
 
 def _is_transactional_header(headers: list[str]) -> bool:

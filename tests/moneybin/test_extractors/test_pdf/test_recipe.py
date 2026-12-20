@@ -292,6 +292,8 @@ def test_cast_decimal_handles_empty_string() -> None:
         # A late-posted charge, 65 and then exactly 90 days before the cycle.
         ("11/28", (date(2025, 2, 1), date(2025, 2, 28)), date(2024, 11, 28)),
         ("11/03", (date(2025, 2, 1), date(2025, 2, 28)), date(2024, 11, 3)),
+        # Exactly 45 days after the cycle, the last accepted day on that side.
+        ("04/14", (date(2025, 2, 1), date(2025, 2, 28)), date(2025, 4, 14)),
     ],
 )
 def test_resolve_yearless_date_brackets_year_including_adjacent(
@@ -330,15 +332,24 @@ def test_resolve_yearless_date_rejects_far_out_of_period_date() -> None:
         _resolve_yearless_date("06/15", "%m/%d", period)  # ~5 months out
 
 
-def test_resolve_yearless_date_rejects_just_past_the_drift_bound() -> None:
-    """91 days before the cycle is refused; 90 is the last accepted day."""
+@pytest.mark.parametrize(
+    ("raw", "drift"),
+    [
+        ("11/02", 91),  # before the cycle, where 90 is the last accepted day
+        ("04/15", 46),  # after the cycle, where 45 is the last accepted day
+    ],
+)
+def test_resolve_yearless_date_rejects_just_past_the_drift_bound(
+    raw: str, drift: int
+) -> None:
+    """Each side of the cycle refuses the first day past its own bound."""
     from moneybin.extractors.pdf.recipe import (
         _resolve_yearless_date,  # pyright: ignore[reportPrivateUsage] -- drift-bound probe
     )
 
     period = (date(2025, 2, 1), date(2025, 2, 28))
-    with pytest.raises(ValueError, match="91 days outside the billing period"):
-        _resolve_yearless_date("11/02", "%m/%d", period)
+    with pytest.raises(ValueError, match=f"{drift} days outside the billing period"):
+        _resolve_yearless_date(raw, "%m/%d", period)
 
 
 def test_execute_recipe_does_not_rejoin_when_two_fields_are_text() -> None:

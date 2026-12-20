@@ -948,6 +948,11 @@ def _split_row_statement(*rows: str) -> list[str]:
         "SAMPLE   800-555-0100",
         "SAMPLE   #1234",
         "7-11   STORE 12",
+        "SAMPLE   12 MAIN ST",
+        "SAMPLE   STE 100",
+        "SAMPLE   12 OAK",
+        "SAMPLE   NO.12",
+        "SAMPLE   -   STORE 12",  # a dash between words, not beside the amount
     ],
 )
 @pytest.mark.parametrize("derive_from_split", [True, False])
@@ -1023,6 +1028,28 @@ def test_split_description_row_beside_a_posting_date_column() -> None:
                 "1,234.56",
                 "¥4,000.00",
                 "40.00 EUR",
+                "USD 10.00",
+                "US$40.00",
+                "R$40.00",
+                "₩4000",
+                "Rs.40.00",
+                "(USD 40.00)",
+                "–40.00",  # the en dash is the input under test
+                "40.00*",
+                "40.00 Cr.",
+                "40.00 DB",
+                "40.00 usd",
+                "1 234.56",
+                "1'234.56",
+                "Bal 1,234.56",
+                "4.99%",
+                "(40)",
+                "40-",
+                "CAD40",
+                "40 USD",
+                "4'000",
+                "-",  # a sign detached from the amount
+                "CR",
             )
         ),
         "40.00   SAMPLE VENDOR",  # a number in the first part, not the surplus
@@ -1071,12 +1098,109 @@ def test_wide_line_without_a_trailing_amount_is_skipped_on_replay() -> None:
         ["12/26   SAMPLE   *VENDOR   40.00", "12/27/24   OTHER   9.00"],
         # An amount the derived field can't replay.
         ["12/26   SAMPLE   *VENDOR   40.00", "12/27   OTHER   $ 9.00"],
+        # A split row whose year-less date no year can place.
+        ["12/26   SAMPLE VENDOR   40.00", "06/15   OTHER   *SHOP   9.00"],
     ],
 )
 def test_mixed_width_rows_replay_would_skip_are_refused(rows: list[str]) -> None:
     """Reconstruction never accepts a row that extraction would silently drop."""
     doc = _make_text_only_doc(_split_row_statement(*rows))
     assert derive_recipe(doc, _EMPTY_META) is None
+
+
+def test_mixed_width_rows_with_an_impossible_date_are_refused() -> None:
+    """Net-zero rows whose date matches the pattern but can't be cast aren't dropped."""
+    text_lines = [
+        "SAMPLE CARD",
+        "Minimum Payment Due: $25.00",
+        "Opening/Closing Date   12/23/24 - 01/22/25",
+        "Date of",
+        "Transaction   Merchant Name or Description   $ Amount",
+        *(f"01/0{day}/2025   SHOP {day}   {day}.00" for day in range(1, 7)),
+        "01/09/2025   A   *B   9.00",
+        "13/01/2025   GHOST   5.00",
+        "14/01/2025   GHOST REFUND   -5.00",
+    ]
+    assert derive_recipe(_make_text_only_doc(text_lines), _EMPTY_META) is None
+
+
+def _named_header_statement(*extra: str) -> list[str]:
+    """A card statement whose one-line header names its columns."""
+    return [
+        "SAMPLE CARD",
+        "Minimum Payment Due: $25.00",
+        "Opening/Closing Date   12/23/24 - 01/22/25",
+        "Trans Date   Merchant   Amount",
+        "12/24   COFFEE SHOP   25.00",
+        "12/26   SAMPLE VENDOR   40.00",
+        "01/05   GROCERY   30.00",
+        *extra,
+        "01/15   BOOKSTORE   15.00",
+    ]
+
+
+def test_split_row_keeps_the_named_header() -> None:
+    """A split row must not swap the named headers a saved recipe is matched by."""
+    from moneybin.extractors.pdf.auto_derive import transaction_headers
+    from moneybin.extractors.pdf.recipe import execute_recipe
+
+    clean = _make_text_only_doc(_named_header_statement())
+    split = _make_text_only_doc(
+        _named_header_statement(
+            "01/08   SAMPLE   *SOMEVENDOR   12.00",
+            "01/09   PHARMACY   8.00",
+            "01/10   HARDWARE   7.00",
+        )
+    )
+
+    assert transaction_headers(split) == transaction_headers(clean)
+    recipe = derive_recipe(split, _EMPTY_META)
+    assert recipe is not None
+    assert [f.name for f in recipe.fields] == ["Trans Date", "Merchant", "Amount"]
+    rows = execute_recipe(recipe, "\n".join(split.text_lines)).rows
+    assert [r["Merchant"] for r in rows] == [
+        "COFFEE SHOP",
+        "SAMPLE VENDOR",
+        "GROCERY",
+        "SAMPLE *SOMEVENDOR",
+        "PHARMACY",
+        "HARDWARE",
+        "BOOKSTORE",
+    ]
+
+
+@pytest.mark.parametrize(
+    "wide_line",
+    [
+        "06/15   CERTIFICATE   MATURES SOON   500.00",
+        "06/15   PROMO BALANCE   4.99%   500.00",
+    ],
+)
+def test_wide_line_far_outside_the_period_is_skipped_on_replay(wide_line: str) -> None:
+    """A wide note that ends in money doesn't fail a statement that names its header."""
+    from moneybin.extractors.pdf.recipe import execute_recipe
+
+    text_lines = _named_header_statement(wide_line)
+    recipe = derive_recipe(_make_text_only_doc(text_lines), _EMPTY_META)
+    assert recipe is not None
+    rows = execute_recipe(recipe, "\n".join(text_lines)).rows
+    assert [r["Merchant"] for r in rows] == [
+        "COFFEE SHOP",
+        "SAMPLE VENDOR",
+        "GROCERY",
+        "BOOKSTORE",
+    ]
+
+
+def test_normal_width_row_far_outside_the_period_still_fails_replay() -> None:
+    """Only a rejoined row is skippable; a normal row must never vanish silently."""
+    from moneybin.extractors.pdf.recipe import YearlessDateError, execute_recipe
+
+    recipe = derive_recipe(_make_text_only_doc(_named_header_statement()), _EMPTY_META)
+    assert recipe is not None
+    text_lines = _named_header_statement("06/15   CERTIFICATE   500.00")
+    with pytest.raises(YearlessDateError):
+        execute_recipe(recipe, "\n".join(text_lines))
 
 
 def test_shape_recipe_without_terminal_anchor_excludes_above_header_rows() -> None:

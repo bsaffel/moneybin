@@ -282,12 +282,13 @@ def _statement_period(recipe: Recipe, document_text: str) -> tuple[date, date] |
     return (md.period_start, md.period_end)
 
 
-# Merchants can post a charge weeks late, so a row may predate the printed cycle
-# by up to about a quarter; that stays well short of the half-year where the
-# nearest year turns ambiguous. A year-less MM/DD landing further out has no
-# correct year (an OCR garble, a misparsed line) — the resolver refuses rather
-# than guess one, since reconciliation sums amounts and can't catch a wrong date.
-_MAX_YEARLESS_DRIFT_DAYS = 90
+# Merchants can post a charge weeks late, so a row may predate the printed cycle by
+# up to about a quarter; nothing dates a row long after it, so that side allows only
+# about one cycle. A year-less MM/DD landing further out has no correct year (an OCR
+# garble, a misparsed line) — the resolver refuses rather than guess one, since
+# reconciliation sums amounts and can't catch a wrong date.
+_MAX_DAYS_BEFORE_PERIOD = 90
+_MAX_DAYS_AFTER_PERIOD = 45
 
 
 class YearlessDateError(ValueError):
@@ -312,8 +313,9 @@ def _resolve_yearless_date(
     per-row: pick whichever of the period's two years lands the date inside the
     cycle. A date outside the printed window (merchants can post weeks late)
     falls back to the closest year, ties going to the closing year — but only
-    within ``_MAX_YEARLESS_DRIFT_DAYS`` of the cycle; a date further out is an
-    anomaly with no correct year and is rejected rather than silently guessed.
+    within ``_MAX_DAYS_BEFORE_PERIOD`` / ``_MAX_DAYS_AFTER_PERIOD`` of the cycle; a
+    date further out is an anomaly with no correct year and is rejected rather than
+    silently guessed.
 
     Raises ``YearlessDateError`` on any failure to place the date.
     """
@@ -351,8 +353,11 @@ def _resolve_yearless_date(
         candidates,
         key=lambda c: (min(abs((c - start).days), abs((c - end).days)), -c.year),
     )
-    drift = min(abs((closest - start).days), abs((closest - end).days))
-    if drift > _MAX_YEARLESS_DRIFT_DAYS:
+    if closest < start:
+        drift, max_drift = (start - closest).days, _MAX_DAYS_BEFORE_PERIOD
+    else:
+        drift, max_drift = (closest - end).days, _MAX_DAYS_AFTER_PERIOD
+    if drift > max_drift:
         raise YearlessDateError(
             f"year-less date {raw!r} resolves {drift} days outside the billing "
             f"period — beyond posting drift; refusing to guess a year"
@@ -379,11 +384,19 @@ def _cast_field(
 # Split-description rejoin (shared by derivation and replay)
 # ---------------------------------------------------------------------------
 
-# Deliberately broader than any amount pattern: a whole cell that could be a second
-# amount or a running balance in any sign, currency, or locale style.
-_NUMBER_SHAPED_RE = _re.compile(
-    r"[\s(+\-−$€£¥₹]*[.,]?\d[\d.,]*[\s)+\-−$€£¥₹]*(?:(?i:CR|DR)|[A-Z]{3})?"
+# A two-decimal tail or a currency symbol anywhere in a cell marks it as money. The
+# letter guard spares an abbreviation such as "NO.12".
+_MONEY_TOKEN_RE = _re.compile(r"(?<![A-Za-z])[.,]\d{2}(?!\d)|\p{Sc}")
+# A cell that is only a number, signed or coded; a letter or inner hyphen ("7-11")
+# makes it text. Possessive quantifiers (*+) rule out backtracking.
+_AMOUNT_CODE = r"(?:CR|DR|DB|USD|EUR|GBP|CAD|AUD|JPY|CHF|MXN)"
+_BARE_NUMBER_RE = _re.compile(
+    rf"[\s(+\p{{Pd}}\u2212]*+{_AMOUNT_CODE}?+[\s(+\p{{Pd}}\u2212.,]*+"
+    rf"\d[\d\s.,'\u2019]*+[\s)+\p{{Pd}}\u2212*]*+{_AMOUNT_CODE}?+[\s)+\p{{Pd}}\u2212*.]*+",
+    _re.IGNORECASE,
 )
+# A sign or credit/debit mark the gap cut off from the amount that follows it.
+_DETACHED_SIGN_RE = _re.compile(r"[\W_]*+(?:CR|DR|DB)?+[\W_]*+", _re.IGNORECASE)
 _DATE_SHAPED_RE = _re.compile(r"\d{1,2}/\d{1,2}(?:/\d{2,4})?|\d{4}-\d{1,2}-\d{1,2}")
 
 
@@ -412,8 +425,13 @@ def rejoin_split_description(
         return None
     end = desc_idx + surplus + 1
     parts = cells[desc_idx:end]
-    if _DATE_SHAPED_RE.fullmatch(parts[0].strip()) or any(
-        _NUMBER_SHAPED_RE.fullmatch(part.strip()) for part in parts
+    if (
+        _DATE_SHAPED_RE.fullmatch(parts[0].strip())
+        or _DETACHED_SIGN_RE.fullmatch(parts[-1])
+        or any(
+            _MONEY_TOKEN_RE.search(part) or _BARE_NUMBER_RE.fullmatch(part)
+            for part in parts
+        )
     ):
         return None
     return [*cells[:desc_idx], " ".join(parts), *cells[end:]]
@@ -422,6 +440,31 @@ def rejoin_split_description(
 # ---------------------------------------------------------------------------
 # Executor
 # ---------------------------------------------------------------------------
+
+
+def extract_row(
+    fields: list[FieldExtraction], cells: list[str], period: tuple[date, date] | None
+) -> dict[str, Any] | None:
+    """Match and cast one row's *cells*, or None when the row must be skipped.
+
+    Raises ``YearlessDateError`` when a year-less date can't be placed in *period*.
+    """
+    row: dict[str, Any] = {}
+    for fld, raw in zip(fields, cells, strict=True):
+        try:
+            m = _re.fullmatch(fld.pattern, raw.strip(), timeout=_PATTERN_TIMEOUT_SEC)
+        except TimeoutError:
+            return None
+        if m is None:
+            return None
+        try:
+            # group(0) == validated raw.strip(); fullmatch is the gate.
+            row[fld.name] = _cast_field(fld, m.group(0), period)
+        except YearlessDateError:
+            raise  # a ValueError, but not junk to skip — see YearlessDateError
+        except (ValueError, OverflowError, ArithmeticError):
+            return None
+    return row
 
 
 def execute_recipe(recipe: Recipe, document_text: str) -> ExtractedRows:
@@ -456,54 +499,22 @@ def execute_recipe(recipe: Recipe, document_text: str) -> ExtractedRows:
         except TimeoutError:
             continue
 
-        if len(cells) != len(recipe.fields):
+        was_split = len(cells) != len(recipe.fields)
+        if was_split:
             if desc_idx is None:
-                continue
-            # A dated note with no amount must skip here, before its date is cast.
-            try:
-                is_transaction = all(
-                    _re.fullmatch(
-                        recipe.fields[i].pattern,
-                        cells[i].strip(),
-                        timeout=_PATTERN_TIMEOUT_SEC,
-                    )
-                    for i in (0, -1)
-                )
-            except TimeoutError:
-                continue
-            if not is_transaction:
                 continue
             rejoined = rejoin_split_description(cells, len(recipe.fields), desc_idx)
             if rejoined is None:
                 continue
             cells = rejoined
 
-        row: dict[str, Any] = {}
-        failed = False
-        for fld, raw in zip(recipe.fields, cells, strict=True):
-            try:
-                m = _re.fullmatch(
-                    fld.pattern, raw.strip(), timeout=_PATTERN_TIMEOUT_SEC
-                )
-            except TimeoutError:
-                failed = True
-                break
-            if m is None:
-                failed = True
-                break
-            try:
-                # group(0) == validated raw.strip(); fullmatch is the gate.
-                row[fld.name] = _cast_field(fld, m.group(0), period)
-            except YearlessDateError:
-                # A real transaction row that can't be placed in time fails the
-                # WHOLE extraction rather than being silently skipped like junk —
-                # the caller routes to seed/bridge. See YearlessDateError.
-                raise
-            except (ValueError, OverflowError, ArithmeticError):
-                failed = True
-                break
-
-        if not failed:
+        try:
+            row = extract_row(recipe.fields, cells, period)
+        except YearlessDateError:
+            if was_split:
+                continue  # a wide note far from the cycle, not a transaction row
+            raise
+        if row is not None:
             rows.append(row)
 
     # metadata populated by Task 5 (metadata.py) — placeholder until then
