@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 from moneybin import error_codes
 from moneybin.database import Database
-from moneybin.errors import UserError, classify_user_error
+from moneybin.errors import UserError, classify_user_error, exception_origin
 from moneybin.extractors.account_identity import (
     UNNAMED_ACCOUNT_LABEL,
     AccountNameFacts,
@@ -304,7 +304,7 @@ class ImportResult:
     transactions: int = 0
     balances: int = 0
     date_range: str = ""
-    details: dict[str, int] = field(default_factory=dict)
+    details: dict[str, Any] = field(default_factory=dict)
     core_tables_rebuilt: bool = False
     transfers_retired: int = 0
     """Standing transfers this import's own refresh reversed.
@@ -654,6 +654,18 @@ def _redacted_fingerprint(
         account_identifiers=_pdf_account_identifiers(doc, decision, file_sha256),
     )
     return redact_strings(decision.fp, redact)
+
+
+class PDFNeedsExtractionError(Exception):
+    """An unattended import met a PDF only assisted extraction can read."""
+
+    def __init__(self, reason: str) -> None:
+        """Carry the route reason code; never document content."""
+        super().__init__(
+            "This PDF looks like a transaction statement, but MoneyBin could not "
+            f"read it on its own (needs extraction: {reason}). Nothing was imported."
+        )
+        self.reason = reason
 
 
 def _no_text_layer_error() -> UserError:
@@ -2038,8 +2050,11 @@ class ImportService:
                 return f"{result[0]} to {result[1]}"
         except (
             Exception
-        ):  # date range is best-effort; any DB failure returns empty string
-            logger.debug(f"Could not determine date range from {table}", exc_info=True)
+        ) as e:  # date range is best-effort; any DB failure returns empty string
+            logger.debug(
+                f"Could not determine date range from {table}: "
+                f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
+            )
         return ""
 
     def run_transforms(self) -> bool:
@@ -4423,8 +4438,12 @@ class ImportService:
                     in_outer_txn=in_outer_txn,
                 )
                 logger.info(f"Auto-saved format {source_origin!r} for future imports")
-            except Exception:  # format save is best-effort; import already succeeded
-                logger.debug("Could not auto-save format", exc_info=True)
+            except Exception as e:  # format save is best-effort; import succeeded
+                # A misdetected header row puts cell values in header_signature.
+                logger.debug(
+                    f"Could not auto-save format: {type(e).__name__} "
+                    f"at {exception_origin(e.__cause__ or e)}"
+                )
 
         return result
 
@@ -5326,14 +5345,14 @@ class ImportService:
                 f"PDF format {name!r} recipe re-persisted with the user's sign "
                 f"override (import_id={import_id[:8]}...)"
             )
-        except Exception:  # format bump is bookkeeping; data is committed
+        except Exception as e:  # format bump is bookkeeping; data is committed
             if in_outer_txn:
                 raise
             logger.warning(
                 f"PDF bump_version failed for format {name!r} (import_id="
                 f"{import_id[:8]}...) — the sign override applied to this import "
-                f"but will not replay onto the next statement",
-                exc_info=True,
+                f"but will not replay onto the next statement"
+                f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
             )
 
     def _persist_self_healed_recipe(
@@ -5382,14 +5401,14 @@ class ImportService:
                 f"PDF format {name!r} recipe repaired by re-derivation "
                 f"(import_id={import_id[:8]}...)"
             )
-        except Exception:  # format bump is bookkeeping; data is committed
+        except Exception as e:  # format bump is bookkeeping; data is committed
             if in_outer_txn:
                 raise
             logger.warning(
                 f"PDF bump_version failed for re-derived format {name!r} "
                 f"(import_id={import_id[:8]}...) — this import landed but the "
-                f"saved recipe is still stale and will fail again",
-                exc_info=True,
+                f"saved recipe is still stale and will fail again"
+                f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
             )
 
     def _import_pdf(
@@ -5400,6 +5419,7 @@ class ImportService:
         save_format: bool = True,
         account_id: str | None = None,
         actor_kind: "ActorKind" = "human",
+        unattended: bool = False,
         sign: str | None = None,
         confirm: bool = False,
         account_bindings: dict[str, str] | None = None,
@@ -5421,11 +5441,11 @@ class ImportService:
         (``actor_kind="agent"``) and the deterministic rung can't crack a
         bridge-eligible layout, the import stops instead of silently seeding —
         content-free without ``disclosure_consent``, a redacted bridge payload
-        with it — and the agent ratifies via ``import_confirm``. With no agent
-        (bare CLI / inbox drain), it falls through to the Phase 2a seed path
-        (raw.pdf_seeds) and a consent is ignored: unattended paths never
-        disclose. Non-bridge-eligible failures (no transaction table, no rows)
-        always seed.
+        with it — and the agent ratifies via ``import_confirm``. A person at the
+        CLI gets the Phase 2a seed path (raw.pdf_seeds) instead, and a consent is
+        ignored. An ``unattended`` inbox drain raises ``PDFNeedsExtractionError``
+        and never discloses. Non-bridge-eligible failures (no transaction table,
+        no rows) always seed.
 
         Args:
             file_path: Path to the PDF file.
@@ -5454,6 +5474,9 @@ class ImportService:
             actor_kind: 'agent' when a driving agent that can fulfill a bridge
                 extraction is present (MCP, agent-driven CLI) — enables bridge
                 escalation. 'human'/default keeps the Phase 2a seed fallback.
+            unattended: Nobody is present to act on the result; raise
+                ``PDFNeedsExtractionError`` instead of seeding a bridge-eligible
+                layout.
             sign: Override the detected sign convention (a
                 ``SignConventionType``). The in-band recovery from a
                 false-positive card detection — see
@@ -5515,14 +5538,29 @@ class ImportService:
             )
             raise _no_text_layer_error()
 
+        needs_extraction = (
+            decision.outcome != "transactions"
+            and decision.reason in _BRIDGE_ELIGIBLE_REASONS
+        )
+
+        # Unattended drain: nobody can fulfill the bridge, and a seed would file
+        # an unread statement as imported. Checked before the agent branch so no
+        # unattended call can build a bridge request, whatever its actor_kind.
+        if unattended and needs_extraction:
+            logger.info(f"PDF needs assisted extraction: reason={decision.reason}")
+            record_counter(
+                PDF_IMPORT_TOTAL,
+                labels={"outcome": "needs_extraction", "rung": "deterministic"},
+                emit_metrics=emit_metrics,
+                observations=observations,
+                disposition="rollback",
+            )
+            raise PDFNeedsExtractionError(decision.reason)
+
         # Bridge escalation (Option B): with a driving agent present, hand a
         # bridge-eligible layout to the agent instead of silently seeding.
         # Always raises. No agent → fall through to the Phase 2a seed path.
-        if (
-            actor_kind == "agent"
-            and decision.outcome != "transactions"
-            and decision.reason in _BRIDGE_ELIGIBLE_REASONS
-        ):
+        if actor_kind == "agent" and needs_extraction:
             self._raise_pdf_bridge_escalation(
                 canonical,
                 doc,
@@ -5668,10 +5706,10 @@ class ImportService:
                     f"DELETE FROM {PDF_SEEDS.full_name} WHERE import_id = ?",
                     [import_id],
                 )
-            except Exception:  # cleanup is best-effort
+            except Exception as e:  # cleanup is best-effort
                 logger.warning(
-                    f"PDF cleanup DELETE failed for import_id={import_id[:8]}...",
-                    exc_info=True,
+                    f"PDF cleanup DELETE failed for import_id={import_id[:8]}...: "
+                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
             try:
                 self._import_log.finalize_import(
@@ -5680,10 +5718,10 @@ class ImportService:
                     rows_total=0,
                     rows_imported=0,
                 )
-            except Exception:  # failure-path finalize is best-effort
+            except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
-                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...",
-                    exc_info=True,
+                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...: "
+                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
             record_counter(
                 PDF_IMPORT_TOTAL,
@@ -5713,10 +5751,15 @@ class ImportService:
             emit_metrics=emit_metrics,
             observations=observations,
         )
-        result.details = {"seed_rows": inserted, "seed_rows_extracted": extracted}
+        result.details = {
+            "seed_rows": inserted,
+            "seed_rows_extracted": extracted,
+            "route_reason": decision.reason,
+        }
         result.transactions = 0
         logger.info(
             f"PDF import complete (seed): alias={resolved_alias} "
+            f"reason={decision.reason} "
             f"import_id={import_id[:8]}... extracted={extracted} inserted={inserted}"
         )
         return result
@@ -5814,10 +5857,10 @@ class ImportService:
                 self._import_log.finalize_import(
                     import_id, status="failed", rows_total=0, rows_imported=0
                 )
-            except Exception:  # failure-path finalize is best-effort
+            except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
-                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...",
-                    exc_info=True,
+                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...: "
+                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
             record_counter(
                 PDF_IMPORT_TOTAL,
@@ -6167,20 +6210,20 @@ class ImportService:
                         f"DELETE FROM {table_ref.full_name} WHERE import_id = ?",
                         [import_id],
                     )
-                except Exception:  # cleanup is best-effort
+                except Exception as e:  # cleanup is best-effort
                     logger.warning(
                         f"PDF cleanup DELETE failed on {table_ref.full_name} "
-                        f"for import_id={import_id[:8]}...",
-                        exc_info=True,
+                        f"for import_id={import_id[:8]}...: "
+                        f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                     )
             try:
                 self._import_log.finalize_import(
                     import_id, status="failed", rows_total=0, rows_imported=0
                 )
-            except Exception:  # failure-path finalize is best-effort
+            except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
-                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...",
-                    exc_info=True,
+                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...: "
+                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
             record_counter(
                 PDF_IMPORT_TOTAL,
@@ -6223,13 +6266,13 @@ class ImportService:
                 format_name=resolved_format_name,
                 format_source=pdf_format_source,
             )
-        except Exception:  # observability stamp must not roll back data
+        except Exception as e:  # observability stamp must not roll back data
             if in_outer_txn:
                 raise
             logger.warning(
                 f"PDF import_log.update_format failed for import_id="
-                f"{import_id[:8]}... — format columns left NULL",
-                exc_info=True,
+                f"{import_id[:8]}... — format columns left NULL"
+                f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
             )
 
         if decision.matched_format_name is not None:
@@ -6255,14 +6298,14 @@ class ImportService:
                 )
             try:
                 self._pdf_formats.record_use(decision.matched_format_name)
-            except Exception:  # observability bump must not roll back data
+            except Exception as e:  # observability bump must not roll back data
                 if in_outer_txn:
                     raise
                 logger.warning(
                     f"PDF record_use failed for format "
                     f"{decision.matched_format_name!r} (import_id="
-                    f"{import_id[:8]}...) — counter not bumped",
-                    exc_info=True,
+                    f"{import_id[:8]}...) — counter not bumped"
+                    f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
                 )
         elif not save_format:
             # First contact, but caller (CLI --no-save-format / MCP
@@ -6342,21 +6385,21 @@ class ImportService:
                         f"PDF format {format_name!r} recipe re-derived and "
                         f"bumped to a new version (import_id={import_id[:8]}...)"
                     )
-                except Exception:  # format bump is bookkeeping; data is committed
+                except Exception as e:  # format bump is bookkeeping; data is committed
                     if in_outer_txn:
                         raise
                     logger.warning(
                         f"PDF bump_version failed for format {format_name!r} "
-                        f"(import_id={import_id[:8]}...) — stale recipe persists",
-                        exc_info=True,
+                        f"(import_id={import_id[:8]}...) — stale recipe persists"
+                        f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
                     )
-            except Exception:  # format save is bookkeeping; data is committed
+            except Exception as e:  # format save is bookkeeping; data is committed
                 if in_outer_txn:
                     raise
                 logger.warning(
                     f"PDF save_new failed for format {format_name!r} "
-                    f"(import_id={import_id[:8]}...) — recipe not persisted",
-                    exc_info=True,
+                    f"(import_id={import_id[:8]}...) — recipe not persisted"
+                    f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
                 )
 
         self._import_log.finalize_import(
@@ -6413,6 +6456,7 @@ class ImportService:
         confirm: bool = False,
         human_sign_confirmation: bool = False,
         actor_kind: ActorKind = "human",
+        unattended: bool = False,
         account_bindings: dict[str, str] | None = None,
         account_metadata: dict[str, dict[str, str]] | None = None,
         in_outer_txn: bool = False,
@@ -6466,6 +6510,9 @@ class ImportService:
             human_sign_confirmation: Explicit human approval of an inferred
                 tabular sign inversion; never inferred from ``confirm``.
             actor_kind: 'human' (always surfaces) or 'agent' (may self-accept at high tier).
+            unattended: Nobody is present to act on the result (inbox drain). A
+                PDF that needs assisted extraction raises
+                ``PDFNeedsExtractionError`` instead of seeding.
             account_bindings: Map of proposal_ref ("@0", the file's first source
                 account) or source_account_key -> canonical account_id (adopt)
                 or "new" (mint standalone), ratifying the account-binding
@@ -6513,6 +6560,7 @@ class ImportService:
             confirm=confirm,
             human_sign_confirmation=human_sign_confirmation,
             actor_kind=actor_kind,
+            unattended=unattended,
             account_bindings=account_bindings,
             account_metadata=account_metadata,
             in_outer_txn=in_outer_txn,
@@ -6574,6 +6622,7 @@ class ImportService:
         confirm: bool = False,
         human_sign_confirmation: bool = False,
         actor_kind: ActorKind = "human",
+        unattended: bool = False,
         account_bindings: dict[str, str] | None = None,
         account_metadata: dict[str, dict[str, str]] | None = None,
         include_unmaterialized_account_candidates: bool = False,
@@ -6650,6 +6699,7 @@ class ImportService:
                 save_format=save_format,
                 account_id=account_id,
                 actor_kind=actor_kind,
+                unattended=unattended,
                 sign=sign,
                 confirm=confirm,
                 account_bindings=account_bindings,

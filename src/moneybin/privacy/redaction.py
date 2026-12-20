@@ -297,8 +297,8 @@ _NUMBER = re.compile(r"-?\d+(\.\d+)?([eE][+-]?\d+)?")
 def _is_amount(key: Any, value: Any, data_class: DataClass | None) -> bool:
     """Whether an amount column holds a plain number.
 
-    The class alone is not enough: ``import_previews.snapshot_json`` is declared
-    TXN_AMOUNT and holds account keys.
+    The class alone is not enough: an amount column in an audit image can hold
+    text or nested values.
     """
     if data_class is None:
         if key not in _AUDIT_AMOUNT_KEYS:
@@ -363,7 +363,7 @@ _MINTED_CONTEXT_KEYS = frozenset({
 def _is_minted_key(key: Any, data_class: DataClass | None) -> bool:
     """Whether an image or context key is declared to hold minted ids.
 
-    A name alone never passes: ``pdf_formats.layout_fingerprint`` is descriptive
+    A name alone never passes: ``pdf_formats.layout_fingerprint`` holds statement
     text. CATEGORY is allowed for ``category_overrides.category_id``.
     """
     if data_class is None:

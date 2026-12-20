@@ -33,6 +33,7 @@ from moneybin.connectors.gsheet.errors import (
 )
 from moneybin.connectors.gsheet.sheets_api import SheetsAPI
 from moneybin.database import Database
+from moneybin.errors import exception_origin
 from moneybin.repositories.gsheet_connections_repo import GSheetConnectionsRepo
 from moneybin.repositories.import_log_repo import ImportLogRepo
 
@@ -46,7 +47,8 @@ _RETRY_BACKOFF_BASE = 1.5
 # Sanitized messages surfaced via PullResult.error_message + last_status_reason.
 # Raw upstream exceptions (Google HttpError, etc.) include URLs, IDs, and
 # quota text that must not flow to the MCP wire (see security.md "Minimize
-# data in errors"). Full detail is logged internally via logger.exception.
+# data in errors"). Network fetch failures are logged with logger.exception;
+# local parse/transform failures log only the exception type and origin.
 _SANITIZED_FAILURE_MESSAGES: dict[str, str] = {
     "auth_expired": (
         "OAuth token revoked or expired. Re-authenticate with `moneybin gsheet auth`."
@@ -145,11 +147,14 @@ class GSheetPullService:
 
         try:
             df = rows_to_df(rows)
-        except Exception:
+        except Exception as e:
             # Any rows_to_df failure must still close the import_log row.
             # Without this wrap it stays in "importing" — same bug class the
             # transform/load guard below closes; the symmetric fix lives here.
-            logger.exception(f"rows_to_df failed for connection={conn.connection_id}")
+            logger.error(
+                f"rows_to_df failed for connection={conn.connection_id}: "
+                f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
+            )
             return self._record_unexpected_failure(conn, import_id)
         # A header duplicated since connect is renamed by rows_to_df, which
         # makes it look like an ordinary new column to detect_drift — and new
@@ -203,13 +208,14 @@ class GSheetPullService:
             load_result = adapter.load(
                 transformed, conn, self._db, import_id, source_df=df
             )
-        except Exception:
+        except Exception as e:
             # Without _record_unexpected_failure the import_log row stays
             # in "importing" AND the connection row stays in "healthy"
             # forever — list_healthy() keeps re-scheduling it on every
             # refresh_run with no visible failure signal.
-            logger.exception(
-                f"transform/load failed for connection={conn.connection_id}"
+            logger.error(
+                f"transform/load failed for connection={conn.connection_id}: "
+                f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
             )
             return self._record_unexpected_failure(conn, import_id)
 
@@ -240,12 +246,12 @@ class GSheetPullService:
             connection_id = row["connection_id"]
             try:
                 results.append(self.pull_connection(connection_id))
-            except Exception:  # per-connection isolation
-                # security.md: log full detail internally, return a generic
-                # message to callers. str(exc) could surface DuckDB error
-                # text, stack-trace fragments, or internal field values.
-                logger.exception(
-                    f"Pull failed unexpectedly for connection={connection_id}"
+            except Exception as e:  # per-connection isolation
+                # DuckDB error text can quote row values, so log only the type
+                # and origin, and return a generic message to callers.
+                logger.error(
+                    f"Pull failed unexpectedly for connection={connection_id}: "
+                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
                 results.append(
                     PullResult(

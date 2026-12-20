@@ -549,9 +549,12 @@ def _query_failed(name: str, subject: str, exc: Exception) -> InvariantResult:
     upgraded but not yet refreshed has old views lacking new columns, which
     raises the same ``BinderException`` a renamed column does, and a lock or
     I/O error is transient. Neither may exit doctor non-zero. The engine's
-    message stays in the local log: it can quote row values.
+    message is never logged, at any level: it can quote row values.
     """
-    logger.debug(f"{name}: {subject} query raised {type(exc).__name__}", exc_info=True)
+    logger.debug(
+        f"{name}: {subject} query raised {type(exc).__name__} at "
+        f"{exception_origin(exc.__cause__ or exc)}"
+    )
     if isinstance(exc, duckdb.CatalogException):
         return InvariantResult(
             name=name,
@@ -931,10 +934,10 @@ class DoctorService:
             )
         except (
             Exception
-        ):  # per-invariant isolation; one recipe must not abort the report
+        ) as e:  # per-invariant isolation; one recipe must not abort the report
             logger.warning(
-                f"Recipe for {result.name!r} raised; leaving recovery_actions=None",
-                exc_info=True,
+                f"Recipe for {result.name!r} raised; leaving recovery_actions=None: "
+                f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
             )
             return result
         # `replace()` (not constructor) so a future field on `InvariantResult`
@@ -1425,8 +1428,11 @@ class DoctorService:
             # Every check returns a result and the report always continues. The
             # difference: checks routed through ``_query_failed`` skip only on a
             # missing relation and warn otherwise; this one skips on any
-            # failure. exc_info keeps real faults diagnosable.
-            logger.debug(f"orphan_app_state skipped: {e}", exc_info=True)
+            # failure. The type and origin keep real faults diagnosable.
+            logger.debug(
+                f"orphan_app_state skipped: {type(e).__name__} at "
+                f"{exception_origin(e.__cause__ or e)}"
+            )
             return InvariantResult(
                 name=name,
                 status="skipped",
@@ -3039,7 +3045,10 @@ class DoctorService:
             outcomes = run_standalone_audits(self._db)
         except Exception as e:  # SQLMesh raises broad exceptions
             # DEPRECATED: doctor-skip-on-any-exception
-            logger.warning(f"Transform audit discovery failed: {e}")
+            logger.warning(
+                f"Transform audit discovery failed: {type(e).__name__} "
+                f"at {exception_origin(e.__cause__ or e)}"
+            )
             return [
                 InvariantResult(
                     name="transform_audits_unavailable",
@@ -3116,9 +3125,12 @@ class DoctorService:
         except Exception as e:  # degrade gracefully; surface cause at DEBUG
             # DEPRECATED: doctor-skip-on-any-exception
             # Expected case: prep/core views absent before the first transform.
-            # Bind + exc_info so a real fault (renamed column, permissions) is
+            # Type and origin keep a real fault (renamed column, permissions)
             # diagnosable rather than masked by the static skip detail.
-            logger.debug(f"dedup_reconciliation skipped: {e}", exc_info=True)
+            logger.debug(
+                f"dedup_reconciliation skipped: {type(e).__name__} at "
+                f"{exception_origin(e.__cause__ or e)}"
+            )
             return InvariantResult(
                 name="dedup_reconciliation",
                 status="skipped",
@@ -4047,7 +4059,10 @@ class DoctorService:
             )
         except Exception as e:  # degrade gracefully; surface cause at DEBUG
             # DEPRECATED: doctor-skip-on-any-exception
-            logger.debug(f"currency_integrity skipped: {e}", exc_info=True)
+            logger.debug(
+                f"currency_integrity skipped: {type(e).__name__} at "
+                f"{exception_origin(e.__cause__ or e)}"
+            )
             return InvariantResult(
                 name=name,
                 status="skipped",
@@ -4074,7 +4089,10 @@ class DoctorService:
                 f"SELECT COUNT(*) FROM {FCT_EXCHANGE_RATES_DAILY.full_name}"
             )  # TableRef constant, not user input
         except Exception as e:  # degrade gracefully; see comment above
-            logger.debug(f"fx_rate_spine_rows skipped: {e}", exc_info=True)
+            logger.debug(
+                f"fx_rate_spine_rows skipped: {type(e).__name__} at "
+                f"{exception_origin(e.__cause__ or e)}"
+            )
         else:
             FX_RATE_SPINE_ROWS.set(spine_rows)
 
@@ -4087,7 +4105,10 @@ class DoctorService:
                 """  # TableRef constant, not user input
             )
         except Exception as e:  # degrade gracefully; see comment above
-            logger.debug(f"net_worth_unpriced_dates skipped: {e}", exc_info=True)
+            logger.debug(
+                f"net_worth_unpriced_dates skipped: {type(e).__name__} at "
+                f"{exception_origin(e.__cause__ or e)}"
+            )
         else:
             NET_WORTH_UNPRICED_DATES.set(unpriced_dates)
 
@@ -4271,8 +4292,9 @@ class DoctorService:
                     # safety the fail-closed branch below does not already
                     # provide, and would spend the report to do it.
                     logger.debug(
-                        f"currency_integrity overlap probe failed: {e}",
-                        exc_info=True,
+                        "currency_integrity overlap probe failed: "
+                        f"{type(e).__name__} at "
+                        f"{exception_origin(e.__cause__ or e)}"
                     )
                     overlap_probe_failed = True
                     overlapping_unknown_accounts = []

@@ -358,6 +358,37 @@ class TestCreateRules:
         assert row == (3,)
 
     @pytest.mark.unit
+    def test_failure_log_omits_rule_name_and_engine_error_text(
+        self,
+        db: Database,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Rule names and engine error text can hold merchant text."""
+
+        def fail(_self: object, **_kwargs: object) -> object:
+            raise RuntimeError(
+                "Could not convert string 'SYNTHETIC CAFE ZQ7X' to INT32"
+            )
+
+        monkeypatch.setattr(CategorizationRulesRepo, "insert", fail)
+        with caplog.at_level(logging.DEBUG):
+            CategorizationService(db).create_rules([
+                CategorizationRuleInput(
+                    name="SYNTHETIC CAFE ZQ7X",
+                    merchant_pattern="PATTERN",
+                    category="Cat",
+                )
+            ])
+
+        assert "create_rules failed for rule at index 0: RuntimeError at " in (
+            caplog.text
+        )
+        assert "SYNTHETIC CAFE" not in caplog.text
+        assert "ZQ7X" not in caplog.text
+        assert "Traceback" not in caplog.text
+
+    @pytest.mark.unit
     def test_partial_failure_isolates_bad_row(
         self, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
