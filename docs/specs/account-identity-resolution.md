@@ -395,10 +395,11 @@ are absent from `prep` and `core`.
   content digest), `sync pull`, or `gsheet pull`. `system doctor`,
   `system status`, `refresh` and `accounts list` report it, on the CLI and MCP.
   The repair runs the ordinary resolver, so a possible duplicate still asks.
-  A one-account file is keyed by `--account-name`, by a pinned account's earlier
+  A one-account file is keyed by its account name (from `--account-name` or the
+  file's account column; the import does not record which), by a pinned account's earlier
   key, or by its own name and bytes. When a plain re-import would not repeat that
-  key it would create a second account, so the report instead asks for the same
-  `--account-name` (never printing it), or for `import revert` then a fresh import.
+  key it would create a second account, so the report instead asks for the account
+  name (never printing it), or for `import revert` then a fresh import.
   `accounts links run` is not a repair: it proposes merges between accounts that
   are already linked.
 - SimpleFIN follows the same rule; `sync_completeness` reports its gaps.

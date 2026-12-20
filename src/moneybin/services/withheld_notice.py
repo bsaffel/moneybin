@@ -28,22 +28,24 @@ class Repair:
 
 @dataclass(frozen=True)
 class KeyedFile:
-    """A single-account file that a plain re-import would give a new account."""
+    """A one-account file that a plain re-import might give a new account."""
 
     import_id: str
     source_file: str  # where it was imported from
     path: str | None  # None when the file can no longer be found
-    named: bool  # imported with --account-name; the name itself is never carried
+    # Keyed by an account name, from --account-name or the file's own account column:
+    # the import does not record which. The name itself is never carried.
+    named: bool
 
     @property
     def instructions(self) -> str:
         """How to bring this file's account back."""
         path = shlex.quote(self.path) if self.path else "<path>"
         lead = (
-            f"Importing {path} again by itself would create a second account."
+            ""
             if self.path
             else f"{self.source_file} is no longer where it was imported from. Find "
-            "it or download it again first."
+            "it or download it again first. "
         )
         undo = (
             f"`moneybin import revert {self.import_id}`, then "
@@ -51,11 +53,16 @@ class KeyedFile:
             "transactions do not carry over."
         )
         if not self.named:
-            return f"{lead} Run {undo}"
+            return (
+                f"{lead}Importing {path} again by itself would create a second "
+                f"account. Run {undo}"
+            )
         return (
-            f"{lead} Run `moneybin import files {path} --account-name "
-            "'<name>' --force` with the account name you gave it the first time. If "
-            f"you no longer know that name, run {undo}"
+            f"{lead}The account in {path} is known by its name. Run `moneybin import "
+            f"files {path} --account-name '<name>' --force` with the name you gave it "
+            "the first time or, if you gave none, the one in the file's account "
+            "column. A different name would create a second account. If you know "
+            f"neither, run {undo}"
         )
 
 

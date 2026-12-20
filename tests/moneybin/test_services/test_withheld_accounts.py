@@ -207,17 +207,29 @@ def test_a_file_that_keys_itself_is_just_imported_again(
     assert _raw_account_count(db) == accounts
 
 
-def test_a_named_file_asks_for_the_same_name(db: Database, tmp_path: Path) -> None:
-    """Without the name the import would make a second account."""
+@pytest.mark.parametrize("from_column", [False, True])
+def test_a_named_file_asks_for_the_same_name(
+    db: Database, tmp_path: Path, from_column: bool
+) -> None:
+    """One command works whether the user or the file's column gave the name."""
     path = tmp_path / "export.csv"
-    path.write_text(_CSV)
-    _import_csv(db, path, "Holiday Fund")
+    if from_column:
+        path.write_text(
+            "Date,Description,Amount,Account\n2026-01-05,Coffee,-5.00,Holiday Fund\n"
+            "2026-01-06,Salary,100.00,Holiday Fund\n"
+        )
+        _import_csv(db, path)
+    else:
+        path.write_text(_CSV)
+        _import_csv(db, path, "Holiday Fund")
     db.execute("DELETE FROM app.account_links")
 
     held = withheld_accounts(db)
     assert held.repairs == ()
     assert withheld_recovery_actions(held) == []
     assert f"import files {path} --account-name '<name>' --force" in held.summary
+    assert "if you gave none, the one in the file's account column" in held.summary
+    assert "again by itself would create" not in held.summary
     assert "holiday" not in held.summary.lower()
 
     _import_csv(db, path, "Holiday Fund")
