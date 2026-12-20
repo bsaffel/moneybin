@@ -627,9 +627,9 @@ def db_info(
 
             payload["tables"] = table_rows
 
-            version = db.sql("SELECT version()").fetchone()
-            if version:
-                payload["duckdb_version"] = version[0]
+            versions = db.sql("SELECT version()").fetchall()
+            if versions:
+                payload["duckdb_version"] = versions[0][0]
 
             if output == OutputFormat.JSON:
                 typer.echo(json.dumps(payload, indent=2, default=str))

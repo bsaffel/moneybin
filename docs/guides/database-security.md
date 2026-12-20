@@ -60,7 +60,7 @@ Encryption:     AES-256-GCM (always on)
 Key mode:       auto
 Lock state:     unlocked
 Tables:         20 of 81 shown, largest first
-DuckDB version: v1.5.5
+DuckDB version: v2.0.1
 ┏━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ schema         ┃ table                                      ┃  rows ┃
 ┡━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩

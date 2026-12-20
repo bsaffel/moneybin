@@ -15,6 +15,7 @@ from datetime import UTC, date, datetime
 import duckdb
 import pytest
 from pytest_mock import MockerFixture
+from sqlglot import exp, parse_one
 
 from moneybin import error_codes
 from moneybin.database import Database
@@ -1917,7 +1918,7 @@ def test_deep_cte_chain_masks_routing_number(
 _MASKING_BYPASS_QUERIES = {
     "columns-regex": "SELECT COLUMNS('routing.*') FROM core.dim_accounts",
     "columns-all": "SELECT COLUMNS('.*') FROM core.dim_accounts",
-    "columns-lambda": "SELECT COLUMNS(c -> c LIKE 'routing%') FROM core.dim_accounts",
+    "columns-lambda": "SELECT COLUMNS(lambda c: c LIKE 'routing%') FROM core.dim_accounts",
     "columns-in-cte": (
         "WITH w AS (SELECT COLUMNS('.*') FROM core.dim_accounts) SELECT * FROM w"
     ),
@@ -1950,6 +1951,18 @@ _MASKING_BYPASS_QUERIES = {
     "unnest-row-struct": "SELECT UNNEST(dim_accounts) FROM core.dim_accounts",
     "unnest-row-struct-via-alias": "SELECT UNNEST(a) FROM core.dim_accounts a",
 }
+
+
+def test_columns_lambda_spelling_preserves_lineage(populated_db: Database) -> None:
+    """If DuckDB accepts arrows again, cover them in the masking cases too."""
+    legacy = "SELECT COLUMNS(c -> c LIKE 'routing%') FROM core.dim_accounts"
+    current = _MASKING_BYPASS_QUERIES["columns-lambda"]
+    for query in (legacy, current):
+        columns = parse_one(query, dialect="duckdb").find(exp.Columns)
+        assert columns is not None
+        assert isinstance(columns.this, exp.Lambda)
+    with pytest.raises(duckdb.BinderException, match="Deprecated lambda arrow"):
+        populated_db.execute(legacy)
 
 
 @pytest.mark.parametrize(
