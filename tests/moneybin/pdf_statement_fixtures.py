@@ -260,6 +260,31 @@ def write_holdings_pdf(tmp_path: Path) -> Path:
     return dest
 
 
+_EUROPEAN_LINES: tuple[tuple[float, float, str], ...] = (
+    (72, 740, "Fernhollow Example Cooperative"),
+    (72, 616, "Date"),
+    (168, 616, "Description"),
+    (440, 616, "Amount"),
+    (72, 600, "01/02/2024"),
+    (168, 600, "THIMBLE AND OAK CAFE"),
+    (440, 600, "-1.234,50"),
+    (72, 584, "01/15/2024"),
+    (168, 584, "PAYROLL DEPOSIT"),
+    (440, 584, "2.000,00"),
+)
+
+
+def write_european_statement_pdf(tmp_path: Path) -> Path:
+    """Amounts in an unsupported number format, which seeds rather than escalates."""
+    dest = tmp_path / "european_statement.pdf"
+    dest.write_bytes(
+        _minimal_pdf(
+            _EUROPEAN_LINES, rule_xs=(66, 162, 434, 540), rule_ys=(628, 612, 596, 580)
+        )
+    )
+    return dest
+
+
 def write_scanned_statement_pdf(tmp_path: Path) -> Path:
     """A PDF with no text layer, as a scanned statement presents."""
     dest = tmp_path / "scanned_statement.pdf"

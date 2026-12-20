@@ -895,7 +895,9 @@ class InboxService:
             "needs_extraction": (
                 "Ask an AI agent connected to MoneyBin to import this file, or "
                 "run 'moneybin import preview <file>' to start assisted "
-                "extraction. Either way, sharing its text needs your consent."
+                "extraction. Either way, sharing its text needs your consent. "
+                "To keep only its raw tables, with nothing shared, run "
+                "'moneybin import files <file>'."
             ),
             "empty_file": "File contained no data rows; remove or replace.",
             "schema_mismatch": (

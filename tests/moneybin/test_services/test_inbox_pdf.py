@@ -9,6 +9,7 @@ in the inbox layer (_classify accepts every regular file).
 from __future__ import annotations
 
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -24,34 +25,41 @@ from moneybin.tables import AUDIT_LOG, IMPORT_LOG, PDF_SEEDS, TableRef
 from tests.moneybin.pdf_disclosure_helpers import make_inbox_settings
 from tests.moneybin.pdf_statement_fixtures import (
     write_debit_credit_statement_pdf,
+    write_european_statement_pdf,
     write_holdings_pdf,
 )
 
 
 @pytest.mark.integration
-def test_inbox_processes_pdf(db: Database, tmp_path: Path) -> None:
-    """A PDF with no transaction table still seeds and moves to processed/."""
+@pytest.mark.parametrize(
+    "write_pdf", [write_holdings_pdf, write_european_statement_pdf]
+)
+def test_inbox_processes_pdf(
+    db: Database, tmp_path: Path, write_pdf: Callable[[Path], Path]
+) -> None:
+    """A PDF assisted extraction can't help still seeds and moves to processed/."""
     year_month = "2026-05"
     svc = InboxService(db=db, settings=make_inbox_settings(tmp_path))
     svc.ensure_layout()
 
-    shutil.copy(write_holdings_pdf(tmp_path), svc.inbox_dir)
+    source = write_pdf(tmp_path)
+    shutil.copy(source, svc.inbox_dir)
 
     result = svc.sync(year_month=year_month, refresh=False)
 
     # File must have left the inbox root.
-    assert not (svc.inbox_dir / "holdings.pdf").exists()
+    assert not (svc.inbox_dir / source.name).exists()
 
     # Exactly one file processed, none failed.
     assert len(result.processed) == 1
     assert len(result.failed) == 0
 
     entry = result.processed[0]
-    assert entry["filename"] == "holdings.pdf"
+    assert entry["filename"] == source.name
     assert entry["file_type"] == "pdf"
 
     # File landed in processed/YYYY-MM/.
-    processed_path = svc.processed_dir / year_month / "holdings.pdf"
+    processed_path = svc.processed_dir / year_month / source.name
     assert processed_path.exists(), f"expected file at {processed_path}"
 
     # Verify the seed was written to raw.pdf_seeds.
