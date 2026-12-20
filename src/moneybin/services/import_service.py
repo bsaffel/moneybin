@@ -304,7 +304,7 @@ class ImportResult:
     transactions: int = 0
     balances: int = 0
     date_range: str = ""
-    details: dict[str, int] = field(default_factory=dict)
+    details: dict[str, Any] = field(default_factory=dict)
     core_tables_rebuilt: bool = False
     transfers_retired: int = 0
     """Standing transfers this import's own refresh reversed.
@@ -654,6 +654,18 @@ def _redacted_fingerprint(
         account_identifiers=_pdf_account_identifiers(doc, decision, file_sha256),
     )
     return redact_strings(decision.fp, redact)
+
+
+class PDFNeedsExtractionError(Exception):
+    """An unattended import met a PDF only assisted extraction can read."""
+
+    def __init__(self, reason: str) -> None:
+        """Carry the route reason code; never document content."""
+        super().__init__(
+            "This PDF looks like a transaction statement, but MoneyBin could not "
+            f"read it on its own (needs extraction: {reason}). Nothing was imported."
+        )
+        self.reason = reason
 
 
 def _no_text_layer_error() -> UserError:
@@ -5401,6 +5413,7 @@ class ImportService:
         save_format: bool = True,
         account_id: str | None = None,
         actor_kind: "ActorKind" = "human",
+        unattended: bool = False,
         sign: str | None = None,
         confirm: bool = False,
         account_bindings: dict[str, str] | None = None,
@@ -5422,11 +5435,11 @@ class ImportService:
         (``actor_kind="agent"``) and the deterministic rung can't crack a
         bridge-eligible layout, the import stops instead of silently seeding —
         content-free without ``disclosure_consent``, a redacted bridge payload
-        with it — and the agent ratifies via ``import_confirm``. With no agent
-        (bare CLI / inbox drain), it falls through to the Phase 2a seed path
-        (raw.pdf_seeds) and a consent is ignored: unattended paths never
-        disclose. Non-bridge-eligible failures (no transaction table, no rows)
-        always seed.
+        with it — and the agent ratifies via ``import_confirm``. A person at the
+        CLI gets the Phase 2a seed path (raw.pdf_seeds) instead, and a consent is
+        ignored. An ``unattended`` inbox drain raises ``PDFNeedsExtractionError``
+        and never discloses. Non-bridge-eligible failures (no transaction table,
+        no rows) always seed.
 
         Args:
             file_path: Path to the PDF file.
@@ -5455,6 +5468,9 @@ class ImportService:
             actor_kind: 'agent' when a driving agent that can fulfill a bridge
                 extraction is present (MCP, agent-driven CLI) — enables bridge
                 escalation. 'human'/default keeps the Phase 2a seed fallback.
+            unattended: Nobody is present to act on the result; raise
+                ``PDFNeedsExtractionError`` instead of seeding a bridge-eligible
+                layout.
             sign: Override the detected sign convention (a
                 ``SignConventionType``). The in-band recovery from a
                 false-positive card detection — see
@@ -5516,14 +5532,29 @@ class ImportService:
             )
             raise _no_text_layer_error()
 
+        needs_extraction = (
+            decision.outcome != "transactions"
+            and decision.reason in _BRIDGE_ELIGIBLE_REASONS
+        )
+
+        # Unattended drain: nobody can fulfill the bridge, and a seed would file
+        # an unread statement as imported. Checked before the agent branch so no
+        # unattended call can build a bridge request, whatever its actor_kind.
+        if unattended and needs_extraction:
+            logger.info(f"PDF needs assisted extraction: reason={decision.reason}")
+            record_counter(
+                PDF_IMPORT_TOTAL,
+                labels={"outcome": "needs_extraction", "rung": "deterministic"},
+                emit_metrics=emit_metrics,
+                observations=observations,
+                disposition="rollback",
+            )
+            raise PDFNeedsExtractionError(decision.reason)
+
         # Bridge escalation (Option B): with a driving agent present, hand a
         # bridge-eligible layout to the agent instead of silently seeding.
         # Always raises. No agent → fall through to the Phase 2a seed path.
-        if (
-            actor_kind == "agent"
-            and decision.outcome != "transactions"
-            and decision.reason in _BRIDGE_ELIGIBLE_REASONS
-        ):
+        if actor_kind == "agent" and needs_extraction:
             self._raise_pdf_bridge_escalation(
                 canonical,
                 doc,
@@ -5714,10 +5745,15 @@ class ImportService:
             emit_metrics=emit_metrics,
             observations=observations,
         )
-        result.details = {"seed_rows": inserted, "seed_rows_extracted": extracted}
+        result.details = {
+            "seed_rows": inserted,
+            "seed_rows_extracted": extracted,
+            "route_reason": decision.reason,
+        }
         result.transactions = 0
         logger.info(
             f"PDF import complete (seed): alias={resolved_alias} "
+            f"reason={decision.reason} "
             f"import_id={import_id[:8]}... extracted={extracted} inserted={inserted}"
         )
         return result
@@ -6414,6 +6450,7 @@ class ImportService:
         confirm: bool = False,
         human_sign_confirmation: bool = False,
         actor_kind: ActorKind = "human",
+        unattended: bool = False,
         account_bindings: dict[str, str] | None = None,
         account_metadata: dict[str, dict[str, str]] | None = None,
         in_outer_txn: bool = False,
@@ -6467,6 +6504,9 @@ class ImportService:
             human_sign_confirmation: Explicit human approval of an inferred
                 tabular sign inversion; never inferred from ``confirm``.
             actor_kind: 'human' (always surfaces) or 'agent' (may self-accept at high tier).
+            unattended: Nobody is present to act on the result (inbox drain). A
+                PDF that needs assisted extraction raises
+                ``PDFNeedsExtractionError`` instead of seeding.
             account_bindings: Map of proposal_ref ("@0", the file's first source
                 account) or source_account_key -> canonical account_id (adopt)
                 or "new" (mint standalone), ratifying the account-binding
@@ -6514,6 +6554,7 @@ class ImportService:
             confirm=confirm,
             human_sign_confirmation=human_sign_confirmation,
             actor_kind=actor_kind,
+            unattended=unattended,
             account_bindings=account_bindings,
             account_metadata=account_metadata,
             in_outer_txn=in_outer_txn,
@@ -6575,6 +6616,7 @@ class ImportService:
         confirm: bool = False,
         human_sign_confirmation: bool = False,
         actor_kind: ActorKind = "human",
+        unattended: bool = False,
         account_bindings: dict[str, str] | None = None,
         account_metadata: dict[str, dict[str, str]] | None = None,
         include_unmaterialized_account_candidates: bool = False,
@@ -6651,6 +6693,7 @@ class ImportService:
                 save_format=save_format,
                 account_id=account_id,
                 actor_kind=actor_kind,
+                unattended=unattended,
                 sign=sign,
                 confirm=confirm,
                 account_bindings=account_bindings,
