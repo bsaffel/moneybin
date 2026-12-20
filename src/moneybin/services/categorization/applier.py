@@ -37,7 +37,7 @@ import duckdb
 
 from moneybin import error_codes
 from moneybin.database import Database
-from moneybin.errors import UserError
+from moneybin.errors import UserError, exception_origin
 from moneybin.matching.aliasing import (
     resolve_curation_transaction_id,
     resolve_curation_transaction_ids,
@@ -855,7 +855,7 @@ class MatchApplier:
         # rules that predate the call.
         active: list[ActiveRule] = load_active_rules(self._db)
 
-        for item in items:
+        for index, item in enumerate(items):
             try:
                 key = canonical_matcher_key(
                     merchant_pattern=item.merchant_pattern,
@@ -966,9 +966,12 @@ class MatchApplier:
                 created += 1
                 rule_ids.append(rule_id)
                 active = load_active_rules(self._db)
-            except Exception:  # DuckDB raises untyped errors on constraint violations
+            except Exception as e:  # DuckDB constraint errors are untyped
                 skipped += 1
-                logger.exception(f"create_rules failed for rule {item.name!r}")
+                logger.error(
+                    f"create_rules failed for rule at index {index}: "
+                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
+                )
                 error_details.append({
                     "name": item.name,
                     "reason": "Failed to create rule — check logs for details.",
