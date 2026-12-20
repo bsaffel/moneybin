@@ -183,12 +183,12 @@ verifies a relay token, then calls the service again with the verified consent.
 The CLI does the same around its prompt or flag. Building the payload is the
 release point, so it happens only on the consented call.
 
-**Unattended paths.** Inbox processing already drains PDFs as a human actor
-(`inbox_service`), so a bridge-eligible PDF takes the seed fallback and never
-reaches the bridge. That stays: no unattended path builds a bridge request, and
-a remembered consent does **not** fire on one. A test pins it. Disclosure
-happens only when someone runs the import through MCP or `import preview` on
-the CLI.
+**Unattended paths.** Inbox processing drains PDFs as an unattended human actor
+(`inbox_service`), so a bridge-eligible PDF moves to `failed/` with a
+needs-extraction sidecar and never reaches the bridge. No unattended path builds
+a bridge request, and a remembered consent does **not** fire on one. A test pins
+it. Disclosure happens only when someone runs the import through MCP or
+`import preview` on the CLI.
 
 ### 2. Binding
 

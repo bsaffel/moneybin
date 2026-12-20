@@ -356,7 +356,8 @@ def test_inbox_drain_is_content_free(
         shutil.copy(sweep, svc.inbox_dir / "canary_statement.pdf")
         result = svc.sync(year_month="2026-05", refresh=False)
 
-    assert len(result.processed) == 1 and not result.failed
+    assert len(result.failed) == 1 and not result.processed
+    assert result.failed[0]["error_code"] == "needs_extraction"
     _assert_sinks_clean(
         repr(result),
         tmp_path=tmp_path,
