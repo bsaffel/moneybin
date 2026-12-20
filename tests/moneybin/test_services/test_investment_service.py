@@ -38,7 +38,11 @@ from moneybin.services.investment_service import (
     SecurityResolutionError,
 )
 from moneybin.services.transform_service import TransformService
-from tests.moneybin.db_helpers import create_core_dim_stub_views, create_core_tables
+from tests.moneybin.db_helpers import (
+    create_core_dim_stub_views,
+    create_core_tables,
+    link_raw_accounts,
+)
 from tests.moneybin.test_investments._overlap_seed import (
     ACCOUNT,
     seed_manual_buy,
@@ -3008,6 +3012,7 @@ def _seed_second_account(db: Database, account_id: str = _CLEAN_ACCOUNT) -> None
         """,  # test fixture, not executing user SQL
         [account_id],
     )
+    link_raw_accounts(db)
 
 
 def _seed_liquidating_sell(db: Database) -> None:

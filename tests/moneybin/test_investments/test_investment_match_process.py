@@ -28,6 +28,8 @@ def test_pending_evidence_survives_writer_process_lifetime(
     original = InvestmentMatchingService(comparison_db).pending()[0]["proposal_id"]
     comparison_db.close()
     script = """
+# Without a __file__, DuckDB thinks it is interactive and prints a progress bar to stdout.
+__file__ = 'child.py'
 import json, sys
 from pathlib import Path
 from unittest.mock import MagicMock

@@ -331,8 +331,8 @@ def _is_minted_column(column: str) -> bool:
     The digit floor must skip these: a random hex id holds an 8-digit run often
     enough to come back masked, and a masked id cannot be looked up again. The
     class alone cannot decide it, because RECORD_ID also covers file paths,
-    source-native transaction ids, and unresolved account ids. A bare ``target_id`` can
-    itself name an account.
+    source-native transaction ids, and the source-native account ids older rows
+    hold. A bare ``target_id`` can itself name an account.
     """
     return (
         column.endswith(("_id", "_ids", "_sha256", "_digest", "_fingerprint"))
@@ -410,8 +410,9 @@ def redact_audit_image[T: Mapping[str, Any]](
 
     A stored image keeps the full row because undo replays it, and its column
     may hold anything the target table holds. So a surface masks per column here
-    rather than treating the JSON as one value. ``account_id`` is RECORD_ID but
-    holds the source-native key until an account resolves, hence the floor.
+    rather than treating the JSON as one value. ``account_id`` is RECORD_ID, but
+    a row written before staging required an account link can hold the
+    source-native key there, hence the floor.
     """
     if image is None:
         return None

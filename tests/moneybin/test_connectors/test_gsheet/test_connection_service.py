@@ -25,10 +25,12 @@ from moneybin.connectors.gsheet.testing.fake_sheets_client import (
 )
 from moneybin.database import Database
 from moneybin.metrics.registry import IMPORT_CONFIRMATIONS_TOTAL
+from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.export_destinations_repo import ExportDestinationsRepo
 from moneybin.repositories.gsheet_connections_repo import (
     GSheetConnectionExportDestinationConflictError,
 )
+from moneybin.services.withheld_accounts import withheld_accounts
 from moneybin.tables import (
     GSHEET_SEEDS,
     TABULAR_ACCOUNTS,
@@ -1749,3 +1751,46 @@ def test_a_seed_purge_names_the_seed_table_it_emptied(
     assert [(tables, change) for tables, change, _ in calls] == [
         ((GSHEET_SEEDS,), "purge")
     ]
+
+
+def test_a_sheet_bound_to_an_unidentified_account_is_repaired_as_reported(
+    in_memory_db: Database,
+) -> None:
+    """The reported commands must work: a sheet cannot be connected twice."""
+    db = in_memory_db
+    stale_key = "471166339912"
+    AccountLinksRepo(db).insert(
+        link_id="link-checking",
+        account_id="acct-checking",
+        ref_kind="source_native",
+        ref_value=stale_key,
+        source_type="ofx",
+        source_origin="synthetic-bank",
+        decided_by="auto",
+        actor="test",
+    )
+    svc, sheets, _ = _make_service(db)
+    sheets.register_workbook("ss-stale", _tiller_workbook())
+
+    def connect(url: str, account_id: str) -> str:
+        return svc.connect(
+            ConnectionRequest(url=url, account_id=account_id, yes=True)
+        ).connection.connection_id
+
+    stale = connect(
+        "https://docs.google.com/spreadsheets/d/ss-stale/edit#gid=0", stale_key
+    )
+
+    held = withheld_accounts(db)
+    assert held.transaction_count == 1
+    # Pulling again cannot repair it, so it must not be suggested.
+    assert held.repairs == ()
+    ((connection_id, url),) = held.unidentified_sheets
+    assert connection_id == stale
+    assert f"moneybin gsheet disconnect {stale} --purge`" in held.summary
+    assert f"moneybin gsheet connect '{url}' --account-id <id>`" in held.summary
+    assert stale_key not in held.summary
+
+    svc.disconnect(stale, purge=True)
+    connect(url, "acct-checking")
+    assert not withheld_accounts(db)

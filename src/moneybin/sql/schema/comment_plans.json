@@ -1456,7 +1456,7 @@
   ]
  },
  "sql/schema/app_account_links.sql": {
-  "sha256": "08801f5a132bf040932c19572770dac6477b266268ed9b676c4dd665db25e04a",
+  "sha256": "f6882ba8d29c80cd897cfc5785b87f086d97b8a7510e3879bedfcf3a53725e92",
   "plan": [
    {
     "schema_name": "app",

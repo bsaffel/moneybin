@@ -2084,7 +2084,7 @@ class TestPendingSidecarAccountHint:
             ProposedMapping,
         )
         from moneybin.services.import_service import (
-            _bare_account_key,  # pyright: ignore[reportPrivateUsage]  # tested directly
+            bare_account_key,  # pyright: ignore[reportPrivateUsage]  # tested directly
         )
         from moneybin.services.inbox_service import InboxSyncResult
 
@@ -2098,7 +2098,7 @@ class TestPendingSidecarAccountHint:
         collision_dir.mkdir(parents=True, exist_ok=True)
         (collision_dir / "statement.csv").write_text("earlier\n")
 
-        orig_key = _bare_account_key(src)
+        orig_key = bare_account_key(src)
         error = ImportConfirmationRequiredError(
             ConfirmationRequired(
                 channel="tabular",
@@ -2129,7 +2129,7 @@ class TestPendingSidecarAccountHint:
 
         moved = collision_dir / "statement-1.csv"
         assert moved.exists()  # collision suffix applied
-        moved_key = _bare_account_key(moved)
+        moved_key = bare_account_key(moved)
         assert moved_key != orig_key  # stem changed → key changed
 
         import yaml

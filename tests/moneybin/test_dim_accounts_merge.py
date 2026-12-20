@@ -25,8 +25,13 @@ import pytest
 
 from moneybin.database import Database, sqlmesh_context
 from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL
+from tests.moneybin.db_helpers import link_raw_accounts
 
 pytestmark = pytest.mark.integration
+
+
+# Digits, as a real ACCTID would be; synthetic.
+_UNLINKED_KEY = "471166339912"
 
 
 def _case_id(name: str) -> str:
@@ -186,7 +191,7 @@ def dim_accounts_cases_template(
 
         _insert_tabular_account(
             db,
-            native_key=_case_id("unlinked_native"),
+            native_key=_UNLINKED_KEY,
             account_name="Orphan Checking",
             institution_name="Orphan Bank",
             account_type="checking",
@@ -251,17 +256,6 @@ def dim_accounts_cases_template(
             ref_value=last_four_native,
             source_type="ofx",
             source_origin=_case_id("ofx_last_four_origin"),
-        )
-
-        unnameable_native = "471166339912"
-        _insert_tabular_account(
-            db,
-            native_key=unnameable_native,
-            account_name="Row With No Bank Fields",
-            institution_name=None,
-            account_type=None,
-            extracted_at="2024-03-01 00:00:00",
-            source_origin=_case_id("unnameable_origin"),
         )
 
         nameless_canonical_id = _case_id("nameless")
@@ -385,6 +379,7 @@ def dim_accounts_cases_template(
             [settings_override_native, "My Override Name"],
         )
 
+        link_raw_accounts(db, skip=frozenset({_UNLINKED_KEY}))
         with sqlmesh_context(db) as ctx:
             ctx.plan(auto_apply=True, no_prompts=True)
         return db.path
@@ -457,31 +452,24 @@ def test_dim_accounts_collapses_sources_to_one_row(
 
 
 @pytest.mark.slow
-def test_dim_accounts_unlinked_account_keyed_by_source_native(
+def test_an_unlinked_account_is_absent_not_keyed_by_its_source_key(
     dim_accounts_cases: Database,
 ) -> None:
-    """An unlinked account (canonical id NULL) stays distinct under its source-native key."""
+    """No link means no row: the source key may be an account number."""
     db = dim_accounts_cases
-    native_key = _case_id("unlinked_native")
-    # Deliberately NO app.account_links row. stg does NOT project a NULL
-    # account_id — it COALESCEs the source-native key in itself — so the row
-    # reaches the dim keyed by native_key and grain_key passes it through.
+    raw = db.execute(
+        "SELECT COUNT(*) FROM raw.tabular_accounts WHERE account_id = ?",
+        [_UNLINKED_KEY],
+    ).fetchone()
+    assert raw == (1,)
 
-    rows = db.execute(
-        "SELECT account_id FROM core.dim_accounts WHERE account_id = ?",
-        [native_key],
-    ).fetchall()
-    assert len(rows) == 1, (
-        f"unlinked account should appear once under its native key, got {len(rows)}"
-    )
-    assert rows[0][0] == native_key
-
-    # And the dim must never emit a NULL account_id.
-    null_count = db.execute(
+    dim = repr(db.execute("SELECT * FROM core.dim_accounts").fetchall())
+    assert _UNLINKED_KEY not in dim
+    assert "Orphan Bank" not in dim
+    nulls = db.execute(
         "SELECT COUNT(*) FROM core.dim_accounts WHERE account_id IS NULL"
     ).fetchone()
-    assert null_count is not None
-    assert null_count[0] == 0, "core.dim_accounts must never emit a NULL account_id"
+    assert nulls == (0,)
 
 
 @pytest.mark.slow
@@ -576,52 +564,13 @@ def test_a_settings_override_marks_display_name_is_user_set(
 
 
 @pytest.mark.slow
-def test_an_unnameable_unlinked_account_is_not_named_by_its_source_key(
-    dim_accounts_cases: Database,
-) -> None:
-    """The terminal display_name branch never emits a source-native key.
-
-    An account with no institution, subtype, type or last four falls through
-    every naming arm to the terminal one. For an account with no accepted link
-    the grain key IS the source-native key -- for a bank file, the institution's
-    own account number -- so a terminal label built from it would put an account
-    number in a column the taxonomy declares USER_NOTE, and from there into
-    reports.* as account_name. The label degrades instead.
-    """
-    db = dim_accounts_cases
-    native_key = "471166339912"  # digits, as a real ACCTID would be
-    # Deliberately NO app.account_links row. stg COALESCEs the source-native
-    # key into account_id itself, so the row reaches the dim keyed by
-    # native_key -- which is exactly what the terminal label must not print.
-
-    row = db.execute(
-        "SELECT display_name FROM core.dim_accounts WHERE account_id = ?",
-        [native_key],
-    ).fetchone()
-    assert row is not None, "unlinked account missing from core.dim_accounts"
-    assert native_key not in row[0], (
-        f"display_name leaked the source-native key: {row[0]!r}"
-    )
-    # Against the constant, not a literal: this is the only place the SQL
-    # terminal arm and the Python fallback every surface uses are compared
-    # after a real plan, so a drift in either copy has to fail here.
-    assert row[0] == UNNAMED_ACCOUNT_LABEL
-
-
-@pytest.mark.slow
 def test_the_terminal_label_omits_the_id_even_when_the_id_is_safe(
     dim_accounts_cases: Database,
 ) -> None:
     """A linked account with nothing to name it is unnamed too, not id-labelled.
 
-    The terminal arm could have kept ``'Account ' || account_id`` for a linked
-    account, whose grain key IS the canonical opaque id and safe to print. It
-    does not, because telling the two cases apart needs a fact the dim does not
-    hold: all three stg_*__accounts models COALESCE the source-native key into
-    ``account_id`` before the dim sees it, so a NULL test finds nothing and a
-    ``account_id <> source_account_key`` test is a proxy a fourth source could
-    silently break. Dropping the id outright is fail-closed by construction.
-    The label it costs applied to no account.
+    The terminal arm carries no id at all, so it stays safe even if a staging
+    model ever projects a source-native key as ``account_id`` again.
     """
     db = dim_accounts_cases
     canonical_id = _case_id("nameless")

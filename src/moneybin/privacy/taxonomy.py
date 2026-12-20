@@ -149,7 +149,7 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         # matches display_name everywhere else — and holds because the freeze
         # reads core.dim_accounts alone (a constructed institution + subtype +
         # last4 label) *and* refuses an 'Account ' || account_id label, which
-        # for an unlinked account embeds the source-native key. The model no
+        # once embedded an unlinked account's source-native key. The model no
         # longer emits one -- its terminal arm is the literal 'Unnamed account'
         # -- so that refusal is now defence in depth. Core alone is not
         # sufficient either way; see

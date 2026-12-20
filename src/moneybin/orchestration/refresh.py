@@ -89,6 +89,8 @@ from moneybin.services.refresh_outcome import (
     find_stage,
 )
 from moneybin.services.transform_service import TransformService
+from moneybin.services.withheld_accounts import withheld_accounts_or_none
+from moneybin.services.withheld_notice import WithheldAccounts
 
 if TYPE_CHECKING:
     # Type-only: importing this at runtime would pull polars into the CLI
@@ -154,6 +156,8 @@ class RefreshResult:
     # recover a count short of re-querying for it.
     stages: tuple[StageOutcome, ...] = field(default_factory=tuple)
     requested_steps: tuple[str, ...] = field(default_factory=tuple)
+    # Imported accounts the rebuilt models leave out, and the repair for each.
+    withheld: WithheldAccounts = field(default_factory=WithheldAccounts)
 
     def stage(self, step: str) -> StageOutcome | None:
         """This result's entry for one step. See :func:`find_stage`."""
@@ -201,6 +205,7 @@ def step_outcome(
         rate_pairs_failed=() if rates is None else tuple(rates.pairs_failed),
         rate_pairs_unsupported=() if rates is None else tuple(rates.pairs_unsupported),
         rate_pairs_discarded=() if rates is None else tuple(rates.pairs_discarded),
+        withheld=result.withheld,
     )
 
 
@@ -563,6 +568,7 @@ def refresh(
         transfers_retired=transfers_retired,
         stages=tuple(stages),
         requested_steps=requested_steps,
+        withheld=withheld_accounts_or_none(db),
     )
 
 

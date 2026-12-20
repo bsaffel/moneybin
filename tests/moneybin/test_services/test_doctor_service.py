@@ -927,7 +927,7 @@ def test_run_all_returns_expected_invariants(
     # + sync_completeness + sync_health + net_worth_stale_balance (MB-86).
     # + net_worth_unanchored_accounts (M2B.3).
     # + investment_event_members / investment_match_field_resolutions audit coverage.
-    assert len(report.invariants) == 70
+    assert len(report.invariants) == 71
     names = [r.name for r in report.invariants]
     for name in (
         "sync_completeness",

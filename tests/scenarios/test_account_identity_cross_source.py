@@ -28,6 +28,7 @@ from moneybin.services.account_resolution_types import AccountProposalDict
 from moneybin.services.import_confirmation import ImportConfirmationRequiredError
 from moneybin.services.import_service import ImportService
 from tests.import_helpers import import_answering_gate
+from tests.moneybin.db_helpers import link_raw_accounts
 from tests.scenarios._runner.loader import Scenario, SetupSpec
 from tests.scenarios._runner.runner import scenario_env
 from tests.scenarios._runner.steps import run_step
@@ -487,6 +488,7 @@ def test_tabular_display_name_lands_as_the_canonical_registry_slug() -> None:
                 "test-import",
             ],
         )
+        link_raw_accounts(db)
         run_step("transform", scenario.setup, db, env=env)
         row = db.execute(
             "SELECT institution_slug FROM core.dim_accounts WHERE account_id = ?",

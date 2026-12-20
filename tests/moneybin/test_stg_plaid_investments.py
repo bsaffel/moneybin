@@ -27,6 +27,7 @@ from moneybin.services.investment_service import (
     _SUBTYPE_VOCAB,  # pyright: ignore[reportPrivateUsage]
     TAXONOMY,
 )
+from tests.moneybin.db_helpers import link_raw_accounts
 
 pytestmark = pytest.mark.integration
 
@@ -743,6 +744,7 @@ def plaid_investment_cases(
             source_file="mb21_closed",
             source_origin="mb21_closed",
         )
+    link_raw_accounts(database, skip=frozenset({"mb21_holding_unresolved_account"}))
     with sqlmesh_context(database) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
     yield database
@@ -846,18 +848,21 @@ def test_stg_holdings_unresolved_security_yields_null_but_account_resolves(
 
 
 @pytest.mark.slow
-def test_stg_holdings_unresolved_account_falls_back_to_source_native(
+def test_stg_holdings_unlinked_account_is_withheld(
     plaid_investment_cases: Database,
 ) -> None:
-    """Accounts keep the accounts precedent: unresolved falls back to the native id."""
-    row = plaid_investment_cases.execute(
-        """
-        SELECT account_id, source_account_key
-        FROM prep.stg_plaid__investment_holdings
-        WHERE source_file = 'mb21_holding_unresolved_account'
-        """
-    ).fetchone()
-    assert row == ("mb21_holding_unresolved_account", "mb21_holding_unresolved_account")
+    """An account with no accepted link has no staging row, only its raw one."""
+    counts = [
+        plaid_investment_cases.execute(
+            f"SELECT COUNT(*) FROM {table} "  # noqa: S608  # fixed test names
+            "WHERE source_file = 'mb21_holding_unresolved_account'"
+        ).fetchone()
+        for table in (
+            "raw.plaid_investment_holdings",
+            "prep.stg_plaid__investment_holdings",
+        )
+    ]
+    assert counts == [(1,), (0,)]
 
 
 @pytest.mark.slow
@@ -971,8 +976,7 @@ def test_stg_investment_txns_security_id_is_null_passthrough(
 
     Mirrors stg_plaid__securities / __investment_holdings: a provider id in the
     canonical column would sail past cost_basis.py's `if security_id is None:
-    continue` guard and corrupt basis. The account keeps its source-native
-    fallback (the accounts precedent); the security does not.
+    continue` guard and corrupt basis. The account resolves through its link.
     """
     row = plaid_investment_cases.execute(
         """

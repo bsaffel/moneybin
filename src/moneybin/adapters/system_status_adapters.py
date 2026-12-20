@@ -109,7 +109,9 @@ def overview_payload(
             remediation="moneybin refresh",
         )
     return SystemStatusPayload(
-        accounts=SystemStatusAccountsInfo(count=status.accounts_count),
+        accounts=SystemStatusAccountsInfo(
+            count=status.accounts_count, withheld=status.withheld.account_count
+        ),
         transactions=SystemStatusTransactionsInfo(
             count=status.transactions_count,
             date_range=[

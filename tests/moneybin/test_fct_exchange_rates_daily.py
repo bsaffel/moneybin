@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from moneybin.database import Database, sqlmesh_context
+from tests.moneybin.db_helpers import link_raw_accounts
 
 pytestmark = pytest.mark.integration
 
@@ -329,6 +330,7 @@ def fct_exchange_rates_daily_db(
         currency_code="DDD",
     )
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
     return db

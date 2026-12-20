@@ -361,6 +361,7 @@ def refresh_envelope(
     # way back on one surface has to find it on the one they actually reach the
     # reconciliation through, and any of them can be that surface.
     actions.extend(refresh_rate_gap_hints(step_outcome(result)))
+    actions.extend(result.withheld.agent_hints)
     if retired := retired_transfers_action(
         result.transfers_retired, operation="refresh"
     ):

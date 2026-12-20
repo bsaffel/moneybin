@@ -11,6 +11,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
+from moneybin.services.withheld_notice import WithheldAccounts
+
 
 @dataclass(frozen=True)
 class StageOutcome:
@@ -125,6 +127,8 @@ class RefreshStepOutcome:
     rate_pairs_failed: tuple[str, ...] = field(default_factory=tuple)
     rate_pairs_unsupported: tuple[str, ...] = field(default_factory=tuple)
     rate_pairs_discarded: tuple[str, ...] = field(default_factory=tuple)
+    # Imported accounts the rebuilt models leave out, and the repair for each.
+    withheld: WithheldAccounts = field(default_factory=WithheldAccounts)
 
     def stage(self, step: str) -> StageOutcome | None:
         """This outcome's entry for one step. See :func:`find_stage`."""

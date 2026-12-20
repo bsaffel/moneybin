@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -17,6 +17,8 @@ from moneybin.services.categorization import CategorizationService
 from moneybin.services.matching_service import MatchingService
 from moneybin.services.review_service import ReviewService
 from moneybin.services.transform_service import TransformService
+from moneybin.services.withheld_accounts import withheld_accounts_or_none
+from moneybin.services.withheld_notice import WithheldAccounts
 from moneybin.tables import DIM_ACCOUNTS, FCT_TRANSACTIONS, IMPORT_LOG, MODEL_FRESHNESS
 from moneybin.utils.db_processes import describe_process, find_blocking_processes
 
@@ -79,6 +81,7 @@ class SystemStatus:
     transforms_last_apply_at: datetime | None
     schema_drift: dict[str, list[str]]
     transforms_missing_models: tuple[str, ...] = ()
+    withheld: WithheldAccounts = field(default_factory=WithheldAccounts)
 
 
 @dataclass(slots=True)
@@ -146,6 +149,7 @@ class SystemService:
             transforms_last_apply_at=freshness.last_apply_at,
             transforms_missing_models=freshness.missing_models,
             schema_drift=schema_drift,
+            withheld=withheld_accounts_or_none(self._db),
         )
 
     def gsheet_connections(self) -> list[dict[str, Any]]:

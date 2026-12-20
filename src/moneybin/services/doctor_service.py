@@ -43,6 +43,10 @@ from moneybin.services.account_resolution_types import is_reserved_account_name
 from moneybin.services.account_service import INCLUDE_DECISION_MARKER
 from moneybin.services.categorization import CategorizationService
 from moneybin.services.profile_settings_service import ProfileSettingsService
+from moneybin.services.withheld_accounts import (
+    withheld_accounts,
+    withheld_recovery_actions,
+)
 from moneybin.sqlmesh_registry import model_presence
 from moneybin.staleness import (
     SECURITY_TYPE_STALENESS_DAYS,
@@ -202,9 +206,10 @@ def _publishable_account_id(account_id: str) -> str:
     Two separate problems, one helper, because both are properties of the same
     untrusted value and splitting them invites fixing one surface only:
 
-    1. **Disclosure.** An unresolved account's ``account_id`` is its
-       source-native key (a real OFX ``<ACCTID>``), so digit runs are masked
-       by ``mask_embedded_account_number``.
+    1. **Disclosure.** In a profile not refreshed since staging began requiring
+       an account link, an ``account_id`` can be a source-native key (a real OFX
+       ``<ACCTID>``), so digit runs are masked by
+       ``mask_embedded_account_number``.
     2. **Injection.** That key is imported-file content, and it is interpolated
        into a backtick-quoted ``moneybin accounts links run`` suggestion that
        reaches CLI stdout and the MCP response verbatim. A backtick would close
@@ -658,6 +663,7 @@ class DoctorService:
             *app_integrity,
             orphan_app_state,
             archive_intent,
+            self._run_withheld_accounts(),
             self._run_sync_completeness(),
             self._run_sync_health(),
             self._run_net_worth_unanchored_accounts(),
@@ -666,6 +672,23 @@ class DoctorService:
         ]
         invariants = [self._apply_recipe(r) for r in raw_invariants]
         return DoctorReport(invariants=invariants, transaction_count=transaction_count)
+
+    def _run_withheld_accounts(self) -> InvariantResult:
+        """Warn when imported accounts are left out because nothing links them."""
+        name = "withheld_accounts"
+        try:
+            held = withheld_accounts(self._db)
+        except duckdb.Error as exc:
+            return _query_failed(name, "imported account links", exc)
+        if not held:
+            return _passed(name)
+        return InvariantResult(
+            name=name,
+            status="warn",
+            detail=held.summary,
+            affected_ids=[],
+            recovery_actions=withheld_recovery_actions(held),
+        )
 
     def _run_sync_completeness(self) -> InvariantResult:
         from moneybin.services.sync_completeness import SyncCompletenessService
@@ -2768,12 +2791,9 @@ class DoctorService:
         # last four clears a tabular/plaid row's folded label on the same
         # account -- the ordinary shape of an `accounts links run` merge.
         #
-        # `account_id` is `COALESCE(links.account_id, a.account_id)` (mirrored
-        # in all three staging models) -- an unresolved account's source-native
-        # key, per .claude/rules/identifiers.md. Masked unconditionally before
-        # it leaves this method, the same way every other surface treats that
-        # field: never conditioned on what a particular value happens to look
-        # like.
+        # `account_id` is canonical (staging withholds an unlinked account).
+        # Still masked before it leaves this method: a profile not refreshed
+        # since staging stopped falling back holds source-native keys here.
         affected = [
             mask_embedded_account_number(str(account_id))
             for account_id, account_label, has_last_four in rows
@@ -4328,13 +4348,9 @@ class DoctorService:
                     for a, b, ratio in review_pairs
                 ]
                 # Masked for the same reason _run_dim_accounts_reserved_display_name
-                # masks: `core.dim_accounts.account_id` is
-                # COALESCE(links.account_id, a.account_id), so an account with no
-                # resolver link surfaces its source-native key — a real OFX
-                # <ACCTID> on that channel — and this check's whole subject is the
-                # account whose identity was never resolved, so unresolved is the
-                # expected case here, not the edge one. The detail reaches CLI
-                # stdout and the MCP response, neither of which masks it downstream.
+                # masks: a profile not refreshed since staging stopped falling
+                # back can hold an OFX <ACCTID> in core.dim_accounts.account_id,
+                # and neither CLI stdout nor the MCP response masks it downstream.
                 shown_pairs, pair_descriptions, overflow_note = (
                     _capped_pair_descriptions(oriented_review_pairs)
                 )

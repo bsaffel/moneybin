@@ -163,6 +163,8 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
         )
 
     actions.extend(refresh_rate_gap_hints(sync_result.refresh_steps))
+    if sync_result.refresh_steps is not None:
+        actions.extend(sync_result.refresh_steps.withheld.agent_hints)
     actions.extend(refresh_investment_hints(sync_result.refresh_steps))
 
     threshold = get_settings().categorization.assist_offer_threshold

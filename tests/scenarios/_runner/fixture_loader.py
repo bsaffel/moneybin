@@ -24,6 +24,7 @@ from moneybin.tables import (
     TABULAR_TRANSACTIONS,
     TRANSACTION_CATEGORIES,
 )
+from tests.moneybin.db_helpers import link_raw_accounts
 from tests.scenarios._runner.loader import FIXTURES_ROOT, FixtureSpec
 
 
@@ -52,6 +53,7 @@ def load_fixture_into_db(db: Database, spec: FixtureSpec) -> None:
             f"fixture loader does not support source_type={spec.source_type!r}"
         )
 
+    link_raw_accounts(db)
     if spec.categories:
         _seed_category_overrides(db, spec)
 

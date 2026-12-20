@@ -40,6 +40,7 @@ from moneybin.tables import (
     OFX_TRANSACTIONS,
     TABULAR_ACCOUNTS,
 )
+from tests.moneybin.db_helpers import link_raw_accounts
 from tests.scenarios._runner import Scenario, scenario_env
 
 pytestmark = [pytest.mark.scenarios, pytest.mark.slow]
@@ -174,6 +175,10 @@ def test_gsheet_cross_source_matching_with_ofx() -> None:
         _seed_tabular_account(db, account_id, account_name)
         _seed_ofx_account(db, account_id)
         _seed_ofx_rows(db, account_id, fixture["ofx"]["rows"])
+
+        # The seeded accounts stand in for imports. Connecting the sheet must
+        # write its own link, so this runs before it.
+        link_raw_accounts(db)
 
         # ── gsheet connect → loads 3 rows into raw.tabular_transactions ──
         sheets = TestSheetsClient()

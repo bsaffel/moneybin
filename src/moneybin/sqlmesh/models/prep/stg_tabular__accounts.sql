@@ -4,7 +4,7 @@ MODEL (
 );
 
 SELECT
-  COALESCE(links.account_id, a.account_id) AS account_id, /* canonical via the import-time resolver link; source-native only if unresolved */
+  links.account_id,
   a.account_id AS source_account_key,
   a.account_name,
   NULLIF(TRIM(a.account_label), '') AS account_label, /* already masked and stripped by the importer; dim_accounts names the account by it */
@@ -27,7 +27,7 @@ SELECT
   a.extracted_at,
   a.loaded_at
 FROM raw.tabular_accounts AS a
-LEFT JOIN app.account_links AS links
+JOIN app.account_links AS links
   ON links.status = 'accepted'
   AND links.ref_kind = 'source_native'
   AND links.source_type = a.source_type

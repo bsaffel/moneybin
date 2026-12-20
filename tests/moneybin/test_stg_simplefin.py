@@ -9,6 +9,7 @@ import pytest
 
 from moneybin.database import Database, sqlmesh_context
 from moneybin.extractors.simplefin.extractor import SimpleFINExtractor
+from tests.moneybin.db_helpers import link_raw_accounts
 from tests.moneybin.test_extractors.test_simplefin_extractor import load, source
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
@@ -33,6 +34,7 @@ def bind_account(
 
 
 def materialize(db: Database) -> None:
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 

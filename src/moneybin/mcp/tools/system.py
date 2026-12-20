@@ -173,6 +173,7 @@ def system_status() -> ResponseEnvelope[SystemStatusPayload]:
         actions.append(f"Run refresh_run to refresh derived tables ({cause})")
 
     actions.extend(_gsheet_action_hints(gsheet.needs_attention))
+    actions.extend(status.withheld.agent_hints)
 
     return build_envelope(
         data=status_adapters.overview_payload(status, gsheet, db_connections),

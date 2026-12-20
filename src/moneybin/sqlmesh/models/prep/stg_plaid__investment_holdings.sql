@@ -3,10 +3,8 @@ MODEL (
   kind VIEW
 );
 
-/* account_id follows the accounts precedent (COALESCE to source-native when
-   unresolved — every source account always has an accepted binding by the time
-   staging runs, per app_account_links.sql). security_id has no such fallback: it
-   resolves only through app.security_links (status = 'accepted'); unresolved
+/* account_id comes from the accepted app.account_links row; an unlinked account
+   has no row here. security_id resolves only through app.security_links (status = 'accepted'); unresolved
    yields NULL, never the provider id, so an unbound security can't masquerade as
    canonical in the dim_holdings reconciliation join (sync-plaid-investments.md).
    No extra dedup here — raw.plaid_investment_holdings' PK
@@ -15,7 +13,7 @@ MODEL (
    source_file) must both survive as separate rows for the newest-snapshot
    reconciliation join in core.dim_holdings. */
 SELECT
-  COALESCE(al.account_id, h.account_id) AS account_id,
+  al.account_id,
   h.account_id AS source_account_key,
   sl.security_id AS security_id,
   h.security_id AS source_security_key,
@@ -35,7 +33,7 @@ SELECT
   h.extracted_at,
   h.loaded_at
 FROM raw.plaid_investment_holdings AS h
-LEFT JOIN app.account_links AS al
+JOIN app.account_links AS al
   ON al.status = 'accepted'
   AND al.ref_kind = 'source_native'
   AND al.source_type = h.source_type

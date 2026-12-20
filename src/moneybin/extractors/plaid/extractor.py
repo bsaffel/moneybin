@@ -511,10 +511,9 @@ class PlaidExtractor:
 
         The investment arrays need the guard even though they stamp `source_origin`
         from their own `provider_item_id` (never this mapping): an account missing
-        from `sync_data.accounts` gets no `app.account_links` row, so staging's
-        `COALESCE(al.account_id, r.account_id)` falls back to the raw Plaid id and
-        `core.fct_investment_transactions` / `core.dim_holdings` carry an
-        `account_id` with no `core.dim_accounts` row.
+        from `sync_data.accounts` gets no `app.account_links` row, so staging
+        withholds its rows from `core.fct_investment_transactions` and
+        `core.dim_holdings`.
         """
         institutions = sync_data.metadata.institutions
         if len(institutions) == 1:

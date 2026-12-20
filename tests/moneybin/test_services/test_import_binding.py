@@ -1340,13 +1340,13 @@ def test_rekey_bare_proposals_repoints_to_moved_path(tmp_path: Path) -> None:
     """
     from moneybin.services.account_resolution_types import AccountProposal
     from moneybin.services.import_service import (
-        _bare_account_key,  # pyright: ignore[reportPrivateUsage]  # tested directly
+        bare_account_key,  # pyright: ignore[reportPrivateUsage]  # tested directly
         rekey_bare_proposals_for_path,
     )
 
     original = tmp_path / "statement.csv"
     original.write_text("Date,Amount\n2026-01-01,-5.00\n")
-    orig_key = _bare_account_key(original)
+    orig_key = bare_account_key(original)
     moved = tmp_path / "statement-1.csv"
     original.rename(moved)  # same bytes, new stem (the collision-suffix move)
 
@@ -1368,7 +1368,7 @@ def test_rekey_bare_proposals_repoints_to_moved_path(tmp_path: Path) -> None:
     ]
     rekey_bare_proposals_for_path(proposals, moved)
 
-    assert proposals[0]["source_account_key"] == _bare_account_key(moved)
+    assert proposals[0]["source_account_key"] == bare_account_key(moved)
     assert proposals[0]["source_account_key"] != orig_key  # stem changed
     assert proposals[0]["source_account_key"].startswith("statement-1-")
     assert proposals[1]["source_account_key"] == "wf-checking"  # untouched

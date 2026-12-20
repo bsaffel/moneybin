@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from moneybin.database import Database, sqlmesh_context
+from tests.moneybin.db_helpers import link_raw_accounts
 
 pytestmark = pytest.mark.integration
 
@@ -59,6 +60,7 @@ def test_transaction_currency_inherits_from_account_when_unknown(db: Database) -
     _set_account_currency(db, account_id="a_eur", currency_code="EUR")
     _insert_ofx_transaction(db, txn_id="t1", account_id="a_eur", currency_code=None)
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -79,6 +81,7 @@ def test_transaction_own_currency_wins_over_account_currency(db: Database) -> No
     _set_account_currency(db, account_id="a_usd", currency_code="USD")
     _insert_ofx_transaction(db, txn_id="t2", account_id="a_usd", currency_code="GBP")
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -110,6 +113,7 @@ def test_transaction_currency_falls_back_to_account_default_when_neither_known(
     # No app.account_settings row at all for this account.
     _insert_ofx_transaction(db, txn_id="t3", account_id="a_unknown", currency_code=None)
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -136,6 +140,7 @@ def test_cleared_account_currency_advances_transaction_freshness(
         db, txn_id="t-cleared", account_id="a_cleared", currency_code=None
     )
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -217,6 +222,7 @@ def test_two_banks_sharing_an_account_key_keep_their_own_currencies(
             ],
         )
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 

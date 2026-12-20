@@ -126,6 +126,7 @@ from moneybin.services.identity_confirmation import (
     identity_confirm_message,
 )
 from moneybin.services.mutation_context import current_operation_id
+from moneybin.services.withheld_accounts import withheld_accounts_or_none
 
 # Display order of each paged accounts view's immutable keyset.
 _ACCOUNT_LIST_KEY_DIRECTIONS: tuple[SortDirection, ...] = ("asc",)
@@ -169,9 +170,11 @@ def accounts(
         result = AccountService(db).list_accounts(
             include_archived=include_archived, type_filter=type_filter
         )
+        held = withheld_accounts_or_none(db)
     return build_envelope(
         data=result,
         actions=[
+            *held.agent_hints,
             "Use accounts_balances for current balances",
             "Use reports(report_id='core:spending_trend') to drill into spending",
         ],

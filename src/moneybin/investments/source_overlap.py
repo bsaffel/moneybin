@@ -43,7 +43,7 @@ def _scope_ctes() -> str:
     """The raw scope the detector and the evidence share, so they cannot disagree.
 
     ``plaid_resolved`` is one row per current Plaid trade or holdings row, on
-    the canonical account id when an accepted link resolves it.
+    the canonical account id; staging withholds an unlinked account, so does this.
     """
     return f"""
         manual_identity AS ({manual_identity_sql()}), current_receipts AS (
@@ -53,7 +53,7 @@ def _scope_ctes() -> str:
                 ORDER BY extracted_at DESC, ingestion_sequence DESC
             ) = 1
         ), plaid_resolved AS (
-            SELECT COALESCE(al.account_id, p.account_id) AS account_id,
+            SELECT al.account_id,
                    p.is_trade, p.trade_date
             FROM (
                 SELECT t.account_id, t.source_origin,
@@ -66,7 +66,7 @@ def _scope_ctes() -> str:
                        NULL::DATE AS trade_date, FALSE AS is_trade
                 FROM {PLAID_INVESTMENT_HOLDINGS.full_name} AS h
             ) AS p
-            LEFT JOIN {ACCOUNT_LINKS.full_name} AS al
+            JOIN {ACCOUNT_LINKS.full_name} AS al
               ON al.status = 'accepted' AND al.ref_kind = 'source_native'
               AND al.source_type = 'plaid' AND al.source_origin = p.source_origin
               AND al.ref_value = p.account_id
