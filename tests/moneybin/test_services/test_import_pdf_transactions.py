@@ -34,7 +34,12 @@ from moneybin.services.import_confirmation import (
     SignConventionProposal,
     confirmation_payload_dict,
 )
-from moneybin.services.import_service import ImportResult, ImportService
+from moneybin.services.import_service import (
+    ImportResult,
+    ImportService,
+    PDFNeedsExtractionError,
+    PDFNoTablesError,
+)
 from tests.import_helpers import import_answering_gate
 from tests.moneybin.db_helpers import create_core_tables
 from tests.moneybin.pdf_statement_fixtures import (
@@ -100,6 +105,20 @@ def _standard_doc(
     return _make_doc(
         text_lines=_standard_text_lines(opening, closing),
         tables=[_standard_table()],
+    )
+
+
+def _holdings_doc() -> PdfDocument:
+    """Not a statement: a table with no transactions in it, so it seeds."""
+    return _make_doc(
+        text_lines=["Example Index Fund  12", "Example Bond Fund  30"],
+        tables=[
+            PdfTable(
+                page=1,
+                header=["Holding", "Units"],
+                rows=[["Example Index Fund", "12"], ["Example Bond Fund", "30"]],
+            )
+        ],
     )
 
 
@@ -252,7 +271,7 @@ def test_pdf_seed_import_joins_outer_transaction_and_buffers_metrics(
 ) -> None:
     from moneybin.metrics.registry import PDF_IMPORT_TOTAL, PDF_SEED_ROWS_TOTAL
 
-    doc = _standard_doc(opening="1000.00", closing="9999.00")
+    doc = _holdings_doc()
     svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
     observations = MetricObservations()
     import_metric = PDF_IMPORT_TOTAL.labels(outcome="seed", rung="deterministic")
@@ -554,15 +573,15 @@ def test_pdf_replay_uses_saved_format(db: Database, tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 3: Replay reconciliation fail → seed fallback
+# Test 3: Replay reconciliation fail → the import fails and loads nothing
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.integration
-def test_pdf_replay_reconciliation_fail_falls_back_to_seed(
+def test_pdf_replay_reconciliation_fail_loads_and_seeds_nothing(
     db: Database, tmp_path: Path
 ) -> None:
-    """Saved recipe fails reconciliation → seed path taken; no tabular_transactions rows."""
+    """Saved recipe fails reconciliation → no seed and no tabular_transactions rows."""
     # Wrong balances: rows sum to 100 but delta is 8999
     doc = _standard_doc(opening="1000.00", closing="9999.00")
     _save_chase_format(db)
@@ -573,12 +592,11 @@ def test_pdf_replay_reconciliation_fail_falls_back_to_seed(
         "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
         return_value=doc,
     ):
-        result = import_answering_gate(svc, fake_pdf, refresh=False)
+        with pytest.raises(PDFNeedsExtractionError) as excinfo:
+            import_answering_gate(svc, fake_pdf, refresh=False)
 
-    assert result.file_type == "pdf"
-    # Seed path: details has seed_rows key
-    assert "seed_rows" in result.details
-    assert result.details["seed_rows"] > 0
+    assert excinfo.value.reason == "replay_reconciliation_failed"
+    assert _count(db, "SELECT COUNT(*) FROM raw.pdf_seeds") == 0
 
     # No tabular_transactions rows for this import
     txn_count = db.execute(
@@ -589,15 +607,15 @@ def test_pdf_replay_reconciliation_fail_falls_back_to_seed(
 
 
 # ---------------------------------------------------------------------------
-# Test 4: No transaction table → seed fallback, no format saved
+# Test 4: No transactions and no tables → unsupported, no format saved
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.integration
-def test_pdf_low_confidence_or_no_table_falls_back_to_seed(
+def test_pdf_without_transactions_or_tables_is_unsupported(
     db: Database, tmp_path: Path
 ) -> None:
-    """Doc with no transaction table → seed path; no format saved; zero tabular rows."""
+    """Nothing to load or store: fails; no format saved; zero tabular rows."""
     doc = _make_doc(
         text_lines=["Just a header page", "No transactions here"],
     )
@@ -608,9 +626,7 @@ def test_pdf_low_confidence_or_no_table_falls_back_to_seed(
         "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
         return_value=doc,
     ):
-        # No tables → write_pdf_seed gets called; but no selectable tables either.
-        # write_pdf_seed will produce 0 rows, which raises ValueError.
-        with pytest.raises(ValueError, match="No tables extracted"):
+        with pytest.raises(PDFNoTablesError):
             import_answering_gate(svc, fake_pdf, refresh=False)
 
     # No tabular_transactions rows

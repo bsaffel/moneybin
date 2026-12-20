@@ -29,7 +29,7 @@ Supported file types:
   - OFX/QFX/QBO: Bank and credit card statements
   - CSV/TSV/Excel: Bank transaction exports (Chase, Citi, etc.)
   - Parquet/Feather: Data warehouse exports
-  - PDF: Native-text bank statements (lands as queryable seed in raw.pdf_seeds)
+  - PDF: Native-text bank statements; other PDFs are stored as tables
 
 Per-file failures do not abort the batch. The refresh pipeline runs
 once at end of the batch by default; pass --no-refresh to defer.

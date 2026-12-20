@@ -403,7 +403,7 @@ def import_files_command(
       - OFX/QFX/QBO: Bank and credit card statements
       - CSV/TSV/Excel: Bank transaction exports (Chase, Citi, etc.)
       - Parquet/Feather: Data warehouse exports
-      - PDF: Native-text bank statements (lands as queryable seed in raw.pdf_seeds)
+      - PDF: Native-text bank statements; other PDFs are stored as tables
 
     Per-file failures do not abort the batch. The refresh pipeline runs
     once at end of the batch by default; pass --no-refresh to defer.
@@ -584,12 +584,14 @@ def import_files_command(
                             import_kwargs["_omitted_fields"] = frozenset(omit_field)
                         if confirm_sign:
                             import_kwargs["human_sign_confirmation"] = True
-                        try:
-                            from moneybin.services.import_service import (
-                                detect_import_file_type,
-                                read_tabular_import_source,
-                            )
+                        from moneybin.services.import_service import (
+                            PDFNeedsExtractionError,
+                            PDFNoTablesError,
+                            detect_import_file_type,
+                            read_tabular_import_source,
+                        )
 
+                        try:
                             if detect_import_file_type(file_paths[0]) == "tabular":
                                 review_source = read_tabular_import_source(
                                     file_paths[0],
@@ -601,7 +603,12 @@ def import_files_command(
                                 )
                                 import_kwargs["source_bytes"] = review_source
                             result = svc.import_file(**import_kwargs)
-                        except (ValueError, PermissionError) as file_exc:
+                        except (
+                            ValueError,
+                            PermissionError,
+                            PDFNeedsExtractionError,
+                            PDFNoTablesError,
+                        ) as file_exc:
                             # A failure attributable to THIS FILE is part of the
                             # import contract, not a command-level error: the batch
                             # path and the MCP tool both answer with counts plus a
@@ -3936,7 +3943,8 @@ def _preview_pdf(
     if not preview.deterministic:
         pairs.append((
             "Next",
-            "This statement would be stored as an unparsed seed rather than transactions.",
+            "This PDF does not look like a statement. Importing it would store its "
+            "tables as they are, not as transactions.",
         ))
     _confirm_receipt("PDF preview", pairs)
 

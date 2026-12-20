@@ -14,6 +14,7 @@ from tests.e2e.conftest import (
     make_workflow_env_fast,
     run_cli,
 )
+from tests.moneybin.pdf_statement_fixtures import write_holdings_pdf
 
 pytestmark = pytest.mark.e2e
 
@@ -281,7 +282,6 @@ _PDF_FIXTURE_DIR = (
     / "test_pdf"
     / "fixtures"
 )
-_PDF_FIXTURE = _PDF_FIXTURE_DIR / "simple_statement.pdf"
 _PDF_FIXTURE_CHASE = _PDF_FIXTURE_DIR / "chase_checking_simple.pdf"
 
 
@@ -289,18 +289,15 @@ class TestPDFImportPipeline:
     """Workflow 4a: profile create → db init → import PDF → query raw.pdf_seeds."""
 
     def test_pdf_import_lands_as_seed(
-        self, _mutating_profile_template: Path, e2e_home: Path
+        self, _mutating_profile_template: Path, e2e_home: Path, tmp_path: Path
     ) -> None:
-        if not _PDF_FIXTURE.exists():
-            pytest.skip(f"fixture missing: {_PDF_FIXTURE} (run _make_fixture.py)")
-
         env = make_workflow_env_fast(e2e_home, "wf-pdf", _mutating_profile_template)
 
-        # Import PDF — no transform needed; seed lands directly in raw.pdf_seeds
+        # Not a statement — no transform needed; seed lands directly in raw.pdf_seeds
         result = run_cli(
             "import",
             "files",
-            str(_PDF_FIXTURE),
+            str(write_holdings_pdf(tmp_path)),
             "--no-refresh",
             env=env,
         )

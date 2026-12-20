@@ -1,8 +1,12 @@
 """Routing state machine for PDF import (Task 9).
 
-Orchestrates the Phase 2a decision: should this PDF route to
-``raw.tabular_transactions`` (deterministic-extraction path) or
-``raw.pdf_seeds`` (Phase 1 fallback)?
+Orchestrates the Phase 2a decision: can this PDF route to
+``raw.tabular_transactions`` (deterministic-extraction path)?
+
+``outcome="seed"`` means only "no transactions route". The import service
+decides what follows: it stores a document that is not a statement in
+``raw.pdf_seeds`` and fails every unreadable statement (smart-import-recovery.md
+Requirement 2).
 
 State machine:
 
@@ -33,6 +37,7 @@ LLM extraction enters the loop.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
@@ -43,6 +48,8 @@ from pydantic import ValidationError
 from moneybin.database import Database
 from moneybin.extractors.account_identity import IncomingTransaction
 from moneybin.extractors.pdf.auto_derive import (
+    _ROW_SPLIT,  # pyright: ignore[reportPrivateUsage]  # same cell split as derivation
+    _is_transactional_header,  # pyright: ignore[reportPrivateUsage]  # one header rule
     credit_card_markers,
     derivation_failure_reason,
     derive_recipe,
@@ -455,6 +462,18 @@ def _compute_confidence(recipe: Recipe, rows: list[dict[str, Any]]) -> float:
 # ---------------------------------------------------------------------------
 
 
+def has_transaction_header(doc: PdfDocument) -> bool:
+    """True when *doc* prints a transaction header, with or without rows under it.
+
+    Reads the raw text too: the extractor drops a ruled table that has a header
+    and no rows, so such a header survives only in ``text_lines``.
+    """
+    return any(_is_transactional_header(table.header) for table in doc.tables) or any(
+        _is_transactional_header(re.split(_ROW_SPLIT, line.strip()))
+        for line in doc.text_lines
+    )
+
+
 def route_pdf_import(doc: PdfDocument, db: Database) -> RouteDecision:
     """Run the Phase 2a state machine and return a routing decision.
 
@@ -464,7 +483,8 @@ def route_pdf_import(doc: PdfDocument, db: Database) -> RouteDecision:
 
     Returns:
         A ``RouteDecision`` whose ``outcome`` is either ``"transactions"`` or
-        ``"seed"``.  On the ``"seed"`` path, ``reason`` explains why.
+        ``"seed"``.  On ``"seed"``, ``reason`` explains why; the caller decides
+        whether the document is stored or refused.
     """
     document_text = "\n".join(doc.text_lines)
 
@@ -501,8 +521,8 @@ def route_pdf_import(doc: PdfDocument, db: Database) -> RouteDecision:
     if recipe is not None and not recipe_polarity_fits(recipe, doc):
         # The fingerprint matched but the sign convention doesn't fit this
         # document — see recipe_polarity_fits. Fall through to auto-derive, whose
-        # own all-positive guard routes the document to seed / the bridge instead
-        # of importing every charge with its sign inverted.
+        # own all-positive guard refuses the document instead of importing every
+        # charge with its sign inverted.
         logger.warning(
             f"Saved recipe {saved_format.name!r} is negative_is_expense but this "
             f"document has no negative amounts — refusing to replay"
@@ -518,12 +538,10 @@ def route_pdf_import(doc: PdfDocument, db: Database) -> RouteDecision:
         # empty StatementMetadata (documented as forward-compatible unused).
         recipe = derive_recipe(doc, _EMPTY_METADATA)
         if recipe is None:
-            # derive_recipe collapses every failure into None, and reporting them
-            # all as "no_transaction_table" (excluded from bridge escalation)
-            # buried real statements in an opaque seed. Ask why it failed so the
-            # three outcomes route differently — not a statement (seed), a locale
-            # the executor can't replay (seed; the bridge provably can't help),
-            # or a statement the deterministic rung couldn't crack (bridge).
+            # derive_recipe collapses every failure into None. Ask why it failed
+            # so the three outcomes stay apart — not a statement, a locale the
+            # executor can't replay (the bridge provably can't help), or a
+            # statement the deterministic rung couldn't crack (bridge).
             return RouteDecision(
                 outcome="seed",
                 recipe=None,
@@ -653,7 +671,7 @@ def _attempt_self_heal(
 ) -> RouteDecision | None:
     """Re-derive a saved recipe that went stale; None if unrepairable.
 
-    ``replayed`` is the decision the saved recipe produced — a seed when it
+    ``replayed`` is the decision the saved recipe produced — unreadable when it
     stopped reconciling, or a perfectly reconciled ``transactions`` decision
     whose only defect is the account id. ``trigger`` names which of the two
     exposed the staleness; see ``_self_heal_trigger``.
@@ -661,8 +679,8 @@ def _attempt_self_heal(
     A persisted recipe is a frozen snapshot of the derivation logic that produced
     it, so a fix to auto_derive can never reach a format already in
     app.pdf_formats — the saved copy keeps mis-parsing forever and every future
-    statement of that layout seeds. This adds the missing rung to the existing
-    escalation ladder: replay → **re-derive** → seed.
+    statement of that layout fails. This adds the missing rung to the existing
+    escalation ladder: replay → **re-derive** → fail.
 
     Repair is deliberately narrow, because a recipe rewrite the user never sees
     is exactly the kind of magic that has to stay bounded:
@@ -683,14 +701,14 @@ def _attempt_self_heal(
       a flip is handed up via ``rederived_from_sign`` and held by
       ``ImportService._gate_pdf_sign_convention`` rather than applied here.
       Refusing outright (the first shape of this guard) was worse than it looked:
-      routing seeded, the gate ignores seed decisions, and so no ``--sign`` or
+      routing refused, the gate ignores refused decisions, and so no ``--sign`` or
       ``--confirm`` could ever authorize the repair — the statement became
       permanently unimportable.
 
     The fresh recipe earns its place by clearing the same ±1c reconciliation gate
     a first-contact recipe must clear — it is proven against this document, not
     assumed. Anything short of that returns None and the caller keeps
-    ``replayed`` — which means seeding when reconciliation was what failed, but
+    ``replayed`` — which means failing when reconciliation was what failed, but
     loading the statement under the known-bad account id when it wasn't.
     """
     # Reuses the replayed decision's markers: a pure function of doc, which has
@@ -699,13 +717,13 @@ def _attempt_self_heal(
     saved_recipe = replayed.recipe
 
     # What returning None actually does, which the trigger decides. A replay that
-    # failed reconciliation has no loadable decision, so declining seeds. One
+    # failed reconciliation has no loadable decision, so declining fails it. One
     # whose only defect was the account id already reconciled — declining leaves
     # the statement to load under the id the saved recipe read. Telling an
-    # operator "routing to seed" in that second case reports a problematic import
-    # as withheld when it landed. Names no id: account identifiers never log.
+    # operator "not loading" in that second case reports a problematic import as
+    # withheld when it landed. Names no id: account identifiers never log.
     declined = (
-        "routing to seed"
+        "not loading the statement"
         if replayed.outcome != "transactions"
         else "loading the statement under the account id the saved recipe read"
     )
@@ -892,12 +910,11 @@ def _run_recipe_pipeline(
         extracted = execute_recipe(recipe, document_text)
     except NotImplementedError:
         # Recipe declares a number_format the executor can't handle yet
-        # (e.g. european, swiss_french). Route to seed instead of failing
-        # the whole import — the PDF can still land as a seed for later
-        # reprocessing once the executor adds that locale.
+        # (e.g. european, swiss_french). Report it as its own reason: no recipe
+        # could run, so the bridge can't help either.
         logger.warning(
             f"execute_recipe: unsupported number_format "
-            f"{recipe.number_format!r} — routing to seed"
+            f"{recipe.number_format!r} — not loading the statement"
         )
         return RouteDecision(
             outcome="seed",
@@ -1065,8 +1082,8 @@ def _run_recipe_pipeline(
         # forbids logging financial values; the reason code suffices.
         _format_name = matched_format_name or "unknown"
         # States the failure, not the outcome: route_pdf_import re-derives before
-        # deciding, so a "falling back to seed" claim here is contradicted by the
-        # very next log line whenever the repair succeeds.
+        # deciding, so a "not loaded" claim here is contradicted by the very next
+        # log line whenever the repair succeeds.
         logger.warning(
             f"Replay recipe for format {_format_name!r} failed reconciliation "
             f"(reason={recon.reason}) — attempting re-derivation"

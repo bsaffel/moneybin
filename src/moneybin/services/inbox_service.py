@@ -39,6 +39,7 @@ from moneybin.services.account_resolution_types import AccountProposalDict
 from moneybin.services.import_service import (
     ImportService,
     PDFNeedsExtractionError,
+    PDFNoTablesError,
     channel_honors_account_name,
     honors_account_name,
     rekey_bare_proposals_for_path,
@@ -855,12 +856,15 @@ class InboxService:
     @staticmethod
     def _classify_error(error: Exception) -> tuple[str, str]:
         """Map an exception to (error_code, stage)."""
+        # The PDF errors first: no generic branch below may claim them.
+        if isinstance(error, PDFNeedsExtractionError):
+            return ("needs_extraction", "extract")
+        if isinstance(error, PDFNoTablesError):
+            return (error.code, "extract")
         if isinstance(error, FileNotFoundError):
             return ("file_not_found", "open_file")
         if isinstance(error, PermissionError):
             return ("permission_error", "open_file")
-        if isinstance(error, PDFNeedsExtractionError):
-            return ("needs_extraction", "extract")
         if isinstance(error, ValueError):
             msg = str(error)
             for needle, code, stage in _VALUE_ERROR_PATTERNS:
@@ -879,8 +883,8 @@ class InboxService:
     def _suggestion_for(error_code: str, error: Exception) -> str | None:
         """User-facing hint for known error codes.
 
-        Permission failures are the one code whose fix depends on the
-        exception, not just the code: a mode denial (EACCES) clears with
+        Permission and PDF failures are the codes whose fix depends on the
+        exception, not just the code. A mode denial (EACCES) clears with
         chmod/chown, while a macOS privacy denial (EPERM under a protected
         root) never does. Delegating to ``permission_advice`` keeps the sidecar
         from confidently prescribing chmod for a denial chmod cannot fix.
@@ -889,6 +893,9 @@ class InboxService:
         silently get no permission suggestion at all rather than a wrong one,
         and that regression would be invisible in the sidecar.
         """
+        if isinstance(error, PDFNeedsExtractionError | PDFNoTablesError):
+            # The error knows whether AI help could read this file.
+            return error.hint
         if error_code == "permission_error" and isinstance(error, PermissionError):
             # None, not cwd: cwd is not the path that failed, and guessing from
             # it could aim Full-Disk-Access advice at an unrelated EPERM.
@@ -898,13 +905,6 @@ class InboxService:
         return {
             "unsupported_file_type": (
                 "Convert to OFX/QFX, CSV, TSV, XLSX, Parquet, or PDF."
-            ),
-            "needs_extraction": (
-                "Ask an AI agent connected to MoneyBin to import this file, or "
-                "run 'moneybin import preview <file>' to start assisted "
-                "extraction. Either way, sharing its text needs your consent. "
-                "To keep only its raw tables, with nothing shared, run "
-                "'moneybin import files <file>'."
             ),
             "empty_file": "File contained no data rows; remove or replace.",
             "schema_mismatch": (
