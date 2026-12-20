@@ -13,14 +13,22 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+import polars as pl
 import pytest
 
 from moneybin.database import get_database
+from moneybin.extractors.pdf.auto_derive import derive_recipe
+from moneybin.extractors.pdf.fingerprint import compute_fingerprint
+from moneybin.extractors.pdf.ir import PdfDocument, PdfTable
+from moneybin.extractors.pdf.metadata import capture_metadata
+from moneybin.extractors.tabular.transforms import transform_dataframe
 from moneybin.mcp.tools.sql import sql_query
 from moneybin.protocol.envelope import ResponseEnvelope
+from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
 
 
 def _run(sql: str) -> ResponseEnvelope[Any]:
@@ -266,3 +274,145 @@ def test_metadata_query_truncation_sets_has_more(
     assert env.error is None, f"Unexpected error: {env.error}"
     assert env.summary.returned_count == 1
     assert env.summary.has_more is True
+
+
+_SOURCE_KEY = "110000000:000123456789"
+_ACCOUNT_NUMBER = "000123456789"
+# No digit run reaches the 8-digit floor, so only the column class can mask it.
+_DASHED_SOURCE_KEY = "1234-5678-9012"
+
+
+def _assert_whole_masked(sql: str, *, absent: str = _ACCOUNT_NUMBER) -> None:
+    env = _run(sql)
+    assert env.error is None
+    assert env.summary.sensitivity == "critical"
+    assert [list(row.values()) for row in env.data] == [["*****"]]
+    assert absent not in env.to_json()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "snapshot_json",
+        "snapshot_json->>'$.data.accounts[0].source_account_key'",
+        "json_extract_string(snapshot_json, '$.data.accounts[0].source_account_key')",
+        "CAST(snapshot_json AS VARCHAR)",
+    ],
+)
+@pytest.mark.parametrize("source_key", [_SOURCE_KEY, _DASHED_SOURCE_KEY])
+def test_import_preview_snapshot_masked(
+    mcp_db: object, expression: str, source_key: str
+) -> None:
+    """A preview snapshot nests source account keys that SQL sees only as text."""
+    issued_at = datetime(2026, 1, 2, tzinfo=UTC)
+    snapshot = {"data": {"accounts": [{"source_account_key": source_key}]}}
+    with get_database(read_only=False) as db:
+        repo = ImportPreviewsRepo(db)
+        preview_id = repo.issue(
+            file_path="/example/statement.csv",
+            file_sha256="a" * 64,
+            file_size_bytes=1,
+            channel="tabular",
+            source_bytes=b"x",
+            snapshot=snapshot,
+            issued_at=issued_at,
+            expires_at=issued_at + timedelta(minutes=5),
+            actor="test",
+        )
+        stored = repo.get(preview_id)
+    # Confirmation replays the stored snapshot, so only the read is masked.
+    assert stored is not None
+    assert stored["snapshot_json"] == snapshot
+
+    _assert_whole_masked(
+        f"SELECT {expression} AS value FROM app.import_previews",  # noqa: S608  # test literals
+        absent=source_key.split(":")[-1],
+    )
+
+
+@pytest.mark.integration
+def test_import_rejection_details_masked(mcp_db: object) -> None:
+    """A rejection reason quotes the unparseable cell, which can be an account key."""
+    result = transform_dataframe(
+        df=pl.DataFrame({
+            "Date": ["2026-01-02", _SOURCE_KEY],
+            "Description": ["COFFEE SHOP", "Account"],
+            "Amount": ["1.00", _SOURCE_KEY],
+        }),
+        field_mapping={
+            "transaction_date": "Date",
+            "description": "Description",
+            "amount": "Amount",
+        },
+        date_format="%Y-%m-%d",
+        sign_convention="negative_is_expense",
+        number_format="us",
+        account_id="acct_example",
+        source_file="statement.csv",
+        source_type="csv",
+        source_origin="example",
+        import_id="import_example",
+    )
+    details = json.dumps([
+        {"row_number": str(r.row_number), "reason": r.reason}
+        for r in result.rejection_details
+    ])
+    assert _SOURCE_KEY in details
+    with get_database(read_only=False) as db:
+        db.execute(
+            """
+            INSERT INTO app.import_log
+                (import_id, source_file, source_type, source_origin,
+                 account_names, status, rejection_details)
+            VALUES ('import_example', 'statement.csv', 'csv', 'example',
+                    '[]', 'partial', ?)
+            """,
+            [details],
+        )
+
+    _assert_whole_masked("SELECT rejection_details FROM app.import_log")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("column", ["layout_fingerprint", "extraction_recipe"])
+def test_pdf_format_document_text_masked(mcp_db: object, column: str) -> None:
+    """Fingerprint headers and recipe anchors are verbatim statement text."""
+    summary = PdfDocument(
+        source_file="statement.pdf",
+        tables=[
+            PdfTable(
+                page=1,
+                header=["Account Number", _ACCOUNT_NUMBER],
+                rows=[["Opening Balance", "1.00"]],
+            )
+        ],
+    )
+    fingerprint = json.dumps(compute_fingerprint(summary))
+    lines = [
+        "Date of",
+        f"Transaction   Account {_ACCOUNT_NUMBER}   $ Amount",
+        "01/05/2026   COFFEE SHOP   25.00",
+        "01/09/2026   BOOKSTORE   -40.00",
+    ]
+    derived = derive_recipe(
+        PdfDocument(source_file="statement.pdf", text_lines=lines),
+        capture_metadata("\n".join(lines)),
+    )
+    assert derived is not None
+    recipe = derived.model_dump_json()
+    assert _ACCOUNT_NUMBER in fingerprint
+    assert _ACCOUNT_NUMBER in recipe
+    with get_database(read_only=False) as db:
+        db.execute(
+            """
+            INSERT INTO app.pdf_formats
+                (name, institution_name, document_kind, layout_fingerprint,
+                 front_end, extraction_recipe, routing, number_format, source)
+            VALUES ('example_format', 'Example Bank', 'statement', ?,
+                    'pdfplumber', ?, 'transactions', 'us', 'detected')
+            """,
+            [fingerprint, recipe],
+        )
+
+    _assert_whole_masked(f"SELECT {column} FROM app.pdf_formats")  # noqa: S608  # test literal
