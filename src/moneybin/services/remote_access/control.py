@@ -169,13 +169,18 @@ def _peer_uid(peer: socket.socket) -> int:
     raise LocalControlError("Local control peer cannot be verified.")
 
 
+def require_local_peer(peer: socket.socket) -> None:
+    """Require a Unix stream connected to this effective user."""
+    if _peer_uid(peer) != os.geteuid():
+        raise LocalControlError("Local control peer cannot be verified.")
+
+
 def _verify_peer(writer: asyncio.StreamWriter) -> None:
     transport_socket = writer.get_extra_info("socket")
     if transport_socket is None:
         raise LocalControlError("Local control peer cannot be verified.")
     with socket.socket(fileno=os.dup(transport_socket.fileno())) as peer:
-        if _peer_uid(peer) != os.geteuid():
-            raise LocalControlError("Local control peer cannot be verified.")
+        require_local_peer(peer)
 
 
 def _unique_object(pairs: list[tuple[str, JsonValue]]) -> dict[str, JsonValue]:
