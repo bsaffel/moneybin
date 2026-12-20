@@ -2072,6 +2072,11 @@ def _render_sign_convention_prompt(
             recorded = row.get("as_recorded", "")
             label = f"{desc}: " if desc else ""
             typer.echo(f"     {label}{printed} → {recorded}")
+    if proposed.positive_row_count is not None:
+        typer.echo(
+            f"\n   Rows on statement: {proposed.positive_row_count} positive, "
+            f"{proposed.negative_row_count} negative"
+        )
     typer.echo("\n   To proceed:")
     for line in _sign_recovery_commands(
         file_path_str,
@@ -3869,6 +3874,12 @@ def _preview_pdf(
                             "sign_prior_convention": payload["sign_prior_convention"],
                             "sign_evidence": payload["sign_evidence"],
                             "sign_sample_rows": payload["sign_sample_rows"],
+                            "sign_positive_row_count": payload[
+                                "sign_positive_row_count"
+                            ],
+                            "sign_negative_row_count": payload[
+                                "sign_negative_row_count"
+                            ],
                         },
                         actions=_sign_recovery_commands(
                             str(source),

@@ -31,6 +31,7 @@ from moneybin.repositories.pdf_formats_repo import PdfFormatsRepo
 from moneybin.services.import_confirmation import (
     ImportConfirmationRequiredError,
     SignConventionProposal,
+    confirmation_payload_dict,
 )
 from moneybin.services.import_service import ImportResult, ImportService
 from tests.import_helpers import import_answering_gate
@@ -38,6 +39,7 @@ from tests.moneybin.db_helpers import create_core_tables
 from tests.moneybin.pdf_statement_fixtures import (
     write_card_statement_pdf,
     write_checking_statement_pdf,
+    write_credits_first_card_statement_pdf,
 )
 
 # ---------------------------------------------------------------------------
@@ -1758,6 +1760,28 @@ def test_card_statement_import_requires_confirmation(
     assert outcome.confidence.tier == "medium"
 
     assert _row_count(db) == 0
+
+
+@pytest.mark.integration
+def test_sign_preview_shows_both_polarities_when_credits_print_first(
+    db: Database, tmp_path: Path
+) -> None:
+    """A preview of leading credits alone would make a correct proposal look wrong."""
+    pdf = write_credits_first_card_statement_pdf(tmp_path)
+
+    with pytest.raises(ImportConfirmationRequiredError) as exc:
+        import_answering_gate(ImportService(db), pdf, refresh=False)
+
+    outcome = exc.value.outcome
+    assert outcome.reason == "sign_convention"
+    payload = confirmation_payload_dict(outcome)
+    rows = cast(list[dict[str, str]], payload["sign_sample_rows"])
+    printed = [Decimal(row["as_printed"]) for row in rows]
+    assert any(amount > 0 for amount in printed)
+    assert any(amount < 0 for amount in printed)
+    assert any(row["description"] == "PAYMENT THANK YOU" for row in rows)
+    assert payload["sign_positive_row_count"] == 2
+    assert payload["sign_negative_row_count"] == 4
 
 
 @pytest.mark.integration

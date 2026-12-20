@@ -785,6 +785,8 @@ def _import_preview_pdf(
                     "sign_prior_convention": payload["sign_prior_convention"],
                     "sign_evidence": payload["sign_evidence"],
                     "sign_sample_rows": payload["sign_sample_rows"],
+                    "sign_positive_row_count": payload["sign_positive_row_count"],
+                    "sign_negative_row_count": payload["sign_negative_row_count"],
                 },
                 actions=_sign_confirm_actions(
                     str(path),
@@ -1917,6 +1919,13 @@ def _sign_confirmation_message(payload: dict[str, Any], *, source: str) -> str:
         if sample_rows
         else "\n"
     )
+    positive = payload.get("sign_positive_row_count")
+    if positive is not None:
+        negative = payload.get("sign_negative_row_count")
+        samples = (
+            f"Statement rows: {positive} printed positive, "
+            f"{negative} printed negative.\n{samples}"
+        )
     prior = payload.get("sign_prior_convention")
     proposed = payload.get("sign_convention")
     if prior:
@@ -2469,6 +2478,8 @@ async def import_confirm_coarse(
                     "sign_prior_convention",
                     "sign_evidence",
                     "sign_sample_rows",
+                    "sign_positive_row_count",
+                    "sign_negative_row_count",
                 ):
                     wire.pop(sign_key, None)
                 return cast(

@@ -131,6 +131,10 @@ class SignConventionProposal:
     #: with one, the flip can run either direction and the question is instead
     #: "keep the old convention or take the new one?".
     prior_sign_convention: str | None = None
+    #: Rows printed positive and negative across the whole statement, not just
+    #: the sample. None when the channel has no parsed amounts to count.
+    positive_row_count: int | None = None
+    negative_row_count: int | None = None
 
 
 #: What each sign convention does to the ledger, in the user's terms. Lives here
@@ -380,7 +384,8 @@ def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object
     ``BridgePayload`` proposal; ``ai_assistance`` (content-free: file digest,
     routing reason, request kind) from an ``AIAssistanceRequired`` proposal;
     ``sign_convention``/``sign_prior_convention``/
-    ``sign_evidence``/``sign_sample_rows`` from a ``SignConventionProposal``;
+    ``sign_evidence``/``sign_sample_rows``/``sign_positive_row_count``/
+    ``sign_negative_row_count`` from a ``SignConventionProposal``;
     the unused fields are empty/None for the channel.
 
     Every surface that renders a sign decision — the CLI prompt and recovery
@@ -399,6 +404,8 @@ def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object
     sign_prior_convention: str | None = None
     sign_evidence: list[str] = []
     sign_sample_rows: list[dict[str, str]] = []
+    sign_positive_row_count: int | None = None
+    sign_negative_row_count: int | None = None
     ai_assistance: dict[str, str] | None = None
     if isinstance(proposed, ProposedMapping):
         proposed_mapping = dict(proposed.field_mapping)
@@ -408,6 +415,8 @@ def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object
         sign_prior_convention = proposed.prior_sign_convention
         sign_evidence = list(proposed.evidence)
         sign_sample_rows = [dict(r) for r in proposed.sample_rows]
+        sign_positive_row_count = proposed.positive_row_count
+        sign_negative_row_count = proposed.negative_row_count
     elif isinstance(proposed, AIAssistanceRequired):
         ai_assistance = {
             "file_sha256": proposed.file_sha256,
@@ -433,6 +442,8 @@ def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object
         "sign_prior_convention": sign_prior_convention,
         "sign_evidence": sign_evidence,
         "sign_sample_rows": sign_sample_rows,
+        "sign_positive_row_count": sign_positive_row_count,
+        "sign_negative_row_count": sign_negative_row_count,
         "account_proposals": list(outcome.account_proposals),
         # Allowlisted to date/amount/description cells only: this dict feeds
         # both the CLI recovery renderer and MCP's confirmation_required

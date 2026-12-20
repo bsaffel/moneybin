@@ -278,6 +278,8 @@ $ moneybin import files checking.csv --account-name "Everyday Checking" --output
     "sign_prior_convention": null,
     "sign_evidence": [],
     "sign_sample_rows": [],
+    "sign_positive_row_count": null,
+    "sign_negative_row_count": null,
     "account_proposals": [],
     "header_position_ambiguous_rows": []
   }

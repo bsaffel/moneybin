@@ -260,6 +260,46 @@ def write_holdings_pdf(tmp_path: Path) -> Path:
     return dest
 
 
+_CREDITS_FIRST_ROWS = (
+    ("01/03/2024", "MERCHANDISE RETURN", "-40.00"),
+    ("01/04/2024", "REWARD CREDIT", "-10.00"),
+    ("01/06/2024", "STATEMENT CREDIT", "-25.00"),
+    ("01/08/2024", "PAYMENT THANK YOU", "-50.00"),
+    ("01/10/2024", "THIMBLE AND OAK CAFE", "150.00"),
+    ("01/12/2024", "LANTERN HARDWARE", "75.00"),
+)
+
+
+def write_credits_first_card_statement_pdf(tmp_path: Path) -> Path:
+    """A card statement that prints every credit before its first charge."""
+    lines = [
+        (72.0, 740.0, "Fernhollow Example Cooperative"),
+        (72.0, 724.0, "Account Number: 1234"),
+        (72.0, 708.0, "Statement Period: 01/01/2024 to 01/31/2024"),
+        (72.0, 692.0, "Beginning Balance: $0.00"),
+        (72.0, 676.0, "Ending Balance: $100.00"),
+        (72.0, 660.0, "Minimum Payment Due: $25.00"),
+        (72.0, 644.0, "Credit Limit: $10,000"),
+    ]
+    rows = (("Date", "Description", "Amount"), *_CREDITS_FIRST_ROWS)
+    for index, row in enumerate(rows):
+        y = 600.0 - 16 * index
+        lines.extend(
+            (x, y, text) for x, text in zip((74.0, 170.0, 362.0), row, strict=True)
+        )
+    rule_ys = tuple(612 - 16 * i for i in range(len(rows) + 1))
+    lines.append((
+        72.0,
+        float(rule_ys[-1] - 20),
+        f"Total Transactions: {len(rows) - 1}",
+    ))
+    dest = tmp_path / "credits_first_card.pdf"
+    dest.write_bytes(
+        _minimal_pdf(tuple(lines), rule_xs=(72, 168, 360, 456), rule_ys=rule_ys)
+    )
+    return dest
+
+
 _EUROPEAN_LINES: tuple[tuple[float, float, str], ...] = (
     (72, 740, "Fernhollow Example Cooperative"),
     (72, 616, "Date"),
