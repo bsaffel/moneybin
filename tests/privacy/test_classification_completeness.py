@@ -143,8 +143,8 @@ _REVIEWED_READABLE_JSON = {
         "rule_conflicts_repo.py, pdf_formats_repo.py: change reason."
     ),
     ("app", "gsheet_connections", "skip_trailing_patterns"): (
-        "connectors/gsheet/adapters/transactions.py passes an empty list; the "
-        "column holds regexes for trailing junk rows."
+        "connection_service.py writes the detector's trailing-row regexes, "
+        "or nothing; the column holds no sheet content."
     ),
     ("app", "match_decisions", "match_signals"): (
         "matching/engine.py: date distance, similarity and keyword scores, and "
