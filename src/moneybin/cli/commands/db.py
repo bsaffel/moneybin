@@ -43,6 +43,7 @@ from moneybin.cli.utils import (
     get_terminal_policy,
 )
 from moneybin.crypto_constants import ENCRYPTION_KEY_BYTES, KEY_NAME, SALT_NAME
+from moneybin.errors import exception_origin
 from moneybin.progress import ProgressEvent
 from moneybin.protocol.envelope import build_envelope
 
@@ -1175,7 +1176,13 @@ def db_key_rotate(
                     Exception
                 ) as e:  # duckdb raises untyped errors on ATTACH/COPY failure
                     scrub_key_material(e, old_key, new_key)
-                    logger.error(format_cli_failure(f"Key rotation failed: {e}"))
+                    # The copy error can quote row values, and this line is logged.
+                    logger.error(
+                        format_cli_failure(
+                            f"Key rotation failed: {type(e).__name__} "
+                            f"at {exception_origin(e.__cause__ or e)}"
+                        )
+                    )
                     rotated_path.unlink(missing_ok=True)
                     raise typer.Exit(1) from e
                 finally:

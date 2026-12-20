@@ -18,6 +18,7 @@ import duckdb
 
 from moneybin import sqlmesh_registry
 from moneybin.database import Database, sqlmesh_context
+from moneybin.errors import exception_origin
 from moneybin.metrics.registry import SQLMESH_RUN_DURATION_SECONDS
 from moneybin.seeds import refresh_views
 from moneybin.services.matching_service import MatchingService
@@ -382,7 +383,7 @@ class TransformService:
         self, *, actor: str = "system", reconcile_membership: bool = False
     ) -> StageOutcome:
         """Bootstrap comparison inputs and plan before any membership reconciliation."""
-        from moneybin.errors import classify_user_error, exception_origin
+        from moneybin.errors import classify_user_error
         from moneybin.services.investment_matching_service import (
             InvestmentMatchingService,
         )
@@ -518,15 +519,11 @@ class TransformService:
             except Exception as e:  # surface SQLMesh failure as structured result
                 elapsed = time.monotonic() - t0
                 error_type = type(e).__name__
-                # Envelope carries only the type name (str(e) can embed file
-                # paths / SQL fragments and may cross to a cloud LLM). The local
-                # log carries the full message + traceback so the failure is
-                # diagnosable via `moneybin logs` — SanitizedLogFormatter masks
-                # PII patterns there. Coherent with the match/categorize steps
-                # in refresh.py, which already log {exc} + exc_info.
+                # Neither envelope nor log carries str(e): it can embed paths,
+                # SQL fragments and values the formatter does not mask.
                 logger.warning(
-                    f"Transforms failed after {elapsed:.2f}s: {error_type}: {e}",
-                    exc_info=True,
+                    f"Transforms failed after {elapsed:.2f}s: "
+                    f"{error_type} at {exception_origin(e.__cause__ or e)}"
                 )
                 return ApplyResult(
                     applied=False, duration_seconds=elapsed, error=error_type
@@ -601,8 +598,7 @@ class TransformService:
                 error_type = type(e).__name__
                 logger.warning(
                     f"Transform restatement failed after {elapsed:.2f}s: "
-                    f"{error_type}: {e}",
-                    exc_info=True,
+                    f"{error_type} at {exception_origin(e.__cause__ or e)}"
                 )
                 return ApplyResult(
                     applied=False, duration_seconds=elapsed, error=error_type

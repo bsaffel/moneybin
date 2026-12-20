@@ -19,7 +19,7 @@ import typer
 from moneybin import error_codes
 from moneybin.cli.output import OutputFormat, derive_cli_actor, emit_json_error
 from moneybin.config import set_current_profile
-from moneybin.errors import UserError, classify_user_error
+from moneybin.errors import UserError, classify_user_error, exception_origin
 from moneybin.observability import setup_observability
 from moneybin.services.mutation_context import operation
 from moneybin.utils.user_config import ensure_default_profile, get_default_profile
@@ -516,7 +516,13 @@ def sqlmesh_command(
                 # this path doesn't quietly reacquire the retired pattern.
                 typer.echo(format_cli_hint(user_error.hint), err=True)
         else:
-            logger.error(format_cli_failure(f"{label} failed: {e}"))
+            # The engine message can quote row values, and this line is logged.
+            logger.error(
+                format_cli_failure(
+                    f"{label} failed: {type(e).__name__} "
+                    f"at {exception_origin(e.__cause__ or e)}"
+                )
+            )
         raise typer.Exit(1) from e
 
 
