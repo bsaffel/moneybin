@@ -3,7 +3,7 @@
 Pure function: ``derive_recipe(doc, metadata) -> Recipe | None``.
 
 Returns None when the document does not contain a recognisable transaction
-table or when format detection is ambiguous — both signal "route to seed"
+table or when format detection is ambiguous — both signal "no recipe"
 rather than "auto-derived recipe applies."
 
 Round-trip contract

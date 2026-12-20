@@ -4739,7 +4739,8 @@ class ImportService:
           ``UserError``, as ``_import_pdf`` does. Nothing leaves.
         - Any other statement it could not read: raises
           ``PDFNeedsExtractionError``, as ``_import_pdf`` does.
-        - Not a statement: returns ``PdfPreviewResult(deterministic=False, ...)``.
+        - Not a statement: returns ``PdfPreviewResult(deterministic=False, ...)``,
+          or raises ``PDFNoTablesError`` when it has no table to store.
         - Auto-derived credit-card statement: raises
           ``ImportConfirmationRequiredError`` carrying a
           ``SignConventionProposal`` — the same gate ``_import_pdf`` applies, so
@@ -4792,6 +4793,8 @@ class ImportService:
 
         if _is_unreadable_statement(doc, decision):
             raise PDFNeedsExtractionError(decision.reason)
+        if not doc.tables:
+            raise PDFNoTablesError()
 
         # Not a statement: an import would store its tables.
         return PdfPreviewResult(

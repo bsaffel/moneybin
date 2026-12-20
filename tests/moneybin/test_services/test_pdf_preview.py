@@ -829,7 +829,10 @@ def test_pdf_preview_returned_fingerprint_headers_are_redacted(
         PdfDocument(
             source_file="stub.pdf",
             text_lines=["Account Number: 3141 5926 5358", "Date Description Amount"],
-            tables=[],
+            # A document that is not a statement still needs a table to preview.
+            tables=[
+                PdfTable(page=1, header=["Symbol", "Shares"], rows=[["ABC", "10"]])
+            ],
         )
     )
     decision = _decision(outcome=outcome, reason=reason, confidence=0.9)

@@ -35,6 +35,7 @@ from moneybin.services.import_service import (
     _BRIDGE_ELIGIBLE_REASONS,  # pyright: ignore[reportPrivateUsage]  # the set under test
     ImportService,
     PDFNeedsExtractionError,
+    PDFNoTablesError,
 )
 from moneybin.services.inbox_service import InboxService
 from tests.moneybin.pdf_disclosure_helpers import make_inbox_settings, use_mcp_host
@@ -258,6 +259,33 @@ def test_preview_refuses_what_import_refuses_and_logs_nothing(
         ImportService(db).pdf_preview(write_pdf(tmp_path))
 
     assert db.execute("SELECT COUNT(*) FROM app.import_log").fetchone() == (0,)
+
+
+def test_preview_refuses_a_text_pdf_with_no_tables_as_import_does(
+    db: Database, tmp_path: Path
+) -> None:
+    with pytest.raises(PDFNoTablesError) as excinfo:
+        ImportService(db).pdf_preview(write_plain_text_pdf(tmp_path))
+
+    assert excinfo.value.code == error_codes.IMPORT_PDF_NO_TABLES
+    assert db.execute("SELECT COUNT(*) FROM app.import_log").fetchone() == (0,)
+
+
+async def test_ai_help_request_never_offers_a_seed_fallback(
+    consent_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    use_mcp_host(monkeypatch, None)
+
+    env = await import_files_coarse(
+        paths=[str(write_debit_credit_statement_pdf(tmp_path))], refresh=False
+    )
+    body = json.loads(env.to_json())
+
+    assert "consent_request" in body["data"]
+    actions = " ".join(body["actions"])
+    assert "seed" not in actions
+    assert "moneybin import files" not in actions
 
 
 def test_preview_still_describes_a_document_that_is_not_a_statement(

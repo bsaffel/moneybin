@@ -9,7 +9,7 @@ values directly against statement-reported totals before any downstream
 sign flip.
 
 Consumed by Task 9's routing orchestration: pass + high confidence → route
-to raw.tabular_transactions; otherwise → seed fallback.
+to raw.tabular_transactions; otherwise the statement is not loaded.
 """
 
 from __future__ import annotations
@@ -129,7 +129,7 @@ def _sum_pre_normalization(
     None for split-column layouts so no Phase 2a code path constructs a
     ``split_debit_credit`` recipe today, but a manually-stored recipe for
     a credit card statement would silently reconcile to the negation of
-    expected (always outside the 1¢ tolerance) and route to seed. Phase 2b
+    expected (always outside the 1¢ tolerance) and fail to load. Phase 2b
     will need to either split the sign convention into bank vs. card
     variants or add a per-recipe ``statement_type`` discriminator.
 
