@@ -769,6 +769,7 @@ class InboxService:
         sign_prior_convention: str | None = None
         sign_evidence: list[str] = []
         sign_sample_rows: list[dict[str, str]] = []
+        sign_row_counts: tuple[int | None, int | None] = (None, None)
         if isinstance(outcome_obj.proposed, ProposedMapping):
             proposed_mapping = dict(outcome_obj.proposed.field_mapping)
             unmapped_columns = list(outcome_obj.proposed.unmapped_columns)
@@ -777,6 +778,10 @@ class InboxService:
             sign_prior_convention = outcome_obj.proposed.prior_sign_convention
             sign_evidence = list(outcome_obj.proposed.evidence)
             sign_sample_rows = [dict(r) for r in outcome_obj.proposed.sample_rows]
+            sign_row_counts = (
+                outcome_obj.proposed.positive_row_count,
+                outcome_obj.proposed.negative_row_count,
+            )
 
         # move_to_outcome may have appended a collision suffix, changing the stem
         # after the proposal's bare content-key was built from the original name.
@@ -818,6 +823,8 @@ class InboxService:
             sign_prior_convention=sign_prior_convention,
             sign_evidence=sign_evidence,
             sign_sample_rows=sign_sample_rows,
+            sign_positive_row_count=sign_row_counts[0],
+            sign_negative_row_count=sign_row_counts[1],
             error_message=outcome_obj.error_message,
             header_position_ambiguous_rows=disputed_fields,
         )
@@ -951,6 +958,8 @@ class InboxService:
         sign_prior_convention: str | None = None,
         sign_evidence: list[str] | None = None,
         sign_sample_rows: list[dict[str, str]] | None = None,
+        sign_positive_row_count: int | None = None,
+        sign_negative_row_count: int | None = None,
         error_message: str = "",
         header_position_ambiguous_rows: list[dict[str, str]] | None = None,
     ) -> Path:
@@ -988,7 +997,8 @@ class InboxService:
         (``import files <path> --confirm`` if it IS a card / ``--sign
         negative_is_expense`` if it is NOT) and carries the matched-disclosure
         evidence (``sign_evidence``) plus the printed-vs-recorded rows
-        (``sign_sample_rows``) so the flip is visible before anyone ratifies it.
+        (``sign_sample_rows``, with the statement's per-polarity row counts) so
+        the flip is visible before anyone ratifies it.
         Mirrors the MCP ``_sign_confirm_actions`` treatment.
         """
         from moneybin.privacy.payloads.imports import (
@@ -1021,6 +1031,8 @@ class InboxService:
                 "sign_prior_convention": sign_prior_convention,
                 "sign_evidence": list(sign_evidence or []),
                 "sign_sample_rows": [dict(r) for r in (sign_sample_rows or [])],
+                "sign_positive_row_count": sign_positive_row_count,
+                "sign_negative_row_count": sign_negative_row_count,
                 "actions": _sign_sidecar_actions(
                     moved_path,
                     proposed_sign=sign_convention,

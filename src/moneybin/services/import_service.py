@@ -42,7 +42,7 @@ from moneybin.extractors.account_identity import (
 )
 from moneybin.extractors.confidence import Confidence
 from moneybin.extractors.institution_resolution import resolve_institution_tabular
-from moneybin.extractors.pdf.confidence import sign_sample_rows
+from moneybin.extractors.pdf.confidence import sign_row_counts, sign_sample_rows
 from moneybin.extractors.pdf.fingerprint import pdf_alias, pdf_format_name
 from moneybin.extractors.pdf.identity import (
     PdfAccountIdentity,
@@ -5154,6 +5154,7 @@ class ImportService:
                 observations=observations,
                 disposition="rollback",
             )
+            positive_rows, negative_rows = sign_row_counts(decision.rows)
             raise ImportConfirmationRequiredError(
                 ConfirmationRequired(
                     channel="pdf",
@@ -5162,6 +5163,8 @@ class ImportService:
                         sign_convention=recipe.sign_convention,
                         evidence=decision.card_markers,
                         sample_rows=sign_sample_rows(decision.rows),
+                        positive_row_count=positive_rows,
+                        negative_row_count=negative_rows,
                         # Without this every surface renders the first-contact
                         # card framing, which is backwards for an
                         # income → expense repair: it would describe --confirm
@@ -5209,6 +5212,7 @@ class ImportService:
             observations=observations,
             disposition="rollback",
         )
+        positive_rows, negative_rows = sign_row_counts(decision.rows)
         raise ImportConfirmationRequiredError(
             ConfirmationRequired(
                 channel="pdf",
@@ -5217,6 +5221,8 @@ class ImportService:
                     sign_convention="negative_is_income",
                     evidence=decision.card_markers,
                     sample_rows=sign_sample_rows(decision.rows),
+                    positive_row_count=positive_rows,
+                    negative_row_count=negative_rows,
                 ),
                 reason="sign_convention",
                 # A deterministic PDF has no bridge recipe to re-run, so the CLI
