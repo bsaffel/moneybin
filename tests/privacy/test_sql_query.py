@@ -1917,7 +1917,7 @@ def test_deep_cte_chain_masks_routing_number(
 _MASKING_BYPASS_QUERIES = {
     "columns-regex": "SELECT COLUMNS('routing.*') FROM core.dim_accounts",
     "columns-all": "SELECT COLUMNS('.*') FROM core.dim_accounts",
-    "columns-lambda": "SELECT COLUMNS(c -> c LIKE 'routing%') FROM core.dim_accounts",
+    "columns-lambda": "SELECT COLUMNS(lambda c: c LIKE 'routing%') FROM core.dim_accounts",
     "columns-in-cte": (
         "WITH w AS (SELECT COLUMNS('.*') FROM core.dim_accounts) SELECT * FROM w"
     ),

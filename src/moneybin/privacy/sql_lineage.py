@@ -1330,7 +1330,7 @@ def _scope_of_column(
 # literal-expression branch of ``_resolve_projection`` and be answered
 # AGGREGATE (LOW) with full confidence:
 #
-#   * ``exp.Columns`` — DuckDB's ``COLUMNS('regex')`` / ``COLUMNS(c -> …)``.
+#   * ``exp.Columns`` — DuckDB's ``COLUMNS('regex')`` / ``COLUMNS(lambda c: …)``.
 #     Parses as an opaque call over a string literal or lambda; sqlglot models
 #     the ARGUMENT, never the columns it selects. ``COLUMNS('.*') FROM
 #     core.dim_accounts`` expands to all 19 columns at runtime.

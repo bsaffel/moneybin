@@ -382,7 +382,7 @@ The `sql_query` MCP tool accepts arbitrary read-only SQL, so its output columns 
 | `col IS NULL` / `col IS NOT NULL` inside a condition slot — the `FILTER (WHERE …)` predicate, a `CASE`/`IF` branch condition, or a simple-`CASE` operand — where `col` resolves to a **base catalog column** and no `PIVOT` / `UNPIVOT` is in its scope | `AGGREGATE` (LOW) — one bit per row, capped except on an outer join's optional side (see "Null tests inside a condition" below) |
 | Multi-column expression (`CONCAT`, `+`, `\|\|`) | `max(tier)` over all referenced columns; highest-tier class |
 | Literal-only (`'hi'`, `1`) | `AGGREGATE` (LOW) |
-| `COLUMNS('regex')`, `COLUMNS(c -> …)` | Conservative fallback — sqlglot models the argument, never the columns DuckDB expands it to |
+| `COLUMNS('regex')`, `COLUMNS(lambda c: …)` | Conservative fallback — sqlglot models the argument, never the columns DuckDB expands it to |
 | `*` that survived `qualify()` (a `PIVOT` / `UNPIVOT` / `SUMMARIZE` source) | Conservative fallback — the output columns are computed at execution time and are not in the catalog |
 | Any column read through a `PIVOT` / `UNPIVOT` source, or through a column-list alias (`AS d(a, b)`) | Conservative fallback — a generated or positionally renamed column can answer to a catalog name while holding another value (see "A qualifier resolves against the catalog only where a catalog table binds it") |
 | Whole-row pseudo-column (`SELECT dim_accounts FROM core.dim_accounts`), `UNNEST` of one | Conservative fallback — the projection names no column but returns all of them |
