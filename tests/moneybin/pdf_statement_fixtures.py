@@ -210,6 +210,56 @@ def write_canary_statement_pdf(tmp_path: Path) -> Path:
     return dest
 
 
+_DEBIT_CREDIT_LINES: tuple[tuple[float, float, str], ...] = (
+    (72, 740, "Fernhollow Example Cooperative"),
+    (72, 616, "Date"),
+    (168, 616, "Description"),
+    (320, 616, "Withdrawals"),
+    (440, 616, "Deposits"),
+    (72, 600, "01/02/2024"),
+    (168, 600, "THIMBLE AND OAK CAFE"),
+    (320, 600, "4.50"),
+    (72, 584, "01/05/2024"),
+    (168, 584, "PAYROLL DEPOSIT"),
+    (440, 584, "2000.00"),
+)
+
+
+def write_debit_credit_statement_pdf(tmp_path: Path) -> Path:
+    """Split debit/credit columns: transaction-shaped, deterministically underivable."""
+    dest = tmp_path / "debit_credit_statement.pdf"
+    dest.write_bytes(
+        _minimal_pdf(
+            _DEBIT_CREDIT_LINES,
+            rule_xs=(66, 162, 314, 434, 540),
+            rule_ys=(628, 612, 596, 580),
+        )
+    )
+    return dest
+
+
+_HOLDINGS_LINES: tuple[tuple[float, float, str], ...] = (
+    (72, 740, "Fernhollow Example Cooperative"),
+    (72, 616, "Holding"),
+    (320, 616, "Units"),
+    (72, 600, "Example Index Fund"),
+    (320, 600, "12"),
+    (72, 584, "Example Bond Fund"),
+    (320, 584, "30"),
+)
+
+
+def write_holdings_pdf(tmp_path: Path) -> Path:
+    """A table with no transactions in it, so it belongs in a seed."""
+    dest = tmp_path / "holdings.pdf"
+    dest.write_bytes(
+        _minimal_pdf(
+            _HOLDINGS_LINES, rule_xs=(66, 314, 434), rule_ys=(628, 612, 596, 580)
+        )
+    )
+    return dest
+
+
 def write_scanned_statement_pdf(tmp_path: Path) -> Path:
     """A PDF with no text layer, as a scanned statement presents."""
     dest = tmp_path / "scanned_statement.pdf"

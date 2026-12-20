@@ -38,6 +38,7 @@ from moneybin.metrics.registry import (
 from moneybin.services.account_resolution_types import AccountProposalDict
 from moneybin.services.import_service import (
     ImportService,
+    PDFNeedsExtractionError,
     channel_honors_account_name,
     honors_account_name,
     rekey_bare_proposals_for_path,
@@ -535,11 +536,9 @@ class InboxService:
         # layouts to the recoverable pending bucket.
         #
         # PDF is the exception: the bridge needs a *live* agent to actively
-        # extract the document, which a background drain doesn't have. So a
-        # bridge-eligible PDF here keeps the Phase 2a seed fallback
-        # (actor_kind=human) rather than escalating to a pending bucket nothing
-        # can fulfill. Routing inbox-discovered bridge PDFs to failed/ with a
-        # "needs extraction" sidecar (Req 18) is deferred follow-up work.
+        # extract the document, which a background drain doesn't have. So PDFs
+        # stay actor_kind=human, and unattended=True below sends a
+        # bridge-eligible one to failed/ with a needs-extraction sidecar.
         actor_kind: Literal["human", "agent"] = (
             "human" if src.suffix.lower() == ".pdf" else "agent"
         )
@@ -570,6 +569,7 @@ class InboxService:
                 refresh=False,
                 account_name=hint,
                 actor_kind=actor_kind,
+                unattended=True,
             )
         except ImportConfirmationRequiredError as e:
             self._handle_pending(
@@ -641,6 +641,11 @@ class InboxService:
         error_class = type(error).__name__
         message = str(error)[:_SIDECAR_MESSAGE_MAX]
         suggestion = self._suggestion_for(error_code, error)
+        extra: dict[str, object] = (
+            {"route_reason": error.reason}
+            if isinstance(error, PDFNeedsExtractionError)
+            else {}
+        )
         log_line = f"Inbox import failed: {rel_filename} → {error_code} ({error_class})"
 
         def _base_entry() -> dict[str, object]:
@@ -650,6 +655,7 @@ class InboxService:
                 "stage": stage,
                 "error_class": error_class,
                 "message": message,
+                **extra,
             }
             if suggestion is not None:
                 entry["suggestion"] = suggestion
@@ -680,6 +686,7 @@ class InboxService:
             stage=stage,
             message=message,
             suggestion=suggestion,
+            extra=extra,
         )
         entry = _base_entry()
         entry["moved_to"] = str(moved.relative_to(self.root))
@@ -845,6 +852,8 @@ class InboxService:
             return ("file_not_found", "open_file")
         if isinstance(error, PermissionError):
             return ("permission_error", "open_file")
+        if isinstance(error, PDFNeedsExtractionError):
+            return ("needs_extraction", "extract")
         if isinstance(error, ValueError):
             msg = str(error)
             for needle, code, stage in _VALUE_ERROR_PATTERNS:
@@ -882,6 +891,11 @@ class InboxService:
         return {
             "unsupported_file_type": (
                 "Convert to OFX/QFX, CSV, TSV, XLSX, Parquet, or PDF."
+            ),
+            "needs_extraction": (
+                "Ask an AI agent connected to MoneyBin to import this file, or "
+                "run 'moneybin import preview <file>' to start assisted "
+                "extraction. Either way, sharing its text needs your consent."
             ),
             "empty_file": "File contained no data rows; remove or replace.",
             "schema_mismatch": (
