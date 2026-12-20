@@ -31,9 +31,7 @@ from pydantic import BaseModel, SecretStr
 from pydantic_core import PydanticUndefined
 from pydantic_settings import BaseSettings
 from rich.text import Text
-from typer._click import Command, Context, Parameter
-from typer._click.types import FloatRange, IntRange
-from typer._types import TyperChoice
+from typer._click import Command, Context
 from typer.core import TyperArgument, TyperGroup, TyperOption
 
 from moneybin.mcp.surface import first_sentence
@@ -158,36 +156,34 @@ def _option_names(option: TyperOption) -> str:
     return names
 
 
-def _param_type(param: Parameter) -> str:
-    kind = param.type
+def _param_type(param: TyperOption | TyperArgument) -> str:
+    desc = param.type_descriptor
     if isinstance(param, TyperOption) and param.is_flag:
         return "flag"
     if isinstance(param, TyperOption) and param.count:
         return "count"
-    if isinstance(kind, TyperChoice):
-        rendered = "one of " + ", ".join(_code(choice) for choice in kind.choices)
-    elif isinstance(kind, (IntRange, FloatRange)):
-        base = "int" if isinstance(kind, IntRange) else "float"
+    annotation = (
+        typing.get_args(desc.annotation)[0] if desc.is_list else desc.annotation
+    )
+    name = getattr(annotation, "__name__", str(annotation))
+    if desc.choices is not None:
+        rendered = "one of " + ", ".join(
+            _code(str(getattr(choice, "value", choice))) for choice in desc.choices
+        )
+    elif desc.is_ranged:
+        info = desc.parameter_info
         bounds = []
-        if kind.min is not None:
-            bounds.append(f"≥ {kind.min}")
-        if kind.max is not None:
-            bounds.append(f"≤ {kind.max}")
-        rendered = base + (f" ({', '.join(bounds)})" if bounds else "")
+        if info.min is not None:
+            bounds.append(f"≥ {info.min}")
+        if info.max is not None:
+            bounds.append(f"≤ {info.max}")
+        rendered = name + (f" ({', '.join(bounds)})" if bounds else "")
+    elif desc.is_file:
+        rendered = "file"
+    elif desc.is_path:
+        rendered = "path"
     else:
-        rendered = {
-            "text": "text",
-            "str": "text",
-            "integer": "int",
-            "int": "int",
-            "float": "float",
-            "boolean": "bool",
-            "path": "path",
-            "file": "file",
-            "filename": "file",
-            "datetime": "datetime",
-            "uuid": "uuid",
-        }.get(kind.name, kind.name)
+        rendered = {"str": "text", "UUID": "uuid", "Path": "path"}.get(name, name)
     if param.nargs not in (1, None) or getattr(param, "multiple", False):
         rendered += ", repeatable"
     return rendered
@@ -295,7 +291,7 @@ def _command_section(
     if arguments:
         rows = [
             [
-                _code(argument.make_metavar(ctx)),
+                _code(argument._rich_display_name()),  # pyright: ignore[reportPrivateUsage]  # what --help prints
                 _param_type(argument),
                 "yes" if argument.required else "no",
                 _help_prose(getattr(argument, "help", None)),
