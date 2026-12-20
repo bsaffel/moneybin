@@ -5,7 +5,34 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from moneybin.database import DatabaseKeyError
+from moneybin.database import (
+    Database,
+    DatabaseKeyError,
+    _pin_cursor_to_moneybin,  # pyright: ignore[reportPrivateUsage]  # production cursor setup
+    _release_sqlmesh_cursor,  # pyright: ignore[reportPrivateUsage]  # keep the fixture connection open
+)
+from moneybin.sqlmesh_adapter import MoneyBinDuckDBEngineAdapter
+
+
+def test_stage_dataframe_after_pending_result(db: Database) -> None:
+    """SQLMesh switches from execute to relation SQL when staging a DataFrame."""
+    import pandas as pd  # SQLMesh's DuckDB adapter takes pandas DataFrames.
+    from sqlglot import exp
+
+    adapter = MoneyBinDuckDBEngineAdapter(
+        lambda: db.conn, default_catalog="moneybin", cursor_init=_pin_cursor_to_moneybin
+    )
+    try:
+        adapter.cursor.execute("SELECT * FROM range(10)")
+        assert adapter.cursor.fetchone() == (0,)
+        adapter.ctas(  # pyright: ignore[reportUnknownMemberType]  # optional Spark types in SQLMesh
+            "app.stage_probe",
+            pd.DataFrame({"id": [42]}),
+            {"id": exp.DataType.build("INT")},
+        )
+        assert db.execute("SELECT id FROM app.stage_probe").fetchall() == [(42,)]
+    finally:
+        _release_sqlmesh_cursor(adapter)
 
 
 class TestSQLMeshContext:

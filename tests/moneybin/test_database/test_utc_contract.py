@@ -9,7 +9,6 @@ from unittest.mock import MagicMock
 
 import duckdb
 import pytest
-from sqlmesh.core.engine_adapter.duckdb import DuckDBEngineAdapter
 
 from moneybin import DISTRIBUTION_NAME
 from moneybin.database import (
@@ -17,6 +16,7 @@ from moneybin.database import (
     _pin_cursor_to_moneybin,  # pyright: ignore[reportPrivateUsage]  # adapter boundary
 )
 from moneybin.errors import classify_user_error
+from moneybin.sqlmesh_adapter import MoneyBinDuckDBEngineAdapter
 
 
 @pytest.mark.parametrize(
@@ -97,7 +97,7 @@ def test_utc_connection_and_sqlmesh_cursor_preserve_instants(
             assert db.execute(
                 "SELECT created_at, epoch_us(created_at) FROM app.transaction_notes"
             ).fetchone() == (instant, 1762061400123456)
-            adapter = DuckDBEngineAdapter(
+            adapter = MoneyBinDuckDBEngineAdapter(
                 lambda: db.conn,
                 default_catalog="moneybin",
                 cursor_init=_pin_cursor_to_moneybin,
