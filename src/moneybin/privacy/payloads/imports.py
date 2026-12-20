@@ -777,8 +777,8 @@ class ImportPdfFormatDetail:
     times_used: Annotated[int, DataClass.AGGREGATE]
     last_used_at: Annotated[str | None, DataClass.TIMESTAMP_OBSERVABILITY]
     source: Annotated[str | None, DataClass.TXN_TYPE]
-    # The derived layout program — column anchors and row rules, no cell values.
-    extraction_recipe: Annotated[dict[str, Any] | None, DataClass.DESCRIPTION]
+    # Anchors are verbatim statement lines and can carry an account number.
+    extraction_recipe: Annotated[dict[str, Any] | None, DataClass.COMPOSITE_IDENTIFIER]
     type: Annotated[Literal["pdf"], DataClass.TXN_TYPE] = "pdf"
 
 

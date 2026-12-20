@@ -405,6 +405,25 @@ class TestMigrationRunnerApplyAll:
         assert result.applied_count == 0
         assert result.failed is False
 
+    def test_failure_log_omits_engine_error_text(
+        self, db: Database, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A failed migration logs its name and error type, not the engine's text."""
+        (tmp_path / "V001__bad.sql").write_text(
+            "SELECT CAST('SYNTHETIC MERCHANT ZQ7X' AS INTEGER);"
+        )
+        runner = MigrationRunner(db, migrations_dir=tmp_path)
+
+        with caplog.at_level("DEBUG"):
+            result = runner.apply_all()
+            result.log_failure()
+
+        # The terminal report of `db migrate apply` still shows the reason.
+        assert "ZQ7X" in (result.error_message or "")
+        assert "SYNTHETIC MERCHANT" not in caplog.text
+        assert "ZQ7X" not in caplog.text
+        assert "Migration V001__bad.sql failed: ConversionException at" in caplog.text
+
 
 class TestMigrationRunnerDrift:
     """MigrationRunner.check_drift() detects modified migration files."""

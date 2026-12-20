@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Literal, cast, get_args
 import yaml
 from pydantic import BaseModel
 
+from moneybin.errors import exception_origin
 from moneybin.tables import TABULAR_FORMATS
 
 if TYPE_CHECKING:
@@ -373,8 +374,12 @@ def load_formats_from_db(db: Database) -> dict[str, TabularFormat]:
                 last_used_at=str(last_used_at) if last_used_at is not None else None,
             )
             formats[fmt.name] = fmt
-        except (ValueError, TypeError):
-            logger.warning(f"Skipping malformed DB format row: {name!r}", exc_info=True)
+        except (ValueError, TypeError) as e:
+            # A validation error quotes the row, which may hold header cells.
+            logger.warning(
+                f"Skipping malformed DB format row: {name!r}: "
+                f"{type(e).__name__} at {exception_origin(e)}"
+            )
 
     logger.debug(f"Loaded {len(formats)} format(s) from DB")
     return formats

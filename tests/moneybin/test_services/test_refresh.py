@@ -32,6 +32,7 @@ from moneybin.orchestration.refresh import (
     # The step's own branches are the subject of the last section in this file.
     # Only two of them are swallows; a step that ran and crashed reports an
     # error `refresh()` carries out to the caller.
+    _run_gsheet_step,  # pyright: ignore[reportPrivateUsage]
     _run_identity_step,  # pyright: ignore[reportPrivateUsage]
     _run_rates_step,  # pyright: ignore[reportPrivateUsage]
     refresh,
@@ -1835,3 +1836,29 @@ def test_refresh_lists_stages_in_canonical_pipeline_order(
         "identity",
         "rates",
     ]
+
+
+def test_gsheet_step_logs_omit_engine_error_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Engine errors quote row values; only the type and origin are logged."""
+    caplog.set_level(logging.DEBUG, logger="moneybin.orchestration.refresh")
+
+    with (
+        patch("moneybin.secrets.SecretStore"),
+        patch("moneybin.config.get_settings"),
+        patch(
+            "moneybin.connectors.gsheet.pull_service.GSheetPullService",
+            side_effect=duckdb.ConversionException("bad 'SYNTHETIC CAFE ZQ7X'"),
+        ),
+        patch(
+            "moneybin.repositories.gsheet_connections_repo.GSheetConnectionsRepo"
+        ) as repo,
+    ):
+        repo.return_value.list_healthy.return_value = []
+        assert _run_gsheet_step(MagicMock(spec=Database)) == []
+
+    assert "ConversionException" in caplog.text
+    assert "SYNTHETIC CAFE" not in caplog.text
+    assert "ZQ7X" not in caplog.text
+    assert "Traceback" not in caplog.text

@@ -4738,8 +4738,8 @@ def formats_show(
         # error envelope and the text ❌/💡 pair, so the two branches cannot
         # drift and the JSON failure gets the audit row every other one gets.
         # `ImportPdfFormatDetail` of the two payloads this command can return:
-        # both classify `medium`, and it is the superset by one class, so a
-        # not-found row that names neither over-declares rather than under-.
+        # it is the stricter tier, so a not-found row that names neither
+        # over-declares rather than under-.
         with handle_cli_errors(
             cli_actor="import_formats_show", payload_type=ImportPdfFormatDetail
         ):
