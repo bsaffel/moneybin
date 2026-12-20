@@ -1848,9 +1848,16 @@ def test_card_statement_import_requires_confirmation(
 
 @pytest.mark.integration
 def test_sign_preview_shows_both_polarities_when_credits_print_first(
-    db: Database, tmp_path: Path
+    db: Database, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A preview of leading credits alone would make a correct proposal look wrong."""
+    from moneybin.cli.commands.import_cmd import (
+        _render_sign_convention_prompt,  # pyright: ignore[reportPrivateUsage]
+    )
+    from moneybin.mcp.tools.import_tools import (
+        _sign_confirmation_message,  # pyright: ignore[reportPrivateUsage]
+    )
+
     pdf = write_credits_first_card_statement_pdf(tmp_path)
 
     with pytest.raises(ImportConfirmationRequiredError) as exc:
@@ -1866,6 +1873,12 @@ def test_sign_preview_shows_both_polarities_when_credits_print_first(
     assert any(row["description"] == "PAYMENT THANK YOU" for row in rows)
     assert payload["sign_positive_row_count"] == 2
     assert payload["sign_negative_row_count"] == 4
+    message = _sign_confirmation_message(payload, source="PDF statement")
+    assert "2 printed positive, 4 printed negative" in message
+    proposed = outcome.proposed
+    assert isinstance(proposed, SignConventionProposal)
+    _render_sign_convention_prompt(proposed, str(pdf), channel="pdf")
+    assert "Rows on statement: 2 positive, 4 negative" in capsys.readouterr().out
 
 
 @pytest.mark.integration

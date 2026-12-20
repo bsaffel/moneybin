@@ -82,11 +82,18 @@ def sign_sample_rows(
     ]
 
 
-def sign_row_counts(rows: list[dict[str, Any]]) -> tuple[int, int]:
-    """Count the rows printed positive and negative; a zero amount is neither."""
+def sign_row_counts(
+    rows: list[dict[str, Any]],
+) -> tuple[int, int] | tuple[None, None]:
+    """Count the rows printed positive and negative; a zero amount is neither.
+
+    Unknown, not zero, when no row carries an `amount` (split debit/credit).
+    """
     amounts = [
         Decimal(str(row["amount"])) for row in rows if row.get("amount") is not None
     ]
+    if not amounts:
+        return (None, None)
     return (
         sum(amount > 0 for amount in amounts),
         sum(amount < 0 for amount in amounts),

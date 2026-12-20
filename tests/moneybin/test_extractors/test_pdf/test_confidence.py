@@ -7,6 +7,7 @@ import pytest
 from moneybin.extractors.pdf.confidence import (
     is_high_confidence,
     score,
+    sign_row_counts,
     sign_sample_rows,
 )
 
@@ -22,6 +23,12 @@ def test_sign_samples_reach_a_charge_printed_after_the_credits() -> None:
 
 def test_sign_samples_of_a_single_polarity_are_the_leading_rows() -> None:
     assert _printed(["1.00", "2.00", "3.00", "4.00"]) == ["1.00", "2.00", "3.00"]
+
+
+def test_sign_row_counts_are_unknown_for_rows_without_an_amount() -> None:
+    rows = [{"description": "ITEM", "debit_amount": "1.00", "credit_amount": None}]
+
+    assert sign_row_counts(rows) == (None, None)
 
 
 def test_full_required_full_important_is_one() -> None:
