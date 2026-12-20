@@ -113,8 +113,14 @@ def test_utc_connection_and_sqlmesh_cursor_preserve_instants(
                 "moneybin",
             )
             for handle in (db.conn, cursor):
+                refusal = (
+                    "requires the extension httpfs to be loaded"
+                    if read_only
+                    else "disabled by configuration"
+                )
                 with pytest.raises(
-                    duckdb.PermissionException, match="disabled by configuration"
+                    duckdb.Error if read_only else duckdb.PermissionException,
+                    match=refusal,
                 ):
                     handle.execute(
                         "SELECT * FROM read_csv('https://example.com/synthetic.csv')"

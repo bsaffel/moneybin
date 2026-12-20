@@ -1915,7 +1915,7 @@ requires-dist = [
     { name = "argon2-cffi", specifier = ">=25.1.0" },
     { name = "certifi", specifier = ">=2026.11.20" },
     { name = "cryptography", specifier = ">=50.0.1" },
-    { name = "duckdb", specifier = ">=1.5.5" },
+    { name = "duckdb", specifier = ">=2.0.1" },
     { name = "fastexcel", specifier = ">=0.21.0" },
     { name = "fastmcp", specifier = ">=4.1.6,<5" },
     { name = "google-api-python-client", specifier = ">=2.200.0" },

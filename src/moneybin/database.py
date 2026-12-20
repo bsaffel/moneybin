@@ -208,6 +208,10 @@ def _seal_connection(conn: duckdb.DuckDBPyConnection, *, writable: bool) -> None
     """
     # SQLMesh duplicate cursors inherit instance defaults, not session SETs.
     conn.execute("SET GLOBAL TimeZone='UTC'")
+    # Optional-table probes must survive catalog errors inside a transaction.
+    conn.execute(
+        "SET default_transaction_invalidation_policy='SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'"
+    )
 
     for stmt in _EXTENSION_LOCKDOWN_SQL:
         conn.execute(stmt)
@@ -559,7 +563,7 @@ def _attach_encrypted(
     """
     try:
         conn.execute(sql)
-    except duckdb.BinderException as e:
+    except (duckdb.BinderException, duckdb.ResourceInUseException) as e:
         scrub_key_material(e, encryption_key)
         if "Unique file handle conflict" not in str(e):
             raise
@@ -1007,7 +1011,8 @@ class Database:
                 DuckDBConnectionConfig,
             )
             from sqlmesh.core.console import NoopConsole, set_console
-            from sqlmesh.core.engine_adapter.duckdb import DuckDBEngineAdapter
+
+            from moneybin.sqlmesh_adapter import MoneyBinDuckDBEngineAdapter
         except ImportError:
             logger.debug("sqlmesh not installed, skipping migrate")
             return True
@@ -1021,7 +1026,7 @@ class Database:
         # Note: _data_file_to_adapter is a class-level dict — not thread-safe
         # for concurrent init with the same db_path. Acceptable for single-user.
         adapter_key = str(self._db_path)
-        adapter: DuckDBEngineAdapter | None = None
+        adapter: MoneyBinDuckDBEngineAdapter | None = None
         try:
             conn = self._conn
             if conn is None:
@@ -1032,7 +1037,7 @@ class Database:
             # catalog. Without it, ctx.migrate() below writes _versions/_snapshots
             # to the throwaway memory.sqlmesh.* catalog, which evaporates at
             # process exit — the migration silently no-ops while reporting success.
-            adapter = DuckDBEngineAdapter(
+            adapter = MoneyBinDuckDBEngineAdapter(
                 lambda: conn,
                 default_catalog=_DATABASE_ALIAS,
                 register_comments=True,
@@ -1249,6 +1254,7 @@ class Database:
         try:
             yield view
         finally:
+            self.conn.complete()
             self.conn.unregister(view)
 
     @property
@@ -1919,7 +1925,8 @@ def sqlmesh_context(
         DuckDBConnectionConfig,
     )
     from sqlmesh.core.console import NoopConsole, set_console
-    from sqlmesh.core.engine_adapter.duckdb import DuckDBEngineAdapter
+
+    from moneybin.sqlmesh_adapter import MoneyBinDuckDBEngineAdapter
 
     # SQLMesh's rich-based TerminalConsole writes plan/progress directly to
     # stdout, bypassing stdlib logging. Swap in NoopConsole so import/transform
@@ -1970,12 +1977,12 @@ def sqlmesh_context(
         )
 
     cache_key = str(db_path)
-    adapter: DuckDBEngineAdapter | None = None
+    adapter: MoneyBinDuckDBEngineAdapter | None = None
     try:
         # _pin_cursor_to_moneybin (module-level) routes SQLMesh's state writes to
         # the persistent moneybin.sqlmesh.* catalog instead of the throwaway
         # memory.sqlmesh.* — see its docstring.
-        adapter = DuckDBEngineAdapter(
+        adapter = MoneyBinDuckDBEngineAdapter(
             lambda: conn,
             default_catalog=_DATABASE_ALIAS,
             register_comments=True,

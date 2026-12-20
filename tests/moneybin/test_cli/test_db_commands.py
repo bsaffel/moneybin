@@ -1813,7 +1813,7 @@ class TestDbInfoCommand:
             return result
 
         mock_db.execute.side_effect = execute_side_effect
-        mock_db.sql.return_value.fetchone.return_value = ("v1.2.3",)
+        mock_db.sql.return_value.fetchall.return_value = [("v1.2.3",)]
         mocker.patch("moneybin.database.Database", return_value=mock_db)
 
         result = runner.invoke(app, ["info"])
@@ -1861,7 +1861,7 @@ class TestDbInfoCommand:
                 fetchall=MagicMock(return_value=[("core", "fct_transactions", 1)])
             ),
         ]
-        database.sql.return_value.fetchone.return_value = ("v1",)
+        database.sql.return_value.fetchall.return_value = [("v1",)]
         mocker.patch("moneybin.database.Database", return_value=database)
         policy = TerminalPolicy(
             output="text",
@@ -1911,7 +1911,7 @@ class TestDbInfoCommand:
             MagicMock(fetchall=MagicMock(return_value=[("core", "fct")])),
             MagicMock(fetchall=MagicMock(return_value=[("core", "fct", 123456789)])),
         ]
-        database.sql.return_value.fetchone.return_value = ("v1",)
+        database.sql.return_value.fetchall.return_value = [("v1",)]
         mocker.patch("moneybin.database.Database", return_value=database)
         policy = TerminalPolicy(
             output="text",
@@ -1980,7 +1980,7 @@ class TestDbInfoCommand:
         mock_db = MagicMock()
         mock_db.__enter__ = lambda self: self  # type: ignore[assignment]
         mock_db.execute.side_effect = execute_side_effect
-        mock_db.sql.return_value.fetchone.return_value = ("v1",)
+        mock_db.sql.return_value.fetchall.return_value = [("v1",)]
         mocker.patch("moneybin.database.Database", return_value=mock_db)
 
         default_result = runner.invoke(app, ["info", "--no-pager"])

@@ -44,7 +44,7 @@ class TestSQLMeshContext:
             with sqlmesh_context(mock_db):
                 pass
 
-    @patch("sqlmesh.core.engine_adapter.duckdb.DuckDBEngineAdapter")
+    @patch("moneybin.sqlmesh_adapter.MoneyBinDuckDBEngineAdapter")
     @patch("sqlmesh.Context")
     def test_injects_and_cleans_adapter_cache(
         self,
@@ -79,7 +79,7 @@ class TestSQLMeshContext:
             auto_apply=True, no_prompts=True
         )
 
-    @patch("sqlmesh.core.engine_adapter.duckdb.DuckDBEngineAdapter")
+    @patch("moneybin.sqlmesh_adapter.MoneyBinDuckDBEngineAdapter")
     @patch("sqlmesh.Context")
     def test_cache_dir_isolated_per_db(
         self,
@@ -113,7 +113,7 @@ class TestSQLMeshContext:
         config = mock_ctx_cls.call_args.kwargs["config"]
         assert config.cache_dir == str(db_path.parent / ".sqlmesh-cache")
 
-    @patch("sqlmesh.core.engine_adapter.duckdb.DuckDBEngineAdapter")
+    @patch("moneybin.sqlmesh_adapter.MoneyBinDuckDBEngineAdapter")
     @patch("sqlmesh.Context")
     def test_cleans_up_on_failure(
         self,

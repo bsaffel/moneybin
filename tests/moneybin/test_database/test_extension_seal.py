@@ -186,7 +186,10 @@ def test_remote_filesystem_refused_on_read_only_connection(
     read_db: Database, url: str
 ) -> None:
     """The agent-facing handle is the one that matters most."""
-    with pytest.raises(duckdb.PermissionException, match="disabled by configuration"):
+    # DuckDB 2 refuses remote paths before filesystem dispatch on a cold reader.
+    with pytest.raises(
+        duckdb.Error, match="requires the extension httpfs to be loaded"
+    ):
         read_db.execute(f"SELECT * FROM read_csv('{url}')")  # noqa: S608  # fixed test URLs, not user input
 
 

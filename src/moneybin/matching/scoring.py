@@ -109,7 +109,7 @@ def _carries_a_merchant_token(normalized: str) -> str:
     tokens = ", ".join(f"'{token}'" for token in sorted(_BOILERPLATE_TOKENS))
     return (
         f"len(list_filter(string_split({normalized}, ' '), "
-        f"token -> NOT list_contains([{tokens}], token) "
+        f"lambda token: NOT list_contains([{tokens}], token) "
         f"AND regexp_matches(token, '\\p{{L}}'))) > 0"
     )
 
