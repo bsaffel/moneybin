@@ -289,6 +289,9 @@ def test_cast_decimal_handles_empty_string() -> None:
         ("12/31", (date(2025, 1, 1), date(2025, 1, 31)), date(2024, 12, 31)),
         # Cycle within one year, row just AFTER it → the following year.
         ("01/02", (date(2024, 12, 1), date(2024, 12, 31)), date(2025, 1, 2)),
+        # A late-posted charge, 65 and then exactly 90 days before the cycle.
+        ("11/28", (date(2025, 2, 1), date(2025, 2, 28)), date(2024, 11, 28)),
+        ("11/03", (date(2025, 2, 1), date(2025, 2, 28)), date(2024, 11, 3)),
     ],
 )
 def test_resolve_yearless_date_brackets_year_including_adjacent(
@@ -325,6 +328,39 @@ def test_resolve_yearless_date_rejects_far_out_of_period_date() -> None:
     period = (date(2025, 1, 1), date(2025, 1, 31))
     with pytest.raises(ValueError, match="outside the billing period"):
         _resolve_yearless_date("06/15", "%m/%d", period)  # ~5 months out
+
+
+def test_resolve_yearless_date_rejects_just_past_the_drift_bound() -> None:
+    """91 days before the cycle is refused; 90 is the last accepted day."""
+    from moneybin.extractors.pdf.recipe import (
+        _resolve_yearless_date,  # pyright: ignore[reportPrivateUsage] -- drift-bound probe
+    )
+
+    period = (date(2025, 2, 1), date(2025, 2, 28))
+    with pytest.raises(ValueError, match="91 days outside the billing period"):
+        _resolve_yearless_date("11/02", "%m/%d", period)
+
+
+def test_execute_recipe_does_not_rejoin_when_two_fields_are_text() -> None:
+    """With two text fields, which one a surplus cell belongs to is a guess."""
+    recipe = Recipe.model_validate(
+        _make_recipe(
+            fields=[
+                _make_field("date", r"\d{2}/\d{2}/\d{4}", "date", "%m/%d/%Y"),
+                _make_field("merchant", r".+", "str"),
+                _make_field("detail", r".+", "str"),
+                _make_field("amount", r"-?\d+\.\d{2}", "decimal"),
+            ],
+        )
+    )
+    text = "\n".join([
+        "TRANSACTIONS",
+        "01/15/2024  SAMPLE  REF A  4.50",
+        "01/16/2024  SAMPLE  VENDOR  REF B  5.50",
+        "TOTAL",
+    ])
+
+    assert [r["detail"] for r in execute_recipe(recipe, text).rows] == ["REF A"]
 
 
 def test_resolve_yearless_date_resolves_leap_day() -> None:

@@ -30,6 +30,7 @@ The largest matching table (most rows) is selected.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from datetime import datetime
 from typing import Literal
 
@@ -58,7 +59,9 @@ from moneybin.extractors.pdf.recipe import (
     FieldExtraction,
     Recipe,
     RegionAnchors,
+    description_index,
     is_yearless_date_format,
+    rejoin_split_description,
 )
 
 logger = logging.getLogger(__name__)
@@ -510,6 +513,18 @@ def _is_transaction_row(cells: list[str]) -> bool:
     )
 
 
+def _leading_date_pattern(rows: list[list[str]]) -> str | None:
+    """The one known date pattern every row's first cell matches, if any."""
+    return next(
+        (
+            pat
+            for _fmt, pat in _DATE_FORMATS
+            if all(_re.fullmatch(pat, r[0]) for r in rows)
+        ),
+        None,
+    )
+
+
 def _synthesize_header(rows: list[list[str]]) -> list[str]:
     """Canonical Date/…/Amount header for a shape-derived table, from its *rows*.
 
@@ -535,14 +550,7 @@ def _synthesize_header(rows: list[list[str]]) -> list[str]:
     # column with the primary's pattern, so a differently-formatted post-date
     # column would fail every row (→ no_rows). None when the first column isn't a
     # single recognisable date format (then no column can be a matching post date).
-    primary_pattern = next(
-        (
-            pat
-            for _fmt, pat in _DATE_FORMATS
-            if all(_re.fullmatch(pat, r[0]) for r in rows)
-        ),
-        None,
-    )
+    primary_pattern = _leading_date_pattern(rows)
     middle: list[str] = []
     post_date_named = False
     for col in range(1, width - 1):
@@ -587,7 +595,8 @@ def _has_shape_transaction_rows(doc: PdfDocument) -> bool:
 
     Looser than ``_shape_reconstructed_tables``: it recognises the document IS a
     transaction statement even when the rows don't form a single *derivable* table
-    (mixed widths block derivation, but not the fact that it's transactional).
+    (a row that can't be fitted to one width blocks derivation, but not the fact
+    that it's transactional).
     Used only by ``_looks_transactional_anywhere`` so such a statement reports
     ``transaction_table_underivable`` and reaches the bridge instead of being
     silently seeded as ``no_transaction_table``. Guarded on no-debit/credit-header
@@ -682,6 +691,37 @@ def _shape_header_index(cells_per_line: list[list[str]]) -> int | None:
     return None
 
 
+def _fit_rows_to_majority_width(rows: list[list[str]]) -> list[PdfTable]:
+    """Rejoin split descriptions so mixed-width rows form one table, or refuse.
+
+    All or nothing: every row must come out as one ``execute_recipe`` will extract.
+    """
+    width, count = Counter(len(r) for r in rows).most_common(1)[0]
+    if count * 2 <= len(rows):
+        return []
+    majority = [r for r in rows if len(r) == width]
+    if all(_is_money_cell(r[-2]) for r in majority):
+        return []  # debit/credit or running balance, as for uniform rows
+    date_pattern = _leading_date_pattern(rows)
+    if date_pattern is None:
+        return []
+    header = _synthesize_header(majority)
+    fields = _build_fields(header, date_pattern, "us")
+    desc_idx = description_index(fields)
+    if desc_idx is None:
+        return []
+    fitted: list[list[str]] = []
+    for row in rows:
+        cells = rejoin_split_description(row, width, desc_idx)
+        if cells is None or not all(
+            _re.fullmatch(fld.pattern, cell)
+            for fld, cell in zip(fields, cells, strict=True)
+        ):
+            return []
+        fitted.append(cells)
+    return [PdfTable(page=1, header=header, rows=fitted)]
+
+
 def _synthesize_tables_from_row_shape(doc: PdfDocument) -> list[PdfTable]:
     r"""Reconstruct a transaction table from data-row shape when no header names it.
 
@@ -703,12 +743,12 @@ def _synthesize_tables_from_row_shape(doc: PdfDocument) -> list[PdfTable]:
       (``_SHAPE_END_ANCHORS``) ends collection — NOT the broad end-anchor set,
       whose per-category subtotals ("Total Fees") can sit between sections and would
       truncate every later one.
-    - **Uniform width.** Every collected row must share one width. ``execute_recipe``
-      splits raw text and drops any line whose cell count != the recipe's field
-      count, so a lone row whose description carries an internal 2+-space gap (an
-      extra cell) would be silently dropped from extraction — and if the dropped
-      amounts net near zero, reconciliation still passes and those rows vanish with
-      nothing surfaced. Refuse to reconstruct rather than derive a partial recipe.
+    - **One width, after rejoining.** A 2+-space gap inside a description gives its
+      row extra cells; ``_fit_rows_to_majority_width`` folds them back exactly as
+      ``execute_recipe`` will. ``execute_recipe`` drops any line it can't fit, and if
+      the dropped amounts net near zero, reconciliation still passes and those rows
+      vanish with nothing surfaced. So one unfittable row refuses the whole table
+      rather than derive a partial recipe.
     - **Single amount column.** If the rows carry money in the LAST TWO cells
       (amount + running balance, or a debit/credit pair), which trailing column is
       the transaction amount is ambiguous — defer to the bridge rather than mislabel
@@ -742,7 +782,7 @@ def _synthesize_tables_from_row_shape(doc: PdfDocument) -> list[PdfTable]:
         return []
     width = len(rows[0])
     if any(len(r) != width for r in rows):
-        return []  # rows must be one uniform width — see the docstring
+        return _fit_rows_to_majority_width(rows)
     if all(_is_money_cell(r[-2]) for r in rows):
         return []  # money in the last two cells → debit/credit or running balance
     return [PdfTable(page=1, header=_synthesize_header(rows), rows=rows)]

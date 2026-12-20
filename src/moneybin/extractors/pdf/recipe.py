@@ -282,11 +282,12 @@ def _statement_period(recipe: Recipe, document_text: str) -> tuple[date, date] |
     return (md.period_start, md.period_end)
 
 
-# Posting drift can put a row a little outside the printed cycle; roughly one
-# billing cycle of slack absorbs that. A year-less MM/DD landing further out has
-# no correct year (an OCR garble, a misparsed line) — the resolver refuses rather
+# Merchants can post a charge weeks late, so a row may predate the printed cycle
+# by up to about a quarter; that stays well short of the half-year where the
+# nearest year turns ambiguous. A year-less MM/DD landing further out has no
+# correct year (an OCR garble, a misparsed line) — the resolver refuses rather
 # than guess one, since reconciliation sums amounts and can't catch a wrong date.
-_MAX_YEARLESS_DRIFT_DAYS = 45
+_MAX_YEARLESS_DRIFT_DAYS = 90
 
 
 class YearlessDateError(ValueError):
@@ -309,7 +310,7 @@ def _resolve_yearless_date(
 
     The cycle can cross a year boundary (``12/23/24 - 01/22/25``), so the year is
     per-row: pick whichever of the period's two years lands the date inside the
-    cycle. A date a day or two outside the printed window (posted dates drift)
+    cycle. A date outside the printed window (merchants can post weeks late)
     falls back to the closest year, ties going to the closing year — but only
     within ``_MAX_YEARLESS_DRIFT_DAYS`` of the cycle; a date further out is an
     anomaly with no correct year and is rejected rather than silently guessed.
@@ -375,6 +376,50 @@ def _cast_field(
 
 
 # ---------------------------------------------------------------------------
+# Split-description rejoin (shared by derivation and replay)
+# ---------------------------------------------------------------------------
+
+# Deliberately broader than any amount pattern: a whole cell that could be a second
+# amount or a running balance in any sign, currency, or locale style.
+_NUMBER_SHAPED_RE = _re.compile(
+    r"[\s(+\-−$€£¥₹]*[.,]?\d[\d.,]*[\s)+\-−$€£¥₹]*(?:(?i:CR|DR)|[A-Z]{3})?"
+)
+_DATE_SHAPED_RE = _re.compile(r"\d{1,2}/\d{1,2}(?:/\d{2,4})?|\d{4}-\d{1,2}-\d{1,2}")
+
+
+def description_index(fields: list[FieldExtraction]) -> int | None:
+    """Index of the one free-text field between a leading date and trailing amount.
+
+    None when the layout doesn't name a single field a surplus cell could belong to.
+    """
+    if len(fields) < 3 or fields[0].cast != "date" or fields[-1].cast != "decimal":
+        return None
+    text_fields = [i for i, f in enumerate(fields[1:-1], start=1) if f.cast == "str"]
+    return text_fields[0] if len(text_fields) == 1 else None
+
+
+def rejoin_split_description(
+    cells: list[str], width: int, desc_idx: int
+) -> list[str] | None:
+    """Fold the surplus cells a gap inside a description created back into it.
+
+    None when the row is too narrow, or a folded cell could be money or a date.
+    """
+    surplus = len(cells) - width
+    if surplus == 0:
+        return cells
+    if surplus < 0:
+        return None
+    end = desc_idx + surplus + 1
+    parts = cells[desc_idx:end]
+    if _DATE_SHAPED_RE.fullmatch(parts[0].strip()) or any(
+        _NUMBER_SHAPED_RE.fullmatch(part.strip()) for part in parts
+    ):
+        return None
+    return [*cells[:desc_idx], " ".join(parts), *cells[end:]]
+
+
+# ---------------------------------------------------------------------------
 # Executor
 # ---------------------------------------------------------------------------
 
@@ -399,6 +444,7 @@ def execute_recipe(recipe: Recipe, document_text: str) -> ExtractedRows:
     # Year-less MM/DD date rows resolve their year from the statement's billing
     # period, extracted from the document once here (None when no field needs it).
     period = _statement_period(recipe, document_text)
+    desc_idx = description_index(recipe.fields)
 
     for line in region.splitlines():
         if not line.strip():
@@ -411,7 +457,26 @@ def execute_recipe(recipe: Recipe, document_text: str) -> ExtractedRows:
             continue
 
         if len(cells) != len(recipe.fields):
-            continue
+            if desc_idx is None:
+                continue
+            # A dated note with no amount must skip here, before its date is cast.
+            try:
+                is_transaction = all(
+                    _re.fullmatch(
+                        recipe.fields[i].pattern,
+                        cells[i].strip(),
+                        timeout=_PATTERN_TIMEOUT_SEC,
+                    )
+                    for i in (0, -1)
+                )
+            except TimeoutError:
+                continue
+            if not is_transaction:
+                continue
+            rejoined = rejoin_split_description(cells, len(recipe.fields), desc_idx)
+            if rejoined is None:
+                continue
+            cells = rejoined
 
         row: dict[str, Any] = {}
         failed = False
