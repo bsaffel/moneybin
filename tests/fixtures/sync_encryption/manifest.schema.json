@@ -1,0 +1,416 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://moneybin.app/contracts/sync-encryption/v1/manifest.schema.json",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "suite": {
+      "const": "age-x25519-v1"
+    },
+    "subject": {
+      "type": "object",
+      "properties": {
+        "issuer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "required": [
+        "issuer",
+        "subject"
+      ],
+      "additionalProperties": false
+    },
+    "job_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "generation": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "fetched_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "connections": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/connection"
+      }
+    },
+    "fragments": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "$ref": "#/$defs/entry"
+      }
+    },
+    "outcomes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/outcome"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "suite",
+    "subject",
+    "job_id",
+    "generation",
+    "schema_version",
+    "fetched_at",
+    "connections",
+    "fragments",
+    "outcomes"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "connection": {
+      "type": "object",
+      "properties": {
+        "connection_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "provider": {
+          "const": "plaid"
+        },
+        "provider_item_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "\\S"
+        },
+        "institution_name": {
+          "type": ["string", "null"],
+          "maxLength": 255
+        }
+      },
+      "required": ["connection_id", "provider", "provider_item_id", "institution_name"],
+      "additionalProperties": false
+    },
+    "entry": {
+      "type": "object",
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "connection_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "provider": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        },
+        "domain": {
+          "enum": [
+            "cash",
+            "investments"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "accounts",
+            "transactions",
+            "balances",
+            "removed_transactions",
+            "securities",
+            "investment_transactions",
+            "investment_holdings"
+          ]
+        },
+        "ciphertext_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ciphertext_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2097152
+        }
+      },
+      "required": [
+        "sequence",
+        "connection_id",
+        "provider",
+        "domain",
+        "kind",
+        "ciphertext_digest",
+        "ciphertext_bytes"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "domain": {
+                "const": "cash"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "accounts",
+                  "transactions",
+                  "balances",
+                  "removed_transactions"
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "accounts",
+                  "balances",
+                  "securities",
+                  "investment_transactions",
+                  "investment_holdings"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "outcome": {
+      "type": "object",
+      "properties": {
+        "connection_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "provider": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        },
+        "domain": {
+          "enum": [
+            "cash",
+            "investments"
+          ]
+        },
+        "state": {
+          "enum": [
+            "complete",
+            "partial_resumable",
+            "failed",
+            "not_requested"
+          ]
+        },
+        "error": {
+          "enum": [
+            null,
+            "NEEDS_REAUTH",
+            "ACCESS_REVOKED",
+            "PROVIDER_ERROR",
+            "payload_limit_exceeded"
+          ]
+        },
+        "transactions_update_status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "holdings_fetched": {
+          "type": "boolean"
+        },
+        "transactions_window_start": {
+          "type": "string",
+          "format": "date"
+        }
+      },
+      "required": [
+        "connection_id",
+        "provider",
+        "domain",
+        "state",
+        "error"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "error": {
+                "enum": [
+                  "NEEDS_REAUTH",
+                  "ACCESS_REVOKED",
+                  "PROVIDER_ERROR",
+                  "payload_limit_exceeded"
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "error": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "domain": {
+                "const": "cash"
+              }
+            }
+          },
+          "then": {
+            "allOf": [
+              {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "holdings_fetched"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "transactions_window_start"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "state": {
+                      "enum": [
+                        "complete",
+                        "partial_resumable"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "transactions_update_status"
+                  ]
+                },
+                "else": {
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "transactions_update_status"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "else": {
+            "allOf": [
+              {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "transactions_update_status"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "complete",
+                      "failed",
+                      "not_requested"
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "state": {
+                      "const": "complete"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "holdings_fetched",
+                    "transactions_window_start"
+                  ],
+                  "properties": {
+                    "holdings_fetched": {
+                      "const": true
+                    }
+                  }
+                },
+                "else": {
+                  "required": [
+                    "holdings_fetched"
+                  ],
+                  "properties": {
+                    "holdings_fetched": {
+                      "const": false
+                    }
+                  },
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "transactions_window_start"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

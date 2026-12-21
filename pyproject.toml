@@ -248,6 +248,8 @@ dev = [
     # leaving pyright strict with no types at all. Drop once pyarrow ships its
     # own annotations (apache/arrow GH-48970).
     "pyarrow-stubs>=20.0.0.20260819",
+    # jsonschema skips date-time validation when this checker is absent.
+    "rfc3339-validator>=0.1.4",
 ]
 
 [tool.ruff]
