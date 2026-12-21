@@ -22,6 +22,7 @@ from moneybin import error_codes
 from moneybin.config import DEFAULT_ELICITATION_WAIT_SECONDS, get_settings
 from moneybin.errors import UserError
 from moneybin.mcp.decorator import excluded_from_tool_deadline
+from moneybin.mcp.direct_input import direct_form, supports_direct_input
 from moneybin.metrics.registry import MCP_ELICITATIONS_TOTAL
 
 if TYPE_CHECKING:
@@ -129,6 +130,35 @@ async def elicit_bounded[T](
     return result
 
 
+async def elicit_form(
+    ctx: Context,
+    message: str,
+    *,
+    response_type: type[Any],
+    site: str,
+    binding: bytes,
+) -> (
+    AcceptedElicitation[Any]
+    | DeclinedElicitation
+    | CancelledElicitation
+    | PromptFailure
+    | None
+):
+    """Use one form definition across the two MCP request lifecycles."""
+    if supports_direct_input(ctx):
+        return direct_form(
+            ctx,
+            message,
+            response_type=response_type,
+            site=site,
+            binding=binding,
+            wait_seconds=elicitation_wait_seconds(),
+        )
+    return await elicit_bounded(
+        ctx.elicit(message, response_type=response_type), site=site
+    )
+
+
 def _confirmation_unavailable(
     *,
     subject: str,
@@ -170,6 +200,18 @@ async def confirm_or_raise(
             detail="there is no active MCP session to ask",
         ) from exc
     if not supports_elicitation(ctx):
+        if supports_direct_input(ctx):
+            MCP_ELICITATIONS_TOTAL.labels(
+                site="confirm_or_raise", outcome="unsafe_retry"
+            ).inc()
+            raise UserError(
+                f"{subject} needs explicit confirmation. Answering a form here "
+                f"would repeat the connection attempt. MoneyBin stopped before "
+                f"applying the sign change and {unchanged}.",
+                code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
+                hint=f"If you approve the sign change, run `{cli_equivalent}` in a terminal.",
+                details={**details, "reason": "unsafe_retry"},
+            )
         record_unavailable(ctx, site="confirm_or_raise")
         raise _confirmation_unavailable(
             subject=subject,

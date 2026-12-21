@@ -23,10 +23,11 @@ from moneybin.config import (
     get_settings,
 )
 from moneybin.errors import UserError
+from moneybin.mcp.direct_input import supports_direct_input
 from moneybin.mcp.elicitation import (
     FORM_CONFIG,
     PromptFailure,
-    elicit_bounded,
+    elicit_form,
     explicitly_confirmed,
     record_unavailable,
     supports_elicitation,
@@ -306,7 +307,9 @@ async def grant_confirmation_or_raise(
     loses the decisions travelling beside the one that forced the refusal.
     """
     ctx = _active_context()
-    can_prompt = ctx is not None and supports_elicitation(ctx)
+    can_prompt = ctx is not None and (
+        supports_elicitation(ctx) or supports_direct_input(ctx)
+    )
     if (elicitation_only or can_prompt) and confirmation_token is not None:
         # Refuse before consuming: burning the token would also let a caller
         # destroy a confirmation somebody else was about to redeem.
@@ -320,8 +323,11 @@ async def grant_confirmation_or_raise(
 
     if ctx is not None and can_prompt:
         expected_digest = _binding_digest(binding)
-        result = await elicit_bounded(
-            ctx.elicit(message, response_type=_ConfirmationAnswer),
+        result = await elicit_form(
+            ctx,
+            message,
+            response_type=_ConfirmationAnswer,
+            binding=expected_digest,
             site="confirmation_grant",
         )
         # result is None only when nobody answered in time. Refuse rather than

@@ -16,6 +16,7 @@ from mcp.types import ClientCapabilities
 from moneybin import error_codes
 from moneybin.errors import UserError
 from moneybin.mcp import confirmation, elicitation
+from moneybin.mcp.direct_input import DirectInputRequiredError
 from moneybin.mcp.tools.exports import (
     RedactionChoice,
     _select_redaction_mode,  # pyright: ignore[reportPrivateUsage]  # exercise the form before any export
@@ -68,7 +69,8 @@ async def _confirm(
         ({"url": {}, "form": {}}, "2025-11-25", True, True),
         ({"url": {}}, "2025-11-25", True, False),
         (None, "2025-11-25", True, False),
-        ({"form": {}}, "2026-07-28", True, False),
+        ({"url": {}}, "2026-07-28", True, False),
+        (None, "2026-07-28", False, False),
         ({"form": {}}, "2025-11-25", False, False),
     ],
 )
@@ -112,6 +114,48 @@ async def test_form_route(
             await _select_redaction_mode(None)
         assert refused.value.code == error_codes.MUTATION_REDACTION_CHOICE_REQUIRED
         wire.send_raw_request.assert_not_awaited()
+
+
+@pytest.mark.parametrize("modes", [{}, {"form": {}}, {"form": {}, "url": {}}])
+async def test_modern_form_never_sends_backchannel_or_uses_token(
+    wire: MagicMock, modes: dict[str, object]
+) -> None:
+    wire.connection.client_capabilities = ClientCapabilities.model_validate({
+        "elicitation": modes
+    })
+    wire.request.protocol_version = wire.connection.protocol_version = "2026-07-28"
+    wire.can_send_request = False
+    broker = _RecordingBroker()
+    with pytest.raises(DirectInputRequiredError):
+        await _confirm(broker)
+    assert not broker.issued
+    token = broker.issue(BINDING, now=datetime.now(UTC))
+    with pytest.raises(UserError) as refused:
+        await _confirm(broker, token)
+    assert refused.value.code == error_codes.MUTATION_INVALID_INPUT
+    broker.consume(token, now=datetime.now(UTC)).verify(BINDING)
+    wire.send_raw_request.assert_not_awaited()
+
+
+@pytest.mark.parametrize("action", ["connect", "reconnect"])
+async def test_direct_gsheet_sign_refusal_explains_unsafe_retry(
+    wire: MagicMock, action: str
+) -> None:
+    wire.request.protocol_version = wire.connection.protocol_version = "2026-07-28"
+    cli = f"moneybin gsheet {action} synthetic --sign negative_is_income"
+    with pytest.raises(UserError) as refused:
+        await elicitation.confirm_or_raise(
+            "Invert amounts?",
+            subject="This Google Sheets sign inversion",
+            unchanged="no pull ran",
+            cli_equivalent=cli,
+            details={},
+        )
+    assert refused.value.code == error_codes.MUTATION_CONFIRMATION_REQUIRED
+    assert refused.value.details == {"reason": "unsafe_retry"}
+    assert "repeat" in refused.value.message and "no pull ran" in refused.value.message
+    assert cli in (refused.value.hint or "")
+    wire.send_raw_request.assert_not_awaited()
 
 
 async def test_no_request_context_is_distinct_from_unsupported(

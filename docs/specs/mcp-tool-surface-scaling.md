@@ -154,11 +154,31 @@ replayed, or mismatched approval. No approval check may complete before opening
 a separate mutation transaction.
 
 When an operation needs approval, MoneyBin requests a native form on a
-foreground connection that supports both forms and server-initiated requests.
-An empty legacy elicitation capability or an explicit `form` declaration
-qualifies. URL-only clients and protocols without a request channel do not.
+supported foreground connection. An empty legacy elicitation capability
+or an explicit `form` declaration supports forms. URL-only clients cannot
+answer these prompts.
 A verified current PDF consent grant covers its identified host under the
 current terms. An explicit export redaction choice covers only that run.
+
+Handshake protocols use `elicitation/create` while the tool is running.
+On MCP 2026-07-28 the tool returns an interim `InputRequiredResult`. The
+client collects the answer and repeats the call with `requestState` and
+`inputResponses`. Only the final result carries the MoneyBin envelope.
+
+Each pending question belongs to one tool, argument set, profile, prompt
+and operation. MoneyBin consumes the pending state atomically on retry.
+Concurrent answers cannot both succeed. Expired, replayed, unsolicited or
+mismatched answers fail closed. If the original approval check disappears,
+the retry must stop before committing any change. A new operation needs
+a fresh call. Direct answers never become relay tokens.
+
+An import sign check rolls back before returning a form. The retry checks
+the live preview, file bytes, proposal and account choices again inside
+the import workflow. A missing sign check aborts the transaction. PDF
+disclosure stays independent. A batch cannot pause after loading a sibling
+file, so direct PDF disclosure requests start in `import_preview`.
+Export choices bind the resolved destination and check it again before
+publication.
 
 Confirmation requires an accepted boolean `true` and a fresh binding comparison.
 Export redaction requires one of the offered choices. A decline, cancellation,
@@ -170,12 +190,10 @@ count alone cannot establish that the client displayed a prompt.
 A form-capable route refuses a supplied token without consuming it and directs
 the caller to retry without the token. Where forms are unavailable and the
 operation permits a token, MoneyBin consumes it once before reading the live
-binding. That token is returned to the calling
-agent, so for a mutation whose wrong outcome is both hard to notice and hard to
-undo it confirms nothing about a person: an accepted account link refuses a
-supplied token and refuses a degraded client outright, naming the CLI route
-instead. Confirmation
-prevents the wrong mutation; `system_audit_undo` remains the recovery path when
+binding. The calling agent receives that token, so it cannot establish human
+approval. Accepting an account link therefore requires a prompt and refuses
+both a supplied token and a degraded client, naming the CLI route instead.
+`system_audit_undo` remains the recovery path when
 intent later changes. Issuance and consumption evict abandoned expired tokens
 from the active registry under the broker lock. A hard-capped tombstone
 registry preserves `expired` classification for recent evictions without

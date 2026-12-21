@@ -10,7 +10,14 @@ from typing import Annotated, Literal, Self, cast
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_context
 from fastmcp.server.elicitation import AcceptedElicitation, ScalarElicitationType
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    TypeAdapter,
+    model_validator,
+)
 from pydantic.dataclasses import dataclass as form
 
 from moneybin import error_codes
@@ -32,10 +39,11 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.direct_input import supports_direct_input
 from moneybin.mcp.elicitation import (
     FORM_CONFIG,
     PromptFailure,
-    elicit_bounded,
+    elicit_form,
     record_unavailable,
     supports_elicitation,
 )
@@ -249,7 +257,9 @@ def _redaction_refusal(reason: str) -> UserError:
     )
 
 
-async def _select_redaction_mode(explicit: RedactionMode | None) -> RedactionMode:
+async def _select_redaction_mode(
+    explicit: RedactionMode | None, *, binding: bytes = b""
+) -> RedactionMode:
     """Require one current-run choice, using elicitation only when omitted."""
     if explicit is not None:
         return explicit
@@ -258,14 +268,14 @@ async def _select_redaction_mode(explicit: RedactionMode | None) -> RedactionMod
     except RuntimeError as exc:
         record_unavailable(None, site="export_redaction")
         raise _redaction_refusal("no_session") from exc
-    if not supports_elicitation(ctx):
+    if not supports_elicitation(ctx) and not supports_direct_input(ctx):
         record_unavailable(ctx, site="export_redaction")
         raise _redaction_refusal("client_unsupported")
-    result = await elicit_bounded(
-        ctx.elicit(
-            "Choose the redaction policy for this export run.",
-            response_type=_RedactionAnswer,
-        ),
+    result = await elicit_form(
+        ctx,
+        "Choose the redaction policy for this export run.",
+        response_type=_RedactionAnswer,
+        binding=binding,
         site="export_redaction",
     )
     if result is None:
@@ -278,7 +288,7 @@ async def _select_redaction_mode(explicit: RedactionMode | None) -> RedactionMod
         raise _redaction_refusal("declined")
     if result.data not in ("redacted", "unredacted"):
         raise _redaction_refusal("invalid_response")
-    return cast(RedactionMode, result.data)
+    return result.data
 
 
 def _receipt_output(receipt: ExportReceipt) -> ExportReceiptOutput:
@@ -318,7 +328,15 @@ def _run_export(
     subject: BundleExportSubject | ReportExportSubject,
     destination_request: LocalExportDestination | SheetsExportDestination,
     redaction_mode: RedactionMode,
+    expected: ExportDestination | None = None,
 ) -> ExportReceipt:
+    def verify_destination(live: ExportDestination) -> None:
+        if live != expected:
+            raise UserError(
+                "The export destination changed. Request fresh approval.",
+                code=error_codes.MUTATION_CONFIRMATION_MISMATCH,
+            )
+
     reference = f"{destination_request.kind}:{destination_request.name}"
     format_ = (
         destination_request.format
@@ -331,25 +349,23 @@ def _run_export(
         else False
     )
     try:
-        return ExportService.run(
-            ExportCommand(
-                subject_kind=subject.kind,
-                report_id=(
-                    subject.report_id
-                    if isinstance(subject, ReportExportSubject)
-                    else None
-                ),
-                report_parameters=(
-                    subject.parameters
-                    if isinstance(subject, ReportExportSubject)
-                    else {}
-                ),
-                destination_reference=reference,
-                format=format_,
-                redaction_mode=redaction_mode,
-                compress_zip=compress_zip,
+        command = ExportCommand(
+            subject_kind=subject.kind,
+            report_id=(
+                subject.report_id if isinstance(subject, ReportExportSubject) else None
             ),
-            actor=_ACTOR,
+            report_parameters=(
+                subject.parameters if isinstance(subject, ReportExportSubject) else {}
+            ),
+            destination_reference=reference,
+            format=format_,
+            redaction_mode=redaction_mode,
+            compress_zip=compress_zip,
+        )
+        if expected is None:
+            return ExportService.run(command, actor=_ACTOR)
+        return ExportService.run(
+            command, actor=_ACTOR, on_destination_resolved=verify_destination
         )
     except OSError as exc:
         if destination_request.kind != "local":
@@ -370,12 +386,25 @@ async def export_run(
     redaction_mode: RedactionMode | None = None,
 ) -> ResponseEnvelope[ExportReceiptOutput]:
     """Publish one bundle or registered-report delivery event."""
-    selected_redaction = await _select_redaction_mode(redaction_mode)
+    expected = None
+    binding = b""
+    if redaction_mode is None and supports_direct_input():
+
+        def resolve() -> ExportDestination:
+            with get_database(read_only=True) as db:
+                return ExportService(db).resolve_destination(
+                    f"{destination.kind}:{destination.name}"
+                )
+
+        expected = await asyncio.to_thread(resolve)
+        binding = TypeAdapter(ExportDestination).dump_json(expected)
+    selected_redaction = await _select_redaction_mode(redaction_mode, binding=binding)
     receipt = await asyncio.to_thread(
         _run_export,
         subject,
         destination,
         selected_redaction,
+        expected,
     )
     return build_envelope(
         data=_receipt_output(receipt),
