@@ -138,8 +138,9 @@ def test_shipped_ladder_stays_above_the_baseline() -> None:
 
 
 def test_fresh_database_stamps_one_row_and_reopens_unchanged(
-    tmp_path: Path, store: MagicMock
+    tmp_path: Path, store: MagicMock, ladder_dir: Path
 ) -> None:
+    # ladder_dir empties the post-baseline ladder, so pending() isolates the stamp.
     path = tmp_path / "fresh.duckdb"
     query = "SELECT version, filename, checksum, applied_at FROM app.schema_migrations"
     db = _open(path, store)

@@ -445,6 +445,7 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "format_source": DataClass.TXN_TYPE,
         "import_id": DataClass.RECORD_ID,
         "number_format": DataClass.TXN_TYPE,
+        "outcome": DataClass.TXN_TYPE,
         "rejection_details": (
             # JSON [{row_number, reason}]. transforms.py quotes the unparseable
             # date or amount cell verbatim in `reason`, and a misaligned or

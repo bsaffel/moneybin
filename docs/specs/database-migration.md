@@ -197,7 +197,7 @@ $ moneybin status
 | Baseline version | V082 |
 | Absorbed migrations | 79 (V001–V082; V004, V005, and V071 are gaps) |
 | Last revision with the files | `65ea33199277bfa6078483b12c35772597819c7f` |
-| Next migration | V083 |
+| Next migration | V084 |
 
 Recovery for a refused database is to restore a backup taken at the baseline, or to create
 a fresh profile. When rows are only absent, the message also offers opening a copy with that

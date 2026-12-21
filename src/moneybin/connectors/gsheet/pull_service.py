@@ -327,7 +327,10 @@ class GSheetPullService:
     ) -> None:
         """Finalize the import_log row with terminal status."""
         ImportLogRepo(self._db).close_import(
-            import_id, status=status, rows_imported=rows_imported
+            import_id,
+            status=status,
+            rows_imported=rows_imported,
+            outcome="imported" if status == "complete" else "needs_help",
         )
 
     def _record_failure(

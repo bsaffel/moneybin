@@ -438,7 +438,11 @@ def _seed_revertable_import(*, rows: int = 2) -> str:
                 ],
             )
         ImportLogRepo(db).finalize_import(
-            import_id, status="complete", rows_total=rows, rows_imported=rows
+            import_id,
+            status="complete",
+            rows_total=rows,
+            rows_imported=rows,
+            outcome="imported",
         )
     return import_id
 
