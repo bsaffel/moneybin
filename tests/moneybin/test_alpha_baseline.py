@@ -124,7 +124,7 @@ def ladder_db_path(tmp_path: Path, store: MagicMock) -> Path:
 def test_manifest_records_the_alpha_endpoint() -> None:
     baseline = load_alpha_baseline()
     assert baseline.version == 82
-    assert baseline.source_revision == "65ea33199277bfa6078483b12c35772597819c7f"
+    assert baseline.source_revision == "713e192812d1bb4e5e20b33b52d9ed01b8fda827"
     assert max(baseline.absorbed) == 82
     assert len(baseline.absorbed) == 79
     # Never-shipped gaps stay gaps; the renumbered file is history, not absorbed.

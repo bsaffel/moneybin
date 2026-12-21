@@ -342,12 +342,14 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "account_name": DataClass.INSTITUTION,
         "adapter": DataClass.TXN_TYPE,
         "alias": DataClass.RECORD_ID,
-        "column_mapping": DataClass.DESCRIPTION,
+        # Raw source header text, which can carry an account key.
+        "column_mapping": DataClass.COMPOSITE_IDENTIFIER,
         "connection_id": DataClass.RECORD_ID,
         "consecutive_failure_count": DataClass.AGGREGATE,
         "created_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "date_format": DataClass.TXN_TYPE,
-        "header_signature": DataClass.DESCRIPTION,
+        # Raw source header text, which can carry an account key.
+        "header_signature": DataClass.COMPOSITE_IDENTIFIER,
         "last_status_reason": DataClass.DESCRIPTION,
         "last_pull_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "last_pull_import_id": DataClass.RECORD_ID,
@@ -781,9 +783,11 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "date_format": DataClass.TXN_TYPE,
         "delimiter": DataClass.TXN_TYPE,
         "encoding": DataClass.TXN_TYPE,
-        "field_mapping": DataClass.DESCRIPTION,
+        # Raw source header text, which can carry an account key.
+        "field_mapping": DataClass.COMPOSITE_IDENTIFIER,
         "file_type": DataClass.TXN_TYPE,
-        "header_signature": DataClass.DESCRIPTION,
+        # Raw source header text, which can carry an account key.
+        "header_signature": DataClass.COMPOSITE_IDENTIFIER,
         "institution_name": DataClass.INSTITUTION,
         "last_used_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "multi_account": DataClass.TXN_TYPE,
@@ -804,7 +808,8 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         # `row_region.start_anchor` is a whole statement line and can carry an
         # account number; bridge-authored patterns are unconstrained text.
         "extraction_recipe": DataClass.COMPOSITE_IDENTIFIER,
-        "field_mapping": DataClass.DESCRIPTION,
+        # Raw source header text, which can carry an account key.
+        "field_mapping": DataClass.COMPOSITE_IDENTIFIER,
         "front_end": DataClass.TXN_TYPE,
         "institution_name": DataClass.INSTITUTION,
         "last_used_at": DataClass.TIMESTAMP_OBSERVABILITY,
