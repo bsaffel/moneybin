@@ -230,8 +230,25 @@ def authored_label_parts(label: str) -> tuple[str, str, str | None]:
 
 
 def _quote_caller_keys(keys: Iterable[str]) -> str:
-    """Render caller-supplied binding/metadata keys for a refusal message."""
+    """Render caller-supplied binding/metadata keys for a refusal hint."""
     return ", ".join(repr(key) for key in sorted(keys))
+
+
+class CallerKeyRefusalError(UserError, ValueError):
+    """A refusal naming keys the caller sent; the keys ride ``hint``, never ``message``.
+
+    The CLI logs ``message`` to a file that outlives the session, and a key can
+    be an institution's account number. ``hint`` reaches the terminal and MCP
+    but is never logged. Still a ``ValueError`` for the callers that catch one.
+    """
+
+    def __init__(self, message: str, *, keys: Iterable[str]) -> None:
+        """Build the refusal with ``keys`` quoted in the hint."""
+        super().__init__(
+            message,
+            code=error_codes.INFRA_INVALID_INPUT,
+            hint=f"Refused: {_quote_caller_keys(keys)}.",
+        )
 
 
 def _created_account(
@@ -1534,12 +1551,12 @@ def _resolve_binding_targets(
                 "confirmation masks it."
             )
     if unknown := sorted((refs - valid) | (set(bindings) - refs - known)):
-        raise ValueError(
-            f"account_bindings references unknown source key(s): "
-            f"{_quote_caller_keys(unknown)}. "
+        raise CallerKeyRefusalError(
+            f"account_bindings references unknown source key(s). "
             f"This file has {len(source_accounts)} account(s) — bind by "
             f"proposal_ref ({', '.join(sorted(valid)) or 'none'}), or by a "
-            "source key exactly as the confirmation reported it."
+            "source key exactly as the confirmation reported it.",
+            keys=unknown,
         )
     targets: list[str | None] = []
     for index, src in enumerate(source_accounts):
@@ -1588,10 +1605,10 @@ def _resolve_metadata_keys(
             # answer-twice problem the binding half refuses: picking a winner
             # would apply one of two metadata sets the caller asked for and
             # never say which.
-            raise ValueError(
-                f"account_metadata names the same account twice — "
-                f"{_quote_caller_keys([key])} and its other referent both "
-                "resolve to one account. Send one."
+            raise CallerKeyRefusalError(
+                "account_metadata names the same account twice — a key and its "
+                "other referent both resolve to one account. Send one.",
+                keys=[key],
             )
         resolved[target] = fields
     return resolved
@@ -1788,11 +1805,11 @@ def _refuse_contradicted_bindings(
         # link written before staging required one can hold a source-native key,
         # which this message would carry to the AI host.
         existing_ref = repr(mask_embedded_account_number(existing))
-        raise ValueError(
-            f"{supplied_by} to {_quote_caller_keys([src.explicit_account_id])}, "
-            f"but this file's account is already accepted onto "
-            f"{existing_ref}. Bind it to {existing_ref}, or re-point the "
-            "existing link first."
+        raise CallerKeyRefusalError(
+            f"{supplied_by} to a different account, but this file's account is "
+            f"already accepted onto {existing_ref}. Bind it to {existing_ref}, "
+            "or re-point the existing link first.",
+            keys=[src.explicit_account_id],
         )
 
 
@@ -2673,10 +2690,11 @@ class ImportService:
             # institution's own. source_origin is left out rather than masked; on
             # this branch it is a registered format name, and naming the file's own
             # coordinates tells the caller nothing they did not just type.
-            raise ValueError(
-                f"--account-id {_quote_caller_keys([account_id])} already has "
-                f"{len(keys)} source keys for this {source_type} source; pass "
-                "--account-name to say which account in this file the pin refers to"
+            raise CallerKeyRefusalError(
+                f"--account-id already has {len(keys)} source keys for this "
+                f"{source_type} source; pass --account-name to say which account "
+                "in this file the pin refers to",
+                keys=[account_id],
             )
         return own_key
 
@@ -4192,12 +4210,12 @@ class ImportService:
         )
         known_keys = {s.source_account_key for s in source_accounts}
         if unknown_keys := set(account_metadata or {}) - known_keys:
-            raise ValueError(
-                f"account_metadata references unknown source key(s): "
-                f"{_quote_caller_keys(unknown_keys)}. "
+            raise CallerKeyRefusalError(
+                f"account_metadata references unknown source key(s). "
                 f"This file has {len(source_accounts)} "
                 "account(s) — key each entry by its proposal_ref (@0, @1, …) as "
-                "the confirmation reported it, or by a source key."
+                "the confirmation reported it, or by a source key.",
+                keys=unknown_keys,
             )
 
         # Phase 2 — gate on any account identity the caller hasn't ratified.

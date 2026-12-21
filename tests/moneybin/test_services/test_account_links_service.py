@@ -2263,13 +2263,15 @@ def test_propose_pair_accepts_an_account_the_dim_has_not_materialized_yet(
 def test_propose_pair_refuses_an_unknown_account_id(
     svc: AccountLinksService, db: Database
 ) -> None:
-    """An id with no account in the database is refused, naming it."""
+    """An id with no account is refused, naming it in the hint, never the message."""
     _seed_unrelated_pair(db)
 
     with pytest.raises(UserError) as excinfo:
         svc.propose_pair(_PROV1, "987654321098")
 
     assert "No account in this database for" in str(excinfo.value)
+    assert "987654321098" not in excinfo.value.message
+    assert "987654321098" in (excinfo.value.hint or "")
 
 
 def test_propose_pair_refuses_a_pair_already_queued_in_the_other_direction(

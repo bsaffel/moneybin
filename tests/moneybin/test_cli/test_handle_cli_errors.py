@@ -260,3 +260,30 @@ def test_error_audit_classification_derives_critical_from_payload() -> None:
     assert sensitivity == "critical"
     # AccountDetail is CRITICAL via routing_number (account_id is RECORD_ID per D6).
     assert "routing_number" in classes
+
+
+def test_a_refused_caller_key_reaches_the_console_not_the_log(
+    capsys: pytest.CaptureFixture[str],
+    caplog: LogCaptureFixture,
+) -> None:
+    """A short numeric key survives the log sanitizer, so it must ride the hint."""
+    from moneybin.cli.utils import handle_cli_errors
+    from moneybin.services.import_service import CallerKeyRefusalError
+
+    with caplog.at_level("DEBUG"), pytest.raises(typer.Exit):
+        with handle_cli_errors():
+            raise CallerKeyRefusalError(
+                "account_bindings references unknown source key(s).",
+                keys=["1234567"],
+            )
+
+    assert "unknown source key" in caplog.text
+    assert "1234567" not in caplog.text
+    assert "1234567" in capsys.readouterr().err
+
+
+def test_a_refused_caller_key_is_still_a_value_error() -> None:
+    """Callers that catch ValueError keep catching the refusal."""
+    from moneybin.services.import_service import CallerKeyRefusalError
+
+    assert issubclass(CallerKeyRefusalError, ValueError)
