@@ -189,30 +189,34 @@ BUILDS_OUTSIDE_THE_CLASSIFIER: dict[str, str] = {
 }
 
 # Each untraceable return needs its own justification, even on a listed tool.
-ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL: dict[str, str] = {
-    "import_tools.py:import_status_coarse returns body()": (
+ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL: dict[tuple[str, str], str] = {
+    ("import_status", "import_tools.py:import_status_coarse returns body()"): (
         "The `formats` section calls `inspect.unwrap(import_formats)` and "
         "invokes the result through a local `body` variable, so the producing "
         "function is reached by value rather than by name. It is the "
         "`import_formats` tool body in this same module, which the decorator "
         "classifies statically."
     ),
-    "system.py:_run_tool_body returns asyncio.to_thread(body, ...)": (
+    ("system_audit", "system.py:_run_tool_body returns asyncio.to_thread(body, ...)"): (
         "`_run_tool_body` unwraps a tool callback passed as an argument and "
         "invokes it through `asyncio.to_thread`, so the producer is reached by "
         "value. The callbacks it receives are this module's own tool bodies, "
         "which the decorator classifies statically."
     ),
     (
+        "import_confirm",
         "import_tools.py:import_confirm_coarse returns "
-        "asyncio.to_thread(_run_import_confirm_attempt, ...)"
+        "asyncio.to_thread(_run_import_confirm_attempt, ...)",
     ): (
         "Its retry loop returns what `asyncio.to_thread(_run_import_confirm_"
         "attempt, …)` produced. The producer is passed as an argument, so the "
         "scan cannot follow it; `_run_import_confirm_attempt` lives in this "
         "same module and builds through the classifier."
     ),
-    "import_tools.py:import_preview_coarse returns asyncio.to_thread(_stage_preview_coarse, ...)": (
+    (
+        "import_preview",
+        "import_tools.py:import_preview_coarse returns asyncio.to_thread(_stage_preview_coarse, ...)",
+    ): (
         "Its success exit returns what `asyncio.to_thread(_stage_preview_"
         "coarse, …)` produced, keeping the blocking staging work off the event "
         "loop. The producer is passed as an argument, so the scan cannot follow "
@@ -264,6 +268,7 @@ class UnverifiedReturn:
     function: str
     expression: str
     line: int
+    producer: tuple[int, int]
 
     def __str__(self) -> str:
         """Render the site the way the assertion message needs to name it."""
@@ -398,9 +403,10 @@ def _reachable_calls(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.C
         if (
             isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef)
             and child.name not in named
+            and not child.decorator_list
         ):
-            # Decorators and defaults run even when nobody calls the helper.
-            stack.extend(child.decorator_list)
+            # A decorator can register a callback. Even an unused plain
+            # function evaluates its defaults at definition time.
             stack.extend(child.args.defaults)
             stack.extend(value for value in child.args.kw_defaults if value is not None)
             continue
@@ -440,6 +446,7 @@ class _Binding:
     """One assignment to a local name, and whether every path takes it."""
 
     line: int
+    capture_before: int
     value: ast.expr
     # True only for a direct child of the function body. Anything nested sits
     # under an `if`, a loop, or a handler, so a path can reach the return
@@ -512,12 +519,25 @@ def _resolve_all(
                 binding.value,
                 assignments,
                 guard,
-                before=binding.line if before is not None else None,
+                before=binding.capture_before if before is not None else None,
                 casts_are_typing=casts_are_typing,
             )
         ]
         return resolved or [node]
     return [node]
+
+
+def _capture_before(line: int, loops: list[ast.For | ast.AsyncFor | ast.While]) -> int:
+    # A later assignment in the same loop can reach this read on
+    # the next iteration. Include the entire outermost loop.
+    return max(
+        (
+            loop.end_lineno + 1
+            for loop in loops
+            if loop.end_lineno is not None and loop.lineno <= line <= loop.end_lineno
+        ),
+        default=line,
+    )
 
 
 def _reaching(bindings: list[_Binding], before: int | None) -> list[_Binding]:
@@ -866,6 +886,10 @@ def mechanism_of(path: Path, function: str) -> Mechanism:
         # on every path. Keep alternatives inside branches and loops.
         own = _own_statements(node)
         unconditional = set(node.body)
+        loops = [
+            item for item in own if isinstance(item, ast.For | ast.AsyncFor | ast.While)
+        ]
+
         assignments: _Assignments = {}
         for child in own:
             if isinstance(child, ast.AnnAssign):
@@ -875,6 +899,7 @@ def mechanism_of(path: Path, function: str) -> Mechanism:
                     assignments.setdefault(child.target.id, []).append(
                         _Binding(
                             line=child.lineno,
+                            capture_before=_capture_before(child.lineno, loops),
                             value=child.value,
                             unconditional=child in unconditional,
                         )
@@ -887,6 +912,7 @@ def mechanism_of(path: Path, function: str) -> Mechanism:
                     assignments.setdefault(target.id, []).append(
                         _Binding(
                             line=child.lineno,
+                            capture_before=_capture_before(child.lineno, loops),
                             value=child.value,
                             unconditional=child in unconditional,
                         )
@@ -899,6 +925,7 @@ def mechanism_of(path: Path, function: str) -> Mechanism:
                         assignments.setdefault(name, []).append(
                             _Binding(
                                 line=child.lineno,
+                                capture_before=_capture_before(child.lineno, loops),
                                 value=target,
                                 unconditional=child in unconditional,
                             )
@@ -1120,7 +1147,7 @@ def mechanism_of(path: Path, function: str) -> Mechanism:
                 for value in _resolve_all(
                     child.value,
                     assignments,
-                    before=child.lineno,
+                    before=_capture_before(child.lineno, loops),
                     casts_are_typing=casts_are_typing and "cast" not in shadowed,
                 ):
                     callee = _bare_name(value) if isinstance(value, ast.Call) else None
@@ -1143,6 +1170,7 @@ def mechanism_of(path: Path, function: str) -> Mechanism:
                             function=current_name,
                             expression=_return_expression(value),
                             line=child.lineno,
+                            producer=(value.lineno, value.col_offset),
                         )
                     )
 
@@ -1245,21 +1273,23 @@ async def test_every_dynamic_tool_reaches_the_classifier_or_is_listed() -> None:
     )
 
 
-async def test_envelopes_from_an_unfollowable_call_are_the_sanctioned_set() -> None:
-    """A branch the scan cannot read is listed, not vouched for by a sibling."""
-    mechanisms = await _dynamic_tool_mechanisms()
+def _unverified_sites(mechanisms: dict[str, Mechanism]) -> set[tuple[str, str]]:
     # Keep line numbers out of the exceptions so unrelated edits do not
     # invalidate them. Identical expressions on two branches still count twice.
-    tools: dict[str, str] = {}
+    sites: set[tuple[str, str]] = set()
     for name, mechanism in mechanisms.items():
-        sites: set[str] = set()
         for site in mechanism.unverified_returns:
-            key = str(site)
-            assert key not in sites, f"{name} repeats {key} at line {site.line}"
+            key = (name, str(site))
+            assert key not in sites, f"{name} repeats {site} at line {site.line}"
             sites.add(key)
-            tools[key] = name
+    return sites
 
-    unlisted = sorted(set(tools) - set(ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL))
+
+async def test_envelopes_from_an_unfollowable_call_are_the_sanctioned_set() -> None:
+    """A branch the scan cannot read is listed, not vouched for by a sibling."""
+    sites = _unverified_sites(await _dynamic_tool_mechanisms())
+
+    unlisted = sorted(sites - set(ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL))
     assert not unlisted, (
         "These dynamic_classification=True tools return an envelope this scan "
         "cannot trace to a builder, a constructor, or a function it can follow "
@@ -1268,10 +1298,10 @@ async def test_envelopes_from_an_unfollowable_call_are_the_sanctioned_set() -> N
         "does a listed branch of the same tool. Call the producer by name, or "
         "add an ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL entry keyed by the site as "
         "rendered here, saying what builds it: "
-        + "; ".join(f"{tools[site]} — {site}" for site in unlisted)
+        + "; ".join(f"{name} — {site}" for name, site in unlisted)
     )
 
-    stale = sorted(set(ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL) - set(tools))
+    stale = sorted(set(ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL) - sites)
     assert not stale, (
         "ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL names return paths that are "
         "traceable now, have moved, or belong to a tool no longer registered "
@@ -2088,6 +2118,64 @@ def test_identical_unverified_calls_on_different_branches_are_distinct(
         "    if flag:\n"
         "        return client.fetch()\n"
         "    return client.fetch()\n",
+        encoding="utf-8",
+    )
+    assert len(mechanism_of(probe, "probe").unverified_returns) == 2
+
+
+def test_tools_sharing_a_helper_need_separate_exceptions() -> None:
+    mechanism = mechanism_of(
+        Path(__file__), _probe_returning_through_an_unfollowable_call.__name__
+    )
+    sites = _unverified_sites({"first": mechanism, "second": mechanism})
+    assert {name for name, _ in sites} == {"first", "second"}
+
+
+def test_alias_can_capture_the_previous_iteration(tmp_path: Path) -> None:
+    probe = tmp_path / "loop.py"
+    probe.write_text(
+        f"from {BUILDER_MODULE} import {BUILDER}\n"
+        "def probe():\n"
+        f"    result = saved = {BUILDER}({{}})\n"
+        "    for _ in range(2):\n"
+        "        saved = result\n"
+        "        result = client.fetch()\n"
+        "    return saved\n",
+        encoding="utf-8",
+    )
+    assert [
+        site.expression for site in mechanism_of(probe, "probe").unverified_returns
+    ] == ["client.fetch()"]
+
+
+def test_decorator_can_register_an_unnamed_callback(tmp_path: Path) -> None:
+    probe = tmp_path / "callback.py"
+    probe.write_text(
+        f"from {BUILDER_MODULE} import {BUILDER}\n"
+        "from contextlib import ExitStack\n"
+        "def probe():\n"
+        "    with ExitStack() as stack:\n"
+        f"        response = {BUILDER}({{}})\n"
+        "        @stack.callback\n"
+        "        def clear():\n"
+        "            response.classes_returned.clear()\n"
+        "        return response\n",
+        encoding="utf-8",
+    )
+    assert [d.fields for d in mechanism_of(probe, "probe").declarations] == [
+        ("classes_returned",)
+    ]
+
+
+def test_threaded_calls_are_distinct_at_a_shared_return(tmp_path: Path) -> None:
+    probe = tmp_path / "threaded.py"
+    probe.write_text(
+        "async def probe(flag):\n"
+        "    if flag:\n"
+        "        result = await asyncio.to_thread(body, 1)\n"
+        "    else:\n"
+        "        result = await asyncio.to_thread(body, 2)\n"
+        "    return result\n",
         encoding="utf-8",
     )
     assert len(mechanism_of(probe, "probe").unverified_returns) == 2
