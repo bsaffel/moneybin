@@ -128,7 +128,12 @@ expected to read or type.
    `accounts set --handle`) that normalizes onto another account's nickname is
    refused, with minting taking the next suffix instead. So a reference never
    resolves at the handle rung to one account while naming another one rung
-   below, whichever was assigned first. Only the generated-name rung can match several accounts, plus the
+   below, whichever was assigned first. Account ids join the same namespace:
+   a nickname or handle write that normalizes onto any existing `account_id`,
+   or that has the twelve-hex shape of a minted one, is refused, so the id
+   rung can never capture a name meant for another account. (An account with
+   no accepted link can still carry a source-native key as its id, which is
+   why the check compares against existing ids and not only the shape.) Only the generated-name rung can match several accounts, plus the
    nickname rung for duplicates that predate this spec (Requirement 15);
    that is an error listing the candidates by handle and nickname, never by
    id. The reserved literal `Unnamed account` keeps its current refusal.
@@ -342,6 +347,8 @@ Every `--account` option and `<account>` argument uses the shared resolver.
   last four added to both sides of a generated collision only.
 - Reissue: after an `institution_reissue` merge the account keeps its nickname
   and handle, `last_four` is the new value, and the old one still finds it.
+- Id collisions: a nickname or handle equal to another account's id, or
+  twelve-hex in shape, is refused.
 - Pre-existing duplicates: a profile with two overrides normalizing to the
   same text migrates without error; the nickname resolves as ambiguous, both
   accounts are queued, doctor warns; renaming one clears all three.
