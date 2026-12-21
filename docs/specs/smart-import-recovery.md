@@ -241,6 +241,9 @@ status cannot say whether a PDF held transactions or seeded table rows.
 Backfilled counts are untouched. One historical change: OFX rows logged
 `rows_imported` as accounts plus transactions plus balances. New OFX imports log
 transactions only, so the log and the result agree (requirement 3).
+An OFX file that loads accounts or balances but no transactions logs
+`needs_help` with `rows_imported = 0`, like a CSV or PDF with no transactions;
+its `status` stays `complete` because those rows did land and stay revertable.
 
 `needs_help` writes a log row with `status = 'failed'`, replacing the drain's
 current behavior of writing none. The saved diagnosis lets someone build a report

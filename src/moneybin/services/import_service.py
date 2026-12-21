@@ -2374,15 +2374,19 @@ class ImportService:
         transactions_imported = rows_loaded["transactions"]
 
         # rows_imported counts transactions, matching ImportResult.row_count;
-        # rows_total keeps the all-table count. A file that wrote nothing needs help.
+        # rows_total keeps the all-table count. Outcome keys on transactions like
+        # tabular and PDF: a file with accounts or balances but none needs help.
+        outcome: ImportOutcome = (
+            "imported" if transactions_imported > 0 else "needs_help"
+        )
         self._import_log.finalize_import(
             import_id,
             status=finalize_status,
             rows_total=total_rows,
             rows_imported=transactions_imported,
-            outcome="imported" if total_rows > 0 else "needs_help",
+            outcome=outcome,
         )
-        result.outcome = "imported" if total_rows > 0 else "needs_help"
+        result.outcome = outcome
         result.row_kind = "transactions"
         result.row_count = transactions_imported
         OFX_IMPORT_BATCHES.labels(status=finalize_status).inc()

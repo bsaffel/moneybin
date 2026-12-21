@@ -114,3 +114,55 @@ def test_a_pdf_that_cannot_be_stored_logs_why(
     assert db.execute(
         "SELECT status, rows_imported, outcome FROM app.import_log"
     ).fetchall() == [("failed", 0, outcome)]
+
+
+_BALANCE_ONLY_OFX = """OFXHEADER:100
+DATA:OFXSGML
+VERSION:102
+SECURITY:NONE
+ENCODING:USASCII
+CHARSET:1252
+COMPRESSION:NONE
+OLDFILEUID:NONE
+NEWFILEUID:NONE
+
+<OFX>
+<SIGNONMSGSRSV1>
+<SONRS>
+<STATUS><CODE>0</CODE><SEVERITY>INFO</SEVERITY></STATUS>
+<DTSERVER>20260115120000</DTSERVER>
+<LANGUAGE>ENG</LANGUAGE>
+<FI><ORG>SAMPLE BANK</ORG><FID>9999</FID></FI>
+</SONRS>
+</SIGNONMSGSRSV1>
+<BANKMSGSRSV1>
+<STMTTRNRS>
+<TRNUID>0</TRNUID>
+<STATUS><CODE>0</CODE><SEVERITY>INFO</SEVERITY></STATUS>
+<STMTRS>
+<CURDEF>USD</CURDEF>
+<BANKACCTFROM><BANKID>123456789</BANKID><ACCTID>1111</ACCTID><ACCTTYPE>CHECKING</ACCTTYPE></BANKACCTFROM>
+<BANKTRANLIST>
+<DTSTART>20260101</DTSTART><DTEND>20260131</DTEND>
+</BANKTRANLIST>
+<LEDGERBAL><BALAMT>1487.50</BALAMT><DTASOF>20260131120000</DTASOF></LEDGERBAL>
+</STMTRS>
+</STMTTRNRS>
+</BANKMSGSRSV1>
+</OFX>
+"""
+
+
+def test_an_ofx_without_transactions_logs_needs_help(
+    db: Database, tmp_path: Path
+) -> None:
+    """Accounts and balances alone are not an import, matching tabular and PDF."""
+    path = tmp_path / "balance-only.ofx"
+    path.write_text(_BALANCE_ONLY_OFX, encoding="utf-8")
+
+    result = import_answering_gate(ImportService(db), path, refresh=False)
+    log = _log_row(db, result)
+
+    assert result.accounts == 1
+    assert result.row_count == log["rows_imported"] == 0
+    assert result.outcome == log["outcome"] == "needs_help"
