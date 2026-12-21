@@ -60,7 +60,8 @@ Add to `CONTEXT.md`:
 - **Nickname**: the human name of an Account, chosen by the user or taken from
   a source field a person wrote (a Plaid or SimpleFIN account name, a
   spreadsheet's Account column, a statement's "Account Nickname" line). Free
-  text, unique among the profile's accounts. _Avoid_: display name (that is
+  text, unique among the profile's accounts by its normalized form
+  (`normalize_reference`). _Avoid_: display name (that is
   the rendered result, which may be generated), label, alias.
 - **Handle**: the short, lowercase, typeable name of an Account
   (`joint-checking`), used to select it in commands and tool calls. Stable:
@@ -74,15 +75,22 @@ expected to read or type.
 
 ### Names
 
-1. **Every account has exactly one current handle.** The handle matches
+1. **Every account has exactly one current handle** once the refresh that
+   first produces it in `core.dim_accounts` completes; an account created by
+   import or sync has one from the moment it is created. The handle matches
    `^[a-z0-9]+(-[a-z0-9]+)*$`, is 2–40 characters, and is unique among every
-   current *and retired* handle in the profile.
+   current *and retired* handle in the profile. A handle may not be twelve
+   lowercase hex characters, the shape of a minted `account_id`, so no handle
+   can ever be mistaken for an id or shadow one.
 2. **A handle is minted when the account is created**, from the first of:
    the nickname the user gave at the confirm step; a human-authored source
    name (the rungs `display_name_is_user_set` already treats as human-authored);
    a generated descriptor of `institution + subtype` with **no last four**
-   (`bank-credit-card`). A collision takes the next free numeric suffix
-   (`bank-credit-card-2`). A generated handle is marked as generated.
+   (`bank-credit-card`). Any run of four or more digits is dropped from the
+   minted base, so a number typed into a source name never becomes part of a
+   handle. The base is truncated to 37 characters before a collision takes the
+   next free numeric suffix (`bank-credit-card-2`), so a suffixed handle stays
+   within 40. A generated handle is marked as generated.
 3. **A handle never follows a rename on its own.** Changing the nickname
    leaves the handle alone. The user changes it explicitly
    (`accounts set --handle`). The old handle is **retired, not freed**: it keeps
@@ -106,9 +114,16 @@ expected to read or type.
 6. **One resolver, everywhere.** Every CLI argument or option that names an
    account, and every MCP parameter that does, accepts a handle, a retired
    handle, a nickname, or an `account_id`, through one
-   `resolve_account_reference` built on `resolve_entity_reference`. Ambiguity
-   is an error that lists the candidates by handle and nickname, never by id.
-   The reserved literal `Unnamed account` keeps its current refusal.
+   `resolve_account_reference` built on `resolve_entity_reference`. The rungs,
+   first match wins: `account_id` (exact) → current handle → retired handle →
+   nickname (exact, then normalized) → generated display name (normalized).
+   The first three are unique by construction (Requirement 1), so they never
+   resolve ambiguously. Nicknames are unique by normalized form, and a write
+   that would give an account a nickname normalizing onto another account's
+   handle is refused, so a nickname never lands one rung below a handle it
+   collides with. Only the generated-name rung can match several accounts;
+   that is an error listing the candidates by handle and nickname, never by
+   id. The reserved literal `Unnamed account` keeps its current refusal.
 7. **MCP parameters are renamed to say so.** `account_id: str` becomes
    `account: str`, and `account_ids: list[str]` becomes `accounts: list[str]`,
    on every tool. This folds the two patterns in "What is wrong today" into
@@ -180,10 +195,16 @@ never-null name per Requirement 4. `display_name_is_user_set` is replaced by
 `int_accounts__merged`; whether it needs its own `app.*` table or can be a
 view is decided at implementation, after checking what that model retains.
 
-One post-baseline migration (V083 or the next free number): create
-`app.account_handles`, rename the column, add the column, and mint a handle for
-every existing account under Requirement 2. Writes go through an
-`AccountHandlesRepo` and are audited.
+One post-baseline migration (V083 or the next free number) is DDL only: create
+`app.account_handles`, rename the column, add the column. It mints nothing,
+because the accounts to mint for live in `core.dim_accounts`, which SQLMesh
+builds after migrations run. Minting happens in two places, both through an
+`AccountHandlesRepo` with audited writes: the account-creation path at import
+and sync, and a step at the end of refresh that mints a handle for every
+`core.dim_accounts` row without one (the backfill for accounts that predate
+this spec, and a safety net). `handle` joins in the `dim_accounts` view layer,
+not the materialized base, so the refresh-end write needs no restatement under
+`materialization-freshness-contract.md`.
 
 ## Implementation Plan
 
@@ -237,8 +258,12 @@ Every `--account` option and `<account>` argument uses the shared resolver.
   suffixes; generated handle never contains digits from a last four.
 - Handle stability: nickname rename leaves the handle; `--handle` retires the
   old one; a retired handle still resolves and cannot be reassigned.
-- Resolver: handle, retired handle, nickname, id; ambiguous nickname lists
-  handles; `Unnamed account` refused.
+- Resolver: rung order (id, handle, retired handle, nickname, generated
+  name); an ambiguous generated name lists handles; a twelve-hex handle and a
+  nickname normalizing onto another account's handle are refused;
+  `Unnamed account` refused.
+- Backfill: an account that predates the migration gets a handle at the end of
+  its next refresh, and a second refresh mints nothing.
 - Display name: no last four on a named account or a unique generated one;
   last four added to both sides of a generated collision only.
 - Reissue: after an `institution_reissue` merge the account keeps its nickname
