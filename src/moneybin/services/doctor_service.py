@@ -6,7 +6,7 @@ import json
 import logging
 import re
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, cast
 
 import duckdb
@@ -19,7 +19,6 @@ from moneybin.database import Database, has_column
 from moneybin.errors import RecoveryAction, exception_origin
 from moneybin.extractors.account_identity import (
     UNNAMED_ACCOUNT_LABEL,
-    mask_embedded_account_number,
 )
 from moneybin.extractors.pdf.fingerprint import PAGE_BUCKETS, serialize_fingerprint
 from moneybin.investments.source_overlap import (
@@ -201,95 +200,47 @@ _PUBLISHABLE_ACCOUNT_ID_CHARS = re.compile(r"[^A-Za-z0-9_.:@+-]")
 
 
 def _publishable_account_id(account_id: str) -> str:
-    """An account id safe to put in the detail text, a command, or affected_ids.
+    """An account id safe to put in the detail text, a command, or account_ids.
 
-    Two separate problems, one helper, because both are properties of the same
-    untrusted value and splitting them invites fixing one surface only:
-
-    1. **Disclosure.** In a profile not refreshed since staging began requiring
-       an account link, an ``account_id`` can be a source-native key (a real OFX
-       ``<ACCTID>``), so digit runs are masked by
-       ``mask_embedded_account_number``.
-    2. **Injection.** That key is imported-file content, and it is interpolated
-       into a backtick-quoted ``moneybin accounts links run`` suggestion that
-       reaches CLI stdout and the MCP response verbatim. A backtick would close
-       the code span (the Markdown-injection case ``security.md`` names), and a
-       shell metacharacter would change what a pasted command does. Masking
-       digits does nothing about either, so anything outside
-       :data:`_PUBLISHABLE_ACCOUNT_ID_CHARS` becomes ``_``.
-
-    ``_`` rather than a more visible marker because it is inert in both a shell
-    word and a Markdown span; a ``?`` or ``*`` would glob.
+    The id is imported-file content, and it is interpolated into a
+    backtick-quoted ``moneybin accounts links run`` suggestion that reaches CLI
+    stdout and the MCP response verbatim. A backtick would close the code span
+    (the Markdown-injection case ``security.md`` names), and a shell
+    metacharacter would change what a pasted command does, so anything outside
+    :data:`_PUBLISHABLE_ACCOUNT_ID_CHARS` becomes ``_``. ``_`` rather than a more
+    visible marker because it is inert in both a shell word and a Markdown span;
+    a ``?`` or ``*`` would glob.
 
     A ``-`` stays in the allowed set — a source-native key carries interior
     hyphens routinely — but a *leading* one is rewritten, because an argument is
-    parsed as an option when it starts with ``-``. That is a hard failure, not a
-    cosmetic one: ``accounts links run -1234 SURV`` exits 2 with ``No such
-    option: -1`` before the command body runs. Only the first character decides,
-    so that is all this touches.
-
-    **Order is load-bearing: sanitize first, then mask.** The mask emits its own
-    ``****`` prefix, which is MoneyBin's canonical masked form and must survive
-    — but ``*`` is a glob, so it cannot be in the allowed set. Sanitizing the
-    raw id first neutralizes a caller-supplied ``*`` while the mask's asterisks
-    are added afterward and never scanned. Reversing these two lines either
-    re-admits the glob or mangles ``****1234`` into ``____1234``.
+    parsed as an option when it starts with ``-``: ``accounts links run -1234
+    SURV`` exits 2 with ``No such option: -1`` before the command body runs.
     """
     sanitized = _PUBLISHABLE_ACCOUNT_ID_CHARS.sub("_", account_id)
     if sanitized.startswith("-"):
         sanitized = "_" + sanitized[1:]
-    return mask_embedded_account_number(sanitized)
+    return sanitized
 
 
-def _masked_account_affected_ids(account_ids: Iterable[str]) -> list[str]:
-    """``account:<id>`` entries with an account-number-shaped id masked.
+def _publishable_account_ids(account_ids: Iterable[str]) -> list[str]:
+    """Each id made safe to publish, for ``InvariantResult.account_ids``.
 
-    ``affected_ids`` is not a debug-only channel, whatever the ``--verbose``
-    gate on the CLI's *text* output suggests: ``system/doctor.py`` copies it
-    verbatim into the unconditional ``--output json`` payload, and
-    ``mcp/tools/system.py`` into ``InvariantResultResult.affected_ids``, which
-    the privacy middleware classifies ``RECORD_ID`` and never masks. So a raw
-    source-native key here reaches exactly the surfaces the ``detail`` masking
-    exists to protect, through the sibling field of the same result.
-
-    Only the ``account:`` grain is masked. A ``transaction:`` id is a content
-    hash or a source-provided id — an OFX ``<FITID>`` is frequently a long
-    digit run — and putting it through an account-number masker would mangle a
-    dispatch id without protecting an account identifier.
-
-    The cost: a future ``currency_integrity`` recipe cannot resolve a masked
-    account id by parsing this list and has to re-query. That is the trade
-    ``identifiers.md`` takes — no recipe consumes this check today, and an
-    unmasked ``<ACCTID>`` on the MCP surface is not recoverable once sent.
+    The field is declared ``ACCOUNT_IDENTIFIER`` in the MCP payload, so MCP
+    masks it by declaration; ``affected_ids`` is ``RECORD_ID`` and carries no
+    account ids.
     """
-    return [
-        f"account:{_publishable_account_id(account_id)}" for account_id in account_ids
-    ]
+    return [_publishable_account_id(account_id) for account_id in account_ids]
 
 
 def _command_account_id(account_id: str, placeholder: str) -> str:
     """The id to put in a runnable command, or a placeholder when there is none.
 
-    An altered id can never run: a masked one names no account, and a sanitized
-    one names a different one. A masked one is also unsafe to paste, which is
-    the sharper half — ``mask_embedded_account_number`` emits a literal ``****``
-    that the shell globs against the working directory before ``moneybin`` sees
-    it, so ``****1098`` beside a file ending ``1098`` expands to that filename
-    and proposes a *different* pair. ``design-principles.md`` names a silent
-    account merge as the case needing the highest bar, and this is one.
-
-    Sanitizing cannot fix it: the ``****`` is added *after* sanitization by
-    design, because that is MoneyBin's canonical masked form and has to reach
-    the reader. Quoting cannot fix it either — ``cli_command_helpers.py``'s
-    ``_INVOCATION`` pattern stops at the first quote, so quoting the ids would
-    silently reduce the published-command check to a bare
-    ``accounts links run`` and stop validating the ids at all.
-
-    So an altered id becomes a ``<...>`` placeholder, which is the shape that
-    file's ``_PLACEHOLDER`` already recognizes as a value the reader
-    substitutes. ``affected_ids`` keeps the masked form instead — that channel
-    identifies accounts rather than publishing commands, so a placeholder there
-    would name nothing.
+    A sanitized id names a different account than the one in the database, so
+    it can never run: an altered id becomes a ``<...>`` placeholder, the shape
+    ``cli_command_helpers.py``'s ``_PLACEHOLDER`` recognizes as a value the
+    reader substitutes. ``affected_ids`` keeps the sanitized form instead — that
+    channel identifies accounts rather than publishing commands, so a
+    placeholder there would name nothing.
     """
     published = _publishable_account_id(account_id)
     return published if published == account_id else placeholder
@@ -300,10 +251,7 @@ def _altered_id_note(
 ) -> str:
     """Explain a published id that differs from the one in the database.
 
-    Empty unless some id was actually altered. Both transformations
-    :func:`_publishable_account_id` can make are described, because the trigger
-    cannot tell them apart and naming only the masking left a merely-sanitized
-    id (``AB_C``) beside a sentence explaining ``****NNNN``.
+    Empty unless some id was actually altered.
 
     ``commands_use_placeholders`` is False on the branch whose only published
     command is ``moneybin transform apply``, which carries no ids — pointing
@@ -314,16 +262,15 @@ def _altered_id_note(
     ):
         return ""
     placeholder_clause = (
-        " Neither form names a real account, so any command above shows `<...>` "
-        "in its place."
+        " Such an id names a different account, so any command above shows "
+        "`<...>` in its place."
         if commands_use_placeholders
         else ""
     )
     return (
-        " An id shown here can differ from the one in your database: a run of "
-        "five or more digits is masked to `****NNNN` because it is the "
-        "account's source-native key, and a character that would break a "
-        f"command is replaced with `_`.{placeholder_clause} Run `moneybin "
+        " An id shown here can differ from the one in your database: a "
+        "character that would break a command is replaced with "
+        f"`_`.{placeholder_clause} Run `moneybin "
         "accounts list` to read the real id from your own database."
     )
 
@@ -533,6 +480,7 @@ class InvariantResult:
     detail: str | None
     affected_ids: list[str]
     recovery_actions: list[RecoveryAction] | None = None
+    account_ids: list[str] = field(default_factory=list)
 
 
 def _passed(name: str) -> InvariantResult:
@@ -1552,7 +1500,8 @@ class DoctorService:
                     "chose. Run `moneybin accounts set <account> --include` to "
                     "count one, or `--exclude` to confirm it stays out"
                 ),
-                affected_ids=_masked_account_affected_ids(str(r[0]) for r in rows),
+                affected_ids=[],
+                account_ids=_publishable_account_ids(str(r[0]) for r in rows),
             )
         return _passed(name)
 
@@ -1839,7 +1788,8 @@ class DoctorService:
                 name=name,
                 status="fail",
                 detail=". ".join(parts),
-                affected_ids=_masked_account_affected_ids([*accounts, *stale]),
+                affected_ids=[],
+                account_ids=_publishable_account_ids([*accounts, *stale]),
             )
         if stale_error is not None:  # don't pass blind on an unread ledger
             # DEPRECATED: doctor-skip-on-any-exception
@@ -2419,7 +2369,8 @@ class DoctorService:
                     "`moneybin refresh --step transform` — the rebuild the assert "
                     "receipt names — so the total and this check pick it up"
                 ),
-                affected_ids=_masked_account_affected_ids(unanchored),
+                affected_ids=[],
+                account_ids=_publishable_account_ids(unanchored),
             )
         return _passed(name)
 
@@ -2792,10 +2743,8 @@ class DoctorService:
         # account -- the ordinary shape of an `accounts links run` merge.
         #
         # `account_id` is canonical (staging withholds an unlinked account).
-        # Still masked before it leaves this method: a profile not refreshed
-        # since staging stopped falling back holds source-native keys here.
         affected = [
-            mask_embedded_account_number(str(account_id))
+            str(account_id)
             for account_id, account_label, has_last_four in rows
             if is_reserved_account_name(account_label) and not has_last_four
         ]
@@ -2811,7 +2760,8 @@ class DoctorService:
                     "instead of the account you mean; override it with `moneybin "
                     "accounts set <account> --display-name <new name>`."
                 ),
-                affected_ids=affected,
+                affected_ids=[],
+                account_ids=_publishable_account_ids(affected),
             )
         return _passed(name)
 
@@ -4328,12 +4278,12 @@ class DoctorService:
                         f"{_ASSIGN_ONCE_CLEAR}"
                     ),
                     affected_ids=[
-                        *_masked_account_affected_ids(unknown_accounts),
                         *(
                             f"transaction:{transaction_id}"
                             for transaction_id in unknown_transactions
                         ),
                     ],
+                    account_ids=_publishable_account_ids(unknown_accounts),
                 )
             if overlapping_unknown_accounts and review_pairs:
                 # Capped like transform_model_presence's missing[:5] above: an
@@ -4436,12 +4386,12 @@ class DoctorService:
                         f"confirming.{transform_note}{masked_note}{closing}"
                     ),
                     affected_ids=[
-                        *_masked_account_affected_ids(unknown_accounts),
                         *(
                             f"transaction:{transaction_id}"
                             for transaction_id in unknown_transactions
                         ),
                     ],
+                    account_ids=_publishable_account_ids(unknown_accounts),
                 )
             if overlapping_unknown_accounts and transform_ready_pairs:
                 # Every remaining pair touches a merged-away account — see
@@ -4479,12 +4429,12 @@ class DoctorService:
                         f"{closing}"
                     ),
                     affected_ids=[
-                        *_masked_account_affected_ids(unknown_accounts),
                         *(
                             f"transaction:{transaction_id}"
                             for transaction_id in unknown_transactions
                         ),
                     ],
+                    account_ids=_publishable_account_ids(unknown_accounts),
                 )
             if overlapping_unknown_accounts and pending_pairs:
                 # review_pairs and transform_ready_pairs are empty here (see _query_pending_decision_pairs).
@@ -4511,12 +4461,12 @@ class DoctorService:
                         f"{closing}"
                     ),
                     affected_ids=[
-                        *_masked_account_affected_ids(unknown_accounts),
                         *(
                             f"transaction:{transaction_id}"
                             for transaction_id in unknown_transactions
                         ),
                     ],
+                    account_ids=_publishable_account_ids(unknown_accounts),
                 )
             if overlapping_unknown_accounts and no_link_pairs:
                 # review_pairs, transform_ready_pairs, and pending_pairs are
@@ -4550,12 +4500,12 @@ class DoctorService:
                         f"Then re-run `moneybin system doctor`.{masked_note}"
                     ),
                     affected_ids=[
-                        *_masked_account_affected_ids(unknown_accounts),
                         *(
                             f"transaction:{transaction_id}"
                             for transaction_id in unknown_transactions
                         ),
                     ],
+                    account_ids=_publishable_account_ids(unknown_accounts),
                 )
             return InvariantResult(
                 name=name,
@@ -4576,12 +4526,12 @@ class DoctorService:
                 # recipe reading a bare mixed list cannot tell which is which
                 # without re-querying.
                 affected_ids=[
-                    *_masked_account_affected_ids(unknown_accounts),
                     *(
                         f"transaction:{transaction_id}"
                         for transaction_id in unknown_transactions
                     ),
                 ],
+                account_ids=_publishable_account_ids(unknown_accounts),
             )
         if len(currencies) > 1:
             # A home currency already set doesn't mean this warning is wrong —

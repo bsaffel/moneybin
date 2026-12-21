@@ -2869,8 +2869,9 @@ class TestImportFilesConfirmFlow:
         )
 
         assert result.exit_code != 0
-        assert "@0" in caplog.text
-        assert "--account-binding" in caplog.text
+        emitted = result.output + caplog.text
+        assert "@0" in emitted
+        assert "--account-binding" in emitted
 
     @pytest.mark.parametrize(
         ("argv_tail", "marker"),

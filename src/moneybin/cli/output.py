@@ -468,9 +468,16 @@ def render_or_json(
     # post-call correction. Agents using `summary.sensitivity` to decide trust
     # level would otherwise underestimate the tier whenever a CLI command
     # passes a too-low value to build_envelope().
-    derived_sensitivity = derive_log_sensitivity(
-        original_data_type,  # pyright: ignore[reportUnknownArgumentType]
-        envelope.summary.sensitivity,
+    # A dynamic-classification caller (``classes_returned`` given) already derived
+    # its tier from the variants it returned, as the MCP decorator's no-op stamp
+    # does for dynamic tools; the static payload type would only overstate it.
+    derived_sensitivity = (
+        envelope.summary.sensitivity
+        if classes_returned is not None
+        else derive_log_sensitivity(
+            original_data_type,  # pyright: ignore[reportUnknownArgumentType]
+            envelope.summary.sensitivity,
+        )
     )
     if derived_sensitivity != envelope.summary.sensitivity:
         updated_summary = dataclasses.replace(

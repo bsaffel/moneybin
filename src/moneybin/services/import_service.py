@@ -9,7 +9,6 @@ import dataclasses
 import hashlib
 import json
 import logging
-import re
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -38,7 +37,6 @@ from moneybin.extractors.account_identity import (
     IncomingTransaction,
     SourceAccount,
     derived_last_four,
-    mask_embedded_account_number,
 )
 from moneybin.extractors.confidence import Confidence
 from moneybin.extractors.institution_resolution import resolve_institution_tabular
@@ -174,59 +172,21 @@ class CreatedAccount:
     display_name: str
 
 
-#: What ``mask_embedded_account_number`` leaves behind, so a residue can be
-#: examined without counting the mask's own digits as surviving ones.
-_MASK_TOKEN = re.compile(r"\*{4}\d{4}")
-
-
 def authored_label_parts(label: str) -> tuple[str, str, str | None]:
     """Return ``(display_label, clean_name, last_four)`` for an authored label.
 
-    Masks *before* parsing, which is the whole point of the helper. Lifting the
-    last-four token out first leaves a truncated number whose new tail is not
-    the account's: "Checking 1234 5678 9012 3456" loses 3456, and masking what
-    remains states "****9012" -- the middle of the number, in the position
-    every other surface fills with the last four. It also blocks the real one,
-    since a label already carrying four digits takes no append. Masking first
-    collapses the run to its true tail for the parser to lift.
-
-    Every authored-label site goes through here so the ordering cannot drift
-    back apart: one path derives the key, one takes --account-name, one reads
-    a tabular file's Account column, one reads a connected Google Sheet's, and
+    Every authored-label site goes through here so the parse cannot drift
+    apart: one path derives the key, one takes --account-name, one reads a
+    tabular file's Account column, one reads a connected Google Sheet's, and
     all four feed the same two consumers. Public for that last caller — the
     gsheet transactions adapter imports it rather than re-deriving a label,
     which is what keeps one account exported through both channels named once.
 
-    Refuses the remainder when the mask fired and a digit survived outside it,
-    because that digit says the remainder is still the identifier. A formatted
-    account number puts a *word* between its digit groups -- a bank code is
-    letters -- so "CC00 BANK 1234 5678 9012" masks only from the first group
-    onward and leaves "CC00 BANK". Nothing downstream can tell that from a name:
-    it carries letters, which is exactly the test `dim_accounts` uses to decide
-    a label names the account, so it became the account's name with the last
-    four appended. Widening the mask across the word is the other repair and it
-    is the wrong one -- the word boundary is what keeps "Checking 1234 Savings
-    5678" and "Retirement Plan 2024 Rewards" intact, and no rule can tell a bank
-    code from a real word. Collapsing to the mask is also what the same number
-    unspaced already did, so the two spellings stop disclosing to different
-    depths.
-
-    Refuses it again when the mask fired more than once, because a label naming
-    two identifiers discloses both of their tails and no digit has to survive
-    outside a token for that to happen: "Primary 123456789 Secondary 987654321
-    account" masks to two clean tokens and ends in an ordinary word, so the
-    residue test above finds nothing wrong with eight digits drawn from two
-    distinct numbers. Both halves ask the one question -- is what is left still
-    an identifier -- and a label that had to mask two of them is not a name
-    under either.
+    The label is free text and is not masked; only the last-four token the
+    parser recognizes is lifted out of the name.
     """
-    masked = mask_embedded_account_number(label)
-    if masked != label:
-        tokens = _MASK_TOKEN.findall(masked)
-        if len(tokens) > 1 or any(ch.isdigit() for ch in _MASK_TOKEN.sub(" ", masked)):
-            masked = tokens[-1]
-    clean_name, last_four = parse_account_label(masked)
-    return (mask_embedded_account_number(clean_name), clean_name, last_four)
+    clean_name, last_four = parse_account_label(label)
+    return (clean_name, clean_name, last_four)
 
 
 def _quote_caller_keys(keys: Iterable[str]) -> str:
@@ -1784,10 +1744,7 @@ def _refuse_contradicted_bindings(
             if binding_targets[index] is not None
             else f"account_id pins {proposal_ref(index)}"
         )
-        # Masked, unlike the caller's own id: the caller never typed it, and a
-        # link written before staging required one can hold a source-native key,
-        # which this message would carry to the AI host.
-        existing_ref = repr(mask_embedded_account_number(existing))
+        existing_ref = _quote_caller_keys([existing])
         raise ValueError(
             f"{supplied_by} to {_quote_caller_keys([src.explicit_account_id])}, "
             f"but this file's account is already accepted onto "

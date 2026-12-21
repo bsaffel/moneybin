@@ -949,7 +949,7 @@ def test_dim_accounts_reserved_display_name_flags_a_source_label(
     _seed_source_account(db, "acct_src", account_label="unnamed account")
     result = DoctorService(db)._run_dim_accounts_reserved_display_name()
     assert result.status == "fail"
-    assert result.affected_ids == ["acct_src"]
+    assert result.account_ids == ["acct_src"]
     assert UNNAMED_ACCOUNT_LABEL in (result.detail or "")
 
 
@@ -1101,7 +1101,7 @@ def test_dim_accounts_reserved_display_name_still_flags_with_no_last_four(
     )
     result = DoctorService(db)._run_dim_accounts_reserved_display_name()
     assert result.status == "fail"
-    assert result.affected_ids == ["acct_tabular_no_lastfour"]
+    assert result.account_ids == ["acct_tabular_no_lastfour"]
 
 
 def test_dim_accounts_reserved_display_name_ignores_a_derivable_ofx_last_four(
@@ -1137,23 +1137,14 @@ def test_dim_accounts_reserved_display_name_ignores_a_derivable_ofx_last_four(
     assert result.affected_ids == []
 
 
-def test_dim_accounts_reserved_display_name_masks_an_unresolved_source_key(
+def test_dim_accounts_reserved_display_name_lists_an_unresolved_account(
     db: Database,
 ) -> None:
-    """An unresolved account's `account_id` is its source-native key -- mask it.
-
-    `account_id` here is `COALESCE(links.account_id, a.account_id)`
-    (mirrored in `stg_tabular__accounts.sql` / `stg_plaid__accounts.sql`); with
-    no accepted resolver link it is the source-native key verbatim. Per
-    `.claude/rules/identifiers.md`, that field is masked unconditionally on
-    every surface -- never conditioned on whether a particular value happens
-    to look synthetic.
-    """
+    """An unresolved account is listed under its `account_id`."""
     _seed_source_account(db, "acct_9876543210", account_label="unnamed account")
     result = DoctorService(db)._run_dim_accounts_reserved_display_name()
     assert result.status == "fail"
-    assert result.affected_ids == ["acct_****3210"]
-    assert "9876543210" not in json.dumps(result.affected_ids)
+    assert result.account_ids == ["acct_9876543210"]
 
 
 def test_balance_assertions_account_fk_flags_orphan(db: Database) -> None:

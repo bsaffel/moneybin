@@ -170,7 +170,7 @@ async def test_system_status_coarse_defaults_to_fixed_section_order() -> None:
         "categorization",
         "exports",
     ]
-    assert response.summary.sensitivity == "medium"
+    assert response.summary.sensitivity == "critical"
 
 
 async def test_system_status_exports_uses_typed_privacy_safe_readiness(
