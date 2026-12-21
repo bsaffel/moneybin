@@ -1784,7 +1784,10 @@ def _refuse_contradicted_bindings(
             if binding_targets[index] is not None
             else f"account_id pins {proposal_ref(index)}"
         )
-        existing_ref = _quote_caller_keys([existing])
+        # Masked, unlike the caller's own id: the caller never typed it, and a
+        # link written before staging required one can hold a source-native key,
+        # which this message would carry to the AI host.
+        existing_ref = repr(mask_embedded_account_number(existing))
         raise ValueError(
             f"{supplied_by} to {_quote_caller_keys([src.explicit_account_id])}, "
             f"but this file's account is already accepted onto "

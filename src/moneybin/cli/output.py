@@ -436,7 +436,8 @@ def render_or_json(
       render on the thread handling the command — a render dispatched to a
       worker thread inherits no context and would audit nothing.
     - ``json_fields`` field-filter (``--json-fields`` flag) runs on a bare
-      ``list`` payload or on the single list-valued field of a typed payload. See ``_project_fields`` for why exactly one is the condition.
+      ``list`` payload or on the single list-valued field of a typed payload.
+      See ``_project_fields`` for why exactly one is the condition.
 
     When ``json_fields`` is supplied (and non-empty) and ``output`` is JSON,
     only those comma-separated keys are kept in each row.
