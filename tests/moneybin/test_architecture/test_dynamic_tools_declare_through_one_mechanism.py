@@ -42,8 +42,8 @@ Five boundaries, stated rather than implied:
   package — ends that branch. Ending a branch is not the same as
   clearing it: a sibling branch reaching the builder must not vouch for one the
   scan never read. So every ``return`` in a function *annotated* as returning a
-  ``ResponseEnvelope`` has to land on something this scan can name, and a tool
-  whose envelope arrives through a call it cannot follow is listed in
+  ``ResponseEnvelope`` has to land on something this scan can name, and a
+  return whose envelope arrives through a call it cannot follow is listed in
   ``ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL`` rather than passing silently.
 - The literal check reads the expression as written, resolving a local alias
   back to its assignment first. It cannot tell a named constant reached through
@@ -51,10 +51,9 @@ Five boundaries, stated rather than implied:
   (``result.tier``), so it bounds the spelled-out case only. Say so rather than
   imply more: a guard that overstates its reach is the defect this file exists
   to fix.
-- The unit is the tool, not the call site. A finer (module, function) list would
-  pin each branch, but these files are refactored often enough that the churn
-  would land on unrelated PRs; the tool is what an agent calls and what the
-  registry names.
+- Exceptions for other classification mechanisms apply to a tool. An
+  untraceable return needs its own entry so a second unread branch cannot
+  borrow the first branch's justification.
 - An unreadable ``**`` mapping is read as a declaration only where one
   could be stamped — an envelope constructor, the builder, or a decorator
   factory. ``**kwargs`` forwarding is ordinary plumbing in this tree and none
@@ -123,6 +122,34 @@ DECLARED_FIELDS = frozenset({"sensitivity", "classes_returned"})
 # surely as passing a keyword, and passes no keyword while doing it.
 MUTABLE_DECLARATION_TARGETS = DECLARED_FIELDS | {"summary"}
 
+# Methods that hand back a value without changing the field they were called
+# on. A method absent from here reads as a mutation, so an unknown name still
+# fails closed; listing the *mutators* instead would leave the guard buying one
+# round against whichever name the next in-place API chooses. Both declared
+# fields are stdlib types — a list and a string — so the reads are enumerable.
+READS_WITHOUT_MUTATING = frozenset({
+    "capitalize",
+    "casefold",
+    "copy",
+    "count",
+    "encode",
+    "endswith",
+    "format",
+    "index",
+    "join",
+    "lower",
+    "lstrip",
+    "removeprefix",
+    "removesuffix",
+    "replace",
+    "rstrip",
+    "split",
+    "startswith",
+    "strip",
+    "title",
+    "upper",
+})
+
 # Registered dynamic tools whose call tree builds an envelope outside the
 # classifier or sets a declared field by hand, and the mechanism each uses.
 BUILDS_OUTSIDE_THE_CLASSIFIER: dict[str, str] = {
@@ -161,29 +188,35 @@ BUILDS_OUTSIDE_THE_CLASSIFIER: dict[str, str] = {
     ),
 }
 
-# Registered dynamic tools whose envelope arrives from a call this scan cannot
-# follow, so the branch returning it is unread rather than approved.
-ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL: dict[str, str] = {
-    "import_status": (
+# Each untraceable return needs its own justification, even on a listed tool.
+ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL: dict[tuple[str, str], str] = {
+    ("import_status", "import_tools.py:import_status_coarse returns body()"): (
         "The `formats` section calls `inspect.unwrap(import_formats)` and "
         "invokes the result through a local `body` variable, so the producing "
         "function is reached by value rather than by name. It is the "
         "`import_formats` tool body in this same module, which the decorator "
         "classifies statically."
     ),
-    "system_audit": (
+    ("system_audit", "system.py:_run_tool_body returns asyncio.to_thread(body, ...)"): (
         "`_run_tool_body` unwraps a tool callback passed as an argument and "
         "invokes it through `asyncio.to_thread`, so the producer is reached by "
         "value. The callbacks it receives are this module's own tool bodies, "
         "which the decorator classifies statically."
     ),
-    "import_confirm": (
+    (
+        "import_confirm",
+        "import_tools.py:import_confirm_coarse returns "
+        "asyncio.to_thread(_run_import_confirm_attempt, ...)",
+    ): (
         "Its retry loop returns what `asyncio.to_thread(_run_import_confirm_"
         "attempt, …)` produced. The producer is passed as an argument, so the "
         "scan cannot follow it; `_run_import_confirm_attempt` lives in this "
         "same module and builds through the classifier."
     ),
-    "import_preview": (
+    (
+        "import_preview",
+        "import_tools.py:import_preview_coarse returns asyncio.to_thread(_stage_preview_coarse, ...)",
+    ): (
         "Its success exit returns what `asyncio.to_thread(_stage_preview_"
         "coarse, …)` produced, keeping the blocking staging work off the event "
         "loop. The producer is passed as an argument, so the scan cannot follow "
@@ -234,6 +267,8 @@ class UnverifiedReturn:
     module: str
     function: str
     expression: str
+    line: int
+    producer: tuple[int, int]
 
     def __str__(self) -> str:
         """Render the site the way the assertion message needs to name it."""
@@ -352,6 +387,51 @@ def _own_returns(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.Retur
     return found
 
 
+def _reachable_calls(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.Call]:
+    """Skip unused nested bodies, but count callbacks and sibling references."""
+    # A helper can be passed by value or named by a sibling. Conservatively
+    # count any reference in the enclosing tree, even in another closure.
+    named = {
+        child.id
+        for child in ast.walk(node)
+        if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load)
+    }
+    calls: list[ast.Call] = []
+    stack: list[ast.AST] = list(node.body)
+    while stack:
+        child = stack.pop()
+        if isinstance(child, ast.ClassDef):
+            # Attribute access and implicit calls can invoke a method without
+            # ever loading its name as a local variable.
+            calls.extend(item for item in ast.walk(child) if isinstance(item, ast.Call))
+            continue
+        if (
+            isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef)
+            and child.name not in named
+            and not child.decorator_list
+        ):
+            # A decorator can register a callback. Even an unused plain
+            # function evaluates its defaults at definition time.
+            stack.extend(child.args.defaults)
+            stack.extend(value for value in child.args.kw_defaults if value is not None)
+            continue
+        if isinstance(child, ast.Call):
+            calls.append(child)
+        stack.extend(ast.iter_child_nodes(child))
+    return calls
+
+
+def _return_expression(value: ast.expr) -> str:
+    """Identify a threaded producer independently of its forwarded arguments."""
+    if (
+        isinstance(value, ast.Call)
+        and ast.unparse(value.func) == "asyncio.to_thread"
+        and value.args
+    ):
+        return f"asyncio.to_thread({ast.unparse(value.args[0])}, ...)"
+    return ast.unparse(value)
+
+
 def _bare_name(node: ast.Call) -> str | None:
     """The callee's name only when it is called as a bare name.
 
@@ -366,7 +446,21 @@ def _bare_name(node: ast.Call) -> str | None:
     return node.func.id if isinstance(node.func, ast.Name) else None
 
 
-type _Assignments = dict[str, list[tuple[int, ast.expr]]]
+@dataclass(frozen=True, slots=True)
+class _Binding:
+    """One assignment to a local name, and whether every path takes it."""
+
+    line: int
+    capture_before: int
+    value: ast.expr
+    # True only for a direct child of the function body. Anything nested sits
+    # under an `if`, a loop, or a handler, so a path can reach the return
+    # without it — which is exactly what decides whether it kills what came
+    # before.
+    unconditional: bool
+
+
+type _Assignments = dict[str, list[_Binding]]
 
 
 def _resolve_all(
@@ -391,7 +485,16 @@ def _resolve_all(
     ``before`` restricts the fan-out to assignments that can actually reach the
     expression. An early ``return response`` cannot see a rebinding written
     below it, and pooling every assignment regardless of position would let a
-    later classified one vouch for the earlier return.
+    later classified one vouch for the earlier return. Position alone is not
+    reachability, though: an unconditional rebinding *kills* every definition
+    above it, because control cannot reach the return without passing through
+    it. Reporting the dead value forces an exemption for straight-line code
+    that already classifies correctly on the only path it has.
+
+    ``before`` is absent where the caller wants every value the name can ever
+    hold rather than the one that reaches a particular line — the literal
+    check, which treats one branch hardcoding the field as the defect. The
+    kill analysis is bound to the same flag for that reason.
     """
     seen = set() if seen is None else seen
     while True:
@@ -407,21 +510,52 @@ def _resolve_all(
         else:
             break
     if isinstance(node, ast.Name) and node.id in assignments and node.id not in seen:
-        seen.add(node.id)
+        # `seen` is the path to this node, never a running tally: a fresh set
+        # per level, added to by union rather than in place. Marking the name
+        # in a set the whole fan-out shares makes two branches aliasing the
+        # same earlier name resolve differently — the first consumes the name
+        # and the second comes back unresolved, a spurious unverified path on
+        # a tool that classifies on every branch.
+        guard = seen | {node.id}
         resolved = [
             candidate
-            for line, value in assignments[node.id]
-            if before is None or line < before
+            for binding in _reaching(assignments[node.id], before)
             for candidate in _resolve_all(
-                value,
+                binding.value,
                 assignments,
-                seen,
-                before=before,
+                guard,
+                before=binding.capture_before if before is not None else None,
                 casts_are_typing=casts_are_typing,
             )
         ]
         return resolved or [node]
     return [node]
+
+
+def _capture_before(line: int, loops: list[ast.For | ast.AsyncFor | ast.While]) -> int:
+    # A later assignment in the same loop can reach this read on
+    # the next iteration. Include the entire outermost loop.
+    return max(
+        (
+            loop.end_lineno + 1
+            for loop in loops
+            if loop.end_lineno is not None and loop.lineno <= line <= loop.end_lineno
+        ),
+        default=line,
+    )
+
+
+def _reaching(bindings: list[_Binding], before: int | None) -> list[_Binding]:
+    """The definitions of one name that can still reach line ``before``."""
+    if before is None:
+        return bindings
+    live = [binding for binding in bindings if binding.line < before]
+    killed_above = max(
+        (binding.line for binding in live if binding.unconditional), default=None
+    )
+    if killed_above is None:
+        return live
+    return [binding for binding in live if binding.line >= killed_above]
 
 
 def _spelled_out(node: ast.expr) -> bool:
@@ -455,6 +589,10 @@ def _mutation_field(node: ast.Call) -> str | None:
     neither is an `ast.Assign` and neither passes the field as a keyword:
     `setattr(envelope, "classes_returned", …)` names the field in a string,
     and `envelope.classes_returned.clear()` never names it as a target at all.
+
+    A method that only reads the field — `.copy()`, `.upper()` — changes
+    nothing, and reporting it would push a conforming tool onto an exemption
+    list. Everything not named in ``READS_WITHOUT_MUTATING`` still counts.
     """
     if _bare_name(node) == "setattr" and len(node.args) == 3:
         field = node.args[1]
@@ -464,11 +602,13 @@ def _mutation_field(node: ast.Call) -> str | None:
             return str(field.value)
         return None
     receiver = node.func
-    if isinstance(receiver, ast.Attribute) and isinstance(
-        receiver.value, ast.Attribute
+    if (
+        isinstance(receiver, ast.Attribute)
+        and isinstance(receiver.value, ast.Attribute)
+        and receiver.value.attr in DECLARED_FIELDS
+        and receiver.attr not in READS_WITHOUT_MUTATING
     ):
-        if receiver.value.attr in DECLARED_FIELDS:
-            return receiver.value.attr
+        return receiver.value.attr
     return None
 
 
@@ -602,6 +742,60 @@ def _reachable_module_path(dotted: str) -> Path | None:
     return None
 
 
+def _rebinds_the_builder(tree: ast.Module) -> bool:
+    """Whether the module puts something else behind the builder's name.
+
+    An import is a claim about identity only until something replaces what it
+    bound. A module that imports the real builder and then assigns over the
+    name — at module level, or from a function through ``global`` — has kept
+    the spelling and changed the function, which is the receiver bug one
+    scope further out. Fail closed: any binding that is not the sanctioned
+    import counts, whatever it binds.
+    """
+    if any(
+        isinstance(node, ast.Global) and BUILDER in node.names
+        for node in ast.walk(tree)
+    ):
+        return True
+    stack: list[ast.AST] = list(tree.body)
+    while stack:
+        current = stack.pop()
+        if isinstance(
+            current, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
+        ):
+            # A nested scope's own bindings are its own; only the name it
+            # takes out of the module namespace matters here.
+            if not isinstance(current, ast.Lambda) and current.name == BUILDER:
+                return True
+            continue
+        if isinstance(current, ast.Assign):
+            if any(BUILDER in _bound_names(target) for target in current.targets):
+                return True
+        elif isinstance(
+            current, ast.AnnAssign | ast.AugAssign | ast.For | ast.AsyncFor
+        ):
+            if BUILDER in _bound_names(current.target):
+                return True
+        elif isinstance(current, ast.withitem):
+            if current.optional_vars is not None and BUILDER in _bound_names(
+                current.optional_vars
+            ):
+                return True
+        elif isinstance(current, ast.Import | ast.ImportFrom):
+            sanctioned = (
+                isinstance(current, ast.ImportFrom)
+                and not current.level
+                and current.module == BUILDER_MODULE
+            )
+            for alias in current.names:
+                if (alias.asname or alias.name.split(".")[0]) != BUILDER:
+                    continue
+                if not (sanctioned and alias.asname is None):
+                    return True
+        stack.extend(ast.iter_child_nodes(current))
+    return False
+
+
 def _index(path: Path) -> _ModuleIndex:
     """Return a module's top-level functions and its ``moneybin.mcp`` imports.
 
@@ -630,7 +824,7 @@ def _index(path: Path) -> _ModuleIndex:
         and node.module == BUILDER_MODULE
         and any(alias.name == BUILDER and alias.asname is None for alias in node.names)
         for node in tree.body
-    )
+    ) and not _rebinds_the_builder(tree)
     # Module level only, for the same reason as the builder flag above: an
     # import inside one helper does not bind the name in another function.
     for node in tree.body:
@@ -693,40 +887,54 @@ def mechanism_of(path: Path, function: str) -> Mechanism:
         if node is None:
             continue
 
-        # Binding is scoped to the function's own statements. `ast.walk`
-        # descends into a nested `def`, whose locals bind in that helper and
-        # nowhere else, so pooling them let an unrelated closure's assignment
-        # resolve the enclosing tool's `return` — crediting a path this scan
-        # never read. `_own_returns` and `own_calls` already stop at a nested
-        # definition; these two maps were the ones that did not.
+        # Only a direct assignment in this scope supersedes earlier bindings
+        # on every path. Keep alternatives inside branches and loops.
+        own = _own_statements(node)
+        unconditional = set(node.body)
+        loops = [
+            item for item in own if isinstance(item, ast.For | ast.AsyncFor | ast.While)
+        ]
+
         assignments: _Assignments = {}
-        for child in _own_statements(node):
-            if isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name):
-                # `name: Any = value` binds just as a plain assignment does;
-                # skipping it left an annotated local shadow unseen.
-                if child.value is not None:
-                    assignments.setdefault(child.target.id, []).append((
-                        child.lineno,
-                        child.value,
-                    ))
+        for child in own:
+            if isinstance(child, ast.AnnAssign):
+                # `name: Any = value` binds just as a plain assignment
+                # does; skipping it left an annotated local shadow unseen.
+                if isinstance(child.target, ast.Name) and child.value is not None:
+                    assignments.setdefault(child.target.id, []).append(
+                        _Binding(
+                            line=child.lineno,
+                            capture_before=_capture_before(child.lineno, loops),
+                            value=child.value,
+                            unconditional=child in unconditional,
+                        )
+                    )
                 continue
             if not isinstance(child, ast.Assign):
                 continue
             for target in child.targets:
                 if isinstance(target, ast.Name):
-                    assignments.setdefault(target.id, []).append((
-                        child.lineno,
-                        child.value,
-                    ))
+                    assignments.setdefault(target.id, []).append(
+                        _Binding(
+                            line=child.lineno,
+                            capture_before=_capture_before(child.lineno, loops),
+                            value=child.value,
+                            unconditional=child in unconditional,
+                        )
+                    )
                 elif isinstance(target, ast.Tuple | ast.List | ast.Starred):
                     # Destructuring binds every name in the pattern. Which
                     # value each takes is not knowable here, and binding is
                     # all that shadowing needs.
                     for name in _bound_names(target):
-                        assignments.setdefault(name, []).append((
-                            child.lineno,
-                            target,
-                        ))
+                        assignments.setdefault(name, []).append(
+                            _Binding(
+                                line=child.lineno,
+                                capture_before=_capture_before(child.lineno, loops),
+                                value=target,
+                                unconditional=child in unconditional,
+                            )
+                        )
 
         # Declarations run the other way, on the same split `body_calls` and
         # `own_calls` use below: an overwrite inside a nested closure still
@@ -794,24 +1002,23 @@ def mechanism_of(path: Path, function: str) -> Mechanism:
         # import of the genuine builder stays credited.
         imports = dict(module_imports)
         builder_name_rebound = False
-        for statement in node.body:
-            for child in ast.walk(statement):
-                if (
-                    not isinstance(child, ast.ImportFrom)
-                    or child.level
-                    or child.module is None
-                ):
-                    continue
-                builder_name_rebound = builder_name_rebound or any(
-                    (alias.asname or alias.name) == BUILDER
-                    and (child.module, alias.name) != (BUILDER_MODULE, BUILDER)
-                    for alias in child.names
-                )
-                source = _reachable_module_path(child.module)
-                if source is None:
-                    continue
-                for alias in child.names:
-                    imports[alias.asname or alias.name] = (source, alias.name)
+        for child in own:
+            if (
+                not isinstance(child, ast.ImportFrom)
+                or child.level
+                or child.module is None
+            ):
+                continue
+            builder_name_rebound = builder_name_rebound or any(
+                (alias.asname or alias.name) == BUILDER
+                and (child.module, alias.name) != (BUILDER_MODULE, BUILDER)
+                for alias in child.names
+            )
+            source = _reachable_module_path(child.module)
+            if source is None:
+                continue
+            for alias in child.names:
+                imports[alias.asname or alias.name] = (source, alias.name)
 
         builder_in_scope = imports_the_builder or any(
             isinstance(child, ast.ImportFrom)
@@ -820,8 +1027,7 @@ def mechanism_of(path: Path, function: str) -> Mechanism:
             and any(
                 alias.name == BUILDER and alias.asname is None for alias in child.names
             )
-            for statement in node.body
-            for child in ast.walk(statement)
+            for child in own
         )
         arguments = node.args
         shadowed = {
@@ -834,34 +1040,26 @@ def mechanism_of(path: Path, function: str) -> Mechanism:
                 *([arguments.kwarg] if arguments.kwarg else []),
             )
         } | set(assignments)
-        for child in _own_statements(node):
+        for child in own:
             target = None
             if isinstance(child, ast.For | ast.AsyncFor | ast.comprehension):
                 target = child.target
             elif isinstance(child, ast.withitem):
                 target = child.optional_vars
-            if isinstance(target, ast.Name):
-                shadowed.add(target.id)
+            if target is not None:
+                # A loop or `with` target destructures exactly as an
+                # assignment does, and reading only the bare-name case left
+                # `for build_classified_envelope, other in …` binding nothing.
+                shadowed.update(_bound_names(target))
         if builder_name_rebound:
             # Same treatment as a parameter of that name: never credited,
             # never traversed, and its returns fall to the unverified check.
             shadowed.add(BUILDER)
 
-        # Two populations, and the direction decides which is used where.
-        # `body_calls` is the liberal one: a construction or a declaration
-        # inside a nested closure still counts, because failing closed there
-        # means recording more. `own_calls` excludes nested definitions, and
-        # is what may *credit* the builder or drive the traversal — a helper
-        # nobody calls must not vouch for the tool that merely contains it.
-        body_calls = [
-            child
-            for statement in node.body
-            for child in ast.walk(statement)
-            if isinstance(child, ast.Call)
-        ]
-        own_calls = [
-            found for found in _own_statements(node) if isinstance(found, ast.Call)
-        ]
+        # A reachable closure may build raw envelopes, but only the tool's
+        # own calls may earn credit for using the classifier.
+        body_calls = _reachable_calls(node)
+        own_calls = [found for found in own if isinstance(found, ast.Call)]
         decorator_calls = [
             child
             for decorator in node.decorator_list
@@ -954,7 +1152,7 @@ def mechanism_of(path: Path, function: str) -> Mechanism:
                 for value in _resolve_all(
                     child.value,
                     assignments,
-                    before=child.lineno,
+                    before=_capture_before(child.lineno, loops),
                     casts_are_typing=casts_are_typing and "cast" not in shadowed,
                 ):
                     callee = _bare_name(value) if isinstance(value, ast.Call) else None
@@ -975,7 +1173,9 @@ def mechanism_of(path: Path, function: str) -> Mechanism:
                         UnverifiedReturn(
                             module=current_path.name,
                             function=current_name,
-                            expression=ast.unparse(value).splitlines()[0][:60],
+                            expression=_return_expression(value),
+                            line=child.lineno,
+                            producer=(value.lineno, value.col_offset),
                         )
                     )
 
@@ -1078,31 +1278,39 @@ async def test_every_dynamic_tool_reaches_the_classifier_or_is_listed() -> None:
     )
 
 
+def _unverified_sites(mechanisms: dict[str, Mechanism]) -> set[tuple[str, str]]:
+    # Keep line numbers out of the exceptions so unrelated edits do not
+    # invalidate them. Identical expressions on two branches still count twice.
+    sites: set[tuple[str, str]] = set()
+    for name, mechanism in mechanisms.items():
+        for site in mechanism.unverified_returns:
+            key = (name, str(site))
+            assert key not in sites, f"{name} repeats {site} at line {site.line}"
+            sites.add(key)
+    return sites
+
+
 async def test_envelopes_from_an_unfollowable_call_are_the_sanctioned_set() -> None:
     """A branch the scan cannot read is listed, not vouched for by a sibling."""
-    mechanisms = await _dynamic_tool_mechanisms()
-    actual = {name for name, m in mechanisms.items() if m.unverified_returns}
+    sites = _unverified_sites(await _dynamic_tool_mechanisms())
 
-    unlisted = sorted(actual - set(ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL))
+    unlisted = sorted(sites - set(ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL))
     assert not unlisted, (
         "These dynamic_classification=True tools return an envelope this scan "
         "cannot trace to a builder, a constructor, or a function it can follow "
         "— a method, or a callee reached by value rather than by name. Another "
-        "branch reaching the builder says nothing about this one. Call the "
-        "producer by name, or add an ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL entry "
-        "saying what builds it: "
-        + "; ".join(
-            f"{name} — "
-            + ", ".join(str(site) for site in mechanisms[name].unverified_returns)
-            for name in unlisted
-        )
+        "branch reaching the builder says nothing about this one, and neither "
+        "does a listed branch of the same tool. Call the producer by name, or "
+        "add an ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL entry keyed by the site as "
+        "rendered here, saying what builds it: "
+        + "; ".join(f"{name} — {site}" for name, site in unlisted)
     )
 
-    stale = sorted(set(ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL) - actual)
+    stale = sorted(set(ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL) - sites)
     assert not stale, (
-        "ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL names tools whose envelope-typed "
-        "returns are all traceable now (or that are no longer registered as "
-        f"dynamic). Drop the entries: {stale}"
+        "ENVELOPE_FROM_AN_UNFOLLOWABLE_CALL names return paths that are "
+        "traceable now, have moved, or belong to a tool no longer registered "
+        f"as dynamic. Drop the entries: {stale}"
     )
 
 
@@ -1396,6 +1604,68 @@ def _probe_declaring_one_field_by_hand() -> ResponseEnvelope[Any]:
     )
 
 
+def _probe_reading_a_declared_field_through_a_method() -> ResponseEnvelope[Any]:
+    """Stand-in for a read-only call on a declared field: nothing changed."""
+    envelope = build_classified_envelope({"probe": True})
+    if envelope.classes_returned is not None:
+        _ = envelope.classes_returned.copy()
+    return envelope
+
+
+def _probe_overwriting_a_dead_assignment_before_the_return() -> ResponseEnvelope[Any]:
+    """Stand-in for an unconditional overwrite that kills the earlier value."""
+    response = _elsewhere().fetch_rows()
+    response = build_classified_envelope({"probe": True})
+    return response
+
+
+def _probe_overwriting_on_one_branch_only() -> ResponseEnvelope[Any]:
+    """Stand-in for a conditional rebinding, which kills nothing above it."""
+    response = _elsewhere().make_envelope()
+    if _elsewhere():
+        response = build_classified_envelope({"probe": True})
+    return response
+
+
+def _probe_aliasing_one_classified_value_on_two_branches() -> ResponseEnvelope[Any]:
+    """Stand-in for two branches aliasing the same already-classified name."""
+    envelope = build_classified_envelope({"probe": True})
+    if _elsewhere():
+        response = envelope
+    else:
+        response = envelope
+    return response
+
+
+def _classified_helper() -> Any:
+    """Reaches the builder, so crediting it must require actually calling it."""
+    return build_classified_envelope({"probe": True})
+
+
+def _probe_with_a_nested_shadow_of_a_parameter(injected: Any) -> ResponseEnvelope[Any]:
+    """Stand-in for a nested local sharing the enclosing parameter's name."""
+
+    def _helper() -> Any:
+        injected = _classified_helper()
+        return injected
+
+    _helper()
+    return injected
+
+
+def _probe_rebinding_the_builder_in_a_loop_target() -> ResponseEnvelope[Any]:
+    """Stand-in for a destructured loop target shadowing the builder."""
+    for build_classified_envelope, _other in _elsewhere():  # noqa: F402  # the adversarial shape under test
+        return build_classified_envelope({"probe": True})
+    return _elsewhere().make_envelope()
+
+
+def _probe_rebinding_the_builder_in_a_with_target() -> ResponseEnvelope[Any]:
+    """Stand-in for a destructured `with` target shadowing the builder."""
+    with _elsewhere() as (build_classified_envelope, _other):
+        return build_classified_envelope({"probe": True})
+
+
 def test_declared_fields_still_name_real_envelope_fields() -> None:
     """A renamed field would leave the scan blind instead of loud."""
     envelope_fields = {field.name for field in dataclasses.fields(SummaryMeta)} | {
@@ -1650,3 +1920,285 @@ def test_the_analysis_can_return_a_failing_verdict() -> None:
     one_field = mechanism_of(Path(__file__), _probe_declaring_only_one_field.__name__)
     assert [d.fields for d in one_field.declarations] == [("sensitivity",)]
     assert [d.literal_fields for d in one_field.declarations] == [()]
+
+    # A method that only reads a declared field changes nothing about it, so
+    # it must not push a conforming tool onto an exemption list.
+    reading = mechanism_of(
+        Path(__file__), _probe_reading_a_declared_field_through_a_method.__name__
+    )
+    assert reading.reaches_builder
+    assert reading.declarations == ()
+
+    # An unconditional rebinding kills what came before it: control cannot
+    # reach the return without passing through the classified assignment.
+    overwritten = mechanism_of(
+        Path(__file__),
+        _probe_overwriting_a_dead_assignment_before_the_return.__name__,
+    )
+    assert overwritten.reaches_builder
+    assert overwritten.unverified_returns == ()
+
+    # The other half of that boundary: a rebinding inside a branch kills
+    # nothing, so the earlier value still reaches the return.
+    survives = mechanism_of(
+        Path(__file__), _probe_overwriting_on_one_branch_only.__name__
+    )
+    assert survives.reaches_builder
+    assert [site.expression for site in survives.unverified_returns] == [
+        "_elsewhere().make_envelope()"
+    ]
+
+    # Two branches aliasing one classified name are the same resolution twice.
+    # Resolving the first must not consume the name the second needs.
+    aliased_twice = mechanism_of(
+        Path(__file__), _probe_aliasing_one_classified_value_on_two_branches.__name__
+    )
+    assert aliased_twice.reaches_builder
+    assert aliased_twice.unverified_returns == ()
+
+    # A nested helper's local is not the enclosing function's, even when the
+    # two share a name. Reading it as one credits a tool whose own returned
+    # value — here a parameter — the scan never verified.
+    nested_shadow = mechanism_of(
+        Path(__file__), _probe_with_a_nested_shadow_of_a_parameter.__name__
+    )
+    assert not nested_shadow.reaches_builder
+    assert [site.expression for site in nested_shadow.unverified_returns] == [
+        "injected"
+    ]
+
+    # A loop or `with` target destructures exactly as an assignment does, and
+    # binds the builder's name just as locally.
+    for probe in (
+        _probe_rebinding_the_builder_in_a_loop_target,
+        _probe_rebinding_the_builder_in_a_with_target,
+    ):
+        loop_bound = mechanism_of(Path(__file__), probe.__name__)
+        assert not loop_bound.reaches_builder, probe.__name__
+        assert loop_bound.unverified_returns, probe.__name__
+
+
+def test_a_module_that_rebinds_the_builder_is_not_credited(tmp_path: Path) -> None:
+    """An import is a claim about identity only until something replaces it.
+
+    Written to a scratch module for the same reason as the origin test above:
+    this file imports the genuine builder and never rebinds it, so the shape
+    cannot be expressed here.
+    """
+    rebound = tmp_path / "rebound.py"
+    rebound.write_text(
+        f"from {BUILDER_MODULE} import {BUILDER}\n"
+        "from typing import Any\n\n\n"
+        "def _replacement(payload: Any) -> Any:\n"
+        '    """Stamps whatever it likes; not the sanctioned builder."""\n'
+        "    raise NotImplementedError\n\n\n"
+        f"{BUILDER} = _replacement\n\n\n"
+        "def probe() -> Any:\n"
+        '    """Calls whatever the module last bound to the name."""\n'
+        f'    return {BUILDER}({{"probe": True}})\n',
+        encoding="utf-8",
+    )
+    mechanism = mechanism_of(rebound, "probe")
+    assert not mechanism.reaches_builder
+    assert [site.expression for site in mechanism.unverified_returns] == [
+        "build_classified_envelope({'probe': True})"
+    ]
+
+
+def test_a_binding_inside_a_nested_helper_does_not_reach_the_enclosing_scope(
+    tmp_path: Path,
+) -> None:
+    """A nested `def` has its own scope; its imports bind nothing outside it."""
+    nested_builder = tmp_path / "nested_builder_import.py"
+    nested_builder.write_text(
+        "from typing import Any\n\n\n"
+        "def probe() -> Any:\n"
+        '    """Imports the builder only inside a helper."""\n'
+        "    def _inner() -> Any:\n"
+        f"        from {BUILDER_MODULE} import {BUILDER}\n\n"
+        f'        return {BUILDER}({{"probe": True}})\n\n'
+        f'    return {BUILDER}({{"probe": True}})\n',
+        encoding="utf-8",
+    )
+    assert not mechanism_of(nested_builder, "probe").reaches_builder
+
+    nested_helper = tmp_path / "nested_helper_import.py"
+    nested_helper.write_text(
+        "from typing import Any\n\n\n"
+        "def probe() -> Any:\n"
+        '    """Imports a followable helper only inside a nested helper."""\n'
+        "    def _inner() -> Any:\n"
+        "        from moneybin.mcp.tools.reports import reports\n\n"
+        "        return reports()\n\n"
+        "    return reports()\n",
+        encoding="utf-8",
+    )
+    assert [
+        site.expression
+        for site in mechanism_of(nested_helper, "probe").unverified_returns
+    ] == ["reports()"]
+
+
+def test_a_nested_helper_nobody_names_neither_credits_nor_condemns(
+    tmp_path: Path,
+) -> None:
+    """Dead nested code is not a path the tool takes, in either direction.
+
+    ``reportUnusedFunction`` makes a never-named nested ``def`` a type error
+    in this repo, so the shape only exists in a scratch module.
+    """
+    dead = tmp_path / "dead_helper.py"
+    dead.write_text(
+        "from moneybin.protocol.envelope import build_envelope\n"
+        f"from {BUILDER_MODULE} import {BUILDER}\n"
+        "from typing import Any\n\n\n"
+        "def probe() -> Any:\n"
+        '    """Contains a raw build inside a helper it never names."""\n'
+        "    def _never_named() -> Any:\n"
+        '        return build_envelope(data={"probe": True})\n\n'
+        f'    return {BUILDER}({{"probe": True}})\n',
+        encoding="utf-8",
+    )
+    unreached = mechanism_of(dead, "probe")
+    assert unreached.reaches_builder
+    assert unreached.constructions == ()
+
+    live = tmp_path / "live_helper.py"
+    live.write_text(
+        "from moneybin.protocol.envelope import build_envelope\n"
+        f"from {BUILDER_MODULE} import {BUILDER}\n"
+        "from typing import Any\n\n\n"
+        "def probe() -> Any:\n"
+        '    """Names the helper that builds raw, so the build counts."""\n'
+        "    def _rebuild() -> Any:\n"
+        '        return build_envelope(data={"probe": True})\n\n'
+        "    _rebuild()\n"
+        f'    return {BUILDER}({{"probe": True}})\n',
+        encoding="utf-8",
+    )
+    assert [site.constructor for site in mechanism_of(live, "probe").constructions] == [
+        build_envelope.__name__
+    ]
+
+
+def test_return_alias_keeps_the_value_it_captured(tmp_path: Path) -> None:
+    probe = tmp_path / "alias.py"
+    probe.write_text(
+        f"from {BUILDER_MODULE} import {BUILDER}\n"
+        "def probe():\n"
+        "    result = client.fetch()\n"
+        "    saved = result\n"
+        f"    result = {BUILDER}({{}})\n"
+        "    return saved\n",
+        encoding="utf-8",
+    )
+    mechanism = mechanism_of(probe, "probe")
+    assert [site.expression for site in mechanism.unverified_returns] == [
+        "client.fetch()"
+    ]
+
+
+def test_a_nested_helper_can_call_a_sibling(tmp_path: Path) -> None:
+    probe = tmp_path / "siblings.py"
+    probe.write_text(
+        "def probe():\n"
+        "    def raw():\n"
+        "        return build_envelope(data={})\n"
+        "    def relay():\n"
+        "        return raw()\n"
+        "    return relay()\n",
+        encoding="utf-8",
+    )
+    assert [
+        site.constructor for site in mechanism_of(probe, "probe").constructions
+    ] == ["build_envelope"]
+
+
+def test_identical_unverified_calls_on_different_branches_are_distinct(
+    tmp_path: Path,
+) -> None:
+    probe = tmp_path / "repeat.py"
+    probe.write_text(
+        "def probe(flag):\n"
+        "    if flag:\n"
+        "        return client.fetch()\n"
+        "    return client.fetch()\n",
+        encoding="utf-8",
+    )
+    assert len(mechanism_of(probe, "probe").unverified_returns) == 2
+
+
+def test_tools_sharing_a_helper_need_separate_exceptions() -> None:
+    mechanism = mechanism_of(
+        Path(__file__), _probe_returning_through_an_unfollowable_call.__name__
+    )
+    sites = _unverified_sites({"first": mechanism, "second": mechanism})
+    assert {name for name, _ in sites} == {"first", "second"}
+
+
+def test_alias_can_capture_the_previous_iteration(tmp_path: Path) -> None:
+    probe = tmp_path / "loop.py"
+    probe.write_text(
+        f"from {BUILDER_MODULE} import {BUILDER}\n"
+        "def probe():\n"
+        f"    result = saved = {BUILDER}({{}})\n"
+        "    for _ in range(2):\n"
+        "        saved = result\n"
+        "        result = client.fetch()\n"
+        "    return saved\n",
+        encoding="utf-8",
+    )
+    assert [
+        site.expression for site in mechanism_of(probe, "probe").unverified_returns
+    ] == ["client.fetch()"]
+
+
+def test_decorator_can_register_an_unnamed_callback(tmp_path: Path) -> None:
+    probe = tmp_path / "callback.py"
+    probe.write_text(
+        f"from {BUILDER_MODULE} import {BUILDER}\n"
+        "from contextlib import ExitStack\n"
+        "def probe():\n"
+        "    with ExitStack() as stack:\n"
+        f"        response = {BUILDER}({{}})\n"
+        "        @stack.callback\n"
+        "        def clear():\n"
+        "            response.classes_returned.clear()\n"
+        "        return response\n",
+        encoding="utf-8",
+    )
+    assert [d.fields for d in mechanism_of(probe, "probe").declarations] == [
+        ("classes_returned",)
+    ]
+
+
+def test_threaded_calls_are_distinct_at_a_shared_return(tmp_path: Path) -> None:
+    probe = tmp_path / "threaded.py"
+    probe.write_text(
+        "async def probe(flag):\n"
+        "    if flag:\n"
+        "        result = await asyncio.to_thread(body, 1)\n"
+        "    else:\n"
+        "        result = await asyncio.to_thread(body, 2)\n"
+        "    return result\n",
+        encoding="utf-8",
+    )
+    assert len(mechanism_of(probe, "probe").unverified_returns) == 2
+
+
+def test_local_class_method_can_mutate_a_declared_field(tmp_path: Path) -> None:
+    probe = tmp_path / "local_class.py"
+    probe.write_text(
+        f"from {BUILDER_MODULE} import {BUILDER}\n"
+        "def probe():\n"
+        "    class Redactor:\n"
+        "        def redact(self, response):\n"
+        "            response.classes_returned.clear()\n"
+        f"    response = {BUILDER}({{}})\n"
+        "    Redactor().redact(response)\n"
+        "    return response\n",
+        encoding="utf-8",
+    )
+    assert [d.fields for d in mechanism_of(probe, "probe").declarations] == [
+        ("classes_returned",)
+    ]
