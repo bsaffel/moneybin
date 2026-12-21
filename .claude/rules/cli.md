@@ -26,7 +26,7 @@ CLI serves three peer consumers, not just one:
 What this means in practice:
 
 - Data primitives (export commands, file-based inputs, stdin/stdout JSON) are designed once and serve all three consumers.
-- Redaction contracts apply identically across CLI and MCP — never assume CLI users are "trusted enough to skip redaction."
+- Privacy declarations apply identically across CLI and MCP (the same payload types, sensitivity stamp and audit classes), but masking does not: MCP and `sql_query` mask declared Critical fields because they leave the machine, and local CLI output, text or JSON, is unmasked. Logs are not local output: never put a value that can be an account key into a `logger` call (see `identifiers.md`).
 - Every interactive prompt must have a flag equivalent (see Non-Interactive Parity below) — agents cannot navigate prompts.
 - `--output json` returns the same envelope shape MCP returns (see `mcp.md` Response Envelope).
 
