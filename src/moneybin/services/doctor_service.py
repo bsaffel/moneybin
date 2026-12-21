@@ -4297,10 +4297,6 @@ class DoctorService:
                     (*_orient_overlap_pair(a, b, overlapping_unknown_accounts), ratio)
                     for a, b, ratio in review_pairs
                 ]
-                # Masked for the same reason _run_dim_accounts_reserved_display_name
-                # masks: a profile not refreshed since staging stopped falling
-                # back can hold an OFX <ACCTID> in core.dim_accounts.account_id,
-                # and neither CLI stdout nor the MCP response masks it downstream.
                 shown_pairs, pair_descriptions, overflow_note = (
                     _capped_pair_descriptions(oriented_review_pairs)
                 )
