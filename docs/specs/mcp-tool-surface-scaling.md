@@ -153,13 +153,24 @@ representation immediately before the first write and refuses expired,
 replayed, or mismatched approval. No approval check may complete before opening
 a separate mutation transaction.
 
-Capable clients use elicitation over this contract. The elicitation requests an
-explicit boolean and confirms only an accepted `true`, followed by a fresh
-binding comparison. This avoids FastMCP's deprecated empty-schema elicitation,
-which can render a non-functional form in supported clients. The boolean is
-elicitation response data, not a bare `confirm` tool argument. Degraded clients
-use an opaque confirmation token carrying the same binding — except where an
-operation forgoes the token entirely. That token is returned to the calling
+When an operation needs approval, MoneyBin requests a native form on a
+foreground connection that supports both forms and server-initiated requests.
+An empty legacy elicitation capability or an explicit `form` declaration
+qualifies. URL-only clients and protocols without a request channel do not.
+A verified current PDF consent grant covers its identified host under the
+current terms. An explicit export redaction choice covers only that run.
+
+Confirmation requires an accepted boolean `true` and a fresh binding comparison.
+Export redaction requires one of the offered choices. A decline, cancellation,
+timeout, invalid reply or failed request stops the operation without issuing a
+token. The `moneybin_mcp_elicitations_total` counter distinguishes missing
+context, unsupported forms, SDK requests and outcomes by call site. A request
+count alone cannot establish that the client displayed a prompt.
+
+A form-capable route refuses a supplied token without consuming it and directs
+the caller to retry without the token. Where forms are unavailable and the
+operation permits a token, MoneyBin consumes it once before reading the live
+binding. That token is returned to the calling
 agent, so for a mutation whose wrong outcome is both hard to notice and hard to
 undo it confirms nothing about a person: an accepted account link refuses a
 supplied token and refuses a degraded client outright, naming the CLI route

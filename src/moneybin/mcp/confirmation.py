@@ -11,8 +11,9 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from fastmcp.server.dependencies import get_context
-from fastmcp.server.elicitation import AcceptedElicitation
-from pydantic import BaseModel, ConfigDict, JsonValue, NonNegativeInt
+from fastmcp.server.elicitation import ScalarElicitationType
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, NonNegativeInt, StrictBool
+from pydantic.dataclasses import dataclass as form
 
 from moneybin import error_codes
 from moneybin.config import (
@@ -22,12 +23,27 @@ from moneybin.config import (
     get_settings,
 )
 from moneybin.errors import UserError
-from moneybin.mcp.elicitation import elicit_bounded, supports_elicitation
+from moneybin.mcp.elicitation import (
+    FORM_CONFIG,
+    PromptFailure,
+    elicit_bounded,
+    explicitly_confirmed,
+    record_unavailable,
+    supports_elicitation,
+)
 
 if TYPE_CHECKING:
     from fastmcp.server.context import Context
 
 _MAX_EXPIRED_TOKENS = 1024
+
+
+@form(config=FORM_CONFIG)
+class _ConfirmationAnswer(ScalarElicitationType[bool]):
+    value: StrictBool = Field(
+        title="Confirm high-impact operation",
+        description="Select true only after reviewing the exact operation.",
+    )
 
 
 class ConfirmationBinding(BaseModel):
@@ -91,11 +107,11 @@ def _mismatch() -> UserError:
     )
 
 
-def _confirmation_declined() -> UserError:
+def _confirmation_declined(reason: str = "declined") -> UserError:
     return UserError(
         "The high-impact operation was not confirmed.",
         code=error_codes.MUTATION_CONFIRMATION_DECLINED,
-        details={"reason": "declined"},
+        details={"reason": reason},
     )
 
 
@@ -261,6 +277,7 @@ def _token_not_accepted() -> UserError:
         "confirmation_token is not accepted for this operation: it must be "
         "confirmed through a prompt answered by a person.",
         code=error_codes.MUTATION_INVALID_INPUT,
+        hint="Repeat the call without confirmation_token to ask the person directly.",
     )
 
 
@@ -288,27 +305,23 @@ async def grant_confirmation_or_raise(
     ``cli_note`` adds what that command does not cover — a batch refused whole
     loses the decisions travelling beside the one that forced the refusal.
     """
-    if elicitation_only and confirmation_token is not None:
+    ctx = _active_context()
+    can_prompt = ctx is not None and supports_elicitation(ctx)
+    if (elicitation_only or can_prompt) and confirmation_token is not None:
         # Refuse before consuming: burning the token would also let a caller
         # destroy a confirmation somebody else was about to redeem.
         raise _token_not_accepted()
+    if not can_prompt:
+        record_unavailable(ctx, site="confirmation_grant")
     if confirmation_token is not None:
         return broker.consume(confirmation_token, now=_utcnow())
     if binding is None:
         raise ValueError("binding is required when issuing or eliciting confirmation")
 
-    ctx = _active_context()
-    if ctx is not None and supports_elicitation(ctx):
+    if ctx is not None and can_prompt:
         expected_digest = _binding_digest(binding)
         result = await elicit_bounded(
-            ctx.elicit(
-                message,
-                response_type=bool,
-                response_title="Confirm high-impact operation",
-                response_description=(
-                    "Select true only after reviewing the exact operation."
-                ),
-            ),
+            ctx.elicit(message, response_type=_ConfirmationAnswer),
             site="confirmation_grant",
         )
         # result is None only when nobody answered in time. Refuse rather than
@@ -318,7 +331,9 @@ async def grant_confirmation_or_raise(
         # render it again; only a client that never offered one needs a token.
         if result is None:
             raise _confirmation_timed_out()
-        if isinstance(result, AcceptedElicitation) and result.data is True:
+        if isinstance(result, PromptFailure):
+            raise _confirmation_declined(result.value)
+        if explicitly_confirmed(result):
             return ConfirmationGrant(expected_digest)
         raise _confirmation_declined()
 

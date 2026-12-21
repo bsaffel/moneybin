@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable
-from typing import TYPE_CHECKING
+from enum import Enum
+from typing import TYPE_CHECKING, Any
 
 from fastmcp.server.dependencies import get_context
-from fastmcp.server.elicitation import AcceptedElicitation
-from mcp.types import ClientCapabilities, ElicitationCapability
+from fastmcp.server.elicitation import (
+    AcceptedElicitation,
+    CancelledElicitation,
+    DeclinedElicitation,
+    ScalarElicitationType,
+)
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+from pydantic import ConfigDict, Field, StrictBool
+from pydantic.dataclasses import dataclass
 
 from moneybin import error_codes
 from moneybin.config import DEFAULT_ELICITATION_WAIT_SECONDS, get_settings
@@ -20,11 +28,64 @@ if TYPE_CHECKING:
     from fastmcp.server.context import Context
 
 
-def supports_elicitation(ctx: Context) -> bool:
-    """True when the connected client declared the elicitation capability."""
-    return ctx.session.check_client_capability(
-        ClientCapabilities(elicitation=ElicitationCapability())
+def _form_schema(schema: dict[str, Any]) -> None:
+    # Strict clients accept only type, properties and required on the wire.
+    # Pydantic still rejects extra fields when validating the response.
+    for key in ("additionalProperties", "title", "description"):
+        schema.pop(key, None)
+
+
+FORM_CONFIG = ConfigDict(extra="forbid", json_schema_extra=_form_schema)
+
+
+@dataclass(config=FORM_CONFIG)
+class InferenceAnswer(ScalarElicitationType[bool]):
+    """FastMCP unwraps the scalar only after validating the whole form."""
+
+    value: StrictBool = Field(
+        title="Confirm inferred financial behavior",
+        description="Select true only after reviewing the inference and affected data.",
     )
+
+
+class PromptFailure(Enum):
+    """A failed request or malformed reply, distinct from a person's refusal."""
+
+    INVALID_RESPONSE = "invalid_response"
+    ERROR = "error"
+
+
+def explicitly_confirmed(
+    result: AcceptedElicitation[Any] | DeclinedElicitation | CancelledElicitation,
+) -> bool:
+    """FastMCP unwraps ScalarElicitationType to its validated primitive."""
+    return isinstance(result, AcceptedElicitation) and result.data is True
+
+
+def supports_elicitation(ctx: Context) -> bool:
+    """Check this request's form mode and server-to-client channel."""
+    request = ctx.request_context
+    if request is None or ctx.is_background_task:
+        return False
+    session = ctx.session
+    if (
+        request.protocol_version in MODERN_PROTOCOL_VERSIONS
+        or not session.can_send_request
+    ):
+        return False
+    capabilities = session.client_capabilities
+    form = capabilities.elicitation if capabilities is not None else None
+    # The SDK's check_client_capability also matches URL-only clients.
+    # A legacy empty elicitation object explicitly means form support.
+    return form is not None and (form.form is not None or not form.model_fields_set)
+
+
+def record_unavailable(ctx: Context | None, *, site: str) -> None:
+    """Separate a missing request from a connected client without forms."""
+    outcome = (
+        "no_session" if ctx is None or ctx.request_context is None else "unsupported"
+    )
+    MCP_ELICITATIONS_TOTAL.labels(site=site, outcome=outcome).inc()
 
 
 def elicitation_wait_seconds() -> float:
@@ -35,7 +96,9 @@ def elicitation_wait_seconds() -> float:
         return DEFAULT_ELICITATION_WAIT_SECONDS
 
 
-async def elicit_bounded[T](elicitation: Awaitable[T], *, site: str) -> T | None:
+async def elicit_bounded[T](
+    elicitation: Awaitable[T], *, site: str
+) -> T | PromptFailure | None:
     """Await one elicitation, bounded by the human-answer budget.
 
     Takes the ``ctx.elicit(...)`` coroutine itself so the caller keeps its
@@ -46,18 +109,22 @@ async def elicit_bounded[T](elicitation: Awaitable[T], *, site: str) -> T | None
     deliberation is not machine work.
 
     ``site`` labels the counter. It is required rather than defaulted because
-    every call site degrades differently — token, refusal, setup envelope — and
+    every call site degrades differently — refusal, setup envelope — and
     one unlabelled bucket would hide which of them the misses came from.
     """
+    MCP_ELICITATIONS_TOTAL.labels(site=site, outcome="requested").inc()
     try:
         with excluded_from_tool_deadline():
             result = await asyncio.wait_for(elicitation, elicitation_wait_seconds())
     except TimeoutError:
         MCP_ELICITATIONS_TOTAL.labels(site=site, outcome="timeout").inc()
         return None
-    # Deliberately not a `finally`: a transport failure or a cancelled call is
-    # neither an answer nor an expired window, and folding it into either label
-    # would corrupt the ratio the counter exists to report.
+    except ValueError:
+        MCP_ELICITATIONS_TOTAL.labels(site=site, outcome="invalid_response").inc()
+        return PromptFailure.INVALID_RESPONSE
+    except Exception:  # SDK and transport errors can contain the form or the answer.
+        MCP_ELICITATIONS_TOTAL.labels(site=site, outcome="error").inc()
+        return PromptFailure.ERROR
     MCP_ELICITATIONS_TOTAL.labels(site=site, outcome="answered").inc()
     return result
 
@@ -93,6 +160,7 @@ async def confirm_or_raise(
     try:
         ctx = get_context()
     except RuntimeError as exc:
+        record_unavailable(None, site="confirm_or_raise")
         raise _confirmation_unavailable(
             subject=subject,
             unchanged=unchanged,
@@ -102,6 +170,7 @@ async def confirm_or_raise(
             detail="there is no active MCP session to ask",
         ) from exc
     if not supports_elicitation(ctx):
+        record_unavailable(ctx, site="confirm_or_raise")
         raise _confirmation_unavailable(
             subject=subject,
             unchanged=unchanged,
@@ -111,14 +180,7 @@ async def confirm_or_raise(
             detail="this client cannot prompt you (no elicitation)",
         )
     result = await elicit_bounded(
-        ctx.elicit(
-            message,
-            response_type=bool,
-            response_title="Confirm inferred financial behavior",
-            response_description=(
-                "Select true only after reviewing the inference and affected data."
-            ),
-        ),
+        ctx.elicit(message, response_type=InferenceAnswer),
         site="confirm_or_raise",
     )
     if result is None:
@@ -130,7 +192,16 @@ async def confirm_or_raise(
             reason="timeout",
             detail="nobody answered the prompt in time",
         )
-    if not (isinstance(result, AcceptedElicitation) and result.data is True):
+    if isinstance(result, PromptFailure):
+        raise _confirmation_unavailable(
+            subject=subject,
+            unchanged=unchanged,
+            cli_equivalent=cli_equivalent,
+            details=details,
+            reason=result.value,
+            detail="the prompt returned no valid answer",
+        )
+    if not explicitly_confirmed(result):
         raise _confirmation_unavailable(
             subject=subject,
             unchanged=unchanged,

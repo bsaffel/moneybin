@@ -9,8 +9,9 @@ from typing import Annotated, Literal, Self, cast
 
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_context
-from fastmcp.server.elicitation import AcceptedElicitation
+from fastmcp.server.elicitation import AcceptedElicitation, ScalarElicitationType
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic.dataclasses import dataclass as form
 
 from moneybin import error_codes
 from moneybin.config import get_settings
@@ -31,7 +32,13 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
-from moneybin.mcp.elicitation import elicit_bounded, supports_elicitation
+from moneybin.mcp.elicitation import (
+    FORM_CONFIG,
+    PromptFailure,
+    elicit_bounded,
+    record_unavailable,
+    supports_elicitation,
+)
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.repositories.export_destinations_repo import ExportDestinationsRepo
@@ -220,6 +227,14 @@ class ExportDestinationSetOutput:
     operation_id: Annotated[str, DataClass.RECORD_ID]
 
 
+@form(config=FORM_CONFIG)
+class _RedactionAnswer(ScalarElicitationType[RedactionChoice]):
+    value: RedactionChoice = Field(
+        title="Export redaction mode",
+        description="Choose redacted (the safe default) or explicitly choose unredacted.",
+    )
+
+
 def _redaction_refusal(reason: str) -> UserError:
     return UserError(
         "Choose redacted or unredacted output explicitly before exporting. "
@@ -241,17 +256,15 @@ async def _select_redaction_mode(explicit: RedactionMode | None) -> RedactionMod
     try:
         ctx = get_context()
     except RuntimeError as exc:
+        record_unavailable(None, site="export_redaction")
         raise _redaction_refusal("no_session") from exc
     if not supports_elicitation(ctx):
+        record_unavailable(ctx, site="export_redaction")
         raise _redaction_refusal("client_unsupported")
     result = await elicit_bounded(
         ctx.elicit(
             "Choose the redaction policy for this export run.",
-            response_type=["redacted", "unredacted"],
-            response_title="Export redaction mode",
-            response_description=(
-                "Choose redacted (the safe default) or explicitly choose unredacted."
-            ),
+            response_type=_RedactionAnswer,
         ),
         site="export_redaction",
     )
@@ -259,9 +272,11 @@ async def _select_redaction_mode(explicit: RedactionMode | None) -> RedactionMod
         # Refuse rather than assume "redacted": the choice is the user's, and a
         # silent default here is the inference this prompt exists to prevent.
         raise _redaction_refusal("timeout")
+    if isinstance(result, PromptFailure):
+        raise _redaction_refusal(result.value)
     if not isinstance(result, AcceptedElicitation):
         raise _redaction_refusal("declined")
-    if result.data not in {"redacted", "unredacted"}:
+    if result.data not in ("redacted", "unredacted"):
         raise _redaction_refusal("invalid_response")
     return cast(RedactionMode, result.data)
 

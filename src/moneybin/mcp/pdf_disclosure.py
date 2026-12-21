@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from fastmcp.server.dependencies import get_context
 from fastmcp.server.elicitation import AcceptedElicitation
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+from pydantic import BaseModel, Field, StrictBool
 
 from moneybin import error_codes
 from moneybin.adapters.pdf_disclosure_adapters import (
@@ -39,7 +40,13 @@ from moneybin.mcp.confirmation import (
     ConfirmationBroker,
     confirmation_broker,
 )
-from moneybin.mcp.elicitation import elicit_bounded, supports_elicitation
+from moneybin.mcp.elicitation import (
+    FORM_CONFIG,
+    PromptFailure,
+    elicit_bounded,
+    record_unavailable,
+    supports_elicitation,
+)
 from moneybin.privacy.disclosure import (
     REDACTION_POLICY_VERSION,
     AIHost,
@@ -64,19 +71,19 @@ _HOST_CATEGORY = "smart-import-parsing"
 _MAX_ISSUED = 1024
 
 
-@dataclass
-class DisclosureAnswer:
-    """Elicited answer when the AI host is identified and remember is offered."""
-
-    accept: bool
-    remember: bool = False
-
-
-@dataclass
-class _OneTimeAnswer:
+class _OneTimeAnswer(BaseModel):
     """Elicited answer for an unidentified host: no remember option."""
 
-    accept: bool
+    model_config = FORM_CONFIG
+    accept: StrictBool = Field(title="Send this document content to the AI app")
+
+
+class DisclosureAnswer(_OneTimeAnswer):
+    """Elicited answer when the AI host is identified and remember is offered."""
+
+    remember: StrictBool = Field(
+        default=False, title="Remember consent for this AI app"
+    )
 
 
 @dataclass(frozen=True)
@@ -396,6 +403,7 @@ async def obtain_disclosure_consent(
             raise _token_on_eliciting_client()
         return await _elicit(ctx, host, pending, statement, binding_id, tool)
 
+    record_unavailable(ctx, site=_SITE)
     if confirmation_token is not None:
         return await _redeem(
             host,
@@ -445,6 +453,12 @@ async def _elicit(
         ctx.elicit(message, response_type=response_type),
         site=_SITE,
     )
+    if isinstance(result, PromptFailure):
+        raise UserError(
+            "The PDF consent prompt returned no valid answer. Nothing was sent.",
+            code=error_codes.MUTATION_CONFIRMATION_DECLINED,
+            details={"reason": result.value},
+        )
     accepted = isinstance(result, AcceptedElicitation) and (
         getattr(result.data, "accept", False) is True
     )

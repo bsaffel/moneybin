@@ -1,0 +1,1 @@
+MoneyBin now requires a native confirmation prompt when the MCP connection supports forms and the operation still needs approval. A failed prompt or malformed answer stops the operation without issuing a fallback token.

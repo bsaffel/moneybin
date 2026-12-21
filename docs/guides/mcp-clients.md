@@ -403,6 +403,37 @@ Every MoneyBin tool emits the four MCP protocol annotations (`readOnlyHint`, `de
 
 Where the client doesn't render a distinct destructive-tool confirmation, treat every tool-call approval as "yes, run this." MoneyBin's tool descriptions name the mutation surface explicitly — read them before approving.
 
+### Confirmation and choice prompts
+
+Tool-call approval lets the client start a tool. MoneyBin separately asks for
+the decision inside that call. On a connection that supports
+[server-initiated forms](https://gofastmcp.com/docs/servers/elicitation),
+answer the prompt directly. If MoneyBin refuses a supplied
+`confirmation_token`, retry without it. The token remains unconsumed.
+Declining, cancelling, timing out or returning an invalid answer stops the
+operation. A failed prompt never produces a fallback token.
+
+An explicit `redaction_mode` covers one export. Current remembered consent
+covers PDF disclosure to the identified AI app. When forms are unavailable,
+choose `redacted` or `unredacted` explicitly for an export. Only operations
+that allow confirmation by token return one. For a prompt-only operation,
+follow the terminal instructions in the refusal.
+
+The following checks used a local synthetic model and test harness with
+FastMCP 4.1.6 and MCP Python SDK 2.3.0. Before and after the change, the
+harness called MoneyBin's import sign confirmation and export redaction
+helpers with synthetic inputs. No financial import or export ran end to end.
+
+| Client | Route | Negotiated MCP version | Request and display evidence |
+|---|---|---|---|
+| Claude Code 2.1.352 and Codex CLI 0.179.0 | Direct stdio | 2026-07-28 | No server-initiated forms. MoneyBin used the permitted fallback after the change. |
+| Claude Code 2.1.352 and Codex CLI 0.179.0 | In-process FastMCP proxy | 2026-07-28 | No server-initiated forms. MoneyBin used the permitted fallback after the change. |
+| Claude Code 2.1.352 | Test-only stdio bridge | 2025-11-25 | The client displayed a confirmation toggle and a single-choice control in both runs. |
+| Codex CLI 0.179.0 | Test-only stdio bridge | 2025-06-18 | Both runs displayed a True/False selector and a redacted/unredacted selector separately from tool-call approval. Separate app-server tests confirmed receipt of both requests. |
+
+The test bridge returned “method not found” for `server/discover` and relayed
+`initialize`. MoneyBin does not ship this bridge.
+
 ## Transport
 
 Today MoneyBin's MCP server speaks **stdio only** for the install paths above — the client launches MoneyBin as a child process and communicates over stdin/stdout. One server process per client session; the server's lifetime is bound to the client's.
