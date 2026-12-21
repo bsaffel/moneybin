@@ -1,0 +1,1 @@
+Local CLI `--output json` output and account labels, refusal messages and doctor details are no longer pattern-masked by digit shape; declared Critical identifiers are still masked over MCP and `sql_query`.
