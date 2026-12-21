@@ -90,7 +90,8 @@ expected to read or type.
    minted base, so a number typed into a source name never becomes part of a
    handle. A collision takes the next free numeric suffix
    (`bank-credit-card-2`), and the base is truncated by the suffix's actual
-   length, so a suffixed handle never exceeds 40 characters. A generated handle is marked as generated.
+   length, so a suffixed handle never exceeds 40 characters. A generated handle
+   is marked as generated.
 3. **A handle never follows a rename on its own.** Changing the nickname
    leaves the handle alone. The user changes it explicitly
    (`accounts set --handle`). The old handle is **retired, not freed**: it keeps
@@ -133,7 +134,8 @@ expected to read or type.
    or that has the twelve-hex shape of a minted one, is refused, so the id
    rung can never capture a name meant for another account. (An account with
    no accepted link can still carry a source-native key as its id, which is
-   why the check compares against existing ids and not only the shape.) Only the generated-name rung can match several accounts, plus the
+   why the check compares against existing ids and not only the shape.) Only
+   the generated-name rung can match several accounts, plus the
    nickname rung for duplicates that predate this spec (Requirement 15);
    that is an error listing the candidates by handle and nickname, never by
    id. The reserved literal `Unnamed account` keeps its current refusal.
@@ -226,8 +228,17 @@ CREATE TABLE app.account_handles (
 
 `core.dim_accounts` gains `nickname` (human-authored, nullable), `handle`, and
 `is_named` (`nickname IS NOT NULL`), and keeps `display_name` as the rendered,
-never-null name per Requirement 4. `display_name_is_user_set` is replaced by
-`is_named`. Last-four history comes from the linked sources already unioned in
+never-null name per Requirement 4. `is_named` sits beside
+`display_name_is_user_set`, which keeps its current meaning: the rendered name
+is human-authored, whether a nickname or a source name, adopted or not. The two
+answer different questions. `is_named` drives the naming queue and doctor;
+`display_name_is_user_set` stays the provenance signal `AccountResolver` reads
+for the weak name merge signal and its veto (`account_resolver.py`), so a
+source name left unadopted by a collision (Requirement 12) still counts as name
+evidence. Its definition gains the nickname arm in place of the
+`app.account_settings.display_name` arm; `privacy/payloads/accounts.py` and
+`doctor_service.py` move from `display_name` to `nickname` where they read the
+user override. Last-four history comes from the linked sources already unioned in
 `int_accounts__merged`; whether it needs its own `app.*` table or can be a
 view is decided at implementation, after checking what that model retains.
 
@@ -294,7 +305,7 @@ validates its labels; no label carries a handle, nickname or account id.
 | Metric | Type | Labels | Recorded at |
 |---|---|---|---|
 | `moneybin_account_handles_minted_total` | Counter | `origin` (`user`/`source`/`generated`), `site` (`create`/`backfill`) | `AccountHandlesRepo` mint, from the creation path and the refresh-end backfill |
-| `moneybin_account_name_writes_refused_total` | Counter | `kind` (`handle`/`nickname`), `reason` (`taken`/`retired`/`id_collision`/`namespace_collision`/`invalid`) | handle and nickname write validation; `id_collision` covers both an existing id and the minted-id shape |
+| `moneybin_account_name_writes_refused_total` | Counter | `kind` (`handle`/`nickname`), `reason` (`taken`/`retired`/`id_collision`/`namespace_collision`/`invalid`) | handle and nickname write validation; `id_collision` covers an existing id and the minted-id shape; a digit run is `invalid` |
 | `moneybin_account_reference_resolutions_total` | Counter | `rung` (`id`/`handle`/`retired_handle`/`nickname`/`generated_name`/`ambiguous`/`missing`), `surface` (`cli`/`mcp`) | `resolve_account_reference` |
 | `moneybin_account_naming_decisions_total` | Counter | `decision` (`accepted_suggestion`/`custom`/`declined`), `site` (`queue`/`import`/`sync`) | naming-queue, import-confirm and sync write paths |
 | `moneybin_accounts_unnamed` | Gauge | none | refresh end, beside the backfill; the same count `system doctor` reports |
