@@ -98,11 +98,14 @@ expected to read or type.
    a saved report, a script, or an agent's memory never silently points at a
    different account.
 4. **The display name drops the last four.** The `display_name` chain becomes
-   nickname → `institution + subtype` → `institution` → `subtype` →
-   `Unnamed account`. The one exception: when two current, unarchived accounts
-   would render the same *generated* name, each of them adds its last four as
-   a disambiguator, and both stay in the naming queue (Requirement 9) until one
-   is named. A nickname never carries a last four that MoneyBin added.
+   nickname → an unadopted source name (Requirement 12) → `institution +
+   subtype` → `institution` → `subtype` →
+   `Unnamed account`. The one exception: when an unnamed account's name (an
+   unadopted source name or a generated one) would render the same as another
+   current, unarchived account's name, every unnamed account in that clash adds
+   its last four as a disambiguator and stays in the naming queue
+   (Requirement 9) until it is named. A nickname never carries a last four
+   that MoneyBin added.
 5. **The last four is a detail with a history.** `core.dim_accounts.last_four`
    is the most recently observed value across the account's linked sources
    (user override first). Earlier values stay on record and searchable, so
@@ -161,7 +164,13 @@ expected to read or type.
 12. **Sync asks once per new account.** A sync that creates an account whose
     provider supplied a usable name adopts it as the nickname. One that did not
     reports the account in its result as needing a name and points at the
-    queue.
+    queue. A source name is adopted only if it passes the same uniqueness and
+    namespace checks as a user nickname (Requirement 6). When it collides, for
+    example two accounts a provider labels with the same name, the first
+    account adopts it and the second is left unnamed: its source name is kept
+    as the queue suggestion and as the base of its generated name, and it
+    enters the naming queue. The sync never fails or blocks on a collision. The
+    same rule applies to source names from tabular and PDF imports.
 13. **Doctor nudges, never fails.** `system doctor` reports the count of
     accounts in the naming queue as `info`.
 
@@ -293,6 +302,9 @@ Every `--account` option and `<account>` argument uses the shared resolver.
   last four added to both sides of a generated collision only.
 - Reissue: after an `institution_reissue` merge the account keeps its nickname
   and handle, `last_four` is the new value, and the old one still finds it.
+- Source-name collision: two synced accounts with the same provider name; the
+  first adopts it, the second is unnamed, queued with that name as its
+  suggestion, and displays it with its last four; the sync succeeds.
 - Queue: an OFX-only account enters it; declining removes it for good; a
   Plaid account with a provider name never enters it.
 - MCP contract tests updated for the renamed parameters.
