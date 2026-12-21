@@ -4,8 +4,13 @@
 implemented
 
 ## Milestone
-M2O. Phase 1 (`reports.*`) and Phase 2 (`raw`/`prep` + content-net floor)
-both implemented.
+M2O. Phase 1 (`reports.*`) and Phase 2 (`raw`/`prep`) both implemented.
+
+> **Amended: no value-shape masking.** Phase 2 first shipped with a scan that
+> masked SSN shapes and long digit runs in undeclared `raw`/`prep` columns. It
+> was removed: it missed short and separated numbers, hid ordinary ids, and
+> decided by appearance what a declaration or a consent should decide. Masking
+> follows declarations only, and rows stored from a PDF are gated on consent.
 
 ## Type
 Feature — extends the `sql_query` surface. Builds on the declared-class
@@ -23,9 +28,8 @@ strong guidance to prefer `core`/`app` for everything else.
 Masking stays sound because every queryable column resolves to a
 `DataClass` by a **declared** source — the `CLASSIFICATION` registry
 (`core`/`app`), each report's `@report(classes=…)` map (`reports`), or a
-short CRITICAL-column declaration for `raw`/`prep` — with a **content-net
-floor** masking account/routing/SSN-shaped values in any column no
-declaration covers.
+short CRITICAL-column declaration for `raw`/`prep`. An undeclared `raw`/`prep`
+column is `INTERNAL` and returned as stored.
 
 > **Design correction (why not lineage-derivation).** An earlier draft of
 > this spec proposed *deriving* internal-schema classes automatically via
@@ -91,13 +95,12 @@ filter it ad hoc. Phase 1 closed that; Phase 2 closed the other two.
 |---|---|
 | `core` / `app` | The `CLASSIFICATION` registry (unchanged source of truth) |
 | `reports.*` | Each report's **declared** `@report(classes=…)` map (ADR-013), reused as-is |
-| `raw` / `prep` fixed tables | A **short CRITICAL-column declaration** (account/routing numbers); all else → floor |
-| Seed views (`raw.gsheet_<alias>`, `raw.pdf_<alias>`) | No per-column declaration in v1 → **content-net floor** |
-| Anything else unclassified | **Content-net floor** — pass through, mask only account/routing/SSN-shaped values |
+| `raw` / `prep` fixed tables | A **short CRITICAL-column declaration** (account/routing numbers); all else → `INTERNAL`, returned as stored |
+| Google Sheets rows (`raw.gsheet_<alias>`) | No per-column declaration → returned as stored |
+| Rows stored from a PDF (`raw.pdf_seeds`, `raw.pdf_<alias>`) | Returned as stored, and over MCP only under a remembered PDF consent ([`pdf-disclosure-consent.md`](pdf-disclosure-consent.md) §5) |
+| Anything else unclassified in `raw`/`prep` | `INTERNAL`, returned as stored |
 
-The uniform mechanism is **declaration**, not derivation. Where a
-declaration exists it is authoritative; the content-net floor is the
-fail-safe beneath it.
+The uniform mechanism is **declaration**, not derivation. No value is masked for what it looks like.
 
 ```mermaid
 flowchart TD
@@ -105,7 +108,7 @@ flowchart TD
     R -->|"core/app: CLASSIFICATION"| M[resolve + mask CRITICAL]
     R -->|"reports: @report classes"| M
     R -->|"raw/prep: CRITICAL decl"| M
-    R -->|"no declaration"| F["content-net floor:<br/>mask account/routing/SSN shapes,<br/>else pass through"]
+    R -->|"no declaration"| F["returned as stored<br/>(PDF rows: consent first)"]
     M --> O[redacted rows]
     F --> O
 ```
@@ -137,18 +140,17 @@ account/routing-bearing columns of the known, loader/model-defined
 `raw`/`prep` tables to a declaration (extending `CLASSIFICATION`, or a
 sibling `raw`/`prep` map). This is a short, high-value list — not a full
 per-column registry — chosen because the only property `sql_query`
-protects is CRITICAL masking. Everything else in `raw`/`prep` rides the
-floor (D5).
+protects is CRITICAL masking. Everything else in `raw`/`prep` is returned as stored (D5).
 
-**D5 — Content-net floor.** For any queryable column with no declared
-class, redaction **passes the value through unless it matches an
-account / routing / SSN shape**, in which case it is masked `****<last4>`.
-Reuse the pattern detectors already in `SanitizedLogFormatter`
-(`log_sanitizer.py`). This keeps seed sheets and un-declared columns
-readable by default while holding the account-number line as a backstop.
-The floor is a new redaction behavior distinct from `AGGREGATE`
-passthrough — an unclassified *internal-schema* column gets the floor;
-`core`/`app` retain their current fail-closed-to-max-tier fallback.
+**D5 — Undeclared columns pass through.** An undeclared `raw`/`prep` column
+resolves to `INTERNAL` (LOW). `core`/`app` keep their fail-closed fallback, and
+an output column lineage cannot resolve still masks whole. The two kinds of
+seed rows differ by who chose to share them:
+
+- A person connects a Google Sheet deliberately, so its rows are readable.
+- Rows stored from a PDF are document content. `execute_sql_query` refuses a
+  query that reads them unless its caller allows it: the CLI does, and the MCP
+  tools do when the host has a remembered PDF consent.
 
 **D6 — Steer toward `core`/`app`.** Update the `sql_query` tool
 description, the `beyond_the_interface` note, and `actions[]` hints:
@@ -160,7 +162,7 @@ surface stays queryable.
 - **Full per-column `raw`/`prep` declaration**, **per-seed detect-time
   class declaration via `import_confirm`**, and **ADR-013's build-time
   "lineage-as-recommendation" engine** — deferred to a dedicated privacy
-  pass. v1 relies on CRITICAL declarations + the content-net floor.
+  pass. v1 relies on CRITICAL declarations.
 - `meta` and `seeds` schemas — stay fenced.
 - **Extension/package-contributed report classes.** `reports_class_map`
   covers the in-tree `ALL_REPORTS` runners plus the transitional bridge. The
@@ -183,10 +185,8 @@ surface stays queryable.
    proof of the gate + declared-resolution path. Ships report
    queryability (join reports against `core`, ad-hoc filters).
 2. **Phase 2 — `raw`/`prep` exposure.** D1 (raw/prep), D2 (raw/prep), D4
-   (CRITICAL declarations), D5 (content-net floor), D6 (steering).
-   Delivers pipeline-debugging inspection, and seed-view queryability
-   falls out for free — seed views are `raw.*`, so opening `raw` with the
-   floor makes them queryable and safe without per-column declaration.
+   (CRITICAL declarations), D5 (undeclared columns), D6 (steering).
+   Delivers pipeline-debugging inspection and seed-view queryability.
 
 Each phase is independently shippable and testable. Both have shipped.
 
@@ -198,51 +198,24 @@ by **preserving** the account-number property, not trading it:
 - `reports` columns are fully declared (ADR-013) — masking is as sound as
   the typed report tools today.
 - `raw`/`prep` CRITICAL columns are declared (D4) — 71 columns across 34
-  tables; everything else is held by the content-net floor (D5). The floor
-  is a *weaker* guarantee than a declaration for those columns — an accepted
-  trade for keeping data readable, recorded here so a future contributor can
-  argue with it, and tightened in the deferred privacy pass.
-- Pre-launch posture: iterate freely on the exact declarations and floor
-  patterns; lock at the launch trigger.
-
-### What the floor does not catch
-
-The scan reaches `str` and `int` values and masks two shapes: `NNN-NN-NNNN`
-and an unbroken run of eight or more digits. Three classes of value in an
-undeclared `raw`/`prep` column therefore reach the caller intact:
-
-- an account number of four to seven digits;
-- one written with separators, such as `1234-5678`, which holds eight
-  digits but no unbroken run of eight;
-- any value the column types `DECIMAL` or `FLOAT`, whatever its digits —
-  `prep` amounts are `DECIMAL` written without thousands separators, and
-  netting them would mask most large amounts.
-
-Next action: the deferred privacy pass (D4's "Out of scope" row) either
-declares the columns that hold these shapes or replaces the shape scan
-with a per-seed detect-time declaration. Until then, a column carrying an
-account number in one of those three forms must be added to
-`INTERNAL_CRITICAL`. `tests/scenarios/test_sql_query_internal_schemas.py`
-pins all three gaps against a minted seed view, so a change that closes one
-fails a named assertion rather than passing silently.
+  tables; everything else is returned as stored (D5). A column built to hold an account
+  identifier must therefore be declared, and
+  `tests/moneybin/test_privacy/test_prep_identifier_columns_declared.py` fails
+  when a `prep` model projects one undeclared.
+- Pre-launch posture: iterate freely on the exact declarations; lock at the launch trigger.
 
 ### Tier reporting, and the consent gate that will read it
 
-`sql_lineage._combined_class` reports `Tier.LOW` for a position mixing a
-floored `raw`/`prep` column with a `MEDIUM` `core` column, because
-`DataClass.FLOORED` is `Tier.LOW`. Nothing reads that tier as an
-authorization input today: `consent` is `None` at every call site and every
-transform ignores it (`privacy/redaction.py`). It becomes load-bearing the
-day a consent gate ships. Next action: whoever implements that gate must
-decide whether a floored column's tier is an acceptable input to it before
-wiring `consent` through, rather than inheriting this behavior by default.
+`sql_lineage._combined_class` reports `Tier.LOW` for an undeclared `raw`/`prep`
+column, because nothing states what it holds. No general consent gate reads that
+tier today. Whoever implements one must decide what an undeclared column's tier
+means to it rather than inherit this by default.
 
 ## Amendments to existing specs
 - **`privacy-data-classification.md`** — its scope note ("the registry
   covers every column in `core.*` and `app.*`") is unchanged for
   `core`/`app`, but the *queryable* surface now also includes `reports`
-  (declared per ADR-013), `raw`/`prep` (CRITICAL-declared + floored), with
-  the content-net floor as the fail-safe. The `core`/`app` completeness
+  (declared per ADR-013) and `raw`/`prep` (CRITICAL-declared). The `core`/`app` completeness
   test is untouched.
 - No ADR needed: this **applies** the ADR-013 declared-class pattern to a
   new surface rather than establishing a new one.
@@ -251,10 +224,8 @@ wiring `consent` through, rather than inheriting this behavior by default.
 - `sql_query` against `reports.*` masks CRITICAL exactly as the typed
   report tools do; a query that reads `account_id` from a report returns
   it masked.
-- `sql_query` against `raw`/`prep` masks declared CRITICAL columns; a
-  seeded account-number value in an un-declared seed-view column is masked
-  by the content-net floor; a normal seed column (category, note) returns
-  readable.
+- `sql_query` against `raw`/`prep` masks declared CRITICAL columns, through lineage too; an account-shaped value in
+  an undeclared seed-view column comes back as stored.
 - Gate: `meta`/`seeds` still refused; write statements still refused.
 - Steering: tool description / `beyond_the_interface` / `actions[]` assert
   the prefer-`core`/`app` guidance.
@@ -262,25 +233,21 @@ wiring `consent` through, rather than inheriting this behavior by default.
   it's a data-shape/privacy change:
   `tests/scenarios/test_sql_query_internal_schemas.py` connects a seed sheet
   through `GSheetConnectionService`, so the `raw.gsheet_<alias>` view it
-  queries is minted by the code path a real pull uses, and asserts one row
-  of seven columns — two masked shapes, the three passthrough gaps named
-  under "What the floor does not catch", a plain label, and a date.
+  queries is minted by the code path a real pull uses, and asserts one row of seven columns, account- and SSN-shaped values included, comes
+  back as stored. `tests/moneybin/test_mcp/test_pdf_row_consent.py` covers the
+  PDF gate.
 
 ## Resolved questions
-- ~~**Floor representation**~~ — a sentinel `DataClass`. `DataClass.FLOORED`
-  is `Tier.LOW`, and `redaction._TRANSFORMS` maps it to `_mask_floored`.
-  A sentinel rather than a flag threaded to `redact_records` because the
-  class is what `class_fingerprint` hashes: a saved report's stored map
-  moves when a column gains a declaration, forcing a re-derivation. A flag
-  outside the class map would not have moved it.
+- ~~**Floor representation**~~ — moot; there is no floor. A saved report whose
+  stored map still holds the retired class name `floored` loads it as
+  `INTERNAL` (`DataClass._missing_`), and `DERIVATION_VERSION` re-derives it.
 - ~~**`raw`/`prep` CRITICAL list source**~~ — a sibling map,
   `privacy/taxonomy.py::INTERNAL_CRITICAL`, keyed the same
   `(schema, table) → {column: DataClass}` way as `CLASSIFICATION`.
   Extending `CLASSIFICATION` would have pulled every `raw`/`prep` table
   into its completeness test, which requires a class for *every* column —
   the full per-column registry this spec explicitly defers.
-  `sql_lineage._class_of_key` consults `CLASSIFICATION` first, then the
-  sibling map, then answers `FLOORED`.
+  `sql_lineage._class_of_key` consults `CLASSIFICATION` first, then the sibling map, then answers `INTERNAL`.
 - ~~**Exact address (M2O)** — reconcile with the roadmap taxonomy.~~
   Resolved: `docs/roadmap.md` carries an **M2O** row (both phases shipped).
 
@@ -292,9 +259,9 @@ A durable report saved through `reports create` reads the same five schemas
 the two cannot drift. `reports-dynamic.md` deferred this question under
 `SAVE_SCHEMAS`; M2O.2 answers it yes, on three grounds:
 
-1. **Redaction runs per value at execution.** A stored `FLOORED` class is a
-   standing instruction to re-scan live values, not a cached verdict, so a
-   saved report cannot serve a value the ad-hoc surface would have masked.
+1. **The same rules apply at execution.** A saved report masks by the same
+   declarations, and one over `raw.pdf_*` needs the same PDF consent, so it cannot
+   serve a value the ad-hoc surface would have withheld.
 2. **A second, independent allowlist governs graduation.**
    `report_materialization.DERIVABLE_UPSTREAM_SCHEMAS` stays `{core, app}`,
    so a saved `raw`/`prep` report runs but can never become a materialized
@@ -302,6 +269,5 @@ the two cannot drift. `reports-dynamic.md` deferred this question under
 3. **Refusing the save would not have protected anything** an agent could
    not already read through `sql_query` in one call.
 
-The save surface names what rode the floor: `SaveOutcome.floored_columns`
-lists the columns with no declared class, beside `unresolved_columns` for
-those masked whole. Both are notes, never gates.
+The save response names columns masked whole in `unresolved_columns`. That is a
+note, never a gate.

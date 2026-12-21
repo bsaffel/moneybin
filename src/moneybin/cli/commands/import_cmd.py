@@ -131,8 +131,7 @@ def _parse_kv(
     # Masked before logging, on both refusals: --account-binding and
     # --account-meta accept a raw source key, which on OFX is the institution's
     # <ACCTID>, and logger.error persists it to a file that outlives the session
-    # (.claude/rules/security.md). SanitizedLogFormatter masks recognized shapes,
-    # not every issuer's numbering. Harmless for --override, whose keys are field
+    # (.claude/rules/security.md). Harmless for --override, whose keys are field
     # names with no digit run to find. Same mask the service-layer refusals use,
     # so a key is never disclosed to two different depths.
     from moneybin.extractors.account_identity import (
@@ -3236,8 +3235,7 @@ def _complete_import_confirmation(
             # options and two of those are arbitrary user text: a --sheet is a
             # worksheet name out of the user's own workbook, a --format is a
             # name they authored, and either can carry an account label. The
-            # log allowlist admits neither, and SanitizedLogFormatter does not
-            # catch them — it matches digit shapes, and these are words. The
+            # log allowlist admits neither. The
             # diagnostic above stays logged; only the parameterized command
             # leaves. Same reason _echo_account_proposals is already err=True.
             typer.echo(
@@ -3273,8 +3271,7 @@ def _complete_import_confirmation(
             # stderr, not the logger: this text now carries the read options the
             # retry needs, and two of those are arbitrary user text — a --sheet
             # is a worksheet name out of the user's own workbook and a --format
-            # is a name they authored. The log allowlist admits neither, and
-            # SanitizedLogFormatter matches digit shapes, not words.
+            # is a name they authored. The log allowlist admits neither.
             typer.echo(
                 f"{get_terminal_policy().symbols.action} "
                 + header_row_consumed_recovery(
@@ -3900,7 +3897,7 @@ def _preview_pdf(
                 )
                 return
             # The shared renderer, never the logger: sample rows carry
-            # descriptions and bare amounts that SanitizedLogFormatter misses.
+            # descriptions and bare amounts.
             _render_sign_convention_prompt(proposed, str(source), channel="pdf")
         return
 
@@ -4251,8 +4248,7 @@ def import_preview(
             # file, same split as header_position_ambiguous just below: it
             # repeats the caller's read options, and a --sheet (a worksheet
             # name from the user's own workbook) or --format (a name they
-            # authored) is neither log-allowlisted nor caught by
-            # SanitizedLogFormatter (it matches digit shapes, not words).
+            # authored) is not log-allowlisted.
             # Reuses header_row_consumed_recovery — the one shared text for
             # "a real row was consumed as the header" — instead of hand-
             # writing a fourth copy that names "a corrected --format" as the
@@ -4304,8 +4300,7 @@ def import_preview(
             # options and two of those are arbitrary user text — a --sheet is
             # a worksheet name out of the user's own workbook and a --format
             # is a name they authored, either of which can carry an account
-            # label. The log allowlist admits neither, and no formatter
-            # catches them: they are not digit-shaped. The disputed row's own
+            # label. The log allowlist admits neither. The disputed row's own
             # content is stderr-only for the same reason, through
             # echo_disputed_rows further down, once the mapping resolves —
             # it needs a field_mapping to resolve column identity, and

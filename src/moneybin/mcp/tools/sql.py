@@ -18,6 +18,7 @@ from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.pdf_disclosure import require_pdf_row_consent
 from moneybin.privacy.sensitivity import Sensitivity, get_max_rows, tier_to_sensitivity
 from moneybin.privacy.sql_query import execute_sql_query
 from moneybin.protocol.envelope import (
@@ -44,12 +45,10 @@ def sql_query(query: str) -> ResponseEnvelope[Any]:
     Privacy: each output column is resolved to its data class via SQL lineage
     (sqlglot). CRITICAL columns (account/routing numbers) are ALWAYS masked
     (****<last4>). ``core``/``app``/``reports`` declare a class for every
-    deployed column; ``raw``/``prep`` carry 71 declarations and floor the rest
-    on a value-shape scan that reaches text and integer values only, masking
-    SSN and 8-or-more-digit shapes. So a 4-to-7 digit account number in an
-    undeclared column passes through, and a ``DECIMAL`` or ``FLOAT`` one is
-    never scanned at all. Other tiers (amounts, descriptions, dates) are
-    returned in the clear, matching the typed tools' current behavior.
+    deployed column; ``raw``/``prep`` declare the columns built to hold an
+    account identifier. Everything else is returned as stored. ``raw.pdf_*``
+    tables hold rows stored from a PDF and are refused until this AI app has a
+    remembered consent to receive PDF content.
 
     Results are capped; when truncated, summary.has_more is true and total_count
     exceeds returned_count. For schema, columns, and example queries, read
@@ -62,7 +61,12 @@ def sql_query(query: str) -> ResponseEnvelope[Any]:
     # unparseable, out-of-scope, unknown-table, or failed queries; the
     # @mcp_tool decorator converts that to a low-sensitivity error envelope.
     with get_database(read_only=True) as db:
-        result = execute_sql_query(db, query, max_rows=get_max_rows())
+        result = execute_sql_query(
+            db,
+            query,
+            max_rows=get_max_rows(),
+            pdf_row_gate=lambda: require_pdf_row_consent(db),
+        )
     return build_envelope(
         data=result.records,
         sensitivity=tier_to_sensitivity(result.tier).value,
@@ -303,11 +307,10 @@ def register_sql_tools(mcp: FastMCP) -> None:
         "Reaches core, app, reports, raw, and prep; meta and seeds are refused. "
         "Each output column is classified via SQL lineage; CRITICAL columns "
         "(account/routing numbers) are ALWAYS masked (****<last4>). "
-        "core/app/reports declare a class for every column. raw and prep declare 71 "
-        "and scan every other text or integer value, masking only SSN and "
-        "8-or-more-digit shapes — a 4-to-7 digit account number passes through, and "
-        "a DECIMAL or FLOAT is never scanned at all, so treat those two schemas as "
-        "less protected, not equally protected. "
+        "core/app/reports declare a class for every column; raw and prep declare the "
+        "account-identifier columns. Every other column is returned as stored, "
+        "including raw.gsheet_* rows from a connected sheet. raw.pdf_* rows are "
+        "refused until the person consents to share PDF content with this AI app. "
         "Amounts use the accounting convention (negative=expense, positive=income); "
         "currency is in summary.display_currency. "
         "Call sql_schema (or read resource moneybin://schema) for tables, "

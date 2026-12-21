@@ -785,9 +785,8 @@ _BEYOND_NOTE = (
     "The tables above are the curated query surface. sql_query also reads raw "
     "ingest (raw) and staging (prep) — use them only when the curated tables "
     "cannot answer the question, and note they carry 71 column declarations "
-    "with every other value masked only when it is a text or integer value "
-    "shaped like an SSN or a run of 8 or more digits; a DECIMAL or FLOAT is "
-    "not scanned at all. Provenance (meta) and seed data (seeds) are not "
+    "with every other value returned as stored, and that raw.pdf_* rows need "
+    "the person's remembered PDF consent. Provenance (meta) and seed data (seeds) are not "
     "readable through this surface."
 )
 # `SHOW ALL TABLES`, not a `duckdb_tables()` / `duckdb_views()` query. This

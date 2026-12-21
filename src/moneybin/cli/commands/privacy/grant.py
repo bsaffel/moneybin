@@ -8,6 +8,7 @@ import sys
 
 import typer
 
+from moneybin.adapters.pdf_disclosure_adapters import stored_rows_text
 from moneybin.cli.output import (
     OutputFormat,
     output_option,
@@ -156,7 +157,8 @@ def _grant_recipient(
             "Granting consent to an AI host requires an interactive terminal "
             "and cannot be skipped with --yes or --output json."
         )
-    typer.echo(risk_statement(host, file_names=[]), err=True)
+    prompt = f"{risk_statement(host, file_names=[])} {stored_rows_text(host)}"
+    typer.echo(prompt, err=True)
     if not typer.confirm("Remember this consent?", default=False, err=True):
         emit_receipt("Consent grant cancelled", [("Outcome", "No consent was granted")])
         raise typer.Exit(0)
@@ -165,7 +167,10 @@ def _grant_recipient(
     ):
         with get_database(read_only=False) as db:
             grant, created = ConsentService(db).grant_host_consent(
-                host=host, approved_via="cli_prompt", actor="cli.privacy_grant"
+                host=host,
+                approved_via="cli_prompt",
+                actor="cli.privacy_grant",
+                grant_prompt=prompt,
             )
     emit_receipt(
         "Consent granted" if created else "Consent unchanged",

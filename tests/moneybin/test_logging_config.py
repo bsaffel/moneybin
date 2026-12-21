@@ -147,33 +147,16 @@ class TestSetupLogging(_LoggingSetupTestBase):
         assert fhs, "Expected at least one FileHandler"
 
     @pytest.mark.unit
-    def test_file_handler_uses_sanitized_formatter(self, tmp_path: Path) -> None:
-        """File handler must use SanitizedLogFormatter."""
-        from moneybin.log_sanitizer import SanitizedLogFormatter
-
+    def test_file_handler_writes_the_message_unchanged(self, tmp_path: Path) -> None:
+        """No filter edits a log line, so statements must not carry PII themselves."""
         setup_logging(
             stream="cli", log_to_file=True, log_file_path=tmp_path / "moneybin.log"
         )
-        root = logging.getLogger()
-        fhs = [h for h in root.handlers if isinstance(h, logging.FileHandler)]
-        assert fhs
-        assert isinstance(fhs[0].formatter, SanitizedLogFormatter)
+        logging.getLogger("moneybin.probe").warning("batch 987654321 took $12.50")
+        logging.shutdown()
 
-    @pytest.mark.unit
-    def test_console_handler_uses_sanitized_formatter(self) -> None:
-        """Console handler must use SanitizedLogFormatter."""
-        from moneybin.log_sanitizer import SanitizedLogFormatter
-
-        setup_logging(stream="cli")
-        root = logging.getLogger()
-        shs = [
-            h
-            for h in root.handlers
-            if isinstance(h, logging.StreamHandler)
-            and not isinstance(h, logging.FileHandler)
-        ]
-        assert shs, "Expected at least one StreamHandler (console)"
-        assert isinstance(shs[0].formatter, SanitizedLogFormatter)
+        written = "".join(p.read_text() for p in tmp_path.glob("*.log"))
+        assert "batch 987654321 took $12.50" in written
 
     @pytest.mark.unit
     def test_file_handler_is_catch_all(self, tmp_path: Path) -> None:
@@ -414,14 +397,6 @@ class TestPydanticLoggingConfig:
 
         with pytest.raises(ValidationError):
             PydanticLoggingConfig(format="xml")  # type: ignore[arg-type]  # intentionally invalid for test
-
-    @pytest.mark.unit
-    def test_sanitization_always_on(self) -> None:
-        """PII sanitization is always on — no config knob to disable it."""
-        from moneybin.config import LoggingConfig as PydanticLoggingConfig
-
-        config = PydanticLoggingConfig()
-        assert not hasattr(config, "sanitize")
 
 
 class TestThirdPartyContentLoggers(_LoggingSetupTestBase):

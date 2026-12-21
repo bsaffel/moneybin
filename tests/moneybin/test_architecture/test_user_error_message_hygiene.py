@@ -3,9 +3,7 @@
 In text mode ``handle_cli_errors`` writes a ``UserError``'s ``message`` and
 ``hint`` through ``logger.error``, so both persist to the log file. A report
 name, an output alias, and a parameter name are all author-chosen — ``amazon_spend``
-is as plausible a merchant name as a filter one — and ``SanitizedLogFormatter``
-has patterns for SSNs, long digit runs, and dollar amounts, none of which match an
-arbitrary label. Such names belong in ``details``, which reaches the caller and the
+is as plausible a merchant name as a filter one. Such names belong in ``details``, which reaches the caller and the
 JSON envelope and no durable log.
 
 **Why this test is a source scan.** The same defect was found and fixed five times

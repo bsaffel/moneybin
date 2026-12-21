@@ -235,8 +235,7 @@ def _mask_caller_keys(keys: Iterable[str]) -> str:
     A refusal quoting the caller's own key reads as safe — they typed it — but
     the CLI writes these through ``logger.error``, and a log file is exactly the
     "artifact that outlives the session" ``.claude/rules/security.md`` names as a
-    boundary. On OFX a key is the institution's ``<ACCTID>``, and the log
-    sanitizer masks recognized shapes, not every issuer's numbering.
+    boundary. On OFX a key is the institution's ``<ACCTID>``.
 
     Masked rather than omitted: the caller still has to learn *which* of their
     keys was wrong, and the valid-ref list alone cannot tell that to someone who

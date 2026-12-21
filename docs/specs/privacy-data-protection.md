@@ -6,7 +6,7 @@ implemented
 
 ## Goal
 Protect financial data at rest through DuckDB encryption, centralized connection
-management, file permission enforcement, and PII log sanitization — so that a stolen
+management, file permission enforcement, and rules for what a log may contain — so that a stolen
 laptop, cloud-synced directory, or shared machine never exposes transaction history,
 account numbers, or spending patterns.
 
@@ -28,7 +28,7 @@ account numbers, or spending patterns.
 - [`database-migration.md`](database-migration.md) — migration system that must work
   against encrypted databases. This spec defines the connection contract it depends on.
 - [`privacy-and-ai-trust.md`](privacy-and-ai-trust.md) — data sensitivity taxonomy
-  referenced by the log sanitization rules.
+  referenced by the log content rules.
 
 ### Security outcome
 
@@ -49,7 +49,7 @@ encryption at rest.
 | **Cloud sync exposure** (iCloud, Dropbox, Time Machine) | High | Invisible replication to unintended cloud providers | **Encryption at rest** |
 | **Shared machine access** | Low-moderate | Full read access — DuckDB has no built-in auth | Encryption + **file permissions** |
 | **Temp file leakage** (crash leaves spill files) | Low | Partial exposure of in-flight query data | Encryption (DuckDB encrypts temps) + **file permissions** |
-| **Log/error PII leakage** | Moderate | Partial exposure via log files, stack traces, bug reports | **Log sanitization** |
+| **Log/error PII leakage** | Moderate | Partial exposure via log files, stack traces, bug reports | **Log content rules** |
 | **File permission drift** | Low-moderate | Other local users can read the database | **File permissions** + encryption as defense in depth |
 | **Forensic recovery** (deleted files, SSD wear-leveling) | Low | Historical data recoverable from disk sectors | **Encryption at rest** |
 | **Malware / process-level exfiltration** | Low | Full exposure — malware has user's OS privileges | **Not protected** (honest limitation) |
@@ -180,8 +180,9 @@ MoneyBin does not write the encryption key into the init script or command argum
     to exit codes or error envelopes. Services never format output for a specific
     consumer.
 27. No shared base exception class is required. The convention is: domain exceptions
-    carry clean, PII-free messages. The `SanitizedLogFormatter` (logging) and privacy
-    middleware (MCP) act as independent safety nets at output boundaries.
+    carry clean, PII-free messages. Privacy middleware masks declared Critical
+    fields in MCP responses; nothing filters a log line, so the message itself is
+    the control there.
 
 ### File Permissions
 28. Database file created with `0600` (owner read-write only) on macOS/Linux.
@@ -199,23 +200,15 @@ MoneyBin does not write the encryption key into the init script or command argum
 35. DuckDB encrypts temp files automatically when the database is encrypted — no
     additional work needed beyond ensuring the database is encrypted.
 
-### PII Sanitization in Logs and Errors
-36. A custom `SanitizedLogFormatter` scans formatted log output for PII patterns before
-    they reach the log file:
-    - Account number patterns (sequences of 8+ digits)
-    - SSN patterns (NNN-NN-NNNN)
-    - Dollar amounts ($N,NNN.NN or similar)
-    - Known high-sensitivity field names in structured output
-37. When a pattern matches: mask it in the output and emit a separate `WARNING`-level
-    entry identifying the leak source (module, line number).
-38. The formatter masks and emits — it never suppresses log entries.
-39. The formatter is a runtime safety net, not a substitute for writing clean log
-    statements. Developers are still responsible for following the PII rules in
-    `CLAUDE.md` and `.claude/rules/security.md`.
+### PII in Logs and Errors
+36. Log statements never contain what "What must NEVER appear" lists below. The
+    statement is the only control: nothing filters a line after it is written.
+37. A formatter that masked log output by pattern (long digit runs, SSN shapes,
+    dollar amounts) shipped first and was removed. It missed names, descriptions,
+    bare amounts and short identifiers, and it garbled ids and commands a person
+    needed to read.
 
-    **Database engine error text is never logged.** A DuckDB or SQLMesh error can
-    quote row values, and the formatter does not mask descriptions, merchant names,
-    bare amounts or short identifiers. Where the failing operation reads or writes
+    **Database engine error text is never logged.** A DuckDB or SQLMesh error can quote row values, and nothing masks them on the way to the log. Where the failing operation reads or writes
     financial rows, or app rows holding descriptions or merchant names, log the
     exception type and `exception_origin(exc)` only: no `exc_info`, no
     `logger.exception`, no interpolated exception, at any level. Sites that cannot
@@ -254,11 +247,8 @@ glance before being pasted into an issue.
 ### Audit Log Output
 `app.audit_log.before_value` and `after_value` store full row images because undo
 replays them. Every audit read masks a copy (`AuditEvent.masked`): critical columns
-by the target table's classes, then the digit-shape floor on what remains,
-including `context_json`. The floor skips numeric amounts, FX rates, and ids MoneyBin mints,
-so a digit-heavy record id stays usable. Account ids stay floored because a
-row written before staging required an account link can hold the source-native key there; `target_id` is floored only
-for account-keyed and unknown tables. `sql_query` cannot mask JSON per column, so
+by the target table's classes, and in `context_json` by key name. No value is
+masked for what it looks like. `sql_query` cannot mask JSON per column, so
 it whole-masks both image columns. `moneybin db query` remains the operator bypass.
 
 ### Database Backup and Restore
@@ -337,14 +327,12 @@ Key export/import and passphrase policy are outside this verification slice.
 - `src/moneybin/database.py` — `Database` class, `get_database()` factory
   (short-lived per-operation connections per ADR-010), `DatabaseKeyError`
   exception. Uses `SecretStore` for key retrieval.
-- `src/moneybin/log_sanitizer.py` — `SanitizedLogFormatter` with PII pattern detection
 - `src/moneybin/cli/commands/db.py` — `lock`, `unlock`, `key show`, `key rotate`,
   `key export`, `key import`, `key verify` subcommands (integrated into existing
   `db.py`). Uses `SecretStore.set_key()` / `delete_key()` for keychain operations.
 - `tests/moneybin/test_secrets.py` — `SecretStore` unit tests (keychain hit, env
   fallback, missing secret, set/delete)
 - `tests/moneybin/test_database.py` — `Database` class unit tests
-- `tests/moneybin/test_log_sanitizer.py` — formatter tests with PII patterns
 
 ### Files to Modify
 - `src/moneybin/config.py` — add `encryption_key_mode`, `temp_directory` to
@@ -367,8 +355,6 @@ Key export/import and passphrase policy are outside this verification slice.
   (`refresh_read_connection`, `get_write_connection`) with `get_database()`
 - `src/moneybin/cli/commands/categorize.py` — replace `duckdb.connect()` calls
 - `src/moneybin/cli/commands/import_cmd.py` — replace `duckdb.connect()` calls
-- `src/moneybin/logging_config.py` (or wherever logging is configured) — wire in
-  `SanitizedLogFormatter`
 - `src/moneybin/utils/secrets_manager.py` — delete (replaced by `secrets.py`)
 
 ### Key Decisions
@@ -405,9 +391,6 @@ Key export/import and passphrase policy are outside this verification slice.
   in the DuckDB web UI without manual paste. Temp script created with `0600`, deleted
   after launch. Falls back to printing `ATTACH` statement if `-init` + `-ui`
   combination doesn't work (validated during implementation).
-- **PII sanitization as a safety net:** The `SanitizedLogFormatter` catches accidental
-  PII logging at runtime. It does not replace the developer's responsibility to log
-  correctly — it's a backstop for the cases that slip through code review.
 - **Backup = verified encrypted snapshot:** Preserve the whole database under a
   quiescent-source lease, validate the copy with the original key, and publish
   complete bytes atomically. Report exports do not preserve recovery state.
@@ -537,14 +520,6 @@ this spec — the CLI is the primary interface for infrastructure concerns.
 - **Domain exceptions:** infrastructure errors (e.g., `duckdb.Error`) are caught and
   re-raised as domain exceptions with PII-free messages.
 
-### Unit: `SanitizedLogFormatter`
-- SSN patterns masked: `123-45-6789` → `***-**-****`
-- Account number patterns masked: `12345678901234` → `****...1234`
-- Dollar amounts masked: `$1,234.56` → `$***`
-- Clean log lines pass through unchanged.
-- Warning emitted with source location when masking occurs.
-- Known field names in structured output detected and masked.
-
 ### Unit: File permissions
 - Database file created with `0600`.
 - Directories created with `0700`.
@@ -620,7 +595,6 @@ common interface.
 - All services accept `db: Database` as their first parameter, return typed results,
   and raise domain exceptions — no `db_path: Path` or raw `DuckDBPyConnection`.
 - `moneybin db shell`, `db ui`, and `db query` open encrypted databases seamlessly.
-- The `SanitizedLogFormatter` catches and masks PII patterns in log output.
 - Migration system works transparently against encrypted databases.
 - `db backup` / `db restore` round-trips successfully, including cross-key-rotation
   restore with original key provided.

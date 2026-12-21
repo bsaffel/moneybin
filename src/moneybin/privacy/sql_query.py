@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -29,7 +30,6 @@ from sqlglot import exp
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.log_sanitizer import mask_pii_shaped, sql_digest
 from moneybin.privacy.redaction import redact_records
 from moneybin.privacy.sql_lineage import (
     FAIL_CLOSED_CLASS,
@@ -43,17 +43,18 @@ from moneybin.privacy.sql_lineage import (
     is_metadata_query,
     is_multi_statement,
     parse_cached,
+    reads_pdf_seeds,
     resolve_output_classes,
     tables_outside_schemas,
 )
 from moneybin.privacy.taxonomy import DataClass, Tier
+from moneybin.sql_digest import sql_digest
 
 logger = logging.getLogger(__name__)
 
 # Data queries may reference these schemas: core/app (CLASSIFICATION registry),
 # reports (declared @report classes, ADR-013), and raw/prep (a short CRITICAL
-# declaration in INTERNAL_CRITICAL, everything else on the FLOORED content
-# net). meta/seeds stay internal — no consumer need has surfaced.
+# declaration in INTERNAL_CRITICAL, everything else readable). meta/seeds stay internal — no consumer need has surfaced.
 #
 # Admitting a schema here is only half the gate: `get_current_schema_snapshot`
 # must ALSO cover it, or lineage resolves none of its columns, the conservative
@@ -435,17 +436,13 @@ def _refuse_disallowed_schemas(tree: exp.Expr, snapshot: SchemaSnapshot) -> None
             # enumerated refused schemas — a few of roughly ten — which reads as
             # exhaustive and leaves an agent no reason to expect `sqlmesh__core.…`
             # or `main` to be refused. Physical table names are discoverable via
-            # SHOW ALL TABLES, so that gap was reachable in practice. The rule
-            # now covers raw/prep too: they carry no per-column registry, but
-            # every value they return passes the FLOORED content net, which is
-            # what makes them safe to admit — and is why naming the complement
-            # would have had to be rewritten again here.
+            # SHOW ALL TABLES, so that gap was reachable in practice.
             #
             # Discovery guidance is surface-qualified; see SCHEMA_DISCOVERY_HINT.
             hint=(
-                "Those carry per-column privacy classifications or a content-net "
-                "floor, which is what makes masking sound; every other schema is "
-                f"internal and has neither. {SCHEMA_DISCOVERY_HINT}"
+                "Those declare which columns hold account identifiers, which is "
+                "what makes masking sound; every other schema is internal and "
+                f"declares nothing. {SCHEMA_DISCOVERY_HINT}"
             ),
             details={"disallowed": sorted(set(disallowed))},
         )
@@ -463,12 +460,8 @@ def _refuse_disallowed_schemas(tree: exp.Expr, snapshot: SchemaSnapshot) -> None
 # identifier the CALLER wrote, verbatim, including a quoted string naming no
 # real column — `SELECT "4111 1111 1111 1111" FROM core.fct_transactions`
 # puts that exact text in the head, not just names `sql_schema` already
-# publishes. This is a round-trip of caller-authored text, not a new
-# disclosure, but it is not nothing either, so `mask_pii_shaped` runs over the
-# head as a backstop. That backstop is narrow: it catches exactly two shapes,
-# an SSN (`NNN-NN-NNNN`) and 8+ consecutive digits (see log_sanitizer.py) —
-# not general PII. A quoted name, address, or other free text the caller
-# wrote passes through unmasked. A CatalogException's first line can also
+# publishes. That is a round-trip of the caller's own text, not a disclosure,
+# so it passes through as written. A CatalogException's first line can also
 # carry a `Did you mean "x"?` suggestion DuckDB derived from its own catalog
 # (a table or function name) — not caller-authored, but not row data either,
 # and no more than `SHOW ALL TABLES` already discloses (see
@@ -496,7 +489,7 @@ _LINE_ECHO = re.compile(r"^LINE \d+:", re.MULTILINE)
 _CANDIDATE_ENUMERATION = re.compile(r"Candidate \w+:")
 
 
-def _identifier_detail(exc: Exception) -> str | None:
+def _binder_error_head(exc: Exception) -> str | None:
     """The identifier-bearing head of a DuckDB catalog/binder message.
 
     Truncates at whichever of the `LINE n:` query echo or the
@@ -513,8 +506,7 @@ def _identifier_detail(exc: Exception) -> str | None:
     ]
     if cutoffs:
         text = text[: min(cutoffs)]
-    masked, _ = mask_pii_shaped(text.strip())
-    return masked or None
+    return text.strip() or None
 
 
 # DuckDB BinderException heads for a missing column: a bare or qualified
@@ -544,7 +536,24 @@ def _is_missing_column(exc: Exception) -> bool:
     return False
 
 
-def execute_sql_query(db: Database, query: str, *, max_rows: int) -> SqlQueryResult:
+def _refuse_pdf_rows() -> None:
+    raise UserError(
+        "This query reads rows stored from a PDF, which need consent on this surface.",
+        code=error_codes.PRIVACY_PDF_CONSENT_REQUIRED,
+    )
+
+
+def allow_pdf_rows() -> None:
+    """The gate for a surface whose output stays with the person running it."""
+
+
+def execute_sql_query(
+    db: Database,
+    query: str,
+    *,
+    max_rows: int,
+    pdf_row_gate: Callable[[], None] = _refuse_pdf_rows,
+) -> SqlQueryResult:
     """Run a read-only SQL query with full privacy enforcement.
 
     Pipeline: read-only gate → parse → metadata-or-data routing → allowlisted
@@ -556,6 +565,8 @@ def execute_sql_query(db: Database, query: str, *, max_rows: int) -> SqlQueryRes
         db: An open (read-only) database connection.
         query: The SQL query to execute.
         max_rows: Row cap; one extra row is fetched to detect truncation.
+        pdf_row_gate: Called when the query names a ``raw.pdf_*`` table; raises
+            to refuse it. Refuses by default, so a new surface has to choose.
 
     Raises:
         UserError: On a rejected, unparseable, out-of-scope, unknown-table, or
@@ -602,6 +613,9 @@ def execute_sql_query(db: Database, query: str, *, max_rows: int) -> SqlQueryRes
             # a table `SELECT ... FROM raw.x` refuses, so the same secret had a
             # gated spelling and an ungated one.
             _refuse_disallowed_schemas(tree, snapshot)
+            # A PDF view's column names are the document's own table headers.
+            if reads_pdf_seeds(tree, snapshot):
+                pdf_row_gate()
             columns, rows, truncated = _fetch_metadata(db, query, max_rows)
             records = [dict(zip(columns, row, strict=False)) for row in rows]
             return SqlQueryResult(
@@ -629,6 +643,8 @@ def execute_sql_query(db: Database, query: str, *, max_rows: int) -> SqlQueryRes
         require_current_query(db, query)
         qtree = expand_star(tree, snapshot)
         _refuse_disallowed_schemas(qtree, snapshot)
+        if reads_pdf_seeds(tree, snapshot):
+            pdf_row_gate()
         output_classes = resolve_output_classes(qtree, snapshot, query)
         columns, rows, truncated = _fetch(db, query, max_rows)
     # SqlSchemaError comes from the lineage qualify step; CatalogException from
@@ -680,10 +696,10 @@ def execute_sql_query(db: Database, query: str, *, max_rows: int) -> SqlQueryRes
             # for fallback behavior ("don't raise on unresolved"), not for
             # message safety. Flip it and sqlglot's OptimizeError starts
             # embedding the raw query with no `LINE n:` marker for
-            # `_identifier_detail` to split on, silently piping the query into
+            # `_binder_error_head` to split on, silently piping the query into
             # this hint. DuckDB's own CatalogException/BinderException don't
             # depend on that flag, so only they get the identifier thread.
-            hint=_identifier_detail(e) if isinstance(e, duckdb.Error) else None,
+            hint=_binder_error_head(e) if isinstance(e, duckdb.Error) else None,
         ) from e
     except duckdb.Error as e:
         # No detail: ConversionException and friends quote the offending VALUE
@@ -761,7 +777,7 @@ def _fetch_metadata(
             code=error_codes.SQL_UNKNOWN_COLUMN
             if _is_missing_column(e)
             else error_codes.SQL_UNKNOWN_TABLE,
-            hint=_identifier_detail(e),
+            hint=_binder_error_head(e),
         ) from e
     except duckdb.Error as e:
         # See execute_sql_query: keep str(e) out of both the envelope and the log.

@@ -181,7 +181,7 @@ def _parse_time_bound(value: str) -> datetime:
     if parsed.tzinfo is not None:
         # Convert tz-aware input to naive local time so comparisons against
         # the naive datetimes parsed out of log lines (which are written in
-        # local time by `SanitizedLogFormatter`) reference the same instant.
+        # local time by the log formatters) reference the same instant.
         # Naive stripping (`.replace(tzinfo=None)`) would silently drop the
         # offset and shift the cutoff by the offset's magnitude.
         parsed = parsed.astimezone().replace(tzinfo=None)
@@ -393,14 +393,13 @@ def _do_view(
         filtered = filtered[-lines:]
         if output == OutputFormat.JSON:
             # Not `render_or_json`: the effective control for log content is
-            # write-time — the no-PII log policy plus `SanitizedLogFormatter`.
+            # write-time — the no-PII log policy.
             # `redact_typed` is type-driven and cannot mask free text after the
             # fact, so enveloping this would add shape without adding masking.
             # The known gap rides with the exemption rather than being papered
-            # over: the sanitizer's account-number mask is digit-pattern based,
-            # so a label carrying fewer than five digits reaches the log
-            # verbatim (see the refusal path in `import_cmd.py`) — and would
-            # reach this output verbatim either way.
+            # over: a refusal masks an account key by digit count, so a label
+            # carrying fewer than five digits reaches the log verbatim (see
+            # the refusal path in `import_cmd.py`) and this output with it.
             typer.echo(json.dumps([e.to_dict() for e in filtered], indent=2))
         else:
             scope = f"Logs · {stream} · requested line cap {lines}"

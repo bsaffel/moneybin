@@ -11,8 +11,10 @@ from moneybin import error_codes
 from moneybin.database import get_database
 from moneybin.errors import UserError, next_step_text
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.pdf_disclosure import require_pdf_row_consent
 from moneybin.privacy.payloads.reports import ReportsPayload
 from moneybin.privacy.sensitivity import Sensitivity, get_max_rows, tier_to_sensitivity
+from moneybin.privacy.sql_lineage import is_pdf_seed_table
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.reports._framework.catalog import (
     catalog_classes_returned,
@@ -23,6 +25,14 @@ from moneybin.reports._framework.catalog import (
     profile_home_currency,
     result_to_payload,
 )
+from moneybin.reports._framework.contract import ReportSpec
+
+
+def _reads_pdf_rows(spec: ReportSpec) -> bool:
+    """True when a saved report's SQL names a table of rows stored from a PDF."""
+    return any(
+        is_pdf_seed_table(*name.split(".", 1)) for name in spec.semantics.provenance
+    )
 
 
 @mcp_tool(
@@ -73,7 +83,10 @@ def reports(
     session_max = get_max_rows()
     max_rows = session_max if limit is None else min(limit, session_max)
     with get_database(read_only=True) as db:
-        result = get_report_catalog(db).execute(
+        catalog = get_report_catalog(db)
+        if _reads_pdf_rows(catalog.resolve(report_id)):
+            require_pdf_row_consent(db)
+        result = catalog.execute(
             db,
             report_id=report_id,
             parameters=parameters or {},

@@ -30,7 +30,6 @@ from sqlglot import exp
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.log_sanitizer import sql_digest
 from moneybin.privacy.redaction import is_safe_to_publish_verbatim, mask_strength
 from moneybin.privacy.sql_lineage import (
     FAIL_CLOSED_CLASS,
@@ -52,6 +51,7 @@ from moneybin.privacy.sql_query import (
 )
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.reports._framework.contract import ParamSpec
+from moneybin.sql_digest import sql_digest
 
 logger = logging.getLogger(__name__)
 
@@ -61,13 +61,12 @@ logger = logging.getLogger(__name__)
 #: *inputs*, so a change to the algorithm moves no tuple: without this term a
 #: fix that raises a computed column from LOW to HIGH would leave every saved
 #: report on the match branch, serving the old class indefinitely.
-DERIVATION_VERSION: Final = 1
+DERIVATION_VERSION: Final = 2
 
 #: Report creation tracks the ``sql_query`` gate exactly. M2O.2 answered the
 #: question this constant used to defer: a durable report MAY read raw/prep.
-#: Redaction runs per value at execution, so a stored FLOORED is a standing
-#: instruction to re-scan live values, not a cached verdict — and graduation to
-#: a materialized ``reports.*`` view stays blocked by
+#: Declared CRITICAL columns there mask as they do anywhere else, and graduation
+#: to a materialized ``reports.*`` view stays blocked by
 #: ``report_materialization.DERIVABLE_UPSTREAM_SCHEMAS``, surfaced through
 #: ``reports explain``.
 SAVE_SCHEMAS: Final = frozenset({"core", "app", "reports", "raw", "prep"})
@@ -107,20 +106,12 @@ class DerivedClassification:
     ``classes`` is keyed by **DuckDB result column name**, which is what
     ``classify_columns`` looks up at run time. ``unresolved_columns`` feeds R3's
     non-blocking save note — an unresolvable projection never fails the save.
-
-    ``floored_columns`` is the second, quieter half of that note. A FLOORED
-    column returns values in the clear, so nothing else in the response tells
-    the author its protection is a value-shape scan rather than a declaration —
-    and the scan has stated gaps (4-to-7 digit runs, separator-formatted
-    values, and every ``DECIMAL`` or ``FLOAT``). Disjoint from
-    ``unresolved_columns`` by construction: FLOORED is not ``FAIL_CLOSED_CLASS``.
     """
 
     classes: Mapping[str, DataClass]
     parameter_classes: Mapping[str, DataClass]
     fingerprint: str
     unresolved_columns: tuple[str, ...]
-    floored_columns: tuple[str, ...]
 
 
 def annotation_of(token: str) -> type:
@@ -260,11 +251,6 @@ def derive_classification(
             name
             for name, data_class in classes.items()
             if data_class is FAIL_CLOSED_CLASS
-        ),
-        floored_columns=tuple(
-            name
-            for name, data_class in classes.items()
-            if data_class is DataClass.FLOORED
         ),
     )
 
@@ -575,11 +561,6 @@ def _refuse_sensitive_defaults(
     no execution required. A default masked to ``'*****'`` is not a useful
     default anyway, so the parameter becomes required instead.
 
-    The test is :func:`is_safe_to_publish_verbatim`, not ``tier > Tier.LOW``.
-    A FLOORED parameter — an undeclared ``raw``/``prep`` column — is ``Tier.LOW``
-    yet masks per value at execution, and this path never executes anything, so
-    a tier-only test published it in the clear.
-
     This lives in the same function that derives the class so no path can reach
     a stored default without passing it. The run path re-derives with defaults
     stripped, which is why re-resolution can never trip this on a read.
@@ -593,8 +574,7 @@ def _refuse_sensitive_defaults(
             # instead. A parameter name is the author's own text — `amazon_spend`
             # is as plausible a merchant name as a filter one — and in text mode
             # `handle_cli_errors` writes `message` and `hint` through
-            # `logger.error`, which persists them where `SanitizedLogFormatter`
-            # cannot recognize either. `details` reaches the JSON envelope and the
+            # `logger.error`, which persists them to disk. `details` reaches the JSON envelope and the
             # caller, neither of which is a durable log. Same rule as the
             # reclassify log, which withholds the column for the same reason.
             raise UserError(
@@ -627,8 +607,7 @@ def _refuse_duplicate_parameters(params: Sequence[ParamSpec]) -> None:
         # Names withheld from the message and carried in `details`, the same split
         # `_refuse_sensitive_defaults` makes below and for the same reason: a
         # declaration name is the author's own text, `handle_cli_errors` writes
-        # `message` and `hint` through `logger.error`, and `SanitizedLogFormatter`
-        # cannot recognize `amazon_spend` as anything worth masking. `details`
+        # `message` and `hint` through `logger.error`. `details`
         # reaches the caller and the JSON envelope, neither a durable log.
         raise UserError(
             "A parameter name is declared more than once.",
@@ -710,8 +689,8 @@ def _describe_result_columns(
         )
         # The declarations move to `details` for the same reason the warning above
         # logs only a digest: this message reaches `logger.error` through
-        # `handle_cli_errors`, and a parameter name is author-chosen text the
-        # sanitizer cannot recognize. The type is usually the culprit here, so it
+        # `handle_cli_errors`, and a parameter name is author-chosen text
+        # that does not belong in a log. The type is usually the culprit here, so it
         # travels with the name rather than being dropped.
         raise UserError(
             "Could not resolve the report's result columns. Every column must "

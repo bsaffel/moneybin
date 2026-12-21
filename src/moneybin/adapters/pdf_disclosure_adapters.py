@@ -32,13 +32,22 @@ def file_names(pending: Sequence[AIAssistanceRequired]) -> list[str]:
     return list(dict.fromkeys(PurePath(p.file_path).name for p in pending))
 
 
+def stored_rows_text(host: AIHost) -> str:
+    """What a remembered consent also opens: rows already stored from PDFs."""
+    return (
+        f"It also lets {display_label(host)} read the rows MoneyBin stored from "
+        "your PDFs (the raw.pdf_ tables) through SQL queries and saved reports, "
+        "with nothing redacted, account numbers included."
+    )
+
+
 def remember_text(host: AIHost, *, lead: str) -> str | None:
     """What remembering does for an identified host (R20); None when it cannot."""
     if not host.identified:
         return None
     return (
         f"{lead} lets MoneyBin send future PDFs to {display_label(host)} without "
-        "asking; `moneybin privacy revoke smart-import-parsing --recipient "
+        f"asking. {stored_rows_text(host)} `moneybin privacy revoke smart-import-parsing --recipient "
         f"{host.name}` stops it."
     )
 

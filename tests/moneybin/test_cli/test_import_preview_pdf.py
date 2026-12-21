@@ -128,9 +128,7 @@ def test_preview_surfaces_a_pending_sign_confirmation(
     command on exactly the statements that most need inspecting.
 
     The proposal goes to stdout and must NOT reach the log: sample rows carry
-    merchant descriptions and bare amounts, and SanitizedLogFormatter masks
-    neither (`_DOLLAR_PATTERN` requires a literal "$"; no pattern matches
-    descriptions). Logging them would persist transaction detail to the session
+    merchant descriptions and bare amounts. Logging them would persist transaction detail to the session
     log, which `.claude/rules/security.md` forbids.
     """
     outcome = ConfirmationRequired(

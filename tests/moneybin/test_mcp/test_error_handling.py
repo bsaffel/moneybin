@@ -88,9 +88,7 @@ async def test_unclassified_failure_does_not_leak_the_message_to_the_log(
     """The local log is not exempt from "no financial data in logs".
 
     `logger.exception` writes the whole traceback, whose last line is
-    `<Type>: <str(exc)>`. SanitizedLogFormatter is not a backstop: its money
-    pattern requires a literal `$`, so the bare `-2412.55` below survives it
-    unmasked. Breaks if this path goes back to logging the traceback — the
+    `<Type>: <str(exc)>`. Breaks if this path goes back to logging the traceback — the
     wire stays clean while the amount persists to the session log.
     """
 

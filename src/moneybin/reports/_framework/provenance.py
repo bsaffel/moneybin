@@ -84,9 +84,7 @@ def render_sql_forms(query: ReportQuery, *, unbound: Collection[str] = ()) -> Sq
     / ``redact_records`` — a report filtered by routing number would otherwise
     return that value verbatim here while the same value is masked in every row
     of the result it explains. The test is
-    :func:`~moneybin.privacy.redaction.is_safe_to_publish_verbatim` rather than a
-    tier comparison, because a FLOORED binding is ``Tier.LOW`` and still masks
-    per value — a tier-only test rendered it in the clear.
+    :func:`~moneybin.privacy.redaction.is_safe_to_publish_verbatim`.
     Masking the value instead (``'****1234'``) would be worse on both counts: it
     is not valid SQL for the column it filters, and it invites the reader to
     believe the string is the query that ran.

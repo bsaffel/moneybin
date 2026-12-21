@@ -286,8 +286,8 @@ def warn_transfers_retired(
 def warn_withheld_accounts(held: WithheldAccounts) -> None:
     """Say what imported data is held back, and the command that restores it.
 
-    Echoed to stderr rather than logged: the log formatter masks digit runs, and
-    a masked file path makes the command unrunnable.
+    Echoed to stderr rather than logged: this is an instruction to the person
+    at the terminal, and the command must reach them exactly as written.
     """
     if not held:
         return

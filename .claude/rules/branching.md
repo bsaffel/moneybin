@@ -15,8 +15,7 @@ title, a PR body, an issue title, an issue body, a review comment, and a commit
 message reach the same places plus notification email — and AGENTS.md routes
 public delivery status and implementation-ready work to this repository's
 issues, so an agent writes them routinely. All of it is public, effectively
-permanent, and written by hand — `SanitizedLogFormatter` guards the log
-pipeline and nothing guards this. Never build any of it from real user data: an
+permanent, and written by hand, and nothing filters it. Never build any of it from real user data: an
 institution plus a last four is a linked pair, and a rename does not recall it.
 One such branch had to be force-deleted from origin with its history rewritten,
 and the worktree directory kept the name afterward.

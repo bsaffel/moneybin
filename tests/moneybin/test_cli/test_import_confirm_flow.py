@@ -2907,8 +2907,7 @@ class TestImportFilesConfirmFlow:
         refusals wrote it through ``logger.error`` — the duplicate-value one
         quoting ``key``, the malformed-argument one quoting the whole ``raw``
         token — and a log file is the "artifact that outlives the session"
-        `.claude/rules/security.md` names as a boundary. ``SanitizedLogFormatter``
-        masks recognized shapes, not every issuer's numbering.
+        `.claude/rules/security.md` names as a boundary.
 
         The service-layer siblings were fixed earlier in this PR; this is the CLI
         entry point ahead of them, which the caller reaches *first*.
