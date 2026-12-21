@@ -345,7 +345,7 @@ Both return the standard MoneyBin envelope. `system_status(sections=["overview"]
           },
           "build": {
             "version": "0.1.0",
-            "revision": "692e4edfe0b743f7379a9654f112413e38dd3874"
+            "revision": "6bdd34d18c0feb37f63c9a4f9579ae08c23d5246"
           }
         }
       }
@@ -364,7 +364,7 @@ The CLI reaches the same inventory without a client in the loop:
 
 ```console
 $ uv run moneybin system status --output json
-{"status": "ok", "summary": {"total_count": 2, "returned_count": 2, "has_more": false, "sensitivity": "medium", "display_currency": null}, "data": {"kind": "sections", "sections": [{"kind": "overview", "overview": {"accounts": {"count": 4}, "transactions": {"count": 2886, "date_range": ["2023-01-01", "2025-12-31"], "last_import_at": null}, "matches": {"pending_review": 108}, "account_links": {"pending_review": 0}, "merchant_links": {"pending_review": 0}, "security_links": {"pending_review": 0}, "categorization": {"uncategorized": 413}, "transforms": {"pending": false, "last_apply_at": "2026-10-07T21:01:15.341626", "missing_models": []}, "schema_drift": null, "gsheet": {"total_connections": 0, "by_status": {}, "needs_attention": []}, "database_connections": {"writers": [], "readers": []}, "build": {"version": "0.1.0", "revision": "bf060f4b35af91a7fb1e08d5c681e6ee2aba71e8"}}}, {"kind": "exports", "destinations": [{"name": "local:exports", "kind": "local", "ready": true, "write_capable": true, "reasons": []}]}]}, "actions": []}
+{"status": "ok", "summary": {"total_count": 2, "returned_count": 2, "has_more": false, "sensitivity": "medium", "display_currency": null}, "data": {"kind": "sections", "sections": [{"kind": "overview", "overview": {"accounts": {"count": 4}, "transactions": {"count": 2886, "date_range": ["2023-01-01", "2025-12-31"], "last_import_at": null}, "matches": {"pending_review": 108}, "account_links": {"pending_review": 0}, "merchant_links": {"pending_review": 0}, "security_links": {"pending_review": 0}, "categorization": {"uncategorized": 413}, "transforms": {"pending": false, "last_apply_at": "2026-10-07T21:01:15.341626", "missing_models": []}, "schema_drift": null, "gsheet": {"total_connections": 0, "by_status": {}, "needs_attention": []}, "database_connections": {"writers": [], "readers": []}, "build": {"version": "0.1.0", "revision": "30c0ef0ae1ec927f387a18312c58ba1062a5433a"}}}, {"kind": "exports", "destinations": [{"name": "local:exports", "kind": "local", "ready": true, "write_capable": true, "reasons": []}]}]}, "actions": []}
 ```
 
 That is the `data` and `summary` of `system_status(sections=["overview", "exports"])`: the overview section above, then the exports section. Export destinations carry names you chose, which is why `sensitivity` is `medium` here and `low` for the overview alone. Only `actions` differ between the two surfaces: MCP fills them with tool calls, and the CLI leaves them empty. The MCP tool's default call, with no `sections`, adds the `doctor` and `categorization` sections; on the CLI those are separate commands, `moneybin system doctor` and `moneybin transactions categorize stats`. `moneybin accounts list --output json` is the CLI side of `accounts`; the [CLI reference](cli-reference.md) has the full command list.
