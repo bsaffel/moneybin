@@ -2125,10 +2125,11 @@ def test_an_out_of_range_ref_is_refused(db: Database) -> None:
     take.
     """
     create_core_tables(db)
-    with pytest.raises(ValueError, match="@7"):
+    with pytest.raises(ValueError, match="unknown source key") as raised:
         ImportService(db).import_file(
             _MINIMAL_OFX, refresh=False, confirm=True, account_bindings={"@7": "new"}
         )
+    assert "@7" in str(getattr(raised.value, "hint", ""))
 
 
 def test_a_ref_and_a_raw_key_disagreeing_on_one_account_is_refused(
