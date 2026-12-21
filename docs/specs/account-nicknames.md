@@ -128,7 +128,8 @@ expected to read or type.
    `accounts set --handle`) that normalizes onto another account's nickname is
    refused, with minting taking the next suffix instead. So a reference never
    resolves at the handle rung to one account while naming another one rung
-   below, whichever was assigned first. Only the generated-name rung can match several accounts;
+   below, whichever was assigned first. Only the generated-name rung can match several accounts, plus the
+   nickname rung for duplicates that predate this spec (Requirement 15);
    that is an error listing the candidates by handle and nickname, never by
    id. The reserved literal `Unnamed account` keeps its current refusal.
 7. **MCP parameters are renamed to say so.** `account_id: str` becomes
@@ -188,6 +189,15 @@ expected to read or type.
     of the absorbed handles current after the merge, undo still returns it to
     the absorbed account, and the survivor's most recently retired handle of
     its own becomes current again, so both accounts end with exactly one.
+
+15. **Duplicate nicknames that predate this spec are surfaced, not rewritten.**
+    Today two accounts may hold user overrides that normalize to the same text,
+    and the column rename carries both into `nickname`. MoneyBin does not pick
+    a winner or edit either value. Until the user resolves it, a reference to
+    that nickname is an ambiguity error listing both accounts by handle (never
+    a silent pick), both accounts enter the naming queue with the clash named
+    as the reason, and `system doctor` reports the clash as `warn`. Every write
+    after the migration enforces uniqueness, so the set can only shrink.
 
 ## Data Model
 
@@ -332,6 +342,9 @@ Every `--account` option and `<account>` argument uses the shared resolver.
   last four added to both sides of a generated collision only.
 - Reissue: after an `institution_reissue` merge the account keeps its nickname
   and handle, `last_four` is the new value, and the old one still finds it.
+- Pre-existing duplicates: a profile with two overrides normalizing to the
+  same text migrates without error; the nickname resolves as ambiguous, both
+  accounts are queued, doctor warns; renaming one clears all three.
 - Source-name collision: two synced accounts with the same provider name; the
   first adopts it, the second is unnamed, queued with that name as its
   suggestion, and displays it with its last four; the sync succeeds.
