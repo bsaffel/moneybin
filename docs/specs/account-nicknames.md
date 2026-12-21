@@ -152,7 +152,7 @@ expected to read or type.
 ### Asking for a nickname
 
 9. **An account without a human-authored nickname is in the naming queue.**
-   `reviews(kind="account_names")` on MCP and `moneybin accounts name` on the
+   a new `account_names` kind on the MCP `reviews` tool and `moneybin accounts name` on the
    CLI list them, each with a suggested nickname (the generated name, without
    digits) and the evidence behind the suggestion (institution, subtype,
    ending, date range, transaction count). The user accepts the suggestion,
@@ -343,7 +343,7 @@ Every `--account` option and `<account>` argument uses the shared resolver.
 - Rename `account_id` → `account` and `account_ids` → `accounts` on every tool
   listed by `grep -rn "account_ids\?:" src/moneybin/mcp/tools`.
 - `accounts_set` gains `nickname` (replacing `display_name`) and `handle`.
-- `reviews(kind="account_names")` lists the naming queue; decisions go through
+- A new `account_names` kind on `reviews` lists the naming queue; decisions go through
   `accounts_set` (nickname) or a `decline_nickname` flag on it. No new tool.
 - Account-bearing payloads add `account_handle`.
 
