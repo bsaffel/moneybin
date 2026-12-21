@@ -1,1 +1,0 @@
-`moneybin system doctor` no longer reports a check as skipped when its query breaks for a reason other than a missing table or view. Such a check now shows a warning naming the error type and asking you to run `moneybin refresh`; a warning that persists after a refresh points to a defect in the check itself. Doctor still exits 0 on warnings.
