@@ -205,6 +205,9 @@ class KeyReadiness(WireModel):
         return self
 
 
+_CHALLENGE_MAX_ENCODED = 87_384
+
+
 class RegistrationChallenge(WireModel):
     """RegistrationChallenge encrypted-sync contract."""
 
@@ -226,7 +229,7 @@ class RegistrationChallenge(WireModel):
         str,
         Field(
             min_length=4,
-            max_length=87384,
+            max_length=_CHALLENGE_MAX_ENCODED,
             pattern="^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
         ),
     ]
@@ -236,6 +239,14 @@ class RegistrationChallenge(WireModel):
     registration_expires_at: Annotated[
         str, Field(pattern="^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?Z$")
     ]
+
+    @model_validator(mode="after")
+    def _validate_challenge_size(self) -> Self:
+        # The same final base64 quartet can represent 65,536–65,538 bytes.
+        ciphertext = self.challenge_ciphertext
+        if len(ciphertext) == _CHALLENGE_MAX_ENCODED and not ciphertext.endswith("=="):
+            raise ValueError("Challenge ciphertext exceeds the byte limit")
+        return self
 
 
 class ChallengePlaintext(WireModel):

@@ -19,6 +19,7 @@ from moneybin.connectors.sync_encryption_models import (
     Fragment,
     Manifest,
     ManifestEntry,
+    RegistrationChallenge,
     RegistrationRequest,
     RevokeRequest,
 )
@@ -445,6 +446,28 @@ def test_domain_kinds_and_binding_are_required() -> None:
             target_changed.pop(key)
             assert not _validator(name).is_valid(changed), key
         assert target["connection_id"]
+
+
+@pytest.mark.parametrize(
+    "size,accepted", [(65_536, True), (65_537, False), (65_538, False)]
+)
+def test_registration_challenge_byte_limit(size: int, accepted: bool) -> None:
+    payload = next(
+        case["payload"]
+        for case in _read("cases.json")
+        if case.get("definition") == "challenge" and case["accepted"]
+    )
+    encoded = base64.b64encode(b"x" * size).decode()
+    payload["challenge_ciphertext"] = encoded
+    assert _validator("registration", "challenge").is_valid(payload) is accepted
+    if accepted:
+        assert (
+            RegistrationChallenge.model_validate(payload).challenge_ciphertext
+            == encoded
+        )
+    else:
+        with pytest.raises(ValidationError):
+            RegistrationChallenge.model_validate(payload)
 
 
 def test_registration_backup_and_expected_generation_fields() -> None:
