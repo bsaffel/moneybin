@@ -28,7 +28,9 @@ from moneybin.extractors.pdf.metadata import capture_metadata
 from moneybin.extractors.tabular.transforms import transform_dataframe
 from moneybin.mcp.tools.sql import sql_query
 from moneybin.protocol.envelope import ResponseEnvelope
+from moneybin.repositories.gsheet_connections_repo import GSheetConnectionsRepo
 from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
+from moneybin.repositories.tabular_formats_repo import TabularFormatsRepo
 
 
 def _run(sql: str) -> ResponseEnvelope[Any]:
@@ -416,3 +418,105 @@ def test_pdf_format_document_text_masked(mcp_db: object, column: str) -> None:
         )
 
     _assert_whole_masked(f"SELECT {column} FROM app.pdf_formats")  # noqa: S608  # test literal
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "header_signature",
+        "field_mapping",
+        "header_signature->>'$[1]'",
+        "json_extract_string(field_mapping, '$.amount')",
+    ],
+)
+def test_tabular_format_header_text_masked(mcp_db: object, expression: str) -> None:
+    """A saved format keeps the file's header cells verbatim."""
+    header = f"Amount {_DASHED_SOURCE_KEY}"
+    with get_database(read_only=False) as db:
+        TabularFormatsRepo(db).set(
+            name="example_format",
+            institution_name="Example Bank",
+            file_type="csv",
+            delimiter=",",
+            encoding="utf-8",
+            skip_rows=0,
+            sheet=None,
+            header_signature=["Date", header],
+            field_mapping={"transaction_date": "Date", "amount": header},
+            sign_convention="negative_is_expense",
+            date_format="%Y-%m-%d",
+            number_format="us",
+            skip_trailing_patterns=None,
+            multi_account=False,
+            source="detected",
+            times_used=1,
+            last_used_at=None,
+            actor="test",
+        )
+
+    _assert_whole_masked(
+        f"SELECT {expression} AS value FROM app.tabular_formats",  # noqa: S608  # test literals
+        absent=_DASHED_SOURCE_KEY,
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "header_signature",
+        "column_mapping",
+        "header_signature->>'$[1]'",
+        "json_keys(column_mapping)[2]",
+    ],
+)
+def test_gsheet_connection_header_text_masked(mcp_db: object, expression: str) -> None:
+    """A connection keeps the sheet's header cells, as keys of the mapping."""
+    header = f"Amount {_DASHED_SOURCE_KEY}"
+    with get_database(read_only=False) as db:
+        GSheetConnectionsRepo(db).insert(
+            spreadsheet_id="example_sheet",
+            sheet_gid=0,
+            sheet_name="Sheet1",
+            workbook_name="Example",
+            adapter="transactions",
+            alias=None,
+            account_id="acct_example",
+            account_name=None,
+            column_mapping={"Date": "transaction_date", header: "amount"},
+            header_signature=["Date", header],
+            date_format="%Y-%m-%d",
+            sign_convention="negative_is_expense",
+            number_format="us",
+            skip_rows=0,
+            skip_trailing_patterns=None,
+            actor="test",
+        )
+
+    _assert_whole_masked(
+        f"SELECT {expression} AS value FROM app.gsheet_connections",  # noqa: S608  # test literals
+        absent=_DASHED_SOURCE_KEY,
+    )
+
+
+@pytest.mark.integration
+def test_pdf_format_field_mapping_masked(mcp_db: object) -> None:
+    """The mapping masks like its tabular and gsheet counterparts."""
+    mapping = json.dumps({"amount": f"Amount {_DASHED_SOURCE_KEY}"})
+    with get_database(read_only=False) as db:
+        db.execute(
+            """
+            INSERT INTO app.pdf_formats
+                (name, institution_name, document_kind, layout_fingerprint,
+                 front_end, extraction_recipe, field_mapping, routing,
+                 number_format, source)
+            VALUES ('example_format', 'Example Bank', 'statement', '{}',
+                    'pdfplumber', '{}', ?, 'transactions', 'us', 'detected')
+            """,
+            [mapping],
+        )
+
+    _assert_whole_masked(
+        "SELECT field_mapping FROM app.pdf_formats", absent=_DASHED_SOURCE_KEY
+    )
