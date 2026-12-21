@@ -297,8 +297,8 @@ def _emit_ai_assistance_required(
                     f"to send the document to {display_label(host)}.",
                     f"Only on a clear yes, run `{allow}`.",
                     *([pre_grant] if pre_grant else []),
-                    "On no, stop: nothing is sent, and `moneybin import files` "
-                    "can still store the file as a queryable seed.",
+                    "On no, stop: nothing is sent and nothing is imported. A CSV "
+                    "or OFX download from the institution imports without AI help.",
                 ],
             ),
             output,

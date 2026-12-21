@@ -836,9 +836,8 @@ def _import_preview_pdf(
             ["Use import_files to import this PDF (loads to transactions)."]
             if preview.deterministic
             else [
-                "The deterministic rung could not structure this PDF as "
-                "transactions; import_files will store it as a queryable seed "
-                "(raw.pdf_<alias>). A scanned/image PDF has no text to extract."
+                "This PDF does not look like a statement; import_files will store "
+                "its tables as they are (raw.pdf_<alias>), not as transactions."
             ]
         ),
     )
@@ -2428,7 +2427,7 @@ async def import_confirm_coarse(
         ):
             raise UserError(
                 "This PDF preview does not require a bridge response; use "
-                "import_files to run its deterministic or seed path.",
+                "import_files to load it.",
                 code=error_codes.IMPORT_PREVIEW_DIRECT_IMPORT_REQUIRED,
             )
         elif bridge_response is None:

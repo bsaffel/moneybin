@@ -587,15 +587,9 @@ class BatchImportResult:
 # path couldn't.
 #
 # ``no_transaction_table``, ``no_rows``, and ``unsupported_number_format`` stay
-# out of this set: the document isn't transaction-shaped (so the bridge would be
-# off-target — a brokerage positions statement belongs in a seed) or has no
-# extractable content (so a text-bridge has nothing to read).
-#
-# ``transaction_table_underivable`` is the case those three used to swallow:
-# routing once reported *every* derivation failure as ``no_transaction_table``,
-# so a statement that WAS transaction-shaped and merely defeated derivation was
-# silently buried in an opaque seed instead of reaching the agent that could
-# read it. Routing now separates the two (see `_Reason` in routing.py).
+# out of this set: the document shows no transaction table, or no recipe an
+# agent could author would run on it. ``_is_unreadable_statement`` decides which
+# of those still count as a statement.
 _BRIDGE_ELIGIBLE_REASONS: frozenset[str] = frozenset({
     "low_confidence",
     "replay_reconciliation_failed",
@@ -656,16 +650,64 @@ def _redacted_fingerprint(
     return redact_strings(decision.fp, redact)
 
 
-class PDFNeedsExtractionError(Exception):
-    """An unattended import met a PDF only assisted extraction can read."""
+def _is_unreadable_statement(doc: "PdfDocument", decision: "RouteDecision") -> bool:
+    """True when routing could not read a document that may be a statement.
+
+    Fails closed: only ``no_transaction_table`` with no card disclosure and no
+    transaction header is "not a statement", so a new routing reason is refused
+    rather than stored as a table (smart-import-recovery.md Requirement 2).
+    """
+    from moneybin.extractors.pdf.routing import has_transaction_header
+
+    if decision.outcome == "transactions":
+        return False
+    return (
+        decision.reason != "no_transaction_table"
+        or bool(decision.card_markers)
+        or has_transaction_header(doc)
+    )
+
+
+class PDFNeedsExtractionError(UserError):
+    """A PDF statement MoneyBin could not read; nothing was imported."""
 
     def __init__(self, reason: str) -> None:
         """Carry the route reason code; never document content."""
+        if reason in _BRIDGE_ELIGIBLE_REASONS:
+            hint = (
+                "Run 'moneybin import preview <file>' to get AI help reading it, or "
+                "ask an AI agent connected to MoneyBin to import it. Either way, "
+                "MoneyBin asks for your consent before sharing the file's text. Or "
+                "download a CSV or OFX file from the institution and import that."
+            )
+        else:
+            hint = (
+                "Download a CSV or OFX file for the same period from the "
+                "institution and import that instead."
+            )
         super().__init__(
-            "This PDF looks like a transaction statement, but MoneyBin could not "
-            f"read it on its own (needs extraction: {reason}). Nothing was imported."
+            "This PDF looks like a statement, but MoneyBin could not read its "
+            f"transactions (reason: {reason}). Nothing was imported.",
+            code=error_codes.IMPORT_PDF_NEEDS_HELP,
+            hint=hint,
         )
         self.reason = reason
+
+
+class PDFNoTablesError(UserError):
+    """A PDF that is not a statement and has no table structure to store."""
+
+    def __init__(self) -> None:
+        """Carry the fixed message; never document content."""
+        super().__init__(
+            "MoneyBin found no transactions and no tables in this PDF, so there is "
+            "nothing to import.",
+            code=error_codes.IMPORT_PDF_NO_TABLES,
+            hint=(
+                "If this is a statement, download a CSV or OFX file from the "
+                "institution and import that instead."
+            ),
+        )
 
 
 def _no_text_layer_error() -> UserError:
@@ -698,11 +740,10 @@ _CARD_SIGN_CONFIDENCE = Confidence(
 class PdfPreviewResult:
     """Outcome of running ``pdf_preview`` against a native-text PDF.
 
-    Returned when the deterministic rung either succeeded or failed in a way
-    that the bridge can't improve on (e.g. ``no_transaction_table``). When the
-    deterministic outcome IS bridge-eligible, ``pdf_preview`` raises
-    ``ImportConfirmationRequiredError`` carrying a ``BridgePayload`` instead of
-    returning — the escalation is the result.
+    Returned when the deterministic rung succeeded, or when the document is not
+    a statement. A statement it could not read never returns: ``pdf_preview``
+    raises ``ImportConfirmationRequiredError`` when AI help could read it and
+    ``PDFNeedsExtractionError`` when it could not.
     """
 
     file_path: str
@@ -710,11 +751,8 @@ class PdfPreviewResult:
     """True when the recipe ran cleanly and rows would route to transactions."""
 
     decision_reason: str
-    """Routing reason (``passed`` on success; ``no_transaction_table`` /
-    ``no_rows`` / ``unsupported_number_format`` on non-escalating fallbacks).
-
-    A transaction-shaped document that defeated derivation reports
-    ``transaction_table_underivable`` and escalates instead of landing here."""
+    """Routing reason: ``passed`` on success, ``no_transaction_table`` when the
+    document is not a statement."""
 
     confidence: float
     row_count: int
@@ -4699,12 +4737,10 @@ class ImportService:
           ``PDF_BRIDGE_EGRESS_TOTAL{outcome="released"}`` is bumped.
         - Scanned / image-only PDF: raises the ``import_pdf_no_text_layer``
           ``UserError``, as ``_import_pdf`` does. Nothing leaves.
-        - Non-bridge-eligible failure (``no_transaction_table`` / ``no_rows``
-          / ``unsupported_number_format``): returns
-          ``PdfPreviewResult(deterministic=False, ...)``. The bridge would
-          not help on these (the document isn't transaction-shaped, or has
-          no extractable content), so we surface the gap honestly rather
-          than ship an empty payload.
+        - Any other statement it could not read: raises
+          ``PDFNeedsExtractionError``, as ``_import_pdf`` does.
+        - Not a statement: returns ``PdfPreviewResult(deterministic=False, ...)``,
+          or raises ``PDFNoTablesError`` when it has no table to store.
         - Auto-derived credit-card statement: raises
           ``ImportConfirmationRequiredError`` carrying a
           ``SignConventionProposal`` — the same gate ``_import_pdf`` applies, so
@@ -4755,7 +4791,12 @@ class ImportService:
                 disclosure_consent=disclosure_consent,
             )
 
-        # Non-bridge-eligible seed fallback — return the honest gap.
+        if _is_unreadable_statement(doc, decision):
+            raise PDFNeedsExtractionError(decision.reason)
+        if not doc.tables:
+            raise PDFNoTablesError()
+
+        # Not a statement: an import would store its tables.
         return PdfPreviewResult(
             file_path=str(canonical),
             deterministic=False,
@@ -5417,6 +5458,38 @@ class ImportService:
                 f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
             )
 
+    def _log_unreadable_pdf(
+        self,
+        canonical: Path,
+        reason: str,
+        *,
+        file_sha256: str,
+        emit_metrics: bool,
+        observations: MetricObservations | None,
+    ) -> None:
+        """Record one finished ``failed`` import attempt; no document content."""
+        from moneybin.metrics.registry import PDF_IMPORT_TOTAL
+
+        alias = pdf_alias(canonical)
+        import_id = self._import_log.begin_import(
+            source_file=str(canonical),
+            source_type="pdf",
+            source_origin=alias,
+            account_names=[alias],
+            file_sha256=file_sha256,
+        )
+        self._import_log.finalize_import(
+            import_id, status="failed", rows_total=0, rows_imported=0
+        )
+        record_counter(
+            PDF_IMPORT_TOTAL,
+            labels={"outcome": "needs_extraction", "rung": "deterministic"},
+            emit_metrics=emit_metrics,
+            observations=observations,
+            disposition="rollback",
+        )
+        logger.info(f"PDF statement not read: reason={reason}")
+
     def _import_pdf(
         self,
         file_path: Path,
@@ -5443,15 +5516,15 @@ class ImportService:
         stg_tabular__transactions model; refresh runs when import_file or
         import_files detect file_type="pdf".
 
-        Bridge escalation (Phase 2b, Option B): when a driving agent is present
-        (``actor_kind="agent"``) and the deterministic rung can't crack a
-        bridge-eligible layout, the import stops instead of silently seeding —
-        content-free without ``disclosure_consent``, a redacted bridge payload
-        with it — and the agent ratifies via ``import_confirm``. A person at the
-        CLI gets the Phase 2a seed path (raw.pdf_seeds) instead, and a consent is
-        ignored. An ``unattended`` inbox drain raises ``PDFNeedsExtractionError``
-        and never discloses. Non-bridge-eligible failures (no transaction table,
-        no rows) always seed.
+        A statement MoneyBin cannot read never lands anywhere: the attempt is
+        logged ``failed`` with zero rows and raises. With a driving agent present
+        (``actor_kind="agent"``) and a bridge-eligible layout it raises the bridge
+        escalation (Phase 2b, Option B) — content-free without
+        ``disclosure_consent``, a redacted bridge payload with it — and the agent
+        ratifies via ``import_confirm``. Everyone else gets
+        ``PDFNeedsExtractionError``, and a consent is ignored. An ``unattended``
+        inbox drain never discloses. Only a document that is not a statement
+        lands in raw.pdf_seeds (smart-import-recovery.md Requirement 2).
 
         Args:
             file_path: Path to the PDF file.
@@ -5479,10 +5552,9 @@ class ImportService:
                 account_id to adopt, or "new".
             actor_kind: 'agent' when a driving agent that can fulfill a bridge
                 extraction is present (MCP, agent-driven CLI) — enables bridge
-                escalation. 'human'/default keeps the Phase 2a seed fallback.
-            unattended: Nobody is present to act on the result; raise
-                ``PDFNeedsExtractionError`` instead of seeding a bridge-eligible
-                layout.
+                escalation. 'human'/default raises ``PDFNeedsExtractionError``.
+            unattended: Nobody is present to act on the result; never builds a
+                bridge request, whatever ``actor_kind`` says.
             sign: Override the detected sign convention (a
                 ``SignConventionType``). The in-band recovery from a
                 false-positive card detection — see
@@ -5505,10 +5577,9 @@ class ImportService:
         result = ImportResult(file_path=str(canonical), file_type="pdf")
         resolved_alias = pdf_alias(canonical)
 
-        # Extract + route BEFORE opening an import_log row. A bridge escalation
-        # and an extraction failure both load nothing, so neither should leave
-        # a dangling import row — begin_import below marks the commitment to a
-        # write (transactions or seed).
+        # Extract + route BEFORE opening an import_log row, so an extraction
+        # failure leaves no dangling one. begin_import below marks the commitment
+        # to a write; an unreadable statement logs its own finished `failed` row.
         try:
             immutable_source_bytes = (
                 source_bytes if source_bytes is not None else canonical.read_bytes()
@@ -5532,7 +5603,7 @@ class ImportService:
         # read it (vision backends are out of scope, Req 5). Surface an explicit,
         # actionable unsupported outcome — for agent and human callers alike,
         # hence before the bridge-escalation gate below — instead of a generic
-        # "No tables extracted" failure or a silent empty seed. Raised before
+        # no-tables failure or a silent empty seed. Raised before
         # begin_import, so no dangling import_log row is left behind.
         if not doc.text_lines and not doc.tables:
             record_counter(
@@ -5544,38 +5615,31 @@ class ImportService:
             )
             raise _no_text_layer_error()
 
-        needs_extraction = (
-            decision.outcome != "transactions"
-            and decision.reason in _BRIDGE_ELIGIBLE_REASONS
-        )
-
-        # Unattended drain: nobody can fulfill the bridge, and a seed would file
-        # an unread statement as imported. Checked before the agent branch so no
-        # unattended call can build a bridge request, whatever its actor_kind.
-        if unattended and needs_extraction:
-            logger.info(f"PDF needs assisted extraction: reason={decision.reason}")
-            record_counter(
-                PDF_IMPORT_TOTAL,
-                labels={"outcome": "needs_extraction", "rung": "deterministic"},
-                emit_metrics=emit_metrics,
-                observations=observations,
-                disposition="rollback",
-            )
-            raise PDFNeedsExtractionError(decision.reason)
-
-        # Bridge escalation (Option B): with a driving agent present, hand a
-        # bridge-eligible layout to the agent instead of silently seeding.
-        # Always raises. No agent → fall through to the Phase 2a seed path.
-        if actor_kind == "agent" and needs_extraction:
-            self._raise_pdf_bridge_escalation(
+        if _is_unreadable_statement(doc, decision):
+            self._log_unreadable_pdf(
                 canonical,
-                doc,
-                decision,
+                decision.reason,
                 file_sha256=file_sha256,
-                disclosure_consent=disclosure_consent,
                 emit_metrics=emit_metrics,
                 observations=observations,
             )
+            # Bridge escalation (Option B): only for an agent someone is driving,
+            # so no unattended call can build a bridge request.
+            if (
+                actor_kind == "agent"
+                and not unattended
+                and decision.reason in _BRIDGE_ELIGIBLE_REASONS
+            ):
+                self._raise_pdf_bridge_escalation(
+                    canonical,
+                    doc,
+                    decision,
+                    file_sha256=file_sha256,
+                    disclosure_consent=disclosure_consent,
+                    emit_metrics=emit_metrics,
+                    observations=observations,
+                )
+            raise PDFNeedsExtractionError(decision.reason)
 
         # Sign gate: an auto-derived inversion needs ratification, an explicit
         # `sign=` overrules the detector. Sits OUTSIDE the extract/route
@@ -5691,7 +5755,7 @@ class ImportService:
                 observations=observations,
             )
 
-        # Seed path (Phase 1 fallback) ——————————————————————————————————
+        # Seed path: not a statement, so its tables are stored as they are ———
         extracted = 0
         inserted = 0
         try:
@@ -5702,10 +5766,7 @@ class ImportService:
                 # A scanned / no-text-layer PDF is caught earlier with a clearer
                 # unsupported error; reaching here means the document HAS a text
                 # layer but no table structure the seed extractor could parse.
-                raise ValueError(
-                    "No tables extracted from PDF. The document has a text layer "
-                    "but no table structure the importer could parse into rows."
-                )
+                raise PDFNoTablesError()
         except Exception:
             try:
                 self._db.execute(
@@ -6484,7 +6545,7 @@ class ImportService:
                 True. PDFs that routed to ``raw.tabular_transactions``
                 (deterministic path) trigger refresh so rows propagate through
                 SQLMesh into ``dim_accounts``/``fct_transactions``. PDFs that
-                fell back to ``raw.pdf_seeds`` (seed path) skip refresh — they
+                are not statements land in ``raw.pdf_seeds`` and skip refresh — they
                 wrote nothing tabular and a full SQLMesh apply for no purpose
                 wastes a refresh cycle (and could raise on unrelated transform
                 failures even though no PDF data needs to propagate).
@@ -6516,9 +6577,9 @@ class ImportService:
             human_sign_confirmation: Explicit human approval of an inferred
                 tabular sign inversion; never inferred from ``confirm``.
             actor_kind: 'human' (always surfaces) or 'agent' (may self-accept at high tier).
-            unattended: Nobody is present to act on the result (inbox drain). A
-                PDF that needs assisted extraction raises
-                ``PDFNeedsExtractionError`` instead of seeding.
+            unattended: Nobody is present to act on the result (inbox drain).
+                An unreadable PDF statement raises ``PDFNeedsExtractionError``
+                and never builds a bridge request, whatever ``actor_kind`` says.
             account_bindings: Map of proposal_ref ("@0", the file's first source
                 account) or source_account_key -> canonical account_id (adopt)
                 or "new" (mint standalone), ratifying the account-binding

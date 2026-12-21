@@ -83,10 +83,11 @@ OFX_FITID_COLLISION_REPAIRED_TOTAL = Counter(
     "OFX transaction rows disambiguated after sharing a non-unique FITID.",
 )
 
-# Outcomes: "transactions" (routed deterministic), "seed" (Phase 1 fallback),
-# "failed" (extraction error or zero rows), "unsupported" (scanned / image-only
-# PDF with no text layer — needs a vision-capable backend, Req 5),
-# "needs_extraction" (unattended drain met a bridge-eligible layout, Req 18).
+# Outcomes: "transactions" (routed deterministic), "seed" (not a statement; its
+# tables were stored), "failed" (extraction error, or not a statement and no
+# tables), "unsupported" (scanned / image-only PDF with no text layer — needs a
+# vision-capable backend, Req 5), "needs_extraction" (a statement MoneyBin could
+# not read, on any surface; smart-import-recovery Req 2).
 PDF_IMPORT_TOTAL = Counter(
     "moneybin_pdf_import_total",
     "PDF imports by outcome and rung.",

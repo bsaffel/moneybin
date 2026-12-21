@@ -94,7 +94,7 @@ def test_preview_reports_the_deterministic_verdict_and_row_count(
 def test_preview_reports_a_non_deterministic_pdf_without_failing(
     statement: Path, mocker: MockerFixture, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A statement the rung can't crack is a finding to report, not an error.
+    """A PDF that is not a statement is a finding to report, not an error.
 
     Exit stays 0: preview answered the question it was asked. The reason is
     what the user needs, so it has to appear.

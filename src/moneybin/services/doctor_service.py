@@ -2891,8 +2891,8 @@ class DoctorService:
         Every stored recipe is replayed by the deterministic executor on later
         imports, so a row whose JSON no longer round-trips through
         ``Recipe.model_validate`` is a silent landmine — it survives until the
-        next matching fingerprint arrives, then the replay raises and the file
-        falls back to the seed path. Surfacing it at doctor time lets an operator
+        next matching fingerprint arrives, then the replay raises and the statement
+        fails to import. Surfacing it at doctor time lets an operator
         either re-derive (delete + replay first contact) or restore from
         ``app.audit_log`` undo before the next import.
         """

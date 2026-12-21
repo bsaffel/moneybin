@@ -1565,7 +1565,7 @@ def test_declining_a_digitless_repair_logs_that_the_statement_still_loads(
     db: Database,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A decline is only "routing to seed" when the replay had nothing loadable.
+    """A decline is only "not loading" when the replay had nothing loadable.
 
     The digitless trigger fires on a replay that already reconciled, so declining
     the repair lets the statement load under the account id the saved recipe
@@ -1596,7 +1596,7 @@ def test_declining_a_digitless_repair_logs_that_the_statement_still_loads(
 
     assert decision.outcome == "transactions"
     assert decision.rederived is False
-    assert "routing to seed" not in caplog.text
+    assert "not loading the statement" not in caplog.text
     assert "loading the statement under the account id" in caplog.text
 
 

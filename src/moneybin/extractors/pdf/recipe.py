@@ -175,7 +175,7 @@ def _carve_region(text: str, anchors: RegionAnchors) -> str:
     if start_idx == -1:
         # Can't locate the region at all — fall back to the full text so the
         # executor can still attempt extraction (usually reconciliation then fails
-        # and the statement routes to seed). Surface the cause for operators.
+        # and the statement is not loaded). Surface the cause for operators.
         logger.warning(
             f"row_region start_anchor {anchors.start_anchor!r} not found — "
             f"falling back to full text; reconciliation may fail downstream"

@@ -9,7 +9,6 @@ in the inbox layer (_classify accepts every regular file).
 from __future__ import annotations
 
 import shutil
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -19,30 +18,23 @@ import moneybin.extractors.pdf.bridge as bridge_mod
 from moneybin.database import Database
 from moneybin.privacy.disclosure import host_for_recipient_name
 from moneybin.services.consent_service import ConsentService
-from moneybin.services.import_service import ImportService
 from moneybin.services.inbox_service import InboxService
 from moneybin.tables import AUDIT_LOG, IMPORT_LOG, PDF_SEEDS, TableRef
 from tests.moneybin.pdf_disclosure_helpers import make_inbox_settings
 from tests.moneybin.pdf_statement_fixtures import (
     write_debit_credit_statement_pdf,
-    write_european_statement_pdf,
     write_holdings_pdf,
 )
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "write_pdf", [write_holdings_pdf, write_european_statement_pdf]
-)
-def test_inbox_processes_pdf(
-    db: Database, tmp_path: Path, write_pdf: Callable[[Path], Path]
-) -> None:
-    """A PDF assisted extraction can't help still seeds and moves to processed/."""
+def test_inbox_processes_pdf(db: Database, tmp_path: Path) -> None:
+    """A PDF that is not a statement seeds and moves to processed/."""
     year_month = "2026-05"
     svc = InboxService(db=db, settings=make_inbox_settings(tmp_path))
     svc.ensure_layout()
 
-    source = write_pdf(tmp_path)
+    source = write_holdings_pdf(tmp_path)
     shutil.copy(source, svc.inbox_dir)
 
     result = svc.sync(year_month=year_month, refresh=False)
@@ -141,16 +133,5 @@ def test_inbox_drain_fails_underivable_statement_with_needs_extraction(
     assert "moneybin import preview" in sidecar["suggestion"]
 
     assert _count(db, PDF_SEEDS) == 0
-    assert _count(db, IMPORT_LOG) == 0
-
-
-def test_human_import_of_underivable_statement_seeds_and_reports_reason(
-    db: Database, tmp_path: Path
-) -> None:
-    """A person's own import keeps the seed fallback and learns why it seeded."""
-    result = ImportService(db).import_file(
-        write_debit_credit_statement_pdf(tmp_path), refresh=False
-    )
-
-    assert _count(db, PDF_SEEDS) > 0
-    assert result.details["route_reason"] == "transaction_table_underivable"
+    assert _count(db, IMPORT_LOG) == 1
+    assert _count(db, IMPORT_LOG, "status = 'failed' AND rows_imported = 0") == 1
