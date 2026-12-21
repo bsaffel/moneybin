@@ -232,46 +232,53 @@ def _publishable_account_ids(account_ids: Iterable[str]) -> list[str]:
     return [_publishable_account_id(account_id) for account_id in account_ids]
 
 
+_ACCOUNT_REF_KEY = " `account-N` is the N-th account id listed for this check."
+
+
+def _account_ref(listed: list[str], account_id: str) -> str:
+    """``account-N``, naming ``account_id`` in prose without spelling it out.
+
+    ``detail`` is free text that no redaction masks, so an id never goes in it.
+    N is the id's 1-based position in ``listed``, which the caller publishes as
+    the head of ``account_ids``.
+    """
+    if account_id not in listed:
+        listed.append(account_id)
+    return f"account-{listed.index(account_id) + 1}"
+
+
+def _with_listed_first(listed: list[str], account_ids: Iterable[str]) -> list[str]:
+    """``account_ids`` for a result whose prose numbered ``listed``."""
+    return _publishable_account_ids([
+        *listed,
+        *(a for a in account_ids if a not in listed),
+    ])
+
+
 def _command_account_id(account_id: str, placeholder: str) -> str:
-    """The id to put in a runnable command, or a placeholder when there is none.
+    """The id to put in a recovery action, or a placeholder when it can't run.
 
     A sanitized id names a different account than the one in the database, so
-    it can never run: an altered id becomes a ``<...>`` placeholder, the shape
-    ``cli_command_helpers.py``'s ``_PLACEHOLDER`` recognizes as a value the
-    reader substitutes. ``affected_ids`` keeps the sanitized form instead — that
-    channel identifies accounts rather than publishing commands, so a
-    placeholder there would name nothing.
+    an altered id becomes a ``<...>`` placeholder, the shape
+    ``cli_command_helpers.py``'s ``_PLACEHOLDER`` recognizes.
     """
     published = _publishable_account_id(account_id)
     return published if published == account_id else placeholder
 
 
-def _altered_id_note(
-    account_ids: Iterable[str], *, commands_use_placeholders: bool
-) -> str:
-    """Explain a published id that differs from the one in the database.
+def _altered_id_note(account_ids: Iterable[str]) -> str:
+    """Explain a listed id that differs from the one in the database.
 
     Empty unless some id was actually altered.
-
-    ``commands_use_placeholders`` is False on the branch whose only published
-    command is ``moneybin transform apply``, which carries no ids — pointing
-    that reader at a ``<...>`` they cannot see would be its own confusion.
     """
     if not any(
         _publishable_account_id(account_id) != account_id for account_id in account_ids
     ):
         return ""
-    placeholder_clause = (
-        " Such an id names a different account, so any command above shows "
-        "`<...>` in its place."
-        if commands_use_placeholders
-        else ""
-    )
     return (
-        " An id shown here can differ from the one in your database: a "
-        "character that would break a command is replaced with "
-        f"`_`.{placeholder_clause} Run `moneybin "
-        "accounts list` to read the real id from your own database."
+        " A listed account id can differ from the one in your database: a "
+        "character that would break a command is replaced with `_`. Run "
+        "`moneybin accounts list` to read the real id from your own database."
     )
 
 
@@ -322,7 +329,7 @@ def _orient_overlap_pair(
 
 
 def _capped_pair_descriptions(
-    pairs: list[tuple[str, str, float]], *, cap: int = 5
+    pairs: list[tuple[str, str, float]], listed: list[str], *, cap: int = 5
 ) -> tuple[list[tuple[str, str, float]], str, str]:
     """Cap a pair list at ``cap``, describe it, and count what got dropped.
 
@@ -340,7 +347,7 @@ def _capped_pair_descriptions(
     """
     shown = pairs[:cap]
     pair_descriptions = ", ".join(
-        f"{_publishable_account_id(a)}:{_publishable_account_id(b)} "
+        f"{_account_ref(listed, a)}:{_account_ref(listed, b)} "
         f"({round(ratio * 100)}% overlap)"
         for a, b, ratio in shown
     )
@@ -402,6 +409,7 @@ def _no_link_recovery_instruction(source_types: Collection[str]) -> str:
 
 def _currency_assignment_closing(
     *,
+    listed: list[str],
     no_link_pairs: list[tuple[str, str, float]],
     no_link_source_types: Collection[str] = (),
     pending_pairs: Collection[tuple[str, str, float]] = (),
@@ -434,11 +442,10 @@ def _currency_assignment_closing(
     notes = ""
     if pending_pairs:
         shown, pair_descriptions, overflow_note = _capped_pair_descriptions(
-            list(pending_pairs)
+            list(pending_pairs), listed
         )
         masked_note = _altered_id_note(
-            (account_id for a, b, _ in shown for account_id in (a, b)),
-            commands_use_placeholders=False,
+            account_id for a, b, _ in shown for account_id in (a, b)
         )
         notes += (
             f" {len(pending_pairs)} pair(s) ({pair_descriptions}{overflow_note}) "
@@ -447,11 +454,10 @@ def _currency_assignment_closing(
         )
     if no_link_pairs:
         shown, pair_descriptions, overflow_note = _capped_pair_descriptions(
-            no_link_pairs
+            no_link_pairs, listed
         )
         masked_note = _altered_id_note(
-            (account_id for a, b, _ in shown for account_id in (a, b)),
-            commands_use_placeholders=False,
+            account_id for a, b, _ in shown for account_id in (a, b)
         )
         notes += (
             f" {len(no_link_pairs)} pair(s) ({pair_descriptions}{overflow_note}) "
@@ -4285,6 +4291,7 @@ class DoctorService:
                     ],
                     account_ids=_publishable_account_ids(unknown_accounts),
                 )
+            listed: list[str] = []  # the ids ``detail`` numbers account-N
             if overlapping_unknown_accounts and review_pairs:
                 # Capped like transform_model_presence's missing[:5] above: an
                 # unbounded pair count must not make this message unbounded.
@@ -4297,17 +4304,9 @@ class DoctorService:
                     (*_orient_overlap_pair(a, b, overlapping_unknown_accounts), ratio)
                     for a, b, ratio in review_pairs
                 ]
-                # Masked for the same reason _run_dim_accounts_reserved_display_name
-                # masks: a profile not refreshed since staging stopped falling
-                # back can hold an OFX <ACCTID> in core.dim_accounts.account_id,
-                # and neither CLI stdout nor the MCP response masks it downstream.
                 shown_pairs, pair_descriptions, overflow_note = (
-                    _capped_pair_descriptions(oriented_review_pairs)
+                    _capped_pair_descriptions(oriented_review_pairs, listed)
                 )
-                # The placeholders keep the positions meaningful when both
-                # ids are altered; they reuse the label vocabulary the opening
-                # clause already establishes for this pair.
-                #
                 # Every pair here has at least one mergeable side — not
                 # because that is inherent, but because the review_pairs
                 # partition above already filtered out the pairs where it
@@ -4316,17 +4315,14 @@ class DoctorService:
                 # at all).
                 fallback_commands = "; ".join(
                     "`moneybin accounts links run "
-                    f"{_command_account_id(absorbed, '<unknown-currency-account-id>')} "
-                    f"{_command_account_id(survivor, '<other-account-id>')}`"
+                    f"<{_account_ref(listed, absorbed)}> "
+                    f"<{_account_ref(listed, survivor)}>`"
                     for absorbed, survivor, _ in shown_pairs
                 )
                 masked_note = _altered_id_note(
-                    (
-                        account_id
-                        for absorbed, survivor, _ in shown_pairs
-                        for account_id in (absorbed, survivor)
-                    ),
-                    commands_use_placeholders=True,
+                    account_id
+                    for absorbed, survivor, _ in shown_pairs
+                    for account_id in (absorbed, survivor)
                 )
                 # transform_ready_pairs can be non-empty here too (a mix of
                 # decided and undecided pairs) — named separately rather than
@@ -4341,6 +4337,7 @@ class DoctorService:
                     else ""
                 )
                 closing = _currency_assignment_closing(
+                    listed=listed,
                     no_link_pairs=no_link_pairs,
                     no_link_source_types=no_link_source_types,
                     pending_pairs=pending_pairs,
@@ -4383,7 +4380,7 @@ class DoctorService:
                         "not a guarantee — the merge preview shown by "
                         "`accounts links set` names the actual absorbed and "
                         "surviving accounts, and that is what to check before "
-                        f"confirming.{transform_note}{masked_note}{closing}"
+                        f"confirming.{_ACCOUNT_REF_KEY}{transform_note}{masked_note}{closing}"
                     ),
                     affected_ids=[
                         *(
@@ -4391,23 +4388,23 @@ class DoctorService:
                             for transaction_id in unknown_transactions
                         ),
                     ],
-                    account_ids=_publishable_account_ids(unknown_accounts),
+                    account_ids=_with_listed_first(listed, unknown_accounts),
                 )
             if overlapping_unknown_accounts and transform_ready_pairs:
                 # Every remaining pair touches a merged-away account — see
                 # _query_merged_away_accounts for why `accounts links run`
                 # would be a dead end for it.
                 shown, pair_descriptions, overflow_note = _capped_pair_descriptions(
-                    transform_ready_pairs
+                    transform_ready_pairs, listed
                 )
                 # pair_descriptions above can show an altered id here too,
                 # and this branch used to leave it unexplained — the sibling
                 # review-pairs branch carried the note alone.
                 masked_note = _altered_id_note(
-                    (account_id for a, b, _ in shown for account_id in (a, b)),
-                    commands_use_placeholders=False,
+                    account_id for a, b, _ in shown for account_id in (a, b)
                 )
                 closing = _currency_assignment_closing(
+                    listed=listed,
                     no_link_pairs=no_link_pairs,
                     no_link_source_types=no_link_source_types,
                     pending_pairs=pending_pairs,
@@ -4426,7 +4423,7 @@ class DoctorService:
                         "show as two accounts. Run `moneybin transform apply` "
                         "to apply it (`moneybin accounts links run` would "
                         f"refuse — a decision already covers this pair).{masked_note}"
-                        f"{closing}"
+                        f"{_ACCOUNT_REF_KEY}{closing}"
                     ),
                     affected_ids=[
                         *(
@@ -4434,18 +4431,18 @@ class DoctorService:
                             for transaction_id in unknown_transactions
                         ),
                     ],
-                    account_ids=_publishable_account_ids(unknown_accounts),
+                    account_ids=_with_listed_first(listed, unknown_accounts),
                 )
             if overlapping_unknown_accounts and pending_pairs:
                 # review_pairs and transform_ready_pairs are empty here (see _query_pending_decision_pairs).
                 shown, pair_descriptions, overflow_note = _capped_pair_descriptions(
-                    pending_pairs
+                    pending_pairs, listed
                 )
                 masked_note = _altered_id_note(
-                    (account_id for a, b, _ in shown for account_id in (a, b)),
-                    commands_use_placeholders=False,
+                    account_id for a, b, _ in shown for account_id in (a, b)
                 )
                 closing = _currency_assignment_closing(
+                    listed=listed,
                     no_link_pairs=no_link_pairs,
                     no_link_source_types=no_link_source_types,
                 )
@@ -4458,7 +4455,7 @@ class DoctorService:
                         "pending account-link decision "
                         f"({pair_descriptions}{overflow_note})"
                         f"{_PENDING_DECISION_ROUTING}{masked_note}"
-                        f"{closing}"
+                        f"{_ACCOUNT_REF_KEY}{closing}"
                     ),
                     affected_ids=[
                         *(
@@ -4466,7 +4463,7 @@ class DoctorService:
                             for transaction_id in unknown_transactions
                         ),
                     ],
-                    account_ids=_publishable_account_ids(unknown_accounts),
+                    account_ids=_with_listed_first(listed, unknown_accounts),
                 )
             if overlapping_unknown_accounts and no_link_pairs:
                 # review_pairs, transform_ready_pairs, and pending_pairs are
@@ -4475,11 +4472,10 @@ class DoctorService:
                 # (see _query_mergeable_accounts). No `accounts links run`
                 # command is publishable for any of them.
                 shown, pair_descriptions, overflow_note = _capped_pair_descriptions(
-                    no_link_pairs
+                    no_link_pairs, listed
                 )
                 masked_note = _altered_id_note(
-                    (account_id for a, b, _ in shown for account_id in (a, b)),
-                    commands_use_placeholders=False,
+                    account_id for a, b, _ in shown for account_id in (a, b)
                 )
                 return InvariantResult(
                     name=name,
@@ -4497,7 +4493,7 @@ class DoctorService:
                         "assignment would admit into every total. A resolver "
                         "failure after the raw rows already loaded is the "
                         f"current cause. {_no_link_recovery_instruction(no_link_source_types)} "
-                        f"Then re-run `moneybin system doctor`.{masked_note}"
+                        f"Then re-run `moneybin system doctor`.{_ACCOUNT_REF_KEY}{masked_note}"
                     ),
                     affected_ids=[
                         *(
@@ -4505,7 +4501,7 @@ class DoctorService:
                             for transaction_id in unknown_transactions
                         ),
                     ],
-                    account_ids=_publishable_account_ids(unknown_accounts),
+                    account_ids=_with_listed_first(listed, unknown_accounts),
                 )
             return InvariantResult(
                 name=name,

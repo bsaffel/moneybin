@@ -10,6 +10,7 @@ import math
 import re
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import Any, Final
 from unittest.mock import MagicMock
 
@@ -3655,7 +3656,29 @@ def _currency_result(
 
     monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
     report = DoctorService(doctor_db).run_all()
-    return next(r for r in report.invariants if r.name == "currency_integrity")
+    result = next(r for r in report.invariants if r.name == "currency_integrity")
+    return _with_refs_resolved(result)
+
+
+def _with_refs_resolved(result: InvariantResult) -> InvariantResult:
+    """``detail`` with each ``account-N`` swapped for the id it numbers.
+
+    First asserts the raw prose spells out no listed id, so every assertion on
+    the resolved text is also an assertion about which account N points at.
+    """
+    detail = result.detail
+    if detail is None:
+        return result
+    for account_id in result.account_ids:
+        assert account_id not in detail, detail
+    return replace(
+        result,
+        detail=re.sub(
+            r"<?account-(\d+)>?",
+            lambda m: result.account_ids[int(m[1]) - 1],
+            detail,
+        ),
+    )
 
 
 @pytest.mark.unit
@@ -4992,10 +5015,7 @@ def test_currency_integrity_sanitizes_an_unsafe_id(
     # The sanitized id reaches the prose but NOT the command: it names a different
     # account than the one in the database. The unaltered id keeps its place, so
     # the command still says which account the placeholder resolves against.
-    assert (
-        "`moneybin accounts links run <unknown-currency-account-id> DUP_CANON`"
-        in detail
-    ), detail
+    assert "`moneybin accounts links run ACCT_ONE DUP_CANON`" in detail, detail
     assert "links run ****1098" not in detail, detail
     # A masked id cannot be pasted back, so the message has to say where the
     # real one is.
@@ -5061,10 +5081,7 @@ def test_currency_integrity_neutralizes_injection_chars_in_a_published_id(
     assert hostile not in detail, detail
     assert "AB_C_D_E" in detail, detail
     assert "*" not in detail.split("each pair shown as ")[1].split(" (")[0], detail
-    assert (
-        "`moneybin accounts links run <unknown-currency-account-id> DUP_SAFE`" in detail
-    ), detail
-    assert "links run AB_C_D_E" not in detail, detail
+    assert "`moneybin accounts links run AB_C_D_E DUP_SAFE`" in detail, detail
     assert result.affected_ids is not None
     assert "AB_C_D_E" in result.account_ids, result.account_ids
 
@@ -5113,12 +5130,9 @@ def test_currency_integrity_publishes_a_runnable_command_for_a_dashed_id(
 
     assert result.status == "fail"
     detail = result.detail or ""
-    assert (
-        "`moneybin accounts links run <unknown-currency-account-id> DUP_SAFE`" in detail
-    ), detail
-    # Drop the leading-dash rule and the id stops counting as altered, so the
-    # real `-12-34` is published instead of a placeholder and this reds.
-    assert "links run -12-34" not in detail, detail
+    # The command names `account-N`; resolved against `account_ids` it must
+    # carry the dash-free form, so dropping the leading-dash rule reds this.
+    assert "`moneybin accounts links run _12-34 DUP_SAFE`" in detail, detail
     # Scoped to `links run` rather than the whole detail: the sibling
     # `accounts links set <decision_id> --into <account_id>` cannot go through
     # this helper at all, because filtering its placeholders leaves `--into` to
