@@ -135,7 +135,7 @@ def test_two_accounts_sharing_one_label_are_told_apart_by_their_last_four() -> N
 def test_a_label_that_already_shows_four_digits_is_not_given_four_more() -> None:
     """The discriminator must not become a second slice of the account number.
 
-    ``mask_embedded_account_number`` reduces a pasted number to its last four,
+    A label that already carries ``****5678`` shows four digits of the number,
     which is the whole disclosure the label is allowed. Appending the ladder's
     own last four beside that residue puts ``****5678 …9012`` on screen —
     eight digits of a twelve-digit number, in a field declared safe to show.
@@ -157,10 +157,8 @@ def test_a_four_digit_run_is_recognized_in_any_script() -> None:
     ``_has_letter`` was widened to ``\p{L}`` after ASCII ``[A-Za-z]`` was found
     silently discarding every non-Latin label. The guard beside it kept
     ``[0-9]`` and had the same blind spot pointing the other way:
-    ``mask_embedded_account_number`` builds its token out of whatever digits it
-    matched, and Python's ``\d`` is Unicode, so an Arabic-Indic account number
-    masks to ``****٦٧٨٩`` -- which ``[0-9]{4}`` reads as carrying no digits at
-    all. The ladder then appended its own last four beside that residue, which
+    An institution can mask an Arabic-Indic account number to ``****٦٧٨٩``,
+    which ``[0-9]{4}`` reads as carrying no digits at all. The ladder then appended its own last four beside that residue, which
     is the eight-digit double disclosure this guard exists to prevent.
 
     Mirrors ``NOT REGEXP_MATCHES(account_label, '\p{Nd}{4}')``. The SQL spelling

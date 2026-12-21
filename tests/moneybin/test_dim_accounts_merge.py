@@ -752,10 +752,8 @@ def test_a_masked_tail_in_another_script_takes_no_second_last_four(
     r"""The model's digit guard reads any script's digits, not only ASCII.
 
     Companion to the non-Latin *letter* case above, and the same drift caught
-    pointing the other way. ``mask_embedded_account_number`` builds its token
-    from whatever ``\d`` matched, and Python's ``\d`` is Unicode, so an
-    Arabic-Indic account number reaches ``account_label`` masked to
-    ``****٦٧٨٩``. ``[0-9]{4}`` saw no digits there and the with-last-four arm
+    pointing the other way. An Arabic-Indic account number can reach
+    ``account_label`` already masked to ``****٦٧٨٩``. ``[0-9]{4}`` saw no digits there and the with-last-four arm
     fired anyway, joining ``…1111`` onto a residue that already showed four --
     eight digits of two numbers, the disclosure the guard is there to stop.
 
