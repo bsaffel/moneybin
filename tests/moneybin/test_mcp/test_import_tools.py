@@ -163,6 +163,33 @@ async def test_batch_routes_each_ref_to_its_explicit_account(
         )
 
 
+@pytest.mark.parametrize("with_sibling", [False, True])
+async def test_batch_ref_cannot_fall_back_to_an_ofx_source_key(
+    account_statements: list[str], with_sibling: bool
+) -> None:
+    from moneybin.database import get_database
+
+    first, second, _ = account_statements
+    path = Path(first)
+    path.write_text(path.read_text().replace("9876501111", "@9"))
+    result = await import_files_coarse(
+        paths=[first, second] if with_sibling else [first],
+        refresh=False,
+        account_bindings_by_path={first: {"@9": "ACC001"}},
+    )
+    assert result.data.files[0].status == "failed"
+    assert "proposal_ref" in (result.data.files[0].error or "")
+    with get_database(read_only=True) as db:
+        assert db.execute("SELECT COUNT(*) FROM app.account_links").fetchone() == (0,)
+        assert db.execute("SELECT COUNT(*) FROM app.import_log").fetchone() == (0,)
+
+    # The single-file argument still accepts the institution's raw source key.
+    flat = await import_files_coarse(
+        paths=[first], refresh=False, account_bindings={"@9": "ACC001"}
+    )
+    assert flat.data.imported_count == 1
+
+
 async def test_batch_retries_only_pending_accounts(
     account_statements: list[str],
 ) -> None:

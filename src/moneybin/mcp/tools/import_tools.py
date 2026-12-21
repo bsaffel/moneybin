@@ -465,7 +465,7 @@ def import_files(
     """
     from moneybin.protocol.import_envelope import mark_total_failure
     from moneybin.services.import_confirmation import ImportConfirmationRequiredError
-    from moneybin.services.import_service import ImportService
+    from moneybin.services.import_service import ImportService, ProposalBindings
 
     # Validate all paths upfront so a bad path fails before any service call.
     validated = [_validate_file_path(p) for p in paths]
@@ -514,7 +514,11 @@ def import_files(
                     refresh=False,
                     force=force,
                     actor_kind="agent",
-                    account_bindings=routed.get(validated[0], account_bindings),
+                    account_bindings=(
+                        ProposalBindings(routed[validated[0]])
+                        if routed
+                        else account_bindings
+                    ),
                 )
                 loaded_import_id = one.import_id
                 # Gate rationale: see ImportResult.needs_refresh.

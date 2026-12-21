@@ -1497,8 +1497,18 @@ def is_proposal_ref(key: str) -> bool:
     return key.startswith(_PROPOSAL_REF_PREFIX)
 
 
+@dataclass(frozen=True)
+class ProposalBindings:
+    """Path-keyed answers can name only positions, even if a source key looks like one."""
+
+    by_ref: dict[str, str]
+
+
+type _AccountBindings = dict[str, str] | ProposalBindings
+
+
 def _resolve_binding_targets(
-    source_accounts: list[SourceAccount], bindings: dict[str, str]
+    source_accounts: list[SourceAccount], bindings: _AccountBindings
 ) -> list[str | None]:
     """Per-source-account binding target, accepting a raw key or a positional ref.
 
@@ -1526,9 +1536,17 @@ def _resolve_binding_targets(
     either one delivers the answer to an account the caller was not looking at
     and leaves the other gated behind a ref that no longer reaches it.
     """
+    positions = [proposal_ref(index) for index in range(len(source_accounts))]
+    valid = set(positions)
+    if isinstance(bindings, ProposalBindings):
+        if bindings.by_ref.keys() - valid:
+            raise ValueError(
+                "account_bindings_by_path references an unknown proposal_ref. "
+                f"Use this file's proposal refs ({', '.join(positions) or 'none'})."
+            )
+        return [bindings.by_ref.get(ref) for ref in positions]
     known = {src.source_account_key for src in source_accounts}
     refs = {key for key in bindings if is_proposal_ref(key) and key not in known}
-    valid = {proposal_ref(index) for index in range(len(source_accounts))}
     # A key that is BOTH a real source key and a valid ref for a *different*
     # position has no safe reading. Source-key-wins (below) would answer the
     # account whose key it spells while the caller was looking at the other
@@ -1635,7 +1653,7 @@ def _ratified_binding_refs(targets: list[str | None]) -> dict[str, str]:
 
 
 def _apply_account_bindings(
-    source_accounts: list[SourceAccount], bindings: dict[str, str]
+    source_accounts: list[SourceAccount], bindings: _AccountBindings
 ) -> tuple[list[SourceAccount], list[str | None]]:
     """Fold each source account's binding into the resolver's input fields.
 
@@ -2117,7 +2135,7 @@ class ImportService:
         institution: str | None = None,
         force: bool = False,
         interactive: bool = False,
-        account_bindings: dict[str, str] | None = None,
+        account_bindings: _AccountBindings | None = None,
     ) -> ImportResult:
         """Import an OFX/QFX/QBO file via the shared import-batch pipeline.
 
@@ -2438,7 +2456,7 @@ class ImportService:
         self,
         resolver: AccountResolver,
         source_accounts: list[SourceAccount],
-        bindings: dict[str, str] | None,
+        bindings: _AccountBindings | None,
         *,
         channel: Channel,
         resolved_mapping: dict[str, str] | None = None,
@@ -2511,7 +2529,7 @@ class ImportService:
             source_accounts, bindings or {}
         )
         ratified = _ratified_binding_refs(binding_targets)
-        _refuse_unknown_binding_targets(resolver, source_accounts, bindings or {})
+        _refuse_unknown_binding_targets(resolver, source_accounts, ratified)
         _refuse_contradicted_bindings(resolver, source_accounts, binding_targets)
         wanted_fallback = set(fallback_keys)
         proposals: list[AccountProposalDict] = []
@@ -2798,7 +2816,7 @@ class ImportService:
         confirm: bool = False,
         human_sign_confirmation: bool = False,
         actor_kind: "ActorKind" = "human",
-        account_bindings: dict[str, str] | None = None,
+        account_bindings: _AccountBindings | None = None,
         account_metadata: dict[str, dict[str, str]] | None = None,
         in_outer_txn: bool = False,
         emit_metrics: bool = True,
@@ -5501,7 +5519,7 @@ class ImportService:
         unattended: bool = False,
         sign: str | None = None,
         confirm: bool = False,
-        account_bindings: dict[str, str] | None = None,
+        account_bindings: _AccountBindings | None = None,
         include_unmaterialized_account_candidates: bool = False,
         in_outer_txn: bool = False,
         emit_metrics: bool = True,
@@ -6524,7 +6542,7 @@ class ImportService:
         human_sign_confirmation: bool = False,
         actor_kind: ActorKind = "human",
         unattended: bool = False,
-        account_bindings: dict[str, str] | None = None,
+        account_bindings: _AccountBindings | None = None,
         account_metadata: dict[str, dict[str, str]] | None = None,
         in_outer_txn: bool = False,
         emit_metrics: bool = True,
@@ -6690,7 +6708,7 @@ class ImportService:
         human_sign_confirmation: bool = False,
         actor_kind: ActorKind = "human",
         unattended: bool = False,
-        account_bindings: dict[str, str] | None = None,
+        account_bindings: _AccountBindings | None = None,
         account_metadata: dict[str, dict[str, str]] | None = None,
         include_unmaterialized_account_candidates: bool = False,
         in_outer_txn: bool = False,
@@ -6824,7 +6842,9 @@ class ImportService:
                     confirm=confirm,
                     actor_kind=actor_kind,
                     include_unmaterialized_account_candidates=True,
-                    account_bindings=bindings.get(path),
+                    account_bindings=(
+                        ProposalBindings(bindings[path]) if path in bindings else None
+                    ),
                     disclosure_consent=disclosure_consent,
                 )
                 # PDFs land in raw.pdf_seeds (transactions=0); report the seed

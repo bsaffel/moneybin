@@ -744,8 +744,10 @@ for the other.
 
 Matching last four digits alone cannot establish identity. Use the same
 existing `account_id` twice only when the person confirms both belong to that
-account. Use `"new"` to create a separate account. For one file you can still
-use `account_bindings={"@0": "ACC001"}`. Mixing both forms, naming a file
+account. Use `"new"` to keep an unresolved account separate. If MoneyBin
+already has an accepted link for that source account, it reuses the link
+even with `"new"`. For one file you can still use
+`account_bindings={"@0": "ACC001"}`. Mixing both forms, naming a file
 outside `paths`, or listing the same file twice under different paths with
 batch answers stops the call before any file loads.
 

@@ -292,7 +292,10 @@ flowchart TD
   It rejects mixing the two binding forms, unknown paths, duplicate resolved
   paths and aliases before any import. Only the path selects a file. Each
   file resolves its answers independently, including when two proposals
-  share a last four or position. A missing answer leaves the usual gate in
+  share the same last four digits or position. A batch reference must name
+  a position in that file, even if a raw source key has the same spelling.
+  An accepted native link remains in effect on a `"new"` answer.
+  A missing answer leaves the usual gate in
   place and an invalid target fails that file. One refresh follows the
   batch when enabled and needed. Sign approval and PDF disclosure remain
   separate decisions.
