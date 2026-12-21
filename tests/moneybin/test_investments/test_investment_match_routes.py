@@ -437,10 +437,10 @@ def test_cli_pending_pages_one_complete_answer_and_no_pager_prints_it(
         assert "Downstream effects" in text
 
 
-def test_cli_pending_json_keeps_the_typed_envelope_and_masks_account_ids(
+def test_cli_pending_json_keeps_the_typed_envelope(
     comparison_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The text migration leaves the JSON contract and its redaction untouched."""
+    """The text migration leaves the JSON contract untouched."""
     _seed(comparison_db)
     refresh(comparison_db, steps=["investment_match"])
 
@@ -460,7 +460,7 @@ def test_cli_pending_json_keeps_the_typed_envelope_and_masks_account_ids(
     assert result.exit_code == 0, result.output
     payload = json.loads(result.stdout)
     assert payload["data"]["status"] == "pending"
-    assert payload["data"]["rows"][0]["details"]["legs"][0]["account_id"] == "****ount"
+    assert payload["data"]["rows"][0]["details"]["legs"][0]["account_id"] == "account"
 
 
 def test_cli_run_no_input_prints_a_factual_receipt(

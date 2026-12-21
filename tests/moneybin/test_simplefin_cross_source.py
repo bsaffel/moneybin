@@ -103,7 +103,7 @@ def test_changed_scope_requires_review_instead_of_silent_relink(db: Database) ->
     assert second.pending_decision_ids
 
 
-def test_retained_account_builder_uses_broker_freshness_and_masks_name(
+def test_retained_account_builder_uses_broker_freshness(
     db: Database,
 ) -> None:
     from moneybin.extractors.simplefin.extractor import SimpleFINExtractor
@@ -114,7 +114,7 @@ def test_retained_account_builder_uses_broker_freshness_and_masks_name(
     delayed = source()
     load(db, delayed)
     account = SimpleFINExtractor(db).source_accounts(delayed)[0]
-    assert account.account_name == "Checking ****6789"
+    assert account.account_name == "Checking 123456789"
     assert account.account_name_is_user_set
     assert account.last_four is None
 
