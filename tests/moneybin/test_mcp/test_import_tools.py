@@ -90,6 +90,173 @@ async def test_import_workflow_registrar_preserves_seven_trust_boundaries() -> N
     assert "approved_sign_convention" in confirm.parameters["properties"]
 
 
+@pytest.fixture
+def account_statements(
+    mcp_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> list[str]:
+    """Same basename and last four, different full numbers and directories."""
+    from moneybin.database import get_database
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    with get_database(read_only=False) as db:
+        db.execute("""
+            UPDATE core.dim_accounts SET institution_slug='sample-bank', last_four='1111'
+        """)
+    template = Path("tests/fixtures/ofx/sample_minimal.ofx").read_text()
+    paths: list[str] = []
+    for index in range(3):
+        path = tmp_path / str(index) / "statement.ofx"
+        path.parent.mkdir()
+        path.write_text(template.replace("<ACCTID>1111", f"<ACCTID>98765{index}1111"))
+        paths.append(str(path.resolve()))
+    return paths
+
+
+@pytest.mark.parametrize("other", ["ACC002", "ACC001"])
+async def test_batch_routes_each_ref_to_its_explicit_account(
+    account_statements: list[str], other: str
+) -> None:
+    from moneybin.database import get_database
+    from moneybin.orchestration.refresh import RefreshResult
+
+    first, second, _ = account_statements
+    paths = [first, second]
+    pending = await import_files_coarse(paths=paths, refresh=False)
+    assert [row.status for row in pending.data.files] == ["confirmation_required"] * 2
+    [retry] = [a for a in pending.actions if "account_bindings_by_path" in a]
+    assert all(path in retry for path in paths)
+    assert retry.count("@0") == 2
+    assert "9876501111" not in pending.to_json()
+    assert "9876511111" not in pending.to_json()
+    with get_database(read_only=True) as db:
+        assert db.execute("SELECT COUNT(*) FROM app.account_links").fetchone() == (0,)
+
+    bindings = {second: {"@0": other}, first: {"@0": "ACC001"}}
+    with patch(
+        "moneybin.services.import_service._refresh",
+        return_value=RefreshResult(applied=True, duration_seconds=0.1),
+    ) as refresh:
+        result = await import_files_coarse(
+            paths=paths, account_bindings_by_path=bindings
+        )
+    assert result.data.imported_count == 2
+    assert result.data.transforms_applied
+    refresh.assert_called_once()
+    with get_database(read_only=True) as db:
+        assert db.execute("""
+            SELECT ref_value, account_id FROM app.account_links
+            WHERE ref_kind='source_native' AND status='accepted' ORDER BY ref_value
+        """).fetchall() == [("9876501111", "ACC001"), ("9876511111", other)]
+
+    again = await import_files_coarse(
+        paths=paths, refresh=False, account_bindings_by_path=bindings
+    )
+    assert again.data.failed_count == 2
+    assert all("already imported" in (row.error or "") for row in again.data.files)
+    forced = await import_files_coarse(
+        paths=paths, refresh=False, force=True, account_bindings_by_path=bindings
+    )
+    assert forced.data.imported_count == 2
+    with get_database(read_only=True) as db:
+        assert db.execute("SELECT COUNT(*) FROM raw.ofx_transactions").fetchone() == (
+            4,
+        )
+
+
+async def test_batch_retries_only_pending_accounts(
+    account_statements: list[str],
+) -> None:
+    first, second, third = account_statements
+    result = await import_files_coarse(
+        paths=account_statements,
+        refresh=False,
+        account_bindings_by_path={first: {"@0": "new"}, second: {"@0": "missing"}},
+    )
+    created, invalid, pending = result.data.files
+    assert created.status == "imported" and len(created.accounts_created) == 1
+    assert invalid.status == "failed" and "9876511111" not in str(invalid.error)
+    assert pending.status == "confirmation_required"
+    [retry] = [a for a in result.actions if "account_bindings" in a]
+    assert third in retry and first not in retry and second not in retry
+    retried = await import_files_coarse(
+        paths=[third], refresh=False, account_bindings_by_path={third: {"@0": "ACC002"}}
+    )
+    assert retried.data.imported_count == 1
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "mixed",
+        "duplicate",
+        "symlink",
+        "hardlink",
+        "alias",
+        "unknown",
+        "raw",
+        "basename",
+    ],
+)
+def test_invalid_batch_routing_precedes_any_write(
+    case: str, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    def unexpected_database(**_kwargs: object) -> None:
+        pytest.fail("database opened")
+
+    monkeypatch.setattr(import_tools_module, "get_database", unexpected_database)
+    first = tmp_path / "first.ofx"
+    first.touch()
+    alias = tmp_path / "alias.ofx"
+    if case == "hardlink":
+        alias.hardlink_to(first)
+    else:
+        alias.symlink_to(first)
+    paths = [str(first)]
+    by_path = {str(first): {"@0": "new"}}
+    if case == "duplicate":
+        paths *= 2
+    elif case in {"symlink", "hardlink"}:
+        paths.append(str(alias))
+    elif case == "alias":
+        by_path[str(alias)] = {"@0": "ACC001"}
+    elif case == "unknown":
+        by_path[str(tmp_path / "other.ofx")] = {"@0": "new"}
+    elif case == "raw":
+        by_path[str(first)] = {"9876501111": "new"}
+    elif case == "basename":
+        monkeypatch.chdir(tmp_path)
+        other = tmp_path / "other" / first.name
+        other.parent.mkdir()
+        other.write_text("different statement")
+        paths.append(str(other))
+        by_path = {first.name: {"@0": "new"}}
+    with pytest.raises(UserError) as exc:
+        import_files(
+            paths=paths,
+            account_bindings={"@0": "new"} if case == "mixed" else None,
+            account_bindings_by_path=by_path,
+        )
+    assert exc.value.code == error_codes.INFRA_INVALID_INPUT
+    assert "9876501111" not in str(exc.value)
+
+
+async def test_batch_routes_explicit_relative_paths_before_content_dedup(
+    account_statements: list[str], monkeypatch: MonkeyPatch
+) -> None:
+    first, second, _ = map(Path, account_statements)
+    monkeypatch.chdir(first.parent)
+    second.write_bytes(first.read_bytes())
+    result = await import_files_coarse(
+        paths=[first.name, str(second)],
+        refresh=False,
+        account_bindings_by_path={first.name: {"@0": "ACC001"}},
+    )
+    assert [row.status for row in result.data.files] == ["imported", "failed"]
+    assert "already imported" in (result.data.files[1].error or "")
+
+
 async def test_import_revert_schema_admits_the_confirmation_token_round_trip() -> None:
     """The advertised schema must accept the token the tool tells clients to send.
 
@@ -4927,8 +5094,8 @@ class TestImportFilesConfirmationRequired:
     ) -> None:
         """A source key is unambiguous only within one file — refuse, don't drop.
 
-        The batch path can't route bindings per-file. Silently ignoring them
-        would hand the agent the same account_confirmation back on every retry.
+        Flat answers have no path. Silently ignoring them would hand the
+        agent the same account_confirmation back on every retry.
         """
         first = tmp_path / "statements" / "a.ofx"
         first.parent.mkdir(parents=True)

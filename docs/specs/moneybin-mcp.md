@@ -94,7 +94,7 @@ safety family without duplicating FastMCP's drifting JSON schema.
 | `identity_links_decide` | `confirmation_token`, `decisions` | Resolve identity links | Confirmed write / at least medium (prompt-disclosed) |
 | `taxonomy` | `cursor`, `include_inactive`, `limit`, `query`, `view` | Read taxonomy projections | Read / dynamic / up to medium / view-derived |
 | `taxonomy_set` | `confirmation_token`, `items` | Taxonomy target state: `category`, `merchant`, and `source_category` items; a `source_category` item maps an imported term to a category (by id, or by name including one the same batch creates), ignores it, or removes its mapping, and its result reports `categorized` / `recategorized` | Audited write / at least low |
-| `import_files` | `account_bindings`, `confirmation_token`, `force`, `paths`, `refresh` | Import files | Audited workflow / at least critical / file-derived |
+| `import_files` | `account_bindings`, `account_bindings_by_path`, `confirmation_token`, `force`, `paths`, `refresh` | Import files | Audited workflow / at least critical / file-derived |
 | `import_preview` | `confirmation_token`, `file_path`, `mapping`, `omit_fields` | Stage and inspect an import proposal | Staged write (`readOnlyHint=false`, `idempotentHint=false`) / dynamic / up to critical / file-derived |
 | `import_confirm` | `account_bindings`, `account_id`, `account_metadata`, `account_name`, `approved_sign_convention`, `bridge_response`, `confirmation_token`, `preview_id`, `save_format` | Ratify an import proposal | Confirmed write / dynamic / up to critical / preview-derived |
 | `import_status` | `cursor`, `import_id`, `limit`, `sections` | Import lifecycle status | Read / dynamic / up to medium / import-derived |
@@ -261,6 +261,12 @@ and confirmation contracts.
   and a merge re-keys a whole account's transaction history, the case
   `design-principles.md` places at the top of the confirmation bar. Merchant-
   and security-link accepts keep the token path: neither re-keys a transaction.
+- `import_files` answers account proposals with `account_bindings` for one
+  file or `account_bindings_by_path` for one or more. Each path has its own
+  `proposal_ref` namespace. The caller supplies the person's chosen existing
+  account ID or `"new"` for each answer. The tool rejects ambiguous routing
+  before loading any file. Other failures remain per file. See
+  [batch account confirmation](../guides/data-import.md#answering-account-questions-over-mcp).
 - `import_confirm` requires human approval for a proposed sign change on
   tabular files, deterministic PDFs and PDF bridge responses. An active client
   declaring [MCP form elicitation](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation)

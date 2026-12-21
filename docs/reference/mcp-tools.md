@@ -348,7 +348,7 @@ Access: write, not idempotent. Sensitivity: up to `critical`.
 
 ### import_files
 
-Import one or more files. When a file's account identity is unresolved it imports nothing and returns account proposals whose source_account_key is masked; answer with account_bindings={ref: account_id or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). A completed import runs the refresh cascade, whose match step can reverse a transfer the user already accepted: `transfers_retired` counts those, and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.
+Import one or more files. Unresolved accounts stop that file. Retry pending files with account_bindings_by_path={path: {proposal_ref: account_id or "new"}} or account_bindings={proposal_ref: account_id or "new"} for one file. Use each file's own refs (@0 is its first account), never masked last four. A completed import runs the refresh cascade, whose match step can reverse a transfer the user already accepted: `transfers_retired` counts those, and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.
 
 Access: write, not idempotent. Sensitivity: at least `critical`.
 
@@ -359,6 +359,7 @@ Access: write, not idempotent. Sensitivity: at least `critical`.
 | `force` | boolean | `false` |  |
 | `account_bindings` | object of string |  |  |
 | `confirmation_token` | string |  |  |
+| `account_bindings_by_path` | object of object of string |  |  |
 
 ### import_inbox_sync
 

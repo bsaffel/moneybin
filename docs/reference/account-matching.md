@@ -205,11 +205,13 @@ resembles has one possible answer, so it loads and reports the account it create
 (rung 4). Stopping there charged one confirm per file on a first import, each
 with a single legal answer.
 
-The MCP equivalent is the same propose → confirm loop: `import_files` /
-`import_preview` return a confirmation, and `import_confirm(preview_id=..., account_bindings=...)`
-ratifies it. Key each binding by the proposal's `proposal_ref` — `@0` is the
-file's first source account. An assistant reads `source_account_key` masked
-(`****1234`), so the ref is the half of the proposal it can name back.
+When MCP `import_files` asks only about account identity, retry the pending
+files with [`account_bindings_by_path`](../guides/data-import.md#answering-account-questions-over-mcp).
+For one file, `account_bindings` also works. For a staged preview, use
+`import_confirm(preview_id=..., account_bindings=...)`. Key each answer by
+`proposal_ref`. The first source account in **each** file is `@0`. Two
+masked `source_account_key` values can look identical even when the accounts
+are different.
 
 ## Cross-source twins found later: the review queue
 

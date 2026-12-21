@@ -6790,6 +6790,7 @@ class ImportService:
         confirm: bool = False,
         actor_kind: ActorKind = "human",
         disclosure_consent: DisclosureConsent | None = None,
+        account_bindings_by_path: Mapping[Path, dict[str, str]] | None = None,
     ) -> BatchImportResult:
         """Import a list of files; run refresh once at end of batch.
 
@@ -6799,8 +6800,9 @@ class ImportService:
         SQLMesh failure the per-file outcomes are preserved and the error
         surfaces in ``transforms_error`` on the result envelope.
 
-        Per-file overrides (account_name, institution, format_name, etc.)
-        are not available for batch — use ``import_file()`` for single
+        Account answers are keyed by the same validated paths as the batch.
+        For other per-file overrides (account_name, institution, format_name,
+        etc.) use ``import_file()`` for single
         imports with overrides. ``disclosure_consent`` applies to every
         bridge-eligible PDF in the call; without it each reports a content-free
         ``ai_assistance_required`` confirmation.
@@ -6808,6 +6810,7 @@ class ImportService:
         from moneybin.metrics.registry import IMPORT_BATCH_SIZE
 
         IMPORT_BATCH_SIZE.observe(len(paths))
+        bindings = account_bindings_by_path or {}
         per_file: list[PerFileResult] = []
         any_succeeded = False
         any_transformable = False
@@ -6821,6 +6824,7 @@ class ImportService:
                     confirm=confirm,
                     actor_kind=actor_kind,
                     include_unmaterialized_account_candidates=True,
+                    account_bindings=bindings.get(path),
                     disclosure_consent=disclosure_consent,
                 )
                 # PDFs land in raw.pdf_seeds (transactions=0); report the seed

@@ -1,5 +1,5 @@
 {
-  "sha256": "056e347085b4c407d54b6b2f85aad936c033673a1b99e2da9472da12beabdffa",
+  "sha256": "ec395f49562f832c6717dc705f5ca5d2b9d168a64da82cebba605f7b3000c88f",
   "tool_count": 50,
   "tools": [
     {
@@ -1710,7 +1710,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Import one or more files. When a file's account identity is unresolved it imports nothing and returns account proposals whose source_account_key is masked; answer with account_bindings={ref: account_id or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). A completed import runs the refresh cascade, whose match step can reverse a transfer the user already accepted: `transfers_retired` counts those, and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.",
+        "description": "Import one or more files. Unresolved accounts stop that file. Retry pending files with account_bindings_by_path={path: {proposal_ref: account_id or \"new\"}} or account_bindings={proposal_ref: account_id or \"new\"} for one file. Use each file's own refs (@0 is its first account), never masked last four. A completed import runs the refresh cascade, whose match step can reverse a transfer the user already accepted: `transfers_retired` counts those, and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -1719,6 +1719,23 @@
                 {
                   "additionalProperties": {
                     "type": "string"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "account_bindings_by_path": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
                   },
                   "type": "object"
                 },
@@ -1762,12 +1779,12 @@
         "name": "import_files",
         "title": "Import Files"
       },
-      "description_bytes": 792,
-      "input_schema_bytes": 423,
+      "description_bytes": 801,
+      "input_schema_bytes": 593,
       "name": "import_files",
       "other_bytes": 78,
       "output_schema_bytes": 0,
-      "total_bytes": 1433
+      "total_bytes": 1614
     },
     {
       "annotation_bytes": 91,
@@ -5771,5 +5788,5 @@
       "total_bytes": 599
     }
   ],
-  "total_bytes": 70718
+  "total_bytes": 70899
 }
