@@ -22,7 +22,6 @@ import duckdb
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.extractors.account_identity import mask_embedded_account_number
 from moneybin.investments.identity import manual_identity_sql
 from moneybin.matching.reconciliation import record_account_merge_retirements
 from moneybin.progress import ProgressEvent
@@ -827,7 +826,7 @@ class AccountLinksService:
             # the call that named it.
             raise UserError(
                 "No account in this database for "
-                f"{', '.join(repr(mask_embedded_account_number(m)) for m in missing)}.",
+                f"{', '.join(repr(m) for m in missing)}.",
                 code=error_codes.MUTATION_NOT_FOUND,
             )
 

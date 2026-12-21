@@ -229,21 +229,9 @@ def authored_label_parts(label: str) -> tuple[str, str, str | None]:
     return (mask_embedded_account_number(clean_name), clean_name, last_four)
 
 
-def _mask_caller_keys(keys: Iterable[str]) -> str:
-    """Render caller-supplied binding/metadata keys for a refusal message.
-
-    A refusal quoting the caller's own key reads as safe — they typed it — but
-    the CLI writes these through ``logger.error``, and a log file is exactly the
-    "artifact that outlives the session" ``.claude/rules/security.md`` names as a
-    boundary. On OFX a key is the institution's ``<ACCTID>``, and the log
-    sanitizer masks recognized shapes, not every issuer's numbering.
-
-    Masked rather than omitted: the caller still has to learn *which* of their
-    keys was wrong, and the valid-ref list alone cannot tell that to someone who
-    bound by source key. Same mask as the mint report, so a key and the label
-    derived from it are never disclosed to different depths.
-    """
-    return ", ".join(repr(mask_embedded_account_number(key)) for key in sorted(keys))
+def _quote_caller_keys(keys: Iterable[str]) -> str:
+    """Render caller-supplied binding/metadata keys for a refusal message."""
+    return ", ".join(repr(key) for key in sorted(keys))
 
 
 def _created_account(
@@ -286,11 +274,10 @@ def _created_account(
         )
     # No channel reaches here — all three state their facts. Kept so a future
     # source that mints before it can state them announces the id under the
-    # file's own label rather than raising mid-import; masked, because that
-    # label can be a bare account number.
+    # file's own label rather than raising mid-import.
     return CreatedAccount(
         account_id=resolved.account_id,
-        display_name=mask_embedded_account_number(src.account_name),
+        display_name=src.account_name,
     )
 
 
@@ -1549,7 +1536,7 @@ def _resolve_binding_targets(
     if unknown := sorted((refs - valid) | (set(bindings) - refs - known)):
         raise ValueError(
             f"account_bindings references unknown source key(s): "
-            f"{_mask_caller_keys(unknown)}. "
+            f"{_quote_caller_keys(unknown)}. "
             f"This file has {len(source_accounts)} account(s) — bind by "
             f"proposal_ref ({', '.join(sorted(valid)) or 'none'}), or by a "
             "source key exactly as the confirmation reported it."
@@ -1603,7 +1590,7 @@ def _resolve_metadata_keys(
             # never say which.
             raise ValueError(
                 f"account_metadata names the same account twice — "
-                f"{_mask_caller_keys([key])} and its other referent both "
+                f"{_quote_caller_keys([key])} and its other referent both "
                 "resolve to one account. Send one."
             )
         resolved[target] = fields
@@ -1797,17 +1784,11 @@ def _refuse_contradicted_bindings(
             if binding_targets[index] is not None
             else f"account_id pins {proposal_ref(index)}"
         )
-        # Masked for the reason _pinned_native_key's refusal is, and one more:
-        # `existing` is not even caller input. The caller never typed it, so
-        # echoing it verbatim discloses an id they had not seen — and neither id
-        # is guaranteed to be a minted surrogate: a link written before staging
-        # required one can still point at a source-native key. Masked, not dropped: the caller still has to learn
-        # which account to bind to instead.
-        masked_existing = _mask_caller_keys([existing])
+        existing_ref = _quote_caller_keys([existing])
         raise ValueError(
-            f"{supplied_by} to {_mask_caller_keys([src.explicit_account_id])}, "
+            f"{supplied_by} to {_quote_caller_keys([src.explicit_account_id])}, "
             f"but this file's account is already accepted onto "
-            f"{masked_existing}. Bind it to {masked_existing}, or re-point the "
+            f"{existing_ref}. Bind it to {existing_ref}, or re-point the "
             "existing link first."
         )
 
@@ -2690,7 +2671,7 @@ class ImportService:
             # this branch it is a registered format name, and naming the file's own
             # coordinates tells the caller nothing they did not just type.
             raise ValueError(
-                f"--account-id {_mask_caller_keys([account_id])} already has "
+                f"--account-id {_quote_caller_keys([account_id])} already has "
                 f"{len(keys)} source keys for this {source_type} source; pass "
                 "--account-name to say which account in this file the pin refers to"
             )
@@ -4210,7 +4191,7 @@ class ImportService:
         if unknown_keys := set(account_metadata or {}) - known_keys:
             raise ValueError(
                 f"account_metadata references unknown source key(s): "
-                f"{_mask_caller_keys(unknown_keys)}. "
+                f"{_quote_caller_keys(unknown_keys)}. "
                 f"This file has {len(source_accounts)} "
                 "account(s) — key each entry by its proposal_ref (@0, @1, …) as "
                 "the confirmation reported it, or by a source key."
@@ -6240,7 +6221,7 @@ class ImportService:
                 # account a person genuinely named. account_name_is_user_set
                 # is exactly that same provenance test, already computed.
                 "account_label": [
-                    mask_embedded_account_number(source_account.account_name)
+                    source_account.account_name
                     if source_account.account_name_is_user_set
                     else None
                 ],

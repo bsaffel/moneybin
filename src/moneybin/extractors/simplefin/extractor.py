@@ -31,7 +31,6 @@ from moneybin.extractors.account_identity import (
     UNNAMED_ACCOUNT_LABEL,
     AccountNameFacts,
     SourceAccount,
-    mask_embedded_account_number,
 )
 from moneybin.extractors.simplefin.identity import (
     scope_identity_strength,
@@ -153,7 +152,7 @@ def _institution_label(native: dict[str, Any], payload: dict[str, Any]) -> str |
                 institutions.add(name)
         institution = next(iter(institutions)) if len(institutions) == 1 else None
     institution = institution.strip() if institution else None
-    return mask_embedded_account_number(institution) if institution else None
+    return institution or None
 
 
 class SimpleFINExtractor:
@@ -193,7 +192,7 @@ class SimpleFINExtractor:
         for origin, native_id, name, native_json, payload_json, source_file in rows:
             native = json.loads(native_json)
             institution = _institution_label(native, json.loads(payload_json))
-            label = mask_embedded_account_number(name.strip()) if name else None
+            label = name.strip() if name else None
             accounts.append(
                 SourceAccount(
                     source_type="simplefin",
@@ -339,7 +338,7 @@ class SimpleFINExtractor:
                     "validation_error": account_error,
                     "name": _text(record.get("name")),
                     "account_label": (
-                        mask_embedded_account_number(record["name"].strip())
+                        record["name"].strip()
                         if isinstance(record.get("name"), str)
                         else None
                     ),

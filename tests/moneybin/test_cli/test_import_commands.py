@@ -542,7 +542,7 @@ class TestImportFilesCommand:
         payload = json.loads(result.output)
         assert payload["summary"]["sensitivity"] == "medium"
 
-    def test_batch_confirmation_payload_masks_the_institutions_account_number(
+    def test_batch_confirmation_payload_is_unredacted_in_cli_json(
         self,
         runner: CliRunner,
         mock_import_files: MagicMock,
@@ -623,22 +623,21 @@ class TestImportFilesCommand:
         result = runner.invoke(app, ["files", str(ofx), str(other), "--output", "json"])
 
         payload = json.loads(result.output)
-        assert acctid not in json.dumps(payload["data"])
         proposal = payload["data"]["files"][0]["confirmation_payload"][
             "account_proposals"
         ][0]
-        # The institution's own account number: masked.
-        assert proposal["source_account_key"] == "****6789"
+        # Local CLI JSON is unredacted.
+        assert proposal["source_account_key"] == acctid
         # MoneyBin's own ids and the positional referent: readable, because
         # these are what an answer names.
         assert proposal["proposal_ref"] == "@0"
         assert proposal["proposed_account_id"] == "prov12345678"
         assert proposal["candidates"][0]["account_id"] == "cand87654321"
-        # Masking is only half the contract: the declaration has to match too.
+        # The stamp survives the redaction cut: the declaration has to match.
         # A bare dict lets render_or_json derive neither the tier nor the
         # audited classes, so the same bytes MCP calls critical would ship as
         # medium here and the privacy-audit row would inherit it. Declared from
-        # the same ImportConfirmationPayload the masking above uses.
+        # the same ImportConfirmationPayload MCP uses.
         assert payload["summary"]["sensitivity"] == "critical"
 
     def test_failed_file_json_carries_error_code_and_hint(

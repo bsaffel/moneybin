@@ -47,7 +47,6 @@ from moneybin.cli.render import render_human_text, render_note
 from moneybin.errors import UserError
 from moneybin.privacy.classified_envelope import classify
 from moneybin.privacy.log import build_tool_call_event, write_privacy_event
-from moneybin.privacy.redaction import has_active_transform, redact_typed
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import (
     ResponseEnvelope,
@@ -420,13 +419,12 @@ def render_or_json(
 ) -> None:
     """Render a response envelope as text or JSON.
 
-    TEXT path: delegates to ``render_fn`` (caller owns text formatting and
-    is expected to display only appropriate fields such as last_4). No
-    redaction and no privacy.log event.
+    TEXT path: delegates to ``render_fn`` (caller owns text formatting). No
+    privacy.log event.
 
     JSON path:
-    - Applies ``redact_typed`` to mask CRITICAL fields (e.g. ACCOUNT_IDENTIFIER)
-      before serialising, mirroring the ``@mcp_tool`` decorator's behaviour.
+    - Serialises the payload unredacted: local CLI output is the user's own
+      data on their own machine. The envelope's sensitivity is still stamped.
     - Writes a ``privacy.log.jsonl`` event with ``actor="cli.<actor>"`` and
       ``action="tool_call"``. ``actor`` is ``cli_actor`` when given and the
       derived command path otherwise, so a command cannot lose its audit row
@@ -437,8 +435,7 @@ def render_or_json(
       an invocation that never happened. The context is a ``ContextVar``, so
       render on the thread handling the command — a render dispatched to a
       worker thread inherits no context and would audit nothing.
-    - ``json_fields`` field-filter (``--json-fields`` flag) runs post-redaction,
-      on a bare ``list`` payload or on the single list-valued field of a typed
+    - ``json_fields`` field-filter (``--json-fields`` flag) runs on a bare ``list`` payload or on the single list-valued field of a typed
       payload. See ``_project_fields`` for why exactly one is the condition.
 
     When ``json_fields`` is supplied (and non-empty) and ``output`` is JSON,
@@ -464,26 +461,6 @@ def render_or_json(
     original_data_type = (
         type(envelope.data) if envelope.data is not None else type(None)
     )  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
-
-    # Redact fields with an active transform before serialising. Skip the walk
-    # for payloads with none — the result would be value-identical and the cost
-    # is real. Derive from the payload TYPE (same source the MCP decorator uses)
-    # rather than envelope.summary.sensitivity, which CLI commands set manually
-    # and often understate (e.g. accounts_resolve passes "low" but its payload
-    # contains ACCOUNT_IDENTIFIER → an active transform).
-    #
-    # Deliberately NOT gated on `envelope.error is None`. That gate was only
-    # safe while every error envelope came from build_error_envelope, which
-    # forces data=[]. A caller may now attach `error` to a payload-carrying
-    # envelope when the payload explains the failure, so skipping on `error`
-    # would leave real payload data unwalked. Walking a data=[] error envelope
-    # is nearly free. Mirrors the same removal in the @mcp_tool decorator.
-    if (
-        envelope.data is not None  # pyright: ignore[reportUnknownMemberType]
-        and _has_active_transform(original_data_type)  # pyright: ignore[reportUnknownArgumentType]
-    ):
-        redacted_data = redact_typed(envelope.data, consent=None)  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
-        envelope = dataclasses.replace(envelope, data=redacted_data)  # pyright: ignore[reportUnknownArgumentType]
 
     # Stamp summary.sensitivity from the derived tier so the emitted envelope's
     # summary matches what was actually returned. Mirrors the MCP decorator's
@@ -569,11 +546,9 @@ def _project_fields(data: Any, fields: set[str]) -> Any | None:
     apply" behaviour. An untyped ``dict`` payload carries no declaration and
     no-ops for the same reason its count is 1.
 
-    Runs on the *serialized* payload, after ``redact_typed`` has walked the
-    original: a projection naming a CRITICAL field must hand back the mask, not
-    the value. Returning a plain dict rather than a rebuilt dataclass is what
-    makes that safe — a rebuilt payload would have to hold `dict` rows in a
-    field typed for row objects.
+    Runs on the *serialized* payload. Returning a plain dict rather than a
+    rebuilt dataclass keeps it safe — a rebuilt payload would have to hold
+    `dict` rows in a field typed for row objects.
     """
     if isinstance(data, list):
         return _project_rows(cast("list[Any]", data), fields)
@@ -674,36 +649,6 @@ def derive_log_sensitivity(payload_type: type, envelope_sensitivity: str) -> str
     if payload_type in (list, dict, tuple, set, type(None)):
         return envelope_sensitivity
     return classify(payload_type).sensitivity
-
-
-def _has_active_transform(payload_type: type) -> bool:
-    """Return True if ``payload_type`` carries any field with an active transform.
-
-    Used by the JSON output path to skip ``redact_typed`` for payloads that
-    would pass through unchanged. Delegates to the same
-    ``has_active_transform`` gate the ``@mcp_tool`` decorator's wrapper uses
-    (``decorator.py``) — and the call site pairs it with the same
-    data-presence-only check, never an ``envelope.error is None`` clause — so
-    the CLI and MCP redaction paths stay coherent:
-    when PR3 wires HIGH/MEDIUM transforms (hash-placeholder for MERCHANT_NAME,
-    date-shifting for TXN_DATE), both paths begin redacting those fields
-    together. A ``tier == CRITICAL`` check here would be the "CRITICAL-only
-    trap" — it would leave the CLI ``--output json`` path leaking MEDIUM/HIGH
-    fields the MCP path masks.
-
-    ``PrivacyContractError`` deliberately propagates: a typed payload
-    missing ``Annotated[T, DataClass]`` metadata is a contract bug, not
-    a "non-critical" case. The MCP path fails the same way at
-    registration time; the CLI has no equivalent gate so this is the
-    only place the violation can surface.
-    """
-    # Bare builtin containers (legacy CLI commands still passing dict/list
-    # payloads pre-typed-payload migration) have no field annotations.
-    # Short-circuit so we don't conflate "no annotation possible" with
-    # "annotation missing on a typed payload".
-    if payload_type in (list, dict, tuple, set):
-        return False
-    return has_active_transform(payload_type)
 
 
 def emit_json_error(user_error: UserError) -> None:

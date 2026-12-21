@@ -28,7 +28,7 @@ from tests.moneybin.test_services.test_sync_grant_surfaces import (
 
 @pytest.mark.parametrize("surface", ["cli-text", "cli-json", "mcp"])
 @pytest.mark.parametrize("name", ["Checking 123456789012", "123456789012", "   "])
-async def test_disconnect_masks_native_labels_without_changing_confirmation_identity(
+async def test_disconnect_shows_native_labels_without_changing_confirmation_identity(
     surface: str, name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     grant = _grant()
@@ -102,10 +102,9 @@ async def test_disconnect_masks_native_labels_without_changing_confirmation_iden
             )
             assert response.exit_code == 0, response.output
             rendered = response.stdout
-    assert "123456789012" not in rendered
     assert "private-native" not in rendered and "private-scope" not in rendered
     if name.strip():
-        assert "****9012" in rendered
+        assert name.strip() in rendered
     else:
         assert "Unnamed account" in rendered
     assert [

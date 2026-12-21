@@ -21,7 +21,6 @@ from moneybin.database import Database
 from moneybin.extractors.account_identity import (
     UNNAMED_ACCOUNT_LABEL,
     SourceAccount,
-    mask_embedded_account_number,
     normalize_account_identifier,
 )
 from moneybin.extractors.institution_resolution import slug_for_institution_name
@@ -902,14 +901,11 @@ class AccountResolver:
         )
         if existing is not None:
             if existing != account_id:
-                # Masked for the reason the contradicted-binding refusal is: an
-                # account id is not always a minted surrogate, and this one
-                # reaches a log file, which outlives the session.
                 logger.warning(
                     f"account_links: not teaching source_native key for "
                     f"{src.source_type}/{src.source_origin} — already accepted "
-                    f"onto account {mask_embedded_account_number(existing)}, pin "
-                    f"targeted {mask_embedded_account_number(account_id)}. "
+                    f"onto account {existing}, pin "
+                    f"targeted {account_id}. "
                     "Re-point explicitly if that is intended."
                 )
             return

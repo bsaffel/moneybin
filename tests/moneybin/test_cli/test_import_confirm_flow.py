@@ -2640,13 +2640,8 @@ class TestImportFilesConfirmFlow:
         data = payload["data"]
         assert data["status"] == "confirmation_required"
         assert data["reason"] == "account_confirmation"
-        # Masked even though a tabular source key is MoneyBin's own
-        # slugify(account_name), not the institution's account number. The field
-        # is declared ACCOUNT_IDENTIFIER for every channel because on OFX it is
-        # the <ACCTID> the bank issued, and one declaration cannot vary by
-        # channel. Over-masking our own slug is the fail-closed direction; the
-        # readable answer vocabulary is proposal_ref.
-        assert data["account_proposals"][0]["source_account_key"] == "****king"
+        # Local CLI JSON is unredacted; the sensitivity stamp stays.
+        assert data["account_proposals"][0]["source_account_key"] == "checking"
         assert data["account_proposals"][0]["proposal_ref"] == "@0"
         assert any("--account-binding" in a for a in payload["actions"])
         # Mapping/accept hints are gated out for account_confirmation (noise —
@@ -2893,7 +2888,7 @@ class TestImportFilesConfirmFlow:
         ],
         ids=["duplicate-key", "malformed-arg"],
     )
-    def test_a_rejected_flag_never_logs_the_raw_source_key(
+    def test_a_rejected_flag_quotes_the_key_it_rejected(
         self,
         mock_db: MagicMock,
         tmp_path: Path,
@@ -2920,9 +2915,8 @@ class TestImportFilesConfirmFlow:
 
         assert result.exit_code != 0
         emitted = result.output + caplog.text
-        assert "987654321098" not in emitted, emitted
-        # Still identifiable, and still the refusal it was.
-        assert "****1098" in emitted, emitted
+        # Labels, keys and messages are not pattern-masked; the refusal quotes it.
+        assert "987654321098" in emitted, emitted
         assert marker in emitted, emitted
 
     def test_repeating_one_ref_with_the_same_answer_is_agreement(
@@ -3184,7 +3178,7 @@ class TestImportFilesConfirmFlow:
         recovery = next(a for a in payload["actions"] if "--account-binding" in a)
         assert "@0=<account_id|new>" in recovery
 
-    def test_the_confirmation_data_never_carries_the_account_number(
+    def test_the_confirmation_data_carries_the_account_number_unredacted(
         self,
         mock_db: MagicMock,
         mocker: Any,
@@ -3231,10 +3225,9 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(ofx_file), "--output", "json"])
 
         payload = json.loads(result.output)
-        assert acctid not in json.dumps(payload["data"])
         proposal = payload["data"]["account_proposals"][0]
-        # The institution's number: masked.
-        assert proposal["source_account_key"] == "****6789"
+        # Local CLI JSON is unredacted.
+        assert proposal["source_account_key"] == acctid
         # MoneyBin's own ids and the positional referent: readable, because
         # these are what an answer names.
         assert proposal["proposal_ref"] == "@0"
@@ -3457,11 +3450,8 @@ class TestImportFilesConfirmFlow:
         assert "Account binding required" in result.output
         assert "cand87654321" in result.output  # the candidate account id
         assert "--account-binding" in result.output
-        # Masked, for the reason the OFX twin below spells out: one
-        # ACCOUNT_IDENTIFIER declaration covers every channel, and the terminal
-        # is not exempt from it. @0 is what the user types.
         assert "@0" in result.output
-        assert "****king" in result.output
+        assert "account: checking" in result.output
 
     def test_account_confirmation_tty_renders_ledger_overlap(
         self,
@@ -3547,7 +3537,7 @@ class TestImportFilesConfirmFlow:
         assert "ledger overlap: no comparable transactions" in result.output
         assert "0/0 matched" not in result.output
 
-    def test_the_tty_prompt_never_prints_the_institutions_account_number(
+    def test_the_tty_prompt_prints_the_institutions_account_number(
         self,
         mock_db: MagicMock,
         mocker: Any,
@@ -3591,10 +3581,8 @@ class TestImportFilesConfirmFlow:
 
         result = runner.invoke(app, ["files", str(ofx_file)])
 
-        assert acctid not in result.output
-        assert "****6789" in result.output
-        # The referent survives — masking the key would be pointless if it also
-        # removed the only thing the user can answer with.
+        # Local terminal output is unredacted; the referent is what is typed.
+        assert acctid in result.output
         assert "@0" in result.output
 
     def test_sign_convention_tty_shows_evidence_and_sign_recovery(
@@ -5529,10 +5517,7 @@ class TestImportConfirmCommand:
         data = payload["data"]
         assert data["status"] == "confirmation_required"
         assert data["reason"] == "account_confirmation"
-        # Masked for the same reason as the files-level twin above: one
-        # ACCOUNT_IDENTIFIER declaration covers every channel, and on OFX this
-        # field carries the institution's own account number.
-        assert data["account_proposals"][0]["source_account_key"] == "****king"
+        assert data["account_proposals"][0]["source_account_key"] == "wf-checking"
         assert any("--account-binding" in a for a in payload["actions"])
         # Mapping/accept hints gated out for account_confirmation.
         assert not any("--mapping" in a for a in payload["actions"])
@@ -5718,11 +5703,7 @@ class TestImportConfirmCommand:
         # what to bind. The --account-binding hint itself is a logger.info line
         # (real stderr, not captured here under the sys mock).
         assert "Account binding required" in result.output
-        # Masked for the same reason as the files-level twin: this echo shares
-        # _echo_account_proposals with it, and one ACCOUNT_IDENTIFIER
-        # declaration covers every channel — on OFX the key is the <ACCTID> the
-        # institution issued. The ref below is the typeable half.
-        assert "****king" in result.output
+        assert "wf-checking" in result.output
         assert "cand87654321" in result.output
         # The ref is what --account-binding's help tells the user to type, so
         # the gate that demands a binding has to be where they read it.

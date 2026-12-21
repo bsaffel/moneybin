@@ -21,7 +21,6 @@ from moneybin.extractors.account_identity import (
     SourceAccount,
     account_category,
     derived_last_four,
-    mask_embedded_account_number,
     normalize_account_identifier,
 )
 from moneybin.extractors.pdf.metadata import (
@@ -275,14 +274,8 @@ def derive_pdf_source_account(
             ),
             # Same value and same condition as account_name_is_user_set below
             # -- a captured "Account Name:"/"Account Nickname:" line is the
-            # only PDF-side source that counts as authored. Masked the way
-            # every other display-safe label site is (mask_embedded_account_
-            # number), never the raw captured text.
-            source_label=(
-                mask_embedded_account_number(decision.metadata.account_label)
-                if decision.metadata.account_label
-                else None
-            ),
+            # only PDF-side source that counts as authored.
+            source_label=decision.metadata.account_label or None,
         ),
         explicit_account_id=account_id_override,
         # Set even when no key is borrowed by the resolver-touching wrapper;

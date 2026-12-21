@@ -26,7 +26,7 @@ has already produced bugs that leak one while intending the other.
 |---|---|---|---|
 | **What it holds** | The source-native key — often the institution's, sometimes MoneyBin-synthesized or a copied pin (below) | MoneyBin's canonical id, or a throwaway preview id on the mint path (below). In `raw.*` the column of the same name is the source-native key | A position in this file's full detected source-account list — always MoneyBin's (below) |
 | **Privacy class** | `ACCOUNT_IDENTIFIER` → CRITICAL (`imports.py:115`) | `RECORD_ID` (`imports.py:86`, `:108`, `:122`) | `RECORD_ID` (`imports.py:121`) |
-| **In any surface** | Masked (`****6789`) | Printed readably | Printed readably |
+| **Via MCP and `sql_query`** | Masked (`****6789`) | Printed readably | Printed readably |
 | **Unconditionally safe to show?** | **No** | **Yes** from `prep`, `core` and `app`; **no** from `raw` | **Yes** |
 
 **None of the three holds one kind of value.** `source_account_key` is always a
@@ -51,7 +51,7 @@ outside. Three rules follow:
 - **Address the user and the agent with `proposal_ref`.** A CLI hint, MCP
   `actions[]` entry, error message, or sidecar that names an account inside an
   import flow uses `@N`. The source-native key is masked by the time it reaches
-  a response, so an agent told to act on it has nothing to act on — it cannot
+  an MCP response, so an agent told to act on it has nothing to act on — it cannot
   reconstruct `****6789` — and an account mid-import has no `account_id` yet.
   `@N` is the only referent every proposal has.
   It is not, however, universally *bindable*: on OFX the source key is untrusted
@@ -59,50 +59,7 @@ outside. Three rules follow:
   another's ref. `_resolve_binding_targets` refuses that rather than guess
   (`import_service.py:1110-1118`) and sends the caller to the file itself — the
   one place the raw key stays legible once the confirmation has masked it.
-- **Echoing a caller's own input back is not automatically safe.** A refusal
-  that quotes the unknown key the caller passed still writes the institution's
-  identifier into a log line and a response envelope. Mask on the way out
-  regardless of who supplied it. The masked form — and only the masked form —
-  is what AGENTS.md's "no PII or financial data in logs" rule carves out for a
-  refusal: the caller who passed several keys has to learn which one was
-  rejected, and a count cannot tell them. Mind the shortfall, though: the
-  masker is digit-pattern based (`mask_embedded_account_number`), so it leaves
-  a key carrying fewer than five digits unchanged — `'1234'` and `'ACCT-XY9Z'`
-  both render verbatim, and `import_cmd.py:812` writes that refusal to
-  `logger.error`. Passing through the masker is not what makes a key safe.
-- **That shortfall has exactly three accepted surfaces, and this is the list.**
-  The refusal message above is one. The second is the authored account label:
-  `usable_source_label` asks only that a label hold a letter, so a value the
-  masker declined to touch — `'ACCT-XY9Z'`, `'AB1234C'` — becomes the account's
-  `display_name` in `core.dim_accounts` and reaches every report and MCP
-  response. Accepted, with the bound stated rather than assumed: the masker
-  fires at five digits counted across the run, gaps included, so at most four
-  digits plus the label's own letters can survive it — and four digits is
-  precisely what MoneyBin already prints beside every account as `****1234`.
-  Refusing identifier-shaped labels was the alternative, and it takes
-  `CD-2024` and the rest of the real names that rung exists to surface with it.
-
-  The third is `currency_integrity`'s duplicate-overlap remediation
-  (`doctor_service.py::_run_currency_integrity`), which masks the `account_id`
-  of each overlapping pair in its `detail` text. An altered (masked or
-  sanitized) id is never pasted into the `accounts links run <a> <b>`
-  fallback it publishes, either — that command substitutes a `<...>`
-  placeholder for it instead, so the fallback shows neither the raw id nor
-  its masked form. Taken on the same
-  arithmetic, not read off the two above. Staging now requires an accepted link,
-  so `core.dim_accounts.account_id` is canonical after a refresh; a profile not
-  refreshed since that change can still hold an `<ACCTID>` there, so the mask
-  stays. Masking bounds what survives to four digits plus
-  non-digit characters, which is what MoneyBin already prints beside every
-  account as `****1234`. The cost is that a masked id cannot be pasted back into
-  the published command, so the message names `moneybin accounts list` as where
-  to read the full id locally; unmasking to keep the command convenient was the
-  alternative and it trades the leak back. `duplicate_account_overlap`'s own
-  message still publishes the same ids unmasked — a pre-existing gap, not a
-  sanctioned fourth entry.
-
-  Three entries, no fourth: another surface is a decision to take deliberately,
-  on its own arithmetic, not a precedent to read off these three.
+- **Only declared fields are masked; free text is not.** Labels, names, messages and local CLI output are never pattern-matched, so a digit run in an authored label or a refusal message prints as written; the one pattern-based helper left is `authored_label_parts`, which feeds `dim_accounts.display_name`.
 - **Never narrow the mask by arguing a particular key is synthetic.** "This
   channel derives its key from the filename, so it is not PII" is true of the
   value and wrong about the field: the same column carries a real `<ACCTID>`
