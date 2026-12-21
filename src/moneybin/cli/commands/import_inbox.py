@@ -401,9 +401,9 @@ def inbox_default(
         # An account gate outranks that: account_proposals[].source_account_key
         # is ACCOUNT_IDENTIFIER — on OFX the <ACCTID> the institution issued —
         # so reading this row for its display names alone under-declares it by
-        # two tiers. The asdict payload is a bare dict, so nothing downstream can re-derive either the tier or
-        # the audited classes; MCP's typed ImportInboxSyncPayload calls the same
-        # bytes critical, and the surfaces must agree (cli.md). Derived from the
+        # two tiers. The asdict payload is a bare dict, so nothing downstream
+        # can re-derive either the tier or the audited classes; MCP's typed
+        # ImportInboxSyncPayload calls the same bytes critical, and the surfaces must agree (cli.md). Derived from the
         # declarations rather than restated, so they move together.
         classes_returned: list[str] | None = None
         if any(p.get("account_proposals") for p in result.pending):
