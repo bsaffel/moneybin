@@ -202,12 +202,15 @@ class CallerKeyRefusalError(UserError, ValueError):
     but is never logged. Still a ``ValueError`` for the callers that catch one.
     """
 
-    def __init__(self, message: str, *, keys: Iterable[str]) -> None:
-        """Build the refusal with ``keys`` quoted in the hint."""
+    def __init__(
+        self, message: str, *, keys: Iterable[str], remedy: str | None = None
+    ) -> None:
+        """Build the refusal with ``keys``, then ``remedy``, in the hint."""
+        hint = f"Refused: {_quote_caller_keys(keys)}."
         super().__init__(
             message,
             code=error_codes.INFRA_INVALID_INPUT,
-            hint=f"Refused: {_quote_caller_keys(keys)}.",
+            hint=f"{hint} {remedy}" if remedy else hint,
         )
 
 
@@ -1761,12 +1764,12 @@ def _refuse_contradicted_bindings(
             if binding_targets[index] is not None
             else f"account_id pins {proposal_ref(index)}"
         )
-        existing_ref = repr(existing)
         raise CallerKeyRefusalError(
             f"{supplied_by} to a different account, but this file's account is "
-            f"already accepted onto {existing_ref}. Bind it to {existing_ref}, "
-            "or re-point the existing link first.",
+            "already accepted onto another one.",
             keys=[src.explicit_account_id],
+            remedy=f"Already accepted onto {existing!r}. Bind to it, or re-point "
+            "the existing link first.",
         )
 
 

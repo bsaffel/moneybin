@@ -35,6 +35,7 @@ from moneybin.services.import_confirmation import (
     confirmation_payload_dict,
 )
 from moneybin.services.import_service import (
+    CallerKeyRefusalError,
     ImportResult,
     ImportService,
     PDFNeedsExtractionError,
@@ -3173,7 +3174,7 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
         patch(
             "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
         ),
-        pytest.raises(ValueError, match="already accepted onto 'acct_other01'"),
+        pytest.raises(CallerKeyRefusalError) as excinfo,
     ):
         svc.import_file(
             other_pdf,
@@ -3182,6 +3183,9 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
             actor_kind="human",
             account_id="acct_pinned01",
         )
+
+    assert "Already accepted onto 'acct_other01'" in (excinfo.value.hint or "")
+    assert "acct_other01" not in excinfo.value.message
 
     # Refused before load: no second copy of the statement, under either account.
     assert _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions") == rows_before
@@ -3389,7 +3393,7 @@ def test_account_id_pin_refuses_a_bound_document_even_when_the_target_has_a_key(
         patch(
             "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
         ),
-        pytest.raises(ValueError, match="already accepted onto 'acct_other01'"),
+        pytest.raises(CallerKeyRefusalError) as excinfo,
     ):
         svc.import_file(
             other_pdf,
@@ -3398,6 +3402,9 @@ def test_account_id_pin_refuses_a_bound_document_even_when_the_target_has_a_key(
             actor_kind="human",
             account_id="acct_pinned01",
         )
+
+    assert "Already accepted onto 'acct_other01'" in (excinfo.value.hint or "")
+    assert "acct_other01" not in excinfo.value.message
 
     assert _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions") == rows_before
 

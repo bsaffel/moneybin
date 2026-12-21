@@ -17,7 +17,10 @@ from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.account_identity import SourceAccount
 from moneybin.services.import_confirmation import ImportConfirmationRequiredError
-from moneybin.services.import_service import ImportService
+from moneybin.services.import_service import (
+    CallerKeyRefusalError,
+    ImportService,
+)
 from tests.import_helpers import import_answering_gate
 from tests.moneybin.db_helpers import create_core_tables
 
@@ -1771,7 +1774,8 @@ def test_the_contradiction_refusal_names_the_parameter_the_caller_used(
 
     # The refusal still says what to do; only the misattribution is gone.
     assert "account_bindings" not in str(exc.value), str(exc.value)
-    assert "acct_other01" in str(exc.value)
+    assert isinstance(exc.value, CallerKeyRefusalError)
+    assert "acct_other01" in (exc.value.hint or "")
 
 
 def test_a_raw_source_key_still_binds(db: Database) -> None:

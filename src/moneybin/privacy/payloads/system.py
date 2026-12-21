@@ -361,7 +361,7 @@ class InvariantResultPayload:
     status: Annotated[str, DataClass.TXN_TYPE]
     detail: Annotated[str | None, DataClass.DESCRIPTION]
     affected_ids: Annotated[list[str], DataClass.RECORD_ID]
-    account_ids: Annotated[list[str], DataClass.ACCOUNT_IDENTIFIER]
+    account_ids: list[Annotated[str, DataClass.ACCOUNT_IDENTIFIER]]
     recovery_actions: list[RecoveryActionPayload]
 
 
