@@ -2869,8 +2869,10 @@ class TestImportFilesConfirmFlow:
         )
 
         assert result.exit_code != 0
-        assert "@0" in caplog.text
-        assert "--account-binding" in caplog.text
+        # Stderr, not the log: a binding value can be a raw source key.
+        assert "@0" in result.stderr
+        assert "--account-binding" in result.stderr
+        assert "acct_a" not in caplog.text
 
     @pytest.mark.parametrize(
         ("argv_tail", "marker"),
