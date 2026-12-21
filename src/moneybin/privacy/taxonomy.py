@@ -1458,6 +1458,7 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
         "mask": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
     ("prep", "stg_plaid__accounts"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
         "mask": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         # `NULL::TEXT AS routing_number` — a schema-uniformity placeholder that
         # is always NULL today (stg_plaid__accounts.sql). Declared anyway: it
@@ -1517,6 +1518,7 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     },
     ("prep", "int_transactions__matched"): {
         "account_id": DataClass.ACCOUNT_IDENTIFIER,
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
         # `match_group_id` is `account_id || '|' || MIN(packed member)`
         # (int_transactions__matched.sql), so it carries the account key of
         # every row it groups — a real <ACCTID> whenever the account has no
@@ -1533,6 +1535,48 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     },
     ("prep", "int_transactions__merged"): {
         "account_id": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    # --- Every other prep model that carries `source_account_key` (the
+    # source-native key re-aliased from each provider's `account_id`). The name
+    # means the same thing in all of them, so the class is the same: it may be
+    # an institution's number or an opaque token and the column cannot say which
+    # (see the cross-source note below). `tests/moneybin/test_privacy/
+    # test_prep_identifier_columns_declared.py` fails when a prep model projects
+    # one of these identifier names without a declaration here.
+    ("prep", "stg_plaid__balances"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    ("prep", "stg_plaid__transactions"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    ("prep", "stg_plaid__investment_holdings"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    ("prep", "stg_plaid__investment_revisions"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    ("prep", "stg_plaid__opening_lots"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    ("prep", "stg_plaid__opening_lot_review"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    ("prep", "int_plaid__opening_positions"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    ("prep", "int_investment_events__opening_projection"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    ("prep", "stg_manual__transactions"): {
+        # A manual entry stores the canonical account id, copied here as the pin.
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    # `int_accounts__merged` and `int_transactions__matched` read the key in a
+    # working CTE rather than projecting it, but the catalog test checks every
+    # projection and a later edit can expose it, so both are declared now.
+    ("prep", "int_accounts__merged"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+        "routing_number": DataClass.ROUTING_NUMBER,
     },
     # --- Staged import bytes: a bank file held verbatim (an OFX export carries
     # <ACCTID> and <BANKID> in the clear). `_mask_floored` deliberately passes
