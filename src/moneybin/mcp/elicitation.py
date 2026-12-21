@@ -27,6 +27,13 @@ def supports_elicitation(ctx: Context) -> bool:
     )
 
 
+def supports_form_elicitation(ctx: Context) -> bool:
+    """An empty declaration supports forms for legacy clients. URL-only does not."""
+    capabilities = ctx.session.client_capabilities
+    modes = capabilities.elicitation if capabilities is not None else None
+    return modes is not None and (modes.form is not None or modes.url is None)
+
+
 def elicitation_wait_seconds() -> float:
     """Read the configured human-answer budget. Indirected for monkeypatching."""
     try:

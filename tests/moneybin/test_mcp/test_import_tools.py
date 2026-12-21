@@ -13,9 +13,15 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastmcp.server.elicitation import (
+    AcceptedElicitation,
+    CancelledElicitation,
+    DeclinedElicitation,
+)
 from jsonschema import Draft202012Validator
 from jsonschema import validate as validate_json_schema
 from jsonschema.exceptions import ValidationError as JSONSchemaValidationError
+from mcp.types import ClientCapabilities
 from pytest import MonkeyPatch
 
 import moneybin.mcp.tools.import_tools as import_tools_module
@@ -81,6 +87,7 @@ async def test_import_workflow_registrar_preserves_seven_trust_boundaries() -> N
     assert "confirmation_token" in revert.parameters["properties"]
     confirm = next(tool for tool in tools if tool.name == "import_confirm")
     assert "confirmation_token" in confirm.parameters["properties"]
+    assert "approved_sign_convention" in confirm.parameters["properties"]
 
 
 async def test_import_revert_schema_admits_the_confirmation_token_round_trip() -> None:
@@ -2453,6 +2460,148 @@ async def test_import_confirm_duration_excludes_human_confirmation_wait(
     assert starts == [10.0, 1000.0]
 
 
+@pytest.fixture
+def card_preview(mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch) -> str:
+    pdf = write_card_statement_pdf(tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    return _issue_coarse_preview(
+        pdf,
+        channel="pdf",
+        data={
+            "status": "confirmation_required",
+            "channel": "pdf",
+            "reason": "sign_convention",
+        },
+    )
+
+
+async def test_sign_token_alone_cannot_approve_an_inversion(card_preview: str) -> None:
+    required = await import_confirm_coarse(preview_id=card_preview)
+    assert required.error and required.error.details
+    refused = await import_confirm_coarse(
+        preview_id=card_preview,
+        confirmation_token=required.error.details["confirmation_token"],
+    )
+    assert refused.error and refused.error.code == error_codes.MUTATION_INVALID_INPUT
+
+
+@pytest.mark.parametrize("capabilities", [{}, {"elicitation": {"url": {}}}])
+async def test_sign_relay_names_the_proposal_and_retention(
+    card_preview: str, monkeypatch: MonkeyPatch, capabilities: dict[str, Any]
+) -> None:
+    ctx = MagicMock()
+    ctx.session.client_capabilities = ClientCapabilities.model_validate(capabilities)
+    ctx.elicit = AsyncMock(side_effect=AssertionError("no form support"))
+    monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: ctx)
+    required = await import_confirm_coarse(preview_id=card_preview, save_format=False)
+    assert required.error and required.error.details
+    details = required.error.details
+    assert details["sign_convention"] == "negative_is_income"
+    assert details["save_format"] is False
+    assert "expenses" in details["approval_request"]
+    assert "approved_sign_convention" in (required.error.hint or "")
+    confirmed = await import_confirm_coarse(
+        preview_id=card_preview,
+        save_format=False,
+        confirmation_token=details["confirmation_token"],
+        approved_sign_convention="negative_is_income",
+    )
+    assert confirmed.error is None and confirmed.data.rows_loaded > 0
+
+
+@pytest.mark.parametrize("mode", [{}, {"form": {}}])
+async def test_sign_prompt_cannot_be_bypassed_with_a_relay_token(
+    card_preview: str, monkeypatch: MonkeyPatch, mode: dict[str, Any]
+) -> None:
+    required = await import_confirm_coarse(preview_id=card_preview)
+    assert required.error and required.error.details
+    ctx = MagicMock()
+    ctx.session.client_capabilities = ClientCapabilities.model_validate({
+        "elicitation": mode
+    })
+    ctx.elicit = AsyncMock(return_value=AcceptedElicitation(data=True))
+    monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: ctx)
+    refused = await import_confirm_coarse(
+        preview_id=card_preview,
+        confirmation_token=required.error.details["confirmation_token"],
+        approved_sign_convention="negative_is_income",
+    )
+    assert refused.error and refused.error.code == error_codes.MUTATION_INVALID_INPUT
+    confirmed = await import_confirm_coarse(preview_id=card_preview)
+    assert confirmed.error is None and confirmed.data.rows_loaded > 0
+    ctx.elicit.assert_awaited_once()
+    message = ctx.elicit.await_args.args[0]
+    assert "negative_is_income" in message and "save" in message.lower()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        AcceptedElicitation(data=False),
+        DeclinedElicitation(),
+        CancelledElicitation(),
+        TimeoutError(),
+        RuntimeError("transport failed"),
+    ],
+)
+async def test_unapproved_sign_prompt_leaves_preview_pending_without_token(
+    card_preview: str, monkeypatch: MonkeyPatch, answer: object
+) -> None:
+    from moneybin.database import get_database
+    from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
+
+    ctx = MagicMock()
+    ctx.session.client_capabilities = ClientCapabilities.model_validate({
+        "elicitation": {"form": {}}
+    })
+    ctx.elicit = AsyncMock(side_effect=[answer])
+    monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: ctx)
+    refused = await import_confirm_coarse(preview_id=card_preview)
+    assert refused.error and "confirmation_token" not in (refused.error.details or {})
+    if not isinstance(answer, RuntimeError):
+        assert refused.error.code == error_codes.MUTATION_CONFIRMATION_DECLINED
+    with get_database(read_only=True) as db:
+        preview = ImportPreviewsRepo(db).get(card_preview)
+        assert preview and preview["consumed_at"] is None
+
+
+async def test_sign_convention_alone_cannot_approve(card_preview: str) -> None:
+    refused = await import_confirm_coarse(
+        preview_id=card_preview, approved_sign_convention="negative_is_income"
+    )
+    assert refused.error and refused.error.code == error_codes.MUTATION_INVALID_INPUT
+
+
+@pytest.mark.parametrize("change", ["convention", "retention", "account"])
+async def test_changed_sign_approval_is_rejected_and_spends_token(
+    card_preview: str, change: str
+) -> None:
+    required = await import_confirm_coarse(preview_id=card_preview)
+    assert required.error and required.error.details
+    token = required.error.details["confirmation_token"]
+    refused = await import_confirm_coarse(
+        preview_id=card_preview,
+        confirmation_token=token,
+        approved_sign_convention=(
+            "negative_is_expense" if change == "convention" else "negative_is_income"
+        ),
+        save_format=change != "retention",
+        account_bindings={"@0": "new"} if change == "account" else None,
+    )
+    assert (
+        refused.error
+        and refused.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
+    )
+    replay = await import_confirm_coarse(
+        preview_id=card_preview,
+        confirmation_token=token,
+        approved_sign_convention="negative_is_income",
+    )
+    assert (
+        replay.error and replay.error.code == error_codes.MUTATION_CONFIRMATION_REPLAYED
+    )
+
+
 async def test_import_confirm_bridge_sign_degraded_client_retries_with_opaque_token(
     mcp_db: object,
     tmp_path: Path,
@@ -2506,10 +2655,12 @@ async def test_import_confirm_bridge_sign_degraded_client_retries_with_opaque_to
     assert required.error.details is not None
     token = str(required.error.details["confirmation_token"])
     assert "bridge_response" not in required.error.details
+    assert "COFFEE SHOP" not in required.to_json()
     confirmed = await import_confirm_coarse(
         preview_id=preview_id,
         bridge_response=bridge_response,
         confirmation_token=token,
+        approved_sign_convention="negative_is_income",
     )
 
     assert confirmed.error is None
@@ -2524,6 +2675,7 @@ async def test_import_confirm_bridge_sign_degraded_client_retries_with_opaque_to
         preview_id=preview_id,
         bridge_response=bridge_response,
         confirmation_token=token,
+        approved_sign_convention="negative_is_income",
     )
     assert replayed.error is not None
     assert replayed.error.code == "mutation_confirmation_replayed"
@@ -2571,6 +2723,7 @@ async def test_import_confirm_token_reconstruction_does_not_double_count_sign_pr
     confirmed = await import_confirm_coarse(
         preview_id=preview_id,
         confirmation_token=str(required.error.details["confirmation_token"]),
+        approved_sign_convention="negative_is_income",
         account_bindings=bindings,
     )
 
@@ -2635,6 +2788,7 @@ async def test_import_confirm_bridge_token_without_reconstructed_proposal_is_mis
         preview_id=preview_id,
         bridge_response=bridge_response,
         confirmation_token=str(required.error.details["confirmation_token"]),
+        approved_sign_convention="negative_is_income",
     )
 
     assert retried.error is not None
@@ -2688,6 +2842,7 @@ async def test_import_confirm_bridge_token_is_bound_to_exact_response(
         preview_id=preview_id,
         bridge_response={"recipe": {"version": 2}, "rows": [{}]},
         confirmation_token=str(required.error.details["confirmation_token"]),
+        approved_sign_convention="negative_is_income",
     )
 
     assert changed.error is not None
@@ -3216,6 +3371,7 @@ def test_the_elicitation_prompt_describes_the_flip_that_will_apply() -> None:
             sign_prior_convention="negative_is_income",
         ),
         source="PDF statement",
+        save_format=True,
     )
 
     assert "credit card" not in message.lower()
@@ -3229,7 +3385,9 @@ def test_the_elicitation_prompt_keeps_card_framing_on_first_contact() -> None:
         _sign_confirmation_message,  # pyright: ignore[reportPrivateUsage]
     )
 
-    message = _sign_confirmation_message(_sign_payload(), source="PDF statement")
+    message = _sign_confirmation_message(
+        _sign_payload(), source="PDF statement", save_format=False
+    )
 
     assert "credit card" in message.lower()
     assert "Approve this sign inversion?" in message
@@ -3282,6 +3440,7 @@ async def test_import_confirm_coarse_answers_the_pdf_account_gate(
     gated = await import_confirm_coarse(
         preview_id=preview_id,
         confirmation_token=str(sign.error.details["confirmation_token"]),
+        approved_sign_convention="negative_is_income",
     )
     assert gated.data.status == "confirmation_required"
     # The envelope masks source_account_key — it is an ACCOUNT_IDENTIFIER
@@ -3304,6 +3463,7 @@ async def test_import_confirm_coarse_answers_the_pdf_account_gate(
     answered = await import_confirm_coarse(
         preview_id=preview_id,
         confirmation_token=str(resign.error.details["confirmation_token"]),
+        approved_sign_convention="negative_is_income",
         account_bindings=bindings,
     )
     assert answered.error is None, answered.error

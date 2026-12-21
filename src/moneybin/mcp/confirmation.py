@@ -22,7 +22,11 @@ from moneybin.config import (
     get_settings,
 )
 from moneybin.errors import UserError
-from moneybin.mcp.elicitation import elicit_bounded, supports_elicitation
+from moneybin.mcp.elicitation import (
+    elicit_bounded,
+    supports_elicitation,
+    supports_form_elicitation,
+)
 
 if TYPE_CHECKING:
     from fastmcp.server.context import Context
@@ -273,11 +277,15 @@ async def grant_confirmation_or_raise(
     message: str,
     confirmation_token: str | None,
     elicitation_only: bool = False,
+    require_form_when_available: bool = False,
     cli_equivalent: str | None = None,
     cli_note: str | None = None,
     broker: ConfirmationBroker = confirmation_broker,
 ) -> ConfirmationGrant:
     """Return a digest grant through elicitation or one consumed opaque token.
+
+    ``require_form_when_available`` reserves tokens for clients without forms,
+    including when the caller brings a token from a different session.
 
     ``elicitation_only`` removes the token from the contract entirely for
     operations whose cost of a wrong silent action is too high to let the
@@ -288,17 +296,25 @@ async def grant_confirmation_or_raise(
     ``cli_note`` adds what that command does not cover — a batch refused whole
     loses the decisions travelling beside the one that forced the refusal.
     """
-    if elicitation_only and confirmation_token is not None:
-        # Refuse before consuming: burning the token would also let a caller
-        # destroy a confirmation somebody else was about to redeem.
-        raise _token_not_accepted()
     if confirmation_token is not None:
+        # Refuse before consuming to preserve another session's pending approval.
+        if elicitation_only or (
+            require_form_when_available
+            and (ctx := _active_context()) is not None
+            and supports_form_elicitation(ctx)
+        ):
+            raise _token_not_accepted()
         return broker.consume(confirmation_token, now=_utcnow())
     if binding is None:
         raise ValueError("binding is required when issuing or eliciting confirmation")
 
     ctx = _active_context()
-    if ctx is not None and supports_elicitation(ctx):
+    can_prompt = (
+        supports_form_elicitation
+        if require_form_when_available
+        else supports_elicitation
+    )
+    if ctx is not None and can_prompt(ctx):
         expected_digest = _binding_digest(binding)
         result = await elicit_bounded(
             ctx.elicit(

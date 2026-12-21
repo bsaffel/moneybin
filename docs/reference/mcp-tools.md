@@ -19,7 +19,7 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 | [`gsheet_disconnect`](#gsheet_disconnect) | Soft-disconnect or exactly confirm a permanent purge. | write, destructive, not idempotent, open world | up to `medium` |
 | [`gsheet_pull`](#gsheet_pull) | Pull one or all connections. | write, not idempotent, open world | at least `medium` |
 | [`identity_links_decide`](#identity_links_decide) | Atomically accept or reject account, merchant, and security identity link decisions. | write, destructive, idempotent | at least `medium` |
-| [`import_confirm`](#import_confirm) | Atomically consume an unchanged preview and import its file, eliciting human approval before any sign inversion. | write, not idempotent | up to `critical` |
+| [`import_confirm`](#import_confirm) | Atomically consume an unchanged preview and import its file. | write, not idempotent | up to `critical` |
 | [`import_files`](#import_files) | Import one or more files. | write, not idempotent | at least `critical` |
 | [`import_inbox_sync`](#import_inbox_sync) | Synchronize the import inbox. | write, not idempotent | at least `critical` |
 | [`import_labels_set`](#import_labels_set) | Set labels on one import. | write, idempotent | at least `medium` |
@@ -330,7 +330,7 @@ Accept or reject one security-link proposal.
 
 ### import_confirm
 
-Atomically consume an unchanged preview and import its file, eliciting human approval before any sign inversion. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; bind a single account with account_name, or any number with account_bindings={ref: account_id or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name an account it mints.
+Atomically consume an unchanged preview and import its file. Sign changes require human approval. Omit both approval fields for a native prompt. Without form support, show approval_request to the person. Only on explicit approval repeat the same call with confirmation_token and the matching approved_sign_convention. Never decide for them. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; bind a single account with account_name, or any number with account_bindings={ref: account_id or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name an account it mints.
 
 Access: write, not idempotent. Sensitivity: up to `critical`.
 
@@ -344,6 +344,7 @@ Access: write, not idempotent. Sensitivity: up to `critical`.
 | `account_bindings` | object of string |  |  |
 | `account_metadata` | object of object of string |  |  |
 | `confirmation_token` | string |  |  |
+| `approved_sign_convention` | one of `negative_is_expense`, `negative_is_income`, `split_debit_credit` |  |  |
 
 ### import_files
 
