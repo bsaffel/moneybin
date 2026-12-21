@@ -118,10 +118,14 @@ expected to read or type.
    first match wins: `account_id` (exact) → current handle → retired handle →
    nickname (exact, then normalized) → generated display name (normalized).
    The first three are unique by construction (Requirement 1), so they never
-   resolve ambiguously. Nicknames are unique by normalized form, and a write
-   that would give an account a nickname normalizing onto another account's
-   handle is refused, so a nickname never lands one rung below a handle it
-   collides with. Only the generated-name rung can match several accounts;
+   resolve ambiguously. Nicknames are unique by normalized form. Handles and
+   nicknames also share one namespace across accounts, checked in both
+   directions: a nickname write that normalizes onto another account's current
+   or retired handle is refused, and a handle write (minted or
+   `accounts set --handle`) that normalizes onto another account's nickname is
+   refused, with minting taking the next suffix instead. So a reference never
+   resolves at the handle rung to one account while naming another one rung
+   below, whichever was assigned first. Only the generated-name rung can match several accounts;
    that is an error listing the candidates by handle and nickname, never by
    id. The reserved literal `Unnamed account` keeps its current refusal.
 7. **MCP parameters are renamed to say so.** `account_id: str` becomes
@@ -260,7 +264,9 @@ Every `--account` option and `<account>` argument uses the shared resolver.
   old one; a retired handle still resolves and cannot be reassigned.
 - Resolver: rung order (id, handle, retired handle, nickname, generated
   name); an ambiguous generated name lists handles; a twelve-hex handle and a
-  nickname normalizing onto another account's handle are refused;
+  nickname normalizing onto another account's handle are refused, and so is a
+  handle normalizing onto another account's nickname (both assignment orders;
+  minting suffixes instead);
   `Unnamed account` refused.
 - Backfill: an account that predates the migration gets a handle at the end of
   its next refresh, and a second refresh mints nothing.
