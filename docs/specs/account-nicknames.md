@@ -294,7 +294,7 @@ validates its labels; no label carries a handle, nickname or account id.
 | Metric | Type | Labels | Recorded at |
 |---|---|---|---|
 | `moneybin_account_handles_minted_total` | Counter | `origin` (`user`/`source`/`generated`), `site` (`create`/`backfill`) | `AccountHandlesRepo` mint, from the creation path and the refresh-end backfill |
-| `moneybin_account_handle_writes_refused_total` | Counter | `kind` (`handle`/`nickname`), `reason` (`taken`/`retired`/`id_collision`/`namespace_collision`/`invalid`) | handle and nickname write validation; `id_collision` covers both an existing id and the minted-id shape |
+| `moneybin_account_name_writes_refused_total` | Counter | `kind` (`handle`/`nickname`), `reason` (`taken`/`retired`/`id_collision`/`namespace_collision`/`invalid`) | handle and nickname write validation; `id_collision` covers both an existing id and the minted-id shape |
 | `moneybin_account_reference_resolutions_total` | Counter | `rung` (`id`/`handle`/`retired_handle`/`nickname`/`generated_name`/`ambiguous`/`missing`), `surface` (`cli`/`mcp`) | `resolve_account_reference` |
 | `moneybin_account_naming_decisions_total` | Counter | `decision` (`accepted_suggestion`/`custom`/`declined`), `site` (`queue`/`import`/`sync`) | naming-queue, import-confirm and sync write paths |
 | `moneybin_accounts_unnamed` | Gauge | none | refresh end, beside the backfill; the same count `system doctor` reports |
