@@ -124,7 +124,8 @@ def test_unknown_account_metadata_key_does_not_list_the_real_keys(
 
     A tabular source key is ``slugify(account_name)``, and a real account label
     routinely carries the number ("Checking 987654321098"), so enumerating this
-    file's keys publishes it. The caller's own unknown key stays — they sent it.
+    file's keys publishes it. The caller's own unknown key stays, in the hint
+    rather than the logged message.
     """
     csv = tmp_path / "txns.csv"
     csv.write_text("Date,Description,Amount\n2024-01-15,Coffee,-4.50\n")
@@ -140,6 +141,8 @@ def test_unknown_account_metadata_key_does_not_list_the_real_keys(
             account_metadata={"mistyped-key": {"display_name": "Joint"}},
         )
 
-    message, _code, _hint, _details = per_file_failure(raised.value)
+    message, _code, hint, _details = per_file_failure(raised.value)
     assert ACCTID not in message, f"account number reached the wire: {message}"
-    assert "mistyped-key" in message
+    assert ACCTID not in (hint or "")
+    assert "mistyped-key" not in message
+    assert "mistyped-key" in (hint or "")

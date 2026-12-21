@@ -820,14 +820,12 @@ class AccountLinksService:
         resolver = AccountResolver(self._db, actor=self._actor)
         missing = [a for a in pair if not resolver.knows_account_id(a)]
         if missing:
-            # Masked because an unresolved ``account_id`` is the source-native
-            # key, which on OFX is the institution's ``<ACCTID>``. This refusal
-            # reaches the CLI log and the MCP envelope, both of which outlive
-            # the call that named it.
+            # The ids ride the hint: the CLI logs ``message`` to a file, and an
+            # unresolved id can be an institution's account number.
             raise UserError(
-                "No account in this database for "
-                f"{', '.join(repr(m) for m in missing)}.",
+                f"No account in this database for {len(missing)} of the ids given.",
                 code=error_codes.MUTATION_NOT_FOUND,
+                hint=f"Not found: {', '.join(repr(m) for m in missing)}.",
             )
 
         # A rejected or reversed decision does not block: those are past answers.

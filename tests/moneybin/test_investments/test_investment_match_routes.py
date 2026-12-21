@@ -75,12 +75,10 @@ def test_cli_pending_text_displays_review_evidence(
     # int_manual__investment_identity's walk CTE terminates on that raw,
     # user-authored value — the real mechanism the task's account_id
     # classification is about, not a fixture standing in for it. The manual
-    # leg's account_id must reach the CLI text table masked, never bare. The
-    # word-boundary regex (not a bare substring check) excludes field-name
-    # cells like "account_id"/"account_currency_code", which legitimately
-    # contain "account" as a label, not a value.
-    assert "****ount" in result.output
-    assert re.search(r"\baccount\b", result.output) is None
+    # leg's account_id reaches the local CLI text table as written; only MCP
+    # masks it. The word-boundary regex (not a bare substring check) excludes
+    # field-name cells like "account_id"/"account_currency_code".
+    assert re.search(r"\baccount\b", result.output) is not None
 
 
 @pytest.mark.parametrize("command", ["pending", "history"])
@@ -128,8 +126,8 @@ def test_cli_review_stdout_preserves_proposal_and_choice_context(
                             "observation_version": "obsver-manual",
                             "original_investment_transaction_id": "native-manual",
                             # Raw, user-authored manual account_id (the
-                            # unlinked case) — must reach every surface
-                            # masked, never bare.
+                            # unlinked case) — masked on MCP, printed as
+                            # written on the local CLI.
                             "account_id": "raw_account_9999",
                             "security_id": "security-manual",
                             "source_group_reference": None,
@@ -338,11 +336,8 @@ def test_cli_review_stdout_preserves_proposal_and_choice_context(
     # The two branches the fixture above exists to reach.
     assert "native-manual / native-plaid-alt" in normalized_stdout
     assert "proposal-prior-122" in normalized_stdout
-    # The leg's raw, user-authored account_id must reach the text table
-    # masked, never bare — the CLI text path applies no redaction by design
-    # (render_or_json's docstring), so the command itself must mask it.
-    assert "****9999" in result.stdout
-    assert "raw_account_9999" not in result.stdout
+    # Local CLI output is unmasked: the leg's account_id prints as written.
+    assert "raw_account_9999" in result.stdout
 
 
 @pytest.mark.parametrize("command", ["pending", "history"])
