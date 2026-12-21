@@ -235,6 +235,25 @@ Phased so each step ships on its own:
   make two unnamed checking accounts at one bank indistinguishable; keeping it
   everywhere is the problem this spec exists to fix.
 
+## Observability
+
+New metrics in `src/moneybin/metrics/registry.py`. Every label is a closed
+enum, validated at the recording helper the way `set_fx_accounting_rows`
+validates its labels; no label carries a handle, nickname or account id.
+
+| Metric | Type | Labels | Recorded at |
+|---|---|---|---|
+| `moneybin_account_handles_minted_total` | Counter | `origin` (`user`/`source`/`generated`), `site` (`create`/`backfill`) | `AccountHandlesRepo` mint, from the creation path and the refresh-end backfill |
+| `moneybin_account_handle_writes_refused_total` | Counter | `reason` (`taken`/`retired`/`id_shaped`/`nickname_collision`/`invalid`) | handle and nickname write validation |
+| `moneybin_account_reference_resolutions_total` | Counter | `rung` (`id`/`handle`/`retired_handle`/`nickname`/`generated_name`/`ambiguous`/`missing`), `surface` (`cli`/`mcp`) | `resolve_account_reference` |
+| `moneybin_account_naming_decisions_total` | Counter | `decision` (`accepted_suggestion`/`custom`/`declined`), `site` (`queue`/`import`/`sync`) | naming-queue, import-confirm and sync write paths |
+| `moneybin_accounts_unnamed` | Gauge | none | refresh end, beside the backfill; the same count `system doctor` reports |
+
+`retired_handle` resolutions show how often renames would have broken a saved
+reference; a rising `ambiguous` share says generated names are colliding and
+the queue is not draining. Verification: one test per helper asserts the
+counter moves for each label value and that an unknown label raises.
+
 ## CLI Interface
 
 ```
@@ -277,6 +296,8 @@ Every `--account` option and `<account>` argument uses the shared resolver.
 - Queue: an OFX-only account enters it; declining removes it for good; a
   Plaid account with a provider name never enters it.
 - MCP contract tests updated for the renamed parameters.
+- Metrics: each recording helper moves its counter for every label value and
+  rejects an unknown one (see Observability).
 
 ## Synthetic Data Requirements
 
