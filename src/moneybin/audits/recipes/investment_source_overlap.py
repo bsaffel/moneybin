@@ -11,8 +11,8 @@ setting restores both histories (investment-source-choice.md).
 A choice that was saved but never reached the ledger (the restate failed)
 adds one ``refresh_run`` action in total, not one per account.
 
-The audit publishes sanitized ``account_ids``, so this recipe re-runs the
-detector for the raw ids. An id that sanitizing would alter becomes the
+The audit's ``affected_ids`` are masked, so this recipe re-runs the detector
+for the raw ids. An id that masking or sanitizing would alter becomes the
 ``<account_id>`` placeholder, the same rule ``_command_account_id`` applies to
 every published command.
 """
@@ -33,7 +33,7 @@ _PLACEHOLDER = "<account_id>"
 
 
 def recipe(
-    affected_ids: list[str],  # unused; the recipe re-queries for raw ids
+    affected_ids: list[str],  # masked; the recipe re-queries for raw ids
     context: RecipeContext,
 ) -> list[RecoveryAction]:
     """Offer a source choice per overlapping account, one refresh for stale choices."""
@@ -42,7 +42,7 @@ def recipe(
     # Lazy: doctor_service imports the recipe registry at module load.
     from moneybin.services.doctor_service import (
         _command_account_id,  # pyright: ignore[reportPrivateUsage]  # one placeholder rule for every published command
-        _publishable_account_id,  # pyright: ignore[reportPrivateUsage]  # the sanitized form the doctor's account_ids use
+        _publishable_account_id,  # pyright: ignore[reportPrivateUsage]  # the masked form the doctor's affected_ids use
     )
 
     accounts = investment_source_overlap(context.db)
