@@ -87,9 +87,9 @@ def matchable_account_name(display_name: str | None) -> str:
 
     **Never substitute the ``account_id``.** It is the obvious filler and it is
     wrong twice over. ``EntityCandidate`` matches ids off ``entity_id``, so the
-    name slot buys no id resolution; and an account with no resolver link
-    carries its source-native key as its ``account_id`` -- on OFX a real
-    ``<ACCTID>``. ``AccountNotFoundError`` renders every candidate name into a
+    name slot buys no id resolution; and in a profile not refreshed since
+    staging began requiring a link, an unlinked account still carries its
+    source-native key as its ``account_id`` -- on OFX a real ``<ACCTID>``. ``AccountNotFoundError`` renders every candidate name into a
     message that ``handle_cli_errors`` logs, whose safety rests on that message
     being a fixed MoneyBin string, so an id here becomes an account number in
     ``cli_YYYY-MM-DD.log``. Dropping the id from the dim's terminal name is the

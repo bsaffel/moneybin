@@ -355,6 +355,7 @@ def _build_spine_rows(
     depends_on={
         "core.fct_balances",
         "prep.stg_simplefin__balances",
+        "prep.stg_tabular__transactions",
         "core.fct_transactions",
         "core.fct_investment_transactions",
         "core.dim_holdings_broker_reported",
@@ -407,6 +408,7 @@ def execute(
     # Plain "core.fct_balances" only exists after promotion, not during backfill.
     fct_balances_table = context.resolve_table("core.fct_balances")
     simplefin_balances_table = context.resolve_table("prep.stg_simplefin__balances")
+    tabular_table = context.resolve_table("prep.stg_tabular__transactions")
     fct_transactions_table = context.resolve_table("core.fct_transactions")
     investment_table = context.resolve_table("core.fct_investment_transactions")
     broker_table = context.resolve_table("core.dim_holdings_broker_reported")
@@ -414,6 +416,9 @@ def execute(
 
     # SimpleFIN staging has one selected observation per account/date. Its receipt
     # time orders evidence; core.updated_at also advances for classification edits.
+    # A file can state several running balances for one day, equal on every key
+    # _select_winning_observations sorts by. Its sort keeps ties in this query's
+    # order, so file row order decides; without it the winner changes per refresh.
     obs: pd.DataFrame = context.fetchdf(
         f"""
         SELECT b.account_id, b.balance_date, b.balance::VARCHAR AS balance, b.source_type,
@@ -426,7 +431,19 @@ def execute(
             AND sf.account_id = b.account_id
             AND sf.balance_date = b.balance_date
             AND sf.source_file = b.source_ref
-        ORDER BY b.account_id, b.balance_date
+        LEFT JOIN (
+            SELECT account_id, transaction_date, balance, source_file,
+                MIN(row_number) AS row_number
+            FROM {tabular_table}
+            GROUP BY ALL
+        ) AS tab
+            ON b.source_type = 'tabular'
+            AND tab.account_id = b.account_id
+            AND tab.transaction_date = b.balance_date
+            AND tab.balance = b.balance
+            AND tab.source_file = b.source_ref
+        ORDER BY b.account_id, b.balance_date, b.source_ref, tab.row_number,
+            b.balance, b.currency_code
         """  # noqa: S608  # table name from context.resolve_table(), not user input
     )
     # Grouped by currency_code as well as account/date: fct_transactions resolves

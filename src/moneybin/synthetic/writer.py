@@ -16,6 +16,7 @@ from typing import Any
 import polars as pl
 
 from moneybin.database import Database
+from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.synthetic.category_mapping import to_canonical
 from moneybin.synthetic.models import (
     GeneratedAccount,
@@ -23,6 +24,7 @@ from moneybin.synthetic.models import (
     GenerationResult,
 )
 from moneybin.tables import (
+    ACCOUNT_LINKS,
     GROUND_TRUTH,
     OFX_ACCOUNTS,
     OFX_BALANCES,
@@ -52,6 +54,10 @@ _ground_truth_ddl: str | None = None
 # check on 331 unknown-currency rows. Each account carries its own code, so a
 # mis-threaded value here is a wrong currency rather than a missing one — the
 # same doctor check is still what catches it.
+
+
+# Marks a link this generator wrote, so the reset guard can tell it from the user's.
+SYNTHETIC_LINK_PREFIX = "synthetic-"
 
 
 def _source_file(result: GenerationResult, suffix: str | int) -> str:
@@ -111,6 +117,8 @@ class SyntheticWriter:
                 csv_accts, result, now
             )
 
+        self._link_accounts(result)
+
         ofx_txns: list[GeneratedTransaction] = []
         csv_txns: list[GeneratedTransaction] = []
         for t in result.transactions:
@@ -131,6 +139,37 @@ class SyntheticWriter:
         counts["ground_truth"] = self._write_ground_truth(result, account_lookup, now)
         logger.info(f"Wrote synthetic data: {counts}")
         return counts
+
+    def _link_accounts(self, result: GenerationResult) -> None:
+        """Link each generated account, as an import would; staging requires it.
+
+        The generated id is already synthetic, so it links to itself and the
+        ground truth keeps naming the account it was generated for.
+        """
+        repo = AccountLinksRepo(self._db)
+        linked = {
+            row[0]
+            for row in self._db.execute(
+                f"SELECT link_id FROM {ACCOUNT_LINKS.full_name}"  # noqa: S608  # TableRef constant
+            ).fetchall()
+        }
+        for acct in result.accounts:
+            link_id = f"{SYNTHETIC_LINK_PREFIX}{acct.account_id}"
+            if link_id in linked:
+                continue  # a reset clears raw rows, not app state
+            is_ofx = acct.source_type == "ofx"
+            repo.insert(
+                link_id=link_id,
+                account_id=acct.account_id,
+                ref_kind="source_native",
+                ref_value=acct.account_id,
+                source_type="ofx" if is_ofx else "csv",
+                source_origin=(
+                    acct.institution if is_ofx else f"synthetic_{result.persona}"
+                ),
+                decided_by="auto",
+                actor="synthetic",
+            )
 
     def _write_ofx_accounts(
         self,

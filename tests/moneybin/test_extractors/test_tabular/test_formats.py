@@ -160,6 +160,28 @@ class TestFormatDBOperations:
         assert isinstance(formats, dict)
         assert len(formats) == 0
 
+    def test_malformed_format_log_omits_row_values(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        import logging
+        from unittest.mock import MagicMock
+
+        from moneybin.extractors.tabular.formats import load_formats_from_db
+
+        # header_signature is a string, not a list, so validation quotes it.
+        row = ("broken", "Test Bank", "csv", ",", "utf-8", 0, None)
+        row += ('"SYNTHETIC CAFE ZQ7"', "{}", "negative_is_expense", "%m/%d/%Y")
+        row += ("us", None, False, "detected", 0, None)
+        mock_db = MagicMock()
+        mock_db.execute.return_value.fetchall.return_value = [row]
+
+        with caplog.at_level(logging.DEBUG):
+            assert load_formats_from_db(mock_db) == {}
+
+        assert "SYNTHETIC CAFE" not in caplog.text
+        assert "Traceback" not in caplog.text
+        assert "ValidationError" in caplog.text
+
     def test_delete_format_from_db(self, db: Database) -> None:
         from moneybin.extractors.tabular.formats import (
             delete_format_from_db,

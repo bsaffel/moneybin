@@ -27,14 +27,6 @@ def test_offline_rebuild_preserves_retained_history_and_curation(
     scenario = load_shipped_scenario("audit-log-idempotency")
     assert scenario is not None
     with scenario_env(scenario) as (db, temporary, env):
-        load_fixture_into_db(
-            db,
-            FixtureSpec(
-                path="curation-manual-dedup/imported.csv",
-                account="curation-checking",
-                source_type="csv",
-            ),
-        )
         AccountLinksRepo(db).insert(
             link_id="recovery-link",
             account_id="recovery-account",
@@ -44,6 +36,14 @@ def test_offline_rebuild_preserves_retained_history_and_curation(
             source_origin="fixture",
             decided_by="user",
             actor="cli",
+        )
+        load_fixture_into_db(
+            db,
+            FixtureSpec(
+                path="curation-manual-dedup/imported.csv",
+                account="curation-checking",
+                source_type="csv",
+            ),
         )
         run_step("transform", scenario.setup, db, env=env)
         run_step("match", scenario.setup, db, env=env)

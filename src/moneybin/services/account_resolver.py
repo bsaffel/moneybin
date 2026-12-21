@@ -134,7 +134,7 @@ def fetch_core_display_names(
     ``USER_NOTE``, the same class the frozen decision columns declare.
 
     The model used to contradict that declaration: its label ended in a terminal
-    ``'Account ' || w.account_id`` branch, and that id is the source-native key
+    ``'Account ' || w.account_id`` branch, and that id was the source-native key
     for any account carrying no accepted link -- for OFX, the institution's own
     ``<ACCTID>``, classed ``INSTITUTION_ACCOUNT_NUMBER``. The model now ends in
     the literal ``'Unnamed account'`` instead, so the ``USER_NOTE`` declaration
@@ -167,8 +167,8 @@ def fetch_core_display_names(
             # arm is now the literal 'Unnamed account', so this CASE matches
             # nothing the current model can produce. It is kept deliberately:
             # the model is one edit away from reintroducing an id-bearing label,
-            # and for an account with no accepted link that id is the
-            # source-native key -- for OFX, the institution's own <ACCTID>.
+            # and a profile not refreshed since staging began requiring a link
+            # can still hold an OFX <ACCTID> as that id.
             # Equality against that exact expression is a structural test, not a
             # guess at what an account number looks like: such a label carries
             # nothing the id does not, so the masked last four answers instead

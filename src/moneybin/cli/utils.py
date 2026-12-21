@@ -19,7 +19,7 @@ import typer
 from moneybin import error_codes
 from moneybin.cli.output import OutputFormat, derive_cli_actor, emit_json_error
 from moneybin.config import set_current_profile
-from moneybin.errors import UserError, classify_user_error
+from moneybin.errors import UserError, classify_user_error, exception_origin
 from moneybin.observability import setup_observability
 from moneybin.services.mutation_context import operation
 from moneybin.utils.user_config import ensure_default_profile, get_default_profile
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from moneybin.database import Database
     from moneybin.matching.engine import MatchResult
     from moneybin.services.refresh_outcome import RefreshStepOutcome
+    from moneybin.services.withheld_notice import WithheldAccounts
 
 logger = logging.getLogger(__name__)
 
@@ -282,6 +283,25 @@ def warn_transfers_retired(
     )
 
 
+def warn_withheld_accounts(held: WithheldAccounts) -> None:
+    """Say what imported data is held back, and the command that restores it.
+
+    Echoed to stderr rather than logged: the log formatter masks digit runs, and
+    a masked file path makes the command unrunnable.
+    """
+    if not held:
+        return
+    typer.echo(format_cli_attention(held.summary), err=True)
+    terminal = get_terminal_policy()
+    for repair in held.repairs:
+        command = generated_cli_command(*repair.command)
+        typer.echo(
+            f"   {terminal.symbols.action} "
+            f"{terminal_safe_text(f'{repair.rationale} {command}')}",
+            err=True,
+        )
+
+
 def warn_refresh_steps(outcome: RefreshStepOutcome | None) -> None:
     """Warn about every best-effort refresh step that failed or came up short.
 
@@ -299,6 +319,7 @@ def warn_refresh_steps(outcome: RefreshStepOutcome | None) -> None:
     """
     if outcome is None:
         return
+    warn_withheld_accounts(outcome.withheld)
     investment = outcome.stage("investment_match")
     if investment is not None and (investment.error is not None or not investment.ran):
         from moneybin.adapters.refresh_adapters import refresh_investment_hints
@@ -516,7 +537,13 @@ def sqlmesh_command(
                 # this path doesn't quietly reacquire the retired pattern.
                 typer.echo(format_cli_hint(user_error.hint), err=True)
         else:
-            logger.error(format_cli_failure(f"{label} failed: {e}"))
+            # The engine message can quote row values, and this line is logged.
+            logger.error(
+                format_cli_failure(
+                    f"{label} failed: {type(e).__name__} "
+                    f"at {exception_origin(e.__cause__ or e)}"
+                )
+            )
         raise typer.Exit(1) from e
 
 

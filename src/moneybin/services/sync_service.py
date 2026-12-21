@@ -689,7 +689,7 @@ class SyncService:
                         )
                         plaid_rows_written += loaded_plaid.rows_written
                         counts[source.provider] += loaded_plaid.transactions_loaded
-                        for field in (
+                        for count_name in (
                             "accounts_loaded",
                             "transactions_loaded",
                             "balances_loaded",
@@ -701,8 +701,9 @@ class SyncService:
                         ):
                             setattr(
                                 result,
-                                field,
-                                getattr(result, field) + getattr(loaded_plaid, field),
+                                count_name,
+                                getattr(result, count_name)
+                                + getattr(loaded_plaid, count_name),
                             )
                         result.institutions.extend(
                             inst.model_copy(

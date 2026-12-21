@@ -1,0 +1,1 @@
+`moneybin system audit`, `moneybin transactions audit`, `system_audit`, and `sql_query` no longer print full account or routing numbers from audit row images. The stored audit log keeps the values undo needs.

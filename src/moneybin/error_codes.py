@@ -52,6 +52,11 @@ IMPORT_PARSE_ERROR = "import_parse_error"
 # rung has nothing to structure, nothing to seed, and the text bridge can't read
 # a page image — extraction needs a vision-capable backend (Req 5, smart-import-pdf).
 IMPORT_PDF_NO_TEXT_LAYER = "import_pdf_no_text_layer"
+# A PDF statement MoneyBin could not read; nothing was imported and nothing was
+# stored as a table (Req 2, smart-import-recovery).
+IMPORT_PDF_NEEDS_HELP = "import_pdf_needs_help"
+# Not a statement, and no table to store: the text layer has no table structure.
+IMPORT_PDF_NO_TABLES = "import_pdf_no_tables"
 # `import preview --allow-ai-disclosure` named a request id other than this
 # file's current one (other bytes, AI app, terms or redaction policy).
 IMPORT_PDF_DISCLOSURE_REQUEST_MISMATCH = "import_pdf_disclosure_request_mismatch"
@@ -163,6 +168,7 @@ RECOVERY_NO_PATH = "recovery_no_path"
 
 INFRA_CATALOG_UNAVAILABLE = "infra_catalog_unavailable"
 INFRA_CRYPTO_UNAVAILABLE = "infra_crypto_unavailable"
+INFRA_DATABASE_BASELINE_UNSUPPORTED = "infra_database_baseline_unsupported"
 INFRA_DATABASE_LOCKED = "infra_database_locked"
 INFRA_DATABASE_NOT_INITIALIZED = "infra_database_not_initialized"
 INFRA_DATABASE_UPGRADE_REQUIRED = "infra_database_upgrade_required"

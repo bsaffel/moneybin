@@ -11,6 +11,7 @@ from decimal import Decimal
 import pytest
 
 from moneybin.database import Database, sqlmesh_context
+from tests.moneybin.db_helpers import link_raw_accounts
 
 pytestmark = pytest.mark.integration
 
@@ -180,6 +181,7 @@ def test_foreign_currency_transaction_stays_out_of_the_carried_balance(
     """
     _seed_mixed_currency_account(db, account_id="bal_mix")
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -206,6 +208,7 @@ def test_unconverted_foreign_activity_surfaces_as_reconciliation_drift(
     """
     _seed_mixed_currency_account(db, account_id="bal_drift")
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -253,6 +256,7 @@ def test_a_currency_change_between_observations_yields_no_reconciliation_delta(
         currency_code="EUR",
     )
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -307,6 +311,7 @@ def test_an_observation_that_states_no_currency_inherits_the_accounts(
         currency_code="EUR",
     )
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -366,6 +371,7 @@ def test_an_unknown_currency_carry_still_reconciles_against_itself(
         currency_code=None,
     )
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -389,6 +395,7 @@ def test_plaid_balance_currency_captured(db: Database) -> None:
     _insert_plaid_balance(db, native_key="p_eur", currency_code="EUR")
     _accept_link(db, native_key="p_eur", canonical_id="canoneur00000001")
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -411,6 +418,7 @@ def test_balance_currency_inherits_from_account_when_unknown(db: Database) -> No
         ["canongbp00000001", "GBP"],
     )
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -420,3 +428,46 @@ def test_balance_currency_inherits_from_account_when_unknown(db: Database) -> No
     ).fetchone()
     assert row is not None
     assert row[0] == "GBP"
+
+
+@pytest.mark.slow
+def test_same_day_running_balances_resolve_by_file_row(db: Database) -> None:
+    """The winner follows the file's row order, not the order rows are scanned.
+
+    Every row ties on source and load time. Scan order picks some days right by
+    chance, so thirty days make an accidental pass implausible.
+    """
+    db.execute(
+        """
+        INSERT INTO raw.tabular_transactions (
+            transaction_id, account_id, transaction_date, amount, description,
+            balance, currency, source_file, source_type, source_origin,
+            import_id, row_number, extracted_at, loaded_at
+        )
+        SELECT 'tie-' || day || '-' || slot, 'tie-acct',
+               DATE '2026-01-01' + day::INTEGER, -10.00, 'Synthetic',
+               CASE slot WHEN 1 THEN 90.00 ELSE 80.00 END, 'USD', 'tie.csv',
+               'csv', 'synthetic-origin', 'imp-tie', day * 2 + slot,
+               '2026-02-01T00:00:00Z'::TIMESTAMPTZ,
+               '2026-02-01T00:00:00Z'::TIMESTAMPTZ
+        FROM range(30) AS d(day), (VALUES (1), (2)) AS v(slot)
+        ORDER BY slot DESC
+        """
+    )
+    db.execute(
+        """
+        INSERT INTO raw.tabular_accounts (
+            account_id, account_name, source_file, source_type, source_origin,
+            import_id, extracted_at, loaded_at
+        ) VALUES ('tie-acct', 'Synthetic', 'tie.csv', 'csv', 'synthetic-origin',
+                  'imp-tie', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        """
+    )
+    link_raw_accounts(db)
+    with sqlmesh_context(db) as ctx:
+        ctx.plan(auto_apply=True, no_prompts=True)
+
+    assert db.execute(
+        "SELECT balance, COUNT(*) FROM core.fct_balances_daily "
+        "WHERE account_id = 'tie-acct' GROUP BY balance"
+    ).fetchall() == [(Decimal("90.00"), 30)]

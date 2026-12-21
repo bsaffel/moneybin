@@ -83,9 +83,11 @@ OFX_FITID_COLLISION_REPAIRED_TOTAL = Counter(
     "OFX transaction rows disambiguated after sharing a non-unique FITID.",
 )
 
-# Outcomes: "transactions" (routed deterministic), "seed" (Phase 1 fallback),
-# "failed" (extraction error or zero rows), "unsupported" (scanned / image-only
-# PDF with no text layer — needs a vision-capable backend, Req 5).
+# Outcomes: "transactions" (routed deterministic), "seed" (not a statement; its
+# tables were stored), "failed" (extraction error, or not a statement and no
+# tables), "unsupported" (scanned / image-only PDF with no text layer — needs a
+# vision-capable backend, Req 5), "needs_extraction" (a statement MoneyBin could
+# not read, on any surface; smart-import-recovery Req 2).
 PDF_IMPORT_TOTAL = Counter(
     "moneybin_pdf_import_total",
     "PDF imports by outcome and rung.",
@@ -779,6 +781,14 @@ INVESTMENT_SOURCE_CHOICE_ACCOUNTS = Gauge(
     ["investment_source_type"],
 )
 
+RECONCILIATION_UNRECONCILED_ACCOUNTS = Gauge(
+    "moneybin_reconciliation_unreconciled_accounts",
+    "Accounts whose derived figures are unreconciled, by ledger (investment; "
+    "cash reserved for MB-89), refreshed when the investment_source_overlap "
+    "doctor check runs.",
+    ["ledger"],
+)
+
 SECURITY_RESOLUTION_OUTCOMES_TOTAL = Counter(
     "moneybin_security_resolution_outcomes_total",
     "Security-reference resolution outcomes by winning rung: cusip | isin | "
@@ -1047,7 +1057,7 @@ PRICE_RESOLUTION_STATUS_TOTAL = Counter(
     # securities. Recorded per full holdings read, so read it as a ratio between
     # statuses over a window, not as an absolute count of positions.
     "Holdings valuation outcomes by status (valued / carried_forward / "
-    "unpriced / unreconstructable / withheld / source_overlap)",
+    "unpriced / unreconstructable / withheld)",
     ["status"],
 )
 
@@ -1391,6 +1401,7 @@ METRIC_DOMAINS: dict[str, str] = {
     # Investments
     "moneybin_investment_events_recorded": "Investments",
     "moneybin_investment_source_choice_accounts": "Investments",
+    "moneybin_reconciliation_unreconciled_accounts": "Investments",
     "moneybin_security_resolution_outcomes": "Investments",
     # MCP server
     "moneybin_mcp_tool_calls": "MCP server",

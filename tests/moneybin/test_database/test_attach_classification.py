@@ -81,13 +81,16 @@ def test_same_process_attach_conflict_classified_as_lock_error(
         db_path, read_only=True, secret_store=mock_secret_store, no_auto_upgrade=True
     )
     try:
-        with pytest.raises(DatabaseLockError, match="Unique file handle conflict"):
+        with pytest.raises(
+            DatabaseLockError, match="Unique file handle conflict"
+        ) as exc_info:
             Database(
                 db_path,
                 read_only=False,
                 secret_store=mock_secret_store,
                 no_auto_upgrade=True,
             )
+        assert isinstance(exc_info.value.__cause__, duckdb.ResourceInUseException)
     finally:
         held.close()
 

@@ -34,6 +34,7 @@ from typing import Any, Literal
 
 import duckdb
 
+from moneybin import DISTRIBUTION_NAME
 from moneybin.db_lock._types import CheckpointReason, OperationType
 
 # SQLMesh resolves MAX_FORK_WORKERS at import via os.sched_getaffinity, which
@@ -207,6 +208,10 @@ def _seal_connection(conn: duckdb.DuckDBPyConnection, *, writable: bool) -> None
     """
     # SQLMesh duplicate cursors inherit instance defaults, not session SETs.
     conn.execute("SET GLOBAL TimeZone='UTC'")
+    # Optional-table probes must survive catalog errors inside a transaction.
+    conn.execute(
+        "SET default_transaction_invalidation_policy='SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'"
+    )
 
     for stmt in _EXTENSION_LOCKDOWN_SQL:
         conn.execute(stmt)
@@ -558,7 +563,7 @@ def _attach_encrypted(
     """
     try:
         conn.execute(sql)
-    except duckdb.BinderException as e:
+    except (duckdb.BinderException, duckdb.ResourceInUseException) as e:
         scrub_key_material(e, encryption_key)
         if "Unique file handle conflict" not in str(e):
             raise
@@ -721,6 +726,7 @@ class Database:
                 )
                 self._conn.execute(f"USE {_DATABASE_ALIAS}")
                 self._check_temporal_contract(allow_empty=False)
+                self._check_baseline_support()
                 stack.pop_all()
             return
 
@@ -756,6 +762,9 @@ class Database:
                 self._check_temporal_contract(allow_empty=not assume_initialized)
                 == "empty"
             )
+            # Before init_schemas: an unsupported database must stay unmodified.
+            if not fresh_contract:
+                self._check_baseline_support()
 
             if is_new and sys.platform != "win32":
                 try:
@@ -789,7 +798,11 @@ class Database:
                 MigrationRunner,
                 get_current_versions,
                 record_version,
+                stamp_alpha_baseline,
             )
+
+            if fresh_contract:
+                stamp_alpha_baseline(self)
 
             skip_upgrade = no_auto_upgrade
             if skip_upgrade is None:
@@ -804,12 +817,17 @@ class Database:
             # the only trigger — so a DB opened pre-V003 stayed pre-V003
             # forever if the version hadn't moved between releases. Any
             # unapplied migration (or a version mismatch) drives the runner.
-            current_pkg_version = importlib.metadata.version("moneybin")
+            current_pkg_version = importlib.metadata.version(DISTRIBUTION_NAME)
             stored_versions = get_current_versions(self)
             stored_pkg_version = stored_versions.get("moneybin")
             runner = MigrationRunner(self)
             pending = runner.pending()
-            needs_upgrade = bool(pending) or stored_pkg_version != current_pkg_version
+            # pending() hides a failed row with unchanged code; apply_all reports it.
+            needs_upgrade = (
+                bool(pending)
+                or runner.has_failed_rows()
+                or stored_pkg_version != current_pkg_version
+            )
 
             if skip_upgrade:
                 # A never-before-opened database (stored_pkg_version is None)
@@ -946,6 +964,12 @@ class Database:
             )
         return contract
 
+    def _check_baseline_support(self) -> None:
+        """Refuse history the absorbed baseline can't vouch for."""
+        from moneybin.migrations import check_baseline_support
+
+        check_baseline_support(self)
+
     def _check_permissions(self, db_path: Path) -> None:
         """Warn if database file has overly permissive permissions.
 
@@ -987,7 +1011,8 @@ class Database:
                 DuckDBConnectionConfig,
             )
             from sqlmesh.core.console import NoopConsole, set_console
-            from sqlmesh.core.engine_adapter.duckdb import DuckDBEngineAdapter
+
+            from moneybin.sqlmesh_adapter import MoneyBinDuckDBEngineAdapter
         except ImportError:
             logger.debug("sqlmesh not installed, skipping migrate")
             return True
@@ -1001,7 +1026,7 @@ class Database:
         # Note: _data_file_to_adapter is a class-level dict — not thread-safe
         # for concurrent init with the same db_path. Acceptable for single-user.
         adapter_key = str(self._db_path)
-        adapter: DuckDBEngineAdapter | None = None
+        adapter: MoneyBinDuckDBEngineAdapter | None = None
         try:
             conn = self._conn
             if conn is None:
@@ -1012,7 +1037,7 @@ class Database:
             # catalog. Without it, ctx.migrate() below writes _versions/_snapshots
             # to the throwaway memory.sqlmesh.* catalog, which evaporates at
             # process exit — the migration silently no-ops while reporting success.
-            adapter = DuckDBEngineAdapter(
+            adapter = MoneyBinDuckDBEngineAdapter(
                 lambda: conn,
                 default_catalog=_DATABASE_ALIAS,
                 register_comments=True,
@@ -1229,6 +1254,8 @@ class Database:
         try:
             yield view
         finally:
+            # DuckDB 2 requires a finished result before unregistering a view.
+            self.conn.complete()
             self.conn.unregister(view)
 
     @property
@@ -1717,9 +1744,10 @@ def _read_only_ladder_is_behind(db: "Database") -> bool:
         stored_pkg_version = get_current_versions(db).get("moneybin")
         if stored_pkg_version is None:
             return False
-        if stored_pkg_version != importlib.metadata.version("moneybin"):
+        if stored_pkg_version != importlib.metadata.version(DISTRIBUTION_NAME):
             return True
-        return bool(MigrationRunner(db).pending())
+        runner = MigrationRunner(db)
+        return bool(runner.pending()) or runner.has_failed_rows()
     except duckdb.Error:
         return True
 
@@ -1898,7 +1926,8 @@ def sqlmesh_context(
         DuckDBConnectionConfig,
     )
     from sqlmesh.core.console import NoopConsole, set_console
-    from sqlmesh.core.engine_adapter.duckdb import DuckDBEngineAdapter
+
+    from moneybin.sqlmesh_adapter import MoneyBinDuckDBEngineAdapter
 
     # SQLMesh's rich-based TerminalConsole writes plan/progress directly to
     # stdout, bypassing stdlib logging. Swap in NoopConsole so import/transform
@@ -1949,12 +1978,12 @@ def sqlmesh_context(
         )
 
     cache_key = str(db_path)
-    adapter: DuckDBEngineAdapter | None = None
+    adapter: MoneyBinDuckDBEngineAdapter | None = None
     try:
         # _pin_cursor_to_moneybin (module-level) routes SQLMesh's state writes to
         # the persistent moneybin.sqlmesh.* catalog instead of the throwaway
         # memory.sqlmesh.* — see its docstring.
-        adapter = DuckDBEngineAdapter(
+        adapter = MoneyBinDuckDBEngineAdapter(
             lambda: conn,
             default_catalog=_DATABASE_ALIAS,
             register_comments=True,

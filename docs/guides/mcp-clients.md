@@ -1,4 +1,4 @@
-<!-- Last reviewed: 2026-10-07 -->
+<!-- Last reviewed: 2026-11-07 -->
 # Configuring MCP Clients
 
 MoneyBin's MCP server runs over stdio today and connects to any MCP-spec-compliant client. This guide covers the eight clients we test against and the install steps for each. For the protocol-level details (envelope shape, tool catalog, sensitivity tiers), see the [MCP server guide](mcp-server.md).
@@ -73,7 +73,7 @@ Three lines are trimmed from that block: the `args` pair `"--directory"` and the
 
 `command` is the **absolute path** to `uv`, resolved when you run install. That is deliberate: macOS clients launched from the GUI (Claude Desktop, Cursor) do not inherit your shell's `PATH`, so a bare `uv` resolves to nothing and the server dies at launch with an error the client reports as a generic failure. If `uv` isn't on your `PATH` at install time either, the bare name is emitted and the client will tell you it couldn't start.
 
-`args` follows how the running `moneybin` is installed, not the directory you run install from. Code loaded from a source checkout writes `run --directory <checkout>`, anchored at the main checkout when it runs from a linked worktree. An installed package writes `tool run --from moneybin==<version>`, which resolves only once that version is published. Left alone, the server opens the checkout's `.moneybin/` in the first form (`uv run --directory` starts it inside the checkout) and, in the second, `~/.moneybin` — assuming the client starts it outside any MoneyBin checkout. When install resolved a different home — it ran anywhere but that checkout's root directory (a subdirectory such as `src/` resolves `~/.moneybin`), inside another checkout, or with `MONEYBIN_HOME` set — the `env` block pins that home, so the server opens the profile the entry names.
+The entry follows how the running `moneybin` is installed, not the directory you run install from. Code loaded from a source checkout writes `uv run --directory <checkout> moneybin …`, anchored at the main checkout when it runs from a linked worktree. An installed package writes the absolute path of the `moneybin` executable on `PATH` as `command` — for example `/opt/homebrew/bin/moneybin` — and prints that path to stderr; install exits 1 when no `moneybin` is on `PATH`. The entry never fetches MoneyBin from PyPI, and the version it runs changes only when you upgrade that install. Left alone, the server opens the checkout's `.moneybin/` in the first form (`uv run --directory` starts it inside the checkout) and, in the second, `~/.moneybin` — assuming the client starts it outside any MoneyBin checkout. When install resolved a different home — it ran anywhere but that checkout's root directory (a subdirectory such as `src/` resolves `~/.moneybin`), inside another checkout, or with `MONEYBIN_HOME` set — the `env` block pins that home, so the server opens the profile the entry names.
 
 VS Code uses `{"servers": {...}}` with an explicit `"type": "stdio"`. Codex uses TOML under `[mcp_servers.MoneyBin]`, and carries a `startup_timeout_sec = 30` — Codex defaults to 10s, but a cold `uv run` (building the environment on first launch) routinely takes longer, so the very first connection is the one most likely to time out. If `MONEYBIN_HOME` is set when you run install, an `env` block pinning it lands inside the server entry so the client launches the server with the same home directory you used.
 
@@ -153,6 +153,8 @@ These resolve to `claude --mcp-config <profile-config-path>`, attaching MoneyBin
 - **Server lifecycle:** Per-invocation. Each new `make claude-mcp` launches a new MoneyBin server bound to that one session.
 
 Inside a `make claude-mcp` session, the `/mcp` slash command shows MoneyBin's tool list as a quick sanity check.
+
+**Claude's built-in Personal Finance feature does not reach here.** Anthropic's [help article](https://support.claude.com/en/articles/18185620-use-personal-finance-in-claude) states that linked bank accounts cannot be used in Claude Code, scheduled tasks, or Cowork. A `make claude-mcp` session is one way bank data gets into a Claude Code conversation, and the data stays in your profile's encrypted file.
 
 ### Cursor
 
@@ -343,7 +345,7 @@ Both return the standard MoneyBin envelope. `system_status(sections=["overview"]
           },
           "build": {
             "version": "0.1.0",
-            "revision": "692e4edfe0b743f7379a9654f112413e38dd3874"
+            "revision": "6bdd34d18c0feb37f63c9a4f9579ae08c23d5246"
           }
         }
       }
@@ -362,7 +364,7 @@ The CLI reaches the same inventory without a client in the loop:
 
 ```console
 $ uv run moneybin system status --output json
-{"status": "ok", "summary": {"total_count": 2, "returned_count": 2, "has_more": false, "sensitivity": "medium", "display_currency": null}, "data": {"kind": "sections", "sections": [{"kind": "overview", "overview": {"accounts": {"count": 4}, "transactions": {"count": 2886, "date_range": ["2023-01-01", "2025-12-31"], "last_import_at": null}, "matches": {"pending_review": 108}, "account_links": {"pending_review": 0}, "merchant_links": {"pending_review": 0}, "security_links": {"pending_review": 0}, "categorization": {"uncategorized": 413}, "transforms": {"pending": false, "last_apply_at": "2026-10-07T21:01:15.341626", "missing_models": []}, "schema_drift": null, "gsheet": {"total_connections": 0, "by_status": {}, "needs_attention": []}, "database_connections": {"writers": [], "readers": []}, "build": {"version": "0.1.0", "revision": "bf060f4b35af91a7fb1e08d5c681e6ee2aba71e8"}}}, {"kind": "exports", "destinations": [{"name": "local:exports", "kind": "local", "ready": true, "write_capable": true, "reasons": []}]}]}, "actions": []}
+{"status": "ok", "summary": {"total_count": 2, "returned_count": 2, "has_more": false, "sensitivity": "medium", "display_currency": null}, "data": {"kind": "sections", "sections": [{"kind": "overview", "overview": {"accounts": {"count": 4}, "transactions": {"count": 2886, "date_range": ["2023-01-01", "2025-12-31"], "last_import_at": null}, "matches": {"pending_review": 108}, "account_links": {"pending_review": 0}, "merchant_links": {"pending_review": 0}, "security_links": {"pending_review": 0}, "categorization": {"uncategorized": 413}, "transforms": {"pending": false, "last_apply_at": "2026-10-07T21:01:15.341626", "missing_models": []}, "schema_drift": null, "gsheet": {"total_connections": 0, "by_status": {}, "needs_attention": []}, "database_connections": {"writers": [], "readers": []}, "build": {"version": "0.1.0", "revision": "30c0ef0ae1ec927f387a18312c58ba1062a5433a"}}}, {"kind": "exports", "destinations": [{"name": "local:exports", "kind": "local", "ready": true, "write_capable": true, "reasons": []}]}]}, "actions": []}
 ```
 
 That is the `data` and `summary` of `system_status(sections=["overview", "exports"])`: the overview section above, then the exports section. Export destinations carry names you chose, which is why `sensitivity` is `medium` here and `low` for the overview alone. Only `actions` differ between the two surfaces: MCP fills them with tool calls, and the CLI leaves them empty. The MCP tool's default call, with no `sections`, adds the `doctor` and `categorization` sections; on the CLI those are separate commands, `moneybin system doctor` and `moneybin transactions categorize stats`. `moneybin accounts list --output json` is the CLI side of `accounts`; the [CLI reference](cli-reference.md) has the full command list.

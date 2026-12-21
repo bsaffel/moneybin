@@ -38,6 +38,8 @@ from moneybin.metrics.registry import (
 from moneybin.services.account_resolution_types import AccountProposalDict
 from moneybin.services.import_service import (
     ImportService,
+    PDFNeedsExtractionError,
+    PDFNoTablesError,
     channel_honors_account_name,
     honors_account_name,
     rekey_bare_proposals_for_path,
@@ -535,11 +537,9 @@ class InboxService:
         # layouts to the recoverable pending bucket.
         #
         # PDF is the exception: the bridge needs a *live* agent to actively
-        # extract the document, which a background drain doesn't have. So a
-        # bridge-eligible PDF here keeps the Phase 2a seed fallback
-        # (actor_kind=human) rather than escalating to a pending bucket nothing
-        # can fulfill. Routing inbox-discovered bridge PDFs to failed/ with a
-        # "needs extraction" sidecar (Req 18) is deferred follow-up work.
+        # extract the document, which a background drain doesn't have. So PDFs
+        # stay actor_kind=human, and unattended=True below sends a
+        # bridge-eligible one to failed/ with a needs-extraction sidecar.
         actor_kind: Literal["human", "agent"] = (
             "human" if src.suffix.lower() == ".pdf" else "agent"
         )
@@ -570,6 +570,7 @@ class InboxService:
                 refresh=False,
                 account_name=hint,
                 actor_kind=actor_kind,
+                unattended=True,
             )
         except ImportConfirmationRequiredError as e:
             self._handle_pending(
@@ -641,6 +642,11 @@ class InboxService:
         error_class = type(error).__name__
         message = str(error)[:_SIDECAR_MESSAGE_MAX]
         suggestion = self._suggestion_for(error_code, error)
+        extra: dict[str, object] = (
+            {"route_reason": error.reason}
+            if isinstance(error, PDFNeedsExtractionError)
+            else {}
+        )
         log_line = f"Inbox import failed: {rel_filename} → {error_code} ({error_class})"
 
         def _base_entry() -> dict[str, object]:
@@ -650,6 +656,7 @@ class InboxService:
                 "stage": stage,
                 "error_class": error_class,
                 "message": message,
+                **extra,
             }
             if suggestion is not None:
                 entry["suggestion"] = suggestion
@@ -680,6 +687,7 @@ class InboxService:
             stage=stage,
             message=message,
             suggestion=suggestion,
+            extra=extra,
         )
         entry = _base_entry()
         entry["moved_to"] = str(moved.relative_to(self.root))
@@ -762,6 +770,7 @@ class InboxService:
         sign_prior_convention: str | None = None
         sign_evidence: list[str] = []
         sign_sample_rows: list[dict[str, str]] = []
+        sign_row_counts: tuple[int | None, int | None] = (None, None)
         if isinstance(outcome_obj.proposed, ProposedMapping):
             proposed_mapping = dict(outcome_obj.proposed.field_mapping)
             unmapped_columns = list(outcome_obj.proposed.unmapped_columns)
@@ -770,6 +779,10 @@ class InboxService:
             sign_prior_convention = outcome_obj.proposed.prior_sign_convention
             sign_evidence = list(outcome_obj.proposed.evidence)
             sign_sample_rows = [dict(r) for r in outcome_obj.proposed.sample_rows]
+            sign_row_counts = (
+                outcome_obj.proposed.positive_row_count,
+                outcome_obj.proposed.negative_row_count,
+            )
 
         # move_to_outcome may have appended a collision suffix, changing the stem
         # after the proposal's bare content-key was built from the original name.
@@ -811,6 +824,8 @@ class InboxService:
             sign_prior_convention=sign_prior_convention,
             sign_evidence=sign_evidence,
             sign_sample_rows=sign_sample_rows,
+            sign_positive_row_count=sign_row_counts[0],
+            sign_negative_row_count=sign_row_counts[1],
             error_message=outcome_obj.error_message,
             header_position_ambiguous_rows=disputed_fields,
         )
@@ -841,6 +856,11 @@ class InboxService:
     @staticmethod
     def _classify_error(error: Exception) -> tuple[str, str]:
         """Map an exception to (error_code, stage)."""
+        # The PDF errors first: no generic branch below may claim them.
+        if isinstance(error, PDFNeedsExtractionError):
+            return ("needs_extraction", "extract")
+        if isinstance(error, PDFNoTablesError):
+            return (error.code, "extract")
         if isinstance(error, FileNotFoundError):
             return ("file_not_found", "open_file")
         if isinstance(error, PermissionError):
@@ -863,8 +883,8 @@ class InboxService:
     def _suggestion_for(error_code: str, error: Exception) -> str | None:
         """User-facing hint for known error codes.
 
-        Permission failures are the one code whose fix depends on the
-        exception, not just the code: a mode denial (EACCES) clears with
+        Permission and PDF failures are the codes whose fix depends on the
+        exception, not just the code. A mode denial (EACCES) clears with
         chmod/chown, while a macOS privacy denial (EPERM under a protected
         root) never does. Delegating to ``permission_advice`` keeps the sidecar
         from confidently prescribing chmod for a denial chmod cannot fix.
@@ -873,6 +893,9 @@ class InboxService:
         silently get no permission suggestion at all rather than a wrong one,
         and that regression would be invisible in the sidecar.
         """
+        if isinstance(error, PDFNeedsExtractionError | PDFNoTablesError):
+            # The error knows whether AI help could read this file.
+            return error.hint
         if error_code == "permission_error" and isinstance(error, PermissionError):
             # None, not cwd: cwd is not the path that failed, and guessing from
             # it could aim Full-Disk-Access advice at an unrelated EPERM.
@@ -935,6 +958,8 @@ class InboxService:
         sign_prior_convention: str | None = None,
         sign_evidence: list[str] | None = None,
         sign_sample_rows: list[dict[str, str]] | None = None,
+        sign_positive_row_count: int | None = None,
+        sign_negative_row_count: int | None = None,
         error_message: str = "",
         header_position_ambiguous_rows: list[dict[str, str]] | None = None,
     ) -> Path:
@@ -972,7 +997,8 @@ class InboxService:
         (``import files <path> --confirm`` if it IS a card / ``--sign
         negative_is_expense`` if it is NOT) and carries the matched-disclosure
         evidence (``sign_evidence``) plus the printed-vs-recorded rows
-        (``sign_sample_rows``) so the flip is visible before anyone ratifies it.
+        (``sign_sample_rows``, with the statement's per-polarity row counts) so
+        the flip is visible before anyone ratifies it.
         Mirrors the MCP ``_sign_confirm_actions`` treatment.
         """
         from moneybin.privacy.payloads.imports import (
@@ -1005,6 +1031,8 @@ class InboxService:
                 "sign_prior_convention": sign_prior_convention,
                 "sign_evidence": list(sign_evidence or []),
                 "sign_sample_rows": [dict(r) for r in (sign_sample_rows or [])],
+                "sign_positive_row_count": sign_positive_row_count,
+                "sign_negative_row_count": sign_negative_row_count,
                 "actions": _sign_sidecar_actions(
                     moved_path,
                     proposed_sign=sign_convention,

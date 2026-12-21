@@ -9,6 +9,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from typing import Any, Literal, cast
 
+import duckdb
 from sqlglot import exp
 
 from moneybin.audits import recipes as recipe_registry
@@ -25,6 +26,7 @@ from moneybin.investments.source_overlap import (
     investment_source_choice_counts,
     investment_source_overlap,
     stale_source_choice_accounts,
+    unreconciled_investment_accounts,
 )
 from moneybin.metrics.registry import (
     DUPLICATE_ACCOUNT_PAIRS,
@@ -34,12 +36,17 @@ from moneybin.metrics.registry import (
     NET_WORTH_UNANCHORED_ACCOUNTS,
     NET_WORTH_UNPRICED_DATES,
     PROFILE_CURRENCIES,
+    RECONCILIATION_UNRECONCILED_ACCOUNTS,
     UNKNOWN_CURRENCY_ROWS,
 )
 from moneybin.services.account_resolution_types import is_reserved_account_name
 from moneybin.services.account_service import INCLUDE_DECISION_MARKER
 from moneybin.services.categorization import CategorizationService
 from moneybin.services.profile_settings_service import ProfileSettingsService
+from moneybin.services.withheld_accounts import (
+    withheld_accounts,
+    withheld_recovery_actions,
+)
 from moneybin.sqlmesh_registry import model_presence
 from moneybin.staleness import (
     SECURITY_TYPE_STALENESS_DAYS,
@@ -199,9 +206,10 @@ def _publishable_account_id(account_id: str) -> str:
     Two separate problems, one helper, because both are properties of the same
     untrusted value and splitting them invites fixing one surface only:
 
-    1. **Disclosure.** An unresolved account's ``account_id`` is its
-       source-native key (a real OFX ``<ACCTID>``), so digit runs are masked
-       by ``mask_embedded_account_number``.
+    1. **Disclosure.** In a profile not refreshed since staging began requiring
+       an account link, an ``account_id`` can be a source-native key (a real OFX
+       ``<ACCTID>``), so digit runs are masked by
+       ``mask_embedded_account_number``.
     2. **Injection.** That key is imported-file content, and it is interpolated
        into a backtick-quoted ``moneybin accounts links run`` suggestion that
        reaches CLI stdout and the MCP response verbatim. A backtick would close
@@ -527,6 +535,45 @@ class InvariantResult:
     recovery_actions: list[RecoveryAction] | None = None
 
 
+def _passed(name: str) -> InvariantResult:
+    """The one shape a passing check returns."""
+    return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+
+
+def _query_failed(name: str, subject: str, exc: Exception) -> InvariantResult:
+    """Skip a check whose relation is absent; warn when its query broke.
+
+    Only a missing table or view (``duckdb.CatalogException``) is the expected
+    pre-first-transform state. Anything else means the check did not run, which
+    must not read as "skipped" — but it is ``warn``, not ``fail``: a profile
+    upgraded but not yet refreshed has old views lacking new columns, which
+    raises the same ``BinderException`` a renamed column does, and a lock or
+    I/O error is transient. Neither may exit doctor non-zero. The engine's
+    message is never logged, at any level: it can quote row values.
+    """
+    logger.debug(
+        f"{name}: {subject} query raised {type(exc).__name__} at "
+        f"{exception_origin(exc.__cause__ or exc)}"
+    )
+    if isinstance(exc, duckdb.CatalogException):
+        return InvariantResult(
+            name=name,
+            status="skipped",
+            detail=f"{subject} unavailable",
+            affected_ids=[],
+        )
+    return InvariantResult(
+        name=name,
+        status="warn",
+        detail=(
+            f"{subject} check could not run ({type(exc).__name__}); run "
+            "`moneybin refresh` first — if this warning persists after a "
+            "refresh, the check itself is broken and should be reported"
+        ),
+        affected_ids=[],
+    )
+
+
 @dataclass(frozen=True)
 class DoctorReport:
     """Aggregated result of all pipeline invariant checks."""
@@ -616,6 +663,7 @@ class DoctorService:
             *app_integrity,
             orphan_app_state,
             archive_intent,
+            self._run_withheld_accounts(),
             self._run_sync_completeness(),
             self._run_sync_health(),
             self._run_net_worth_unanchored_accounts(),
@@ -624,6 +672,23 @@ class DoctorService:
         ]
         invariants = [self._apply_recipe(r) for r in raw_invariants]
         return DoctorReport(invariants=invariants, transaction_count=transaction_count)
+
+    def _run_withheld_accounts(self) -> InvariantResult:
+        """Warn when imported accounts are left out because nothing links them."""
+        name = "withheld_accounts"
+        try:
+            held = withheld_accounts(self._db)
+        except duckdb.Error as exc:
+            return _query_failed(name, "imported account links", exc)
+        if not held:
+            return _passed(name)
+        return InvariantResult(
+            name=name,
+            status="warn",
+            detail=held.summary,
+            affected_ids=[],
+            recovery_actions=withheld_recovery_actions(held),
+        )
 
     def _run_sync_completeness(self) -> InvariantResult:
         from moneybin.services.sync_completeness import SyncCompletenessService
@@ -843,7 +908,7 @@ class DoctorService:
                     )
                 ],
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _apply_recipe(self, result: InvariantResult) -> InvariantResult:
         """Populate ``recovery_actions`` from the recipe registry, if a recipe exists.
@@ -869,10 +934,10 @@ class DoctorService:
             )
         except (
             Exception
-        ):  # per-invariant isolation; one recipe must not abort the report
+        ) as e:  # per-invariant isolation; one recipe must not abort the report
             logger.warning(
-                f"Recipe for {result.name!r} raised; leaving recovery_actions=None",
-                exc_info=True,
+                f"Recipe for {result.name!r} raised; leaving recovery_actions=None: "
+                f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
             )
             return result
         # `replace()` (not constructor) so a future field on `InvariantResult`
@@ -900,6 +965,7 @@ class DoctorService:
         except (
             Exception
         ) as e:  # per-invariant isolation; an unreadable catalog is not a fresh profile
+            # DEPRECATED: doctor-skip-on-any-exception
             return InvariantResult(
                 name="transform_model_presence",
                 status="skipped",
@@ -1205,12 +1271,7 @@ class DoctorService:
                 [*sample_params, table_ref.schema, table_ref.name],
             ).fetchall()
         except Exception as e:  # table may not exist before first write
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"coverage check unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "coverage check", e)
         if rows:
             affected = [str(r[0]) for r in rows]
             return InvariantResult(
@@ -1222,7 +1283,7 @@ class DoctorService:
                 ),
                 affected_ids=affected,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_user_categories_uniqueness(self) -> InvariantResult:
         """Flag duplicate ``(category, subcategory)`` rows in ``app.user_categories``.
@@ -1244,12 +1305,7 @@ class DoctorService:
                 """  # TableRef constant, no user input
             ).fetchall()
         except Exception as e:  # table may not exist before first write
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"uniqueness check unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "uniqueness check", e)
         if rows:
             # `is not None` (not truthiness): DuckDB groups NULL and "" as
             # distinct collision sets, so render them distinctly in the detail.
@@ -1265,7 +1321,7 @@ class DoctorService:
                 detail=f"duplicate (category, subcategory): {', '.join(labels)}",
                 affected_ids=affected,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_user_merchants_orphans(self) -> InvariantResult:
         """Warn on merchants with no categorization references (warn-only by design).
@@ -1293,12 +1349,7 @@ class DoctorService:
                 [settings.audit_coverage_lookback_days],
             ).fetchall()
         except Exception as e:  # table may not exist before first write
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"orphan check unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "orphan check", e)
         if rows:
             affected = [str(r[0]) for r in rows]
             return InvariantResult(
@@ -1307,7 +1358,7 @@ class DoctorService:
                 detail=f"{len(affected)} merchant(s) referenced by no categorization",
                 affected_ids=affected,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_orphan_app_state(self) -> InvariantResult:
         """Flag orphan ``app.transaction_notes`` / ``app.transaction_tags`` rows.
@@ -1373,12 +1424,15 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # per-invariant isolation; one audit's failure must not abort the whole DoctorReport
-            # Matches every other ``_run_*`` method in this file: any failure
-            # (missing core.fct_transactions on first run, app-table column
-            # drift, lock contention) returns ``skipped`` so the rest of the
-            # report survives. exc_info on the debug log keeps real faults
-            # diagnosable for operators tailing logs.
-            logger.debug(f"orphan_app_state skipped: {e}", exc_info=True)
+            # DEPRECATED: doctor-skip-on-any-exception
+            # Every check returns a result and the report always continues. The
+            # difference: checks routed through ``_query_failed`` skip only on a
+            # missing relation and warn otherwise; this one skips on any
+            # failure. The type and origin keep real faults diagnosable.
+            logger.debug(
+                f"orphan_app_state skipped: {type(e).__name__} at "
+                f"{exception_origin(e.__cause__ or e)}"
+            )
             return InvariantResult(
                 name=name,
                 status="skipped",
@@ -1399,7 +1453,7 @@ class DoctorService:
                 ),
                 affected_ids=affected,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_account_archive_intent_ambiguous(self) -> InvariantResult:
         """Accounts excluded from net worth by the retired archive cascade, maybe.
@@ -1487,12 +1541,7 @@ class DoctorService:
                 [f"$.{INCLUDE_DECISION_MARKER}"],
             ).fetchall()
         except Exception as e:  # table may not exist before first write
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"account settings or audit log unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "account settings or audit log", e)
         if rows:
             return InvariantResult(
                 name=name,
@@ -1505,7 +1554,7 @@ class DoctorService:
                 ),
                 affected_ids=_masked_account_affected_ids(str(r[0]) for r in rows),
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _unchosen_plaid_filter(self, *, keep_split_rejects: bool = False) -> str:
         """Predicate dropping staging rows (alias ``s``) in a non-Plaid account.
@@ -1554,12 +1603,7 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # view absent before first transform
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"staging view unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "staging view", e)
         if rows:
             reasons = sorted({str(r[1]) for r in rows})
             return InvariantResult(
@@ -1574,14 +1618,14 @@ class DoctorService:
                 ),
                 affected_ids=[str(r[0]) for r in rows],
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_opening_lot_review(self) -> InvariantResult:
         """Positions the opening-lot bootstrap refused to synthesize.
 
-        Covers short/non-positive quantity, NULL basis, and
-        ``sold_out_prewindow`` gaps the bootstrap declined to reconstruct
-        rather than guess (``prep.stg_plaid__opening_lot_review``).
+        A known zero alone is a closed position. Short lots, negative or
+        unknown quantities, splits, and unreconciled share activity require
+        review, including disposals with no holdings snapshot for the position.
         ``security_id`` falls back to ``source_security_key`` (the same
         fallback ``_run_investment_unreported_holdings`` uses) — an unbound
         security is exactly the kind of gap this check exists to surface, and
@@ -1603,25 +1647,21 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # view absent before first transform
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"bootstrap review view unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "bootstrap review view", e)
         if rows:
             return InvariantResult(
                 name=name,
                 status="warn",
                 detail=(
                     f"{len(rows)} position(s) not bootstrapped "
-                    "(short/split/negative-gap) — held basis may be missing; "
-                    "treat cost basis for these (account, security) pairs as "
-                    "incomplete until you can supply the opening lot manually"
+                    "due to a short lot, negative or unknown quantity, split, "
+                    "or unreconciled share activity. Check the affected "
+                    "positions and disposals against your broker records "
+                    "before relying on their cost basis."
                 ),
                 affected_ids=[f"{r[0]}:{r[1]} ({r[2]})" for r in rows],
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_investment_unmodeled_legs(self) -> InvariantResult:
         """Legs recorded in the ledger but stripped of lot-affecting quantity.
@@ -1665,12 +1705,7 @@ class DoctorService:
                 """  # TableRef constant
             ).fetchall()
         except Exception as e:  # core view absent before first transform
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"ledger unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "ledger", e)
         if rows:
             return InvariantResult(
                 name=name,
@@ -1688,7 +1723,7 @@ class DoctorService:
                 ),
                 affected_ids=[str(r[0]) for r in rows],
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_holdings_snapshot_divergence(self) -> InvariantResult:
         """Engine-derived held lots diverging from the broker's newest snapshot.
@@ -1730,12 +1765,7 @@ class DoctorService:
                 """  # TableRef constant
             ).fetchall()
         except Exception as e:  # view absent before first transform
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"dim_holdings unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "dim_holdings", e)
         if rows:
             return InvariantResult(
                 name=name,
@@ -1749,7 +1779,7 @@ class DoctorService:
                 ),
                 affected_ids=[f"{r[0]}:{r[1]}" for r in rows],
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_investment_source_overlap(self) -> InvariantResult:
         """Detect transaction or holdings overlap before any transform runs.
@@ -1764,12 +1794,7 @@ class DoctorService:
         try:
             accounts = investment_source_overlap(self._db)
         except Exception as e:  # raw tables absent on fresh DBs
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"raw tables unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "raw tables", e)
         stale_error: Exception | None = None
         try:
             stale = stale_source_choice_accounts(self._db)
@@ -1782,6 +1807,12 @@ class DoctorService:
                 ).set(count)
         except Exception:  # telemetry never fails a check
             logger.warning("! Could not refresh the investment source choice gauge")
+        try:
+            RECONCILIATION_UNRECONCILED_ACCOUNTS.labels(ledger="investment").set(
+                unreconciled_investment_accounts(self._db)
+            )
+        except Exception:  # telemetry never fails a check
+            logger.warning("! Could not refresh the reconciliation gauge")
         if accounts or stale:
             parts: list[str] = []
             if accounts:
@@ -1789,10 +1820,11 @@ class DoctorService:
                 parts.append(
                     f"{len(accounts)} account{'s' if many else ''} "
                     f"{'have' if many else 'has'} investment history from two "
-                    "sources (recorded and synced). Lots and gains double-count "
-                    "and holdings are withheld until you choose which history "
-                    "each account keeps: moneybin accounts set <account> "
-                    "--investment-source-type manual|plaid. Choosing deletes "
+                    "sources (recorded and synced). "
+                    f"{'Their' if many else 'Its'} holdings, lots and gains "
+                    "double-count and are marked unreconciled until you choose "
+                    "which history each account keeps: moneybin accounts set "
+                    "<account> --investment-source-type manual|plaid. Choosing deletes "
                     "nothing, and clearing the setting brings both back"
                 )
             if stale:
@@ -1810,13 +1842,14 @@ class DoctorService:
                 affected_ids=_masked_account_affected_ids([*accounts, *stale]),
             )
         if stale_error is not None:  # don't pass blind on an unread ledger
+            # DEPRECATED: doctor-skip-on-any-exception
             return InvariantResult(
                 name=name,
                 status="skipped",
                 detail=f"investment ledger unavailable: {stale_error}",
                 affected_ids=[],
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_investment_unresolved_securities(self) -> InvariantResult:
         """Flag unresolved source securities before complete-binding projection.
@@ -1852,6 +1885,7 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # comparison view absent before first transform
+            # DEPRECATED: doctor-skip-on-any-exception
             return InvariantResult(
                 name=name,
                 status="skipped",
@@ -1872,7 +1906,7 @@ class DoctorService:
                 ),
                 affected_ids=[str(r[0]) for r in rows],
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_investment_conflicting_security_refs(self) -> InvariantResult:
         """One provider security, bound to two different canonical securities.
@@ -1931,12 +1965,7 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # raw/app tables absent before first sync
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"security links unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "security links", e)
         if rows:
             return InvariantResult(
                 name=name,
@@ -1950,7 +1979,7 @@ class DoctorService:
                 ),
                 affected_ids=[str(r[0]) for r in rows],
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_investment_unreported_holdings(self) -> InvariantResult:
         """Broker-reported positions with no matching ``core.dim_holdings`` row.
@@ -1966,11 +1995,10 @@ class DoctorService:
         place this direction is visible — scoped to each item's newest
         snapshot (mirrors ``dim_holdings.sql``'s own scoping) so a position
         the broker has since stopped reporting (sold, disconnected) is not
-        flagged as a live gap. ``h.quantity > 0`` excludes a broker row
-        reporting a CLOSED position (quantity 0 or NULL, both allowed by the
-        raw DDL) — the same "holds nothing" case
-        ``is_short_or_nonpositive`` already treats as expected data upstream
-        (the opening-lot bootstrap), not a secretly-held position.
+        flagged as a live gap. A known zero alone is a closed position.
+        This check requires positive evidence of shares held. Opening-lot
+        review handles unknown quantities, shorts, splits, and unreconciled
+        share activity at the first snapshot.
         """
         name = "investment_unreported_holdings"
         try:
@@ -1991,12 +2019,7 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # staging/core view absent before first transform
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"holdings staging/core view unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "holdings staging/core view", e)
         if rows:
             return InvariantResult(
                 name=name,
@@ -2013,7 +2036,7 @@ class DoctorService:
                 ),
                 affected_ids=[f"{r[0]}:{r[1]}" for r in rows],
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_investment_phantom_holdings(self) -> InvariantResult:
         """Open lots the broker once reported but its newest snapshot no longer does.
@@ -2064,12 +2087,7 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # staging/core view absent before first transform
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"holdings staging/core view unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "holdings staging/core view", e)
         if rows:
             return InvariantResult(
                 name=name,
@@ -2086,7 +2104,7 @@ class DoctorService:
                 ),
                 affected_ids=[f"{r[0]}:{r[1]}" for r in rows],
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_investment_price_disagreement(self) -> InvariantResult:
         """Two provider feeds holding materially different closes for one security-date.
@@ -2144,12 +2162,7 @@ class DoctorService:
                 [tolerance],
             ).fetchall()
         except Exception as e:  # staging view absent before first transform
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"price staging view unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "price staging view", e)
         if rows:
             pct = get_settings().investments.price_disagreement_tolerance_pct
             return InvariantResult(
@@ -2172,7 +2185,7 @@ class DoctorService:
                 ),
                 affected_ids=[str(r[0]) for r in rows],
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_investment_unpriced_holdings(self) -> InvariantResult:
         """Open positions carrying no usable price on the current valuation date.
@@ -2182,12 +2195,12 @@ class DoctorService:
         place users go to ask "is anything wrong with my data?". A position whose
         feed key never bound simply reads blank forever.
 
-        Scoped to ``unpriced`` alone. ``withheld`` and ``source_overlap`` also
-        publish no value, but their remedies are reconciling a share count and
-        removing one of two source ledgers — not adding a price source — and
-        routing either here would send the user to fix something that was never
-        broken. ``carried_forward`` has a usable price whose age the staleness
-        surface carries.
+        Scoped to ``unpriced`` alone. ``withheld`` also publishes no value, but
+        its remedy is reconciling a share count — not adding a price source —
+        and routing it here would send the user to fix something that was never
+        broken. Mixed-source accounts publish a priced figure marked
+        unreconciled. ``carried_forward`` has a usable price whose age the
+        staleness surface carries.
 
         Reported per security rather than per position: the remedy — bind a feed
         key or record a mark — applies to the security, so one holding in three
@@ -2204,12 +2217,7 @@ class DoctorService:
                 """  # TableRef constant, no user input
             ).fetchall()
         except Exception as e:  # core view absent before first transform
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"holdings view unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "holdings view", e)
         if rows:
             return InvariantResult(
                 name=name,
@@ -2225,7 +2233,7 @@ class DoctorService:
                 ),
                 affected_ids=[str(r[0]) for r in rows],
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_investment_stale_prices(self) -> InvariantResult:
         """Positions valued from a close older than its security type allows.
@@ -2239,10 +2247,9 @@ class DoctorService:
         so that reporting an age is not mistaken for judging one.
 
         Scoped to ``carried_forward``. ``valued`` means the close is dated today
-        and can never be stale; ``unpriced``, ``withheld`` and ``source_overlap``
-        publish no value, and their remedies — a price source, a reconciled
-        share count, one fewer source ledger — are owned
-        by their own checks.
+        and can never be stale; ``unpriced`` and ``withheld`` publish no
+        value, and their remedies — a price source, a reconciled share count —
+        are owned by their own checks.
 
         The threshold resolves per security type rather than globally: markets
         close ~114 days a year, so an equity threshold tight enough to catch a
@@ -2270,12 +2277,7 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # core views absent before first transform
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"holdings view unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "holdings view", e)
         stale = [
             str(security_id)
             for security_id, security_type, days in rows
@@ -2303,7 +2305,7 @@ class DoctorService:
                 ),
                 affected_ids=stale,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_investment_unmapped_price_source(self) -> InvariantResult:
         """Price rows whose ``source_type`` the staging view cannot resolve.
@@ -2357,12 +2359,7 @@ class DoctorService:
                 """  # TableRef constants + fixed view name, no user input
             ).fetchall()
         except Exception as e:  # staging view absent before first transform
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"price staging view unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "price staging view", e)
         if rows:
             return InvariantResult(
                 name=name,
@@ -2378,7 +2375,7 @@ class DoctorService:
                 ),
                 affected_ids=[str(r[0]) for r in rows],
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_net_worth_unanchored_accounts(self) -> InvariantResult:
         """Accounts in net worth holding value with no balance observation.
@@ -2406,12 +2403,7 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # spine absent before first transform
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"balance spine unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "balance spine", e)
         unanchored = [str(r[0]) for r in rows]
         NET_WORTH_UNANCHORED_ACCOUNTS.set(len(unanchored))
         if unanchored:
@@ -2429,7 +2421,7 @@ class DoctorService:
                 ),
                 affected_ids=_masked_account_affected_ids(unanchored),
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_proposed_rules_rule_fk(self) -> InvariantResult:
         """Flag ``proposed_rules.rule_id`` that doesn't resolve in ``categorization_rules``.
@@ -2454,12 +2446,7 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # table may not exist before first write
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"FK check unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "FK check", e)
         if rows:
             affected = [str(r[0]) for r in rows]
             return InvariantResult(
@@ -2471,7 +2458,7 @@ class DoctorService:
                 ),
                 affected_ids=affected,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_transaction_categories_fk(self) -> InvariantResult:
         """Flag ``transaction_categories`` rows with no ``core.fct_transactions`` row.
@@ -2501,12 +2488,7 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # core.fct_transactions may not exist yet
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"FK check unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "FK check", e)
         if rows:
             affected = [str(r[0]) for r in rows]
             return InvariantResult(
@@ -2518,7 +2500,7 @@ class DoctorService:
                 ),
                 affected_ids=affected,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_transaction_splits_fk(self) -> InvariantResult:
         """Flag ``transaction_splits`` rows with no ``core.fct_transactions`` row.
@@ -2549,12 +2531,7 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # core.fct_transactions may not exist yet
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"FK check unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "FK check", e)
         if rows:
             affected = [str(r[0]) for r in rows]
             return InvariantResult(
@@ -2566,7 +2543,7 @@ class DoctorService:
                 ),
                 affected_ids=affected,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_match_decisions_account_fk(self) -> InvariantResult:
         """Flag ``match_decisions`` whose account references are absent from ``dim_accounts``.
@@ -2599,12 +2576,7 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # core.dim_accounts may not exist yet
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"FK check unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "FK check", e)
         if rows:
             affected = [str(r[0]) for r in rows]
             return InvariantResult(
@@ -2616,7 +2588,7 @@ class DoctorService:
                 ),
                 affected_ids=affected,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_account_settings_account_fk(self) -> InvariantResult:
         """Flag ``account_settings.account_id`` with no ``core.dim_accounts`` row.
@@ -2640,12 +2612,7 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # core.dim_accounts may not exist yet
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"FK check unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "FK check", e)
         if rows:
             affected = [str(r[0]) for r in rows]
             return InvariantResult(
@@ -2657,7 +2624,7 @@ class DoctorService:
                 ),
                 affected_ids=affected,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_account_settings_reserved_display_name(self) -> InvariantResult:
         """Flag ``account_settings.display_name`` rows folding onto the reserved label.
@@ -2686,12 +2653,7 @@ class DoctorService:
                 """  # TableRef constant, no user input
             ).fetchall()
         except Exception as e:  # table may not exist before first write
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"reserved-label check unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "reserved-label check", e)
         affected = [
             str(account_id)
             for account_id, display_name in rows
@@ -2711,7 +2673,7 @@ class DoctorService:
                 ),
                 affected_ids=affected,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_dim_accounts_reserved_display_name(self) -> InvariantResult:
         """Flag source-authored ``dim_accounts`` labels folding onto the reserved label.
@@ -2816,12 +2778,7 @@ class DoctorService:
                 [UNNAMED_ACCOUNT_LABEL],
             ).fetchall()
         except Exception as e:  # prep may not be built yet
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"reserved-label check unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "reserved-label check", e)
         # `dim_accounts.sql`'s account_label arm only promotes a folded label
         # bare when no last four is derivable for the account (`LENGTH(...) >=
         # 4`, mirrored above for all three sources -- tabular, plaid, ofx --
@@ -2834,12 +2791,9 @@ class DoctorService:
         # last four clears a tabular/plaid row's folded label on the same
         # account -- the ordinary shape of an `accounts links run` merge.
         #
-        # `account_id` is `COALESCE(links.account_id, a.account_id)` (mirrored
-        # in all three staging models) -- an unresolved account's source-native
-        # key, per .claude/rules/identifiers.md. Masked unconditionally before
-        # it leaves this method, the same way every other surface treats that
-        # field: never conditioned on what a particular value happens to look
-        # like.
+        # `account_id` is canonical (staging withholds an unlinked account).
+        # Still masked before it leaves this method: a profile not refreshed
+        # since staging stopped falling back holds source-native keys here.
         affected = [
             mask_embedded_account_number(str(account_id))
             for account_id, account_label, has_last_four in rows
@@ -2859,7 +2813,7 @@ class DoctorService:
                 ),
                 affected_ids=affected,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_balance_assertions_account_fk(self) -> InvariantResult:
         """Flag ``balance_assertions.account_id`` with no ``core.dim_accounts`` row.
@@ -2881,12 +2835,7 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # core.dim_accounts may not exist yet
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"FK check unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "FK check", e)
         if rows:
             affected = [str(r[0]) for r in rows]
             return InvariantResult(
@@ -2898,7 +2847,7 @@ class DoctorService:
                 ),
                 affected_ids=affected,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_budgets_category_fk(self) -> InvariantResult:
         """Flag ``budgets.category_id`` that doesn't resolve in ``core.dim_categories``.
@@ -2922,12 +2871,7 @@ class DoctorService:
                 """  # TableRef constants, no user input
             ).fetchall()
         except Exception as e:  # core.dim_categories may not exist yet
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"FK check unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "FK check", e)
         if rows:
             affected = [str(r[0]) for r in rows]
             return InvariantResult(
@@ -2939,7 +2883,7 @@ class DoctorService:
                 ),
                 affected_ids=affected,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_pdf_formats_recipe_validity(self) -> InvariantResult:
         """Flag ``app.pdf_formats.extraction_recipe`` rows that fail Recipe schema.
@@ -2947,8 +2891,8 @@ class DoctorService:
         Every stored recipe is replayed by the deterministic executor on later
         imports, so a row whose JSON no longer round-trips through
         ``Recipe.model_validate`` is a silent landmine — it survives until the
-        next matching fingerprint arrives, then the replay raises and the file
-        falls back to the seed path. Surfacing it at doctor time lets an operator
+        next matching fingerprint arrives, then the replay raises and the statement
+        fails to import. Surfacing it at doctor time lets an operator
         either re-derive (delete + replay first contact) or restore from
         ``app.audit_log`` undo before the next import.
         """
@@ -2962,12 +2906,7 @@ class DoctorService:
                 """  # TableRef constant, no user input
             ).fetchall()
         except Exception as e:  # table may not exist before first write
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"recipe validity check unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "recipe validity check", e)
         if not rows:
             return InvariantResult(
                 name=name, status="pass", detail=None, affected_ids=[]
@@ -2994,7 +2933,7 @@ class DoctorService:
                 ),
                 affected_ids=bad,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_pdf_formats_bounds(self) -> InvariantResult:
         """Flag ``app.pdf_formats`` rows that violate numeric/temporal bounds.
@@ -3024,12 +2963,7 @@ class DoctorService:
                 """  # TableRef constant, no user input
             ).fetchall()
         except Exception as e:  # table may not exist before first write
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"bounds check unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "bounds check", e)
         if rows:
             affected = [str(r[0]) for r in rows]
             return InvariantResult(
@@ -3041,7 +2975,7 @@ class DoctorService:
                 ),
                 affected_ids=affected,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_pdf_formats_fingerprint_shape(self) -> InvariantResult:
         """Flag ``app.pdf_formats.layout_fingerprint`` rows that can never match.
@@ -3072,12 +3006,7 @@ class DoctorService:
                 """  # TableRef constant, no user input
             ).fetchall()
         except Exception as e:  # table may not exist before first write
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"fingerprint shape check unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "fingerprint shape check", e)
         bad = [str(name_) for name_, raw in rows if not _is_live_fingerprint(raw)]
         if bad:
             return InvariantResult(
@@ -3090,7 +3019,7 @@ class DoctorService:
                 ),
                 affected_ids=bad,
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _get_transaction_count(self) -> int:
         try:
@@ -3115,7 +3044,11 @@ class DoctorService:
         try:
             outcomes = run_standalone_audits(self._db)
         except Exception as e:  # SQLMesh raises broad exceptions
-            logger.warning(f"Transform audit discovery failed: {e}")
+            # DEPRECATED: doctor-skip-on-any-exception
+            logger.warning(
+                f"Transform audit discovery failed: {type(e).__name__} "
+                f"at {exception_origin(e.__cause__ or e)}"
+            )
             return [
                 InvariantResult(
                     name="transform_audits_unavailable",
@@ -3190,10 +3123,14 @@ class DoctorService:
                 """  # TableRef constant; = SUM(group_size - 1) over components
             )
         except Exception as e:  # degrade gracefully; surface cause at DEBUG
+            # DEPRECATED: doctor-skip-on-any-exception
             # Expected case: prep/core views absent before the first transform.
-            # Bind + exc_info so a real fault (renamed column, permissions) is
+            # Type and origin keep a real fault (renamed column, permissions)
             # diagnosable rather than masked by the static skip detail.
-            logger.debug(f"dedup_reconciliation skipped: {e}", exc_info=True)
+            logger.debug(
+                f"dedup_reconciliation skipped: {type(e).__name__} at "
+                f"{exception_origin(e.__cause__ or e)}"
+            )
             return InvariantResult(
                 name="dedup_reconciliation",
                 status="skipped",
@@ -3249,9 +3186,10 @@ class DoctorService:
 
         Shared with ``_run_currency_integrity``, which asks whether an
         unknown-currency account is one side of a pair here before telling the
-        user to assign it a currency. Raises on core-layer unavailability, and
-        the two callers translate that differently:
-        ``_run_duplicate_account_overlap`` reports ``skipped``, while
+        user to assign it a currency. Raises when the query cannot run, and the
+        two callers translate that differently:
+        ``_run_duplicate_account_overlap`` routes it through ``_query_failed``
+        (``skipped`` for a missing relation, ``warn`` otherwise), while
         ``_run_currency_integrity`` fails closed with a "could not run" ``fail``
         — it cannot report a clean currency verdict it was unable to check the
         overlap gate for.
@@ -3611,12 +3549,7 @@ class DoctorService:
         try:
             rows = self._query_duplicate_account_pairs()
         except Exception as e:  # core views absent before first transform
-            return InvariantResult(
-                name=name,
-                status="skipped",
-                detail=f"accounts/ledger unavailable: {e}",
-                affected_ids=[],
-            )
+            return _query_failed(name, "accounts/ledger", e)
         # Only after the query succeeded: a skipped check leaves the gauge alone
         # rather than publishing a zero that reads as "no duplicate accounts".
         DUPLICATE_ACCOUNT_PAIRS.set(len(rows))
@@ -3648,7 +3581,7 @@ class DoctorService:
                     for a, b, ratio in rows
                 ],
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_unproposed_cross_source_duplicates(self) -> InvariantResult:
         """Two sources co-resident in one account that the matcher never considered.
@@ -3972,6 +3905,7 @@ class DoctorService:
                 [settings.matching.date_window_days],
             ).fetchall()
         except Exception as e:  # prep views absent before first transform
+            # DEPRECATED: doctor-skip-on-any-exception
             # `detail` is returned verbatim by doctor and system_status over
             # both surfaces, and this query joins on amounts, dates, and
             # descriptions — so a conversion failure can carry a user's row in
@@ -4018,7 +3952,7 @@ class DoctorService:
                     for account_id, pairs in rows
                 ],
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_currency_integrity(self) -> InvariantResult:
         """Report unknown-currency rows, then merely-mixed currency.
@@ -4124,7 +4058,11 @@ class DoctorService:
                 """  # TableRef constant, not user input
             )
         except Exception as e:  # degrade gracefully; surface cause at DEBUG
-            logger.debug(f"currency_integrity skipped: {e}", exc_info=True)
+            # DEPRECATED: doctor-skip-on-any-exception
+            logger.debug(
+                f"currency_integrity skipped: {type(e).__name__} at "
+                f"{exception_origin(e.__cause__ or e)}"
+            )
             return InvariantResult(
                 name=name,
                 status="skipped",
@@ -4151,7 +4089,10 @@ class DoctorService:
                 f"SELECT COUNT(*) FROM {FCT_EXCHANGE_RATES_DAILY.full_name}"
             )  # TableRef constant, not user input
         except Exception as e:  # degrade gracefully; see comment above
-            logger.debug(f"fx_rate_spine_rows skipped: {e}", exc_info=True)
+            logger.debug(
+                f"fx_rate_spine_rows skipped: {type(e).__name__} at "
+                f"{exception_origin(e.__cause__ or e)}"
+            )
         else:
             FX_RATE_SPINE_ROWS.set(spine_rows)
 
@@ -4164,7 +4105,10 @@ class DoctorService:
                 """  # TableRef constant, not user input
             )
         except Exception as e:  # degrade gracefully; see comment above
-            logger.debug(f"net_worth_unpriced_dates skipped: {e}", exc_info=True)
+            logger.debug(
+                f"net_worth_unpriced_dates skipped: {type(e).__name__} at "
+                f"{exception_origin(e.__cause__ or e)}"
+            )
         else:
             NET_WORTH_UNPRICED_DATES.set(unpriced_dates)
 
@@ -4348,8 +4292,9 @@ class DoctorService:
                     # safety the fail-closed branch below does not already
                     # provide, and would spend the report to do it.
                     logger.debug(
-                        f"currency_integrity overlap probe failed: {e}",
-                        exc_info=True,
+                        "currency_integrity overlap probe failed: "
+                        f"{type(e).__name__} at "
+                        f"{exception_origin(e.__cause__ or e)}"
                     )
                     overlap_probe_failed = True
                     overlapping_unknown_accounts = []
@@ -4403,13 +4348,9 @@ class DoctorService:
                     for a, b, ratio in review_pairs
                 ]
                 # Masked for the same reason _run_dim_accounts_reserved_display_name
-                # masks: `core.dim_accounts.account_id` is
-                # COALESCE(links.account_id, a.account_id), so an account with no
-                # resolver link surfaces its source-native key — a real OFX
-                # <ACCTID> on that channel — and this check's whole subject is the
-                # account whose identity was never resolved, so unresolved is the
-                # expected case here, not the edge one. The detail reaches CLI
-                # stdout and the MCP response, neither of which masks it downstream.
+                # masks: a profile not refreshed since staging stopped falling
+                # back can hold an OFX <ACCTID> in core.dim_accounts.account_id,
+                # and neither CLI stdout nor the MCP response masks it downstream.
                 shown_pairs, pair_descriptions, overflow_note = (
                     _capped_pair_descriptions(oriented_review_pairs)
                 )
@@ -4701,7 +4642,7 @@ class DoctorService:
                 ),
                 affected_ids=[],
             )
-        return InvariantResult(name=name, status="pass", detail=None, affected_ids=[])
+        return _passed(name)
 
     def _run_categorization_coverage(self) -> InvariantResult:
         """Warn (not fail) when <50% of the transactions needing a category have one.
@@ -4714,6 +4655,7 @@ class DoctorService:
         try:
             coverage = CategorizationService(self._db).coverage()
         except Exception:  # core schema may not exist before first transform
+            # DEPRECATED: doctor-skip-on-any-exception
             return InvariantResult(
                 name="categorization_coverage",
                 status="skipped",

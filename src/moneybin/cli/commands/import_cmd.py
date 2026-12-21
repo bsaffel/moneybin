@@ -403,7 +403,7 @@ def import_files_command(
       - OFX/QFX/QBO: Bank and credit card statements
       - CSV/TSV/Excel: Bank transaction exports (Chase, Citi, etc.)
       - Parquet/Feather: Data warehouse exports
-      - PDF: Native-text bank statements (lands as queryable seed in raw.pdf_seeds)
+      - PDF: Native-text bank statements; other PDFs are stored as tables
 
     Per-file failures do not abort the batch. The refresh pipeline runs
     once at end of the batch by default; pass --no-refresh to defer.
@@ -584,12 +584,14 @@ def import_files_command(
                             import_kwargs["_omitted_fields"] = frozenset(omit_field)
                         if confirm_sign:
                             import_kwargs["human_sign_confirmation"] = True
-                        try:
-                            from moneybin.services.import_service import (
-                                detect_import_file_type,
-                                read_tabular_import_source,
-                            )
+                        from moneybin.services.import_service import (
+                            PDFNeedsExtractionError,
+                            PDFNoTablesError,
+                            detect_import_file_type,
+                            read_tabular_import_source,
+                        )
 
+                        try:
                             if detect_import_file_type(file_paths[0]) == "tabular":
                                 review_source = read_tabular_import_source(
                                     file_paths[0],
@@ -601,7 +603,12 @@ def import_files_command(
                                 )
                                 import_kwargs["source_bytes"] = review_source
                             result = svc.import_file(**import_kwargs)
-                        except (ValueError, PermissionError) as file_exc:
+                        except (
+                            ValueError,
+                            PermissionError,
+                            PDFNeedsExtractionError,
+                            PDFNoTablesError,
+                        ) as file_exc:
                             # A failure attributable to THIS FILE is part of the
                             # import contract, not a command-level error: the batch
                             # path and the MCP tool both answer with counts plus a
@@ -2072,6 +2079,11 @@ def _render_sign_convention_prompt(
             recorded = row.get("as_recorded", "")
             label = f"{desc}: " if desc else ""
             typer.echo(f"     {label}{printed} → {recorded}")
+    if proposed.positive_row_count is not None:
+        typer.echo(
+            f"\n   Rows on statement: {proposed.positive_row_count} positive, "
+            f"{proposed.negative_row_count} negative"
+        )
     typer.echo("\n   To proceed:")
     for line in _sign_recovery_commands(
         file_path_str,
@@ -3869,6 +3881,12 @@ def _preview_pdf(
                             "sign_prior_convention": payload["sign_prior_convention"],
                             "sign_evidence": payload["sign_evidence"],
                             "sign_sample_rows": payload["sign_sample_rows"],
+                            "sign_positive_row_count": payload[
+                                "sign_positive_row_count"
+                            ],
+                            "sign_negative_row_count": payload[
+                                "sign_negative_row_count"
+                            ],
                         },
                         actions=_sign_recovery_commands(
                             str(source),
@@ -3925,7 +3943,8 @@ def _preview_pdf(
     if not preview.deterministic:
         pairs.append((
             "Next",
-            "This statement would be stored as an unparsed seed rather than transactions.",
+            "This PDF does not look like a statement. Importing it would store its "
+            "tables as they are, not as transactions.",
         ))
     _confirm_receipt("PDF preview", pairs)
 
@@ -4727,8 +4746,8 @@ def formats_show(
         # error envelope and the text ❌/💡 pair, so the two branches cannot
         # drift and the JSON failure gets the audit row every other one gets.
         # `ImportPdfFormatDetail` of the two payloads this command can return:
-        # both classify `medium`, and it is the superset by one class, so a
-        # not-found row that names neither over-declares rather than under-.
+        # it is the stricter tier, so a not-found row that names neither
+        # over-declares rather than under-.
         with handle_cli_errors(
             cli_actor="import_formats_show", payload_type=ImportPdfFormatDetail
         ):

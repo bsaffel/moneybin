@@ -9,13 +9,14 @@ from unittest.mock import MagicMock
 
 import duckdb
 import pytest
-from sqlmesh.core.engine_adapter.duckdb import DuckDBEngineAdapter
 
+from moneybin import DISTRIBUTION_NAME
 from moneybin.database import (
     Database,
     _pin_cursor_to_moneybin,  # pyright: ignore[reportPrivateUsage]  # adapter boundary
 )
 from moneybin.errors import classify_user_error
+from moneybin.sqlmesh_adapter import MoneyBinDuckDBEngineAdapter
 
 
 @pytest.mark.parametrize(
@@ -96,7 +97,7 @@ def test_utc_connection_and_sqlmesh_cursor_preserve_instants(
             assert db.execute(
                 "SELECT created_at, epoch_us(created_at) FROM app.transaction_notes"
             ).fetchone() == (instant, 1762061400123456)
-            adapter = DuckDBEngineAdapter(
+            adapter = MoneyBinDuckDBEngineAdapter(
                 lambda: db.conn,
                 default_catalog="moneybin",
                 cursor_init=_pin_cursor_to_moneybin,
@@ -111,6 +112,9 @@ def test_utc_connection_and_sqlmesh_cursor_preserve_instants(
             assert cursor.execute("SELECT current_database()").fetchone() == (
                 "moneybin",
             )
+            # Exercise filesystem lockdown even when the reader loads httpfs.
+            if read_only:
+                db.execute("LOAD httpfs")
             for handle in (db.conn, cursor):
                 with pytest.raises(
                     duckdb.PermissionException, match="disabled by configuration"
@@ -163,7 +167,9 @@ def test_fresh_bootstrap_certifies_only_aware_schema(
             "SELECT version FROM app.versions WHERE component = 'moneybin'"
         ).fetchone()
         assert package_version == (
-            None if no_auto_upgrade else (importlib.metadata.version("moneybin"),)
+            None
+            if no_auto_upgrade
+            else (importlib.metadata.version(DISTRIBUTION_NAME),)
         )
     with Database(path, secret_store=mock_secret_store, read_only=True) as reopened:
         assert inspect_temporal_contract(reopened.conn) == "utc"

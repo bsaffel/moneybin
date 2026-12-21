@@ -20,6 +20,7 @@ from fastmcp.server.elicitation import DeclinedElicitation
 from pytest import MonkeyPatch
 from typer.testing import CliRunner
 
+from moneybin import error_codes
 from moneybin.cli.commands.import_cmd import app
 from moneybin.database import get_database
 from moneybin.mcp.tools.import_tools import (
@@ -91,6 +92,11 @@ def _audit_rows(*, skip: int = 0, action: str | None = None) -> list[str]:
     return ["\n".join(str(v) for v in row if v is not None) for row in rows[skip:]]
 
 
+def _import_log_text() -> str:
+    with get_database(read_only=True) as db:
+        return repr(db.execute("SELECT * FROM app.import_log").fetchall())
+
+
 def _privacy_log_text(tmp_path: Path, *, required: bool) -> str:
     log = tmp_path / "privacy_log" / "privacy.log.jsonl"
     if required:
@@ -113,6 +119,7 @@ def _assert_sinks_absent(
         "caplog": caplog.text,
         "log file": "\n".join(p.read_text() for p in log_dir.glob("*.log")),
         "audit_log": "\n".join(_audit_rows(skip=audit_skip)),
+        "import_log": _import_log_text(),
         "privacy log": _privacy_log_text(tmp_path, required=privacy_log_required),
     }
     if response is not None:
@@ -319,12 +326,12 @@ def test_cli_entry_points_are_content_free(
 
     result = runner.invoke(app, [argv[0], str(sweep), *argv[1:]])
 
-    # `files` is the human path: it seeds the PDF without disclosing, so the
-    # sweep pins its logs/audit/errors, not the escalation branch.
-    assert result.exit_code == 0, result.output
+    # `files` is the human path: it fails the statement without disclosing, so
+    # the sweep pins its logs/audit/errors, not the escalation branch.
+    assert result.exit_code == (1 if argv[0] == "files" else 0), result.output
     if argv[0] == "files" and "json" in argv:
         [row] = json.loads(result.stdout)["data"]["files"]
-        assert row["status"] == "imported"
+        assert row["error_code"] == error_codes.IMPORT_PDF_NEEDS_HELP
     _assert_sinks_clean(
         _cli_text(result),
         tmp_path=tmp_path,
@@ -356,7 +363,8 @@ def test_inbox_drain_is_content_free(
         shutil.copy(sweep, svc.inbox_dir / "canary_statement.pdf")
         result = svc.sync(year_month="2026-05", refresh=False)
 
-    assert len(result.processed) == 1 and not result.failed
+    assert len(result.failed) == 1 and not result.processed
+    assert result.failed[0]["error_code"] == "needs_extraction"
     _assert_sinks_clean(
         repr(result),
         tmp_path=tmp_path,

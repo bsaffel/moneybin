@@ -14,6 +14,7 @@ is text the extractor has to actually surface.
 from __future__ import annotations
 
 import hashlib
+import logging
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,13 +32,20 @@ from moneybin.repositories.pdf_formats_repo import PdfFormatsRepo
 from moneybin.services.import_confirmation import (
     ImportConfirmationRequiredError,
     SignConventionProposal,
+    confirmation_payload_dict,
 )
-from moneybin.services.import_service import ImportService
+from moneybin.services.import_service import (
+    ImportResult,
+    ImportService,
+    PDFNeedsExtractionError,
+    PDFNoTablesError,
+)
 from tests.import_helpers import import_answering_gate
 from tests.moneybin.db_helpers import create_core_tables
 from tests.moneybin.pdf_statement_fixtures import (
     write_card_statement_pdf,
     write_checking_statement_pdf,
+    write_credits_first_card_statement_pdf,
 )
 
 # ---------------------------------------------------------------------------
@@ -97,6 +105,20 @@ def _standard_doc(
     return _make_doc(
         text_lines=_standard_text_lines(opening, closing),
         tables=[_standard_table()],
+    )
+
+
+def _holdings_doc() -> PdfDocument:
+    """Not a statement: a table with no transactions in it, so it seeds."""
+    return _make_doc(
+        text_lines=["Example Index Fund  12", "Example Bond Fund  30"],
+        tables=[
+            PdfTable(
+                page=1,
+                header=["Holding", "Units"],
+                rows=[["Example Index Fund", "12"], ["Example Bond Fund", "30"]],
+            )
+        ],
     )
 
 
@@ -249,7 +271,7 @@ def test_pdf_seed_import_joins_outer_transaction_and_buffers_metrics(
 ) -> None:
     from moneybin.metrics.registry import PDF_IMPORT_TOTAL, PDF_SEED_ROWS_TOTAL
 
-    doc = _standard_doc(opening="1000.00", closing="9999.00")
+    doc = _holdings_doc()
     svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
     observations = MetricObservations()
     import_metric = PDF_IMPORT_TOTAL.labels(outcome="seed", rung="deterministic")
@@ -551,15 +573,15 @@ def test_pdf_replay_uses_saved_format(db: Database, tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 3: Replay reconciliation fail → seed fallback
+# Test 3: Replay reconciliation fail → the import fails and loads nothing
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.integration
-def test_pdf_replay_reconciliation_fail_falls_back_to_seed(
+def test_pdf_replay_reconciliation_fail_loads_and_seeds_nothing(
     db: Database, tmp_path: Path
 ) -> None:
-    """Saved recipe fails reconciliation → seed path taken; no tabular_transactions rows."""
+    """Saved recipe fails reconciliation → no seed and no tabular_transactions rows."""
     # Wrong balances: rows sum to 100 but delta is 8999
     doc = _standard_doc(opening="1000.00", closing="9999.00")
     _save_chase_format(db)
@@ -570,12 +592,11 @@ def test_pdf_replay_reconciliation_fail_falls_back_to_seed(
         "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
         return_value=doc,
     ):
-        result = import_answering_gate(svc, fake_pdf, refresh=False)
+        with pytest.raises(PDFNeedsExtractionError) as excinfo:
+            import_answering_gate(svc, fake_pdf, refresh=False)
 
-    assert result.file_type == "pdf"
-    # Seed path: details has seed_rows key
-    assert "seed_rows" in result.details
-    assert result.details["seed_rows"] > 0
+    assert excinfo.value.reason == "replay_reconciliation_failed"
+    assert _count(db, "SELECT COUNT(*) FROM raw.pdf_seeds") == 0
 
     # No tabular_transactions rows for this import
     txn_count = db.execute(
@@ -586,15 +607,15 @@ def test_pdf_replay_reconciliation_fail_falls_back_to_seed(
 
 
 # ---------------------------------------------------------------------------
-# Test 4: No transaction table → seed fallback, no format saved
+# Test 4: No transactions and no tables → unsupported, no format saved
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.integration
-def test_pdf_low_confidence_or_no_table_falls_back_to_seed(
+def test_pdf_without_transactions_or_tables_is_unsupported(
     db: Database, tmp_path: Path
 ) -> None:
-    """Doc with no transaction table → seed path; no format saved; zero tabular rows."""
+    """Nothing to load or store: fails; no format saved; zero tabular rows."""
     doc = _make_doc(
         text_lines=["Just a header page", "No transactions here"],
     )
@@ -605,9 +626,7 @@ def test_pdf_low_confidence_or_no_table_falls_back_to_seed(
         "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
         return_value=doc,
     ):
-        # No tables → write_pdf_seed gets called; but no selectable tables either.
-        # write_pdf_seed will produce 0 rows, which raises ValueError.
-        with pytest.raises(ValueError, match="No tables extracted"):
+        with pytest.raises(PDFNoTablesError):
             import_answering_gate(svc, fake_pdf, refresh=False)
 
     # No tabular_transactions rows
@@ -823,6 +842,37 @@ def test_pdf_duplicate_format_name_is_swallowed(db: Database, tmp_path: Path) ->
     assert formats[0] == 1
 
 
+@pytest.mark.integration
+def test_pdf_format_save_failure_log_omits_error_text(
+    db: Database,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A rejected format write can quote statement text; the log must not."""
+    doc = _standard_doc()
+    svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
+
+    def _reject(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("bad 'SYNTHETIC CAFE ZQ7X'")
+
+    monkeypatch.setattr(svc._pdf_formats, "save_new", _reject)  # pyright: ignore[reportPrivateUsage]
+
+    with (
+        patch(
+            "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
+            return_value=doc,
+        ),
+        caplog.at_level("DEBUG"),
+    ):
+        import_answering_gate(svc, fake_pdf, refresh=False)
+
+    assert "SYNTHETIC CAFE" not in caplog.text
+    assert "ZQ7X" not in caplog.text
+    assert "PDF save_new failed" in caplog.text
+    assert "RuntimeError at" in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # Test 8: Failure during ingest cleans up tabular rows + finalizes as failed
 # ---------------------------------------------------------------------------
@@ -925,6 +975,58 @@ def test_pdf_resolver_failure_finalizes_import_and_records_the_failure_metric(
     assert metric._value.get() == before  # type: ignore[reportPrivateUsage]
     observations.flush("rollback")
     assert metric._value.get() == before + 1  # type: ignore[reportPrivateUsage]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("failing_stage", ["resolve", "ingest"])
+def test_pdf_cleanup_failure_logs_omit_exception_messages(
+    db: Database,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failing_stage: str,
+) -> None:
+    """Nested cleanup logs must not echo either their own or the outer message."""
+    doc = _standard_doc()
+    svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
+    real_execute = db.execute
+
+    def _outer_boom(*args: Any, **kwargs: Any) -> None:
+        raise ValueError("outer row -9876.54")
+
+    def _flaky_execute(sql: str, *args: Any, **kwargs: Any) -> Any:
+        if sql.startswith("DELETE FROM raw.tabular_"):
+            raise RuntimeError("delete failed on -2412.55")
+        return real_execute(sql, *args, **kwargs)
+
+    if failing_stage == "resolve":
+        monkeypatch.setattr(
+            "moneybin.services.import_service.AccountResolver.resolve", _outer_boom
+        )
+    else:
+        monkeypatch.setattr(db, "ingest_dataframe", _outer_boom)
+        monkeypatch.setattr(db, "execute", _flaky_execute)
+    monkeypatch.setattr(
+        "moneybin.repositories.import_log_repo.ImportLogRepo.finalize_import",
+        MagicMock(side_effect=RuntimeError("finalize failed on -1357.90")),
+    )
+    caplog.set_level(logging.DEBUG, logger="moneybin.services.import_service")
+
+    with (
+        patch(
+            "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
+            return_value=doc,
+        ),
+        pytest.raises(ValueError, match="outer row"),
+    ):
+        import_answering_gate(svc, fake_pdf, refresh=False)
+
+    assert "PDF finalize_import(failed) raised for import_id=" in caplog.text
+    if failing_stage == "ingest":
+        assert "PDF cleanup DELETE failed on " in caplog.text
+    assert "RuntimeError at " in caplog.text
+    for secret in ("-2412.55", "-9876.54", "-1357.90"):
+        assert secret not in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -1758,6 +1860,41 @@ def test_card_statement_import_requires_confirmation(
     assert outcome.confidence.tier == "medium"
 
     assert _row_count(db) == 0
+
+
+@pytest.mark.integration
+def test_sign_preview_shows_both_polarities_when_credits_print_first(
+    db: Database, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A preview of leading credits alone would make a correct proposal look wrong."""
+    from moneybin.cli.commands.import_cmd import (
+        _render_sign_convention_prompt,  # pyright: ignore[reportPrivateUsage]
+    )
+    from moneybin.mcp.tools.import_tools import (
+        _sign_confirmation_message,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    pdf = write_credits_first_card_statement_pdf(tmp_path)
+
+    with pytest.raises(ImportConfirmationRequiredError) as exc:
+        import_answering_gate(ImportService(db), pdf, refresh=False)
+
+    outcome = exc.value.outcome
+    assert outcome.reason == "sign_convention"
+    payload = confirmation_payload_dict(outcome)
+    rows = cast(list[dict[str, str]], payload["sign_sample_rows"])
+    printed = [Decimal(row["as_printed"]) for row in rows]
+    assert any(amount > 0 for amount in printed)
+    assert any(amount < 0 for amount in printed)
+    assert any(row["description"] == "PAYMENT THANK YOU" for row in rows)
+    assert payload["sign_positive_row_count"] == 2
+    assert payload["sign_negative_row_count"] == 4
+    message = _sign_confirmation_message(payload, source="PDF statement")
+    assert "2 printed positive, 4 printed negative" in message
+    proposed = outcome.proposed
+    assert isinstance(proposed, SignConventionProposal)
+    _render_sign_convention_prompt(proposed, str(pdf), channel="pdf")
+    assert "Rows on statement: 2 positive, 4 negative" in capsys.readouterr().out
 
 
 @pytest.mark.integration
@@ -3445,3 +3582,20 @@ def test_a_borrowed_pin_key_survives_reimporting_the_same_regenerated_statement(
         "ORDER BY transaction_id"
     ).fetchall()
     assert not forked, f"the statement landed under two source keys: {forked}"
+
+
+@pytest.mark.parametrize(
+    ("file_type", "details", "expected"),
+    [
+        ("ofx", {}, True),
+        ("tabular", {}, True),
+        ("pdf", {"transactions_extracted": 3}, True),
+        ("pdf", {"transactions_extracted": 0}, False),
+        ("pdf", {}, False),
+    ],
+)
+def test_import_result_needs_refresh(
+    file_type: str, details: dict[str, int], expected: bool
+) -> None:
+    result = ImportResult(file_path="f", file_type=file_type, details=details)
+    assert result.needs_refresh is expected

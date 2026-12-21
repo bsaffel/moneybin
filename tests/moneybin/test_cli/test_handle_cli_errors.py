@@ -2,9 +2,11 @@
 
 from typing import Any
 
+import duckdb
 import pytest
 import typer
 from _pytest.logging import LogCaptureFixture
+from pytest_mock import MockerFixture
 
 from moneybin import error_codes
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
@@ -148,6 +150,24 @@ def test_handle_cli_errors_lets_other_exceptions_propagate() -> None:
     with pytest.raises(RuntimeError, match="boom"):
         with handle_cli_errors():
             raise RuntimeError("boom")
+
+
+def test_sqlmesh_command_failure_omits_engine_error_text(
+    mocker: MockerFixture,
+    caplog: LogCaptureFixture,
+) -> None:
+    """An unrecognized failure reaches the log without the engine's message."""
+    from moneybin.cli.utils import sqlmesh_command
+
+    mocker.patch("moneybin.database.get_database")
+
+    with caplog.at_level("DEBUG"), pytest.raises(typer.Exit):
+        with sqlmesh_command("Seed materialization"):
+            raise duckdb.ConversionException("bad 'SYNTHETIC CAFE ZQ7X'")
+
+    assert "SYNTHETIC CAFE" not in caplog.text
+    assert "ZQ7X" not in caplog.text
+    assert "Seed materialization failed: ConversionException at" in caplog.text
 
 
 def test_handle_cli_errors_json_mode_emits_envelope_on_error(

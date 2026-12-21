@@ -212,6 +212,18 @@ MoneyBin does not write the encryption key into the init script or command argum
 39. The formatter is a runtime safety net, not a substitute for writing clean log
     statements. Developers are still responsible for following the PII rules in
     `CLAUDE.md` and `.claude/rules/security.md`.
+
+    **Database engine error text is never logged.** A DuckDB or SQLMesh error can
+    quote row values, and the formatter does not mask descriptions, merchant names,
+    bare amounts or short identifiers. Where the failing operation reads or writes
+    financial rows, or app rows holding descriptions or merchant names, log the
+    exception type and `exception_origin(exc)` only: no `exc_info`, no
+    `logger.exception`, no interpolated exception, at any level. Sites that cannot
+    quote row data (catalog, metadata, keychain, file system, network) may keep a
+    traceback, and each is listed with its reason in
+    `tests/moneybin/test_architecture/test_exception_logging_classification.py`.
+    That test covers `exc_info` and `logger.exception`; interpolation of an
+    exception into a message is checked by review.
 40. Error messages returned to users (CLI output, MCP responses) follow the same rules:
     generic descriptions, never raw financial data. CLI error handlers catch specific
     exceptions and return clean messages.
@@ -238,6 +250,16 @@ has to communicate — which file failed. The log is still a concentrating
 artifact, though, so support guidance says what a masking rule should not:
 `moneybin doctor` and import output carry file paths verbatim, and are worth a
 glance before being pasted into an issue.
+
+### Audit Log Output
+`app.audit_log.before_value` and `after_value` store full row images because undo
+replays them. Every audit read masks a copy (`AuditEvent.masked`): critical columns
+by the target table's classes, then the digit-shape floor on what remains,
+including `context_json`. The floor skips numeric amounts, FX rates, and ids MoneyBin mints,
+so a digit-heavy record id stays usable. Account ids stay floored because a
+row written before staging required an account link can hold the source-native key there; `target_id` is floored only
+for account-keyed and unknown tables. `sql_query` cannot mask JSON per column, so
+it whole-masks both image columns. `moneybin db query` remains the operator bypass.
 
 ### Database Backup and Restore
 41. `db backup` validates a quiescent encrypted snapshot before publishing it in

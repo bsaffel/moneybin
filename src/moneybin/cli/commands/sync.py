@@ -355,7 +355,7 @@ def sync_logout() -> None:
 
 
 def _surface_link(initiate: LinkInitiateResponse, *, open_browser: bool) -> None:
-    """Print the Plaid Hosted Link URL to stderr and optionally open the browser.
+    """Print the browser link URL to stderr and optionally open the browser.
 
     Always prints to stderr so headless users can copy the URL even when
     `webbrowser.open()` falsely reports success (common on Linux without a
@@ -403,14 +403,14 @@ def sync_link(
     ),
     output: OutputFormat = output_option,
 ) -> None:
-    """Link a bank account via Plaid (formerly: sync connect).
+    """Link or re-authenticate a bank connection via Plaid or SimpleFIN.
 
-    Establishes a new Plaid-mediated link to an institution, or
-    re-authenticates one in error state. JSON output mode is event-driven:
-    returns the initiate response immediately so an agent can present the
-    link to the user and verify completion with `sync link-status` later.
-    Text mode blocks until the user finishes the Plaid flow in their
-    browser and returns the auto-pull summary.
+    Use --provider simplefin for SimpleFIN. Enter the one-time setup token
+    only in the browser form hosted by moneybin-sync.
+
+    Text mode waits for the link to succeed, then attempts a pull unless you
+    pass --no-pull. JSON mode returns the browser link immediately. Check completion
+    with `sync link-status --session-id <session-id>` before running `sync pull`.
     """
     try:
         with handle_cli_errors(cli_actor="sync_link"):
@@ -486,7 +486,7 @@ def sync_link(
                 if output == OutputFormat.JSON:
                     # Event-driven: emit initiate response and exit. Agent verifies
                     # completion via `sync link-status` after the user finishes
-                    # the Plaid Hosted Link flow out-of-band.
+                    # the browser flow out-of-band.
                     from moneybin.adapters.sync_adapters import (
                         sync_link_envelope,
                     )
@@ -633,9 +633,7 @@ def sync_link_status(
 ) -> None:
     """Poll a sync link session for completion (formerly: sync connect-status).
 
-    CLI mirror of MCP sync_link_status. Single-shot — returns whatever state
-    the server holds for `session_id` (pending, connected, or failed). Does
-    not poll; the caller decides when to check again.
+    Check the session once. In MCP, use `sync_status(session_id=...)`.
     """
     with handle_cli_errors(cli_actor="sync_link_status"):
         client = _build_sync_client()

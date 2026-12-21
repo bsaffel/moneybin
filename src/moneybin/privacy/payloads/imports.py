@@ -220,6 +220,8 @@ class ImportConfirmationPayload(TypedDict, total=False):
     sign_prior_convention: Annotated[str | None, DataClass.TXN_TYPE]
     sign_evidence: Annotated[list[str], DataClass.DESCRIPTION]
     sign_sample_rows: list[ImportConfirmationSignSample]
+    sign_positive_row_count: Annotated[int | None, DataClass.AGGREGATE]
+    sign_negative_row_count: Annotated[int | None, DataClass.AGGREGATE]
     account_proposals: list[ImportConfirmationAccountProposal]
     # The disputed row(s) behind reason='header_position_ambiguous',
     # allowlisted (disputed_row_fields, applied in confirmation_payload_dict)
@@ -277,6 +279,8 @@ class CLIConfirmationRequiredPayload:
     sign_prior_convention: Annotated[str | None, DataClass.TXN_TYPE]
     sign_evidence: Annotated[list[str], DataClass.DESCRIPTION]
     sign_sample_rows: list[ImportConfirmationSignSample]
+    sign_positive_row_count: Annotated[int | None, DataClass.AGGREGATE]
+    sign_negative_row_count: Annotated[int | None, DataClass.AGGREGATE]
     account_proposals: list[ImportConfirmationAccountProposal]
     # Mirrors ImportConfirmationPayload's field of the same name; already
     # allowlisted by confirmation_payload_dict (disputed_row_fields).
@@ -560,6 +564,8 @@ class ImportPdfSignPreviewPayload(BaseModel):
     sign_convention: Annotated[str, DataClass.TXN_TYPE]
     sign_evidence: Annotated[list[str], DataClass.DESCRIPTION]
     sign_sample_rows: list[ImportPdfSignSample]
+    sign_positive_row_count: Annotated[int | None, DataClass.AGGREGATE] = None
+    sign_negative_row_count: Annotated[int | None, DataClass.AGGREGATE] = None
 
 
 @row_set(NO_ROW_SET)
@@ -771,8 +777,8 @@ class ImportPdfFormatDetail:
     times_used: Annotated[int, DataClass.AGGREGATE]
     last_used_at: Annotated[str | None, DataClass.TIMESTAMP_OBSERVABILITY]
     source: Annotated[str | None, DataClass.TXN_TYPE]
-    # The derived layout program — column anchors and row rules, no cell values.
-    extraction_recipe: Annotated[dict[str, Any] | None, DataClass.DESCRIPTION]
+    # Anchors are verbatim statement lines and can carry an account number.
+    extraction_recipe: Annotated[dict[str, Any] | None, DataClass.COMPOSITE_IDENTIFIER]
     type: Annotated[Literal["pdf"], DataClass.TXN_TYPE] = "pdf"
 
 

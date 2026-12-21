@@ -1,6 +1,6 @@
 # Privacy & AI Trust
 
-> Last updated: 2026-07-03 — prose-invariant enforcement design inputs (code-enforced grounding + approved-correction capture)
+> Last updated: 2026-12-21 — narrow AI-egress guarantee and its limits
 > Status: Ready — framework spec for MoneyBin's privacy model across all AI data flows.
 > Companions: [`privacy-security-roadmap.md`](privacy-security-roadmap.md) (data custody tiers), [`ADR-002: Privacy Tiers`](../decisions/002-privacy-tiers.md) (data custody architecture), [`smart-import-overview.md`](smart-import-overview.md) (pillar F depends on this), [`matching-overview.md`](matching-overview.md) (audit log shared), `CLAUDE.md` Security section, `.claude/rules/security.md`
 
@@ -28,6 +28,64 @@ Principle 5 is a contract; the planned `llm-prose-summaries.md` feature is where
 
 - **Grounding is a code check, not a prompt instruction.** Before an AI-written summary is returned, code verifies that every number (and every named entity) in the prose appears in the cited `result_ref` / retrieved rows. If any figure is not grounded, the summary is refused — not softened, not warned. A prompt that merely *asks* the model to stay grounded is insufficient; the check is mechanical and post-generation.
 - **Approved corrections become learned routing overrides.** When a user corrects or approves a generated diagnosis/summary, persist that decision as a routing override consulted *before* generation thereafter — so the same question does not re-earn the same correction. The override is mutable `app.*` user state (audited via a `*Repo`), not baked into a prompt.
+
+## What MoneyBin guarantees when data leaves the machine
+
+This section is the canonical statement of the guarantee. Masking work is
+judged against it.
+
+### The threat
+
+MoneyBin runs for one person on their own machine. Showing that person their
+own data is not a disclosure. The exposure is data that leaves the machine:
+every MCP response and `sql_query` result is read by the AI host and sent to
+its model provider, a third party that can keep it in logs and transcripts the
+person cannot recall. Logs, bug reports and data at rest are covered by
+[`privacy-data-protection.md`](privacy-data-protection.md); public text by
+`.claude/rules/branching.md`.
+
+### The guarantee
+
+A value in a field MoneyBin classifies as Critical (account identifiers,
+routing numbers, institution account numbers, and composite or unresolved
+fields that can carry one) never reaches the AI host in the clear. MCP
+responses and `sql_query` results mask it, whole or to its last four
+characters, with or without consent.
+
+This guarantee is deliberately narrow. A full account number, together with a
+routing number, is enough to attempt unauthorized debits and is slow to
+change, and a retained transcript cannot be withdrawn. A last four, an amount,
+a description or a date does not enable that, and those are the values AI
+features need.
+
+### What it does not cover
+
+- **Identifiers inside free text.** Descriptions, memos, sheet headers, column
+  names, file names, status messages and statement text can contain anything
+  a person or institution typed. MoneyBin does not promise to find an account
+  number written there. The value-shape scan on undeclared `raw` and `prep`
+  columns is best effort, and `sql_query`'s description says what it misses.
+- **Local output.** CLI output goes to the person running it. An agent with a
+  shell can also run the CLI, so CLI masking would not be a boundary anyway.
+- **Data the AI host already has**, such as a file the person shared with it
+  directly.
+- **A compromised machine.** See the honest limitations in
+  [`privacy-data-protection.md`](privacy-data-protection.md).
+
+### Applying it to a new field or surface
+
+1. **Does the value leave the machine?** If not, do not mask it.
+2. **Is the field built to hold an identifier, or whole source records?**
+   Classify it Critical and mask it. Examples: a column filled from a parsed
+   account-number slot such as OFX `<ACCTID>`, a column a mapping assigns to
+   the account number, or a snapshot of whole parsed rows. Judge the worst
+   case by what the field's writers can put there, not by whether one sample
+   value looks synthetic.
+3. **Is it free text, a label, a name, a header or a message?** Let it pass.
+   Do not mask a field because a person could have typed a number into it.
+4. **Does masking cost usefulness?** Write down the cost and who pays it. A
+   mask that protects only an edge case, and makes the surface worse for every
+   normal case, is not worth having.
 
 ## Data sensitivity taxonomy
 
@@ -102,7 +160,7 @@ The user confirms, declines, or switches backend each time. No persistent consen
 
 **Trust model — a consented disclosure to an identified AI host.** The recipient is not a third-party backend MoneyBin chose; it is the **AI host** running the user's MoneyBin session. Starting a session with that host is not consent to send it a statement's contents, so the bridge is two-phase: the first response says AI help is needed and carries no document content, and content is released only after a person accepts a plain risk statement (elicitation prompt, agent-relayed approval, CLI flag or prompt, or a remembered grant tied to that host and its vendor-terms version). An approval an agent carries (relay token or CLI flag) covers one request and never creates a remembered grant; only the elicitation prompt or the person's own `moneybin privacy grant --recipient` can. Account numbers, routing numbers and SSNs MoneyBin identified are redacted; everything else is sent as-is. Vendor terms are summarized from a release-shipped registry (`privacy/disclosure.py`). MoneyBin controls only what it emits: a file the user already shared with the host is already there. Full design: [`pdf-disclosure-consent.md`](pdf-disclosure-consent.md), which replaces the earlier "no new egress relationship, no new privacy stance" model.
 
-**Honest egress — no "redacted preview" claim.** The values are the payload. MoneyBin states plainly that proceeding will surface the document's content (text lines + table headers + a small per-table row sample) to the AI host. There is no synthesized-values preview. The only redaction is the narrow, named one: the account numbers, routing numbers and SSNs MoneyBin identified; a Critical value it did not identify can still go out. The user's choice is binary: consent (the host reads the document) or fall back to the seed path (`raw.pdf_seeds` JSON, queryable but not routed to transactions).
+**Honest egress — no "redacted preview" claim.** The values are the payload. MoneyBin states plainly that proceeding will surface the document's content (text lines + table headers + a small per-table row sample) to the AI host. There is no synthesized-values preview. The only redaction is the narrow, named one: the account numbers, routing numbers and SSNs MoneyBin identified; a Critical value it did not identify can still go out. The user's choice is binary: consent (the host reads the document) or decline, which imports nothing; a statement is never stored as tables instead ([`smart-import-recovery.md`](smart-import-recovery.md) Requirement 2).
 
 **Local-first guarantee (Req 15).** Every native-text PDF that the deterministic rung extracts cleanly imports with **zero network calls and no bridge hand-off**. The bridge is reached only when the deterministic rung produces a bridge-eligible failure (low confidence, replay reconciliation failure, auto-derive reconciliation failure, incomplete balance metadata). Verifiable from the audit log — a `SELECT * FROM app.audit_log WHERE action = 'smart_import_parse'` returns zero rows for a deterministic-only session.
 

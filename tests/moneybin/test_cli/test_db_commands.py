@@ -1309,6 +1309,25 @@ class TestDbRotateKeyCommand:
         assert result.exit_code == 1
         mock_store.set_key.assert_not_called()
 
+    def test_rotate_key_copy_failure_log_omits_engine_error_text(
+        self,
+        runner: CliRunner,
+        mocker: Any,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A copy failure logs the error type and origin, not the message."""
+        _, mock_conn = self._mock_rotate_deps(mocker, tmp_path)
+        mock_conn.execute.side_effect = Exception("bad 'SYNTHETIC CAFE ZQ7X'")
+
+        with caplog.at_level("DEBUG"):
+            result = runner.invoke(app, ["key", "rotate", "--yes"])
+
+        assert result.exit_code == 1
+        assert "SYNTHETIC CAFE" not in caplog.text + result.output
+        assert "ZQ7X" not in caplog.text + result.output
+        assert "Key rotation failed: Exception at" in caplog.text
+
     def test_rotate_key_copy_interrupt_removes_partial_candidate(
         self, runner: CliRunner, mocker: Any, tmp_path: Path
     ) -> None:
@@ -1813,7 +1832,7 @@ class TestDbInfoCommand:
             return result
 
         mock_db.execute.side_effect = execute_side_effect
-        mock_db.sql.return_value.fetchone.return_value = ("v1.2.3",)
+        mock_db.sql.return_value.fetchall.return_value = [("v1.2.3",)]
         mocker.patch("moneybin.database.Database", return_value=mock_db)
 
         result = runner.invoke(app, ["info"])
@@ -1861,7 +1880,7 @@ class TestDbInfoCommand:
                 fetchall=MagicMock(return_value=[("core", "fct_transactions", 1)])
             ),
         ]
-        database.sql.return_value.fetchone.return_value = ("v1",)
+        database.sql.return_value.fetchall.return_value = [("v1",)]
         mocker.patch("moneybin.database.Database", return_value=database)
         policy = TerminalPolicy(
             output="text",
@@ -1911,7 +1930,7 @@ class TestDbInfoCommand:
             MagicMock(fetchall=MagicMock(return_value=[("core", "fct")])),
             MagicMock(fetchall=MagicMock(return_value=[("core", "fct", 123456789)])),
         ]
-        database.sql.return_value.fetchone.return_value = ("v1",)
+        database.sql.return_value.fetchall.return_value = [("v1",)]
         mocker.patch("moneybin.database.Database", return_value=database)
         policy = TerminalPolicy(
             output="text",
@@ -1980,7 +1999,7 @@ class TestDbInfoCommand:
         mock_db = MagicMock()
         mock_db.__enter__ = lambda self: self  # type: ignore[assignment]
         mock_db.execute.side_effect = execute_side_effect
-        mock_db.sql.return_value.fetchone.return_value = ("v1",)
+        mock_db.sql.return_value.fetchall.return_value = [("v1",)]
         mocker.patch("moneybin.database.Database", return_value=mock_db)
 
         default_result = runner.invoke(app, ["info", "--no-pager"])
@@ -2112,6 +2131,32 @@ class TestDbRestoreCommand:
         assert destination.read_bytes() == original
         assert not (tmp_path / "backups").exists()
         assert "Database was replaced" not in result.output
+
+    def test_restore_refuses_pre_baseline_backup_with_recovery(
+        self,
+        runner: CliRunner,
+        mocker: Any,
+        tmp_path: Path,
+        mock_secret_store: MagicMock,
+    ) -> None:
+        from moneybin.database import Database
+
+        destination, source = _encrypted_restore_fixture(tmp_path, mock_secret_store)
+        _make_settings_mock(destination, mocker)
+        mocker.patch("moneybin.secrets.SecretStore", return_value=mock_secret_store)
+        with Database(
+            source,
+            secret_store=mock_secret_store,
+            read_only=False,
+            no_auto_upgrade=True,
+        ) as db:
+            db.execute("DELETE FROM app.schema_migrations")
+        original = destination.read_bytes()
+        result = runner.invoke(app, ["restore", "--from", str(source), "--yes"])
+        assert result.exit_code == 1
+        assert destination.read_bytes() == original
+        assert "Restore refused before replacement" in result.output
+        assert "fresh profile" in result.output
 
     def test_restore_copy_failure_does_not_claim_replacement(
         self,

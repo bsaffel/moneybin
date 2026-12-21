@@ -9,6 +9,7 @@ import pytest
 
 from moneybin.database import Database, sqlmesh_context
 from moneybin.extractors.simplefin.extractor import SimpleFINExtractor
+from tests.moneybin.db_helpers import link_raw_accounts
 from tests.moneybin.test_extractors.test_simplefin_extractor import load, source
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
@@ -33,6 +34,7 @@ def bind_account(
 
 
 def materialize(db: Database) -> None:
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -476,17 +478,6 @@ def test_v2_whitespace_institution_is_null_without_changing_raw(
 def test_legacy_v1_missing_safe_institution_label_does_not_fall_back_to_raw(
     db: Database,
 ) -> None:
-    import importlib
-
-    from tests.moneybin.migration_helpers import run_migration
-
-    db.execute("DROP TABLE raw.simplefin_accounts")
-    run_migration(
-        db,
-        importlib.import_module(
-            "moneybin.sql.migrations.V076__add_simplefin_raw"
-        ).migrate,
-    )
     db.execute("""INSERT INTO raw.simplefin_accounts
         (batch_id, source_origin, account_id, native_scope, identity_strength,
          observation_version, original_record, fetched_at, source_file, name, currency)
@@ -494,11 +485,6 @@ def test_legacy_v1_missing_safe_institution_label_does_not_fall_back_to_raw(
             '{"id":"synthetic-org","name":"Bank 123456789012","sfin-url":"https://example.invalid/simplefin"}',
             'strong', 'revision', '{"name":"Synthetic account","org":{"name":"Bank 123456789012"}}',
             TIMESTAMPTZ '2026-09-21T00:00:00Z', 'old-batch', 'Synthetic account', 'USD')""")
-    for module in (
-        "moneybin.sql.migrations.V078__add_simplefin_account_label",
-        "moneybin.sql.migrations.V079__add_simplefin_institution_label",
-    ):
-        run_migration(db, importlib.import_module(module).migrate)
     before = db.execute(
         "SELECT native_scope, original_record, institution_label FROM raw.simplefin_accounts"
     ).fetchall()

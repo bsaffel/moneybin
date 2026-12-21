@@ -22,7 +22,7 @@ MODEL (
    NULL) — which drops the fresh, correct NULL and lets the stale '' win
    permanently. Observed on real Chase card rows. */
 SELECT
-  COALESCE(links.account_id, a.account_id) AS account_id, /* canonical via the import-time resolver link; source-native only if unresolved */
+  links.account_id,
   a.account_id AS source_account_key,
   NULLIF(TRIM(a.routing_number), '') AS routing_number,
   m.account_type,
@@ -40,7 +40,7 @@ SELECT
   a.loaded_at,
   a.import_id
 FROM raw.ofx_accounts AS a
-LEFT JOIN app.account_links AS links
+JOIN app.account_links AS links
   ON links.status = 'accepted'
   AND links.ref_kind = 'source_native'
   AND links.source_type = a.source_type

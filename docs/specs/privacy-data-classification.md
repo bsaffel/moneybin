@@ -152,8 +152,8 @@ compares `duckdb_columns()` against `CLASSIFICATION` in both directions.
 | (app, account_settings) | holder_category | TXN_TYPE | `'personal' / 'business' / 'joint'` — low-cardinality categorical classifier. Same on `core.dim_accounts`. |
 | (app, account_settings) | last_four | INSTITUTION_ACCOUNT_NUMBER | last four digits of the account number; protecting the visible portion of the account number under the account-number class is the conservative read. Same on `core.dim_accounts`. |
 | (app, account_settings) | official_name | INSTITUTION | mirrors Plaid `official_name` (e.g. "Adv Plus Banking") — institution-side branding for the account, not a number; not actionable as an account-lookup key. |
-| (app, audit_log) | before_value, after_value | TXN_AMOUNT | JSON snapshots of mutated rows; can carry amounts, balances, descriptions — classified by the highest-sensitivity content they may contain. HIGH tier is conservative; revisit if a tighter scoping per-action emerges. |
-| (app, audit_log) | context_json | DESCRIPTION | freeform JSON for AI-call provenance and operational extras; treated as MEDIUM free-text. |
+| (app, audit_log) | before_value, after_value | COMPOSITE_IDENTIFIER | JSON snapshots of mutated rows, including `account_links.ref_value`; `sql_query` sees JSON text, so it masks them whole. Audit surfaces mask per column instead and declare what survives as TXN_AMOUNT (see `privacy-data-protection.md` → Audit Log Output). |
+| (app, audit_log) | context_json | DESCRIPTION | JSON operational extras from audited repos and services: export targets and counts, import disclosure decisions, decision and transaction ids, change reasons. Treated as MEDIUM free-text. |
 | (app, audit_log) | target_schema | RECORD_ID | catalog identifier (`'app'`, `'core'`), not a transaction type. |
 | (app, audit_log) | target_table | RECORD_ID | catalog identifier (e.g., `'fct_transactions'`), not a transaction type. |
 | (app, balance_assertions) | notes | USER_NOTE | optional free-text note attached to a balance assertion. |
@@ -163,13 +163,17 @@ compares `duckdb_columns()` against `CLASSIFICATION` in both directions.
 | (app, export_destinations) | name, managed_tab_prefix | USER_NOTE | user-authored labels can reveal the export's purpose; mask them by default. |
 | (app, export_destinations) | destination_id, local_path, spreadsheet_id | RECORD_ID | opaque generated ID and storage/provider references; local paths follow `import_previews.file_path`. |
 | (app, import_log) | account_names | COMPOSITE_IDENTIFIER | JSON array of account names/numbers the batch touched (MB-255 moved this table `raw` → `app`, where an undeclared column fails closed to UNRESOLVED and whole-masks — this makes the prior `raw`-floor override an explicit declaration). A DuckDB JSON column reaches the redaction transform as `str`, so ACCOUNT_IDENTIFIER's partial `"****" + value[-4:]` mask would publish the tail of the *serialized array*, not of any value inside it — same reasoning as `account_link_decisions.match_signals` above. |
-| (app, import_log) | rejection_details | TXN_AMOUNT | JSON `[{row_number, reason}]`; `reason` can embed a raw unparseable source value verbatim (`transforms.py`'s `_extract_amounts` writes `f"Unparseable amount: {s!r}"`), so the worst case is an un-redacted amount string at an unknown position — same "classify by highest-sensitivity possible content" reasoning as `import_previews.snapshot_json` below, not the `tabular_formats.field_mapping`-style DESCRIPTION given to sibling JSON columns that only ever hold column names. |
+| (app, import_log) | rejection_details | COMPOSITE_IDENTIFIER | JSON `[{row_number, reason}]`; `reason` quotes the unparseable date or amount cell verbatim (`transforms.py`), and a misaligned or footer row can put an account number in that cell. |
 | (app, imports) | labels | USER_NOTE | LIST of user-applied slug labels; user-authored, treat as USER_NOTE for parity with `transaction_tags.tag`. |
 | (app, import_previews) | file_path | RECORD_ID | Local source provenance, matching the existing `source_file` classification; never exposed as account identity. |
-| (app, import_previews) | snapshot_json | TXN_AMOUNT | Complete preview payload can contain exact sample amounts and descriptions; classify by its highest-sensitivity possible content. |
+| (app, import_previews) | snapshot_json | COMPOSITE_IDENTIFIER | Complete preview payload nests source account keys beside sample amounts and descriptions. `sql_query` sees JSON as text and cannot mask inside it, so it masks whole. Confirmation reads the stored value directly and is unaffected. |
 | (app, match_decisions) | match_reason | USER_NOTE | human-readable explanation; may contain merchant or description hints. |
 | (app, metrics) | * | AGGREGATE / TXN_TYPE / TIMESTAMP_OBSERVABILITY | operational telemetry — Prometheus snapshots; numeric/label fields are AGGREGATE, type discriminator is TXN_TYPE, recorded_at is observability. |
-| (app, tabular_formats) | field_mapping, header_signature, skip_trailing_patterns | DESCRIPTION | JSON parse-configuration text; not transaction descriptions but free-text-shaped — MEDIUM tier is conservative. |
+| (app, gsheet_connections) | column_mapping, header_signature | COMPOSITE_IDENTIFIER | Raw sheet header cells, which can carry an account key; `sql_query` sees JSON as text and cannot mask inside it. |
+| (app, tabular_formats) | field_mapping, header_signature | COMPOSITE_IDENTIFIER | Raw file header cells, which can carry an account key. |
+| (app, tabular_formats) | skip_trailing_patterns | DESCRIPTION | JSON parse-configuration text; MEDIUM tier is conservative. |
+| (app, pdf_formats) | layout_fingerprint, extraction_recipe | COMPOSITE_IDENTIFIER | Fingerprint `headers` are raw table cells and a recipe's `start_anchor` is a verbatim statement line, so either can carry an account number. `import formats show --output json` masks the recipe for the same reason; its text output still prints it. |
+| (app, pdf_formats) | field_mapping | COMPOSITE_IDENTIFIER | A mapping to source header names, which are raw statement text. No current writer sets it. |
 | (app, transaction_notes) | text | USER_NOTE | by definition the user's free-form note. |
 | (app, transaction_splits) | amount | TXN_AMOUNT | per-split signed amount; rule 3 (`*_amount` on transaction tables). |
 | (app, transaction_splits) | note | USER_NOTE | optional per-split free-text note. |
@@ -186,7 +190,8 @@ compares `duckdb_columns()` against `CLASSIFICATION` in both directions.
 | (core, dim_holdings) | price_date | TIMESTAMP_OBSERVABILITY | the date of the public close used to value the position — the same value as `fct_security_prices.price_date` (audited above), carried onto the position. It names when a *market* closed, not when the user did anything, so it takes that column's LOW-tier treatment rather than TXN_DATE. |
 | (core, dim_holdings) | price_source | TXN_TYPE | which provider supplied the close (`plaid`, …) — a low-cardinality routing tag, identical in kind to `fct_security_prices.source_type` and the other `source_type` discriminators classified TXN_TYPE elsewhere. Reveals nothing about the position itself. |
 | (core, dim_holdings) | days_since_observed | TIMESTAMP_OBSERVABILITY | `CURRENT_DATE - price_date`. `CURRENT_DATE` is public, so this is bijective with `price_date` and cannot carry more information than it — masking one while publishing the other would be theatre. Inherits `price_date`'s class (the `PendingTxnRow.age_days` precedent). |
-| (core, dim_holdings) | valuation_status | TXN_TYPE | a five-value enum (`valued` / `carried_forward` / `unpriced` / `withheld` / `source_overlap`) describing the *pricing* of the row, not the user's holding. Same closed-vocabulary discriminator shape as `term` and `cost_basis_method`. |
+| (core, dim_holdings) | valuation_status | TXN_TYPE | a four-value enum (`valued` / `carried_forward` / `unpriced` / `withheld`) describing the *pricing* of the row, not the user's holding. Same closed-vocabulary discriminator shape as `term` and `cost_basis_method`. |
+| (core, fct_investment_transactions), (core, fct_investment_lots), (core, fct_realized_gains), (core, dim_holdings), (core, fct_currency_lots), (core, fct_realized_fx_gains) | reconciliation_status | TXN_TYPE | a two-value enum (`reconciled` / `unreconciled`) saying whether the row's account carries an investment ledger from more than one source. It describes the provenance of the figure, not the figure itself, and is a pure function of `source_type` values the ledger already publishes at TXN_TYPE. Same closed-vocabulary discriminator shape as `valuation_status`. |
 | (core, fct_security_prices) | close | AGGREGATE | a market close is public reference data — same security, same date, same price for every user — not a personal fact like `fct_investment_transactions.price` (what the user actually paid). No existing numeric LOW-tier class fits a bare public price value; AGGREGATE is the closest fit, same as other non-sensitive computed numerics (`confidence_score`, `priority`). |
 | (core, fct_security_prices) | price_date | TIMESTAMP_OBSERVABILITY | which calendar date a public close applies to, not a personal event date like `trade_date`/`balance_date` (TXN_DATE, MEDIUM) — it reveals nothing about the user's behavior on its own, so it gets the same LOW-tier treatment as other "when was this recorded" columns. |
 | (core, fct_transactions) | check_number | DESCRIPTION | a check number identifies a payment instrument, not an account; parked at MEDIUM until PR 2 introduces `PAYMENT_INSTRUMENT` (CRITICAL). Knowingly underclassified — check numbers are not account numbers. |
@@ -216,8 +221,8 @@ introduce new members before locking in formatting behavior:
   they need distinct redaction from generic transaction-type enums.
   Currently `TXN_TYPE`.
 - **`JSON_SNAPSHOT`** (HIGH) — for `audit_log.before_value` /
-  `after_value` (mixed-content blobs). Currently `TXN_AMOUNT` (correct
-  tier, wrong class — PR 2's redaction will format these as money).
+  `after_value` (mixed-content blobs). The column is currently
+  `COMPOSITE_IDENTIFIER`; audit surfaces mask per column.
 - **`PAYMENT_INSTRUMENT`** (CRITICAL) — for `check_number`. Currently
   parked at `DESCRIPTION` (MEDIUM) — a knowing underclassification
   pending the new class. Check numbers aren't account numbers, so
@@ -381,7 +386,7 @@ The `sql_query` MCP tool accepts arbitrary read-only SQL, so its output columns 
 | `col IS NULL` / `col IS NOT NULL` inside a condition slot — the `FILTER (WHERE …)` predicate, a `CASE`/`IF` branch condition, or a simple-`CASE` operand — where `col` resolves to a **base catalog column** and no `PIVOT` / `UNPIVOT` is in its scope | `AGGREGATE` (LOW) — one bit per row, capped except on an outer join's optional side (see "Null tests inside a condition" below) |
 | Multi-column expression (`CONCAT`, `+`, `\|\|`) | `max(tier)` over all referenced columns; highest-tier class |
 | Literal-only (`'hi'`, `1`) | `AGGREGATE` (LOW) |
-| `COLUMNS('regex')`, `COLUMNS(c -> …)` | Conservative fallback — sqlglot models the argument, never the columns DuckDB expands it to |
+| `COLUMNS('regex')`, `COLUMNS(lambda c: …)` | Conservative fallback — sqlglot models the argument, never the columns DuckDB expands it to |
 | `*` that survived `qualify()` (a `PIVOT` / `UNPIVOT` / `SUMMARIZE` source) | Conservative fallback — the output columns are computed at execution time and are not in the catalog |
 | Any column read through a `PIVOT` / `UNPIVOT` source, or through a column-list alias (`AS d(a, b)`) | Conservative fallback — a generated or positionally renamed column can answer to a catalog name while holding another value (see "A qualifier resolves against the catalog only where a catalog table binds it") |
 | Whole-row pseudo-column (`SELECT dim_accounts FROM core.dim_accounts`), `UNNEST` of one | Conservative fallback — the projection names no column but returns all of them |

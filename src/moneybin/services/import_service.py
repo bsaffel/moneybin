@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 from moneybin import error_codes
 from moneybin.database import Database
-from moneybin.errors import UserError, classify_user_error
+from moneybin.errors import UserError, classify_user_error, exception_origin
 from moneybin.extractors.account_identity import (
     UNNAMED_ACCOUNT_LABEL,
     AccountNameFacts,
@@ -42,7 +42,7 @@ from moneybin.extractors.account_identity import (
 )
 from moneybin.extractors.confidence import Confidence
 from moneybin.extractors.institution_resolution import resolve_institution_tabular
-from moneybin.extractors.pdf.confidence import sign_sample_rows
+from moneybin.extractors.pdf.confidence import sign_row_counts, sign_sample_rows
 from moneybin.extractors.pdf.fingerprint import pdf_alias, pdf_format_name
 from moneybin.extractors.pdf.identity import (
     PdfAccountIdentity,
@@ -304,7 +304,7 @@ class ImportResult:
     transactions: int = 0
     balances: int = 0
     date_range: str = ""
-    details: dict[str, int] = field(default_factory=dict)
+    details: dict[str, Any] = field(default_factory=dict)
     core_tables_rebuilt: bool = False
     transfers_retired: int = 0
     """Standing transfers this import's own refresh reversed.
@@ -363,6 +363,20 @@ class ImportResult:
         introducing this property on ``PerFileResult``.
         """
         return self.details.get("seed_rows", self.transactions)
+
+    @property
+    def needs_refresh(self) -> bool:
+        """Whether this file's rows await a transform refresh.
+
+        Keys on rows *extracted*, not newly inserted: raw inserts are INSERT OR
+        IGNORE, so a re-import after a failed refresh reports zero inserts while
+        the rows still await transform. Seed-path PDFs write nothing tabular, so
+        they never warrant a refresh.
+        """
+        return self.file_type in ("ofx", "tabular") or (
+            self.file_type == "pdf"
+            and self.details.get("transactions_extracted", 0) > 0
+        )
 
     def summary(self) -> str:
         """Human-readable import summary."""
@@ -573,15 +587,9 @@ class BatchImportResult:
 # path couldn't.
 #
 # ``no_transaction_table``, ``no_rows``, and ``unsupported_number_format`` stay
-# out of this set: the document isn't transaction-shaped (so the bridge would be
-# off-target — a brokerage positions statement belongs in a seed) or has no
-# extractable content (so a text-bridge has nothing to read).
-#
-# ``transaction_table_underivable`` is the case those three used to swallow:
-# routing once reported *every* derivation failure as ``no_transaction_table``,
-# so a statement that WAS transaction-shaped and merely defeated derivation was
-# silently buried in an opaque seed instead of reaching the agent that could
-# read it. Routing now separates the two (see `_Reason` in routing.py).
+# out of this set: the document shows no transaction table, or no recipe an
+# agent could author would run on it. ``_is_unreadable_statement`` decides which
+# of those still count as a statement.
 _BRIDGE_ELIGIBLE_REASONS: frozenset[str] = frozenset({
     "low_confidence",
     "replay_reconciliation_failed",
@@ -642,6 +650,66 @@ def _redacted_fingerprint(
     return redact_strings(decision.fp, redact)
 
 
+def _is_unreadable_statement(doc: "PdfDocument", decision: "RouteDecision") -> bool:
+    """True when routing could not read a document that may be a statement.
+
+    Fails closed: only ``no_transaction_table`` with no card disclosure and no
+    transaction header is "not a statement", so a new routing reason is refused
+    rather than stored as a table (smart-import-recovery.md Requirement 2).
+    """
+    from moneybin.extractors.pdf.routing import has_transaction_header
+
+    if decision.outcome == "transactions":
+        return False
+    return (
+        decision.reason != "no_transaction_table"
+        or bool(decision.card_markers)
+        or has_transaction_header(doc)
+    )
+
+
+class PDFNeedsExtractionError(UserError):
+    """A PDF statement MoneyBin could not read; nothing was imported."""
+
+    def __init__(self, reason: str) -> None:
+        """Carry the route reason code; never document content."""
+        if reason in _BRIDGE_ELIGIBLE_REASONS:
+            hint = (
+                "Run 'moneybin import preview <file>' to get AI help reading it, or "
+                "ask an AI agent connected to MoneyBin to import it. Either way, "
+                "MoneyBin asks for your consent before sharing the file's text. Or "
+                "download a CSV or OFX file from the institution and import that."
+            )
+        else:
+            hint = (
+                "Download a CSV or OFX file for the same period from the "
+                "institution and import that instead."
+            )
+        super().__init__(
+            "This PDF looks like a statement, but MoneyBin could not read its "
+            f"transactions (reason: {reason}). Nothing was imported.",
+            code=error_codes.IMPORT_PDF_NEEDS_HELP,
+            hint=hint,
+        )
+        self.reason = reason
+
+
+class PDFNoTablesError(UserError):
+    """A PDF that is not a statement and has no table structure to store."""
+
+    def __init__(self) -> None:
+        """Carry the fixed message; never document content."""
+        super().__init__(
+            "MoneyBin found no transactions and no tables in this PDF, so there is "
+            "nothing to import.",
+            code=error_codes.IMPORT_PDF_NO_TABLES,
+            hint=(
+                "If this is a statement, download a CSV or OFX file from the "
+                "institution and import that instead."
+            ),
+        )
+
+
 def _no_text_layer_error() -> UserError:
     """The explicit unsupported outcome for a scanned / image-only PDF."""
     return UserError(
@@ -672,11 +740,10 @@ _CARD_SIGN_CONFIDENCE = Confidence(
 class PdfPreviewResult:
     """Outcome of running ``pdf_preview`` against a native-text PDF.
 
-    Returned when the deterministic rung either succeeded or failed in a way
-    that the bridge can't improve on (e.g. ``no_transaction_table``). When the
-    deterministic outcome IS bridge-eligible, ``pdf_preview`` raises
-    ``ImportConfirmationRequiredError`` carrying a ``BridgePayload`` instead of
-    returning — the escalation is the result.
+    Returned when the deterministic rung succeeded, or when the document is not
+    a statement. A statement it could not read never returns: ``pdf_preview``
+    raises ``ImportConfirmationRequiredError`` when AI help could read it and
+    ``PDFNeedsExtractionError`` when it could not.
     """
 
     file_path: str
@@ -684,11 +751,8 @@ class PdfPreviewResult:
     """True when the recipe ran cleanly and rows would route to transactions."""
 
     decision_reason: str
-    """Routing reason (``passed`` on success; ``no_transaction_table`` /
-    ``no_rows`` / ``unsupported_number_format`` on non-escalating fallbacks).
-
-    A transaction-shaped document that defeated derivation reports
-    ``transaction_table_underivable`` and escalates instead of landing here."""
+    """Routing reason: ``passed`` on success, ``no_transaction_table`` when the
+    document is not a statement."""
 
     confidence: float
     row_count: int
@@ -1200,7 +1264,7 @@ def _reusable_pinned_keys(
     return [key for key in candidates if key not in residue]
 
 
-def _bare_account_key(
+def bare_account_key(
     file_path: Path,
     *,
     source_bytes: bytes | None = None,
@@ -1237,7 +1301,7 @@ def rekey_bare_proposals_for_path(
     stem did not change.
     """
     digest = hashlib.sha256(moved_path.read_bytes()).hexdigest()[:12]
-    new_key = _bare_account_key(moved_path)
+    new_key = bare_account_key(moved_path)
     for proposal in account_proposals:
         if str(proposal.get("source_account_key", "")).endswith(f"-{digest}"):
             proposal["source_account_key"] = new_key
@@ -1736,9 +1800,8 @@ def _refuse_contradicted_bindings(
         # Masked for the reason _pinned_native_key's refusal is, and one more:
         # `existing` is not even caller input. The caller never typed it, so
         # echoing it verbatim discloses an id they had not seen — and neither id
-        # is guaranteed to be a minted surrogate, because
-        # stg_tabular__transactions falls back to the source-native key when
-        # nothing resolves. Masked, not dropped: the caller still has to learn
+        # is guaranteed to be a minted surrogate: a link written before staging
+        # required one can still point at a source-native key. Masked, not dropped: the caller still has to learn
         # which account to bind to instead.
         masked_existing = _mask_caller_keys([existing])
         raise ValueError(
@@ -2025,8 +2088,11 @@ class ImportService:
                 return f"{result[0]} to {result[1]}"
         except (
             Exception
-        ):  # date range is best-effort; any DB failure returns empty string
-            logger.debug(f"Could not determine date range from {table}", exc_info=True)
+        ) as e:  # date range is best-effort; any DB failure returns empty string
+            logger.debug(
+                f"Could not determine date range from {table}: "
+                f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
+            )
         return ""
 
     def run_transforms(self) -> bool:
@@ -2554,7 +2620,7 @@ class ImportService:
     ) -> str:
         """The native key a pinned import with no ``--account-name`` should use.
 
-        ``_bare_account_key`` hashes the file's bytes, which identifies a
+        ``bare_account_key`` hashes the file's bytes, which identifies a
         *document*: stable for an unchanged file, different the moment a
         recurring export grows by a row. ``account_id`` is folded into
         ``transaction_id``, so a rotated key re-keys every row already imported
@@ -2594,7 +2660,7 @@ class ImportService:
         own_key = (
             label_account_key(account_name)
             if account_name
-            else _bare_account_key(file_path, source_bytes=source_bytes)
+            else bare_account_key(file_path, source_bytes=source_bytes)
         )
         if (
             resolver.accepted_native_owner(
@@ -4090,7 +4156,7 @@ class ImportService:
             # is stable across the confirm round-trip, so an --account-binding
             # answer re-enumerates and applies in Phase 2; --account-name takes
             # the branch above instead.
-            native_key = _bare_account_key(file_path, source_bytes=source_bytes)
+            native_key = bare_account_key(file_path, source_bytes=source_bytes)
             account_ids = native_key
             placeholder_name = file_path.stem or native_key
             acct_id_to_name[native_key] = placeholder_name
@@ -4410,8 +4476,12 @@ class ImportService:
                     in_outer_txn=in_outer_txn,
                 )
                 logger.info(f"Auto-saved format {source_origin!r} for future imports")
-            except Exception:  # format save is best-effort; import already succeeded
-                logger.debug("Could not auto-save format", exc_info=True)
+            except Exception as e:  # format save is best-effort; import succeeded
+                # A misdetected header row puts cell values in header_signature.
+                logger.debug(
+                    f"Could not auto-save format: {type(e).__name__} "
+                    f"at {exception_origin(e.__cause__ or e)}"
+                )
 
         return result
 
@@ -4667,12 +4737,10 @@ class ImportService:
           ``PDF_BRIDGE_EGRESS_TOTAL{outcome="released"}`` is bumped.
         - Scanned / image-only PDF: raises the ``import_pdf_no_text_layer``
           ``UserError``, as ``_import_pdf`` does. Nothing leaves.
-        - Non-bridge-eligible failure (``no_transaction_table`` / ``no_rows``
-          / ``unsupported_number_format``): returns
-          ``PdfPreviewResult(deterministic=False, ...)``. The bridge would
-          not help on these (the document isn't transaction-shaped, or has
-          no extractable content), so we surface the gap honestly rather
-          than ship an empty payload.
+        - Any other statement it could not read: raises
+          ``PDFNeedsExtractionError``, as ``_import_pdf`` does.
+        - Not a statement: returns ``PdfPreviewResult(deterministic=False, ...)``,
+          or raises ``PDFNoTablesError`` when it has no table to store.
         - Auto-derived credit-card statement: raises
           ``ImportConfirmationRequiredError`` carrying a
           ``SignConventionProposal`` — the same gate ``_import_pdf`` applies, so
@@ -4723,7 +4791,12 @@ class ImportService:
                 disclosure_consent=disclosure_consent,
             )
 
-        # Non-bridge-eligible seed fallback — return the honest gap.
+        if _is_unreadable_statement(doc, decision):
+            raise PDFNeedsExtractionError(decision.reason)
+        if not doc.tables:
+            raise PDFNoTablesError()
+
+        # Not a statement: an import would store its tables.
         return PdfPreviewResult(
             file_path=str(canonical),
             deterministic=False,
@@ -5121,6 +5194,7 @@ class ImportService:
                 observations=observations,
                 disposition="rollback",
             )
+            positive_rows, negative_rows = sign_row_counts(decision.rows)
             raise ImportConfirmationRequiredError(
                 ConfirmationRequired(
                     channel="pdf",
@@ -5129,6 +5203,8 @@ class ImportService:
                         sign_convention=recipe.sign_convention,
                         evidence=decision.card_markers,
                         sample_rows=sign_sample_rows(decision.rows),
+                        positive_row_count=positive_rows,
+                        negative_row_count=negative_rows,
                         # Without this every surface renders the first-contact
                         # card framing, which is backwards for an
                         # income → expense repair: it would describe --confirm
@@ -5176,6 +5252,7 @@ class ImportService:
             observations=observations,
             disposition="rollback",
         )
+        positive_rows, negative_rows = sign_row_counts(decision.rows)
         raise ImportConfirmationRequiredError(
             ConfirmationRequired(
                 channel="pdf",
@@ -5184,6 +5261,8 @@ class ImportService:
                     sign_convention="negative_is_income",
                     evidence=decision.card_markers,
                     sample_rows=sign_sample_rows(decision.rows),
+                    positive_row_count=positive_rows,
+                    negative_row_count=negative_rows,
                 ),
                 reason="sign_convention",
                 # A deterministic PDF has no bridge recipe to re-run, so the CLI
@@ -5313,14 +5392,14 @@ class ImportService:
                 f"PDF format {name!r} recipe re-persisted with the user's sign "
                 f"override (import_id={import_id[:8]}...)"
             )
-        except Exception:  # format bump is bookkeeping; data is committed
+        except Exception as e:  # format bump is bookkeeping; data is committed
             if in_outer_txn:
                 raise
             logger.warning(
                 f"PDF bump_version failed for format {name!r} (import_id="
                 f"{import_id[:8]}...) — the sign override applied to this import "
-                f"but will not replay onto the next statement",
-                exc_info=True,
+                f"but will not replay onto the next statement"
+                f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
             )
 
     def _persist_self_healed_recipe(
@@ -5369,15 +5448,47 @@ class ImportService:
                 f"PDF format {name!r} recipe repaired by re-derivation "
                 f"(import_id={import_id[:8]}...)"
             )
-        except Exception:  # format bump is bookkeeping; data is committed
+        except Exception as e:  # format bump is bookkeeping; data is committed
             if in_outer_txn:
                 raise
             logger.warning(
                 f"PDF bump_version failed for re-derived format {name!r} "
                 f"(import_id={import_id[:8]}...) — this import landed but the "
-                f"saved recipe is still stale and will fail again",
-                exc_info=True,
+                f"saved recipe is still stale and will fail again"
+                f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
             )
+
+    def _log_unreadable_pdf(
+        self,
+        canonical: Path,
+        reason: str,
+        *,
+        file_sha256: str,
+        emit_metrics: bool,
+        observations: MetricObservations | None,
+    ) -> None:
+        """Record one finished ``failed`` import attempt; no document content."""
+        from moneybin.metrics.registry import PDF_IMPORT_TOTAL
+
+        alias = pdf_alias(canonical)
+        import_id = self._import_log.begin_import(
+            source_file=str(canonical),
+            source_type="pdf",
+            source_origin=alias,
+            account_names=[alias],
+            file_sha256=file_sha256,
+        )
+        self._import_log.finalize_import(
+            import_id, status="failed", rows_total=0, rows_imported=0
+        )
+        record_counter(
+            PDF_IMPORT_TOTAL,
+            labels={"outcome": "needs_extraction", "rung": "deterministic"},
+            emit_metrics=emit_metrics,
+            observations=observations,
+            disposition="rollback",
+        )
+        logger.info(f"PDF statement not read: reason={reason}")
 
     def _import_pdf(
         self,
@@ -5387,6 +5498,7 @@ class ImportService:
         save_format: bool = True,
         account_id: str | None = None,
         actor_kind: "ActorKind" = "human",
+        unattended: bool = False,
         sign: str | None = None,
         confirm: bool = False,
         account_bindings: dict[str, str] | None = None,
@@ -5404,15 +5516,15 @@ class ImportService:
         stg_tabular__transactions model; refresh runs when import_file or
         import_files detect file_type="pdf".
 
-        Bridge escalation (Phase 2b, Option B): when a driving agent is present
-        (``actor_kind="agent"``) and the deterministic rung can't crack a
-        bridge-eligible layout, the import stops instead of silently seeding —
-        content-free without ``disclosure_consent``, a redacted bridge payload
-        with it — and the agent ratifies via ``import_confirm``. With no agent
-        (bare CLI / inbox drain), it falls through to the Phase 2a seed path
-        (raw.pdf_seeds) and a consent is ignored: unattended paths never
-        disclose. Non-bridge-eligible failures (no transaction table, no rows)
-        always seed.
+        A statement MoneyBin cannot read never lands anywhere: the attempt is
+        logged ``failed`` with zero rows and raises. With a driving agent present
+        (``actor_kind="agent"``) and a bridge-eligible layout it raises the bridge
+        escalation (Phase 2b, Option B) — content-free without
+        ``disclosure_consent``, a redacted bridge payload with it — and the agent
+        ratifies via ``import_confirm``. Everyone else gets
+        ``PDFNeedsExtractionError``, and a consent is ignored. An ``unattended``
+        inbox drain never discloses. Only a document that is not a statement
+        lands in raw.pdf_seeds (smart-import-recovery.md Requirement 2).
 
         Args:
             file_path: Path to the PDF file.
@@ -5440,7 +5552,9 @@ class ImportService:
                 account_id to adopt, or "new".
             actor_kind: 'agent' when a driving agent that can fulfill a bridge
                 extraction is present (MCP, agent-driven CLI) — enables bridge
-                escalation. 'human'/default keeps the Phase 2a seed fallback.
+                escalation. 'human'/default raises ``PDFNeedsExtractionError``.
+            unattended: Nobody is present to act on the result; never builds a
+                bridge request, whatever ``actor_kind`` says.
             sign: Override the detected sign convention (a
                 ``SignConventionType``). The in-band recovery from a
                 false-positive card detection — see
@@ -5463,10 +5577,9 @@ class ImportService:
         result = ImportResult(file_path=str(canonical), file_type="pdf")
         resolved_alias = pdf_alias(canonical)
 
-        # Extract + route BEFORE opening an import_log row. A bridge escalation
-        # and an extraction failure both load nothing, so neither should leave
-        # a dangling import row — begin_import below marks the commitment to a
-        # write (transactions or seed).
+        # Extract + route BEFORE opening an import_log row, so an extraction
+        # failure leaves no dangling one. begin_import below marks the commitment
+        # to a write; an unreadable statement logs its own finished `failed` row.
         try:
             immutable_source_bytes = (
                 source_bytes if source_bytes is not None else canonical.read_bytes()
@@ -5490,7 +5603,7 @@ class ImportService:
         # read it (vision backends are out of scope, Req 5). Surface an explicit,
         # actionable unsupported outcome — for agent and human callers alike,
         # hence before the bridge-escalation gate below — instead of a generic
-        # "No tables extracted" failure or a silent empty seed. Raised before
+        # no-tables failure or a silent empty seed. Raised before
         # begin_import, so no dangling import_log row is left behind.
         if not doc.text_lines and not doc.tables:
             record_counter(
@@ -5502,23 +5615,31 @@ class ImportService:
             )
             raise _no_text_layer_error()
 
-        # Bridge escalation (Option B): with a driving agent present, hand a
-        # bridge-eligible layout to the agent instead of silently seeding.
-        # Always raises. No agent → fall through to the Phase 2a seed path.
-        if (
-            actor_kind == "agent"
-            and decision.outcome != "transactions"
-            and decision.reason in _BRIDGE_ELIGIBLE_REASONS
-        ):
-            self._raise_pdf_bridge_escalation(
+        if _is_unreadable_statement(doc, decision):
+            self._log_unreadable_pdf(
                 canonical,
-                doc,
-                decision,
+                decision.reason,
                 file_sha256=file_sha256,
-                disclosure_consent=disclosure_consent,
                 emit_metrics=emit_metrics,
                 observations=observations,
             )
+            # Bridge escalation (Option B): only for an agent someone is driving,
+            # so no unattended call can build a bridge request.
+            if (
+                actor_kind == "agent"
+                and not unattended
+                and decision.reason in _BRIDGE_ELIGIBLE_REASONS
+            ):
+                self._raise_pdf_bridge_escalation(
+                    canonical,
+                    doc,
+                    decision,
+                    file_sha256=file_sha256,
+                    disclosure_consent=disclosure_consent,
+                    emit_metrics=emit_metrics,
+                    observations=observations,
+                )
+            raise PDFNeedsExtractionError(decision.reason)
 
         # Sign gate: an auto-derived inversion needs ratification, an explicit
         # `sign=` overrules the detector. Sits OUTSIDE the extract/route
@@ -5634,7 +5755,7 @@ class ImportService:
                 observations=observations,
             )
 
-        # Seed path (Phase 1 fallback) ——————————————————————————————————
+        # Seed path: not a statement, so its tables are stored as they are ———
         extracted = 0
         inserted = 0
         try:
@@ -5645,20 +5766,17 @@ class ImportService:
                 # A scanned / no-text-layer PDF is caught earlier with a clearer
                 # unsupported error; reaching here means the document HAS a text
                 # layer but no table structure the seed extractor could parse.
-                raise ValueError(
-                    "No tables extracted from PDF. The document has a text layer "
-                    "but no table structure the importer could parse into rows."
-                )
+                raise PDFNoTablesError()
         except Exception:
             try:
                 self._db.execute(
                     f"DELETE FROM {PDF_SEEDS.full_name} WHERE import_id = ?",
                     [import_id],
                 )
-            except Exception:  # cleanup is best-effort
+            except Exception as e:  # cleanup is best-effort
                 logger.warning(
-                    f"PDF cleanup DELETE failed for import_id={import_id[:8]}...",
-                    exc_info=True,
+                    f"PDF cleanup DELETE failed for import_id={import_id[:8]}...: "
+                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
             try:
                 self._import_log.finalize_import(
@@ -5667,10 +5785,10 @@ class ImportService:
                     rows_total=0,
                     rows_imported=0,
                 )
-            except Exception:  # failure-path finalize is best-effort
+            except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
-                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...",
-                    exc_info=True,
+                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...: "
+                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
             record_counter(
                 PDF_IMPORT_TOTAL,
@@ -5700,10 +5818,15 @@ class ImportService:
             emit_metrics=emit_metrics,
             observations=observations,
         )
-        result.details = {"seed_rows": inserted, "seed_rows_extracted": extracted}
+        result.details = {
+            "seed_rows": inserted,
+            "seed_rows_extracted": extracted,
+            "route_reason": decision.reason,
+        }
         result.transactions = 0
         logger.info(
             f"PDF import complete (seed): alias={resolved_alias} "
+            f"reason={decision.reason} "
             f"import_id={import_id[:8]}... extracted={extracted} inserted={inserted}"
         )
         return result
@@ -5801,10 +5924,10 @@ class ImportService:
                 self._import_log.finalize_import(
                     import_id, status="failed", rows_total=0, rows_imported=0
                 )
-            except Exception:  # failure-path finalize is best-effort
+            except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
-                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...",
-                    exc_info=True,
+                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...: "
+                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
             record_counter(
                 PDF_IMPORT_TOTAL,
@@ -6154,20 +6277,20 @@ class ImportService:
                         f"DELETE FROM {table_ref.full_name} WHERE import_id = ?",
                         [import_id],
                     )
-                except Exception:  # cleanup is best-effort
+                except Exception as e:  # cleanup is best-effort
                     logger.warning(
                         f"PDF cleanup DELETE failed on {table_ref.full_name} "
-                        f"for import_id={import_id[:8]}...",
-                        exc_info=True,
+                        f"for import_id={import_id[:8]}...: "
+                        f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                     )
             try:
                 self._import_log.finalize_import(
                     import_id, status="failed", rows_total=0, rows_imported=0
                 )
-            except Exception:  # failure-path finalize is best-effort
+            except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
-                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...",
-                    exc_info=True,
+                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...: "
+                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
             record_counter(
                 PDF_IMPORT_TOTAL,
@@ -6210,13 +6333,13 @@ class ImportService:
                 format_name=resolved_format_name,
                 format_source=pdf_format_source,
             )
-        except Exception:  # observability stamp must not roll back data
+        except Exception as e:  # observability stamp must not roll back data
             if in_outer_txn:
                 raise
             logger.warning(
                 f"PDF import_log.update_format failed for import_id="
-                f"{import_id[:8]}... — format columns left NULL",
-                exc_info=True,
+                f"{import_id[:8]}... — format columns left NULL"
+                f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
             )
 
         if decision.matched_format_name is not None:
@@ -6242,14 +6365,14 @@ class ImportService:
                 )
             try:
                 self._pdf_formats.record_use(decision.matched_format_name)
-            except Exception:  # observability bump must not roll back data
+            except Exception as e:  # observability bump must not roll back data
                 if in_outer_txn:
                     raise
                 logger.warning(
                     f"PDF record_use failed for format "
                     f"{decision.matched_format_name!r} (import_id="
-                    f"{import_id[:8]}...) — counter not bumped",
-                    exc_info=True,
+                    f"{import_id[:8]}...) — counter not bumped"
+                    f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
                 )
         elif not save_format:
             # First contact, but caller (CLI --no-save-format / MCP
@@ -6329,21 +6452,21 @@ class ImportService:
                         f"PDF format {format_name!r} recipe re-derived and "
                         f"bumped to a new version (import_id={import_id[:8]}...)"
                     )
-                except Exception:  # format bump is bookkeeping; data is committed
+                except Exception as e:  # format bump is bookkeeping; data is committed
                     if in_outer_txn:
                         raise
                     logger.warning(
                         f"PDF bump_version failed for format {format_name!r} "
-                        f"(import_id={import_id[:8]}...) — stale recipe persists",
-                        exc_info=True,
+                        f"(import_id={import_id[:8]}...) — stale recipe persists"
+                        f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
                     )
-            except Exception:  # format save is bookkeeping; data is committed
+            except Exception as e:  # format save is bookkeeping; data is committed
                 if in_outer_txn:
                     raise
                 logger.warning(
                     f"PDF save_new failed for format {format_name!r} "
-                    f"(import_id={import_id[:8]}...) — recipe not persisted",
-                    exc_info=True,
+                    f"(import_id={import_id[:8]}...) — recipe not persisted"
+                    f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
                 )
 
         self._import_log.finalize_import(
@@ -6400,6 +6523,7 @@ class ImportService:
         confirm: bool = False,
         human_sign_confirmation: bool = False,
         actor_kind: ActorKind = "human",
+        unattended: bool = False,
         account_bindings: dict[str, str] | None = None,
         account_metadata: dict[str, dict[str, str]] | None = None,
         in_outer_txn: bool = False,
@@ -6421,7 +6545,7 @@ class ImportService:
                 True. PDFs that routed to ``raw.tabular_transactions``
                 (deterministic path) trigger refresh so rows propagate through
                 SQLMesh into ``dim_accounts``/``fct_transactions``. PDFs that
-                fell back to ``raw.pdf_seeds`` (seed path) skip refresh — they
+                are not statements land in ``raw.pdf_seeds`` and skip refresh — they
                 wrote nothing tabular and a full SQLMesh apply for no purpose
                 wastes a refresh cycle (and could raise on unrelated transform
                 failures even though no PDF data needs to propagate).
@@ -6453,6 +6577,9 @@ class ImportService:
             human_sign_confirmation: Explicit human approval of an inferred
                 tabular sign inversion; never inferred from ``confirm``.
             actor_kind: 'human' (always surfaces) or 'agent' (may self-accept at high tier).
+            unattended: Nobody is present to act on the result (inbox drain).
+                An unreadable PDF statement raises ``PDFNeedsExtractionError``
+                and never builds a bridge request, whatever ``actor_kind`` says.
             account_bindings: Map of proposal_ref ("@0", the file's first source
                 account) or source_account_key -> canonical account_id (adopt)
                 or "new" (mint standalone), ratifying the account-binding
@@ -6500,6 +6627,7 @@ class ImportService:
             confirm=confirm,
             human_sign_confirmation=human_sign_confirmation,
             actor_kind=actor_kind,
+            unattended=unattended,
             account_bindings=account_bindings,
             account_metadata=account_metadata,
             in_outer_txn=in_outer_txn,
@@ -6508,25 +6636,8 @@ class ImportService:
             disclosure_consent=disclosure_consent,
         )
 
-        # Include PDFs only when the deterministic path landed transactions —
-        # seed-path PDFs write nothing tabular, so a refresh would run the
-        # full SQLMesh apply for no purpose and could raise on unrelated
-        # transform failures even though no PDF data needs to propagate.
-        #
-        # Gate on "the deterministic path produced rows" (transactions_extracted),
-        # not "rows were newly inserted" (result.transactions). raw inserts use
-        # INSERT OR IGNORE on the (transaction_id, account_id, source_file)
-        # PK, so a re-import after a prior refresh failed reports
-        # transactions == 0 even though every row is present. Without this,
-        # the user would re-run the same file, see zero inserts, skip
-        # refresh, and the rows would stay invisible to core/reports.
-        if refresh and (
-            result.file_type in ("ofx", "tabular")
-            or (
-                result.file_type == "pdf"
-                and result.details.get("transactions_extracted", 0) > 0
-            )
-        ):
+        # Gate rationale: see ImportResult.needs_refresh.
+        if refresh and result.needs_refresh:
             # SQLMesh failures keep the legacy exception. Planner blocks retain
             # their stage and durable import outcome for the CLI's nonzero exit.
             refresh_result = _refresh(self._db)
@@ -6578,6 +6689,7 @@ class ImportService:
         confirm: bool = False,
         human_sign_confirmation: bool = False,
         actor_kind: ActorKind = "human",
+        unattended: bool = False,
         account_bindings: dict[str, str] | None = None,
         account_metadata: dict[str, dict[str, str]] | None = None,
         include_unmaterialized_account_candidates: bool = False,
@@ -6654,6 +6766,7 @@ class ImportService:
                 save_format=save_format,
                 account_id=account_id,
                 actor_kind=actor_kind,
+                unattended=unattended,
                 sign=sign,
                 confirm=confirm,
                 account_bindings=account_bindings,
@@ -6727,17 +6840,8 @@ class ImportService:
                     )
                 )
                 any_succeeded = True
-                # Match the single-file refresh gate: the deterministic PDF
-                # path is transformable when it produced rows
-                # (transactions_extracted), regardless of how many were
-                # newly inserted. INSERT OR IGNORE means a re-import after
-                # a prior refresh failure has transactions == 0 even though
-                # the rows are present and waiting for transform — gating
-                # on insert count would skip refresh and leave them invisible.
-                if r.file_type in ("ofx", "tabular") or (
-                    r.file_type == "pdf"
-                    and r.details.get("transactions_extracted", 0) > 0
-                ):
+                # Same gate as the single-file path; see ImportResult.needs_refresh.
+                if r.needs_refresh:
                     any_transformable = True
             except ImportConfirmationRequiredError as e:
                 # Distinct from generic failure: the file's detector formed

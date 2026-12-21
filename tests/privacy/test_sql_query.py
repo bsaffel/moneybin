@@ -15,6 +15,7 @@ from datetime import UTC, date, datetime
 import duckdb
 import pytest
 from pytest_mock import MockerFixture
+from sqlglot import exp, parse_one
 
 from moneybin import error_codes
 from moneybin.database import Database
@@ -182,6 +183,31 @@ def test_url_scheme_literal_is_rejected(url: str) -> None:
     )
     assert error is not None
     assert "URL literals" in error
+
+
+def _assert_surface_qualified_discovery_hint(text: str) -> None:
+    # MCP callers get the cheap catalog; CLI callers keep SQL they can run.
+    assert "Over MCP, call the sql_schema tool" in text
+    assert "table='<schema>.*'" in text
+    assert "from `moneybin sql query`, SHOW ALL TABLES lists what exists." in text
+    # `sql_schema` is MCP-only; never offer it as a CLI command or SQL.
+    assert "moneybin sql schema" not in text
+    assert "SHOW ALL TABLES to inspect schema" not in text
+
+
+def test_non_read_only_refusal_points_mcp_to_sql_schema() -> None:
+    """The PRAGMA/EXPLAIN refusal names each surface's schema-discovery path."""
+    error = validate_read_only_query("PRAGMA show_tables")
+    assert error is not None
+    _assert_surface_qualified_discovery_hint(error)
+
+
+def test_schema_refusal_hint_points_mcp_to_sql_schema(populated_db: Database) -> None:
+    """The disallowed-schema refusal names each surface's schema-discovery path."""
+    with pytest.raises(UserError) as ei:
+        execute_sql_query(populated_db, "SHOW TABLES FROM meta", max_rows=10)
+    assert ei.value.code == error_codes.SQL_SCHEMA_NOT_ALLOWED
+    _assert_surface_qualified_discovery_hint(ei.value.hint or "")
 
 
 def test_url_scheme_rejection_surfaces_as_user_error(populated_db: Database) -> None:
@@ -1326,6 +1352,25 @@ def test_correlated_unpivot_alias_named_after_catalog_table_is_masked(
     assert _ROUTING_NUMBER not in str(result.records)
 
 
+def test_aliased_standalone_unpivot_returns_safe_refusal(
+    populated_db: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    _seed_account(populated_db)
+    query = """
+        SELECT * FROM (
+            UNPIVOT core.dim_accounts ON routing_number, account_id
+            INTO NAME n VALUE val
+        ) AS u
+    """
+    with pytest.raises(UserError) as exc:
+        execute_sql_query(populated_db, query, max_rows=10)
+
+    assert exc.value.code == error_codes.SQL_INVALID_QUERY
+    for private_text in ("core.dim_accounts", _ROUTING_NUMBER, "ACC000123456789"):
+        assert private_text not in str(exc.value.to_dict())
+        assert private_text not in caplog.text
+
+
 _UNPIVOT_OVER_BASE_TABLE = {
     "unaliased": (
         "SELECT account_id FROM core.dim_accounts "
@@ -1873,7 +1918,7 @@ def test_deep_cte_chain_masks_routing_number(
 _MASKING_BYPASS_QUERIES = {
     "columns-regex": "SELECT COLUMNS('routing.*') FROM core.dim_accounts",
     "columns-all": "SELECT COLUMNS('.*') FROM core.dim_accounts",
-    "columns-lambda": "SELECT COLUMNS(c -> c LIKE 'routing%') FROM core.dim_accounts",
+    "columns-lambda": "SELECT COLUMNS(lambda c: c LIKE 'routing%') FROM core.dim_accounts",
     "columns-in-cte": (
         "WITH w AS (SELECT COLUMNS('.*') FROM core.dim_accounts) SELECT * FROM w"
     ),
@@ -1906,6 +1951,18 @@ _MASKING_BYPASS_QUERIES = {
     "unnest-row-struct": "SELECT UNNEST(dim_accounts) FROM core.dim_accounts",
     "unnest-row-struct-via-alias": "SELECT UNNEST(a) FROM core.dim_accounts a",
 }
+
+
+def test_columns_lambda_spelling_preserves_lineage(populated_db: Database) -> None:
+    """If DuckDB accepts arrows again, cover them in the masking cases too."""
+    legacy = "SELECT COLUMNS(c -> c LIKE 'routing%') FROM core.dim_accounts"
+    current = _MASKING_BYPASS_QUERIES["columns-lambda"]
+    for query in (legacy, current):
+        columns = parse_one(query, dialect="duckdb").find(exp.Columns)
+        assert columns is not None
+        assert isinstance(columns.this, exp.Lambda)
+    with pytest.raises(duckdb.BinderException, match="Deprecated lambda arrow"):
+        populated_db.execute(legacy)
 
 
 @pytest.mark.parametrize(

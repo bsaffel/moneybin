@@ -25,7 +25,9 @@ from moneybin.errors import classify_user_error
 from moneybin.migrations import (
     MigrationResult,
     MigrationRunner,
+    check_baseline_support,
     get_current_versions,
+    load_alpha_baseline,
     sqlmesh_state_assessment,
     sqlmesh_state_drift,
 )
@@ -224,6 +226,12 @@ def migrate_status(
             drift = runner.check_drift()
             versions = get_current_versions(db)
             sqlmesh_drift = sqlmesh_state_drift(db)
+            baseline = load_alpha_baseline()
+            baseline_state = {
+                "version": baseline.version,
+                "origin": check_baseline_support(db),
+                "source_revision": baseline.source_revision,
+            }
 
             if output == OutputFormat.JSON:
                 payload = {
@@ -247,11 +255,16 @@ def migrate_status(
                     "drift": [{"reason": warning.reason} for warning in drift],
                     "sqlmesh_state_drift": sqlmesh_drift,
                     "versions": versions,
+                    "baseline": baseline_state,
                 }
                 typer.echo(json.dumps(serialize_payload(payload), indent=2))
                 return
 
             pairs: list[tuple[str, object]] = [
+                (
+                    "Baseline",
+                    f"V{baseline.version:03d} ({baseline_state['origin']})",
+                ),
                 ("Applied migrations", len(applied)),
                 ("Pending migrations", len(pending)),
             ]

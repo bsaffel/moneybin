@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import json
+import logging
 import math
 import re
 from collections.abc import Generator
@@ -926,7 +927,7 @@ def test_run_all_returns_expected_invariants(
     # + sync_completeness + sync_health + net_worth_stale_balance (MB-86).
     # + net_worth_unanchored_accounts (M2B.3).
     # + investment_event_members / investment_match_field_resolutions audit coverage.
-    assert len(report.invariants) == 70
+    assert len(report.invariants) == 71
     names = [r.name for r in report.invariants]
     for name in (
         "sync_completeness",
@@ -2246,12 +2247,7 @@ def test_unreported_holdings_warn(
 def test_unreported_holdings_ignores_closed_position_at_broker(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A broker row reporting quantity 0 (a closed position) must not surface.
-
-    ``is_short_or_nonpositive`` (the opening-lot bootstrap) already treats
-    ``held_qty <= 0`` as expected data, not a gap — a closed position at the
-    broker is not a position MoneyBin might secretly be holding.
-    """
+    """A broker row reporting zero shares is a closed position."""
     db.execute("CREATE SCHEMA IF NOT EXISTS prep")
     db.execute(
         "CREATE TABLE prep.stg_plaid__investment_holdings "
@@ -7021,6 +7017,27 @@ def test_unproposed_check_skips_without_echoing_the_raw_cause() -> None:
     assert "81.27" not in result.detail
 
 
+@pytest.mark.integration
+def test_overlap_check_sets_reconciliation_gauge_and_marks_unreconciled(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.moneybin.test_investments._overlap_seed import seed_overlap
+
+    seed_overlap(db)
+    result = _investment_result(db, monkeypatch, "investment_source_overlap")
+
+    assert (
+        REGISTRY.get_sample_value(
+            "moneybin_reconciliation_unreconciled_accounts", {"ledger": "investment"}
+        )
+        == 1.0
+    )
+    detail = result.detail or ""
+    assert "holdings, lots and gains double-count and are marked unreconciled" in detail
+    assert detail.count("double-count") == 1
+    assert "withheld" not in detail
+
+
 @pytest.mark.parametrize("include_in_net_worth", [True, False])
 def test_sync_completeness_doctor_supplies_provider_window_and_review_recovery(
     db: Database, include_in_net_worth: bool
@@ -7052,3 +7069,44 @@ def test_sync_completeness_doctor_supplies_provider_window_and_review_recovery(
     assert "2026-09-20" in (result.detail or "")
     assert "acct" not in result.affected_ids
     assert any(action.tool == "reviews" for action in result.recovery_actions or [])
+
+
+@pytest.mark.unit
+def test_skipped_check_logs_engine_error_type_without_its_text(
+    doctor_db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A DuckDB error quotes row values, so no log level may carry its message."""
+    _seed_prep_unioned(doctor_db, row_count=2)
+    doctor_db.execute("CREATE TABLE prep.probe_text (v VARCHAR)")
+    doctor_db.execute("INSERT INTO prep.probe_text VALUES ('SYNTHETIC CAFE ZQ7X')")
+    doctor_db.execute(
+        "CREATE OR REPLACE VIEW prep.int_transactions__matched AS "
+        "SELECT CAST(v AS INTEGER) AS match_group_id FROM prep.probe_text"
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        result = _dedup_result(doctor_db, monkeypatch)
+
+    assert result.status == "skipped"
+    assert "dedup_reconciliation skipped: ConversionException at " in caplog.text
+    assert "SYNTHETIC CAFE" not in caplog.text
+    assert "ZQ7X" not in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_audit_discovery_log_omits_engine_error_text(
+    mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+) -> None:
+    mocker.patch(
+        "moneybin.services.doctor_service.run_standalone_audits",
+        side_effect=RuntimeError("bad 'SYNTHETIC CAFE ZQ7X'"),
+    )
+    service = DoctorService(mocker.MagicMock())
+
+    with caplog.at_level("DEBUG"):
+        service._run_sqlmesh_audits(verbose=False)  # pyright: ignore[reportPrivateUsage]
+
+    assert "SYNTHETIC CAFE" not in caplog.text
+    assert "Transform audit discovery failed: RuntimeError at" in caplog.text

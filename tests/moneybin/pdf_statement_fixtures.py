@@ -156,8 +156,8 @@ def _pdf_escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
-# Ruling lines around the activity block, so pdfplumber also finds a table
-# (the seed path needs one); columns x, row edges y.
+# Ruling lines around the activity block, so pdfplumber also finds a table and a
+# regression to seeding would leave rows; columns x, row edges y.
 _CANARY_RULE_XS = (72, 168, 360, 456)
 _CANARY_RULE_YS = (628, 612, 596, 580, 564)
 
@@ -206,6 +206,189 @@ def write_canary_statement_pdf(tmp_path: Path) -> Path:
     dest = tmp_path / "canary_statement.pdf"
     dest.write_bytes(
         _minimal_pdf(_CANARY_LINES, rule_xs=_CANARY_RULE_XS, rule_ys=_CANARY_RULE_YS)
+    )
+    return dest
+
+
+_DEBIT_CREDIT_LINES: tuple[tuple[float, float, str], ...] = (
+    (72, 740, "Fernhollow Example Cooperative"),
+    (72, 616, "Date"),
+    (168, 616, "Description"),
+    (320, 616, "Withdrawals"),
+    (440, 616, "Deposits"),
+    (72, 600, "01/02/2024"),
+    (168, 600, "THIMBLE AND OAK CAFE"),
+    (320, 600, "4.50"),
+    (72, 584, "01/05/2024"),
+    (168, 584, "PAYROLL DEPOSIT"),
+    (440, 584, "2000.00"),
+)
+
+
+def write_debit_credit_statement_pdf(tmp_path: Path) -> Path:
+    """Split debit/credit columns: transaction-shaped, deterministically underivable."""
+    dest = tmp_path / "debit_credit_statement.pdf"
+    dest.write_bytes(
+        _minimal_pdf(
+            _DEBIT_CREDIT_LINES,
+            rule_xs=(66, 162, 314, 434, 540),
+            rule_ys=(628, 612, 596, 580),
+        )
+    )
+    return dest
+
+
+_HOLDINGS_LINES: tuple[tuple[float, float, str], ...] = (
+    (72, 740, "Fernhollow Example Cooperative"),
+    (72, 616, "Holding"),
+    (320, 616, "Units"),
+    (72, 600, "Example Index Fund"),
+    (320, 600, "12"),
+    (72, 584, "Example Bond Fund"),
+    (320, 584, "30"),
+)
+
+
+def write_holdings_pdf(tmp_path: Path) -> Path:
+    """A table with no transactions in it, so it belongs in a seed."""
+    dest = tmp_path / "holdings.pdf"
+    dest.write_bytes(
+        _minimal_pdf(
+            _HOLDINGS_LINES, rule_xs=(66, 314, 434), rule_ys=(628, 612, 596, 580)
+        )
+    )
+    return dest
+
+
+_CREDITS_FIRST_ROWS = (
+    ("01/03/2024", "MERCHANDISE RETURN", "-40.00"),
+    ("01/04/2024", "REWARD CREDIT", "-10.00"),
+    ("01/06/2024", "STATEMENT CREDIT", "-25.00"),
+    ("01/08/2024", "PAYMENT THANK YOU", "-50.00"),
+    ("01/10/2024", "THIMBLE AND OAK CAFE", "150.00"),
+    ("01/12/2024", "LANTERN HARDWARE", "75.00"),
+)
+
+
+def write_credits_first_card_statement_pdf(tmp_path: Path) -> Path:
+    """A card statement that prints every credit before its first charge."""
+    lines = [
+        (72.0, 740.0, "Fernhollow Example Cooperative"),
+        (72.0, 724.0, "Account Number: 1234"),
+        (72.0, 708.0, "Statement Period: 01/01/2024 to 01/31/2024"),
+        (72.0, 692.0, "Beginning Balance: $0.00"),
+        (72.0, 676.0, "Ending Balance: $100.00"),
+        (72.0, 660.0, "Minimum Payment Due: $25.00"),
+        (72.0, 644.0, "Credit Limit: $10,000"),
+    ]
+    rows = (("Date", "Description", "Amount"), *_CREDITS_FIRST_ROWS)
+    for index, row in enumerate(rows):
+        y = 600.0 - 16 * index
+        lines.extend(
+            (x, y, text) for x, text in zip((74.0, 170.0, 362.0), row, strict=True)
+        )
+    rule_ys = tuple(612 - 16 * i for i in range(len(rows) + 1))
+    lines.append((
+        72.0,
+        float(rule_ys[-1] - 20),
+        f"Total Transactions: {len(rows) - 1}",
+    ))
+    dest = tmp_path / "credits_first_card.pdf"
+    dest.write_bytes(
+        _minimal_pdf(tuple(lines), rule_xs=(72, 168, 360, 456), rule_ys=rule_ys)
+    )
+    return dest
+
+
+_EUROPEAN_LINES: tuple[tuple[float, float, str], ...] = (
+    (72, 740, "Fernhollow Example Cooperative"),
+    (72, 616, "Date"),
+    (168, 616, "Description"),
+    (440, 616, "Amount"),
+    (72, 600, "01/02/2024"),
+    (168, 600, "THIMBLE AND OAK CAFE"),
+    (440, 600, "-1.234,50"),
+    (72, 584, "01/15/2024"),
+    (168, 584, "PAYROLL DEPOSIT"),
+    (440, 584, "2.000,00"),
+)
+
+
+def write_european_statement_pdf(tmp_path: Path) -> Path:
+    """Amounts in an unsupported number format: fails, and AI help cannot fix it."""
+    dest = tmp_path / "european_statement.pdf"
+    dest.write_bytes(
+        _minimal_pdf(
+            _EUROPEAN_LINES, rule_xs=(66, 162, 434, 540), rule_ys=(628, 612, 596, 580)
+        )
+    )
+    return dest
+
+
+_CARD_DISCLOSURE_LINES: tuple[tuple[float, float, str], ...] = (
+    (72, 740, "Fernhollow Example Cooperative"),
+    (72, 724, "Minimum Payment Due: $25.00"),
+    (72, 708, "Credit Limit: $10,000"),
+)
+_CARD_RATE_LINES: tuple[tuple[float, float, str], ...] = (
+    (72, 616, "Balance Type"),
+    (320, 616, "Rate"),
+    (72, 600, "Purchases"),
+    (320, 600, "19.99%"),
+    (72, 584, "Cash Advances"),
+    (320, 584, "24.99%"),
+)
+
+
+def write_card_disclosure_table_pdf(tmp_path: Path) -> Path:
+    """A card statement whose only table lists rates, not transactions."""
+    dest = tmp_path / "card_disclosure_table.pdf"
+    dest.write_bytes(
+        _minimal_pdf(
+            _CARD_DISCLOSURE_LINES + _CARD_RATE_LINES,
+            rule_xs=(66, 314, 434),
+            rule_ys=(628, 612, 596, 580),
+        )
+    )
+    return dest
+
+
+def write_card_text_only_pdf(tmp_path: Path) -> Path:
+    """A card statement with disclosures and no table at all."""
+    dest = tmp_path / "card_text_only.pdf"
+    dest.write_bytes(_minimal_pdf(_CARD_DISCLOSURE_LINES))
+    return dest
+
+
+_HEADER_ONLY_LINES: tuple[tuple[float, float, str], ...] = (
+    (72, 616, "Date"),
+    (168, 616, "Description"),
+    (440, 616, "Amount"),
+)
+
+
+def write_header_without_rows_pdf(tmp_path: Path) -> Path:
+    """A transaction header with no dated rows, beside a table that could seed."""
+    holdings = tuple((x, y - 100, text) for x, y, text in _HOLDINGS_LINES[1:])
+    dest = tmp_path / "header_without_rows.pdf"
+    dest.write_bytes(
+        _minimal_pdf(
+            (_HOLDINGS_LINES[0], *_HEADER_ONLY_LINES, *holdings),
+            rule_xs=(66, 314, 434),
+            rule_ys=(528, 512, 496, 480),
+        )
+    )
+    return dest
+
+
+def write_plain_text_pdf(tmp_path: Path) -> Path:
+    """Text with no table and no sign of a statement: nothing MoneyBin can store."""
+    dest = tmp_path / "plain_text.pdf"
+    dest.write_bytes(
+        _minimal_pdf((
+            (72, 740, "Fernhollow Example Cooperative"),
+            (72, 724, "Thank you for attending the annual meeting."),
+        ))
     )
     return dest
 

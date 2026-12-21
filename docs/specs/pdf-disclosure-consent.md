@@ -175,6 +175,13 @@ before release; digit masking leaves labels and anchors intact.
 Scanned or image-only PDFs keep today's explicit unsupported outcome. Nothing
 leaves, so no consent is asked.
 
+**What is recorded without consent.** No disclosure audit row and no document
+content. An import attempt does leave one content-free `failed` row in
+`app.import_log` (path, file digest, status, zero rows), with or without
+consent, because the statement did not load
+([`smart-import-recovery.md`](smart-import-recovery.md) Requirement 2).
+`import preview` writes no import-log row.
+
 **Where the gate lives.** The service stays synchronous. `pdf_preview` and
 `_import_pdf` gain a consent argument (an already-verified consent: a grant id
 or a verified binding). Without one they return the content-free result and
@@ -183,12 +190,12 @@ verifies a relay token, then calls the service again with the verified consent.
 The CLI does the same around its prompt or flag. Building the payload is the
 release point, so it happens only on the consented call.
 
-**Unattended paths.** Inbox processing already drains PDFs as a human actor
-(`inbox_service`), so a bridge-eligible PDF takes the seed fallback and never
-reaches the bridge. That stays: no unattended path builds a bridge request, and
-a remembered consent does **not** fire on one. A test pins it. Disclosure
-happens only when someone runs the import through MCP or `import preview` on
-the CLI.
+**Unattended paths.** Inbox processing drains PDFs as an unattended human actor
+(`inbox_service`), so a statement it cannot read moves to `failed/` with a
+needs-extraction sidecar and never reaches the bridge. No unattended path builds
+a bridge request, and a remembered consent does **not** fire on one. A test pins
+it. Disclosure happens only when someone runs the import through MCP or
+`import preview` on the CLI.
 
 ### 2. Binding
 
@@ -277,7 +284,7 @@ release; the MCP preview path re-uses the snapshot bytes.
 
 **The CLI disclosure path is new.** Today the CLI never sends PDF content.
 `import preview` on a bridge-eligible PDF prints a content-free receipt, and
-`import files` runs as a human actor and takes the seed fallback. The receipt's
+`import files` runs as a human actor and fails without disclosing. The receipt's
 hint points at `import confirm --bridge-response`, which an agent in a shell
 cannot use because it never received the material to write a response. This
 spec adds the missing step so shell-driven agents reach the same outcome as MCP
@@ -290,7 +297,8 @@ clients:
   a person can hand to any AI tool themselves.
 - `import confirm <pdf> --bridge-response <file> --confirm` already applies a
   response and is unchanged.
-- `import files` keeps its human-actor seed fallback. It never discloses.
+- `import files` stays a human-actor path: a statement it cannot read fails with
+  `import_pdf_needs_help` and is not seeded. It never discloses.
 
 The current `import preview` also writes the `smart_import_parse` audit row for
 a disclosure that never happened. §9 removes that write.

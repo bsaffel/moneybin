@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import re
 import types
 import typing
 from collections.abc import Mapping
@@ -41,7 +42,7 @@ from typing import Annotated, Any, cast, get_args, get_origin, get_type_hints
 from pydantic import BaseModel
 
 from moneybin.log_sanitizer import mask_pii_shaped
-from moneybin.privacy.taxonomy import DataClass, Tier
+from moneybin.privacy.taxonomy import CLASSIFICATION, MONEY_CLASSES, DataClass, Tier
 
 logger = logging.getLogger(__name__)
 
@@ -265,6 +266,173 @@ _TRANSFORMS: dict[DataClass, Any] = {
     # net, masking only account/routing/SSN shapes (see FLOORED's docstring).
     DataClass.FLOORED: _mask_floored,
 }
+
+
+# Column names critical anywhere in the registry. An audit context, or an image
+# from a table with no registry entry, has no per-column class to consult.
+_AUDIT_CRITICAL_KEYS = frozenset(
+    column
+    for columns in CLASSIFICATION.values()
+    for column, data_class in columns.items()
+    if data_class.tier is Tier.CRITICAL
+)
+
+
+# CURRENCY includes FX rates, whose ten decimals read as an account number.
+_AMOUNT_CLASSES = MONEY_CLASSES | {DataClass.CURRENCY}
+
+# Column names registered only as amounts, for rows nested under a key with no
+# class of its own (``lot_selections`` records ``selections: [{quantity}]``).
+_AUDIT_AMOUNT_KEYS = frozenset(
+    column for columns in CLASSIFICATION.values() for column in columns
+) - frozenset(
+    column
+    for columns in CLASSIFICATION.values()
+    for column, data_class in columns.items()
+    if data_class not in _AMOUNT_CLASSES
+)
+_NUMBER = re.compile(r"-?\d+(\.\d+)?([eE][+-]?\d+)?")
+
+
+def _is_amount(key: Any, value: Any, data_class: DataClass | None) -> bool:
+    """Whether an amount column holds a plain number.
+
+    The class alone is not enough: an amount column in an audit image can hold
+    text or nested values.
+    """
+    if data_class is None:
+        if key not in _AUDIT_AMOUNT_KEYS:
+            return False
+    elif data_class not in _AMOUNT_CLASSES:
+        return False
+    if isinstance(value, str):
+        return _NUMBER.fullmatch(value) is not None
+    return isinstance(value, int | float)
+
+
+# Tables whose audit target id is, or contains, an ``account_id``. Pinned to the
+# schema's primary keys by ``test_account_keyed_targets_match_the_schema``.
+ACCOUNT_KEYED_AUDIT_TARGETS = frozenset({
+    ("app", "account_settings"),
+    ("app", "balance_assertions"),
+})
+
+# Audit targets with no registry entry whose id MoneyBin mints.
+_MINTED_AUDIT_TARGETS = frozenset({
+    ("export", "run"),
+    ("raw", "manual_investment_transactions"),
+    ("raw", "manual_transactions"),
+})
+
+
+def _is_minted_column(column: str) -> bool:
+    """Whether a column's name says it holds a MoneyBin id or digest.
+
+    The digit floor must skip these: a random hex id holds an 8-digit run often
+    enough to come back masked, and a masked id cannot be looked up again. The
+    class alone cannot decide it, because RECORD_ID also covers file paths,
+    source-native transaction ids, and the source-native account ids older rows
+    hold. A bare ``target_id`` can itself name an account.
+    """
+    return (
+        column.endswith(("_id", "_ids", "_sha256", "_digest", "_fingerprint"))
+        and "account" not in column
+        and "source_" not in column
+        and column != "target_id"
+    )
+
+
+_MINTED_COLUMNS = frozenset(
+    column
+    for columns in CLASSIFICATION.values()
+    for column, data_class in columns.items()
+    if data_class is DataClass.RECORD_ID and _is_minted_column(column)
+)
+
+# Audit context keys that hold lists of minted ids and match no column name.
+_MINTED_CONTEXT_KEYS = frozenset({
+    "new_membership_ids",
+    "new_resolution_ids",
+    "prior_membership_ids",
+    "prior_resolution_ids",
+    "sample_ids",
+    "supersedes_decision_ids",
+})
+
+
+def _is_minted_key(key: Any, data_class: DataClass | None) -> bool:
+    """Whether an image or context key is declared to hold minted ids.
+
+    A name alone never passes: ``pdf_formats.layout_fingerprint`` holds statement
+    text. CATEGORY is allowed for ``category_overrides.category_id``.
+    """
+    if data_class is None:
+        return key in _MINTED_COLUMNS or key in _MINTED_CONTEXT_KEYS
+    return key in _MINTED_COLUMNS and data_class in (
+        DataClass.RECORD_ID,
+        DataClass.CATEGORY,
+    )
+
+
+def _is_flat(value: Any) -> bool:
+    """Whether a value is a scalar or a list of scalars."""
+    items = cast(list[Any], value) if isinstance(value, list) else [value]
+    return not any(isinstance(item, dict | list) for item in items)
+
+
+def _redact_audit_value(value: Any, declared: Mapping[str, DataClass]) -> Any:
+    """Apply column classes to one image, flooring everything they leave readable."""
+    if isinstance(value, dict):
+        redacted: dict[Any, Any] = {}
+        for key, item in cast(dict[Any, Any], value).items():
+            data_class = declared.get(key)
+            if _is_amount(key, item, data_class):
+                masked_item = item
+            elif data_class is not None and data_class.tier is Tier.CRITICAL:
+                masked_item = _TRANSFORMS[data_class](item, None)
+            elif data_class is None and key in _AUDIT_CRITICAL_KEYS:
+                masked_item = _mask_unresolved(item, None)
+            elif _is_minted_key(key, data_class) and _is_flat(item):
+                masked_item = item
+            else:
+                masked_item = _redact_audit_value(item, {})
+            redacted[_mask_floored(key, None)] = masked_item
+        return redacted
+    if isinstance(value, list):
+        return [_redact_audit_value(item, {}) for item in cast(list[Any], value)]
+    return _mask_floored(value, None)
+
+
+def redact_audit_image[T: Mapping[str, Any]](
+    schema: str | None, table: str | None, image: T | None
+) -> T | None:
+    """Mask one audit row image by its target table's classes; ``None`` stays ``None``.
+
+    A stored image keeps the full row because undo replays it, and its column
+    may hold anything the target table holds. So a surface masks per column here
+    rather than treating the JSON as one value. ``account_id`` is RECORD_ID, but
+    a row written before staging required an account link can hold the
+    source-native key there, hence the floor.
+    """
+    if image is None:
+        return None
+    declared = CLASSIFICATION.get((schema or "", table or ""), {})
+    return _redact_audit_value(image, declared)
+
+
+def mask_audit_identifier(
+    schema: str | None, table: str | None, target_id: str | None
+) -> str | None:
+    """Floor a target id that may hold a source-native key; pass a minted one.
+
+    Only an account-keyed or unknown table can carry an account number here, and
+    masking any other id breaks reading it back through ``--target-id``.
+    """
+    target = (schema or "", table or "")
+    known = target in _MINTED_AUDIT_TARGETS or target in CLASSIFICATION
+    if known and target not in ACCOUNT_KEYED_AUDIT_TARGETS:
+        return target_id
+    return _mask_floored(target_id, None)
 
 
 class MaskStrength(IntEnum):

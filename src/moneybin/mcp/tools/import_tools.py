@@ -461,24 +461,8 @@ def import_files(
                     account_bindings=account_bindings,
                 )
                 loaded_import_id = one.import_id
-                # Include PDFs only when the deterministic path produced rows —
-                # seed-path PDFs write nothing tabular, so refresh would run
-                # the full SQLMesh apply for no purpose. Mirrors
-                # ImportService.import_file and import_files: gate on
-                # transactions_extracted (deterministic path produced rows),
-                # not transactions (newly-inserted count). raw inserts use
-                # INSERT OR IGNORE on the (transaction_id, account_id,
-                # source_file) PK so a re-import after a prior refresh
-                # failure reports transactions == 0 even though every row is
-                # present — gating on insert count would skip refresh and
-                # leave those rows invisible in core/reports.
-                if refresh and (
-                    one.file_type in ("ofx", "tabular")
-                    or (
-                        one.file_type == "pdf"
-                        and one.details.get("transactions_extracted", 0) > 0
-                    )
-                ):
+                # Gate rationale: see ImportResult.needs_refresh.
+                if refresh and one.needs_refresh:
                     from moneybin.orchestration.refresh import refresh as _refresh
                     from moneybin.orchestration.refresh import step_outcome
 
@@ -710,6 +694,8 @@ def import_files(
     if retired := retired_transfers_action(batch.transfers_retired, operation="import"):
         actions.append(retired)
     actions.extend(refresh_rate_gap_hints(batch.refresh_steps))
+    if batch.refresh_steps is not None:
+        actions.extend(batch.refresh_steps.withheld.agent_hints)
     actions.extend(refresh_investment_hints(batch.refresh_steps))
     actions.append("Use system_status to confirm refreshed counts")
 
@@ -801,6 +787,8 @@ def _import_preview_pdf(
                     "sign_prior_convention": payload["sign_prior_convention"],
                     "sign_evidence": payload["sign_evidence"],
                     "sign_sample_rows": payload["sign_sample_rows"],
+                    "sign_positive_row_count": payload["sign_positive_row_count"],
+                    "sign_negative_row_count": payload["sign_negative_row_count"],
                 },
                 actions=_sign_confirm_actions(
                     str(path),
@@ -848,9 +836,8 @@ def _import_preview_pdf(
             ["Use import_files to import this PDF (loads to transactions)."]
             if preview.deterministic
             else [
-                "The deterministic rung could not structure this PDF as "
-                "transactions; import_files will store it as a queryable seed "
-                "(raw.pdf_<alias>). A scanned/image PDF has no text to extract."
+                "This PDF does not look like a statement; import_files will store "
+                "its tables as they are (raw.pdf_<alias>), not as transactions."
             ]
         ),
     )
@@ -1933,6 +1920,13 @@ def _sign_confirmation_message(payload: dict[str, Any], *, source: str) -> str:
         if sample_rows
         else "\n"
     )
+    positive = payload.get("sign_positive_row_count")
+    if positive is not None:
+        negative = payload.get("sign_negative_row_count")
+        samples = (
+            f"Statement rows: {positive} printed positive, "
+            f"{negative} printed negative.\n{samples}"
+        )
     prior = payload.get("sign_prior_convention")
     proposed = payload.get("sign_convention")
     if prior:
@@ -2433,7 +2427,7 @@ async def import_confirm_coarse(
         ):
             raise UserError(
                 "This PDF preview does not require a bridge response; use "
-                "import_files to run its deterministic or seed path.",
+                "import_files to load it.",
                 code=error_codes.IMPORT_PREVIEW_DIRECT_IMPORT_REQUIRED,
             )
         elif bridge_response is None:
@@ -2485,6 +2479,8 @@ async def import_confirm_coarse(
                     "sign_prior_convention",
                     "sign_evidence",
                     "sign_sample_rows",
+                    "sign_positive_row_count",
+                    "sign_negative_row_count",
                 ):
                     wire.pop(sign_key, None)
                 return cast(

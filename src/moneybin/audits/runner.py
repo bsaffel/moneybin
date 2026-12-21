@@ -18,6 +18,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 
 from moneybin.database import Database, sqlmesh_context
+from moneybin.errors import exception_origin
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +67,10 @@ def run_standalone_audits(
             except (
                 Exception
             ) as e:  # per-audit isolation; one broken audit must not hide the rest
-                logger.warning(f"Transform audit {name!r} failed to run: {e}")
+                logger.warning(
+                    f"Transform audit {name!r} failed to run: {type(e).__name__} at "
+                    f"{exception_origin(e.__cause__ or e)}"
+                )
                 outcomes.append(AuditOutcome(name=name, error=f"audit failed: {e}"))
                 continue
             outcomes.append(

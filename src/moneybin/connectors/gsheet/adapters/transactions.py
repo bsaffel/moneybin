@@ -13,6 +13,7 @@ connection.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import cast
 
 import polars as pl
@@ -481,6 +482,38 @@ def _link_sheet_accounts(
         )
 
 
+def _link_bound_account(
+    connection: GSheetConnection, bound_id: str, db: Database
+) -> None:
+    """Link the account a connection is bound to, so staging keeps its rows.
+
+    Every row of a bound connection carries ``bound_id``, and staging joins that
+    to ``app.account_links``.
+    """
+    from moneybin.extractors.account_identity import SourceAccount
+    from moneybin.services.account_resolver import AccountResolver
+    from moneybin.services.withheld_accounts import bound_account_owner
+
+    resolver = AccountResolver(db)
+    source = SourceAccount(
+        source_type=GSHEET_SOURCE_TYPE,
+        source_origin=connection.connection_id,
+        source_account_key=bound_id,
+        account_name=connection.account_name or "Google Sheets account",
+    )
+    if resolver.accepted_native_account_id(source) is not None:
+        return
+    owner = bound_account_owner(db, bound_id)
+    if owner is None:
+        logger.warning(
+            f"gsheet connection {connection.connection_id} is bound to an account "
+            "MoneyBin cannot identify, so its transactions are left out of accounts "
+            "and reports. Run `moneybin system doctor` for the commands that fix it."
+        )
+        return
+    resolver.resolve(replace(source, explicit_account_id=owner))
+
+
 def _register_sheet_accounts(
     source_df: pl.DataFrame,
     connection: GSheetConnection,
@@ -786,6 +819,8 @@ class TransactionsAdapter:
                 import_id,
                 keys_in_ledger=set(df["account_id"].to_list()),
             )
+        elif len(df) > 0:
+            _link_bound_account(connection, connection.account_id, db)
 
         # Stamp the import_id on every row (transform left a placeholder).
         # Also explicitly NULL deleted_from_source_at — DuckDB's INSERT OR

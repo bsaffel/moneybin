@@ -33,7 +33,9 @@ from typing import NamedTuple
 
 import pytest
 from typer._click import Command
+from typer._coercion import resolve_type_descriptor
 from typer.core import TyperArgument, TyperCommand, TyperGroup, TyperOption
+from typer.models import ArgumentInfo, OptionInfo
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -771,6 +773,24 @@ def _fixture_callback() -> None:
     """Shared no-op callback: these commands are inspected, never invoked."""
 
 
+def _argument(name: str, *, required: bool, nargs: int = 1) -> TyperArgument:
+    return TyperArgument(
+        param_decls=[name],
+        type_descriptor=resolve_type_descriptor(str, ArgumentInfo()),
+        required=required,
+        nargs=nargs,
+    )
+
+
+def _option(*decls: str, is_flag: bool = False, required: bool = False) -> TyperOption:
+    return TyperOption(
+        param_decls=list(decls),
+        type_descriptor=resolve_type_descriptor(bool if is_flag else str, OptionInfo()),
+        is_flag=is_flag,
+        required=required,
+    )
+
+
 @pytest.fixture
 def _fixture_cli() -> TyperGroup:  # pyright: ignore[reportUnusedFunction]  # pytest fixture
     """A small synthetic command tree exercising the resolver's checks.
@@ -794,30 +814,30 @@ def _fixture_cli() -> TyperGroup:  # pyright: ignore[reportUnusedFunction]  # py
         "create",
         callback=_fixture_callback,
         params=[
-            TyperArgument(param_decls=["name"], required=True),
-            TyperArgument(param_decls=["amount"], required=False),
+            _argument("name", required=True),
+            _argument("amount", required=False),
         ],
     )
     commit = TyperCommand(
         "commit",
         callback=_fixture_callback,
-        params=[TyperOption(param_decls=["-y", "--yes"], is_flag=True)],
+        params=[_option("-y", "--yes", is_flag=True)],
     )
     rules = TyperCommand(
         "rules",
         callback=_fixture_callback,
-        params=[TyperOption(param_decls=["--pattern"])],
+        params=[_option("--pattern")],
     )
     secret = TyperCommand("secret", callback=_fixture_callback, hidden=True)
     deploy = TyperCommand(
         "deploy",
         callback=_fixture_callback,
-        params=[TyperOption(param_decls=["--target"], required=True)],
+        params=[_option("--target", required=True)],
     )
     files = TyperCommand(
         "files",
         callback=_fixture_callback,
-        params=[TyperArgument(param_decls=["file_paths"], nargs=-1, required=True)],
+        params=[_argument("file_paths", nargs=-1, required=True)],
     )
     return TyperGroup(
         name="cli",

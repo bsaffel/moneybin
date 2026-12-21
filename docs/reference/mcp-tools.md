@@ -15,7 +15,7 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 | [`export_run`](#export_run) | Publish one canonical bundle or registered report to a named local or Sheets destination. | write, not idempotent, open world | at least `medium` |
 | [`exports_set`](#exports_set) | Assert one named export destination's local or Sheets target state. | write, destructive, idempotent, open world | at least `medium` |
 | [`gsheet`](#gsheet) | Read connections or connection health. | read-only, idempotent | up to `medium` |
-| [`gsheet_connect`](#gsheet_connect) | Authenticate, connect, or reconnect in one mode-aware workflow. | write, not idempotent, open world | up to `medium` |
+| [`gsheet_connect`](#gsheet_connect) | Connect a sheet with url, reconnect with connection_id, or omit both to authenticate only. | write, not idempotent, open world | up to `medium` |
 | [`gsheet_disconnect`](#gsheet_disconnect) | Soft-disconnect or exactly confirm a permanent purge. | write, destructive, not idempotent, open world | up to `medium` |
 | [`gsheet_pull`](#gsheet_pull) | Pull one or all connections. | write, not idempotent, open world | at least `medium` |
 | [`identity_links_decide`](#identity_links_decide) | Atomically accept or reject account, merchant, and security identity link decisions. | write, destructive, idempotent | at least `medium` |
@@ -242,7 +242,7 @@ Access: read-only, idempotent. Sensitivity: up to `medium`.
 
 ### gsheet_connect
 
-Authenticate, connect, or reconnect in one mode-aware workflow. Naming an account is required only when the sheet has no account column: omit account_id and account_name for a sheet that names its own accounts, and each row is filed under the account it names.
+Connect a sheet with url, reconnect with connection_id, or omit both to authenticate only. Passing both is an error. Naming an account is required only when the sheet has no account column: omit account_id and account_name for a sheet that names its own accounts, and each row is filed under the account it names.
 
 Access: write, not idempotent, open world. Sensitivity: up to `medium`.
 
@@ -421,7 +421,7 @@ Access: read-only, idempotent. Sensitivity: up to `medium`.
 
 ### investments
 
-Return investment events, holdings, tax lots (open or all), realized gains, or securities. Amounts use the ledger sign convention; currency is summary.display_currency except holdings rows, which keep their currency_code. For holdings, valuation_status is valued, carried_forward, unpriced, withheld (wrong share count or currency), or source_overlap (two source ledgers on one account; lots and gains degrade too — see summary.degraded_reason); the last three null market_value/unrealized_gain (never zero), counted in data.warnings. Never sum market_value across rows: read data.total_market_value in data.total_market_value_currency — mixed currencies price into home at each position's close, both null with no covering rate; data.market_value_by_currency gives the original-unit split and data.applied_rates names each rate. data.max_days_since_observed is the stalest close behind a figure.
+Return investment events, holdings, tax lots (open or all), realized gains, or securities. Amounts use the ledger sign convention; currency is summary.display_currency except holdings rows (own currency_code). Holdings valuation_status: valued, carried_forward, unpriced, withheld (wrong share count or currency); the last two null market_value/unrealized_gain (never zero), counted in data.warnings. reconciliation_status=unreconciled: one account, two source ledgers; holdings, lots and gains double-count (summary.degraded_reason). Never sum market_value across rows: read data.total_market_value in data.total_market_value_currency — mixed currencies price into home at each position's close, both null with no covering rate; data.market_value_by_currency gives the original-unit split and data.applied_rates names each rate. data.max_days_since_observed is the stalest close behind a figure.
 
 Access: read-only, idempotent. Sensitivity: up to `high`.
 

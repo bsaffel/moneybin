@@ -55,7 +55,7 @@ WITH bootstrappable AS (
     *
   FROM prep.int_plaid__opening_positions
   WHERE
-    gap_qty > 0 AND NOT is_short_or_nonpositive AND NOT has_in_window_split
+    gap_qty > 0 AND held_qty > 0 AND NOT has_short_lot AND NOT has_in_window_split
 ), eligible_lots AS (
   /* Pre-window lots of the frozen first snapshot. Strict < W: the transaction window
      is inclusive of W, so a lot dated exactly on W belongs to the window and drawing
@@ -286,7 +286,7 @@ SELECT
     1,
     16
   ) AS investment_transaction_id,
-  COALESCE(al.account_id, a.source_account_key) AS account_id,
+  al.account_id,
   a.source_account_key,
   sl.security_id AS security_id,
   a.source_security_key,
@@ -316,7 +316,7 @@ SELECT
   a.source_origin,
   a.snapshot_extracted_at AS created_at
 FROM all_rows AS a
-LEFT JOIN app.account_links AS al
+JOIN app.account_links AS al
   ON al.status = 'accepted'
   AND al.ref_kind = 'source_native'
   AND al.source_type = 'plaid'

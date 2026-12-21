@@ -268,3 +268,27 @@ def test_query_disallowed_schema_is_refused_by_the_schema_gate() -> None:
     assert result.exit_code != 0, result.output
     payload = json.loads(result.stdout)
     assert payload["error"]["code"] == error_codes.SQL_SCHEMA_NOT_ALLOWED
+
+
+@pytest.mark.usefixtures("_patched")
+@pytest.mark.parametrize("output", ["text", "json"])
+def test_import_preview_snapshot_masked(seeded_db: Database, output: str) -> None:
+    """A source account key nested in a preview snapshot never reaches the CLI."""
+    seeded_db.execute(
+        """
+        INSERT INTO app.import_previews
+            (preview_id, file_path, file_sha256, file_size_bytes, channel,
+             snapshot_json, issued_at, expires_at)
+        VALUES ('preview_test', '/example/statement.csv', ?, 1, 'tabular', ?,
+                TIMESTAMPTZ '2026-01-02 00:00:00+00',
+                TIMESTAMPTZ '2026-01-02 00:05:00+00')
+        """,
+        ["a" * 64, '{"accounts": [{"source_account_key": "110000000:000123456789"}]}'],
+    )
+    result = runner.invoke(
+        app,
+        ["query", "SELECT snapshot_json FROM app.import_previews", "--output", output],
+    )
+    assert result.exit_code == 0, result.output
+    assert "*****" in result.output
+    assert "000123456789" not in result.output

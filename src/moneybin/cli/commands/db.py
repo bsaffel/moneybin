@@ -43,6 +43,7 @@ from moneybin.cli.utils import (
     get_terminal_policy,
 )
 from moneybin.crypto_constants import ENCRYPTION_KEY_BYTES, KEY_NAME, SALT_NAME
+from moneybin.errors import exception_origin
 from moneybin.progress import ProgressEvent
 from moneybin.protocol.envelope import build_envelope
 
@@ -626,9 +627,9 @@ def db_info(
 
             payload["tables"] = table_rows
 
-            version = db.sql("SELECT version()").fetchone()
-            if version:
-                payload["duckdb_version"] = version[0]
+            versions = db.sql("SELECT version()").fetchall()
+            if versions:
+                payload["duckdb_version"] = versions[0][0]
 
             if output == OutputFormat.JSON:
                 typer.echo(json.dumps(payload, indent=2, default=str))
@@ -918,6 +919,7 @@ def db_restore(
         )
         raise typer.Exit(1) from None
     except Exception as exc:
+        from moneybin.migrations import UnsupportedDatabaseError
         from moneybin.temporal_contract import UTCUpgradeRequiredError
 
         if isinstance(exc, UTCUpgradeRequiredError):
@@ -925,6 +927,8 @@ def db_restore(
                 "Restore refused before replacement: incompatible old backups require "
                 "a fresh profile or separately arranged offline maintenance."
             )
+        elif isinstance(exc, UnsupportedDatabaseError):
+            typer.echo(f"Restore refused before replacement: {exc}", err=True)
         else:
             typer.echo(
                 "Restore did not complete. Original/recovery files were retained; inspect the backup and any promotion record before retrying."
@@ -1172,7 +1176,13 @@ def db_key_rotate(
                     Exception
                 ) as e:  # duckdb raises untyped errors on ATTACH/COPY failure
                     scrub_key_material(e, old_key, new_key)
-                    logger.error(format_cli_failure(f"Key rotation failed: {e}"))
+                    # The copy error can quote row values, and this line is logged.
+                    logger.error(
+                        format_cli_failure(
+                            f"Key rotation failed: {type(e).__name__} "
+                            f"at {exception_origin(e.__cause__ or e)}"
+                        )
+                    )
                     rotated_path.unlink(missing_ok=True)
                     raise typer.Exit(1) from e
                 finally:

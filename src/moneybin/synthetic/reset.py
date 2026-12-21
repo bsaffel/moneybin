@@ -14,6 +14,7 @@ from sqlglot import exp
 
 from moneybin.database import Database
 from moneybin.tables import (
+    ACCOUNT_LINKS,
     AUDIT_LOG,
     GROUND_TRUTH,
     MATCH_DECISIONS,
@@ -132,6 +133,8 @@ _NON_USER_TABLES = frozenset({
 # the user authored inside the demo profile still reads as theirs and is protected.
 _OURS_IN_APP: dict[str, str] = {
     USER_MERCHANTS.full_name: "created_by <> 'synthetic'",
+    # SyntheticWriter's link_id prefix. A link the user's own import made has none.
+    ACCOUNT_LINKS.full_name: "link_id NOT LIKE 'synthetic-%'",
 }
 
 

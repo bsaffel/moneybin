@@ -149,7 +149,7 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         # matches display_name everywhere else — and holds because the freeze
         # reads core.dim_accounts alone (a constructed institution + subtype +
         # last4 label) *and* refuses an 'Account ' || account_id label, which
-        # for an unlinked account embeds the source-native key. The model no
+        # once embedded an unlinked account's source-native key. The model no
         # longer emits one -- its terminal arm is the literal 'Unnamed account'
         # -- so that refusal is now defence in depth. Core alone is not
         # sufficient either way; see
@@ -249,9 +249,13 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
     ("app", "audit_log"): {
         "action": DataClass.TXN_TYPE,
         "actor": DataClass.TXN_TYPE,
-        "after_value": DataClass.TXN_AMOUNT,
+        # Full row images of any audited table, including account_links.ref_value.
+        # COMPOSITE_IDENTIFIER for the same reason as match_signals: sql_query sees
+        # JSON text and cannot mask per column. Audit reads mask per column through
+        # redact_audit_image and show the rest of the image.
+        "after_value": DataClass.COMPOSITE_IDENTIFIER,
         "audit_id": DataClass.RECORD_ID,
-        "before_value": DataClass.TXN_AMOUNT,
+        "before_value": DataClass.COMPOSITE_IDENTIFIER,
         "context_json": DataClass.DESCRIPTION,
         "is_undo": DataClass.TXN_TYPE,
         "occurred_at": DataClass.TIMESTAMP_OBSERVABILITY,
@@ -338,12 +342,14 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "account_name": DataClass.INSTITUTION,
         "adapter": DataClass.TXN_TYPE,
         "alias": DataClass.RECORD_ID,
-        "column_mapping": DataClass.DESCRIPTION,
+        # Raw source header text, which can carry an account key.
+        "column_mapping": DataClass.COMPOSITE_IDENTIFIER,
         "connection_id": DataClass.RECORD_ID,
         "consecutive_failure_count": DataClass.AGGREGATE,
         "created_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "date_format": DataClass.TXN_TYPE,
-        "header_signature": DataClass.DESCRIPTION,
+        # Raw source header text, which can carry an account key.
+        "header_signature": DataClass.COMPOSITE_IDENTIFIER,
         "last_status_reason": DataClass.DESCRIPTION,
         "last_pull_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "last_pull_import_id": DataClass.RECORD_ID,
@@ -442,16 +448,10 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "import_id": DataClass.RECORD_ID,
         "number_format": DataClass.TXN_TYPE,
         "rejection_details": (
-            # JSON [{row_number, reason}]. `reason` can embed the raw
-            # unparseable source value verbatim — transforms.py's
-            # `_extract_amounts` writes reasons like `f"Unparseable amount:
-            # {s!r}"` — so this can carry an un-redacted amount string at an
-            # unknown position, the same "worst case is a money value" shape
-            # as import_previews.snapshot_json. TXN_AMOUNT (HIGH) rather than
-            # DESCRIPTION, which the sibling structural-metadata JSON columns
-            # (tabular_formats.field_mapping/header_signature) get — those
-            # only ever hold column names, never row values.
-            DataClass.TXN_AMOUNT
+            # JSON [{row_number, reason}]. transforms.py quotes the unparseable
+            # date or amount cell verbatim in `reason`, and a misaligned or
+            # footer row can put an account number in that cell.
+            DataClass.COMPOSITE_IDENTIFIER
         ),
         "reverted_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "rows_imported": DataClass.AGGREGATE,
@@ -484,7 +484,9 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "import_id": DataClass.RECORD_ID,
         "issued_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "preview_id": DataClass.RECORD_ID,
-        "snapshot_json": DataClass.TXN_AMOUNT,
+        # Nests source account keys (`source_account_key`) inside JSON, which
+        # sql_query sees as text and cannot mask per field.
+        "snapshot_json": DataClass.COMPOSITE_IDENTIFIER,
         "updated_at": DataClass.TIMESTAMP_OBSERVABILITY,
     },
     ("app", "lot_selections"): {
@@ -780,9 +782,11 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "date_format": DataClass.TXN_TYPE,
         "delimiter": DataClass.TXN_TYPE,
         "encoding": DataClass.TXN_TYPE,
-        "field_mapping": DataClass.DESCRIPTION,
+        # Raw source header text, which can carry an account key.
+        "field_mapping": DataClass.COMPOSITE_IDENTIFIER,
         "file_type": DataClass.TXN_TYPE,
-        "header_signature": DataClass.DESCRIPTION,
+        # Raw source header text, which can carry an account key.
+        "header_signature": DataClass.COMPOSITE_IDENTIFIER,
         "institution_name": DataClass.INSTITUTION,
         "last_used_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "multi_account": DataClass.TXN_TYPE,
@@ -800,12 +804,17 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "created_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "date_format": DataClass.TXN_TYPE,
         "document_kind": DataClass.TXN_TYPE,
-        "extraction_recipe": DataClass.DESCRIPTION,
-        "field_mapping": DataClass.DESCRIPTION,
+        # `row_region.start_anchor` is a whole statement line and can carry an
+        # account number; bridge-authored patterns are unconstrained text.
+        "extraction_recipe": DataClass.COMPOSITE_IDENTIFIER,
+        # Raw source header text, which can carry an account key.
+        "field_mapping": DataClass.COMPOSITE_IDENTIFIER,
         "front_end": DataClass.TXN_TYPE,
         "institution_name": DataClass.INSTITUTION,
         "last_used_at": DataClass.TIMESTAMP_OBSERVABILITY,
-        "layout_fingerprint": DataClass.DESCRIPTION,
+        # `headers` are raw table cells; an account-summary grid puts the
+        # account number there. Previews redact the same value before release.
+        "layout_fingerprint": DataClass.COMPOSITE_IDENTIFIER,
         "name": DataClass.RECORD_ID,
         "number_format": DataClass.TXN_TYPE,
         "routing": DataClass.TXN_TYPE,
@@ -1019,6 +1028,7 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         # rather than TXN_DATE.
         "days_since_observed": DataClass.TIMESTAMP_OBSERVABILITY,
         "valuation_status": DataClass.TXN_TYPE,
+        "reconciliation_status": DataClass.TXN_TYPE,
         # The broker's non-authoritative claim about the same position. Being a
         # reference rather than MoneyBin's own figure changes nothing about its
         # sensitivity — it discloses the identical holding, so each column
@@ -1154,6 +1164,7 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "currency_code": DataClass.CURRENCY,
         "is_open": DataClass.TXN_TYPE,
         "source_transaction_id": DataClass.RECORD_ID,
+        "reconciliation_status": DataClass.TXN_TYPE,
         "basis_incomplete": DataClass.TXN_TYPE,
         "updated_at": DataClass.TIMESTAMP_OBSERVABILITY,
     },
@@ -1172,6 +1183,7 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "source_conversion_id": DataClass.RECORD_ID,
         "source_investment_transaction_id": DataClass.RECORD_ID,
         "source_transfer_id": DataClass.RECORD_ID,
+        "reconciliation_status": DataClass.TXN_TYPE,
         "basis_incomplete": DataClass.TXN_TYPE,
         "coverage_status": DataClass.TXN_TYPE,
         "coverage_reason": DataClass.TXN_TYPE,
@@ -1200,6 +1212,7 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "source_type": DataClass.TXN_TYPE,
         "source_origin": DataClass.TXN_TYPE,
         "description": DataClass.DESCRIPTION,
+        "reconciliation_status": DataClass.TXN_TYPE,
         "updated_at": DataClass.TIMESTAMP_OBSERVABILITY,
     },
     ("core", "fct_realized_gains"): {
@@ -1219,6 +1232,7 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "term": DataClass.TXN_TYPE,
         "cost_basis_method": DataClass.TXN_TYPE,
         "basis_incomplete": DataClass.TXN_TYPE,
+        "reconciliation_status": DataClass.TXN_TYPE,
         "currency_code": DataClass.CURRENCY,
         "updated_at": DataClass.TIMESTAMP_OBSERVABILITY,
     },
@@ -1227,6 +1241,7 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "account_id": DataClass.RECORD_ID,
         "conversion_id": DataClass.RECORD_ID,
         "currency_lot_id": DataClass.RECORD_ID,
+        "reconciliation_status": DataClass.TXN_TYPE,
         "currency_code": DataClass.CURRENCY,
         "home_currency": DataClass.CURRENCY,
         "acquisition_date": DataClass.TXN_DATE,

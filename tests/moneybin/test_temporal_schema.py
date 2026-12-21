@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from moneybin.connectors.sync_models import SyncMetadata
 from moneybin.database import Database
 from moneybin.services.transform_service import TransformService
+from tests.moneybin.db_helpers import link_raw_accounts
 
 
 @pytest.fixture(params=["UTC", "America/New_York", "Asia/Tokyo"])
@@ -190,15 +191,15 @@ def test_ofx_business_dates_preserve_source_date_in_non_utc_session(
     instant = datetime(2025, 1, 2, tzinfo=UTC)
     db.execute(
         "INSERT INTO raw.ofx_transactions "
-        "(source_transaction_id, account_id, source_file, date_posted, date_posted_source_date, amount) "
-        "VALUES ('synthetic-date', 'synthetic-account', 'synthetic.ofx', ?, ?, -12.34)",
+        "(source_transaction_id, account_id, source_origin, source_file, date_posted, date_posted_source_date, amount) "
+        "VALUES ('synthetic-date', 'synthetic-account', 'synthetic-bank', 'synthetic.ofx', ?, ?, -12.34)",
         [instant, date(2025, 1, 2)],
     )
     db.execute(
         "INSERT INTO raw.ofx_balances "
-        "(account_id, source_file, statement_start_date, statement_end_date, ledger_balance_date, "
+        "(account_id, source_origin, source_file, statement_start_date, statement_end_date, ledger_balance_date, "
         "statement_start_source_date, statement_end_source_date, ledger_balance_source_date) "
-        "VALUES ('synthetic-account', 'synthetic.ofx', ?, ?, ?, ?, ?, ?)",
+        "VALUES ('synthetic-account', 'synthetic-bank', 'synthetic.ofx', ?, ?, ?, ?, ?, ?)",
         [
             instant,
             instant,
@@ -208,6 +209,7 @@ def test_ofx_business_dates_preserve_source_date_in_non_utc_session(
             date(2025, 1, 2),
         ],
     )
+    link_raw_accounts(db)
     db.execute("SET TimeZone = 'America/Los_Angeles'")
     source = Path(f"src/moneybin/sqlmesh/models/prep/{model}.sql").read_text()
     query = parse(source, default_dialect="duckdb")[-1]

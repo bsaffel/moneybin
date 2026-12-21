@@ -307,8 +307,8 @@ def _relay_actions(
         f"the document to {label}.",
         f"Only on a clear yes, call {call} before it expires.",
         *([pre_grant] if pre_grant is not None else []),
-        "On no, stop: nothing is sent, and the file can still be imported as a "
-        "queryable seed from a terminal with `moneybin import files`.",
+        "On no, stop: nothing is sent and nothing is imported. A CSV or OFX "
+        "download from the institution imports without AI help.",
     ]
 
 

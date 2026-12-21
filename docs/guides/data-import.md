@@ -278,6 +278,8 @@ $ moneybin import files checking.csv --account-name "Everyday Checking" --output
     "sign_prior_convention": null,
     "sign_evidence": [],
     "sign_sample_rows": [],
+    "sign_positive_row_count": null,
+    "sign_negative_row_count": null,
     "account_proposals": [],
     "header_position_ambiguous_rows": []
   }
@@ -379,23 +381,26 @@ A statement whose own disclosures (minimum payment, credit limit, APR) name it a
 **What happens to your data:**
 
 - **Transaction-shaped PDFs** (statements with a date / description / amount table) land in `raw.tabular_transactions` (`source_type='pdf'`) and flow through the SQLMesh pipeline to `core.fct_transactions` like any other source. Categorization, search, reports — all work the same. *Caveat for inbox-routed PDFs:* `moneybin import inbox` does not yet trigger the SQLMesh refresh for `file_type='pdf'`, so raw rows land but core/reports won't see them until a `moneybin transform apply` runs. Inbox-routed OFX and tabular files refresh automatically; the inbox refresh gate will be extended to PDFs in a follow-up.
-- **Non-transaction PDFs**, and transaction PDFs that don't reconcile cleanly, fall back to the seed path: the extracted tables land as queryable JSON in `raw.pdf_seeds` with an auto-generated typed view (`raw.pdf_<alias>`). The rows do not flow to `core.fct_transactions`. Read the view with `moneybin db query`, `db shell`, `moneybin sql query`, or the `sql_query` MCP tool — the last two reach `raw` and `prep` as well as `core`/`app`/`reports`, and mask a `raw.pdf_<alias>` view by value shape rather than by column class: an SSN-shaped value comes back `***-**-****`, an unbroken run of 8 or more digits keeps only its last four (`12345678` → `****...5678`), and a 4-to-7 digit account number, or one written `1234-5678`, passes through — so does one carrying a decimal point, which the view types `DECIMAL` and the scan skips. That scan is the only masking these views get. See [`sql_query` rules](sql-access.md#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli).
+- **PDFs that are not statements**, such as a holdings summary, take the seed path: the extracted tables land as queryable JSON in `raw.pdf_seeds` with an auto-generated typed view (`raw.pdf_<alias>`). The rows do not flow to `core.fct_transactions`. Read the view with `moneybin db query`, `db shell`, `moneybin sql query`, or the `sql_query` MCP tool — the last two reach `raw` and `prep` as well as `core`/`app`/`reports`, and mask a `raw.pdf_<alias>` view by value shape rather than by column class: an SSN-shaped value comes back `***-**-****`, an unbroken run of 8 or more digits keeps only its last four (`12345678` → `****...5678`), and a 4-to-7 digit account number, or one written `1234-5678`, passes through — so does one carrying a decimal point, which the view types `DECIMAL` and the scan skips. That scan is the only masking these views get. See [`sql_query` rules](sql-access.md#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli).
+- **Statements MoneyBin can't read** import nothing, on every surface, and are never stored as tables. `moneybin import files` reports the file as failed with the code `import_pdf_needs_help`; `moneybin import inbox` moves it to `failed/` with a sidecar carrying `error_code: needs_extraction` and the `route_reason`. `import history` shows the attempt as `failed` with zero rows. The hint says what can help: AI help with `moneybin import preview <file>` (with your consent) or a connected AI agent, or a CSV or OFX download from the institution where AI help can't fix it.
+- **PDFs with no transactions and no tables** fail with the code `import_pdf_no_tables`: there is nothing to load or store.
 
-**When the fallback triggers** (any one of):
+**When a statement fails** (any one of):
 
 - The statement's reported balance delta and the extracted-transaction sum disagree by more than 1¢ (often a missed footer total row, a column-header misclassification, or a statement that splits transactions across multiple tables MoneyBin's derivation didn't merge).
 - The first-pass extraction confidence on column types is low (typically scanned-then-OCR'd PDFs with brittle column boundaries).
 - The PDF has no balance-summary metadata to reconcile against.
 - The transaction table extracts zero rows.
-- The PDF's number format is anything other than `us`. The executor today only routes `us`-format statements to `raw.tabular_transactions`; `european`, `swiss_french`, and `zero_decimal` are recognized at the recipe level but always fall back to the seed path until executor support lands.
+- The PDF's number format is anything other than `us`. The executor today only routes `us`-format statements to `raw.tabular_transactions`; `european`, `swiss_french`, and `zero_decimal` are recognized at the recipe level but always fail until executor support lands.
+- The PDF shows credit-card disclosures or a transaction header, but no transaction table MoneyBin can find.
 
-In every fallback case the recipe is NOT saved — MoneyBin only persists recipes that round-trip cleanly. Re-imports of the same statement either replay the saved recipe (no derivation cost) or fall back again to the seed path.
+In every failed case the recipe is NOT saved — MoneyBin only persists recipes that round-trip cleanly. Re-imports of the same statement either replay the saved recipe (no derivation cost) or fail again as described above.
 
 **Preview before committing.** `moneybin import preview <path>.pdf` runs the same deterministic-recipe rung without importing — no `raw.*` rows, no `app.import_log` entry — and reports whether the statement would extract cleanly, how many rows, and any pending sign-convention confirmation, the same way `import preview` does for tabular files. One exception to "no writes": a bridge-eligible layout escalates during the preview and writes its `smart_import_parse` audit row, so the preview opens the database writable. See [Privacy posture](#pdf-native-text) below.
 
-**Privacy posture.** The deterministic recipe ladder runs entirely on your machine — no network egress, no model call — and handles the column shapes statements typically use. A layout it can't crack escalates to the LLM agent you're already driving MoneyBin with, on MCP clients that support it, rather than silently falling back to the seed path.
+**Privacy posture.** The deterministic recipe ladder runs entirely on your machine — no network egress, no model call — and handles the column shapes statements typically use. A layout it can't crack escalates to the LLM agent you're already driving MoneyBin with, on MCP clients that support it, rather than silently storing the statement as tables.
 
-**When an agent drives that escalation, the statement leaves your machine.** The bridge payload carries the document's text and its sample table rows verbatim — there is no redacted preview — and it reaches your MCP client, and from there whichever model provider that client uses, in the same tool result that asks you to ratify the hand-off. Ratifying governs whether the extracted rows get imported, not whether the content was sent. MoneyBin writes an `app.audit_log` row (`action: smart_import_parse`) for every hand-off; replay them with `moneybin system audit list`. A CLI-driven import never attempts the escalation at all: the hand-off requires a driving agent, so a layout the deterministic ladder can't crack falls through to the seed path (`raw.pdf_seeds`) on your machine instead, and nothing is sent. Scanned or image-only PDFs are outside what either rung can read — see [What's not supported yet](#whats-not-supported-yet).
+**When an agent drives that escalation, the statement leaves your machine.** The bridge payload carries the document's text and its sample table rows verbatim — there is no redacted preview — and it reaches your MCP client, and from there whichever model provider that client uses, in the same tool result that asks you to ratify the hand-off. Ratifying governs whether the extracted rows get imported, not whether the content was sent. MoneyBin writes an `app.audit_log` row (`action: smart_import_parse`) for every hand-off; replay them with `moneybin system audit list`. A CLI-driven import never attempts the escalation at all: the hand-off requires a driving agent, so a statement the deterministic ladder can't crack fails on your machine instead, and nothing is sent. An inbox drain never attempts it either: that file moves to `failed/`. Scanned or image-only PDFs are outside what either rung can read — see [What's not supported yet](#whats-not-supported-yet).
 
 **Listing saved PDF formats:**
 
@@ -408,9 +413,9 @@ PDF format names are `{issuer_slug}_{12-char SHA-256 hex of the layout fingerpri
 
 **Re-import safety.** Each transaction's `transaction_id` is a content hash over the statement period, transaction date, raw amount, description, and account — row position is deliberately excluded so a recipe tweak that shifts row order doesn't renumber every following `transaction_id`. Re-running the same PDF from the same path produces zero net new transaction rows: the `(transaction_id, account_id, source_file)` primary key on `raw.tabular_transactions` rejects the duplicates. Each call does still open a fresh `app.import_log` entry, and re-importing the same content from a *different* path will write a new set of raw rows (because `source_file` is part of the dedup key). `--force` does not currently apply to PDFs — it is an OFX-only flag.
 
-**Self-healing recipes.** If a saved recipe stops reconciling (for example, after an extraction fix ships), MoneyBin re-derives it from the document on the next import and keeps the repair only if the fresh recipe clears the same ±1¢ gate a first-contact recipe must clear — persisted as a new recipe version, audited and reversible. Two cases still ask a person: a recipe you or the agent bridge authored is never auto-rewritten this way, and a repair that would change the sign convention (income ↔ expense) needs the same confirmation as a first-contact card detection. Otherwise the statement seeds again, same as first contact.
+**Self-healing recipes.** If a saved recipe stops reconciling (for example, after an extraction fix ships), MoneyBin re-derives it from the document on the next import and keeps the repair only if the fresh recipe clears the same ±1¢ gate a first-contact recipe must clear — persisted as a new recipe version, audited and reversible. Two cases still ask a person: a recipe you or the agent bridge authored is never auto-rewritten this way, and a repair that would change the sign convention (income ↔ expense) needs the same confirmation as a first-contact card detection. Otherwise the statement fails, same as first contact.
 
-**Reverting.** Every PDF import — routed-transactions path or seed-path fallback — is reversible by `import_id`:
+**Reverting.** Every PDF import — transactions or seed path — is reversible by `import_id`:
 
 ```bash
 # Capture import_id, then back it out:
@@ -455,9 +460,9 @@ moneybin sync status                               # connected institutions, las
 See [Choosing a bank connection](choosing-a-bank-connection.md) to compare
 institution coverage, costs, and supported data before subscribing.
 
-SimpleFIN delivery is in progress for Early Access. Synthetic acceptance passes
-locally; final delivery review, deployment and consenting non-author live
-acceptance remain open. Use a reviewed, compatible broker/client pair.
+The SimpleFIN client and broker implementations have merged. Early Access
+still requires deployment verification and live acceptance by a consenting
+non-author.
 
 SimpleFIN sync uses the same MoneyBin sync journey through `moneybin-sync`.
 You provide your own SimpleFIN Bridge subscription. The setup token is entered
@@ -475,11 +480,17 @@ response. Legacy Plaid contract-v1 handling remains guarded; a downgraded client
 must not ingest part of a mixed-provider job.
 
 ```bash
-moneybin sync login
-moneybin sync link --provider simplefin
+moneybin sync login --server <broker-url>
+moneybin sync link --provider simplefin --no-pull
 moneybin sync status
 moneybin sync pull --connection-id <connection-id>
 ```
+
+Use `--server` on first login or when changing servers. The example skips
+the automatic pull so you can verify the connection ID in `sync status` before
+requesting data. Without `--no-pull`, text mode attempts a pull after linking.
+If that pull fails, the connection stays linked. Check `moneybin sync status`
+before retrying.
 
 Review each account's identity, type and subtype using the existing account
 review/settings workflow before relying on totals. SimpleFIN does not provide

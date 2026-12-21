@@ -410,6 +410,10 @@ def test_execute_preserves_cents_across_pandas_boundary(
             loaded_at TIMESTAMP)
         """)
     db.execute("""
+        CREATE TABLE t_tab (account_id VARCHAR, transaction_date DATE,
+            balance DECIMAL(18, 2), source_file VARCHAR, row_number INTEGER)
+        """)
+    db.execute("""
         CREATE TABLE t_accounts AS SELECT 'cash' AS account_id,
             TRUE AS include_in_net_worth, FALSE AS archived,
             NULL::TIMESTAMP AS archived_at, 'USD' AS currency_code
@@ -417,6 +421,7 @@ def test_execute_preserves_cents_across_pandas_boundary(
     tables = {
         "core.fct_balances": "t_obs",
         "prep.stg_simplefin__balances": "t_sf",
+        "prep.stg_tabular__transactions": "t_tab",
         "core.fct_transactions": "t_txn",
         "core.fct_investment_transactions": "t_inv",
         "core.dim_holdings_broker_reported": "t_broker",

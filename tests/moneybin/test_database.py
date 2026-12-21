@@ -458,9 +458,7 @@ class TestDatabaseOperations:
         """sql() method works for parameter-free queries."""
         db.execute("CREATE TABLE test2 (id INTEGER)")
         db.execute("INSERT INTO test2 VALUES (42)")
-        result = db.sql("SELECT * FROM test2").fetchone()
-        assert result is not None
-        assert result[0] == 42
+        assert db.sql("SELECT * FROM test2").fetchall() == [(42,)]
 
     def test_conn_property(self, db: Database) -> None:
         """Conn property exposes the underlying DuckDB connection."""

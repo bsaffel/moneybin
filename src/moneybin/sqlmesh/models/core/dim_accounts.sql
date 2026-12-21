@@ -73,10 +73,7 @@ SELECT
     COALESCE(s.account_subtype, b.account_subtype, b.account_type),
     '…' || COALESCE(s.last_four, b.last_four_derived),
     'Unnamed account' /* Nothing left to name it by: no institution, subtype, type or last four.
-       The id is not a fallback name — for an account with no accepted link it
-       IS the institution's own account number, and the dim cannot tell that
-       case apart (see grain_key in prep.int_accounts__merged). Naming no account at all beats naming
-       one with a number, and this column feeds reports.* as account_name. */
+       The id is not a fallback name: it names nothing to a reader, and this column feeds reports.* as account_name. */
   ) AS display_name, /* Resolved display label: user override → the source's own account label when it holds a letter and is not the 'Unnamed account' sentinel → institution+subtype-or-type+last4 → institution+last4 → institution+subtype-or-type → institution → subtype-or-type+last4 → subtype-or-type → last4 alone → the literal 'Unnamed account' terminal, so it is never NULL and never an id. The subtype is preferred over the type because 'checking' reads to a human where the canonical 'depository' does not. A last four outranks the category it sits beside at every level: 'checking' is shared by every checking account, while the last four is what tells two of them apart, and it is already published in its own column and printed as confirm evidence. */
   COALESCE(s.official_name, b.official_name) AS official_name, /* Institution's formal account name: user override (app.account_settings) else Plaid official_name */
   b.account_type, /* Effective canonical type after user override */

@@ -6,6 +6,7 @@ need to INSERT test data directly require concrete tables, so we define
 minimal CREATE TABLE statements here.
 """
 
+import uuid
 from collections.abc import Callable, Collection
 from datetime import datetime
 
@@ -356,6 +357,7 @@ CREATE TABLE IF NOT EXISTS core.fct_investment_transactions (
     price DECIMAL(28, 10),
     amount DECIMAL(18, 2),
     fees DECIMAL(18, 2),
+    reconciliation_status VARCHAR,
     currency_code VARCHAR,
     provider_type VARCHAR,
     provider_subtype VARCHAR,
@@ -380,6 +382,7 @@ CREATE TABLE IF NOT EXISTS core.fct_investment_lots (
     cost_basis_total DECIMAL(18, 2),
     cost_basis_remaining DECIMAL(18, 2),
     cost_basis_method VARCHAR,
+    reconciliation_status VARCHAR,
     currency_code VARCHAR,
     is_open BOOLEAN,
     source_transaction_id VARCHAR,
@@ -406,6 +409,7 @@ CREATE TABLE IF NOT EXISTS core.fct_realized_gains (
     term VARCHAR,
     cost_basis_method VARCHAR,
     basis_incomplete BOOLEAN,
+    reconciliation_status VARCHAR,
     currency_code VARCHAR,
     updated_at TIMESTAMPTZ
 );
@@ -453,6 +457,7 @@ CREATE TABLE IF NOT EXISTS core.fct_currency_lots (
     source_conversion_id VARCHAR,
     source_investment_transaction_id VARCHAR,
     source_transfer_id VARCHAR,
+    reconciliation_status VARCHAR,
     currency_code VARCHAR,
     acquisition_type VARCHAR,
     cost_basis_method VARCHAR,
@@ -475,6 +480,7 @@ CREATE TABLE IF NOT EXISTS core.fct_realized_fx_gains (
     account_id VARCHAR,
     conversion_id VARCHAR,
     currency_lot_id VARCHAR,
+    reconciliation_status VARCHAR,
     currency_code VARCHAR,
     home_currency VARCHAR,
     cost_basis_method VARCHAR,
@@ -505,6 +511,7 @@ SELECT CAST(NULL AS VARCHAR) AS account_id,
        CAST(NULL AS DECIMAL(28, 10)) AS quantity,
        CAST(NULL AS DECIMAL(18, 2)) AS cost_basis,
        CAST(NULL AS DECIMAL(28, 10)) AS average_cost,
+       CAST(NULL AS VARCHAR) AS reconciliation_status,
        CAST(NULL AS VARCHAR) AS currency_code,
        CAST(NULL AS DECIMAL(18, 2)) AS market_value,
        CAST(NULL AS DECIMAL(18, 2)) AS unrealized_gain,
@@ -909,3 +916,54 @@ def spy_restate(
 
     monkeypatch.setattr("moneybin.services.restate.restate_after_write", spy)
     return calls
+
+
+def link_raw_accounts(db: Database, *, skip: frozenset[str] = frozenset()) -> None:
+    """Link every unlinked raw account to itself, as an import would have.
+
+    Staging leaves an unlinked account out, so a test that inserts raw rows
+    directly calls this before building models. Linking a key to itself keeps
+    the test's own account ids as the canonical ones.
+    """
+    tables = [
+        row[0]
+        for row in db.execute(
+            """
+            SELECT schema_name || '.' || table_name FROM duckdb_tables()
+            WHERE schema_name = 'raw' AND table_name IN (
+                'ofx_accounts', 'ofx_balances', 'ofx_transactions',
+                'tabular_accounts', 'tabular_transactions', 'manual_transactions',
+                'plaid_accounts', 'plaid_balances', 'plaid_transactions',
+                'plaid_investment_holdings', 'plaid_investment_transactions'
+            )
+            """
+        ).fetchall()
+    ]
+    union = " UNION ".join(
+        f"SELECT source_type, source_origin, account_id FROM {table}"  # noqa: S608  # catalog-sourced test tables
+        for table in tables
+    )
+    rows = db.execute(
+        f"""
+        SELECT r.source_type, r.source_origin, r.account_id FROM ({union}) AS r
+        WHERE r.source_origin IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM app.account_links AS l
+            WHERE l.status = 'accepted' AND l.ref_kind = 'source_native'
+              AND l.source_type = r.source_type
+              AND l.source_origin = r.source_origin AND l.ref_value = r.account_id
+        )
+        """  # noqa: S608  # catalog-sourced test tables
+    ).fetchall()
+    for source_type, source_origin, account_id in rows:
+        if account_id in skip:
+            continue
+        db.execute(
+            """
+            INSERT INTO app.account_links (
+                link_id, account_id, ref_kind, ref_value, source_type,
+                source_origin, status, decided_by, decided_at
+            ) VALUES (?, ?, 'source_native', ?, ?, ?, 'accepted', 'auto',
+                      CURRENT_TIMESTAMP)
+            """,
+            [uuid.uuid4().hex[:12], account_id, account_id, source_type, source_origin],
+        )

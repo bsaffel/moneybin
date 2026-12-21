@@ -11,7 +11,11 @@ from moneybin.cli.output import (
     render_or_json,
 )
 from moneybin.cli.render import build_summary, compose_human_result
-from moneybin.cli.utils import get_terminal_policy, handle_cli_errors
+from moneybin.cli.utils import (
+    get_terminal_policy,
+    handle_cli_errors,
+    warn_withheld_accounts,
+)
 from moneybin.database import get_database
 
 from . import audit as _audit
@@ -76,6 +80,7 @@ def system_status(
         finite_read=True,
         no_pager=no_pager,
     )
+    warn_withheld_accounts(s.withheld)
 
 
 def _emit_status_json(output: OutputFormat) -> None:
@@ -111,6 +116,7 @@ def _emit_status_json(output: OutputFormat) -> None:
         ),
         status_adapters.exports_status(readiness),
     ]
+    warn_withheld_accounts(status.withheld)
     envelope = build_classified_envelope(
         SystemStatusCoarsePayload(sections=sections),
         contract_type=[type(section) for section in sections],

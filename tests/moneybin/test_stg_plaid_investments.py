@@ -27,6 +27,7 @@ from moneybin.services.investment_service import (
     _SUBTYPE_VOCAB,  # pyright: ignore[reportPrivateUsage]
     TAXONOMY,
 )
+from tests.moneybin.db_helpers import link_raw_accounts
 
 pytestmark = pytest.mark.integration
 
@@ -743,6 +744,7 @@ def plaid_investment_cases(
             source_file="mb21_closed",
             source_origin="mb21_closed",
         )
+    link_raw_accounts(database, skip=frozenset({"mb21_holding_unresolved_account"}))
     with sqlmesh_context(database) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
     yield database
@@ -846,18 +848,21 @@ def test_stg_holdings_unresolved_security_yields_null_but_account_resolves(
 
 
 @pytest.mark.slow
-def test_stg_holdings_unresolved_account_falls_back_to_source_native(
+def test_stg_holdings_unlinked_account_is_withheld(
     plaid_investment_cases: Database,
 ) -> None:
-    """Accounts keep the accounts precedent: unresolved falls back to the native id."""
-    row = plaid_investment_cases.execute(
-        """
-        SELECT account_id, source_account_key
-        FROM prep.stg_plaid__investment_holdings
-        WHERE source_file = 'mb21_holding_unresolved_account'
-        """
-    ).fetchone()
-    assert row == ("mb21_holding_unresolved_account", "mb21_holding_unresolved_account")
+    """An account with no accepted link has no staging row, only its raw one."""
+    counts = [
+        plaid_investment_cases.execute(
+            f"SELECT COUNT(*) FROM {table} "  # noqa: S608  # fixed test names
+            "WHERE source_file = 'mb21_holding_unresolved_account'"
+        ).fetchone()
+        for table in (
+            "raw.plaid_investment_holdings",
+            "prep.stg_plaid__investment_holdings",
+        )
+    ]
+    assert counts == [(1,), (0,)]
 
 
 @pytest.mark.slow
@@ -971,8 +976,7 @@ def test_stg_investment_txns_security_id_is_null_passthrough(
 
     Mirrors stg_plaid__securities / __investment_holdings: a provider id in the
     canonical column would sail past cost_basis.py's `if security_id is None:
-    continue` guard and corrupt basis. The account keeps its source-native
-    fallback (the accounts precedent); the security does not.
+    continue` guard and corrupt basis. The account resolves through its link.
     """
     row = plaid_investment_cases.execute(
         """
@@ -1559,6 +1563,28 @@ def bootstrap_cases_template(
     )
     # NULL held quantity: unknowable position → review, never a silent drop.
     _raw_holding(db, security_id="sec_nq", quantity=None, cost_basis="100.00")
+    _raw_holding(db, security_id="sec_negative_qty", quantity="-1")
+    for key in ("sec_zero", "sec_zero_short", "sec_zero_split", "sec_zero_sold"):
+        _raw_holding(db, security_id=key, quantity="0", cost_basis="0")
+    _raw_lot(db, "sec_zero_short", 0, quantity="1", position_type="SHORT")
+    _raw_investment_txn(
+        db,
+        investment_transaction_id="zero_split",
+        security_id="sec_zero_split",
+        quantity="2",
+        amount="0",
+        investment_transaction_type="transfer",
+        investment_transaction_subtype="split",
+    )
+    _raw_investment_txn(
+        db,
+        investment_transaction_id="zero_sold",
+        security_id="sec_zero_sold",
+        quantity="-1",
+        amount="-10",
+        investment_transaction_type="sell",
+        investment_transaction_subtype="sell",
+    )
     _raw_holding(
         db,
         security_id="mb21_sold_anchor",
@@ -1878,13 +1904,40 @@ def test_case_e_split_and_guards_route_to_review(bootstrap_cases: Database) -> N
     assert not {"sec_a", "sec_b", "sec_c", "sec_d", "sec_ng"} & set(reasons)
 
 
+@pytest.mark.parametrize(
+    ("security_key", "reason"),
+    [
+        ("sec_zero", None),
+        ("sec_zero_short", "short_or_nonpositive"),
+        ("sec_negative_qty", "short_or_nonpositive"),
+        ("sec_nq", "short_or_nonpositive"),
+        ("sec_zero_split", "in_window_split"),
+        ("sec_zero_sold", "negative_gap"),
+    ],
+)
+def test_closed_and_unknown_opening_positions(
+    bootstrap_cases: Database, security_key: str, reason: str | None
+) -> None:
+    assert _opening(bootstrap_cases, security_key) == []
+    rows = bootstrap_cases.execute(
+        "SELECT reason FROM prep.stg_plaid__opening_lot_review WHERE source_security_key = ?",
+        [security_key],
+    ).fetchall()
+    assert rows == ([] if reason is None else [(reason,)])
+    result = DoctorService(bootstrap_cases)._run_opening_lot_review()  # pyright: ignore[reportPrivateUsage]
+    affected = [
+        row for row in result.affected_ids if row.startswith(f"acc_1:{security_key} (")
+    ]
+    assert affected == ([] if reason is None else [f"acc_1:{security_key} ({reason})"])
+
+
 @pytest.mark.slow
 def test_sold_out_prewindow_position_routes_to_review(
     bootstrap_cases: Database,
 ) -> None:
     """A fully-sold pre-window position has no holdings row in any snapshot.
 
-    Plaid never reports closed positions. Without an explicit check it reaches
+    A broker can omit a closed position. Without an explicit check it reaches
     neither stg_plaid__opening_lots (nothing to draw from -- it never enters
     int_plaid__opening_positions) nor stg_plaid__opening_lot_review, and becomes
     a silent zero-basis oversold disposal instead of a visible gap.

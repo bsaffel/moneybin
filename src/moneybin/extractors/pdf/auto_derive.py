@@ -3,7 +3,7 @@
 Pure function: ``derive_recipe(doc, metadata) -> Recipe | None``.
 
 Returns None when the document does not contain a recognisable transaction
-table or when format detection is ambiguous — both signal "route to seed"
+table or when format detection is ambiguous — both signal "no recipe"
 rather than "auto-derived recipe applies."
 
 Round-trip contract
@@ -30,7 +30,8 @@ The largest matching table (most rows) is selected.
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from collections import Counter
+from datetime import date, datetime
 from typing import Literal
 
 import regex as _re
@@ -58,7 +59,12 @@ from moneybin.extractors.pdf.recipe import (
     FieldExtraction,
     Recipe,
     RegionAnchors,
+    YearlessDateError,
+    description_index,
+    extract_rejoined_row,
+    extract_row,
     is_yearless_date_format,
+    rejoin_split_description,
 )
 
 logger = logging.getLogger(__name__)
@@ -242,7 +248,7 @@ def derive_recipe(doc: PdfDocument, _metadata: StatementMetadata) -> Recipe | No
     date_fmt, date_pattern = _detect_date_format(table)
     if date_fmt is None or date_pattern is None:
         return None
-    if is_yearless_date_format(date_fmt) and not _period_capturable(doc):
+    if is_yearless_date_format(date_fmt) and _document_period(doc) is None:
         # MM/DD rows carry no year; without the billing period the executor can't
         # resolve one, so don't author a recipe that could only emit wrong dates.
         # Declining routes the statement to the bridge instead of miswriting it.
@@ -423,6 +429,22 @@ def _is_transaction_shaped(table: PdfTable) -> bool:
     return sign is not None
 
 
+def _is_replayable_rejoin(
+    header: list[str],
+    rejoined: list[str],
+    rows: list[list[str]],
+    period: tuple[date, date] | None,
+) -> bool:
+    """True when replay would keep *rejoined*: same date shape as *rows*, near *period*."""
+    pattern = _leading_date_pattern([rows[0] if rows else rejoined])
+    if pattern is None or not _re.fullmatch(pattern, rejoined[0]):
+        return False
+    return (
+        extract_rejoined_row(_build_fields(header, pattern, "us"), rejoined, period)
+        is not None
+    )
+
+
 def _synthesize_tables_from_text(doc: PdfDocument) -> list[PdfTable]:
     r"""Reconstruct candidate tables from ``doc.text_lines`` alone.
 
@@ -439,8 +461,9 @@ def _synthesize_tables_from_text(doc: PdfDocument) -> list[PdfTable]:
 
     A header is any line splitting into >=3 cells whose first cell names a date
     column; its rows are the contiguous run of following lines that split to the
-    same width. Contiguity matters: trailing summary lines that happen to share
-    the column count would otherwise pollute date/number-format detection.
+    same width, or to it once a split description is rejoined. Contiguity matters:
+    trailing summary lines that happen to share the column count would otherwise
+    pollute date/number-format detection.
 
     ``text_lines`` are flattened across pages, and a multi-page statement repeats
     its column header at the top of each page, separated from the previous page's
@@ -456,6 +479,7 @@ def _synthesize_tables_from_text(doc: PdfDocument) -> list[PdfTable]:
     date-format detection, which requires every sample to parse.
     """
     runs: dict[tuple[str, ...], list[list[str]]] = {}
+    period = _document_period(doc)
     cells_per_line = [
         _re.split(_ROW_SPLIT, line.strip()) if line.strip() else []
         for line in doc.text_lines
@@ -465,8 +489,18 @@ def _synthesize_tables_from_text(doc: PdfDocument) -> list[PdfTable]:
         if len(cells) < 3 or not _DATE_COL_RE.match(cells[0]):
             continue
         width = len(cells)
+        # Any date pattern serves: only the field order decides the index.
+        desc_idx = description_index(_build_fields(cells, _DATE_FORMATS[0][1], "us"))
         rows: list[list[str]] = []
         for row in cells_per_line[idx + 1 :]:
+            if len(row) > width and desc_idx is not None:
+                rejoined = rejoin_split_description(row, width, desc_idx)
+                if rejoined is not None and _is_transaction_row(rejoined):
+                    # Replay skips a dated note; sample it out too, or its date
+                    # shape or distance would block derivation.
+                    if _is_replayable_rejoin(cells, rejoined, rows, period):
+                        rows.append(rejoined)
+                    continue
             if len(row) != width:
                 break
             if row == cells:
@@ -510,6 +544,18 @@ def _is_transaction_row(cells: list[str]) -> bool:
     )
 
 
+def _leading_date_pattern(rows: list[list[str]]) -> str | None:
+    """The one known date pattern every row's first cell matches, if any."""
+    return next(
+        (
+            pat
+            for _fmt, pat in _DATE_FORMATS
+            if all(_re.fullmatch(pat, r[0]) for r in rows)
+        ),
+        None,
+    )
+
+
 def _synthesize_header(rows: list[list[str]]) -> list[str]:
     """Canonical Date/…/Amount header for a shape-derived table, from its *rows*.
 
@@ -535,14 +581,7 @@ def _synthesize_header(rows: list[list[str]]) -> list[str]:
     # column with the primary's pattern, so a differently-formatted post-date
     # column would fail every row (→ no_rows). None when the first column isn't a
     # single recognisable date format (then no column can be a matching post date).
-    primary_pattern = next(
-        (
-            pat
-            for _fmt, pat in _DATE_FORMATS
-            if all(_re.fullmatch(pat, r[0]) for r in rows)
-        ),
-        None,
-    )
+    primary_pattern = _leading_date_pattern(rows)
     middle: list[str] = []
     post_date_named = False
     for col in range(1, width - 1):
@@ -587,7 +626,8 @@ def _has_shape_transaction_rows(doc: PdfDocument) -> bool:
 
     Looser than ``_shape_reconstructed_tables``: it recognises the document IS a
     transaction statement even when the rows don't form a single *derivable* table
-    (mixed widths block derivation, but not the fact that it's transactional).
+    (a row that can't be fitted to one width blocks derivation, but not the fact
+    that it's transactional).
     Used only by ``_looks_transactional_anywhere`` so such a statement reports
     ``transaction_table_underivable`` and reaches the bridge instead of being
     silently seeded as ``no_transaction_table``. Guarded on no-debit/credit-header
@@ -682,6 +722,40 @@ def _shape_header_index(cells_per_line: list[list[str]]) -> int | None:
     return None
 
 
+def _fit_rows_to_majority_width(
+    rows: list[list[str]], period: tuple[date, date] | None
+) -> list[PdfTable]:
+    """Rejoin split descriptions so mixed-width rows form one table, or refuse.
+
+    All or nothing: every row must come out as one ``execute_recipe`` will extract.
+    """
+    width, count = Counter(len(r) for r in rows).most_common(1)[0]
+    if count * 2 <= len(rows):
+        return []
+    majority = [r for r in rows if len(r) == width]
+    if all(_is_money_cell(r[-2]) for r in majority):
+        return []  # debit/credit or running balance, as for uniform rows
+    date_pattern = _leading_date_pattern(rows)
+    if date_pattern is None:
+        return []
+    header = _synthesize_header(majority)
+    fields = _build_fields(header, date_pattern, "us")
+    desc_idx = description_index(fields)
+    if desc_idx is None:
+        return []
+    fitted: list[list[str]] = []
+    for row in rows:
+        cells = rejoin_split_description(row, width, desc_idx)
+        extract = extract_row if len(row) == width else extract_rejoined_row
+        try:
+            if cells is None or extract(fields, cells, period) is None:
+                return []
+        except YearlessDateError:
+            return []
+        fitted.append(cells)
+    return [PdfTable(page=1, header=header, rows=fitted)]
+
+
 def _synthesize_tables_from_row_shape(doc: PdfDocument) -> list[PdfTable]:
     r"""Reconstruct a transaction table from data-row shape when no header names it.
 
@@ -703,12 +777,12 @@ def _synthesize_tables_from_row_shape(doc: PdfDocument) -> list[PdfTable]:
       (``_SHAPE_END_ANCHORS``) ends collection — NOT the broad end-anchor set,
       whose per-category subtotals ("Total Fees") can sit between sections and would
       truncate every later one.
-    - **Uniform width.** Every collected row must share one width. ``execute_recipe``
-      splits raw text and drops any line whose cell count != the recipe's field
-      count, so a lone row whose description carries an internal 2+-space gap (an
-      extra cell) would be silently dropped from extraction — and if the dropped
-      amounts net near zero, reconciliation still passes and those rows vanish with
-      nothing surfaced. Refuse to reconstruct rather than derive a partial recipe.
+    - **One width, after rejoining.** A 2+-space gap inside a description gives its
+      row extra cells; ``_fit_rows_to_majority_width`` folds them back exactly as
+      ``execute_recipe`` will. ``execute_recipe`` drops any line it can't fit, and if
+      the dropped amounts net near zero, reconciliation still passes and those rows
+      vanish with nothing surfaced. So one unfittable row refuses the whole table
+      rather than derive a partial recipe.
     - **Single amount column.** If the rows carry money in the LAST TWO cells
       (amount + running balance, or a debit/credit pair), which trailing column is
       the transaction amount is ambiguous — defer to the bridge rather than mislabel
@@ -742,21 +816,27 @@ def _synthesize_tables_from_row_shape(doc: PdfDocument) -> list[PdfTable]:
         return []
     width = len(rows[0])
     if any(len(r) != width for r in rows):
-        return []  # rows must be one uniform width — see the docstring
+        # A row that can't be rejoined ends a named header's run early, so this longer
+        # table would win on row count and change the headers a saved format matches.
+        if _named_transaction_tables(doc):
+            return []
+        return _fit_rows_to_majority_width(rows, _document_period(doc))
     if all(_is_money_cell(r[-2]) for r in rows):
         return []  # money in the last two cells → debit/credit or running balance
     return [PdfTable(page=1, header=_synthesize_header(rows), rows=rows)]
 
 
-def _period_capturable(doc: PdfDocument) -> bool:
-    """True when the document carries both billing-period dates.
+def _document_period(doc: PdfDocument) -> tuple[date, date] | None:
+    """The document's (opening, closing) billing dates, or None unless both print.
 
     A year-less MM/DD statement is only derivable if the executor can resolve each
     row's year from the period; derive_recipe refuses to author a recipe that
     can't, routing to the bridge instead.
     """
     md = capture_metadata("\n".join(doc.text_lines))
-    return md.period_start is not None and md.period_end is not None
+    if md.period_start is None or md.period_end is None:
+        return None
+    return (md.period_start, md.period_end)
 
 
 def _is_transactional_header(headers: list[str]) -> bool:

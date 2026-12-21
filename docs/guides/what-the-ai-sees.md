@@ -1,4 +1,4 @@
-<!-- Last reviewed: 2026-09-27 -->
+<!-- Last reviewed: 2026-11-07 -->
 # What the AI Provider Sees
 
 When you drive MoneyBin with an AI agent, some of your financial data reaches
@@ -329,7 +329,9 @@ own" — not "the model can never see them."
 - **Audit log for mutations** (`app.audit_log`, `system_audit` tool). App-state
   mutations an agent makes — categorization, note, tag, split — land here with
   before/after values and an operation id, and can be reversed
-  (`system_audit_undo`). Two caveats: **reads are not written to this table**,
+  (`system_audit_undo`). `system_audit` and `moneybin system audit` mask account
+  identifiers inside those values, and `sql_query` whole-masks the before/after
+  columns; the stored row keeps the full values undo needs. Two caveats: **reads are not written to this table**,
   and **not every write is undoable** — `import_revert` hard-deletes the raw rows
   its batch produced and is recovered only by re-importing the source file, not
   through the undo path. The audit log is a forensic aid for an honest operator,
@@ -379,6 +381,19 @@ are in the [`privacy` CLI reference](../reference/cli/privacy.md).
   override those terms. If a question would be regrettable in your provider's
   hands, the recall story is the same as for any chat: there is none. Ask the CLI
   instead (no model in the loop), or use a local model.
+- **On Claude, tool results are connector content.** Anthropic's [training
+  policy](https://privacy.claude.com/en/articles/10023580-is-my-data-used-for-model-training)
+  excludes "raw content from connectors (e.g. Google Drive), including remote and
+  local MCP servers" from model training, so a MoneyBin tool result on Claude is
+  not training data. Two bounds: content you paste into the chat yourself is not
+  covered by that exclusion, and the tool results stay in your chat history under
+  Anthropic's retention terms. For every other provider, the bullet above governs.
+- **Artifacts outlive the chat.** A chart or table your client renders from tool
+  results into an artifact is a separate object. Anthropic documents, for artifacts
+  built from its own [Personal Finance feature](https://support.claude.com/en/articles/18185620-use-personal-finance-in-claude),
+  that a published artifact stays until you delete it, even after the chat is
+  deleted. Treat an artifact built from MoneyBin tool results the same way:
+  deleting the conversation may not delete it.
 
 ---
 

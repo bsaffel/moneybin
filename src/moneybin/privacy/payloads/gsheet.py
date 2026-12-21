@@ -7,7 +7,7 @@ tool source code directly.
 Tier derivation summary:
   - ``GsheetConnectionRow``     → Tier.MEDIUM (account_id = RECORD_ID, D6;
                                   highest class is DESCRIPTION via
-                                  last_status_reason / column_mapping)
+                                  last_status_reason)
   - ``GsheetConnectionsPayload``→ Tier.MEDIUM (via GsheetConnectionRow) — backs
                                   ``gsheet`` and ``gsheet_status``
   - ``GsheetDetection``         → Tier.MEDIUM (column_mapping, detection_notes = DESCRIPTION)
@@ -25,7 +25,9 @@ Field classifications mirror the ``app.gsheet_connections`` registry block
 in ``taxonomy.py`` (the cross-layer source of truth, enforced by
 ``test_annotated_registry_sync``): ``account_name`` / ``workbook_name`` /
 ``sheet_name`` are user-chosen source labels (INSTITUTION, Tier.LOW);
-``last_status_reason`` and ``column_mapping`` are DESCRIPTION (Tier.MEDIUM).
+``last_status_reason`` is DESCRIPTION (Tier.MEDIUM). ``column_mapping`` is
+declared DESCRIPTION on this payload; the registry masks the stored column
+whole.
 The sheet's *contents* never appear here, only its metadata.
 """
 
@@ -123,8 +125,7 @@ class GsheetDetection:
     # "high" | "medium" | "low" — a detection-confidence measure; AGGREGATE to
     # match the registry's `confidence` column (app.transaction_categories).
     confidence: Annotated[str, DataClass.AGGREGATE]
-    # Header→canonical-field schema mapping; DESCRIPTION to match the registry's
-    # `column_mapping` column (app.gsheet_connections).
+    # The stored column masks whole in the registry.
     column_mapping: Annotated[dict[str, str], DataClass.DESCRIPTION]
     detection_notes: Annotated[list[str] | None, DataClass.DESCRIPTION] = None
 
