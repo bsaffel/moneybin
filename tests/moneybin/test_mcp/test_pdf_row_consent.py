@@ -10,8 +10,9 @@ import pytest
 
 from moneybin import error_codes
 from moneybin.database import get_database
+from moneybin.mcp.resources import resource_schema
 from moneybin.mcp.tools.reports import reports
-from moneybin.mcp.tools.sql import sql_query
+from moneybin.mcp.tools.sql import sql_query, sql_schema
 from moneybin.privacy.disclosure import host_from_client_info
 from moneybin.services.consent_service import ConsentService
 from moneybin.services.user_reports_service import UserReportsService
@@ -127,3 +128,46 @@ def test_a_saved_report_over_pdf_rows_needs_the_same_consent(
 
     _grant()
     assert expected in json.dumps(_run_report(report_id)["data"])
+
+
+_HEADER = "Smith Family Holdings"
+
+
+def _pdf_listings() -> dict[str, str]:
+    """Every catalog path that lists a PDF view, as the text the AI app gets."""
+    return {
+        "show": json.dumps(_query("SHOW ALL TABLES")),
+        "schema_table": asyncio.run(sql_schema(table="raw.pdf_statement")).to_json(),
+        "schema_full": asyncio.run(sql_schema(table="*")).to_json(),
+        "resource": resource_schema(),
+    }
+
+
+def test_pdf_column_names_need_the_same_consent_in_every_listing() -> None:
+    """A PDF view's column names are the document's own table headers."""
+    with get_database(read_only=False) as db:
+        db.execute(f'CREATE VIEW raw.pdf_statement AS SELECT 1 AS "{_HEADER}"')
+        db.execute(
+            """
+            INSERT INTO app.import_log
+                (import_id, source_file, source_type, source_origin,
+                 account_names, status)
+            VALUES ('imp1', 'doc.pdf', 'pdf', 'statement', '[]', 'complete')
+            """
+        )
+
+    for path, text in _pdf_listings().items():
+        assert "pdf_statement" in text, path
+        assert _HEADER not in text, path
+
+    _grant()
+    for path, text in _pdf_listings().items():
+        assert _HEADER in text, path
+
+
+def test_show_all_tables_keeps_the_columns_of_other_tables() -> None:
+    rows = _query("SHOW ALL TABLES")["data"]
+
+    listed = {f"{r['schema']}.{r['name']}": r["column_names"] for r in rows}
+    assert listed["raw.pdf_holdings"] == []
+    assert "transaction_id" in listed["core.fct_transactions"]

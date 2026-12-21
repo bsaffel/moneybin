@@ -42,6 +42,7 @@ from moneybin.privacy.sql_lineage import (
     is_data_query,
     is_metadata_query,
     is_multi_statement,
+    is_pdf_seed_table,
     parse_cached,
     reads_pdf_seeds,
     resolve_output_classes,
@@ -54,7 +55,8 @@ logger = logging.getLogger(__name__)
 
 # Data queries may reference these schemas: core/app (CLASSIFICATION registry),
 # reports (declared @report classes, ADR-013), and raw/prep (a short CRITICAL
-# declaration in INTERNAL_CRITICAL, everything else readable). meta/seeds stay internal — no consumer need has surfaced.
+# declaration in INTERNAL_CRITICAL, everything else readable). meta/seeds stay
+# internal — no consumer need has surfaced.
 #
 # Admitting a schema here is only half the gate: `get_current_schema_snapshot`
 # must ALSO cover it, or lineage resolves none of its columns, the conservative
@@ -547,6 +549,30 @@ def allow_pdf_rows() -> None:
     """The gate for a surface whose output stays with the person running it."""
 
 
+def _withhold_pdf_columns(
+    records: list[dict[str, Any]], pdf_row_gate: Callable[[], None]
+) -> None:
+    """Empty the PDF tables' column lists in a catalog listing, if the gate refuses.
+
+    ``SHOW ALL TABLES`` names no table, so the gate on the statement never sees
+    the PDF views whose columns it lists. The rest of the listing stays readable.
+    """
+    listed = [
+        record
+        for record in records
+        if "column_names" in record
+        and is_pdf_seed_table(str(record.get("schema")), str(record.get("name")))
+    ]
+    if not listed:
+        return
+    try:
+        pdf_row_gate()
+    except UserError:
+        for record in listed:
+            record["column_names"] = []
+            record["column_types"] = []
+
+
 def execute_sql_query(
     db: Database,
     query: str,
@@ -618,6 +644,7 @@ def execute_sql_query(
                 pdf_row_gate()
             columns, rows, truncated = _fetch_metadata(db, query, max_rows)
             records = [dict(zip(columns, row, strict=False)) for row in rows]
+            _withhold_pdf_columns(records, pdf_row_gate)
             return SqlQueryResult(
                 records=records,
                 columns=columns,

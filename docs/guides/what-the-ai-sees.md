@@ -223,7 +223,9 @@ The provider sees the *results of the queries the agent ran*, not your database:
   the catalog, and DuckDB's listing carries a `column_names` and
   `column_types` array per table. An agent can therefore still learn the
   *shape* of `meta` and `seeds` — table names, column names, and types — but no
-  statement returns their values.
+  statement returns their values. PDF tables (`raw.pdf_<alias>`) are listed
+  without their columns until you have consented, because those names come from
+  the document.
 - **`raw` and `prep` are readable, and few of their columns are masked.** An
   agent can read what an importer produced — the point is answering "did my
   import land correctly?" without an operator shell. 71 columns across 34 tables

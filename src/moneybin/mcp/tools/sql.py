@@ -18,7 +18,7 @@ from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
-from moneybin.mcp.pdf_disclosure import require_pdf_row_consent
+from moneybin.mcp.pdf_disclosure import has_pdf_row_consent, require_pdf_row_consent
 from moneybin.privacy.sensitivity import Sensitivity, get_max_rows, tier_to_sensitivity
 from moneybin.privacy.sql_query import execute_sql_query
 from moneybin.protocol.envelope import (
@@ -104,7 +104,7 @@ def sql_schema(table: str | None = None) -> ResponseEnvelope[Any]:
     if table is not None and table.endswith(".*"):
         return _live_schema_listing(table.removesuffix(".*"))
 
-    doc = build_schema_doc()
+    doc = build_schema_doc(pdf_columns_allowed=has_pdf_row_consent)
     tables: list[dict[str, Any]] = doc["tables"]
 
     if table is None:
@@ -160,7 +160,7 @@ def sql_schema(table: str | None = None) -> ResponseEnvelope[Any]:
         # uncurated: the second read is strictly later than the live read, so
         # it holds whatever the live catalog just saw. A relation dropped in
         # that window stays missing and falls through below.
-        doc = build_schema_doc()
+        doc = build_schema_doc(pdf_columns_allowed=has_pdf_row_consent)
         tables = doc["tables"]
         matches = [t for t in tables if t["name"].lower() == table.lower()]
 

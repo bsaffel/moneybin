@@ -8,7 +8,7 @@ declared in `moneybin.tables`.
 from __future__ import annotations
 
 import logging
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -804,6 +804,12 @@ _BEYOND_NOTE = (
 _BEYOND_QUERY = "SHOW ALL TABLES"
 
 
+_PDF_COLUMNS_WITHHELD = (
+    " Columns and rows need the person's remembered PDF consent; querying the "
+    "table returns the command that grants it."
+)
+
+
 @contextmanager
 def _read_snapshot() -> Generator[Database]:
     """Yield a connection whose every read sees one state of the database.
@@ -824,18 +830,25 @@ def _read_snapshot() -> Generator[Database]:
             raise
 
 
-def build_schema_doc() -> dict[str, Any]:
+def build_schema_doc(
+    *, pdf_columns_allowed: Callable[[Database], bool] | None = None
+) -> dict[str, Any]:
     """Return the schema document for the LLM-facing catalog.
 
     Reads `duckdb_tables()` and `duckdb_columns()` for every interface
     table that exists in the live database; missing tables are silently
     skipped (the test/dev DB may not have every interface table).
+
+    A PDF view's column names are the document's own table headers, so they are
+    withheld unless ``pdf_columns_allowed`` says this caller may see them.
     """
     with _read_snapshot() as db:
-        return _schema_doc(db)
+        return _schema_doc(db, pdf_columns_allowed)
 
 
-def _schema_doc(db: Database) -> dict[str, Any]:
+def _schema_doc(
+    db: Database, pdf_columns_allowed: Callable[[Database], bool] | None = None
+) -> dict[str, Any]:
     """Build the document from a connection the caller already holds.
 
     Split out for `build_live_catalog`, which needs the curated names and the
@@ -875,6 +888,10 @@ def _schema_doc(db: Database) -> dict[str, Any]:
     ).fetchall()
     seed_view_entries = _gsheet_seed_views(db)
     pdf_view_entries = _pdf_seed_views(db)
+    if pdf_view_entries and not (pdf_columns_allowed and pdf_columns_allowed(db)):
+        for entry in pdf_view_entries:
+            entry["columns"] = []
+            entry["purpose"] += _PDF_COLUMNS_WITHHELD
 
     tables_by_name: dict[str, dict[str, Any]] = {}
     for full_name, table_comment, kind, col_name, dtype, nullable, col_comment in rows:
@@ -948,9 +965,9 @@ def build_live_catalog(schema: str | None = None) -> list[dict[str, Any]]:
                 f"Queries are limited to these schemas: {', '.join(schemas)}.",
                 code=error_codes.SQL_SCHEMA_NOT_ALLOWED,
                 hint=(
-                    "Those carry per-column privacy classifications or a "
-                    "content-net floor, which is what makes masking sound; "
-                    "every other schema is internal and has neither."
+                    "Those declare which columns hold account identifiers, "
+                    "which is what makes masking sound; every other schema is "
+                    "internal and declares nothing."
                 ),
                 details={"disallowed": [schema]},
             )

@@ -574,9 +574,10 @@ def _refuse_sensitive_defaults(
             # instead. A parameter name is the author's own text — `amazon_spend`
             # is as plausible a merchant name as a filter one — and in text mode
             # `handle_cli_errors` writes `message` and `hint` through
-            # `logger.error`, which persists them to disk. `details` reaches the JSON envelope and the
-            # caller, neither of which is a durable log. Same rule as the
-            # reclassify log, which withholds the column for the same reason.
+            # `logger.error`, which persists them to disk. `details` reaches the
+            # JSON envelope and the caller, neither of which is a durable log.
+            # Same rule as the reclassify log, which withholds the column for
+            # the same reason.
             raise UserError(
                 f"A parameter classifying as {data_class.value} "
                 f"({data_class.tier.name} tier) cannot carry a default.",

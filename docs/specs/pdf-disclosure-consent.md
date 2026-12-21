@@ -399,8 +399,12 @@ With the grant, rows are returned as stored; nothing is redacted, and the
 consent text says so. That sentence joined the text with redaction policy
 version 2, so a grant remembered under version 1 is inactive and is asked for
 again. The CLI does not gate these rows: its output goes to the person running
-it. `SHOW ALL TABLES` names no table and still lists the views and their column
-names, which come from the document's headers.
+it.
+
+A view's column names come from the document's headers, so they need the same
+grant. Without it, `DESCRIBE` on a PDF table is refused, and `SHOW ALL TABLES`,
+`sql_schema` and the `moneybin://schema` resource list the PDF views by name with
+no columns.
 
 ### 6. Vendor terms summary
 
