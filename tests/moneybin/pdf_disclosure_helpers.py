@@ -23,8 +23,8 @@ def mcp_host_ctx(
     ctx = MagicMock()
     ctx.session_id = session_id
     ctx.request_context.protocol_version = protocol_version
-    ctx.session.client_params.clientInfo.name = name
-    ctx.session.client_params.clientInfo.version = "1.0.0"
+    ctx.session.client_params.client_info.name = name
+    ctx.session.client_params.client_info.version = "1.0.0"
     ctx.transport = transport
     ctx.elicit = elicit or AsyncMock()
     return ctx

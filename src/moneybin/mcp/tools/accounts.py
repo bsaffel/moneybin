@@ -54,6 +54,7 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.orchestration.account_mutations import update_account_settings
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.privacy.classified_envelope import build_classified_envelope
@@ -402,6 +403,7 @@ async def accounts_set(
             )
             return settings, warnings, confirmation
 
+    require_no_pending_input()
     settings, warnings, confirmation = await asyncio.to_thread(apply_settings)
     d = settings.to_dict()
     payload = AccountSettingsPayload(
