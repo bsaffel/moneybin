@@ -428,7 +428,7 @@ The deterministic current
 [`standard.json`](../../tests/fixtures/mcp_surface/standard.json) snapshot
 contains 50 tools, 70,329 bytes of serialized metadata, zero advertised output schemas,
 and registry SHA-256
-`4be991803bdcb94349474a4b1c11a3c730ac85ae909662c2a2f569553166a4ed`.
+`de029dad068dbbdc4232e7aaa10d0f2bd18998289fb160486043db3291f5aebe`.
 The frozen baseline is 90,839 bytes with SHA-256
 `b789459f13f3e7e5caa476ca7d4d1e2fa4f19f9b107bc93f2edbceeeb2abe7a7`.
 The delta is -20,510 bytes (-22.6%). The deterministic estimate is 17,583
