@@ -88,9 +88,9 @@ expected to read or type.
    a generated descriptor of `institution + subtype` with **no last four**
    (`bank-credit-card`). Any run of four or more digits is dropped from the
    minted base, so a number typed into a source name never becomes part of a
-   handle. The base is truncated to 37 characters before a collision takes the
-   next free numeric suffix (`bank-credit-card-2`), so a suffixed handle stays
-   within 40. A generated handle is marked as generated.
+   handle. A collision takes the next free numeric suffix
+   (`bank-credit-card-2`), and the base is truncated by the suffix's actual
+   length, so a suffixed handle never exceeds 40 characters. A generated handle is marked as generated.
 3. **A handle never follows a rename on its own.** Changing the nickname
    leaves the handle alone. The user changes it explicitly
    (`accounts set --handle`). The old handle is **retired, not freed**: it keeps
@@ -179,7 +179,15 @@ expected to read or type.
 14. **Handles follow an accepted merge.** The survivor keeps its current
     handle; the absorbed account's handles become retired handles of the
     survivor. Nicknames follow the existing "survivor wins, duplicate fills
-    gaps" rule. Undoing the merge restores both.
+    gaps" rule. Every re-pointed handle row is written with an
+    `app.audit_log` entry under the merge's operation, carrying its prior
+    `account_id`, `is_current` and `retired_at`, the same way settings that
+    follow a merge are audited today. Undo replays those entries: each handle
+    returns to the absorbed account in its prior state. Handles minted on the
+    survivor after the merge stay with the survivor. If the survivor made one
+    of the absorbed handles current after the merge, undo still returns it to
+    the absorbed account, and the survivor's most recently retired handle of
+    its own becomes current again, so both accounts end with exactly one.
 
 ## Data Model
 
@@ -244,6 +252,24 @@ Phased so each step ships on its own:
   make two unnamed checking accounts at one bank indistinguishable; keeping it
   everywhere is the problem this spec exists to fix.
 
+## Identifiers and privacy
+
+Add the handle and nickname to `docs/reference/account-identifiers.md`:
+
+- **Handle** — human-chosen or derived from a nickname, a source name or an
+  institution and subtype. Minting drops runs of four or more digits
+  (Requirement 2), so a minted handle cannot carry an account number or a last
+  four. A user-typed handle is validated by the same pattern, which permits
+  digits, so `accounts set --handle` also refuses a run of four or more
+  digits. With that rule the handle is not a Critical identifier and is not
+  masked at the AI boundary; it is the value agents are meant to pass.
+- **Nickname** — free text, like a merchant name or a note. Per
+  `privacy-and-ai-trust.md` it is not masked for a number someone might have
+  typed into it. Minting a handle from it applies the digit-run rule above.
+
+Neither is logged by value: log lines name the account by `account_id`, as
+today.
+
 ## Observability
 
 New metrics in `src/moneybin/metrics/registry.py`. Every label is a closed
@@ -288,6 +314,10 @@ Every `--account` option and `<account>` argument uses the shared resolver.
 
 - Handle minting: from nickname, from source name, generated; collision
   suffixes; generated handle never contains digits from a last four.
+- Handle shape: a typed handle with a run of four or more digits is refused;
+  a suffix never pushes a handle past 40 characters.
+- Merge undo: absorbed handles return to the absorbed account in their prior
+  state, including one the survivor made current after the merge.
 - Handle stability: nickname rename leaves the handle; `--handle` retires the
   old one; a retired handle still resolves and cannot be reassigned.
 - Resolver: rung order (id, handle, retired handle, nickname, generated
