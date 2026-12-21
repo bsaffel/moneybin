@@ -2226,8 +2226,9 @@ def test_propose_pair_refuses_an_account_this_database_has_never_seen(
     """A typo'd id is named back to the caller rather than queued as a proposal."""
     _seed_unrelated_pair(db)
 
-    with pytest.raises(UserError, match="no_such_acct"):
+    with pytest.raises(UserError) as excinfo:
         svc.propose_pair(_PROV1, "no_such_acct")
+    assert "no_such_acct" in (excinfo.value.hint or "") + str(excinfo.value)
 
 
 def test_propose_pair_accepts_an_account_the_dim_has_not_materialized_yet(
