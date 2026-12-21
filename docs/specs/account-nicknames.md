@@ -253,6 +253,17 @@ this spec, and a safety net). `handle` joins in the `dim_accounts` view layer,
 not the materialized base, so the refresh-end write needs no restatement under
 `materialization-freshness-contract.md`.
 
+Audit replay across the rename: every `app.audit_log` before/after image
+captured before the migration carries `display_name`, and
+`BaseRepo._restore_row` builds its `UPDATE` from the captured keys, so undoing
+any pre-migration settings change would name a column that no longer exists.
+`AccountSettingsRepo._restore_row` and `_insert_row` therefore rename a
+captured `display_name` key to `nickname` in both images, in place, before
+delegating. That follows the existing legacy-capture pattern there for
+`archived_at` (V063): mutating in place means the audit row `undo_event` emits
+for the undo already has the new shape, so undo-of-undo works. A capture
+carrying both keys keeps `nickname`.
+
 ## Implementation Plan
 
 Phased so each step ships on its own:
@@ -360,6 +371,9 @@ Every `--account` option and `<account>` argument uses the shared resolver.
   and handle, `last_four` is the new value, and the old one still finds it.
 - Id collisions: a nickname or handle equal to another account's id, or
   twelve-hex in shape, is refused.
+- Replay across the rename: undo and undo-of-undo of a settings change
+  captured before the migration (both the update and the first-write delete
+  shapes) succeed and restore the nickname.
 - Pre-existing duplicates: a profile with two overrides normalizing to the
   same text migrates without error; the nickname resolves as ambiguous, both
   accounts are queued, doctor warns; renaming one clears all three.
