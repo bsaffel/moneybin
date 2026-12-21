@@ -1,0 +1,267 @@
+# Feature: Account Nicknames and Handles
+
+## Status
+
+`draft`
+
+## Goal
+
+Make an account something a person recognizes and can type. Every account gets
+a **nickname** a human chose (or the source supplied) and a short, stable
+**handle** for commands and agent calls. The last four digits become a detail
+of the account rather than part of its name, because they change whenever a
+card is reissued. When no source supplies a name, MoneyBin asks the user
+whether they want to give it one.
+
+## Background
+
+- [`account-management.md`](account-management.md) — owns `app.account_settings`
+  and the `display_name` resolution chain (Requirement 8). Today the user
+  override is optional and the fallback chain is built mostly from
+  `institution + subtype + …last_four`, so an account the user never named is
+  known by its last four.
+- [`account-identity-resolution.md`](account-identity-resolution.md) — the
+  opaque canonical `account_id` and the `institution_reissue` link signal. A
+  replacement card is already linked back to the account it replaces; what it
+  is *called* still changes, because the name carries the old last four.
+- [`document-account-binding.md`](document-account-binding.md) §Out of Scope
+  names "the account-vocabulary work — `nickname`, the `--account-name`
+  decomposition, and the `reports.*.account_name` rename" as separate,
+  public-contract work. This spec takes the `nickname` part. The
+  `--account-name` decomposition and the report column rename stay out of
+  scope (see below).
+- `src/moneybin/services/entity_reference.py` — `resolve_entity_reference`
+  already resolves an id, then exact text, then normalized text, against an
+  `EntityCandidate` that carries `aliases`. Handles and retired handles fit that
+  shape with no new resolver.
+
+### What is wrong today
+
+1. **Two selector patterns.** Some surfaces accept an account by name
+   (`transactions list --account`, the coarse MCP tools that take `account`,
+   the `investments` tools), others only by `account_id`
+   (`accounts set <account_id>`, `transactions create --account`,
+   `accounts balance --account`, and most `accounts_*` MCP tools, whose
+   parameter is `account_id` / `account_ids`). A user has to copy an opaque id
+   to change an account's own settings.
+2. **Generated names carry the last four.** "Bank Credit …1234" is the name of
+   an unnamed card. After a reissue the account keeps its history but its name
+   changes, so the person no longer recognizes it, and anything that matched
+   the old name stops matching.
+3. **Nobody is asked.** New-account capture at import accepts a
+   `display_name`, but nothing prompts for one, and sync never asks. An account
+   from an OFX file, which carries no name at all, stays on its generated name
+   forever unless the user discovers `accounts set --display-name`.
+
+## Vocabulary
+
+Add to `CONTEXT.md`:
+
+- **Nickname**: the human name of an Account, chosen by the user or taken from
+  a source field a person wrote (a Plaid or SimpleFIN account name, a
+  spreadsheet's Account column, a statement's "Account Nickname" line). Free
+  text, unique among the profile's accounts. _Avoid_: display name (that is
+  the rendered result, which may be generated), label, alias.
+- **Handle**: the short, lowercase, typeable name of an Account
+  (`joint-checking`), used to select it in commands and tool calls. Stable:
+  renaming the nickname does not change it. _Avoid_: slug (internal word),
+  key, id.
+
+`account_id` stays the canonical key. It is no longer something a person is
+expected to read or type.
+
+## Requirements
+
+### Names
+
+1. **Every account has exactly one current handle.** The handle matches
+   `^[a-z0-9]+(-[a-z0-9]+)*$`, is 2–40 characters, and is unique among every
+   current *and retired* handle in the profile.
+2. **A handle is minted when the account is created**, from the first of:
+   the nickname the user gave at the confirm step; a human-authored source
+   name (the rungs `display_name_is_user_set` already treats as human-authored);
+   a generated descriptor of `institution + subtype` with **no last four**
+   (`bank-credit-card`). A collision takes the next free numeric suffix
+   (`bank-credit-card-2`). A generated handle is marked as generated.
+3. **A handle never follows a rename on its own.** Changing the nickname
+   leaves the handle alone. The user changes it explicitly
+   (`accounts set --handle`). The old handle is **retired, not freed**: it keeps
+   resolving to the same account and can never be given to another account, so
+   a saved report, a script, or an agent's memory never silently points at a
+   different account.
+4. **The display name drops the last four.** The `display_name` chain becomes
+   nickname → `institution + subtype` → `institution` → `subtype` →
+   `Unnamed account`. The one exception: when two current, unarchived accounts
+   would render the same *generated* name, each of them adds its last four as
+   a disambiguator, and both stay in the naming queue (Requirement 9) until one
+   is named. A nickname never carries a last four that MoneyBin added.
+5. **The last four is a detail with a history.** `core.dim_accounts.last_four`
+   is the most recently observed value across the account's linked sources
+   (user override first). Earlier values stay on record and searchable, so
+   "the card ending 1234" still finds the account after a reissue. Rendered as
+   a separate `ending` column, never inside the name.
+
+### Selecting an account
+
+6. **One resolver, everywhere.** Every CLI argument or option that names an
+   account, and every MCP parameter that does, accepts a handle, a retired
+   handle, a nickname, or an `account_id`, through one
+   `resolve_account_reference` built on `resolve_entity_reference`. Ambiguity
+   is an error that lists the candidates by handle and nickname, never by id.
+   The reserved literal `Unnamed account` keeps its current refusal.
+7. **MCP parameters are renamed to say so.** `account_id: str` becomes
+   `account: str`, and `account_ids: list[str]` becomes `accounts: list[str]`,
+   on every tool. This folds the two patterns in "What is wrong today" into
+   one. Pre-launch posture: rename outright, no deprecated alias.
+8. **Output leads with the human name.** CLI tables show the nickname (or
+   generated name) and the handle; `account_id` moves behind `--wide` and
+   `--output json`. MCP payloads that carry an account add `account_handle`
+   beside the existing `account_id` and name, and tool descriptions tell the
+   agent to pass the handle back.
+
+### Asking for a nickname
+
+9. **An account without a human-authored nickname is in the naming queue.**
+   `reviews(kind="account_names")` on MCP and `moneybin accounts name` on the
+   CLI list them, each with a suggested nickname (the generated name, without
+   digits) and the evidence behind the suggestion (institution, subtype,
+   ending, date range, transaction count). The user accepts the suggestion,
+   types a nickname, or declines. Interactive `accounts name` walks the queue
+   one account at a time.
+10. **Declining is remembered and harmless.** Declining sets
+    `nickname_declined_at`; the account leaves the queue and is never asked
+    about again unless the user runs `accounts name --all`. A declined account
+    keeps its generated handle and name. Nothing blocks on a nickname.
+11. **Import asks at the moment it can.** When the import account-confirm
+    outcome is "new account", the confirmation facet carries a nickname field,
+    pre-filled from the source name or the generated suggestion. The CLI
+    prompts for it; the MCP envelope presents it, and an agent shows the user
+    the proposed nickname rather than accepting a generated one silently
+    (`design-principles.md` → "Magic stays visible"). Leaving it blank keeps
+    the account in the queue.
+12. **Sync asks once per new account.** A sync that creates an account whose
+    provider supplied a usable name adopts it as the nickname. One that did not
+    reports the account in its result as needing a name and points at the
+    queue.
+13. **Doctor nudges, never fails.** `system doctor` reports the count of
+    accounts in the naming queue as `info`.
+
+### Merges
+
+14. **Handles follow an accepted merge.** The survivor keeps its current
+    handle; the absorbed account's handles become retired handles of the
+    survivor. Nicknames follow the existing "survivor wins, duplicate fills
+    gaps" rule. Undoing the merge restores both.
+
+## Data Model
+
+```sql
+-- New: one row per handle, current or retired.
+CREATE TABLE app.account_handles (
+    handle        VARCHAR PRIMARY KEY,     -- ^[a-z0-9]+(-[a-z0-9]+)*$, 2-40 chars
+    account_id    VARCHAR NOT NULL,        -- canonical account id
+    is_current    BOOLEAN NOT NULL,        -- exactly one TRUE per account (repo-enforced)
+    origin        VARCHAR NOT NULL,        -- 'user' | 'source' | 'generated'
+    created_at    TIMESTAMPTZ NOT NULL,
+    retired_at    TIMESTAMPTZ              -- NULL while current
+);
+```
+
+`app.account_settings`:
+
+- `display_name` → renamed `nickname` (pre-launch public-contract change; the
+  CLI flag becomes `--nickname`, the MCP field `nickname`).
+- add `nickname_declined_at TIMESTAMPTZ`.
+
+`core.dim_accounts` gains `nickname` (human-authored, nullable), `handle`, and
+`is_named` (`nickname IS NOT NULL`), and keeps `display_name` as the rendered,
+never-null name per Requirement 4. `display_name_is_user_set` is replaced by
+`is_named`. Last-four history comes from the linked sources already unioned in
+`int_accounts__merged`; whether it needs its own `app.*` table or can be a
+view is decided at implementation, after checking what that model retains.
+
+One post-baseline migration (V083 or the next free number): create
+`app.account_handles`, rename the column, add the column, and mint a handle for
+every existing account under Requirement 2. Writes go through an
+`AccountHandlesRepo` and are audited.
+
+## Implementation Plan
+
+Phased so each step ships on its own:
+
+1. **Handles and the resolver** — table, repo, migration, minting on account
+   creation, `resolve_account_reference`, and the MCP and CLI parameter
+   unification (Requirements 1–3, 6–8, 14).
+2. **Names without digits** — the new `display_name` chain, the collision
+   exception, and last-four history (Requirements 4–5).
+3. **Asking** — the naming queue, `accounts name`, the import facet, the sync
+   result, and the doctor line (Requirements 9–13).
+
+### Key Decisions
+
+- **Handle and nickname are two things.** One field could not be both
+  readable ("Joint Checking") and safe to type and keep stable
+  (`joint-checking`). The cost is a second name per account; retired handles
+  are what make renames safe for scripts and agents.
+- **Handles are minted for every account, named or not.** A generated handle
+  is still better than an id, and minting at creation means a handle exists
+  before anything can save a reference to it.
+- **Last four disambiguates only on collision.** Dropping it everywhere would
+  make two unnamed checking accounts at one bank indistinguishable; keeping it
+  everywhere is the problem this spec exists to fix.
+
+## CLI Interface
+
+```
+moneybin accounts list                     # name, handle, type, ending, included, last activity
+moneybin accounts get <account>            # handle, nickname, or id
+moneybin accounts set <account> [--nickname TEXT] [--handle HANDLE] ...
+moneybin accounts name [--all]             # walk the naming queue
+moneybin transactions list --account <account>
+```
+
+Every `--account` option and `<account>` argument uses the shared resolver.
+
+## MCP Interface
+
+- Rename `account_id` → `account` and `account_ids` → `accounts` on every tool
+  listed by `grep -rn "account_ids\?:" src/moneybin/mcp/tools`.
+- `accounts_set` gains `nickname` (replacing `display_name`) and `handle`.
+- `reviews(kind="account_names")` lists the naming queue; decisions go through
+  `accounts_set` (nickname) or a `decline_nickname` flag on it. No new tool.
+- Account-bearing payloads add `account_handle`.
+
+## Testing Strategy
+
+- Handle minting: from nickname, from source name, generated; collision
+  suffixes; generated handle never contains digits from a last four.
+- Handle stability: nickname rename leaves the handle; `--handle` retires the
+  old one; a retired handle still resolves and cannot be reassigned.
+- Resolver: handle, retired handle, nickname, id; ambiguous nickname lists
+  handles; `Unnamed account` refused.
+- Display name: no last four on a named account or a unique generated one;
+  last four added to both sides of a generated collision only.
+- Reissue: after an `institution_reissue` merge the account keeps its nickname
+  and handle, `last_four` is the new value, and the old one still finds it.
+- Queue: an OFX-only account enters it; declining removes it for good; a
+  Plaid account with a provider name never enters it.
+- MCP contract tests updated for the renamed parameters.
+
+## Synthetic Data Requirements
+
+A persona with two same-institution checking accounts from OFX (no names), one
+credit card reissued mid-history (two last fours, one account), and one synced
+account with a provider name.
+
+## Dependencies
+
+No new packages. Builds on `account-management.md` and
+`account-identity-resolution.md`, both implemented.
+
+## Out of Scope
+
+- The `--account-name` import flag decomposition and the
+  `reports.*.account_name` column rename (the rest of the account-vocabulary
+  work).
+- Nicknames for other entities (merchants, securities, connections).
+- Pushing a nickname back to the provider.
