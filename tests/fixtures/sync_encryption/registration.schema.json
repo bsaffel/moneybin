@@ -417,8 +417,8 @@
         },
         "reauth_proof": {
           "type": "string",
-          "minLength": 1,
-          "maxLength": 16384
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
         }
       },
       "required": [
@@ -431,24 +431,14 @@
     "revoke": {
       "type": "object",
       "properties": {
-        "operation": {
-          "const": "revoke"
-        },
-        "generation": {
+        "action_id": {
           "type": "string",
           "format": "uuid",
           "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
-        },
-        "reauth_proof": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 16384
         }
       },
       "required": [
-        "operation",
-        "generation",
-        "reauth_proof"
+        "action_id"
       ],
       "additionalProperties": false
     },

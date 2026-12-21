@@ -281,18 +281,19 @@ class ActivationRequest(WireModel):
     challenge_response: Annotated[
         str, Field(min_length=44, max_length=44, pattern="^[A-Za-z0-9+/]{43}=$")
     ]
-    reauth_proof: Annotated[str, Field(min_length=1, max_length=16384)]
+    reauth_proof: Annotated[
+        str,
+        Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
+    ]
 
 
 class RevokeRequest(WireModel):
     """RevokeRequest encrypted-sync contract."""
 
-    operation: Literal["revoke"]
-    generation: Annotated[
+    action_id: Annotated[
         str,
         Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
     ]
-    reauth_proof: Annotated[str, Field(min_length=1, max_length=16384)]
 
 
 class RecoveryPlaintext(WireModel):
@@ -412,7 +413,7 @@ class Fragment(WireModel):
         str,
         Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
     ]
-    provider: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,63}$")]
+    provider: Literal["plaid"]
     domain: Literal["cash", "investments"]
     kind: Literal[
         "accounts",
@@ -439,7 +440,7 @@ class ManifestEntry(WireModel):
         str,
         Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
     ]
-    provider: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,63}$")]
+    provider: Literal["plaid"]
     domain: Literal["cash", "investments"]
     kind: Literal[
         "accounts",
@@ -466,7 +467,7 @@ class DomainOutcome(WireModel):
         str,
         Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
     ]
-    provider: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,63}$")]
+    provider: Literal["plaid"]
     domain: Literal["cash", "investments"]
     state: Literal["complete", "partial_resumable", "failed", "not_requested"]
     error: Literal[

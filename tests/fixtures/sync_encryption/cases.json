@@ -731,7 +731,7 @@
     "payload": {
       "challenge_id": "55555555-5555-4555-8555-555555555555",
       "challenge_response": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-      "reauth_proof": "synthetic-opaque-proof-shape-only"
+      "reauth_proof": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     },
     "definition": "activation"
   },
@@ -739,6 +739,24 @@
     "name": "revoke without replacement registration",
     "schema": "registration",
     "accepted": true,
+    "payload": {
+      "action_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    },
+    "definition": "revoke"
+  },
+  {
+    "name": "revoke refuses malformed action reference",
+    "schema": "registration",
+    "accepted": false,
+    "payload": {
+      "action_id": "not-a-uuid"
+    },
+    "definition": "revoke"
+  },
+  {
+    "name": "revoke refuses client-selected generation",
+    "schema": "registration",
+    "accepted": false,
     "payload": {
       "operation": "revoke",
       "generation": "22222222-2222-4222-8222-222222222222",
@@ -890,9 +908,42 @@
     }
   },
   {
-    "name": "native SimpleFIN account extension",
+    "name": "native Plaid account extension",
     "schema": "fragment",
     "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "sequence": 0,
+      "connection_id": "33333333-3333-4333-8333-333333333333",
+      "provider": "plaid",
+      "domain": "cash",
+      "kind": "accounts",
+      "records": [
+        {
+          "account_id": "synthetic-account",
+          "balances": {
+            "iso_currency_code": "EUR",
+            "current": "12.3400",
+            "available": "10.0000"
+          },
+          "future_extension": {
+            "unchanged": true
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "encrypted fragment refuses SimpleFIN",
+    "schema": "fragment",
+    "accepted": false,
     "payload": {
       "version": 1,
       "suite": "age-x25519-v1",

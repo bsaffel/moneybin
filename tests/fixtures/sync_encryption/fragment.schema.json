@@ -51,8 +51,7 @@
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
     },
     "provider": {
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+      "const": "plaid"
     },
     "domain": {
       "enum": [

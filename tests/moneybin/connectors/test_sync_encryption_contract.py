@@ -13,10 +13,14 @@ from jsonschema import Draft202012Validator, FormatChecker
 from pydantic import ValidationError
 
 from moneybin.connectors.sync_encryption_models import (
+    ActivationRequest,
     DeliveryDescriptor,
+    DomainOutcome,
     Fragment,
     Manifest,
+    ManifestEntry,
     RegistrationRequest,
+    RevokeRequest,
 )
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "sync_encryption"
@@ -110,6 +114,62 @@ def test_runtime_envelopes_round_trip_synthetic_wire_examples() -> None:
         assert parsed.model_dump(exclude_unset=True) == payload
         with pytest.raises(ValidationError):
             model.model_validate(dict(payload, unexpected=True))
+
+
+@pytest.mark.parametrize("definition", ["activation", "revoke"])
+def test_key_changes_require_a_canonical_action_reference(definition: str) -> None:
+    validator = _validator("registration", definition)
+    action_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    if definition == "activation":
+        model = ActivationRequest
+        field = "reauth_proof"
+        payload = {
+            "challenge_id": "55555555-5555-4555-8555-555555555555",
+            "challenge_response": "A" * 43 + "=",
+            field: action_id,
+        }
+    else:
+        model = RevokeRequest
+        field = "action_id"
+        payload = {field: action_id}
+    assert validator.is_valid(payload)
+    assert model.model_validate(payload).model_dump() == payload
+    for invalid in (
+        "opaque-proof",
+        action_id.upper(),
+        action_id.replace("-", ""),
+        None,
+    ):
+        changed = {**payload, field: invalid}
+        with pytest.raises(ValidationError):
+            model.model_validate(changed)
+        assert not validator.is_valid(changed)
+
+
+def test_revoke_rejects_client_supplied_targets() -> None:
+    target = {
+        "operation": "revoke",
+        "generation": "22222222-2222-4222-8222-222222222222",
+        "reauth_proof": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    }
+    for payload in (target, dict(target, action_id=target["reauth_proof"])):
+        with pytest.raises(ValidationError):
+            RevokeRequest.model_validate(payload)
+        assert not _validator("registration", "revoke").is_valid(payload)
+
+
+@pytest.mark.parametrize("provider", ["simplefin", "unknown"])
+def test_standalone_payloads_refuse_unsupported_providers(provider: str) -> None:
+    manifest = _read("manifest.accepted.json")
+    for model, validator, payload in (
+        (Fragment, _validator("fragment"), _read("fragment.accepted.json")),
+        (ManifestEntry, _validator("manifest", "entry"), manifest["fragments"][0]),
+        (DomainOutcome, _validator("manifest", "outcome"), manifest["outcomes"][0]),
+    ):
+        changed = dict(payload, provider=provider)
+        with pytest.raises(ValidationError):
+            model.model_validate(changed)
+        assert not validator.is_valid(changed)
 
 
 def test_manifest_maps_empty_domains_and_preserves_exact_item_ids() -> None:
@@ -254,6 +314,7 @@ def test_native_records_preserve_provider_extensions_and_value_shapes() -> None:
         }
     ]
     assert _validator("fragment").is_valid(payload)
+    assert Fragment.model_validate(payload).records == payload["records"]
     encoded = json.dumps(payload)
     assert json.loads(encoded)["records"] == payload["records"]
 
