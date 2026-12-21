@@ -400,6 +400,11 @@ def _reachable_calls(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.C
     stack: list[ast.AST] = list(node.body)
     while stack:
         child = stack.pop()
+        if isinstance(child, ast.ClassDef):
+            # Attribute access and implicit calls can invoke a method without
+            # ever loading its name as a local variable.
+            calls.extend(item for item in ast.walk(child) if isinstance(item, ast.Call))
+            continue
         if (
             isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef)
             and child.name not in named
@@ -2179,3 +2184,21 @@ def test_threaded_calls_are_distinct_at_a_shared_return(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert len(mechanism_of(probe, "probe").unverified_returns) == 2
+
+
+def test_local_class_method_can_mutate_a_declared_field(tmp_path: Path) -> None:
+    probe = tmp_path / "local_class.py"
+    probe.write_text(
+        f"from {BUILDER_MODULE} import {BUILDER}\n"
+        "def probe():\n"
+        "    class Redactor:\n"
+        "        def redact(self, response):\n"
+        "            response.classes_returned.clear()\n"
+        f"    response = {BUILDER}({{}})\n"
+        "    Redactor().redact(response)\n"
+        "    return response\n",
+        encoding="utf-8",
+    )
+    assert [d.fields for d in mechanism_of(probe, "probe").declarations] == [
+        ("classes_returned",)
+    ]
