@@ -58,7 +58,6 @@ from moneybin.adapters.rematch_report import retired_transfers_action
 from moneybin.config import get_settings
 from moneybin.database import get_database
 from moneybin.errors import RecoveryAction, UserError
-from moneybin.extractors.tabular.formats import SignConventionType
 from moneybin.mcp._registration import register
 from moneybin.mcp.confirmation import (
     ConfirmationBinding,
@@ -122,6 +121,7 @@ from moneybin.protocol.pagination import (
     validate_keyset_shape,
 )
 from moneybin.services.import_confirmation import (
+    SignConventionType,
     sign_convention_effect,
 )
 from moneybin.services.refresh_outcome import RefreshStepOutcome
