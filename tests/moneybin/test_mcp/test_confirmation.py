@@ -12,6 +12,7 @@ from fastmcp.server.elicitation import (
     AcceptedElicitation,
     CancelledElicitation,
     DeclinedElicitation,
+    get_elicitation_schema,
 )
 
 from moneybin import error_codes
@@ -232,12 +233,12 @@ def test_blast_radius_rejects_negative_counts() -> None:
 
 
 @pytest.mark.asyncio
-async def test_token_client_consumes_before_any_context_or_binding_read(
+async def test_token_client_checks_route_then_consumes_before_binding_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     broker = ConfirmationBroker(ttl_seconds=300)
     token = broker.issue(BINDING, now=NOW)
-    active_context = MagicMock(side_effect=AssertionError("context must not be read"))
+    active_context = MagicMock(return_value=None)
     monkeypatch.setattr("moneybin.mcp.confirmation._utcnow", lambda: NOW)
     monkeypatch.setattr("moneybin.mcp.confirmation._active_context", active_context)
 
@@ -249,7 +250,10 @@ async def test_token_client_consumes_before_any_context_or_binding_read(
     )
 
     grant.verify(BINDING)
-    active_context.assert_not_called()
+    active_context.assert_called_once_with()
+    with pytest.raises(UserError) as replay:
+        broker.consume(token, now=NOW)
+    assert replay.value.code == error_codes.MUTATION_CONFIRMATION_REPLAYED
 
 
 @pytest.mark.asyncio
@@ -291,12 +295,14 @@ async def test_accepted_elicitation_returns_verifiable_digest_grant(
         broker=ConfirmationBroker(ttl_seconds=300),
     )
 
-    ctx.elicit.assert_awaited_once_with(
-        "Delete four transactions?",
-        response_type=bool,
-        response_title="Confirm high-impact operation",
-        response_description=("Select true only after reviewing the exact operation."),
-    )
+    ctx.elicit.assert_awaited_once()
+    assert ctx.elicit.await_args.args == ("Delete four transactions?",)
+    schema = get_elicitation_schema(ctx.elicit.await_args.kwargs["response_type"])
+    assert schema["properties"]["value"] == {
+        "type": "boolean",
+        "title": "Confirm high-impact operation",
+        "description": "Select true only after reviewing the exact operation.",
+    }
     assert isinstance(grant, ConfirmationGrant)
     grant.verify(BINDING)
 

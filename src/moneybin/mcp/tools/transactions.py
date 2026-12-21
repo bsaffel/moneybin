@@ -43,6 +43,7 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.privacy.payloads.transactions import (
     MatchesHistoryPayload,
     MatchesPendingPayload,
@@ -565,6 +566,7 @@ async def transactions_annotate_coarse(
                 ),
                 confirmation_token=None,
             )
+    require_no_pending_input()
     result = await asyncio.to_thread(
         _apply_annotations,
         requests,
