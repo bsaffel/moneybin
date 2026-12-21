@@ -901,11 +901,12 @@ class AccountResolver:
         )
         if existing is not None:
             if existing != account_id:
+                # No ids: a legacy account id can be a source-native key, and
+                # the log persists to a file.
                 logger.warning(
                     f"account_links: not teaching source_native key for "
                     f"{src.source_type}/{src.source_origin} — already accepted "
-                    f"onto account {existing}, pin "
-                    f"targeted {account_id}. "
+                    "onto a different account than the pin targeted. "
                     "Re-point explicitly if that is intended."
                 )
             return

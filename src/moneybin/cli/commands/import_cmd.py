@@ -129,19 +129,23 @@ def _parse_kv(
         return None
     result: dict[str, str] = {}
     for raw in values:
+        # Stderr, not logger: the value can be a raw source key (an OFX
+        # <ACCTID>), and the log handler persists to a file.
         if "=" not in raw:
-            logger.error(
-                format_cli_failure(f"Invalid {flag} format (expected {fmt}): {raw!r}")
+            typer.echo(
+                format_cli_failure(f"Invalid {flag} format (expected {fmt}): {raw!r}"),
+                err=True,
             )
             raise typer.Exit(1)
         key, _, value = raw.partition("=")
         key, value = key.strip(), value.strip()
         if key in result and result[key] != value:
-            logger.error(
+            typer.echo(
                 format_cli_failure(
                     f"{flag} {key!r} was given twice "
                     f"with different values ({result[key]!r} and {value!r}). Send one."
-                )
+                ),
+                err=True,
             )
             raise typer.Exit(1)
         result[key] = value
@@ -167,11 +171,13 @@ def _parse_account_metadata(
     result: dict[str, dict[str, str]] = {}
     for raw in meta:
         if ":" not in raw or "=" not in raw.split(":", 1)[1]:
-            logger.error(
+            # Stderr, not logger: the key can be a raw source key.
+            typer.echo(
                 format_cli_failure(
                     "Invalid --account-meta format "
                     f"(expected source_key:field=value): {raw!r}"
-                )
+                ),
+                err=True,
             )
             raise typer.Exit(1)
         key, _, field_value = raw.partition(":")
@@ -1068,8 +1074,7 @@ def _batch_payload(
     The rows stay a bare dict rather than becoming the typed payload MCP uses,
     because the omitted keys below are themselves the contract: a dataclass
     emits every field, so `error`, `hint`, `accounts_created`, and
-    `confirmation_payload` would start arriving as `null` on every row. That is
-    that is why the rows are assembled by hand.
+    `confirmation_payload` would start arriving as `null` on every row.
     """
     files_list = [
         {

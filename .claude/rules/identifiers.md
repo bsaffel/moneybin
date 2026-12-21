@@ -59,7 +59,7 @@ outside. Three rules follow:
   another's ref. `_resolve_binding_targets` refuses that rather than guess
   (`import_service.py:1110-1118`) and sends the caller to the file itself — the
   one place the raw key stays legible once the confirmation has masked it.
-- **Only declared fields are masked; free text is not.** Labels, names, messages and local CLI output are never pattern-matched, so a digit run in an authored label or a refusal message prints as written; the one pattern-based helper left is `authored_label_parts`, which feeds `dim_accounts.display_name`.
+- **Only declared fields are masked; free text is not.** Labels, names, messages and local CLI output are never pattern-matched, so a digit run in an authored label or a refusal message prints as written; the pattern-based helpers left are `authored_label_parts`, which feeds `dim_accounts.display_name`, and the doctor's `_publishable_account_id`, which masks `account_id` in `affected_ids` and detail text because those reach MCP and a profile not refreshed since staging began requiring an account link can still hold a source-native key there. Logs are not local CLI output: never interpolate a caller's key or an `account_id` into a `logger` call; echo it to stderr instead.
 - **Never narrow the mask by arguing a particular key is synthetic.** "This
   channel derives its key from the filename, so it is not PII" is true of the
   value and wrong about the field: the same column carries a real `<ACCTID>`

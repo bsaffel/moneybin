@@ -291,3 +291,15 @@ def test_undo_row_never_settles(intent_db: Database) -> None:
         actor="cli",
     )
     assert _result(intent_db).affected_ids == ["account:acct_a"]
+
+
+@pytest.mark.unit
+def test_account_number_shaped_id_is_masked(intent_db: Database) -> None:
+    raw = "9876543210"  # synthetic source-native account number
+    intent_db.execute(
+        "INSERT INTO core.dim_accounts (account_id) VALUES (?)", [raw]
+    )  # test fixture
+    _cascade_archive(intent_db, raw)
+    (affected,) = _result(intent_db).affected_ids
+    assert affected.startswith("account:")
+    assert raw not in affected

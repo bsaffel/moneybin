@@ -293,8 +293,8 @@ def test_source_overlap_offers_one_choice_per_source(db: Database) -> None:
 def test_source_overlap_recipe_uses_a_placeholder_for_an_altered_id(
     db: Database,
 ) -> None:
-    """A sanitized id names no account, so it is a placeholder."""
-    _seed_overlap(db, "acct#5555")
+    """A 5+ digit id masks, and a masked id names no account, so it is a placeholder."""
+    _seed_overlap(db, "acct-55551234")
 
     actions = investment_source_overlap.recipe([], registry.RecipeContext(db=db))
 
@@ -302,7 +302,27 @@ def test_source_overlap_recipe_uses_a_placeholder_for_an_altered_id(
     for action in actions:
         assert action.arguments["account_id"] == "<account_id>"
         assert "moneybin accounts list" in action.rationale
-        assert "acct#5555" not in action.rationale
+        assert "55551234" not in action.rationale
+
+
+def test_source_overlap_placeholder_actions_name_each_account_by_its_mask(
+    db: Database,
+) -> None:
+    """Identical placeholder arguments must still say which account they target."""
+    _seed_overlap(db, "acct_100001234", "native_a")
+    _seed_overlap(db, "acct_200005678", "native_b")
+
+    actions = investment_source_overlap.recipe([], registry.RecipeContext(db=db))
+
+    assert len(actions) == 4
+    assert {a.arguments["account_id"] for a in actions} == {"<account_id>"}
+    first = [a.rationale for a in actions if "1234" in a.rationale]
+    second = [a.rationale for a in actions if "5678" in a.rationale]
+    assert len(first) == len(second) == 2
+    assert set(first).isdisjoint(second)
+    for action in actions:
+        assert "100001234" not in action.rationale
+        assert "200005678" not in action.rationale
 
 
 def test_source_overlap_recipe_without_a_database_is_empty() -> None:

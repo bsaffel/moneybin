@@ -1341,3 +1341,48 @@ class TestConfirmationEnvelopeData:
             "status": "confirmation_required",
             **confirmation_payload_dict(outcome),
         }
+
+
+@pytest.mark.parametrize(
+    ("values", "flag"),
+    [
+        (["1234567"], "--account-binding"),
+        (["1234567=new", "1234567=acct_a"], "--account-binding"),
+    ],
+)
+def test_parse_kv_refusal_keeps_the_raw_key_out_of_the_log(
+    values: list[str],
+    flag: str,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The key can be a raw source key; stderr shows it, the log file must not."""
+    import typer
+
+    from moneybin.cli.commands.import_cmd import (
+        _parse_kv,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    with caplog.at_level("DEBUG"), pytest.raises(typer.Exit):
+        _parse_kv(values, flag=flag, fmt="REF=ACCOUNT_ID|new")
+
+    assert "1234567" not in caplog.text
+    assert "1234567" in capsys.readouterr().err
+
+
+def test_parse_account_meta_refusal_keeps_the_raw_key_out_of_the_log(
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Same as ``_parse_kv``: a malformed --account-meta key goes to stderr only."""
+    import typer
+
+    from moneybin.cli.commands.import_cmd import (
+        _parse_account_metadata,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    with caplog.at_level("DEBUG"), pytest.raises(typer.Exit):
+        _parse_account_metadata(["1234567"])
+
+    assert "1234567" not in caplog.text
+    assert "1234567" in capsys.readouterr().err

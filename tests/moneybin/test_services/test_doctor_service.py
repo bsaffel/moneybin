@@ -1801,14 +1801,15 @@ def _seed_overlap_account(db: Database, account_id: str) -> None:
 
 
 @pytest.mark.unit
-def test_source_overlap_publishes_affected_ids(
+def test_source_overlap_masks_affected_ids(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An account id reaches affected_ids as is."""
+    """An account-number-shaped id reaches affected_ids masked, never raw."""
     _seed_overlap_account(db, "acct-55551234")
     result = _investment_result(db, monkeypatch, "investment_source_overlap")
     assert result.status == "fail"
-    assert result.affected_ids == ["account:acct-55551234"]
+    assert result.affected_ids == ["account:acct-****1234"]
+    assert "55551234" not in " ".join(result.affected_ids)
 
 
 @pytest.mark.unit
@@ -1925,7 +1926,8 @@ def test_source_overlap_fails_on_a_stale_choice_with_one_refresh_action(
     detail = result.detail or ""
     assert "1 account has a saved source choice" in detail
     assert "moneybin refresh" in detail
-    assert result.affected_ids == ["account:acct-55551234"]
+    assert result.affected_ids == ["account:acct-****1234"]
+    assert "55551234" not in " ".join(result.affected_ids)
     assert result.recovery_actions is not None
     assert [a.tool for a in result.recovery_actions] == ["refresh_run"]
     assert result.recovery_actions[0].idempotent is True
@@ -3454,10 +3456,10 @@ def test_stale_balance_is_warn_so_it_never_counts_as_failing(
 @pytest.mark.parametrize(
     "check", ["net_worth_unanchored_accounts", "net_worth_stale_balance"]
 )
-def test_net_worth_checks_publish_only_account_ids_never_stale_balance_details(
+def test_net_worth_checks_mask_a_source_native_account_id(
     db: Database, monkeypatch: pytest.MonkeyPatch, check: str
 ) -> None:
-    """Unanchored ids are listed; stale-balance diagnostics disclose counts only."""
+    """Unanchored IDs are masked; stale-balance diagnostics disclose counts only."""
     _net_worth_guard_ddl(db)
     raw_id = "123456789012"  # synthetic account-number-shaped key
     if check == "net_worth_unanchored_accounts":
@@ -3471,8 +3473,7 @@ def test_net_worth_checks_publish_only_account_ids_never_stale_balance_details(
     else:
         assert len(result.affected_ids) == 1
         assert result.affected_ids[0].startswith("account:")
-    if check == "net_worth_stale_balance":
-        assert raw_id not in repr(result)
+    assert raw_id not in repr(result)
 
 
 @pytest.mark.unit
@@ -4958,15 +4959,26 @@ def test_currency_integrity_overlap_label_is_accurate_when_both_are_unknown(
 
 
 @pytest.mark.unit
-def test_currency_integrity_sanitizes_an_unsafe_id(
+def test_currency_integrity_masks_an_account_number_shaped_id(
     doctor_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An id carrying unsafe characters is sanitized in the detail and placeholdered in the command."""
+    """An unresolved account's source-native key must not reach the detail raw.
+
+    ``core.dim_accounts.account_id`` is ``COALESCE(links.account_id,
+    a.account_id)``, so an account with no resolver link surfaces its
+    source-native key — a real ``<ACCTID>`` on OFX — and this check's whole
+    subject is the account whose identity was never resolved. The detail and
+    the ``accounts links run`` fallback both reach CLI stdout and the MCP
+    response with no downstream masking, so they mask here the same way
+    ``_run_dim_accounts_reserved_display_name`` does. A canonical id carries no
+    five-digit run and must survive unmangled, or the published command stops
+    naming the account it means.
+    """
     settings = get_settings()
     rows = settings.doctor.duplicate_account_min_distinct_amounts
-    _insert_overlap_account(doctor_db, "ACCT#ONE", institution_slug="chase")
+    _insert_overlap_account(doctor_db, "987654321098", institution_slug="chase")
     _insert_overlap_account(doctor_db, "DUP_CANON", institution_slug="chase")
-    _insert_amount_ladder(doctor_db, "ACCT#ONE", rows=rows)
+    _insert_amount_ladder(doctor_db, "987654321098", rows=rows)
     _insert_amount_ladder(
         doctor_db,
         "DUP_CANON",
@@ -4975,22 +4987,24 @@ def test_currency_integrity_sanitizes_an_unsafe_id(
     )
     doctor_db.execute(
         "UPDATE core.dim_accounts SET currency_code = NULL "
-        "WHERE account_id = 'ACCT#ONE'"
+        "WHERE account_id = '987654321098'"
     )  # test input, not user data
 
     result = _currency_result(doctor_db, monkeypatch)
 
     assert result.status == "fail"
     detail = result.detail or ""
-    assert "ACCT#ONE" not in detail, detail
-    assert "ACCT_ONE" in detail, detail
+    assert "987654321098" not in detail, detail
+    assert "****1098" in detail, detail
     # The canonical-shaped id has no five-digit run, so it must pass through
     # intact — masking it would make the published command unusable for the
     # common case rather than only the leaking one.
     assert "DUP_CANON" in detail, detail
-    # The sanitized id reaches the prose but NOT the command: it names a different
-    # account than the one in the database. The unaltered id keeps its place, so
-    # the command still says which account the placeholder resolves against.
+    # The mask reaches the prose (asserted above) but NOT the command: a bare
+    # `****1098` is a glob, so a paste in a directory holding a file ending
+    # `1098` would expand to that filename and propose a different pair. The
+    # unaltered id keeps its place, so the command still says which account the
+    # placeholder has to be resolved against.
     assert (
         "`moneybin accounts links run <unknown-currency-account-id> DUP_CANON`"
         in detail
@@ -5005,8 +5019,8 @@ def test_currency_integrity_sanitizes_an_unsafe_id(
     # neither of which masks it. Masking only the prose would publish the id
     # this test just proved was redacted.
     assert result.affected_ids is not None
-    assert "account:ACCT_ONE" in result.affected_ids, result.affected_ids
-    assert "account:ACCT#ONE" not in result.affected_ids, result.affected_ids
+    assert "account:****1098" in result.affected_ids, result.affected_ids
+    assert "account:987654321098" not in result.affected_ids, result.affected_ids
     # A transaction id is a content hash or a source-provided <FITID>, not an
     # account number — running it through an account masker would mangle a
     # dispatch id for no privacy gain, so that grain stays verbatim.
@@ -5334,8 +5348,8 @@ def test_currency_integrity_merged_away_branch_explains_an_altered_id(
 
     Mirrors ``test_currency_integrity_points_to_transform_for_an_accepted_
     awaiting_pair``, but names the merged-away (provisional) account with an
-    an unsafe id so ``_publishable_account_id`` sanitizes it. Every
-    sanitized/dashed-id fixture elsewhere in this file routes through
+    account-number-shaped id so ``_publishable_account_id`` masks it. Every
+    masked/sanitized/dashed-id fixture elsewhere in this file routes through
     the sibling review-pairs branch (``commands_use_placeholders=True``); this
     one pins that ``_altered_id_note`` also reaches ``detail`` from THIS call
     site (``commands_use_placeholders=False``), where the only published
@@ -5346,9 +5360,9 @@ def test_currency_integrity_merged_away_branch_explains_an_altered_id(
     _mock_rematch_refresh(mocker)
     settings = get_settings()
     rows = settings.doctor.duplicate_account_min_distinct_amounts
-    _insert_overlap_account(doctor_db, "ACCT#ONE", institution_slug="chase")
+    _insert_overlap_account(doctor_db, "987654321098", institution_slug="chase")
     _insert_overlap_account(doctor_db, "DUP_CANON", institution_slug="chase")
-    _insert_amount_ladder(doctor_db, "ACCT#ONE", rows=rows)
+    _insert_amount_ladder(doctor_db, "987654321098", rows=rows)
     _insert_amount_ladder(
         doctor_db,
         "DUP_CANON",
@@ -5357,18 +5371,18 @@ def test_currency_integrity_merged_away_branch_explains_an_altered_id(
     )
     doctor_db.execute(
         "UPDATE core.dim_accounts SET currency_code = NULL WHERE account_id = ?",
-        ["ACCT#ONE"],
+        ["987654321098"],
     )  # test input, not user data
     _insert_source_native_link(
         doctor_db,
         link_id="link_masked",
-        account_id="ACCT#ONE",
+        account_id="987654321098",
         ref_value="native-ref-masked",
     )
     _insert_pending_decision(
         doctor_db,
         decision_id="dec_merge_masked",
-        provisional_account_id="ACCT#ONE",
+        provisional_account_id="987654321098",
         candidate_account_id="DUP_CANON",
     )
     AccountLinksService(doctor_db, actor="cli").set(
@@ -5380,8 +5394,8 @@ def test_currency_integrity_merged_away_branch_explains_an_altered_id(
     assert result.status == "fail"
     detail = result.detail or ""
     assert "moneybin transform" in detail, detail
-    assert "ACCT#ONE" not in detail, detail
-    assert "ACCT_ONE" in detail, detail
+    assert "987654321098" not in detail, detail
+    assert "****1098" in detail, detail
     assert "DUP_CANON" in detail, detail
     # Proves the note fired: this phrase belongs to _altered_id_note alone,
     # nothing else in this branch's text names where to read the real id.
