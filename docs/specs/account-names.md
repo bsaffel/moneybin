@@ -9,8 +9,8 @@
 Let a person or an agent refer to an account by a name they recognize, on every
 surface, with one rule. Each account has one stored `display_name` and a handle
 computed from it (`Joint Checking` → `joint-checking`). `account_id` stays the
-permanent key and nobody has to type it. No name MoneyBin builds contains digits
-from an account number.
+permanent key and nobody has to type it. No name MoneyBin writes carries a last
+four or a longer piece of an account number.
 
 ## Background
 
@@ -68,11 +68,14 @@ A stored reference to an account (a rule, a saved filter, an audit row) holds
    2. the source's own label, when `usable_source_label` accepts it;
    3. a suggestion built from institution and subtype (`Northbank Checking`),
       falling back to whichever of the two is known, then to `Account`.
-3. **A name MoneyBin writes contains no account digits.** For rungs 2 and 3,
-   masked fragments and every run of four or more decimal digits (`\p{Nd}`) are
-   removed before the name is used. A label left without a letter is not
-   usable. This also drops a year (`CD 2024`); the user can put it back, because
-   a name a person types is stored as typed.
+3. **A name MoneyBin writes never carries four digits together.** For rungs 2
+   and 3, masked fragments are removed, and so is every stretch of text that has
+   no letter in it and holds four or more decimal digits (`\p{Nd}`). Separators
+   do not hide a number: `Acct 12-34-56` and `Savings 123 456` become `Acct` and
+   `Savings`, while `401k Plan` is untouched. A label left without a letter is
+   not usable. The rule also drops a year (`CD 2024`); the user can put it back,
+   because a name a person types is stored as typed. Up to three digits together
+   can remain, which is less than the last four that MoneyBin already shows.
 4. **Only a person's action changes a name.** A later import, sync, reissue or
    upstream rename does not. "A person's action" includes an agent acting for
    the user through `accounts_set`. Every change is audited and can be undone.
@@ -156,7 +159,8 @@ A stored reference to an account (a rule, a saved filter, an audit row) holds
 18. **Otherwise MoneyBin asks once, afterwards.** When an account is created
     without a confirmation, such as by sync, a name review opens if the name was
     a suggestion, or if a source label had to be changed under Requirement 3 or
-    8. A label used as it came opens nothing.
+    8. A label used as it came opens nothing. The review row is written with
+    the name, when the reason is known.
 19. **Name reviews join the existing review list.** They are a new
     `account_names` kind on the `reviews` tool and appear in the CLI review
     flow. Each shows the current name, institution, subtype, ending, date range
@@ -183,8 +187,10 @@ A stored reference to an account (a rule, a saved filter, an audit row) holds
 22. **A merge keeps both sets of names.** The confirmation shows both current
     names, with the surviving account's selected, and lets the user pick the
     other. All of the absorbed account's names move to the survivor, so
-    references to either account keep working. An open name review on the
-    absorbed account closes.
+    references to either account keep working. The name not picked becomes a
+    former name, so the survivor still has exactly one current name and the
+    absorbed account has none. An open name review on the absorbed account
+    closes as `merged`.
 23. **Undoing a merge restores both accounts' names.** The merge audits every
     name row it moves or changes, and the undo puts those rows back. A name
     added to the survivor after the merge stays with the survivor as a former
@@ -267,7 +273,7 @@ earlier name.
 | Value | Can it hold account digits? | Shown to agents |
 |---|---|---|
 | `account_id` | No, it is minted | As is |
-| Name or handle MoneyBin wrote | No (Requirement 3) | As is |
+| Name or handle MoneyBin wrote | At most three together (Requirement 3) | As is |
 | Name a person typed, and its handle | Only if they typed them | As is |
 | `last_four` | Yes | Masked |
 
@@ -298,16 +304,16 @@ and the third at the end of refresh and after each review decision.
 Each phase ships on its own:
 
 1. **Stored names.** Both tables, `account_handle`, `AccountNamesRepo`, V083,
-   naming at mint and at the end of refresh, the `dim_accounts` change, and the
-   matching and merge rules (Requirements 1–9, 16, 21–23). Every
+   naming at mint and at the end of refresh, the review rows, the
+   `dim_accounts` change, and the matching and merge rules (Requirements 1–9,
+   16, 18, 21–23). Every
    `SourceAccount` builder supplies the source label, institution and subtype
    that naming needs.
 2. **One way to select.** `resolve_account`, the parameter renames and the
    output changes (Requirements 10–15).
 3. **Asking.** The import confirmation field and name reviews (Requirements
-   17–20). Until this ships, phase 1 opens no reviews; this phase opens them for
-   accounts still under a suggested name, identified from the
-   `account_names` audit rows.
+   17–20). Phase 1 already writes the pending review rows, so this phase only
+   adds the surfaces that show and decide them.
 4. **Cleanup.** Drop `app.account_settings.display_name`, with the undo rule.
 
 Phase 1 changes the files that hold the chain or read the flag:
@@ -353,7 +359,8 @@ moneybin transactions list --account "Household Checking"
 - **Handle function:** case, spacing, punctuation, apostrophes, full-width and
   non-Latin input; the same result for a name and for its own handle.
 - **First name:** each rung of Requirement 2; a label with an embedded, masked or
-  non-ASCII account number yields no digits from it; collisions take a number
+  non-ASCII account number, with or without separators, keeps no four digits
+  together; collisions take a number
   and stay within 80 characters.
 - **Stability:** a re-import, a sync with a renamed label and a reissued card
   all leave the name alone.
