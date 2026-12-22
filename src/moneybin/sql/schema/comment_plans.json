@@ -2245,7 +2245,7 @@
   ]
  },
  "sql/schema/app_import_log.sql": {
-  "sha256": "1cdc71c151dd8edeefbe2ff534b100396a134584e74f2c5a31a052cbe0d65f74",
+  "sha256": "59793985706b6b7d326ebef6c3afd8bbb9abd23eea019f2fa04da5d75c39458a",
   "plan": [
    {
     "schema_name": "app",
