@@ -1,0 +1,1 @@
+`system_audit` and `moneybin system audit` now mask audit row images and context by key name only: declared account and routing columns, `account_id*`, `candidate_account_id`, and `source_account_key`, plus the target id of account-keyed tables. Values are no longer pattern-matched, so free text in audit images is shown as stored.
