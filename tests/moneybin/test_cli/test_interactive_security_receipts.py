@@ -69,7 +69,6 @@ def _seed(db: Database, ref_kind: str) -> str:
 def test_security_refresh_failure_counts_real_committed_accept(
     db: Database,
     capsys: pytest.CaptureFixture[str],
-    caplog: pytest.LogCaptureFixture,
     ref_kind: str,
 ) -> None:
     target = _seed(db, ref_kind)
@@ -106,8 +105,7 @@ def test_security_refresh_failure_counts_real_committed_accept(
     assert re.search(r"Decisions saved:?\s+1\b", captured.out)
     assert "stopped" in captured.out
     assert "moneybin refresh" in captured.out + captured.err
-    # The standard text handler logs primary errors and prints recovery hints.
-    assert "could not be rebuilt" in caplog.text
+    assert "could not be rebuilt" in captured.err
     assert stopped.value.__cause__ is error
     assert error.__cause__ is refresh_cause
 

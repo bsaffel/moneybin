@@ -1328,6 +1328,7 @@ class TransactionService:
                 status="failed",
                 rows_total=0,
                 rows_imported=0,
+                outcome="needs_help",
             )
             raise
 
@@ -1342,6 +1343,7 @@ class TransactionService:
             status="complete",
             rows_total=len(results),
             rows_imported=len(results),
+            outcome="imported",
         )
 
         # Attach user-supplied categories in one atomic txn AFTER the raw-write

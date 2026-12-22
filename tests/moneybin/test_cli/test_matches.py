@@ -288,9 +288,9 @@ class TestMatchesRun:
             "the matcher error reached the terminal as an unhandled traceback"
         )
         assert result.exit_code == 1
-        errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
-        assert any(m.startswith(("×", "X")) for m in errors), errors
-        assert not any("Binder Error" in m for m in errors), errors
+        lines = result.stderr.splitlines()
+        assert any(line.startswith(("×", "X")) for line in lines), lines
+        assert "Binder Error" not in result.output + caplog.text
 
 
 class TestMatchesBackfill:
@@ -414,9 +414,9 @@ class TestMatchesBackfill:
             "the matcher error reached the terminal as an unhandled traceback"
         )
         assert result.exit_code == 1
-        errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
-        assert any(m.startswith(("×", "X")) for m in errors), errors
-        assert not any("Binder Error" in m for m in errors), errors
+        lines = result.stderr.splitlines()
+        assert any(line.startswith(("×", "X")) for line in lines), lines
+        assert "Binder Error" not in result.output + caplog.text
 
 
 class TestMatchesHistory:

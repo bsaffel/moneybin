@@ -86,121 +86,43 @@ def test_saved_prep_report_is_not_materializable(prep_db: Database) -> None:
     assert any("prep" in blocker for blocker in explanation.graduation_blockers)
 
 
-def test_a_floored_parameter_default_is_refused_at_save(prep_db: Database) -> None:
-    """Task 6 CREATED this path; it did not weaken an existing one.
-
-    Before the ``SAVE_SCHEMAS`` widening, ``_qualified_or_refuse`` rejected a
-    ``prep`` query at the schema gate *before* ``_refuse_sensitive_defaults`` ever
-    ran, so no raw/prep default could be stored either way. Opening the schema is
-    what made the default check reachable — and it arrived answering wrongly,
-    because it asked ``tier > Tier.LOW`` and FLOORED is LOW.
-
-    The content net cannot cover this: it masks result values at execution and
-    never touches the parameter schema, which ``_parameter_schema`` copies
-    verbatim into the published catalog entry. So the value would be returned in
-    the clear by a bare catalog listing, no execution required.
-
-    The default deliberately contains **no digits at all**. Withholding here is a
-    decision about the column's CLASS, not about the value's shape — a
-    shape-triggered fixture would pass just as well against a content-net
-    implementation and would not distinguish the two.
-    """
-    with pytest.raises(UserError) as caught:
-        UserReportsService(prep_db).create(
-            name="floored-default",
-            query_sql=(
-                "SELECT transaction_id FROM prep.int_transactions__merged "
-                "WHERE transaction_id = $txn"
-            ),
-            actor="test",
-            params=[_param("txn", str, default="north branch", required=False)],
-        )
-
-    assert caught.value.code == error_codes.REPORT_PARAMETER_DEFAULT_NOT_ALLOWED
-    assert caught.value.details is not None
-    assert caught.value.details["parameter"] == "txn"
-
-
-def test_a_floored_parameter_may_still_be_declared_required(
+def test_an_undeclared_raw_prep_parameter_may_have_a_default(
     prep_db: Database,
 ) -> None:
-    """The benign twin: the gate refuses the *default*, not the parameter.
-
-    Without this, a fix that refused every FLOORED parameter outright would
-    satisfy the test above while removing the ability to parameterize a raw/prep
-    report at all — which is the feature M2O.2 exists to add.
-    """
+    """An undeclared column is not sensitive, so its default is publishable."""
     outcome = UserReportsService(prep_db).create(
-        name="floored-required",
+        name="internal-default",
         query_sql=(
             "SELECT transaction_id FROM prep.int_transactions__merged "
             "WHERE transaction_id = $txn"
         ),
         actor="test",
-        params=[_param("txn", str, required=True)],
+        params=[_param("txn", str, default="north branch", required=False)],
     )
 
     assert outcome.report_id
 
 
-def test_a_save_names_the_columns_riding_the_content_floor(prep_db: Database) -> None:
-    """The save note that tells an author which columns have no declaration.
-
-    ``unresolved_columns`` already names the columns masked *whole*. A FLOORED
-    column is the other uncertain case and reads as the certain one: it returns
-    values in the clear, so nothing in the response says its protection is a
-    value-shape scan with known gaps (4-to-7 digit runs, separator-formatted
-    values, and every DECIMAL or FLOAT pass through untouched) rather than a
-    declared class.
-    """
+def test_a_report_stored_with_the_floored_class_still_loads_and_runs(
+    prep_db: Database,
+) -> None:
+    """Reports saved before the value-shape scan was removed name a retired class."""
     outcome = UserReportsService(prep_db).create(
-        name="floored-note",
+        name="old-report",
         query_sql="SELECT transaction_id FROM prep.int_transactions__merged",
         actor="test",
     )
-
-    assert outcome.floored_columns == ("transaction_id",)
-
-
-def test_a_declared_raw_prep_column_is_not_named_as_floored(
-    prep_db: Database,
-) -> None:
-    """Isolation: the note names the *undeclared* columns, not the schema.
-
-    Both columns here come from one ``prep`` view, so a note that simply
-    reported every raw/prep column would pass the test above and fail this one.
-    ``account_id`` carries an ``INTERNAL_CRITICAL`` declaration and is masked by
-    class; ``amount`` carries none and rides the scan.
-    """
     prep_db.execute(
-        "CREATE OR REPLACE VIEW prep.stg_ofx__transactions AS "
-        "SELECT account_id, amount FROM core.fct_transactions"
+        "UPDATE app.user_reports SET classes = ? WHERE report_id = ?",
+        ['{"transaction_id": "floored"}', outcome.report_id],
     )
+    stored = prep_db.execute("SELECT classes FROM app.user_reports").fetchone()
+    assert stored is not None
+    assert "floored" in str(stored[0])
 
-    outcome = UserReportsService(prep_db).create(
-        name="ofx-peek",
-        query_sql="SELECT account_id, amount FROM prep.stg_ofx__transactions",
-        actor="test",
-    )
+    explanation = explain_report(prep_db, handle=outcome.report_id, parameters={})
 
-    assert outcome.floored_columns == ("amount",)
-
-
-def test_a_fully_declared_query_is_named_as_floored_nowhere(
-    saved_db: Database,
-) -> None:
-    """The benign twin: no note where every column carries a declared class.
-
-    Required by the fail-closed lesson — no privacy test in this repo fails on
-    *over*-reporting, so the quiet path needs its own assertion.
-    """
-    outcome = UserReportsService(saved_db).create(
-        name="declared",
-        query_sql="SELECT account_id, routing_number FROM core.dim_accounts",
-        actor="test",
-    )
-
-    assert outcome.floored_columns == ()
+    assert [column.data_class for column in explanation.columns] == [DataClass.INTERNAL]
 
 
 def test_an_above_low_passthrough_default_is_still_refused(saved_db: Database) -> None:

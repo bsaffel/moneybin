@@ -446,20 +446,18 @@ class TestMarkCurrencyDefault:
         _currency: MagicMock,
         _resolve: MagicMock,
         _db: MagicMock,
-        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """The service's refusal has to survive the CLI, not be swallowed into a write.
 
         Which cases are ambiguous is the service's call and is tested there; this
         asserts the CLI's own half — a clean non-zero exit naming the flag, and
-        critically nothing written on the way out. The message rides the error
-        logger to stderr per cli.md, so it is read from caplog, not stdout.
+        critically nothing written on the way out.
         """
         result = runner.invoke(app, ["set", "PRIVCO", "2026-07-30", "42.50"])
 
         assert result.exit_code == 1
         assert not set_mark.called, "a refused mark must not write"
-        assert "--currency" in caplog.text
+        assert "--currency" in result.output
 
 
 class TestPriceArgumentParsing:

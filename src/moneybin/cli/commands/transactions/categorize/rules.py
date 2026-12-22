@@ -163,8 +163,7 @@ def _warn_rule_create_rows(
     Per-row warnings always surface — they're diagnostic, not informational —
     so neither takes `quiet`. Both go to stderr through `render_note` rather
     than the logger: each names the rule its author named, and the log pipeline
-    persists to disk where `SanitizedLogFormatter` cannot recognize
-    user-authored text.
+    persists to disk.
 
     The exact-match rerun carries the refused row's own scoping
     (`account_id`, amount bounds, a non-default `priority`), read from the
@@ -367,7 +366,7 @@ def rules_create(
             # `data.conflicts` reports the refusals either way.
             #
             # The notes go out first: the refusal below names no rule — a rule
-            # name is its author's text and this message reaches the logger —
+            # name is its author's text —
             # so they carry the conflict id the resolve command needs.
             _warn_rule_create_rows(result, carry=carry)
             raise UserError(
@@ -580,8 +579,7 @@ def rules_list_conflicts(
 
     # Rows go to stdout through `render_rows`, never through `logger`: the
     # pattern is merchant text and the proposed name is text its author wrote,
-    # and the log pipeline persists to disk where `SanitizedLogFormatter`
-    # cannot recognize either.
+    # and the log pipeline persists to disk.
     view = column_view(
         _CONFLICT_COLUMNS, conflicts, default=_CONFLICT_DEFAULT, wide=wide
     )

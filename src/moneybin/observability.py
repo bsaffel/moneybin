@@ -48,7 +48,7 @@ def setup_observability(
         setup_observability(stream="sqlmesh")
 
     What it does:
-        1. Calls setup_logging() — handlers, formatters, sanitizer
+        1. Calls setup_logging() — handlers and formatters
         2. For ``stream="cli"`` only, registers an atexit hook that calls
            flush_metrics() at process shutdown. MCP sessions flush via
            ``close_db()`` in mcp/server.py instead.

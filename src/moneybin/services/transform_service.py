@@ -565,8 +565,7 @@ class TransformService:
                 )
             except Exception as exc:  # telemetry must not undo a committed apply
                 # Type, not message: a metrics-client failure can name the
-                # profile path, and SanitizedLogFormatter masks known PII
-                # patterns, not arbitrary paths.
+                # profile path.
                 logger.warning(
                     f"Could not record the transform duration: {type(exc).__name__}"
                 )

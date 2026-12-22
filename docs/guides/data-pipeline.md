@@ -21,11 +21,11 @@ flowchart LR
   app -- joined into --> core
   consumers -- service-backed writes --> app
   consumers -. read-only SQL .-> core
-  consumers -. "read-only SQL<br/>masked by value shape" .-> raw
-  consumers -. "read-only SQL<br/>masked by value shape" .-> prep
+  consumers -. "read-only SQL<br/>declared columns masked" .-> raw
+  consumers -. "read-only SQL<br/>declared columns masked" .-> prep
 ```
 
-The arrow direction is the rule. Data flows left to right through `raw → prep → core → reports`. Consumers read from `core` and `reports` for analysis; the agent-safe SQL paths (`sql_query` and `moneybin sql query`) also read `raw` and `prep` for inspection, masked by value shape rather than by column declaration. CLI and MCP mutation operations target `app.*` (notes, tags, splits, categorizations, match decisions, balance assertions) and `raw.*` (imports and manual entry) through service-backed write paths. The general MCP SQL tool rejects DDL and writes.
+The arrow direction is the rule. Data flows left to right through `raw → prep → core → reports`. Consumers read from `core` and `reports` for analysis; the agent-safe SQL paths (`sql_query` and `moneybin sql query`) also read `raw` and `prep` for inspection, where only the columns declared Critical are masked. CLI and MCP mutation operations target `app.*` (notes, tags, splits, categorizations, match decisions, balance assertions) and `raw.*` (imports and manual entry) through service-backed write paths. The general MCP SQL tool rejects DDL and writes.
 
 ## Layer reference
 
@@ -420,7 +420,7 @@ All read commands accept `--output json` and emit the standard response envelope
 
 ### From MCP
 
-The `sql_query` tool runs read-only DuckDB against five schemas — `core.*`, `app.*`, `reports.*`, `raw.*`, and `prep.*`; `meta` and `seeds` are refused (DDL and writes are rejected too). `raw` and `prep` rows are masked by value shape rather than by column declaration — see [`sql-access.md`](sql-access.md#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli). For discovery, the `moneybin://schema` resource enumerates the *interface set* — the consumer-facing tables and views in `core.*` and `reports.*` declared as `TableRef` constants in code — with column-level descriptions auto-derived from SQLMesh model comments. Domain-specific tools (`transactions`, `reports(report_id=...)`, and `accounts`) are the higher-affordance path; `sql_query` is the escape hatch.
+The `sql_query` tool runs read-only DuckDB against five schemas — `core.*`, `app.*`, `reports.*`, `raw.*`, and `prep.*`; `meta` and `seeds` are refused (DDL and writes are rejected too). In `raw` and `prep` only the columns declared Critical are masked, and `raw.pdf_*` rows need your consent — see [`sql-access.md`](sql-access.md#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli). For discovery, the `moneybin://schema` resource enumerates the *interface set* — the consumer-facing tables and views in `core.*` and `reports.*` declared as `TableRef` constants in code — with column-level descriptions auto-derived from SQLMesh model comments. Domain-specific tools (`transactions`, `reports(report_id=...)`, and `accounts`) are the higher-affordance path; `sql_query` is the escape hatch.
 
 Sensitivity classification and critical-field masking are wired today. The consent ledger exists, but global consent gating is not yet enforced.
 

@@ -1,5 +1,5 @@
 {
-  "sha256": "de029dad068dbbdc4232e7aaa10d0f2bd18998289fb160486043db3291f5aebe",
+  "sha256": "776fed1568621642592394ec24e373bae4c6a4d97726bfe3211c1f109cbedc48",
   "tool_count": 50,
   "tools": [
     {
@@ -3446,7 +3446,7 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "Execute a read-only SQL query against the database. Supports SELECT, WITH, DESCRIBE, SHOW (not PRAGMA or EXPLAIN). Reaches core, app, reports, raw, and prep; meta and seeds are refused. Each output column is classified via SQL lineage; CRITICAL columns (account/routing numbers) are ALWAYS masked (****<last4>). core/app/reports declare a class for every column. raw and prep declare 71 and scan every other text or integer value, masking only SSN and 8-or-more-digit shapes \u2014 a 4-to-7 digit account number passes through, and a DECIMAL or FLOAT is never scanned at all, so treat those two schemas as less protected, not equally protected. Amounts use the accounting convention (negative=expense, positive=income); currency is in summary.display_currency. Call sql_schema (or read resource moneybin://schema) for tables, columns, and example queries.",
+        "description": "Execute a read-only SQL query against the database. Supports SELECT, WITH, DESCRIBE, SHOW (not PRAGMA or EXPLAIN). Reaches core, app, reports, raw, and prep; meta and seeds are refused. Each output column is classified via SQL lineage; CRITICAL columns (account/routing numbers) are ALWAYS masked (****<last4>). core/app/reports declare a class for every column; raw and prep declare the account-identifier columns. Every other column is returned as stored, including raw.gsheet_* rows from a connected sheet. raw.pdf_* rows are refused until the person consents to share PDF content with this AI app. Amounts use the accounting convention (negative=expense, positive=income); currency is in summary.display_currency. Call sql_schema (or read resource moneybin://schema) for tables, columns, and example queries.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -3463,12 +3463,12 @@
         "name": "sql_query",
         "title": "Sql Query"
       },
-      "description_bytes": 852,
+      "description_bytes": 812,
       "input_schema_bytes": 150,
       "name": "sql_query",
       "other_bytes": 72,
       "output_schema_bytes": 0,
-      "total_bytes": 1213
+      "total_bytes": 1170
     },
     {
       "annotation_bytes": 89,
@@ -5755,5 +5755,5 @@
       "total_bytes": 599
     }
   ],
-  "total_bytes": 70329
+  "total_bytes": 70286
 }

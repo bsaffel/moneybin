@@ -291,7 +291,7 @@ class TestConfirmationPayloadDict:
 class TestDisputedRowFields:
     """disputed_row_fields: the allowlist-and-omit projection (round 17, F).
 
-    Any shape-based masker (mask_pii_shaped included) has an irreducible
+    Any shape-based masker has an irreducible
     short/alphanumeric-key hole, and identifiers.md's "Account identifiers"
     section closes the list of surfaces allowed to leak such a key. So the
     fix here is narrowing WHAT is shown (an allowlist of destination
@@ -318,7 +318,7 @@ class TestDisputedRowFields:
         ]
 
     def test_short_numeric_key_in_unmapped_column_also_omitted(self) -> None:
-        """A 4-digit key defeats mask_pii_shaped's digit-run backstop.
+        """A 4-digit key defeats any digit-run masker.
 
         The allowlist design doesn't care about the cell's shape at all --
         it never even inspects the value -- so a masker-defeating short key

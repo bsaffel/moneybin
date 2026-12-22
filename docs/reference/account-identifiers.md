@@ -58,7 +58,7 @@ The truncated-UUID4 strategy from `.claude/rules/identifiers.md` applies to *oth
 
 Notes:
 
-- **OFX values are PII-shaped, not opaque.** `<ACCTID>` is commonly the real bank account number. The `SanitizedLogFormatter` (`src/moneybin/log_sanitizer.py`) masks unbroken runs of 8 or more digits in log records as a runtime safety net, but the stored value is the raw upstream value. Never use it as a display string.
+- **OFX values are PII-shaped, not opaque.** `<ACCTID>` is commonly the real bank account number. The stored value is the raw upstream value. Never use it as a display string or log it.
 - **Plaid values change on re-link.** When a user reconnects an institution, Plaid issues a new `account_id`; see [Identifier stability](#identifier-stability).
 - **Tabular slugs are user-controlled.** `--account-name` is passed through to the loader as-is. Conventional usage is a lowercase-with-hyphens slug (`chase-checking`); see the data-import guide for per-format specifics.
 - **`account_id` is never empty in `core.dim_accounts`** — it is the table's grain. Empty/whitespace-only values would fail upstream loader validation before reaching the core layer; `assert_account_exists()` rejects any value that is not present.
@@ -173,7 +173,7 @@ uses for superseded FITIDs, and both are their own piece of work.
 
 - **Do not use `display_name` as a join key.** It is user-mutable, not unique by construction, and falls back to a derived string. Always join on `account_id`.
 - **Do not aggregate by `(account_id, source_type)` if you want one row per real-world account.** The dedup in `core.dim_accounts` already collapses on `account_id`, but if your query targets `prep.stg_*` or unions raw layers directly you will see one row per source.
-- **Do not assume `account_id` is opaque for log or display purposes.** OFX-sourced values are often the raw bank account number. Use `display_name` in human-facing surfaces. The `SanitizedLogFormatter` is a safety net, not a license to log `account_id` freely.
+- **Do not assume `account_id` is opaque for log or display purposes.** OFX-sourced values are often the raw bank account number. Use `display_name` in human-facing surfaces. Nothing masks a log line after it is written.
 - **Do not assume `account_id` survives a Plaid re-link.** It usually does not. If a user reports "all my Chase data disappeared after reconnecting," check `core.dim_accounts` for a second row with a different `account_id`.
 - **Do not rely on `accounts(view="resolve", ...)` for high-precision matching.** Confidence is a single `difflib` ratio against three free-text fields. Disambiguate with the user when confidence is close.
 - **Watch timezones on `extracted_at` / `loaded_at`.** Both are stored UTC. If you reconcile monthly against another system that reports in a local timezone, convert at the report boundary, not on the join.

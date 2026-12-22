@@ -76,7 +76,9 @@ still surfaces as a failure. `typer.Exit` passes through untouched.
 
 ## Secrets in Error Output
 
-Recovery messages containing keys, tokens, or credentials must go to stderr via `typer.echo(..., err=True)` — **never through `logger.*()`**. The log pipeline persists to files and hex keys won't match PII regex patterns.
+Recovery messages containing keys, tokens, or credentials must go to stderr via `typer.echo(..., err=True)` — **never through `logger.*()`**. The log pipeline persists to files and nothing filters a line after it is written.
+
+The same holds for a classified refusal: `report_user_error` (`cli/utils.py`) prints the message and hint and logs only the error's type and code, because a message can quote what the caller typed.
 
 ## Multi-State Operations
 

@@ -120,8 +120,7 @@ def test_a_failed_catalog_read_does_not_log_the_exception_message(
 
     ``exc_info=True`` appends ``<Type>: <str(exc)>`` plus the full traceback,
     and a DuckDB catalog error carries the database file path.
-    ``SanitizedLogFormatter`` masks SSNs, long digit runs, and dollar amounts —
-    not filesystem paths — so the raw message defeats the generic ``UserError``
+    The raw message defeats the generic ``UserError``
     raised right below it. Same reason the MCP decorator logs
     ``exception_origin`` instead of calling ``logger.exception``.
     """

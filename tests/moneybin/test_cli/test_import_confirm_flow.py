@@ -663,7 +663,7 @@ class TestImportFilesConfirmFlow:
         self,
         mocker: Any,
         tmp_path: Path,
-        caplog: Any,
+        caplog: pytest.LogCaptureFixture,
         scenario: str,
     ) -> None:
         suffix = (
@@ -692,15 +692,15 @@ class TestImportFilesConfirmFlow:
         if scenario == "ofx_dat":
             assert "requires a tabular file" in result.output
         elif scenario == "unsupported":
-            assert "Unsupported file type" in caplog.text
+            assert "Unsupported file type" in result.output
         elif scenario == "missing":
             assert "File not found" in caplog.text
         else:
-            assert "denied" in caplog.text or "Permission" in caplog.text
+            assert "denied" in result.output or "Permission" in result.output
 
     @pytest.mark.parametrize("suffix", [".tab", ".pq", ".arrow", ".ipc", ".dat"])
     def test_tabular_alias_snapshot_binds_mapping_review(
-        self, db: Database, mocker: Any, tmp_path: Path, caplog: Any, suffix: str
+        self, db: Database, mocker: Any, tmp_path: Path, suffix: str
     ) -> None:
         from collections.abc import Generator
         from contextlib import contextmanager
@@ -776,7 +776,7 @@ class TestImportFilesConfirmFlow:
         )
         assert "mapping confirmation" in observed, result.output
         assert result.exit_code == 1, result.output
-        assert "file changed after review" in caplog.text
+        assert "file changed after review" in result.output
         for query in (
             "SELECT count(*) FROM raw.tabular_transactions",
             "SELECT count(*) FROM app.import_log",
@@ -872,7 +872,7 @@ class TestImportFilesConfirmFlow:
         ],
     )
     def test_complete_interactive_review_keeps_one_exact_prepared_decision(
-        self, db: Database, mocker: Any, tmp_path: Path, decision: str, caplog: Any
+        self, db: Database, mocker: Any, tmp_path: Path, decision: str
     ) -> None:
         from collections.abc import Generator
         from contextlib import contextmanager
@@ -971,9 +971,9 @@ class TestImportFilesConfirmFlow:
         assert required_stage in observed, result.output
         assert result.exit_code == (0 if decision == "confirm" else 1), result.output
         if decision in {"source_changed", "mapping_changed"}:
-            assert "file changed after review" in caplog.text
+            assert "file changed after review" in result.output
         if decision == "account_changed":
-            assert "not an account in this database" in caplog.text
+            assert "not an account in this database" in result.output
         rows = db.conn.execute("SELECT status FROM raw.tabular_transactions").fetchall()
         formats = load_formats_from_db(db)
         if decision == "confirm":
@@ -2515,7 +2515,6 @@ class TestImportFilesConfirmFlow:
         self,
         mock_db: MagicMock,
         tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """The per-channel account-signal refusal, reached unmocked from the CLI.
 
@@ -2533,11 +2532,9 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(ofx_file), "--account-name", "Chase"])
 
         assert result.exit_code != 0
-        # The refusal reaches the user through handle_cli_errors' logger, not
-        # stdout, so assert on the record rather than on result.output.
         # OFX names its own accounts, so its honored set is empty.
-        assert "account_name is not supported for a ofx import" in caplog.text
-        assert "account_bindings" in caplog.text
+        assert "account_name is not supported for a ofx import" in result.output
+        assert "account_bindings" in result.output
 
     def test_mapping_flag_passed_as_overrides(
         self,
@@ -2901,11 +2898,10 @@ class TestImportFilesConfirmFlow:
         """``--account-binding`` accepts a raw source key, so its refusals hold one.
 
         On OFX that key is the institution's ``<ACCTID>``. Both of ``_parse_kv``'s
-        refusals wrote it through ``logger.error`` — the duplicate-value one
+        refusals once wrote it through ``logger.error`` — the duplicate-value one
         quoting ``key``, the malformed-argument one quoting the whole ``raw``
         token — and a log file is the "artifact that outlives the session"
-        `.claude/rules/security.md` names as a boundary. ``SanitizedLogFormatter``
-        masks recognized shapes, not every issuer's numbering.
+        `.claude/rules/security.md` names as a boundary.
 
         The service-layer siblings were fixed earlier in this PR; this is the CLI
         entry point ahead of them, which the caller reaches *first*.

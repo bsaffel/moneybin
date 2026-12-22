@@ -17,7 +17,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal, TextIO
 
-from moneybin.log_sanitizer import SanitizedLogFormatter
 from moneybin.logging.formatters import HumanFormatter, JSONFormatter
 
 logger = logging.getLogger(__name__)
@@ -120,7 +119,7 @@ def _make_file_handler(
 
     Args:
         log_file: Path to the log file.
-        formatter: Formatter to apply (will be wrapped in SanitizedLogFormatter).
+        formatter: Formatter to apply.
 
     Returns:
         Configured FileHandler.
@@ -131,7 +130,7 @@ def _make_file_handler(
             log_file.chmod(stat_mod.S_IRUSR | stat_mod.S_IWUSR)  # 0600
         except OSError:
             pass
-    handler.setFormatter(SanitizedLogFormatter(formatter))
+    handler.setFormatter(formatter)
     return handler
 
 
@@ -184,7 +183,7 @@ def _setup_sqlmesh_file_handler(
     ):
         sqlmesh_console = _CurrentStderrHandler()
         sqlmesh_console.setLevel(logging.WARNING)
-        sqlmesh_console.setFormatter(SanitizedLogFormatter(formatter))
+        sqlmesh_console.setFormatter(formatter)
         sqlmesh_logger.addHandler(sqlmesh_console)
     sqlmesh_logger.propagate = False
 
@@ -245,7 +244,7 @@ def setup_logging(
 
     # Console filtering is independent of whether file logging is available.
     console_handler = _CurrentStderrHandler()
-    console_handler.setFormatter(SanitizedLogFormatter(console_formatter))
+    console_handler.setFormatter(console_formatter)
     handlers.append(console_handler)
 
     # File handler — only write to file if the log directory's parent exists.

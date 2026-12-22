@@ -216,6 +216,7 @@ def _arrow_type(duckdb_type: str) -> pa.DataType:
         "VARCHAR": pa.string(),
         "TEXT": pa.string(),
         "STRING": pa.string(),
+        "JSON": pa.string(),
         "DATE": pa.date32(),
         "TIMESTAMP": pa.timestamp("us"),
         "TIMESTAMP WITH TIME ZONE": pa.timestamp("us", tz="UTC"),

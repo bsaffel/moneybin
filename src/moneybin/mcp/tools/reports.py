@@ -8,13 +8,16 @@ from fastmcp import FastMCP
 from pydantic import Field, JsonValue
 
 from moneybin import error_codes
-from moneybin.database import get_database
+from moneybin.database import Database, get_database
 from moneybin.errors import UserError, next_step_text
 from moneybin.mcp.decorator import mcp_tool
-from moneybin.privacy.payloads.reports import ReportsPayload
+from moneybin.mcp.pdf_disclosure import has_pdf_row_consent, require_pdf_row_consent
+from moneybin.privacy.payloads.reports import ReportCatalogPayload, ReportsPayload
 from moneybin.privacy.sensitivity import Sensitivity, get_max_rows, tier_to_sensitivity
+from moneybin.privacy.sql_lineage import is_pdf_seed_table
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.reports._framework.catalog import (
+    ReportCatalog,
     catalog_classes_returned,
     catalog_sensitivity,
     catalog_to_payload,
@@ -23,6 +26,40 @@ from moneybin.reports._framework.catalog import (
     profile_home_currency,
     result_to_payload,
 )
+from moneybin.reports._framework.contract import ReportSpec
+from moneybin.reports._framework.dynamic import DEGRADED_UNREADABLE_ROW
+
+
+def _may_read_pdf_rows(catalog: ReportCatalog, spec: ReportSpec) -> bool:
+    """True when a report names a PDF table, or its tables cannot be determined."""
+    provenance = spec.semantics.provenance
+    if not provenance:
+        code = catalog.status(spec.report_id).degraded_code
+        return code == DEGRADED_UNREADABLE_ROW
+    return any(is_pdf_seed_table(*name.split(".", 1)) for name in provenance)
+
+
+def _withhold_pdf_columns(
+    payload: ReportCatalogPayload, catalog: ReportCatalog, db: Database
+) -> None:
+    """List a report over PDF rows without its columns until consent is remembered.
+
+    Its column names can be the document's own headers, as ``SELECT *`` copies them.
+    """
+    entries = [
+        entry
+        for entry in payload.reports
+        if _may_read_pdf_rows(catalog, catalog.resolve(entry.report_id))
+    ]
+    if not entries or has_pdf_row_consent(db):
+        return
+    for entry in entries:
+        entry.columns = []
+        entry.output_classes = {}
+        entry.description = (
+            f"{entry.description} Columns and rows need the person's remembered "
+            "PDF consent; running the report returns the command that grants it."
+        ).strip()
 
 
 @mcp_tool(
@@ -53,8 +90,10 @@ def reports(
         # carrying-weight evidence and a dated comparison record pin — a cost to
         # spend deliberately, not as a side effect of a listing tweak. An
         # archived report still runs, exports, and explains by id here.
-        with open_report_catalog() as (catalog, _):
+        with open_report_catalog() as (catalog, db):
             payload = catalog_to_payload(catalog)
+            if db is not None:
+                _withhold_pdf_columns(payload, catalog, db)
             sensitivity = catalog_sensitivity(payload.reports)
         return build_envelope(
             data=payload,
@@ -73,7 +112,10 @@ def reports(
     session_max = get_max_rows()
     max_rows = session_max if limit is None else min(limit, session_max)
     with get_database(read_only=True) as db:
-        result = get_report_catalog(db).execute(
+        catalog = get_report_catalog(db)
+        if _may_read_pdf_rows(catalog, catalog.resolve(report_id)):
+            require_pdf_row_consent(db)
+        result = catalog.execute(
             db,
             report_id=report_id,
             parameters=parameters or {},

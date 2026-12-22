@@ -1225,7 +1225,7 @@ def db_key_rotate(
         # The DB file now holds new_key but the keychain still has old_key.
         # old_backup is intact — recovery is possible.
         # Print the new key to stderr directly (not via logger) so it does
-        # not appear in log files or get processed by SanitizedLogFormatter.
+        # not appear in log files.
         typer.echo(
             "Database re-encrypted, but the keychain update failed. Keep the old "
             "database backup until access is restored.",

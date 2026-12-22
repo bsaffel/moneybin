@@ -63,8 +63,16 @@ features need.
 - **Identifiers inside free text.** Descriptions, memos, sheet headers, column
   names, file names, status messages and statement text can contain anything
   a person or institution typed. MoneyBin does not promise to find an account
-  number written there. The value-shape scan on undeclared `raw` and `prep`
-  columns is best effort, and `sql_query`'s description says what it misses.
+  number written there. MoneyBin never masks a
+  value for looking like one, so this applies to every undeclared column.
+- **Rows of a Google Sheet the person connected** (`raw.gsheet_seeds` and
+  `raw.gsheet_<alias>`). The person chose the sheet, so `sql_query` and saved
+  reports return its cells as stored, whatever they hold.
+- **Statement content the person consented to disclose.** PDF text sent to the
+  AI host, and rows stored from a PDF (`raw.pdf_seeds` and `raw.pdf_<alias>`),
+  can carry an account number to the AI host because the person chose it. Those
+  rows are refused until the host has a remembered PDF consent, and are
+  returned as stored after it.
 - **Local output.** CLI output goes to the person running it. An agent with a
   shell can also run the CLI, so CLI masking would not be a boundary anyway.
 - **Data the AI host already has**, such as a file the person shared with it
@@ -136,7 +144,7 @@ Every path where data might leave the user's machine falls into one of four tier
 **Consent prompt example:**
 > MoneyBin MCP tools can share transaction details (descriptions, amounts, dates) with **Anthropic (Claude)** to answer your questions.
 >
-> **Privacy:** Anthropic does not train on API data. Columns classed as account or routing numbers are always masked. Spreadsheet and importer columns in `raw`/`prep` are scanned by value instead — that scan misses a short account number, one written with dashes, and any number stored as a decimal.
+> **Privacy:** Anthropic does not train on API data. Columns classed as account or routing numbers are always masked. Any other column, a connected spreadsheet's cells included, is shared as stored.
 >
 > Allow? This can be revoked anytime with `moneybin privacy revoke mcp-data-sharing`. [y/N]
 
