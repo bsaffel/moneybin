@@ -1146,9 +1146,8 @@ class AccountService:
         except BaseException:
             self._db.rollback()
             raise
-        logger.info(
-            f"Updated settings for account {account_id}: fields={sorted(diff.keys())}"
-        )
+        # No account id: a legacy one can be the bank's own account number.
+        logger.info(f"Updated account settings: fields={sorted(diff.keys())}")
         # A display-only edit (a rename, a last four) is read by the
         # core.dim_accounts view alone and needs no rebuild.
         if restating_columns(ACCOUNT_SETTINGS, diff):

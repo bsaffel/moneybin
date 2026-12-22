@@ -1175,7 +1175,8 @@ class AccountResolver:
                 if existing[0] != account_id:
                     logger.warning(
                         f"Strong ref {ref_kind} already bound to account "
-                        f"{existing[0]!r}; adopted {account_id!r} via source_native "
+                        f"{mask_embedded_account_number(existing[0])}; adopted "
+                        f"{mask_embedded_account_number(account_id)} via source_native "
                         "and did not re-point it."
                     )
                 continue
