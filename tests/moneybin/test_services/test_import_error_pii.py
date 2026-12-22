@@ -180,8 +180,7 @@ def test_an_unknown_binding_key_is_not_echoed_in_full(db: Any, tmp_path: Path) -
     Echoing the caller's own key back reads as safe — they already have it — but
     the CLI writes this message through ``logger.error``, and a log file is
     exactly the "artifact that outlives the session" `.claude/rules/security.md`
-    names as a boundary. The sanitizer masks recognized shapes, not every
-    issuer's numbering, so the honest fix is not to put it there.
+    names as a boundary. The fix is not to put it there.
 
     Masked rather than dropped: the caller still has to learn *which* of their
     keys was wrong, and on a file bound by source key the ref list alone cannot

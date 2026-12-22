@@ -107,7 +107,7 @@ def refresh_account_link_pending_gauge(db: Database) -> None:
     except Exception as exc:  # telemetry must not abort its caller's tail
         # Type, not message: this query names the profile database, so a DuckDB
         # connection or encryption error can carry that path into the durable
-        # log, and SanitizedLogFormatter masks known PII patterns, not paths.
+        # log.
         logger.warning(
             f"Could not refresh the account-link pending gauge: {type(exc).__name__}"
         )
@@ -1175,7 +1175,8 @@ class AccountResolver:
                 if existing[0] != account_id:
                     logger.warning(
                         f"Strong ref {ref_kind} already bound to account "
-                        f"{existing[0]!r}; adopted {account_id!r} via source_native "
+                        f"{mask_embedded_account_number(existing[0])}; adopted "
+                        f"{mask_embedded_account_number(account_id)} via source_native "
                         "and did not re-point it."
                     )
                 continue

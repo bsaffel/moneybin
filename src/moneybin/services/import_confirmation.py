@@ -299,7 +299,7 @@ class ConfirmationRequired:
 # columns, and the amount/description names are FIELD_ALIASES's own keys
 # (column_mapper.py's _score_column_for_field uses the identical four).
 # identifiers.md "Account identifiers" closes the list of surfaces allowed
-# to leak a short/alphanumeric key past mask_pii_shaped's digit-run shape —
+# to show a short/alphanumeric key the account masker leaves unchanged —
 # this PR does not add one, so an unmapped or non-allowed cell is OMITTED
 # here, never masked and shown.
 _DISPUTED_ROW_ALLOWED_FIELDS: frozenset[str] = frozenset(DATE_TYPED_TABULAR_FIELDS) | {
@@ -330,8 +330,8 @@ def disputed_row_fields(
     elsewhere in the header means identity can't be established) AND maps
     to an allowed field (``_DISPUTED_ROW_ALLOWED_FIELDS``: the date fields,
     the amount fields including the split debit/credit variants, and
-    description). Every other cell is OMITTED, not masked: any shape-based
-    masker (mask_pii_shaped included) has a short/alphanumeric-key hole
+    description). Every other cell is OMITTED, not masked: the account
+    masker leaves a short or alphanumeric key unchanged
     (identifiers.md "Account identifiers"), so an account-shaped cell in an
     unmapped or non-allowed column must never reach a surface at all. Row
     length plays no other part in this rule: a row SHORTER than

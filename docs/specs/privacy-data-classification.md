@@ -14,8 +14,7 @@ completeness in CI.
 ## Background
 - `privacy-and-ai-trust.md` — framework spec describing tiers, consent,
   and the redaction engine (revision pending parallel MCP rename work).
-- `privacy-data-protection.md` — implemented: encryption at rest, log
-  sanitizer.
+- `privacy-data-protection.md` — implemented: encryption at rest, log content rules.
 - `architecture-shared-primitives.md` — names the `core.*` / `app.*`
   layer split this spec classifies.
 - `.claude/rules/identifiers.md` — distinguishes content-hash and
@@ -521,7 +520,7 @@ Report a reconstruction path as a documented limit, not as a masking bug. Reopen
 - There is **no consent gate** on `sql_query`. The consent enforcement gate is deferred project-wide. When the gate un-defers, `sql_query` will inherit it automatically because it routes column → class → `_TRANSFORMS`, the same path the typed surface uses.
 - There are **no degraded/refusal responses**. Those were explicitly dropped from the PR 4 scope.
 
-Coverage boundary: lineage resolution covers all five schemas `sql_query` admits. `core.*` and `app.*` resolve through `CLASSIFICATION`, `reports.*` through each report's declared `@report` map, and `raw.*`/`prep.*` through `INTERNAL_CRITICAL` over a `FLOORED` fallback (M2O.2) — the schema snapshot reads the same five, because a schema admitted at the gate but missing from the snapshot resolves no columns and floors at `AGGREGATE` (LOW, passthrough) rather than failing closed. A query reading no classified table at all — a projection over a `VALUES` list — still falls back to `AGGREGATE`.
+Coverage boundary: lineage resolution covers all five schemas `sql_query` admits. `core.*` and `app.*` resolve through `CLASSIFICATION`, `reports.*` through each report's declared `@report` map, and `raw.*`/`prep.*` through `INTERNAL_CRITICAL` over an `INTERNAL` (passthrough) fallback (M2O.2) — the schema snapshot reads the same five, because a schema admitted at the gate but missing from the snapshot resolves no columns and floors at `AGGREGATE` (LOW, passthrough) rather than failing closed. A query reading no classified table at all — a projection over a `VALUES` list — still falls back to `AGGREGATE`.
 
 ### `reports.*` classification via the report framework
 

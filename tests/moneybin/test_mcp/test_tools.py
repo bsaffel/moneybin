@@ -289,7 +289,7 @@ class TestToolRegistration:
         """
         builds = 0
 
-        def counting_build_schema_doc() -> dict[str, Any]:
+        def counting_build_schema_doc(**_: Any) -> dict[str, Any]:
             nonlocal builds
             builds += 1
             return build_schema_doc()
@@ -324,7 +324,7 @@ class TestToolRegistration:
 
         reads = 0
 
-        def doc_missing_the_table_on_first_read() -> dict[str, Any]:
+        def doc_missing_the_table_on_first_read(**_: Any) -> dict[str, Any]:
             nonlocal reads
             reads += 1
             doc = build_schema_doc()

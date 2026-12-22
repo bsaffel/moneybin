@@ -465,6 +465,8 @@ def test_cli_grant_and_revoke_recipient_round_trip(
         "FROM app.ai_consent_grants WHERE revoked_at IS NULL"
     ).fetchone()
     assert row == ("ai_host", "local:claude-code", "cli_prompt", "persistent")
+    # The person is told, and the grant records, that stored PDF rows open too.
+    assert "with nothing redacted, account numbers included" in granted.output
 
     status = runner.invoke(app, ["privacy", "status", "--output", "json"])
     assert status.exit_code == 0, status.output

@@ -27,7 +27,6 @@ from pydantic import JsonValue
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import NextStep, RecoveryAction, UserError, next_step_text
-from moneybin.log_sanitizer import sql_digest
 from moneybin.privacy.payloads.sync_completeness import SyncCompleteness
 from moneybin.privacy.redaction import MaskStrength, mask_strength, redact_records
 from moneybin.privacy.sensitivity import tier_to_sensitivity
@@ -51,6 +50,7 @@ from moneybin.reports._framework.contract import (
 )
 from moneybin.reports._framework.convert import convert_records, rates_pricing
 from moneybin.services.currency_service import CurrencyService, ResolvedRate
+from moneybin.sql_digest import sql_digest
 
 logger = logging.getLogger(__name__)
 
@@ -582,7 +582,7 @@ def masked_columns(output_classes: Mapping[str, DataClass]) -> tuple[str, ...]:
 
     Measured from the class's own transform rather than from a tier comparison:
     all five CRITICAL classes share a tier but two of them mask only partially,
-    and below CRITICAL every transform is passthrough except FLOORED. The
+    and below CRITICAL every transform is passthrough. The
     transform is what the reader actually sees.
     """
     return tuple(

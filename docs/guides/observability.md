@@ -9,7 +9,7 @@ What MoneyBin records about itself, how to read it, and what's intentionally NOT
 - **Streams.** `cli` (CLI command execution), `mcp` (MCP server activity), `sqlmesh` (transform pipeline). SQLMesh output is routed to its own file and suppressed from the console; WARNING and above still reach stderr.
 - **CLI console and verbosity.** The CLI prints its requested result on stdout. Without the root flag, its console logger shows WARNING and ERROR on stderr; INFO and DEBUG diagnostics stay out of the console. Put `--verbose` before the command, as in `moneybin --verbose import files statement.csv`, to raise that CLI console logger to DEBUG and send its INFO and DEBUG diagnostics to stderr. Warnings, errors, and requested results remain visible without `--verbose`.
 - **Format and file logging.** `human` is the console format regardless of `MONEYBIN_LOGGING__FORMAT`; that setting changes file handlers only. `MONEYBIN_LOGGING__LOG_TO_FILE=false` disables the CLI's daily file, not its stderr handler: warnings and errors still reach stderr, and `--verbose` still exposes CLI INFO and DEBUG diagnostics there. MCP and SQLMesh use their own stream handlers; this paragraph describes CLI console behavior. Capture stderr for human-readable lines in journald/Docker; tail the file (or `moneybin logs <stream> --output json`) for JSON when file logging is enabled.
-- **PII sanitization.** Every handler wraps its formatter in `SanitizedLogFormatter` (`src/moneybin/log_sanitizer.py`). Three patterns are masked unconditionally before bytes hit disk or terminal: SSNs (`NNN-NN-NNNN` → `***-**-****`), digit runs of 8+ (→ `****...NNNN` with last 4 retained), and dollar amounts (`$N`, `$N,NNN`, `$N.NN` → `$***`). The formatter masks and emits — it never drops a record. It is a safety net, not a substitute for clean log statements. The privacy ground rules around what may be logged in the first place live in [`threat-model.md`](threat-model.md#pii-redaction).
+- **PII.** Nothing filters a line after it is written: each log statement leaves amounts, descriptions, and account numbers out. What may be logged is in [`threat-model.md`](threat-model.md#pii-in-logs).
 - **File permissions.** Log files are created with `0600` on POSIX so only the owning user can read them.
 
 ### Log-line shapes
@@ -373,8 +373,8 @@ For the encryption-key injection contract and recovery flow when the headless ho
 
 ## What is NOT recorded
 
-- **Account numbers, descriptions, merchant names.** Logs never emit them; the `SanitizedLogFormatter` masks any account-shaped digit runs that slip through. They live in DuckDB tables because that is where they have to live, and the database is encrypted at rest.
-- **Dollar amounts in log lines.** Masked to `$***` by the sanitizer.
+- **Account numbers, descriptions, merchant names.** Log statements leave them out. They live in DuckDB tables because that is where they have to live, and the database is encrypted at rest.
+- **Dollar amounts in log lines.** Log statements leave them out.
 - **PII in error messages.** CLI and MCP error envelopes return generic messages; stack traces with financial data in locals are caught at the boundary (see `.claude/rules/security.md`).
 - **User-supplied passphrases.** Read via keyring or env var, never written to logs.
 - **Telemetry, analytics, update checks.** None — the MoneyBin client is silent on the network unless you explicitly invoke `moneybin sync`. See the network-boundary section in [`threat-model.md`](threat-model.md#network-boundary).

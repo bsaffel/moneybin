@@ -33,8 +33,8 @@ from moneybin.adapters.pdf_disclosure_adapters import (
     remembered_notice,
 )
 from moneybin.config import get_settings
-from moneybin.database import get_database
-from moneybin.errors import UserError
+from moneybin.database import Database, get_database
+from moneybin.errors import RecoveryAction, UserError
 from moneybin.mcp.confirmation import (
     ConfirmationBinding,
     ConfirmationBroker,
@@ -263,6 +263,58 @@ def _remembered_grant_id(host: AIHost) -> str | None:
     with get_database(read_only=True) as db:
         grant = ConsentService(db).active_host_grant(host=host)
     return grant.grant_id if grant is not None else None
+
+
+def has_pdf_row_consent(db: Database) -> bool:
+    """True when this AI host has a remembered consent to receive PDF content."""
+    from moneybin.services.consent_service import ConsentService
+
+    host = current_ai_host(_active_context())
+    return ConsentService(db).active_host_grant(host=host) is not None
+
+
+def require_pdf_row_consent(db: Database) -> None:
+    """Refuse rows stored from a PDF unless this AI host has a remembered consent.
+
+    The consent is the one ``import_preview`` honors. A one-time approval covers
+    one import request, so it never opens stored rows.
+    """
+    if has_pdf_row_consent(db):
+        return
+    host = current_ai_host(_active_context())
+    local = (
+        "The person can read these rows themselves with `moneybin sql query` in "
+        "their own terminal."
+    )
+    if host.recipient_key is None:
+        raise UserError(
+            "This reads rows stored from a PDF, and MoneyBin cannot identify "
+            "this AI app, so no consent can cover it.",
+            code=error_codes.PRIVACY_PDF_CONSENT_REQUIRED,
+            hint=local,
+        )
+    raise UserError(
+        f"This reads rows stored from a PDF, and {display_label(host)} has no "
+        "remembered consent to receive PDF content.",
+        code=error_codes.PRIVACY_PDF_CONSENT_REQUIRED,
+        hint=(
+            "To allow it, the person can run `moneybin privacy grant "
+            f"{_HOST_CATEGORY} --recipient {host.name}` in their own terminal; "
+            f"an agent cannot grant it. {local}"
+        ),
+        recovery_actions=[
+            RecoveryAction(
+                tool="privacy",
+                arguments={"view": "status"},
+                rationale=(
+                    "Shows whether the grant is active once the person has run "
+                    "the command in the hint; then repeat the query."
+                ),
+                confidence="suggested",
+                idempotent=True,
+            )
+        ],
+    )
 
 
 def _revoked_since(host: AIHost, since: datetime) -> bool:

@@ -43,7 +43,7 @@ asks once, states what it covers, and gets out of the way.
 |---|---|---|
 | 0 / 1 | Aggregates, schema, structure | Flows. No gate. |
 | 2 | Rows — descriptions, amounts, dates | Stops at a consent gate that **still answers with the aggregate**. |
-| Critical | Account numbers, routing numbers | **Always masked on a declared column**, and no consent tier unlocks the real value. In `raw` and `prep`, an undeclared value is masked by shape instead — see below. |
+| Critical | Account numbers, routing numbers | **Always masked on a declared column**, and no consent tier unlocks the real value. An undeclared value, in `raw` or `prep`, is not masked — see below. |
 
 - **Critical fields are masked, not withheld.** State this precisely in UI copy:
   they leave as deterministic placeholders preserving the last four digits
@@ -52,13 +52,10 @@ asks once, states what it covers, and gets out of the way.
   guarantee is *never unmasked*, which is a claim about mechanism rather than
   about completeness, and the code keeps it on every **declared** column. Scope
   the copy there. `sql_query` also reads `raw` and `prep`, which declare 71
-  columns and nothing else, so every other value is masked by shape — an SSN
-  pattern or an unbroken run of 8 or more digits, over strings and integers
-  only. An account number of 4 to 7 digits, one written with separators
-  (`1234-5678`), or one stored as `DECIMAL` or `FLOAT` passes through. Copy
-  about those two schemas names the scan and **every** gap it leaves — naming
-  one gap reads as naming the only gap, which over-promises on the others; and
-  it never says "always masked." The binding source is the repo's
+  columns and nothing else, so every other value there is returned as stored: a
+  connected sheet's cells reach the AI unmasked, and so do rows stored from a
+  PDF once the person has consented to that. Copy about those two schemas says
+  so, and never says "always masked." The binding source is the repo's
   privacy-and-AI-trust spec and the redaction module; this doc restates them and
   never widens them.
 - **The gate is one modal** — the floating layer of `patterns.md` §07, same
