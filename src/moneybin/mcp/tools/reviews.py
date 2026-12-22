@@ -39,6 +39,7 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.accounts import LinkHistoryRow, LinkPendingGroup
 from moneybin.privacy.payloads.categorize import (
@@ -1817,6 +1818,7 @@ async def identity_links_decide_coarse(
             cli_equivalent="moneybin accounts links set",
             cli_note=_identity_remainder_note(preview.plan),
         )
+    require_no_pending_input()
     live = await asyncio.to_thread(
         _apply_identity_decisions,
         decisions,
