@@ -962,8 +962,8 @@ moneybin import files data.txt --account-name "Acme Checking" --delimiter="|" --
 # Excel with sheet selection
 moneybin import files workbook.xlsx --account-name "Savings" --sheet="Transactions"
 
-# Direct account ID (bypass name matching)
-moneybin import files statement.csv --account-id chase-checking
+# Direct account ID of an existing account (bypass name matching)
+moneybin import files statement.csv --account-id 3f9a1c7b2e4d
 
 # Skip the default gsheet → match → transform → categorize → identity refresh
 moneybin import files statement.csv --account-name "Checking" --no-refresh

@@ -269,7 +269,8 @@ def import_files_command(
         "--account-id",
         "-a",
         help=(
-            "Account identifier (bypasses name matching). Single-file mode only. "
+            "Id of an existing account (bypasses name matching); never creates one. "
+            "Single-file mode only. "
             "Not honored for OFX/QFX/QBO, which name their own accounts and can "
             "carry several — use --account-binding there; supplying it is "
             "refused rather than ignored."
@@ -2582,7 +2583,7 @@ def import_confirm_command(
         None,
         "--account-id",
         help=(
-            "Account ID to associate with imported transactions. Not honored "
+            "Id of an existing account to file the transactions under. Not honored "
             "for OFX/QFX/QBO, which name their own accounts and can carry "
             "several — use --account-binding there; supplying it is refused "
             "rather than ignored."

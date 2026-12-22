@@ -39,6 +39,25 @@ from moneybin.tables import (
 from tests.moneybin.db_helpers import spy_restate
 
 
+def test_connect_rejects_an_unknown_account_id_before_the_sheets_api(
+    in_memory_db: Database,
+) -> None:
+    service, sheets, oauth = _make_service(in_memory_db)
+    oauth.revoke()
+    sheets.inject_error_for("metadata", AssertionError("API must not be called"))
+
+    with pytest.raises(GSheetError, match="never creates one") as refused:
+        service.connect(
+            ConnectionRequest(
+                url="https://docs.google.com/spreadsheets/d/ss1/edit#gid=0",
+                account_id="999900001111",
+            )
+        )
+
+    assert "999900001111" not in str(refused.value)
+    assert oauth.authorize_called == 0
+
+
 def _confirmation_count(outcome: str) -> float:
     """Return the aggregate GSheet confirmation count across confidence tiers."""
     return sum(
@@ -1777,9 +1796,13 @@ def test_a_sheet_bound_to_an_unidentified_account_is_repaired_as_reported(
             ConnectionRequest(url=url, account_id=account_id, yes=True)
         ).connection.connection_id
 
+    # The legacy state: an unlinked account was listed under its source key when
+    # the sheet was connected, and no longer is.
+    db.execute("INSERT INTO core.dim_accounts (account_id) VALUES (?)", [stale_key])
     stale = connect(
         "https://docs.google.com/spreadsheets/d/ss-stale/edit#gid=0", stale_key
     )
+    db.execute("DELETE FROM core.dim_accounts WHERE account_id = ?", [stale_key])
 
     held = withheld_accounts(db)
     assert held.transaction_count == 1

@@ -740,7 +740,7 @@ class TestImportMutating:
             "import",
             "files",
             str(fixture),
-            "--account-id",
+            "--account-name",
             "smoke-acct",
             "--no-refresh",
             env=env,
