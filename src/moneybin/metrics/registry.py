@@ -1390,6 +1390,8 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_account_link_outcomes": "Account identity resolution",
     "moneybin_account_link_review_pending": "Account identity resolution",
     "moneybin_account_link_confidence": "Account identity resolution",
+    "moneybin_account_names_written": "Account identity resolution",
+    "moneybin_account_name_reviews_pending": "Account identity resolution",
     "moneybin_account_link_overlap_ratio": "Account identity resolution",
     "moneybin_account_link_overlap_probes": "Account identity resolution",
     "moneybin_duplicate_account_pairs": "Account identity resolution",
