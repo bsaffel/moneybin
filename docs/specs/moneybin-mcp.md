@@ -262,10 +262,12 @@ and confirmation contracts.
   `design-principles.md` places at the top of the confirmation bar. Merchant-
   and security-link accepts keep the token path: neither re-keys a transaction.
 - `import_confirm` requires human approval for a proposed sign change on
-  tabular files, deterministic PDFs and PDF bridge responses. An active client
-  declaring [MCP form elicitation](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation)
-  (including an empty elicitation declaration) must use the prompt. It cannot
-  supply a token. Only an accepted `true` grants approval. Refusal, cancellation,
+  tabular files, deterministic PDFs and PDF bridge responses. When the request
+  supports a native form, MoneyBin uses either server-to-client elicitation
+  or a direct input request. Neither route accepts a token. A direct answer
+  can resume only the unchanged operation, once. MoneyBin rolls back the
+  import if the sign proposal changes or disappears while approval is pending.
+  Only an accepted `true` grants approval. Refusal, cancellation,
   timeout and transport failure never issue a fallback token.
 - With no active context or no form support (including URL-only elicitation),
   `mutation_confirmation_required` carries a one-use `confirmation_token` and

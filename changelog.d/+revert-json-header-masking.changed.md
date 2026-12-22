@@ -1,0 +1,1 @@
+`sql_query`, `moneybin sql query` and `system audit` return saved column mappings and header signatures for tabular, Google Sheets and PDF formats as stored again, since those hold source header text rather than account or routing numbers.

@@ -107,7 +107,10 @@ outside. Three rules follow:
   channel derives its key from the filename, so it is not PII" is true of the
   value and wrong about the field: the same column carries a real `<ACCTID>`
   on the next row. Masking is decided per field, once, on the worst case it can
-  hold.
+  hold. The worst case is what the field's writers can put there (a parsed
+  identifier slot, a whole source row), not what free text a person might type:
+  see [`privacy-and-ai-trust.md` → "What MoneyBin guarantees when data leaves
+  the machine"](../../docs/specs/privacy-and-ai-trust.md#what-moneybin-guarantees-when-data-leaves-the-machine).
 
 ## Content Hashes
 

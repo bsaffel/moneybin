@@ -1,0 +1,14 @@
+{
+  "recovery_suite": "aes-256-gcm-v1",
+  "recipient_suite": "age-x25519-v1",
+  "header_hex": "4d424b5201",
+  "nonce_bytes": 12,
+  "tag_bytes": 16,
+  "key_bytes": 32,
+  "envelope_min_bytes": 33,
+  "envelope_max_bytes": 65536,
+  "plaintext_max_bytes": 65503,
+  "carrier_max_characters": 87384,
+  "secret_characters": 43,
+  "aad_prefix_hex": "6d6f6e657962696e2d73796e632d7265636f76657279004d424b5201"
+}

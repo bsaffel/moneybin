@@ -153,7 +153,7 @@ compares `duckdb_columns()` against `CLASSIFICATION` in both directions.
 | (app, account_settings) | last_four | INSTITUTION_ACCOUNT_NUMBER | last four digits of the account number; protecting the visible portion of the account number under the account-number class is the conservative read. Same on `core.dim_accounts`. |
 | (app, account_settings) | official_name | INSTITUTION | mirrors Plaid `official_name` (e.g. "Adv Plus Banking") — institution-side branding for the account, not a number; not actionable as an account-lookup key. |
 | (app, audit_log) | before_value, after_value | COMPOSITE_IDENTIFIER | JSON snapshots of mutated rows, including `account_links.ref_value`; `sql_query` sees JSON text, so it masks them whole. Audit surfaces mask per column instead and declare what survives as TXN_AMOUNT (see `privacy-data-protection.md` → Audit Log Output). |
-| (app, audit_log) | context_json | DESCRIPTION | JSON operational extras from audited repos and services: export targets and counts, import disclosure decisions, decision and transaction ids, change reasons. Treated as MEDIUM free-text. |
+| (app, audit_log) | context_json | DESCRIPTION | freeform JSON for AI-call provenance and operational extras; treated as MEDIUM free-text. |
 | (app, audit_log) | target_schema | RECORD_ID | catalog identifier (`'app'`, `'core'`), not a transaction type. |
 | (app, audit_log) | target_table | RECORD_ID | catalog identifier (e.g., `'fct_transactions'`), not a transaction type. |
 | (app, balance_assertions) | notes | USER_NOTE | optional free-text note attached to a balance assertion. |
@@ -169,11 +169,9 @@ compares `duckdb_columns()` against `CLASSIFICATION` in both directions.
 | (app, import_previews) | snapshot_json | COMPOSITE_IDENTIFIER | Complete preview payload nests source account keys beside sample amounts and descriptions. `sql_query` sees JSON as text and cannot mask inside it, so it masks whole. Confirmation reads the stored value directly and is unaffected. |
 | (app, match_decisions) | match_reason | USER_NOTE | human-readable explanation; may contain merchant or description hints. |
 | (app, metrics) | * | AGGREGATE / TXN_TYPE / TIMESTAMP_OBSERVABILITY | operational telemetry — Prometheus snapshots; numeric/label fields are AGGREGATE, type discriminator is TXN_TYPE, recorded_at is observability. |
-| (app, gsheet_connections) | column_mapping, header_signature | COMPOSITE_IDENTIFIER | Raw sheet header cells, which can carry an account key; `sql_query` sees JSON as text and cannot mask inside it. |
-| (app, tabular_formats) | field_mapping, header_signature | COMPOSITE_IDENTIFIER | Raw file header cells, which can carry an account key. |
-| (app, tabular_formats) | skip_trailing_patterns | DESCRIPTION | JSON parse-configuration text; MEDIUM tier is conservative. |
+| (app, tabular_formats) | field_mapping, header_signature, skip_trailing_patterns | DESCRIPTION | JSON parse-configuration text; not transaction descriptions but free-text-shaped — MEDIUM tier is conservative. |
 | (app, pdf_formats) | layout_fingerprint, extraction_recipe | COMPOSITE_IDENTIFIER | Fingerprint `headers` are raw table cells and a recipe's `start_anchor` is a verbatim statement line, so either can carry an account number. `import formats show --output json` masks the recipe for the same reason; its text output still prints it. |
-| (app, pdf_formats) | field_mapping | COMPOSITE_IDENTIFIER | A mapping to source header names, which are raw statement text. No current writer sets it. |
+| (app, pdf_formats) | field_mapping | DESCRIPTION | maps destination fields to extracted field names; no statement text. |
 | (app, transaction_notes) | text | USER_NOTE | by definition the user's free-form note. |
 | (app, transaction_splits) | amount | TXN_AMOUNT | per-split signed amount; rule 3 (`*_amount` on transaction tables). |
 | (app, transaction_splits) | note | USER_NOTE | optional per-split free-text note. |

@@ -65,9 +65,15 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.direct_input import (
+    pending_input_since,
+    require_no_pending_input,
+    supports_direct_input,
+)
 from moneybin.mcp.pdf_disclosure import (
     DisclosureConsentPendingError,
     obtain_disclosure_consent,
+    require_batch_consent,
     settle_after_error,
     settle_disclosure_consent,
 )
@@ -420,6 +426,21 @@ def import_files(
 
     # Validate all paths upfront so a bad path fails before any service call.
     validated = [_validate_file_path(p) for p in paths]
+    pdf_bytes = None
+    if supports_direct_input() and any(p.suffix.lower() == ".pdf" for p in validated):
+        if len(validated) != 1:
+            raise UserError(
+                "A PDF approval cannot safely retry a batch. Nothing was imported.",
+                code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
+                hint="Use import_preview for each PDF separately and import_files for other files.",
+            )
+        # The batch importer reopens each path and may commit siblings. Pin
+        # this single file across the disclosure preflight and the actual load.
+        pdf_bytes = _read_pdf_preview_bytes(validated[0])
+        try:
+            _import_preview_pdf(validated[0], source_bytes=pdf_bytes)
+        except _PdfAIAssistancePendingError:
+            require_batch_consent()
 
     # A source_account_key is only unambiguous within one file, and the batch
     # path can't route bindings per-file. Refuse rather than drop them: an agent
@@ -456,6 +477,7 @@ def import_files(
             with get_database(read_only=False) as db:
                 one = ImportService(db).import_file(
                     validated[0],
+                    source_bytes=pdf_bytes,
                     refresh=False,
                     force=force,
                     actor_kind="agent",
@@ -1211,6 +1233,7 @@ async def import_preview_coarse(
             mapping=mapping,
             omit_fields=omit_fields,
         )
+    require_no_pending_input()
     return await asyncio.to_thread(
         _stage_preview_coarse,
         path,
@@ -2203,13 +2226,17 @@ def _run_import_confirm_attempt(
 
             channel_observations = (
                 MetricObservations()
-                if confirmation_grant is not None and approved_sign_proposal is None
+                if pending_input_since() is not None
+                or (confirmation_grant is not None and approved_sign_proposal is None)
                 else observations
             )
             bridge_result, result, import_id = run_channel(
                 confirm_sign=approved_sign_proposal is not None,
                 channel_observations=channel_observations,
             )
+            # A disappeared sign gate must roll back the speculative attempt,
+            # including preview consumption and all writes made by the channel.
+            require_no_pending_input()
             if confirmation_grant is not None and approved_sign_proposal is None:
                 raise UserError(
                     "The confirmation token does not match a pending sign proposal.",
@@ -2415,7 +2442,6 @@ async def import_confirm_coarse(
             binding=None,
             message="",
             confirmation_token=confirmation_token,
-            require_form_when_available=True,
         )
     started = time.monotonic()
     preview, path, source_bytes = await asyncio.to_thread(
@@ -2572,7 +2598,6 @@ async def import_confirm_coarse(
                         approved_sign_proposal, source=source, save_format=save_format
                     ),
                     confirmation_token=None,
-                    require_form_when_available=True,
                 )
             except UserError as exc:
                 if (
@@ -2806,6 +2831,13 @@ async def import_files_coarse(
     confirmation_token: str | None = None,
 ) -> ResponseEnvelope[ImportFilesPayload]:
     """Import files while keeping actions inside the staged-import cohort."""
+    require_no_pending_input()
+    if confirmation_token is not None and supports_direct_input():
+        raise UserError(
+            "This client can prompt directly.",
+            code=error_codes.MUTATION_INVALID_INPUT,
+            hint="Use import_preview for each PDF without confirmation_token.",
+        )
     response = await asyncio.to_thread(
         import_files,
         paths=paths,

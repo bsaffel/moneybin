@@ -135,6 +135,63 @@ async def test_elicitation_accept_releases_and_audits_prompt(
 
 
 @pytest.mark.parametrize(
+    "answer",
+    [
+        {"accept": "true"},
+        {"accept": 1},
+        {"accept": True, "remember": "true"},
+        {"accept": True, "unknown": True},
+    ],
+)
+def test_pdf_consent_rejects_coercion_and_unknown_fields(answer: object) -> None:
+    from fastmcp.server.elicitation import (
+        handle_elicit_accept,
+        parse_elicit_response_type,
+    )
+
+    config = parse_elicit_response_type(DisclosureAnswer)
+    with pytest.raises(ValueError):
+        handle_elicit_accept(config, answer)
+    for field in ("accept", "remember"):
+        assert config.schema["properties"][field]["type"] == "boolean"
+        assert config.schema["properties"][field]["title"]
+
+
+@pytest.mark.parametrize("state", ["active", "superseded", "revoked"])
+async def test_only_current_host_consent_skips_a_supported_prompt(
+    mcp_db: object, pdf: Path, monkeypatch: MonkeyPatch, state: str
+) -> None:
+    from moneybin.services.consent_service import ConsentService
+
+    ctx = mcp_host_ctx(elicit=AsyncMock(return_value=DeclinedElicitation()))
+    use_mcp_host(monkeypatch, ctx, elicits=True)
+    host = disclosure_module.current_ai_host(ctx)
+    with get_database(read_only=False) as db:
+        service = ConsentService(db)
+        service.grant_host_consent(host=host, approved_via="cli_prompt", actor="cli")
+        if state == "revoked":
+            service.revoke_host_consent(recipient_key="local:claude-ai", actor="cli")
+    if state == "superseded":
+
+        def new_terms(_host: object) -> str:
+            return "new-terms"
+
+        monkeypatch.setattr(
+            "moneybin.services.consent_service.terms_version_for",
+            new_terms,
+        )
+    env = await import_preview_coarse(file_path=str(pdf))
+    if state == "active":
+        assert CANARY_DESCRIPTION in _released_text(env)
+        ctx.elicit.assert_not_called()
+        assert _consent_rows()[-1]["approved_via"] == "remembered"
+    else:
+        _assert_no_canary(env)
+        ctx.elicit.assert_awaited_once()
+        assert _wire(env)["data"]["consent_request"]["confirmation_token"] is None
+
+
+@pytest.mark.parametrize(
     ("answer", "outcome"),
     [
         (DeclinedElicitation(), "declined"),

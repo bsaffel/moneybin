@@ -453,11 +453,6 @@ class TestMasked:
         [
             ("import_previews", "snapshot_json"),
             ("pdf_formats", "extraction_recipe"),
-            ("pdf_formats", "field_mapping"),
-            ("tabular_formats", "header_signature"),
-            ("tabular_formats", "field_mapping"),
-            ("gsheet_connections", "header_signature"),
-            ("gsheet_connections", "column_mapping"),
         ],
     )
     def test_composite_json_columns_mask_whole(

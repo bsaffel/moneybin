@@ -403,6 +403,51 @@ Every MoneyBin tool emits the four MCP protocol annotations (`readOnlyHint`, `de
 
 Where the client doesn't render a distinct destructive-tool confirmation, treat every tool-call approval as "yes, run this." MoneyBin's tool descriptions name the mutation surface explicitly — read them before approving.
 
+### Confirmation and choice prompts
+
+Tool-call approval lets the client start a tool. MoneyBin separately asks
+you to confirm the operation or choose an option. Answer the native form.
+If MoneyBin refuses a supplied `confirmation_token`, retry without it.
+The token remains unconsumed. A declined, cancelled, expired or invalid
+answer stops the operation. A failed prompt never produces a fallback token.
+
+On MCP 2026-07-28, the client [repeats the call with your answer](https://gofastmcp.com/docs/servers/elicitation).
+Let the client handle that retry. Each prompt works once for the same
+operation and profile. If the preview or destination changed, review it
+again in a fresh call.
+
+An explicit `redaction_mode` covers one export. Current remembered consent
+covers PDF disclosure to the identified AI app. When forms are unavailable,
+choose `redacted` or `unredacted` explicitly for an export. Only operations
+that allow confirmation by token return one. For a prompt-only operation,
+follow the terminal instructions in the refusal.
+
+On a direct MCP 2026-07-28 connection, submit PDFs individually. If
+`import_files` needs disclosure approval, start with `import_preview` for
+that PDF, then use `import_confirm`. Approving disclosure lets the AI app
+see the requested material. Sign reversal needs separate approval.
+Never repeat a whole batch to answer a prompt for one file.
+For Google Sheets sign confirmation, use the suggested terminal command.
+MoneyBin cannot safely repeat the connection flow to collect an answer.
+
+The following checks used a local synthetic model and test harness with
+FastMCP 4.1.6 and MCP Python SDK 2.3.0. The harness called the registered
+`import_confirm` and `export_run` tools with simulated storage and publication.
+Both clients advertised forms on direct stdio but displayed none before
+the change. Each accepted prompt authorized one simulated operation.
+
+| Client | Route | Negotiated MCP version | Request and display evidence |
+|---|---|---|---|
+| Claude Code 2.1.352 | Direct stdio and in-process FastMCP proxy | 2026-07-28 | Displayed a confirmation toggle and a redaction selector. Repeated each call with the answer. |
+| Codex CLI 0.179.0 | Direct stdio and in-process FastMCP proxy | 2026-07-28 | Displayed True/False and redacted/unredacted selectors. Repeated each call with the answer. |
+| Claude Code 2.1.352 | Test-only stdio bridge | 2025-11-25 | Displayed a confirmation toggle and a single-choice control during the original calls. |
+| Codex CLI 0.179.0 | Test-only stdio bridge | 2025-06-18 | Displayed True/False and redacted/unredacted selectors during the original calls. |
+
+The test bridge returned “method not found” for `server/discover` and relayed
+`initialize`. MoneyBin does not ship this bridge. Separate Codex app-server
+checks confirmed receipt of both requests on all three routes. Other
+clients and routes remain unverified.
+
 ## Transport
 
 Today MoneyBin's MCP server speaks **stdio only** for the install paths above — the client launches MoneyBin as a child process and communicates over stdin/stdout. One server process per client session; the server's lifetime is bound to the client's.
