@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from typing import Literal
 
 from moneybin.services.ledger_overlap import LedgerOverlap
 from moneybin.vocabulary import MEDIATED_SYNC_SOURCE_TYPES
@@ -153,6 +154,8 @@ class AccountMergeFacts:
     #: conflicting ones the survivor keeps. See ``plan_settings_reconciliation``.
     settings_moved: tuple[str, ...] = ()
     settings_kept: tuple[str, ...] = ()
+    #: Whose current name the merged account goes by.
+    keep_name: Literal["survivor", "absorbed"] = "survivor"
 
 
 #: This sentence is read by a human in the CLI and by an agent over MCP, so a
@@ -325,10 +328,10 @@ def _last_four_line(merge: AccountMergeFacts) -> str:
 
 
 _SETTING_PHRASES = {
-    "display_name": "display name",
     "official_name": "official name",
     "last_four": "last four",
     "account_subtype": "subtype",
+    "account_type": "account type",
     "holder_category": "holder category",
     "currency_code": "currency",
     "credit_limit": "credit limit",
@@ -342,6 +345,26 @@ def _phrase_list(fields: Sequence[str]) -> str:
     if len(phrases) < 2:
         return "".join(phrases)
     return f"{', '.join(phrases[:-1])} and {phrases[-1]}"
+
+
+_OTHER_NAME_COMMANDS = {
+    "cli": "answer no and use `moneybin accounts links set` with --keep-name",
+    "mcp": "decline and ask for the merge again with that name",
+}
+
+
+def _name_line(merge: AccountMergeFacts, surface: str) -> str | None:
+    """Say which of the two names the merged account goes by."""
+    absorbed, survivor = merge.absorbed.display_name, merge.survivor.display_name
+    if not (absorbed and survivor):
+        return None
+    kept, former = (
+        (absorbed, survivor) if merge.keep_name == "absorbed" else (survivor, absorbed)
+    )
+    return (
+        f"The merged account is called “{kept}”. “{former}” becomes a former name "
+        f"of it. To keep “{former}” instead, {_OTHER_NAME_COMMANDS[surface]}."
+    )
 
 
 def _settings_line(merge: AccountMergeFacts) -> str | None:
@@ -378,7 +401,7 @@ def _indistinguishable(
     )
 
 
-def _account_merge_block(merge: AccountMergeFacts, undo_command: str) -> str:
+def _account_merge_block(merge: AccountMergeFacts, surface: str) -> str:
     """The question, the evidence, and what the answer does — in that order."""
     absorbed, survivor = merge.absorbed, merge.survivor
     lines = [
@@ -391,8 +414,10 @@ def _account_merge_block(merge: AccountMergeFacts, undo_command: str) -> str:
         "",
         f"The absorbed account [{absorbed.account_id}] is folded into "
         f"[{survivor.account_id}]: its transactions move onto that account's "
-        f"history and nothing is deleted. Reverse with {undo_command}.",
+        f"history and nothing is deleted. Reverse with {UNDO_COMMANDS[surface]}.",
     ]
+    if (name := _name_line(merge, surface)) is not None:
+        lines.extend(["", name])
     if (settings := _settings_line(merge)) is not None:
         lines.extend(["", settings])
     if _indistinguishable(absorbed, survivor):
@@ -469,13 +494,12 @@ def identity_confirm_message(
     ``surface`` keys ``UNDO_COMMANDS`` — the only clause that varies by caller,
     because the reversal has to be runnable where the sentence is read.
     """
-    undo_command = UNDO_COMMANDS[surface]
     moved = [
         f"{count} {IDENTITY_BLAST_RADIUS_LABELS[key][0 if count == 1 else 1]}"
         for key in IDENTITY_BLAST_RADIUS_CATEGORIES
         if (count := blast_radius.get(key, 0))
     ]
-    blocks = [_account_merge_block(merge, undo_command) for merge in merges]
+    blocks = [_account_merge_block(merge, surface) for merge in merges]
     blocks.append(_batch_paragraph(kinds, accounts_described=bool(merges)))
     blocks.append(f"This batch touches: {', '.join(moved) if moved else 'no rows'}.")
     return "\n\n".join(blocks)

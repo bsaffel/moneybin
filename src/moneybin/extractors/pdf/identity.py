@@ -20,13 +20,10 @@ from moneybin.extractors.account_identity import (
     AccountNameFacts,
     SourceAccount,
     account_category,
-    derived_last_four,
-    mask_embedded_account_number,
     normalize_account_identifier,
 )
 from moneybin.extractors.pdf.metadata import (
     ACCOUNT_ID_MASK_CHARACTERS,
-    to_account_number_mask,
 )
 from moneybin.extractors.pdf.routing import RouteDecision, pdf_account_type
 from moneybin.utils import slugify
@@ -229,19 +226,9 @@ def derive_pdf_source_account(
         source_type="pdf",
         source_origin=derived.source_origin,
         source_account_key=derived_key,
-        account_name=(
-            decision.metadata.account_label
-            or decision.metadata.product_name
-            or resolved_alias
-        ),
-        # account_label is captured from a printed "Account Name:"/"Account
-        # Nickname:" line -- a label the account holder set, the PDF analogue
-        # of Plaid's acc.name and a tabular --account-name. product_name is
-        # the card/product's marketing name (identical across every holder of
-        # that product) and resolved_alias is the filename slug; neither is
-        # authored, so the flag must follow account_label specifically, not
-        # merely "account_name is non-empty".
-        account_name_is_user_set=decision.metadata.account_label is not None,
+        # Only a printed "Account Name:"/"Account Nickname:" line. The product
+        # name is the same for every holder, and the alias is the filename.
+        source_label=decision.metadata.account_label,
         account_number=derived.scoped_full_number,
         institution=issuer or None,
         # Before document keys, an anchorless PDF used its filename alias.
@@ -261,28 +248,9 @@ def derive_pdf_source_account(
         # institution+last4 signal and routes to name review rather than
         # inventing a strong match.
         last_four=derived.last_four,
-        # What core.dim_accounts will name this account, built from the three
-        # values _import_pdf_transactions writes to raw.tabular_accounts for it:
-        # the issuer, the recipe-implied account type, and the last-4 display
-        # mask. Not `derived.last_four`, which answers a different question (it
-        # is None for a digits-free token so the institution+last4 match cannot
-        # fire); the model reads the masked column and strips it to digits.
         name_facts=AccountNameFacts(
             institution_name=issuer or None,
             category=account_category(pdf_account_type(decision)),
-            last_four=derived_last_four(
-                to_account_number_mask(decision.metadata.account_id)
-            ),
-            # Same value and same condition as account_name_is_user_set below
-            # -- a captured "Account Name:"/"Account Nickname:" line is the
-            # only PDF-side source that counts as authored. Masked the way
-            # every other display-safe label site is (mask_embedded_account_
-            # number), never the raw captured text.
-            source_label=(
-                mask_embedded_account_number(decision.metadata.account_label)
-                if decision.metadata.account_label
-                else None
-            ),
         ),
         explicit_account_id=account_id_override,
         # Set even when no key is borrowed by the resolver-touching wrapper;

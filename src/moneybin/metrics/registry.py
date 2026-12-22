@@ -690,6 +690,19 @@ ACCOUNT_LINK_OUTCOMES_TOTAL = Counter(
     ["result"],
 )
 
+ACCOUNT_NAMES_WRITTEN_TOTAL = Counter(
+    "moneybin_account_names_written_total",
+    "Account names written, by where the name came from (confirmed, "
+    "source_label, suggested, renamed).",
+    ["origin"],
+)
+
+ACCOUNT_NAME_REVIEWS_PENDING = Gauge(
+    "moneybin_account_name_reviews_pending",
+    "Accounts whose name MoneyBin made up or changed and has not settled with "
+    "the user.",
+)
+
 ACCOUNT_LINK_REVIEW_PENDING = Gauge(
     "moneybin_account_link_review_pending",
     "Current count of pending account_link_decisions.",

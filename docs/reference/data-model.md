@@ -139,9 +139,9 @@ Canonical accounts dimension. Grain: one row per `account_id`. A `VIEW` over the
 | `institution_slug` | VARCHAR | Canonical institution slug, the value account matching compares. Resolved from `seeds.institutions` for every source: OFX by exact `<FID>`, tabular and Plaid by normalizing their institution text (case and punctuation stripped) against both the registry's `slug` and its `display_name`. Falls back to the source's own text when the institution is unregistered. Slugifying a display name does not reproduce a curated slug (`U.S. Bank` → `u-s-bank`, not `us_bank`), so a consumer that matches on `institution_name` drops candidates. |
 | `institution_fid` | VARCHAR | OFX FID; NULL for tabular sources. |
 | `source_type`, `source_file` | VARCHAR | Source of the winning record after dedup; source file path. |
-| `extracted_at`, `loaded_at`, `updated_at` | TIMESTAMP | Source-parse / DB-write times (UTC). `updated_at = GREATEST(loaded_at, account_settings.updated_at)`. |
-| `display_name` | VARCHAR | User override → derived default (`institution_name + account_subtype + …<last4>`; the subtype is preferred over the canonical type because "checking" reads to a human where "depository" does not) → `institution_name + …<last4>` for a typeless account → `institution_name + account_subtype` → `institution_name` alone → `account_subtype + …<last4>` for an account with no institution → the subtype alone → `…<last4>` alone → the literal `Unnamed account`. A last four outranks the category beside it at every level, because the category is shared and the last four is what tells two accounts apart. The terminal is never the `account_id`: for an account with no accepted link that id is the institution's own account number. |
-| `display_name_is_user_set` | BOOLEAN | Provenance flag, never for display: TRUE when `display_name` came from the user-set override or the source's own account label, FALSE for a generated fallback. `AccountResolver`'s weak name-match signal requires TRUE, since two accounts' generated descriptors coinciding is not evidence a person named either one. |
+| `extracted_at`, `loaded_at`, `updated_at` | TIMESTAMP | Source-parse / DB-write times (UTC). `updated_at = GREATEST(loaded_at, account_settings.updated_at, account_names.updated_at)`. |
+| `display_name` | VARCHAR | The account's one name, stored in `app.account_names` when the account is created and changed only by a person. The first name is the one given at import, else the source's own label with account numbers removed, else a suggestion from institution and subtype. Unique across accounts. `Unnamed account` marks an account that has not been named yet; the next refresh names it. |
+| `handle` | VARCHAR | Typeable form of `display_name` (`Joint Checking` → `joint-checking`), computed from it. NULL only while the account has no name. |
 | `official_name` | VARCHAR | User-set or Plaid-supplied formal name. |
 | `last_four` | VARCHAR | User-set or Plaid mask. |
 | `account_subtype` | VARCHAR | Plaid-style subtype (`checking`, `savings`, `credit card`, `mortgage`, ...). User override, else the provider's own subtype, else derived from the source spelling by `seeds.account_type_map`. |
@@ -810,7 +810,9 @@ Tables here capture state that cannot be re-derived from raw sources: categoriza
 
 | Table | Grain | Purpose |
 |---|---|---|
-| `app.account_settings` | One row per `account_id` | User-controlled account fields (`display_name`, `archived`, `include_in_net_worth`, etc.). Surfaced via `core.dim_accounts`. |
+| `app.account_settings` | One row per `account_id` | User-controlled account fields (`official_name`, `archived`, `include_in_net_worth`, etc.). Surfaced via `core.dim_accounts`. |
+| `app.account_names` | One row per `handle` | Every name an account has or had, and the one current name. A former name stays with its account and is never given to another. Surfaced via `core.dim_accounts`. |
+| `app.account_name_reviews` | One row per `account_id` | Accounts whose name MoneyBin suggested or had to change, and whether a person has settled it. |
 | `app.balance_assertions` | One row per `(account_id, assertion_date)` | User-entered balance anchors. Feeds `core.fct_balances` and `reports.balance_drift`. |
 | `app.transaction_categories` | One row per `transaction_id` | Category assignments. Carries `category_id`, `categorized_by` (`rule` / `ai` / `user`), `confidence`, `merchant_id`, `rule_id`. |
 | `app.transaction_notes` | One row per `note_id` | Free-form notes. Joined into `core.fct_transactions.notes`. Max 2000 chars (service-enforced). |

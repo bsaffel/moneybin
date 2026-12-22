@@ -282,6 +282,7 @@ _AUDIT_ACCOUNT_KEYS = frozenset({"candidate_account_id", "source_account_key"})
 # Tables whose audit target id is, or contains, an ``account_id``. Pinned to the
 # schema's primary keys by ``test_account_keyed_targets_match_the_schema``.
 ACCOUNT_KEYED_AUDIT_TARGETS = frozenset({
+    ("app", "account_name_reviews"),
     ("app", "account_settings"),
     ("app", "balance_assertions"),
 })

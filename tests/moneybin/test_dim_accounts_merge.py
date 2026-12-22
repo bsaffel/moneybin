@@ -25,6 +25,7 @@ import pytest
 
 from moneybin.database import Database, sqlmesh_context
 from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL
+from moneybin.services.account_naming_service import name_unnamed_accounts
 from tests.moneybin.db_helpers import link_raw_accounts
 
 pytestmark = pytest.mark.integration
@@ -363,25 +364,10 @@ def dim_accounts_cases_template(
             source_origin=_case_id("label_unicode_digits_origin"),
         )
 
-        settings_override_native = _case_id("settings_override_native")
-        _insert_tabular_account(
-            db,
-            native_key=settings_override_native,
-            account_name="Row With No Bank Fields",
-            institution_name="Test Bank",
-            account_type="CHECKING",
-            account_number="4001111",
-            extracted_at="2024-03-01 00:00:00",
-            source_origin=_case_id("settings_override_origin"),
-        )
-        db.execute(
-            "INSERT INTO app.account_settings (account_id, display_name) VALUES (?, ?)",
-            [settings_override_native, "My Override Name"],
-        )
-
         link_raw_accounts(db, skip=frozenset({_UNLINKED_KEY}))
         with sqlmesh_context(db) as ctx:
             ctx.plan(auto_apply=True, no_prompts=True)
+        name_unnamed_accounts(db, actor="system")
         return db.path
     finally:
         db.close()
@@ -523,249 +509,82 @@ def test_last_four_derived_for_ofx_without_account_settings(
     canonical_id = _case_id("ofx_last_four")
 
     row = db.execute(
-        "SELECT last_four, display_name, display_name_is_user_set "
-        "FROM core.dim_accounts WHERE account_id = ?",
+        "SELECT last_four, display_name FROM core.dim_accounts WHERE account_id = ?",
         [canonical_id],
     ).fetchone()
     assert row is not None, "derived-last4 canonical row missing from core.dim_accounts"
     assert row[0] == "1212", f"expected derived last_four 1212, got {row[0]!r}"
-    assert "1212" in row[1], f"display_name should include last4: {row[1]!r}"
-    # OFX carries no account_label (NULL::TEXT cast upstream), and this
-    # account has no app.account_settings override either, so both operands
-    # of the display_name_is_user_set OR are NULL-producing -- the exact case
-    # the outer COALESCE exists to pin to FALSE rather than leave NULL.
-    assert row[2] is False, (
-        f"display_name_is_user_set should be FALSE, not NULL, for a "
-        f"generated OFX label: {row[2]!r}"
-    )
+    assert "1212" not in row[1], "a name never carries the last four"
 
 
 @pytest.mark.slow
-def test_a_settings_override_marks_display_name_is_user_set(
+@pytest.mark.parametrize(
+    ("case", "display_name", "handle", "asks"),
+    [
+        ("label_no_number_native", "Vacation Fund", "vacation-fund", False),
+        # A letter in any script counts, and so does a digit.
+        ("label_non_latin_native", "储蓄账户", "储蓄账户", False),
+        ("label_unicode_digits_native", "Primary account", "primary-account", True),
+        # A re-imported export carries the placeholder, which names nothing.
+        ("label_sentinel_native", "Test Bank Savings", "test-bank-savings", True),
+        ("subtype_last_four_native", "Checking", "checking", True),
+    ],
+)
+def test_the_naming_step_names_accounts_the_import_did_not(
     dim_accounts_cases: Database,
+    case: str,
+    display_name: str,
+    handle: str,
+    asks: bool,
 ) -> None:
-    """The other human-authored rung -- app.account_settings.display_name -- marks TRUE too.
-
-    The account_label arms are covered elsewhere in this module; this is the
-    remaining documented human-authored rung. A user-set override outranks
-    every account_label arm in the COALESCE and must mark the same
-    provenance flag, not just win the display_name text.
-    """
-    row = dim_accounts_cases.execute(
-        "SELECT display_name, display_name_is_user_set FROM core.dim_accounts "
-        "WHERE account_id = ?",
-        [_case_id("settings_override_native")],
+    """The stored name reaches core, and a suggested one is queued for review."""
+    account_id = _case_id(case)
+    assert dim_accounts_cases.execute(
+        "SELECT display_name, handle FROM core.dim_accounts WHERE account_id = ?",
+        [account_id],
+    ).fetchone() == (display_name, handle)
+    status = dim_accounts_cases.execute(
+        "SELECT status FROM app.account_name_reviews WHERE account_id = ?",
+        [account_id],
     ).fetchone()
-    assert row is not None, "account missing from core.dim_accounts"
-    assert row[0] == "My Override Name"
-    assert row[1] is True, (
-        f"a settings override should mark display_name_is_user_set TRUE: {row[1]!r}"
-    )
+    assert status == (("pending",) if asks else None)
 
 
 @pytest.mark.slow
-def test_the_terminal_label_omits_the_id_even_when_the_id_is_safe(
+def test_accounts_a_source_calls_the_same_thing_get_numbers(
     dim_accounts_cases: Database,
 ) -> None:
-    """A linked account with nothing to name it is unnamed too, not id-labelled.
-
-    The terminal arm carries no id at all, so it stays safe even if a staging
-    model ever projects a source-native key as ``account_id`` again.
-    """
-    db = dim_accounts_cases
-    canonical_id = _case_id("nameless")
-
-    row = db.execute(
-        "SELECT display_name FROM core.dim_accounts WHERE account_id = ?",
-        [canonical_id],
-    ).fetchone()
-    assert row is not None, "linked account missing from core.dim_accounts"
-    assert canonical_id not in row[0], (
-        f"terminal label should carry no id at all: {row[0]!r}"
-    )
-    # Against the constant, not a literal: this is the only place the SQL
-    # terminal arm and the Python fallback every surface uses are compared
-    # after a real plan, so a drift in either copy has to fail here.
-    assert row[0] == UNNAMED_ACCOUNT_LABEL
-
-
-@pytest.mark.slow
-def test_a_last_four_alone_names_an_account_the_sentinel_would_have_taken(
-    dim_accounts_cases: Database,
-) -> None:
-    """A last four outranks the sentinel: it is the discriminator, and it is safe.
-
-    Every naming arm above the terminal needs an institution or a subtype, so an
-    account carrying only a last four -- a real tabular-import shape -- fell all
-    the way through and was labelled ``Unnamed account`` while the adjacent
-    ``last_four`` column still held the digits. Two such accounts then rendered
-    identically everywhere the name is all the user sees.
-
-    The last four is not the id the terminal arm exists to withhold. It is a
-    masked fragment the confirm flow already prints as evidence and the dim
-    already publishes in its own column, so naming by it discloses nothing new.
-    """
-    db = dim_accounts_cases
-
-    row = db.execute(
-        "SELECT display_name FROM core.dim_accounts WHERE account_id = ?",
-        [_case_id("last_four_only_native")],
-    ).fetchone()
-    assert row is not None, "account missing from core.dim_accounts"
-    assert row[0] == "…4521"
-    assert "9876554521" not in row[0], (
-        f"only the last four may appear, never the number: {row[0]!r}"
-    )
-
-
-@pytest.mark.slow
-def test_a_subtype_with_no_institution_still_keeps_its_last_four(
-    dim_accounts_cases: Database,
-) -> None:
-    """The subtype arm gained a last four for the same reason the top arm has one.
-
-    ``checking`` is a category, not an identity -- every checking account at
-    every institution shares it. Before, an account with no institution stopped
-    at the bare subtype and dropped a last four it had, so the arm that was
-    supposed to name the account instead guaranteed a collision. This mirrors
-    the institution arms, where the with-last-four variant precedes the without.
-    """
-    db = dim_accounts_cases
-
-    row = db.execute(
-        "SELECT display_name FROM core.dim_accounts WHERE account_id = ?",
-        [_case_id("subtype_last_four_native")],
-    ).fetchone()
-    assert row is not None, "account missing from core.dim_accounts"
-    assert row[0] == "checking …4521"
-
-
-@pytest.mark.slow
-def test_two_accounts_sharing_one_label_keep_distinct_names(
-    dim_accounts_cases: Database,
-) -> None:
-    """The account-label arm carries a last four for the reason every arm does.
-
-    The label is the one name a person chose, but choosing it does not make it
-    unique: Plaid sends the institution's own per-account name, and a
-    household's two checking accounts routinely carry one product name. An
-    arm that named both of them that would collide two accounts onto one
-    string — the defect the arm was added to fix — and
-    ``AccountService.resolve_strict`` raises ``AmbiguousAccountError`` on the
-    duplicate, refusing a name reference that resolved before.
-    """
+    """One label on two accounts, and nothing at all to go on for two others."""
     names = [
         str(row[0])
         for row in dim_accounts_cases.execute(
             "SELECT display_name FROM core.dim_accounts "
-            "WHERE account_id IN (?, ?) ORDER BY account_id",
+            "WHERE account_id IN (?, ?) ORDER BY display_name",
             [_case_id("shared_label_a_native"), _case_id("shared_label_b_native")],
         ).fetchall()
     ]
-    assert names == ["HOUSEHOLD CHECKING …1111", "HOUSEHOLD CHECKING …2222"], names
+    assert names == ["HOUSEHOLD CHECKING", "HOUSEHOLD CHECKING 2"]
+    bare = {
+        str(row[0])
+        for row in dim_accounts_cases.execute(
+            "SELECT display_name FROM core.dim_accounts WHERE account_id IN (?, ?)",
+            [_case_id("nameless"), _case_id("last_four_only_native")],
+        ).fetchall()
+    }
+    assert bare == {"Account", "Account 2"}
 
 
 @pytest.mark.slow
-def test_a_label_alone_names_an_account_with_no_number(
+def test_the_naming_step_leaves_named_accounts_alone(
     dim_accounts_cases: Database,
 ) -> None:
-    """The discriminator is appended when there is one, never invented.
-
-    SQL ``||`` yields NULL when any operand is NULL, so the with-last-four arm
-    simply does not fire for an account whose source stated no number, and the
-    bare arm below it names the account by what it does have.
-    """
-    row = dim_accounts_cases.execute(
-        "SELECT display_name, display_name_is_user_set FROM core.dim_accounts "
-        "WHERE account_id = ?",
-        [_case_id("label_no_number_native")],
-    ).fetchone()
-    assert row is not None, "account missing from core.dim_accounts"
-    assert row[0] == "Vacation Fund"
-    # The bare account_label arm is human-authored the same as the
-    # with-last-four arm above it -- AccountResolver's weak name-match signal
-    # requires this to be TRUE for either one.
-    assert row[1] is True, (
-        f"a bare account_label should mark display_name_is_user_set TRUE: {row[1]!r}"
-    )
-
-
-@pytest.mark.slow
-def test_a_non_latin_label_names_the_account_through_real_duckdb(
-    dim_accounts_cases: Database,
-) -> None:
-    r"""The letter test is Unicode-aware in the model, not only in the mirror.
-
-    ``\p{L}`` replaced ``[A-Za-z]`` here after a review round found the ASCII
-    class silently discarding every non-Latin label — the account fell to its
-    institution-derived name and the label a person wrote was dropped. The
-    Python mirror pins that with non-Latin fixtures; this module's own contract
-    is that the two ladders never drift, and until now nothing ran the branch
-    against real DuckDB, whose regex dialect is the reason the class had to
-    change in the first place.
-
-    Discriminating on purpose: with ``[A-Za-z]`` restored, both label arms miss
-    and this account renders "Test Bank savings …1111".
-    """
-    row = dim_accounts_cases.execute(
-        "SELECT display_name FROM core.dim_accounts WHERE account_id = ?",
-        [_case_id("label_non_latin_native")],
-    ).fetchone()
-    assert row is not None, "account missing from core.dim_accounts"
-    assert row[0] == "储蓄账户 …1111"
-
-
-@pytest.mark.slow
-def test_the_unnamed_sentinel_is_never_promoted_as_a_source_label(
-    dim_accounts_cases: Database,
-) -> None:
-    """The one string that means "no name" must not be taken for one.
-
-    ``UNNAMED_ACCOUNT_LABEL`` is this ladder's own terminal arm, and
-    ``is_a_name`` rejects it precisely because it compares equal to itself
-    across unrelated accounts. It reaches ``account_label`` by an ordinary
-    route: ``reports.*`` publish it as ``account_name``, so re-importing a
-    MoneyBin export puts the literal in the Account column. Promoting it would
-    hand ``resolve_strict`` and the merge matcher a name they must then discard,
-    leaving the account unresolvable by what it displays — strictly worse than
-    the institution-derived name it would otherwise have carried.
-    """
-    row = dim_accounts_cases.execute(
-        "SELECT display_name, display_name_is_user_set FROM core.dim_accounts "
-        "WHERE account_id = ?",
-        [_case_id("label_sentinel_native")],
-    ).fetchone()
-    assert row is not None, "account missing from core.dim_accounts"
-    assert row[0] == "Test Bank savings …1111"
-    # The sentinel is excluded from both account_label arms, so this account
-    # falls to a generated-descriptor fallback -- not a human-chosen name.
-    assert row[1] is False, (
-        f"a sentinel-only label should not mark display_name_is_user_set "
-        f"TRUE: {row[1]!r}"
-    )
-
-
-@pytest.mark.slow
-def test_a_masked_tail_in_another_script_takes_no_second_last_four(
-    dim_accounts_cases: Database,
-) -> None:
-    r"""The model's digit guard reads any script's digits, not only ASCII.
-
-    Companion to the non-Latin *letter* case above, and the same drift caught
-    pointing the other way. ``mask_embedded_account_number`` builds its token
-    from whatever ``\d`` matched, and Python's ``\d`` is Unicode, so an
-    Arabic-Indic account number reaches ``account_label`` masked to
-    ``****٦٧٨٩``. ``[0-9]{4}`` saw no digits there and the with-last-four arm
-    fired anyway, joining ``…1111`` onto a residue that already showed four --
-    eight digits of two numbers, the disclosure the guard is there to stop.
-
-    The two sides had to move together and could not move alike: DuckDB's RE2
-    reads ``\d`` as ASCII, so only ``\p{Nd}`` mirrors Python's ``\d`` here.
-    That is what this test runs against real DuckDB to prove.
-    """
-    row = dim_accounts_cases.execute(
-        "SELECT display_name FROM core.dim_accounts WHERE account_id = ?",
-        [_case_id("label_unicode_digits_native")],
-    ).fetchone()
-    assert row is not None, "account missing from core.dim_accounts"
-    assert row[0] == "Primary ****٦٧٨٩ account"
+    """A second run has nothing to do, and an unnamed account shows the placeholder."""
+    db = dim_accounts_cases
+    assert name_unnamed_accounts(db, actor="system") == 0
+    account_id = _case_id("label_no_number_native")
+    db.execute("DELETE FROM app.account_names WHERE account_id = ?", [account_id])
+    assert db.execute(
+        "SELECT display_name, handle FROM core.dim_accounts WHERE account_id = ?",
+        [account_id],
+    ).fetchone() == (UNNAMED_ACCOUNT_LABEL, None)
+    assert name_unnamed_accounts(db, actor="system") == 1

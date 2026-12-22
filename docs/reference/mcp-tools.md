@@ -305,6 +305,7 @@ Accept or reject one account-link proposal.
 | `decision` | one of `accept`, `reject` |  | required |
 | `target_id` | string |  | min length 1; max length 64; required when `decision` is `accept`; forbidden when `decision` is `reject` |
 | `kind` | `account_link` |  | required |
+| `keep_name` | one of `survivor`, `absorbed` | `survivor` |  |
 
 ##### `merchant_link`
 

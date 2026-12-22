@@ -71,16 +71,14 @@ outside. Three rules follow:
   both render verbatim, and `import_cmd.py:812` writes that refusal to
   `logger.error`. Passing through the masker is not what makes a key safe.
 - **That shortfall has exactly three accepted surfaces, and this is the list.**
-  The refusal message above is one. The second is the authored account label:
-  `usable_source_label` asks only that a label hold a letter, so a value the
-  masker declined to touch — `'ACCT-XY9Z'`, `'AB1234C'` — becomes the account's
-  `display_name` in `core.dim_accounts` and reaches every report and MCP
-  response. Accepted, with the bound stated rather than assumed: the masker
-  fires at five digits counted across the run, gaps included, so at most four
-  digits plus the label's own letters can survive it — and four digits is
-  precisely what MoneyBin already prints beside every account as `****1234`.
-  Refusing identifier-shaped labels was the alternative, and it takes
-  `CD-2024` and the rest of the real names that rung exists to surface with it.
+  The refusal message above is one. The second is the account name MoneyBin writes
+  from a source's label: `written_label` drops every word holding four or more
+  digits, so `'ACCT-XY9Z'` can become an account's `display_name` and reach
+  every report and MCP response with at most three digits of anything together —
+  less than the last four MoneyBin already prints beside every account. Refusing
+  identifier-shaped labels outright was the alternative, and it takes `401k` and
+  the rest of the real names a label exists to surface with it. A name a person
+  types is stored as typed.
 
   The third is `currency_integrity`'s duplicate-overlap remediation
   (`doctor_service.py::_run_currency_integrity`), which masks the `account_id`

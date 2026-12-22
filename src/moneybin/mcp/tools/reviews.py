@@ -1669,6 +1669,7 @@ def _preview_identity_decisions(
                 links.merge_facts(
                     absorbed_account_id=item.source_id,
                     survivor_account_id=item.target_id,
+                    keep_name=item.request.keep_name,
                 ),
                 settings_moved=item.settings_moved,
                 settings_kept=item.settings_kept,

@@ -535,6 +535,7 @@ class TestLinksSet:
             "dec001",
             target_account_id="CAND001",
             decided_by="user",
+            keep_name="survivor",
             verify_accept=None,
         )
 
@@ -782,6 +783,7 @@ class TestLinksSet:
             "dec001",
             target_account_id=None,
             decided_by="user",
+            keep_name="survivor",
             verify_accept=None,
         )
 
@@ -1062,7 +1064,7 @@ class TestLinksSet:
         mock_get_db.return_value.__enter__.return_value = MagicMock()
         mock_plan.return_value = _merge_plan(changed=False)
 
-        assert _merge_preview("dec001", "CAND001") is None
+        assert _merge_preview("dec001", "CAND001", "survivor") is None
 
     @patch("moneybin.cli.commands.accounts.links.get_database")
     @patch("moneybin.cli.commands.accounts.links._merge_preview")
@@ -1092,6 +1094,7 @@ class TestLinksSet:
             "dec001",
             target_account_id="CAND001",
             decided_by="user",
+            keep_name="survivor",
             verify_accept=None,
         )
 
