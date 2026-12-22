@@ -86,6 +86,7 @@ from moneybin.repositories.import_log_repo import (
     REVERT_TABLES,
     ImportHistoryPage,
     ImportLogRepo,
+    ImportOutcome,
 )
 from moneybin.repositories.imports_repo import ImportsRepo
 from moneybin.repositories.pdf_formats_repo import PdfFormatsRepo
@@ -331,6 +332,12 @@ class ImportResult:
     replay is surfaced rather than applied silently."""
     import_id: str | None = None
     """UUID of the app.import_log row this import created."""
+    outcome: ImportOutcome | None = None
+    """What the import came to; the same value written to ``app.import_log.outcome``."""
+    row_kind: Literal["transactions", "table_rows"] | None = None
+    """What ``row_count`` counts: transactions, or seeded PDF table rows."""
+    row_count: int = 0
+    """Rows written to ``app.import_log.rows_imported``; ``row_kind`` says what they are."""
     accounts_created: tuple[CreatedAccount, ...] = ()
     """Canonical accounts this import minted; empty when every account was adopted.
 
@@ -2296,11 +2303,15 @@ class ImportService:
             # touches the database — would be counted as a write failure.
             write_failed = isinstance(e, OFXLoadError)
             partial_total = e.rows_loaded.total_rows if write_failed else 0
+            partial_transactions = (
+                e.rows_loaded.transactions_loaded if write_failed else 0
+            )
             self._import_log.finalize_import(
                 import_id,
                 status="failed",
                 rows_total=partial_total,
-                rows_imported=partial_total,
+                rows_imported=partial_transactions,
+                outcome="needs_help",
             )
             OFX_IMPORT_BATCHES.labels(status="failed").inc()
             IMPORT_ERRORS_TOTAL.labels(
@@ -2338,7 +2349,8 @@ class ImportService:
                 import_id,
                 status="failed",
                 rows_total=sum(rows_loaded.values()),
-                rows_imported=sum(rows_loaded.values()),
+                rows_imported=rows_loaded["transactions"],
+                outcome="needs_help",
             )
             OFX_IMPORT_BATCHES.labels(status="failed").inc()
             IMPORT_ERRORS_TOTAL.labels(source_type="ofx", error_type="resolve").inc()
@@ -2356,12 +2368,22 @@ class ImportService:
         # comparability with tabular/Plaid metrics.
         transactions_imported = rows_loaded["transactions"]
 
+        # rows_imported counts transactions, matching ImportResult.row_count;
+        # rows_total keeps the all-table count. Outcome keys on transactions like
+        # tabular and PDF: a file with accounts or balances but none needs help.
+        outcome: ImportOutcome = (
+            "imported" if transactions_imported > 0 else "needs_help"
+        )
         self._import_log.finalize_import(
             import_id,
             status=finalize_status,
             rows_total=total_rows,
-            rows_imported=total_rows,
+            rows_imported=transactions_imported,
+            outcome=outcome,
         )
+        result.outcome = outcome
+        result.row_kind = "transactions"
+        result.row_count = transactions_imported
         OFX_IMPORT_BATCHES.labels(status=finalize_status).inc()
         IMPORT_RECORDS_TOTAL.labels(source_type="ofx").inc(transactions_imported)
         IMPORT_DURATION_SECONDS.labels(source_type="ofx").observe(
@@ -2708,8 +2730,10 @@ class ImportService:
         emit_metrics: bool = True,
         observations: MetricObservations | None = None,
         metric_disposition: ObservationDisposition = "commit",
-    ) -> None:
+    ) -> ImportOutcome:
         """Finalize a tabular import batch and record the TABULAR_IMPORT_BATCHES metric.
+
+        Returns the outcome written to the log row (needs_help when nothing landed).
 
         Moved here from ``TabularExtractor.finalize_import_batch`` (MB-248):
         deciding and recording the batch's terminal status is import-batch
@@ -2733,11 +2757,13 @@ class ImportService:
             observations=observations,
             disposition=metric_disposition,
         )
+        outcome: ImportOutcome = "imported" if rows_imported > 0 else "needs_help"
         self._import_log.finalize_import(
             import_id,
             status=status,
             rows_total=rows_total,
             rows_imported=rows_imported,
+            outcome=outcome,
             rows_rejected=rows_rejected,
             rows_skipped_trailing=rows_skipped_trailing,
             rejection_details=rejection_details,
@@ -2747,6 +2773,7 @@ class ImportService:
             sign_convention=sign_convention,
             balance_validated=balance_validated,
         )
+        return outcome
 
     def prepare_tabular_import(
         self,
@@ -4362,7 +4389,7 @@ class ImportService:
         rows_imported = extractor.load_transactions(transform_result.transactions)
         extractor.load_accounts(account_df)
 
-        self._finalize_tabular_batch(
+        result.outcome = self._finalize_tabular_batch(
             import_id,
             rows_total=len(df),
             rows_imported=rows_imported,
@@ -4401,6 +4428,8 @@ class ImportService:
 
         result.accounts = len(acct_id_to_name)
         result.transactions = rows_imported
+        result.row_kind = "transactions"
+        result.row_count = rows_imported
         result.details = {
             "transactions": rows_imported,
             "accounts": len(acct_id_to_name),
@@ -5473,8 +5502,14 @@ class ImportService:
             account_names=[alias],
             file_sha256=file_sha256,
         )
+        # A text layer exists but no table could be read: help can still resolve it.
+        # A scanned PDF (no text layer) raises before any log row, so none lands here.
         self._import_log.finalize_import(
-            import_id, status="failed", rows_total=0, rows_imported=0
+            import_id,
+            status="failed",
+            rows_total=0,
+            rows_imported=0,
+            outcome="needs_help",
         )
         record_counter(
             PDF_IMPORT_TOTAL,
@@ -5762,7 +5797,7 @@ class ImportService:
                 # unsupported error; reaching here means the document HAS a text
                 # layer but no table structure the seed extractor could parse.
                 raise PDFNoTablesError()
-        except Exception:
+        except Exception as seed_exc:
             try:
                 self._db.execute(
                     f"DELETE FROM {PDF_SEEDS.full_name} WHERE import_id = ?",
@@ -5774,11 +5809,17 @@ class ImportService:
                     f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
             try:
+                # Not a statement and nothing tabular to keep: no help can read it.
                 self._import_log.finalize_import(
                     import_id,
                     status="failed",
                     rows_total=0,
                     rows_imported=0,
+                    outcome=(
+                        "unsupported"
+                        if isinstance(seed_exc, PDFNoTablesError)
+                        else "needs_help"
+                    ),
                 )
             except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
@@ -5799,7 +5840,11 @@ class ImportService:
             status="complete",
             rows_total=extracted,
             rows_imported=inserted,
+            outcome="kept_as_tables",
         )
+        result.outcome = "kept_as_tables"
+        result.row_kind = "table_rows"
+        result.row_count = inserted
         record_counter(
             PDF_IMPORT_TOTAL,
             labels={"outcome": "seed", "rung": "deterministic"},
@@ -5917,7 +5962,11 @@ class ImportService:
         except Exception:
             try:
                 self._import_log.finalize_import(
-                    import_id, status="failed", rows_total=0, rows_imported=0
+                    import_id,
+                    status="failed",
+                    rows_total=0,
+                    rows_imported=0,
+                    outcome="needs_help",
                 )
             except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
@@ -6280,7 +6329,11 @@ class ImportService:
                     )
             try:
                 self._import_log.finalize_import(
-                    import_id, status="failed", rows_total=0, rows_imported=0
+                    import_id,
+                    status="failed",
+                    rows_total=0,
+                    rows_imported=0,
+                    outcome="needs_help",
                 )
             except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
@@ -6464,11 +6517,13 @@ class ImportService:
                     f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
                 )
 
+        pdf_outcome: ImportOutcome = "imported" if rows_inserted > 0 else "needs_help"
         self._import_log.finalize_import(
             import_id,
             status="complete",
             rows_total=transactions_extracted,
             rows_imported=rows_inserted,
+            outcome=pdf_outcome,
         )
         record_counter(
             PDF_IMPORT_TOTAL,
@@ -6477,6 +6532,9 @@ class ImportService:
             observations=observations,
         )
 
+        result.outcome = pdf_outcome
+        result.row_kind = "transactions"
+        result.row_count = rows_inserted
         result.transactions = rows_inserted
         result.accounts = 1
         result.details = {

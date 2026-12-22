@@ -719,7 +719,8 @@ CREATE TABLE app.import_log (
     balance_validated BOOLEAN,                  -- Whether running balance validation passed (NULL if no balance column)
     started_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- When the import batch began
     completed_at TIMESTAMPTZ,                     -- When the import batch finished (NULL if still running or failed)
-    reverted_at TIMESTAMPTZ                       -- When the import was reverted (NULL if not reverted)
+    reverted_at TIMESTAMPTZ,                      -- When the import was reverted (NULL if not reverted)
+    outcome VARCHAR                               -- Added in V083, see smart-import-recovery.md: imported, needs_decision, needs_help, kept_as_tables, unsupported
 );
 ```
 
