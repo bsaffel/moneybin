@@ -458,14 +458,21 @@ def read_tables(
     Feeds a dynamic report's ``semantics.provenance``, which is what the export
     receipt's ``lineage`` carries — the only place a query-time report's read set
     appears, since its manifest ``source`` is ``null``.
+
+    A schema-qualified table that no longer exists is still named: the PDF
+    consent gate reads this list, and a dropped view must not open it.
     """
     tree, snapshot = _tree_and_snapshot(db, query_sql, snapshot)
-    return tuple(
-        sorted({
-            f"{schema}.{table}"
-            for schema, table, _column, _class in read_column_classes(tree, snapshot)
-        })
-    )
+    read = {
+        f"{schema}.{table}"
+        for schema, table, _column, _class in read_column_classes(tree, snapshot)
+    }
+    known = {name.lower() for name in read}
+    for table in tree.find_all(exp.Table):
+        name = f"{table.db}.{table.name}"
+        if table.db and name.lower() not in known:
+            read.add(name)
+    return tuple(sorted(read))
 
 
 def _tree_and_snapshot(

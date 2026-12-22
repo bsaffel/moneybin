@@ -27,13 +27,16 @@ from moneybin.reports._framework.catalog import (
     result_to_payload,
 )
 from moneybin.reports._framework.contract import ReportSpec
+from moneybin.reports._framework.dynamic import DEGRADED_UNREADABLE_ROW
 
 
-def _reads_pdf_rows(spec: ReportSpec) -> bool:
-    """True when a saved report's SQL names a table of rows stored from a PDF."""
-    return any(
-        is_pdf_seed_table(*name.split(".", 1)) for name in spec.semantics.provenance
-    )
+def _may_read_pdf_rows(catalog: ReportCatalog, spec: ReportSpec) -> bool:
+    """True when a report names a PDF table, or its tables cannot be determined."""
+    provenance = spec.semantics.provenance
+    if not provenance:
+        code = catalog.status(spec.report_id).degraded_code
+        return code == DEGRADED_UNREADABLE_ROW
+    return any(is_pdf_seed_table(*name.split(".", 1)) for name in provenance)
 
 
 def _withhold_pdf_columns(
@@ -46,7 +49,7 @@ def _withhold_pdf_columns(
     entries = [
         entry
         for entry in payload.reports
-        if _reads_pdf_rows(catalog.resolve(entry.report_id))
+        if _may_read_pdf_rows(catalog, catalog.resolve(entry.report_id))
     ]
     if not entries or has_pdf_row_consent(db):
         return
@@ -110,7 +113,7 @@ def reports(
     max_rows = session_max if limit is None else min(limit, session_max)
     with get_database(read_only=True) as db:
         catalog = get_report_catalog(db)
-        if _reads_pdf_rows(catalog.resolve(report_id)):
+        if _may_read_pdf_rows(catalog, catalog.resolve(report_id)):
             require_pdf_row_consent(db)
         result = catalog.execute(
             db,
