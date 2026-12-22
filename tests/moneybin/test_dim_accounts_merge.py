@@ -26,6 +26,7 @@ import pytest
 from moneybin.database import Database, sqlmesh_context
 from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL
 from moneybin.services.account_naming_service import name_unnamed_accounts
+from moneybin.services.mutation_context import operation
 from tests.moneybin.db_helpers import link_raw_accounts
 
 pytestmark = pytest.mark.integration
@@ -587,4 +588,9 @@ def test_the_naming_step_leaves_named_accounts_alone(
         "SELECT display_name, handle FROM core.dim_accounts WHERE account_id = ?",
         [account_id],
     ).fetchone() == (UNNAMED_ACCOUNT_LABEL, None)
-    assert name_unnamed_accounts(db, actor="system") == 1
+    with operation() as setting_change:
+        assert name_unnamed_accounts(db, actor="system") == 1
+    # Undoing whatever started the transform must not take the name away.
+    assert db.execute(
+        "SELECT COUNT(*) FROM app.audit_log WHERE operation_id = ?", [setting_change]
+    ).fetchone() == (0,)

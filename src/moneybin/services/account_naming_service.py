@@ -8,11 +8,13 @@ name an undo removed. See docs/specs/account-names.md → "Existing profiles".
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from moneybin.database import Database
 from moneybin.extractors.account_identity import first_account_name
 from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
 from moneybin.repositories.account_names_repo import AccountNamesRepo
+from moneybin.services.mutation_context import operation
 from moneybin.tables import ACCOUNT_LINKS, ACCOUNT_NAMES, INT_ACCOUNTS_MERGED
 
 logger = logging.getLogger(__name__)
@@ -45,6 +47,15 @@ def name_unnamed_accounts(db: Database, *, actor: str) -> int:
     ).fetchall()
     if not rows:
         return 0
+    # Its own operation: a settings change or an undo can start the transform that
+    # leads here, and reversing that must not take these names away.
+    with operation():
+        _assign_names(db, rows, actor=actor)
+    logger.info(f"Named {len(rows)} account(s) that had no stored name")
+    return len(rows)
+
+
+def _assign_names(db: Database, rows: list[tuple[Any, ...]], *, actor: str) -> None:
     names = AccountNamesRepo(db)
     reviews = AccountNameReviewsRepo(db)
     db.begin()
@@ -67,5 +78,3 @@ def name_unnamed_accounts(db: Database, *, actor: str) -> int:
         db.rollback()
         raise
     reviews.refresh_pending_gauge()
-    logger.info(f"Named {len(rows)} account(s) that had no stored name")
-    return len(rows)

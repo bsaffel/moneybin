@@ -132,8 +132,12 @@ def test_cleared_account_currency_advances_transaction_freshness(
     _insert_dim_account_inputs(db, account_id="a_cleared")
     db.execute(
         """
-        INSERT INTO app.account_settings (account_id, currency_code, updated_at)
-        VALUES ('a_cleared', NULL, '2099-01-01 09:00:00'::TIMESTAMP)
+        INSERT INTO app.account_settings (
+            account_id, currency_code, currency_code_changed_at, updated_at
+        ) VALUES (
+            'a_cleared', NULL, '2099-01-01 09:00:00'::TIMESTAMP,
+            '2099-01-01 09:00:00'::TIMESTAMP
+        )
         """
     )
     _insert_ofx_transaction(
