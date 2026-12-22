@@ -1663,22 +1663,28 @@ def _preview_identity_decisions(
             if item.changed and item.request.decision == "accept"
         ]
         links = AccountLinksService(db, actor="mcp")
-        merges = tuple(
-            # The plan, not a fresh read: it sequenced settings across the batch.
-            replace(
+        merges: list[AccountMergeFacts] = []
+        # Two merges can share a survivor, so each starts from the name the one
+        # before it leaves behind.
+        names: dict[str, str] = {}
+        for item in accepts:
+            if item.request.kind != "account_link":
+                continue
+            merge = replace(
                 links.merge_facts(
                     absorbed_account_id=item.source_id,
                     survivor_account_id=item.target_id,
                     keep_name=item.request.keep_name,
                 ),
+                # The plan, not a fresh read: it sequenced settings already.
                 settings_moved=item.settings_moved,
                 settings_kept=item.settings_kept,
+                survivor_name=names.get(item.target_id),
             )
-            for item in accepts
-            if item.request.kind == "account_link"
-        )
+            names[item.target_id] = merge.names[0]
+            merges.append(merge)
         kinds = tuple(sorted({item.request.kind for item in accepts}))
-    return _IdentityPreview(plan=plan, merges=merges, kinds=kinds)
+    return _IdentityPreview(plan=plan, merges=tuple(merges), kinds=kinds)
 
 
 def _identity_remainder_note(plan: IdentityDecisionPlan) -> str | None:

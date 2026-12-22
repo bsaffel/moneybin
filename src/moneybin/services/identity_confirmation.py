@@ -156,6 +156,18 @@ class AccountMergeFacts:
     settings_kept: tuple[str, ...] = ()
     #: Whose current name the merged account goes by.
     keep_name: Literal["survivor", "absorbed"] = "survivor"
+    #: The survivor's name by the time this merge runs, when an earlier merge in
+    #: the same batch changes it. ``None`` means the name it has now.
+    survivor_name: str | None = None
+
+    @property
+    def names(self) -> tuple[str, str]:
+        """The merged account's name, then the one that becomes a former name."""
+        absorbed = self.absorbed.display_name
+        survivor = self.survivor_name or self.survivor.display_name
+        if absorbed and (self.keep_name == "absorbed" or not survivor):
+            return absorbed, survivor
+        return survivor, absorbed
 
 
 #: This sentence is read by a human in the CLI and by an agent over MCP, so a
@@ -355,12 +367,9 @@ _OTHER_NAME_COMMANDS = {
 
 def _name_line(merge: AccountMergeFacts, surface: str) -> str | None:
     """Say which of the two names the merged account goes by."""
-    absorbed, survivor = merge.absorbed.display_name, merge.survivor.display_name
-    if not (absorbed and survivor):
+    kept, former = merge.names
+    if not (kept and former) or kept == former:
         return None
-    kept, former = (
-        (absorbed, survivor) if merge.keep_name == "absorbed" else (survivor, absorbed)
-    )
     return (
         f"The merged account is called “{kept}”. “{former}” becomes a former name "
         f"of it. To keep “{former}” instead, {_OTHER_NAME_COMMANDS[surface]}."
