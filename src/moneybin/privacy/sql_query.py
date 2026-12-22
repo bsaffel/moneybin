@@ -573,6 +573,28 @@ def _withhold_pdf_columns(
             record["column_types"] = []
 
 
+def _release_pdf_text(
+    col_classes: dict[str, DataClass], pdf_row_gate: Callable[[], None]
+) -> dict[str, DataClass]:
+    """Read saved PDF layout text as a description once the PDF gate passes.
+
+    A refusal leaves the columns masked and the rest of the row readable. A value
+    mixed with another CRITICAL class is already UNRESOLVED and stays masked.
+    """
+    if DataClass.PDF_STATEMENT_TEXT not in col_classes.values():
+        return col_classes
+    try:
+        pdf_row_gate()
+    except UserError:
+        return col_classes
+    return {
+        column: DataClass.DESCRIPTION
+        if data_class is DataClass.PDF_STATEMENT_TEXT
+        else data_class
+        for column, data_class in col_classes.items()
+    }
+
+
 def execute_sql_query(
     db: Database,
     query: str,
@@ -591,8 +613,10 @@ def execute_sql_query(
         db: An open (read-only) database connection.
         query: The SQL query to execute.
         max_rows: Row cap; one extra row is fetched to detect truncation.
-        pdf_row_gate: Called when the query names a ``raw.pdf_*`` table; raises
-            to refuse it. Refuses by default, so a new surface has to choose.
+        pdf_row_gate: Raises to refuse PDF content. Called when the query names a
+            ``raw.pdf_*`` table, which it then refuses, and when a result column
+            holds saved PDF layout text, which then stays masked. Refuses by
+            default, so a new surface has to choose.
 
     Raises:
         UserError: On a rejected, unparseable, out-of-scope, unknown-table, or
@@ -741,7 +765,9 @@ def execute_sql_query(
         ) from e
 
     records = [dict(zip(columns, row, strict=False)) for row in rows]
-    col_classes = classes_by_result_column(columns, output_classes, query)
+    col_classes = _release_pdf_text(
+        classes_by_result_column(columns, output_classes, query), pdf_row_gate
+    )
     redacted = redact_records(records, col_classes, consent=None)
 
     return SqlQueryResult(

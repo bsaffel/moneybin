@@ -14,6 +14,7 @@ from moneybin.mcp.resources import resource_schema
 from moneybin.mcp.tools.reports import reports
 from moneybin.mcp.tools.sql import sql_query, sql_schema
 from moneybin.privacy.disclosure import host_from_client_info
+from moneybin.privacy.sql_query import allow_pdf_rows, execute_sql_query
 from moneybin.services.consent_service import ConsentService
 from moneybin.services.user_reports_service import UserReportsService
 from tests.moneybin.pdf_disclosure_helpers import mcp_host_ctx, use_mcp_host
@@ -128,6 +129,89 @@ def test_a_saved_report_over_pdf_rows_needs_the_same_consent(
 
     _grant()
     assert expected in json.dumps(_run_report(report_id)["data"])
+
+
+_LAYOUT_SQL = "SELECT name, layout_fingerprint, extraction_recipe FROM app.pdf_formats"
+_FINGERPRINT = '{"headers": ["Account 987654321"]}'
+_RECIPE = '{"start_anchor": "Account 987654321 activity"}'
+
+
+def _save_layout() -> None:
+    with get_database(read_only=False) as db:
+        db.execute(
+            """
+            INSERT INTO app.pdf_formats
+                (name, institution_name, document_kind, layout_fingerprint,
+                 front_end, extraction_recipe, routing, number_format, source)
+            VALUES ('example_format', 'Example Bank', 'statement', ?,
+                    'pdfplumber', ?, 'transactions', 'us', 'detected')
+            """,
+            [_FINGERPRINT, _RECIPE],
+        )
+
+
+def test_saved_layout_text_is_masked_without_consent() -> None:
+    _save_layout()
+
+    body = _query(_LAYOUT_SQL)
+
+    assert body["data"] == [
+        {
+            "name": "example_format",
+            "layout_fingerprint": "*****",
+            "extraction_recipe": "*****",
+        }
+    ]
+    assert body["summary"]["sensitivity"] == "critical"
+
+
+def test_saved_layout_text_is_returned_as_stored_under_consent() -> None:
+    _save_layout()
+    _grant()
+
+    body = _query(_LAYOUT_SQL)
+
+    assert body["data"] == [
+        {
+            "name": "example_format",
+            "layout_fingerprint": _FINGERPRINT,
+            "extraction_recipe": _RECIPE,
+        }
+    ]
+    assert body["summary"]["sensitivity"] == "medium"
+
+
+def test_the_cli_reads_saved_layout_text() -> None:
+    _save_layout()
+
+    with get_database(read_only=True) as db:
+        result = execute_sql_query(
+            db, _LAYOUT_SQL, max_rows=10, pdf_row_gate=allow_pdf_rows
+        )
+
+    assert result.records[0]["extraction_recipe"] == _RECIPE
+
+
+def test_consent_does_not_unmask_layout_text_mixed_with_an_account_number() -> None:
+    _save_layout()
+    _grant()
+    with get_database(read_only=False) as db:
+        db.execute(
+            """
+            INSERT INTO app.account_links
+                (link_id, account_id, ref_kind, ref_value, source_type,
+                 source_origin, status, decided_by, decided_at)
+            VALUES ('l1', 'a1', 'full_number', '123456789012', 'csv', 'example',
+                    'accepted', 'user', now())
+            """
+        )
+
+    body = _query(
+        "SELECT ref_value || extraction_recipe::VARCHAR AS mixed "
+        "FROM app.account_links, app.pdf_formats"
+    )
+
+    assert body["data"] == [{"mixed": "*****"}]
 
 
 _HEADER = "Smith Family Holdings"

@@ -33,11 +33,12 @@ def file_names(pending: Sequence[AIAssistanceRequired]) -> list[str]:
 
 
 def stored_rows_text(host: AIHost) -> str:
-    """What a remembered consent also opens: rows already stored from PDFs."""
+    """What a remembered consent also opens: PDF content already stored."""
     return (
         f"It also lets {display_label(host)} read the rows MoneyBin stored from "
         "your PDFs (the raw.pdf_ tables) through SQL queries and saved reports, "
-        "with nothing redacted, account numbers included."
+        "with nothing redacted, account numbers included, and the statement "
+        "headers and lines kept in saved PDF layouts (app.pdf_formats)."
     )
 
 

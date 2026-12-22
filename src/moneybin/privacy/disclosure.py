@@ -8,8 +8,9 @@ from dataclasses import dataclass
 from typing import Literal
 
 # "2": a remembered consent also opens rows already stored from PDFs, unredacted.
-# A grant made under "1" never said so, so it no longer matches.
-REDACTION_POLICY_VERSION = "2"
+# "3": it also opens the statement text kept in saved PDF layouts.
+# A grant made under an earlier version never said so, so it no longer matches.
+REDACTION_POLICY_VERSION = "3"
 
 Transport = Literal["stdio", "http", "cli"]
 

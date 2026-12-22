@@ -77,6 +77,10 @@ class DataClass(StrEnum):
     # explicitly would defeat the completeness tests that exist to catch that
     # gap. Origin: match_signals (issue #451).
     COMPOSITE_IDENTIFIER = "composite_identifier"
+    # Verbatim statement text in a saved PDF layout (table headers, anchor
+    # lines). Masked whole like COMPOSITE_IDENTIFIER; ``execute_sql_query``
+    # alone relabels it DESCRIPTION once its PDF consent gate passes.
+    PDF_STATEMENT_TEXT = "pdf_statement_text"
     # Not a classification — the absence of one. Assigned by the fail-closed
     # paths in ``sql_lineage`` / ``sql_query`` when a column reaches the user
     # WITHOUT lineage having positively established what it holds (an
@@ -125,6 +129,7 @@ _TIER_BY_CLASS: dict[DataClass, Tier] = {
     DataClass.RECORD_ID: Tier.LOW,
     DataClass.TIMESTAMP_OBSERVABILITY: Tier.LOW,
     DataClass.COMPOSITE_IDENTIFIER: Tier.CRITICAL,
+    DataClass.PDF_STATEMENT_TEXT: Tier.CRITICAL,
     DataClass.UNRESOLVED: Tier.CRITICAL,
     DataClass.INTERNAL: Tier.LOW,
 }
@@ -450,12 +455,10 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "import_id": DataClass.RECORD_ID,
         "number_format": DataClass.TXN_TYPE,
         "outcome": DataClass.TXN_TYPE,
-        "rejection_details": (
-            # JSON [{row_number, reason}]. transforms.py quotes the unparseable
-            # date or amount cell verbatim in `reason`, and a misaligned or
-            # footer row can put an account number in that cell.
-            DataClass.COMPOSITE_IDENTIFIER
-        ),
+        # JSON [{row_number, reason}]; `reason` quotes a date or amount cell of a
+        # tabular file verbatim, so a misaligned row can carry other cell text.
+        # Readable by decision (MB-350). PDF imports never write it.
+        "rejection_details": DataClass.DESCRIPTION,
         "reverted_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "rows_imported": DataClass.AGGREGATE,
         "rows_rejected": DataClass.AGGREGATE,
@@ -805,16 +808,14 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "created_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "date_format": DataClass.TXN_TYPE,
         "document_kind": DataClass.TXN_TYPE,
-        # `row_region.start_anchor` is a whole statement line and can carry an
-        # account number; bridge-authored patterns are unconstrained text.
-        "extraction_recipe": DataClass.COMPOSITE_IDENTIFIER,
+        # `row_region.start_anchor` is a whole statement line.
+        "extraction_recipe": DataClass.PDF_STATEMENT_TEXT,
         "field_mapping": DataClass.DESCRIPTION,
         "front_end": DataClass.TXN_TYPE,
         "institution_name": DataClass.INSTITUTION,
         "last_used_at": DataClass.TIMESTAMP_OBSERVABILITY,
-        # `headers` are raw table cells; an account-summary grid puts the
-        # account number there. Previews redact the same value before release.
-        "layout_fingerprint": DataClass.COMPOSITE_IDENTIFIER,
+        # `headers` are raw table cells.
+        "layout_fingerprint": DataClass.PDF_STATEMENT_TEXT,
         "name": DataClass.RECORD_ID,
         "number_format": DataClass.TXN_TYPE,
         "routing": DataClass.TXN_TYPE,
