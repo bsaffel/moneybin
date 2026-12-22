@@ -786,8 +786,8 @@ _BEYOND_NOTE = (
     "ingest (raw) and staging (prep) — use them only when the curated tables "
     "cannot answer the question, and note they carry 71 column declarations "
     "with every other value returned as stored, and that raw.pdf_* rows need "
-    "the person's remembered PDF consent. Provenance (meta) and seed data (seeds) are not "
-    "readable through this surface."
+    "the person's remembered PDF consent. Provenance (meta) and seed data "
+    "(seeds) are not readable through this surface."
 )
 # `SHOW ALL TABLES`, not a `duckdb_tables()` / `duckdb_views()` query. This
 # string is served only on the agent path, so it has to run through

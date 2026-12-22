@@ -404,7 +404,12 @@ it.
 A view's column names come from the document's headers, so they need the same
 grant. Without it, `DESCRIBE` on a PDF table is refused, and `SHOW ALL TABLES`,
 `sql_schema` and the `moneybin://schema` resource list the PDF views by name with
-no columns.
+no columns. The `reports` catalog lists a saved report that reads a PDF table the
+same way.
+
+A saved report's stored definition is the person's own text and is not gated:
+its SQL and column map in `app.user_reports`, and their copies in the audit log,
+can name a PDF column.
 
 ### 6. Vendor terms summary
 

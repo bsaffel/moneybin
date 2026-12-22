@@ -140,6 +140,7 @@ def _pdf_listings() -> dict[str, str]:
         "schema_table": asyncio.run(sql_schema(table="raw.pdf_statement")).to_json(),
         "schema_full": asyncio.run(sql_schema(table="*")).to_json(),
         "resource": resource_schema(),
+        "report_catalog": asyncio.run(reports()).to_json(),
     }
 
 
@@ -155,6 +156,8 @@ def test_pdf_column_names_need_the_same_consent_in_every_listing() -> None:
             VALUES ('imp1', 'doc.pdf', 'pdf', 'statement', '[]', 'complete')
             """
         )
+
+    _save_report("SELECT * FROM raw.pdf_statement")
 
     for path, text in _pdf_listings().items():
         assert "pdf_statement" in text, path
