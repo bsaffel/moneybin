@@ -267,10 +267,15 @@ class TestMasked:
         }
         return AuditEvent(**(values | overrides))
 
-    def test_amounts_and_opaque_values_survive(self) -> None:
-        image = {"monthly_amount": "123456789.00", "category": "Dining", "note": None}
-        masked = self._event(after_value=image).masked()
+    def test_values_are_never_inspected(self) -> None:
+        image = {
+            "monthly_amount": "123456789.00",
+            "note": f"paid {SETTINGS_KEY} to {SOURCE_NATIVE}",
+            "category_id": DIGIT_ID,
+        }
+        masked = self._event(after_value=image, context_json=image).masked()
         assert masked.after_value == image
+        assert masked.context_json == image
 
     def test_stored_event_is_not_mutated(self) -> None:
         image = {"ref_value": SOURCE_NATIVE}
@@ -294,158 +299,57 @@ class TestMasked:
         ).masked()
         assert masked.context_json == {"nested": [{"routing_number": "*****"}]}
 
-    def test_account_key_in_id_and_recorded_id_columns_is_floored(self) -> None:
-        masked = self._event(
-            target_table="account_settings",
-            target_id=SETTINGS_KEY,
-            after_value={"account_id": SETTINGS_KEY},
-            context_json={"source": f"account {SETTINGS_KEY}"},
-        ).masked()
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "account_id",
+            "account_id_b",
+            "account_id_source",
+            "candidate_account_id",
+            "source_account_key",
+        ],
+    )
+    def test_named_account_keys_mask_in_images_and_context(self, key: str) -> None:
+        payload = {key: SETTINGS_KEY, "nested": [{key: SETTINGS_KEY}]}
+        masked = self._event(after_value=payload, context_json=payload).masked()
         _assert_masked(repr(masked))
-        assert masked.target_id == "****...2109"
+        expected = {key: "****2109", "nested": [{key: "****2109"}]}
+        assert masked.after_value == expected
+        assert masked.context_json == expected
 
-    def test_minted_ids_in_images_and_context_survive(self) -> None:
-        image = {"note_id": DIGIT_ID, "transaction_id": "ab1234567890cdef"}
-        context = {
-            "destination_id": DIGIT_ID,
-            "new_membership_ids": [DIGIT_ID],
-            "new_resolution_ids": [DIGIT_ID],
-            "prior_membership_ids": [DIGIT_ID],
-            "prior_resolution_ids": [DIGIT_ID],
-            "sample_ids": [DIGIT_ID],
-            "supersedes_decision_ids": [DIGIT_ID],
-            "file_sha256": "12345678" * 8,
-        }
-        masked = self._event(
-            target_table="transaction_notes",
-            target_id=DIGIT_ID,
-            after_value=image,
-            context_json=context,
-        ).masked()
-        assert masked.target_id == DIGIT_ID
-        assert masked.after_value == image
-        assert masked.context_json == context
+    @pytest.mark.parametrize(
+        ("table", "target_id"),
+        [
+            ("account_settings", SETTINGS_KEY),
+            ("balance_assertions", f"{SETTINGS_KEY}|2026-01-02"),
+        ],
+    )
+    def test_account_keyed_target_id_masks(self, table: str, target_id: str) -> None:
+        masked = self._event(target_table=table, target_id=target_id).masked()
+        assert masked.target_id == f"****{target_id[-4:]}"
 
     @pytest.mark.parametrize(
         ("schema", "table"),
         [
+            ("app", "transaction_notes"),
             ("export", "run"),
-            ("raw", "manual_transactions"),
-            ("raw", "manual_investment_transactions"),
+            ("raw", "pdf_seeds"),
+            (None, None),
         ],
     )
-    def test_minted_targets_outside_app_survive(self, schema: str, table: str) -> None:
+    def test_non_account_target_id_stays_readable(
+        self, schema: str | None, table: str | None
+    ) -> None:
         masked = self._event(
             target_schema=schema, target_table=table, target_id=DIGIT_ID
         ).masked()
         assert masked.target_id == DIGIT_ID
 
-    def test_exchange_rate_digits_survive(self) -> None:
-        image = {"rate": "1.0912345678"}
-        masked = self._event(
-            target_table="exchange_rate_overrides", after_value=image
-        ).masked()
-        assert masked.after_value == image
-
-    @pytest.mark.parametrize(
-        ("schema", "table", "target_id"),
-        [
-            ("app", "account_settings", SETTINGS_KEY),
-            ("app", "balance_assertions", f"{SETTINGS_KEY}|2026-01-02"),
-            ("raw", "pdf_seeds", f"/statements/{SETTINGS_KEY}.pdf"),
-            (None, None, SETTINGS_KEY),
-        ],
-    )
-    def test_account_bearing_and_unknown_targets_stay_floored(
-        self, schema: str | None, table: str | None, target_id: str
-    ) -> None:
-        masked = self._event(
-            target_schema=schema, target_table=table, target_id=target_id
-        ).masked()
-        _assert_masked(repr(masked))
-
-    def test_account_and_source_columns_stay_floored(self) -> None:
-        masked = self._event(
-            target_table="match_decisions",
-            after_value={
-                "match_id": DIGIT_ID,
-                "account_id_b": SETTINGS_KEY,
-                "source_transaction_id_a": f"{SETTINGS_KEY}-1",
-            },
-            context_json={
-                "candidate_account_id": SETTINGS_KEY,
-                "source_transaction_id": SETTINGS_KEY,
-                "unknown_id": SETTINGS_KEY,
-                "from_source_transaction_id": SETTINGS_KEY,
-                "target_id": SETTINGS_KEY,
-            },
-        ).masked()
-        _assert_masked(repr(masked))
-        assert masked.after_value is not None
-        assert masked.after_value["match_id"] == DIGIT_ID
-
-    def test_id_like_names_without_an_id_declaration_stay_floored(self) -> None:
-        """Statement text and unlisted context keys cannot pass on their name."""
-        masked = self._event(
-            target_table="pdf_formats",
-            after_value={"layout_fingerprint": f"header {SETTINGS_KEY}"},
-            context_json={
-                "provider_transaction_id": SETTINGS_KEY,
-                "provider_link_ids": [SETTINGS_KEY],
-            },
-        ).masked()
-        _assert_masked(repr(masked))
-
-    def test_category_override_id_survives(self) -> None:
-        image = {"category_id": DIGIT_ID}
-        masked = self._event(
-            target_table="category_overrides", after_value=image
-        ).masked()
-        assert masked.after_value == image
-
-    def test_nested_lot_selection_quantities_survive(self) -> None:
-        """The shape ``lot_selections_repo._selections_payload`` records."""
-        image = {
-            "investment_transaction_id": "txn_canary",
-            "selections": [{"lot_id": DIGIT_ID, "quantity": "1.0000000000"}],
-        }
-        masked = self._event(
-            target_table="lot_selections", before_value=image, after_value=image
-        ).masked()
-        assert masked.before_value == image
-        assert masked.after_value == image
-
-    def test_nested_investment_legs_keep_amounts_and_mask_accounts(self) -> None:
-        leg = {"account_id": SETTINGS_KEY, "quantity": "41.5000000000"}
-        masked = self._event(
-            target_table="investment_match_decisions", after_value={"legs": [leg]}
-        ).masked()
-        assert masked.after_value == {
-            "legs": [{"account_id": "****...2109", "quantity": "41.5000000000"}]
-        }
-
-    @pytest.mark.parametrize("serialize", [False, True])
-    def test_amount_class_does_not_pass_a_nested_snapshot(
-        self, serialize: bool
-    ) -> None:
-        """An amount column can hold nested values, which the class does not pass."""
-        snapshot: Any = {
-            "accounts": [
-                {
-                    "source_account_key": SOURCE_NATIVE,
-                    "label": f"Savings {SETTINGS_KEY}",
-                    "balance": "123456789.00",
-                }
-            ]
-        }
-        masked = self._event(
-            after_value={
-                "monthly_amount": json.dumps(snapshot) if serialize else snapshot
-            },
-        ).masked()
-        _assert_masked(repr(masked))
-        if not serialize:
-            assert "123456789.00" in repr(masked)
+    def test_unlisted_keys_pass_even_when_account_shaped(self) -> None:
+        payload = {"source_transaction_id": SETTINGS_KEY, "target_id": SETTINGS_KEY}
+        masked = self._event(after_value=payload, context_json=payload).masked()
+        assert masked.after_value == payload
+        assert masked.context_json == payload
 
     @pytest.mark.parametrize("serialize", [False, True])
     @pytest.mark.parametrize(
@@ -458,16 +362,10 @@ class TestMasked:
     def test_composite_json_columns_mask_whole(
         self, table: str, column: str, serialize: bool
     ) -> None:
-        """A dashed key passes the digit-run floor, so only the class masks it."""
+        """A declared COMPOSITE column masks by its key, whatever it holds."""
         document = {"accounts": [{"source_account_key": "1234-5678-9012"}]}
         masked = self._event(
             target_table=table,
             after_value={column: json.dumps(document) if serialize else document},
         ).masked()
         assert masked.after_value == {column: "*****"}
-
-    def test_text_in_an_amount_column_stays_floored(self) -> None:
-        masked = self._event(
-            after_value={"monthly_amount": f"see {SETTINGS_KEY}"}
-        ).masked()
-        _assert_masked(repr(masked))
