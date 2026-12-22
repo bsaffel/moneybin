@@ -366,7 +366,7 @@ def rules_create(
             # `data.conflicts` reports the refusals either way.
             #
             # The notes go out first: the refusal below names no rule — a rule
-            # name is its author's text and this message reaches the logger —
+            # name is its author's text —
             # so they carry the conflict id the resolve command needs.
             _warn_rule_create_rows(result, carry=carry)
             raise UserError(

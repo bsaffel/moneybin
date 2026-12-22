@@ -557,11 +557,10 @@ everywhere else.
   than merely represented.
 - **A refusal names the problem; `details` names the author's text.** Report
   names, output aliases, and parameter names are all user-authored, and
-  `amazon_spend` is as plausible a merchant name as a filter one — which a log must not hold. In text mode `handle_cli_errors`
-  writes a `UserError`'s `message` and `hint` through `logger.error`, so both
-  persist; `details` reaches the caller and the JSON envelope and no durable log.
-  Every refusal on this path therefore keeps the message generic and carries the
-  names in `details` — the terminal still shows them, the log file never does.
+  `amazon_spend` is as plausible a merchant name as a filter one. The CLI prints
+  a `UserError`'s message and logs only its type and code, but a message still
+  travels further than the terminal, so every refusal on this path keeps it
+  generic and carries the names in `details`.
   Three refusals apply this rule (a reclassify's column alias, a parameter
   carrying a sensitive default, a name declared twice); a fourth that interpolates
   an author's string into `message` is a regression, not a new judgment call.

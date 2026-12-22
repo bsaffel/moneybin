@@ -367,7 +367,7 @@ class AccountNotFoundError(UserError):
         """Store the failed query and the (capped) candidate list."""
         shown = candidates[:_RESOLVE_STRICT_CANDIDATE_CAP]
         # Name the placeholder rather than the id for an account that has no
-        # name. This message reaches the durable CLI log, and in a profile
+        # name. This message reaches the AI host over MCP, and in a profile
         # not refreshed since staging began requiring a link, an unlinked account
         # still carries its source-native key as its id -- on OFX a real <ACCTID>. The listing this error's hint points at prints the id, which
         # is where a caller who needs one should get it.

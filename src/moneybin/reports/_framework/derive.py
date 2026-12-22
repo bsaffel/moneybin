@@ -579,11 +579,8 @@ def _refuse_sensitive_defaults(
         if not is_safe_to_publish_verbatim(data_class):
             # The name is withheld from the message and carried in `details`
             # instead. A parameter name is the author's own text — `amazon_spend`
-            # is as plausible a merchant name as a filter one — and in text mode
-            # `handle_cli_errors` writes `message` and `hint` through
-            # `logger.error`, which persists them to disk. `details` reaches the
-            # JSON envelope and the caller, neither of which is a durable log.
-            # Same rule as the reclassify log, which withholds the column for
+            # is as plausible a merchant name as a filter one — and a message
+            # travels further than the caller. Same rule as the reclassify log, which withholds the column for
             # the same reason.
             raise UserError(
                 f"A parameter classifying as {data_class.value} "
@@ -614,9 +611,7 @@ def _refuse_duplicate_parameters(params: Sequence[ParamSpec]) -> None:
     if repeated:
         # Names withheld from the message and carried in `details`, the same split
         # `_refuse_sensitive_defaults` makes below and for the same reason: a
-        # declaration name is the author's own text, `handle_cli_errors` writes
-        # `message` and `hint` through `logger.error`. `details`
-        # reaches the caller and the JSON envelope, neither a durable log.
+        # declaration name is the author's own text.
         raise UserError(
             "A parameter name is declared more than once.",
             code=error_codes.REPORT_PARAMETER_DUPLICATE,
@@ -696,9 +691,7 @@ def _describe_result_columns(
             f"{type(e).__name__} (sql sha256={sql_digest(query_sql)})"
         )
         # The declarations move to `details` for the same reason the warning above
-        # logs only a digest: this message reaches `logger.error` through
-        # `handle_cli_errors`, and a parameter name is author-chosen text
-        # that does not belong in a log. The type is usually the culprit here, so it
+        # logs only a digest: a parameter name is author-chosen text. The type is usually the culprit here, so it
         # travels with the name rather than being dropped.
         raise UserError(
             "Could not resolve the report's result columns. Every column must "

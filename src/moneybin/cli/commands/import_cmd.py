@@ -128,12 +128,9 @@ def _parse_kv(
     if not values:
         return None
     result: dict[str, str] = {}
-    # Masked before logging, on both refusals: --account-binding and
-    # --account-meta accept a raw source key, which on OFX is the institution's
-    # <ACCTID>, and logger.error persists it to a file that outlives the session
-    # (.claude/rules/security.md). Harmless for --override, whose keys are field
-    # names with no digit run to find. Same mask the service-layer refusals use,
-    # so a key is never disclosed to two different depths.
+    # Echoed, never logged: --account-binding and --account-meta accept a raw
+    # source key, which on OFX is the institution's <ACCTID>. The key is masked
+    # as well, to the same depth as the service-layer refusals.
     from moneybin.extractors.account_identity import (
         mask_embedded_account_number,
     )
@@ -141,20 +138,22 @@ def _parse_kv(
     for raw in values:
         if "=" not in raw:
             masked = mask_embedded_account_number(raw)
-            logger.error(
+            typer.echo(
                 format_cli_failure(
                     f"Invalid {flag} format (expected {fmt}): {masked!r}"
-                )
+                ),
+                err=True,
             )
             raise typer.Exit(1)
         key, _, value = raw.partition("=")
         key, value = key.strip(), value.strip()
         if key in result and result[key] != value:
-            logger.error(
+            typer.echo(
                 format_cli_failure(
                     f"{flag} {mask_embedded_account_number(key)!r} was given twice "
                     f"with different values ({result[key]!r} and {value!r}). Send one."
-                )
+                ),
+                err=True,
             )
             raise typer.Exit(1)
         result[key] = value
@@ -180,11 +179,12 @@ def _parse_account_metadata(
     result: dict[str, dict[str, str]] = {}
     for raw in meta:
         if ":" not in raw or "=" not in raw.split(":", 1)[1]:
-            logger.error(
+            typer.echo(
                 format_cli_failure(
                     "Invalid --account-meta format "
                     f"(expected source_key:field=value): {raw!r}"
-                )
+                ),
+                err=True,
             )
             raise typer.Exit(1)
         key, _, field_value = raw.partition(":")
@@ -3318,7 +3318,9 @@ def _complete_import_confirmation(
             msg = format_cli_failure(f"Confirmation failed: {outcome.reason}") + (
                 f" — {outcome.error_message}" if outcome.error_message else ""
             )
-            logger.error(msg)
+            # Echoed: the error text can quote the file.
+            logger.info(f"Import confirmation failed: {outcome.reason}")
+            typer.echo(msg, err=True)
             if _can_preview(outcome):
                 preview_args_str = (
                     read_options.cli_fragment()

@@ -188,7 +188,6 @@ class TestImportSignShapeValidation:
         db: Database,
         mocker: Any,
         tmp_path: Path,
-        caplog: LogCaptureFixture,
     ) -> None:
         """``import files --sign`` fails before creating an import batch."""
         csv_file = tmp_path / "single.csv"
@@ -223,8 +222,8 @@ class TestImportSignShapeValidation:
         )
 
         assert result.exit_code == 1
-        assert "single amount column" in caplog.text
-        assert "--sign negative_is_expense" in caplog.text
+        assert "single amount column" in result.output
+        assert "--sign negative_is_expense" in result.output
         log_rows = db.execute("SELECT COUNT(*) FROM app.import_log").fetchone()
         assert log_rows is not None and log_rows[0] == 0
 
@@ -233,7 +232,6 @@ class TestImportSignShapeValidation:
         db: Database,
         mocker: Any,
         tmp_path: Path,
-        caplog: LogCaptureFixture,
     ) -> None:
         """``import confirm --sign`` shares the pre-batch shape boundary."""
         csv_file = tmp_path / "split.csv"
@@ -268,8 +266,8 @@ class TestImportSignShapeValidation:
         )
 
         assert result.exit_code == 1
-        assert "debit/credit pair" in caplog.text
-        assert "--sign split_debit_credit" in caplog.text
+        assert "debit/credit pair" in result.output
+        assert "--sign split_debit_credit" in result.output
         log_rows = db.execute("SELECT COUNT(*) FROM app.import_log").fetchone()
         assert log_rows is not None and log_rows[0] == 0
 
@@ -1314,34 +1312,18 @@ class TestPreview:
         # `%m/%d/%Y`, so judging it early reported the opposite verdict.
         assert "does not read the mapped column" not in line, line
 
-    def test_permission_error_is_classified_not_raw(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_permission_error_is_classified_not_raw(self, tmp_path: Path) -> None:
         """Preview must classify a read denial — every sibling import command does.
 
-        The ❌ message still routes through the logger to stderr (per cli.md),
-        which CliRunner keeps out of ``result.output`` — so that half is
-        asserted on caplog. The 💡 hint no longer does: ``handle_cli_errors``
-        prints it straight to stderr via ``typer.echo`` instead of
-        ``logger.info``, specifically so it never reaches the durable CLI log
-        file (a DuckDB-error hint can carry caller-authored query text — see
-        ``tests/moneybin/test_cli/test_handle_cli_errors.py``). Since click
-        8.2, ``result.output`` is its own stream mixing stdout and stderr in
-        write order (``mix_stderr`` is gone — ``CliRunner.__init__`` no
-        longer takes it), so a direct ``typer.echo(err=True)`` lands there
-        too, and the hint is asserted there instead.
         ``result.exception`` is the load-bearing check: an unwrapped
         PermissionError also yields exit code 1 under CliRunner, so the exit
         code alone cannot distinguish classified from unhandled.
         """
-        import logging
-
         target = tmp_path / "locked.csv"
         target.write_text("Date,Amount,Description\n2026-01-01,1.00,Coffee\n")
         target.chmod(0o000)
         try:
-            with caplog.at_level(logging.INFO):
-                result = runner.invoke(app, ["preview", str(target)])
+            result = runner.invoke(app, ["preview", str(target)])
         finally:
             target.chmod(0o644)
 
@@ -1351,8 +1333,8 @@ class TestPreview:
         # some classified error) — asserting only the marker would pass
         # for any classified error at all.
         assert any(
-            r.message.startswith("× ") and "Permission denied" in r.message
-            for r in caplog.records
+            line.startswith("× ") and "Permission denied" in line
+            for line in result.stderr.splitlines()
         )
         # The 💡 hint has to be the mode-denial one, not just any hint.
         assert "chmod" in result.output
@@ -1705,7 +1687,6 @@ class TestDeclaredDateFormatConfirmConverges:
         db: Database,
         mocker: Any,
         tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """An explicit --date-format outranks a detected one, as the import ranks them.
 
@@ -1765,7 +1746,7 @@ class TestDeclaredDateFormatConfirmConverges:
             ],
         )
         assert imported.exit_code == 1, imported.output
-        assert "could not read" in caplog.text, caplog.text
+        assert "could not read" in imported.output, imported.output
 
     @pytest.mark.parametrize("width", [40, 80])
     def test_preview_keeps_date_refusal_facts_at_narrow_widths(

@@ -61,15 +61,15 @@ outside. Three rules follow:
   one place the raw key stays legible once the confirmation has masked it.
 - **Echoing a caller's own input back is not automatically safe.** A refusal
   that quotes the unknown key the caller passed still writes the institution's
-  identifier into a log line and a response envelope. Mask on the way out
+  identifier into a response envelope. Mask on the way out
   regardless of who supplied it. The masked form — and only the masked form —
   is what AGENTS.md's "no PII or financial data in logs" rule carves out for a
   refusal: the caller who passed several keys has to learn which one was
   rejected, and a count cannot tell them. Mind the shortfall, though: the
   masker is digit-pattern based (`mask_embedded_account_number`), so it leaves
   a key carrying fewer than five digits unchanged — `'1234'` and `'ACCT-XY9Z'`
-  both render verbatim, and `import_cmd.py:812` writes that refusal to
-  `logger.error`. Passing through the masker is not what makes a key safe.
+  both render verbatim. The CLI prints a refusal and never logs it
+  (`report_user_error`). Passing through the masker is not what makes a key safe.
 - **That shortfall has exactly three accepted surfaces, and this is the list.**
   The refusal message above is one. The second is the authored account label:
   `usable_source_label` asks only that a label hold a letter, so a value the

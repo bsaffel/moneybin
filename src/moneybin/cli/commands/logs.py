@@ -396,10 +396,6 @@ def _do_view(
             # write-time — the no-PII log policy.
             # `redact_typed` is type-driven and cannot mask free text after the
             # fact, so enveloping this would add shape without adding masking.
-            # The known gap rides with the exemption rather than being papered
-            # over: a refusal masks an account key by digit count, so a label
-            # carrying fewer than five digits reaches the log verbatim (see
-            # the refusal path in `import_cmd.py`) and this output with it.
             typer.echo(json.dumps([e.to_dict() for e in filtered], indent=2))
         else:
             scope = f"Logs · {stream} · requested line cap {lines}"

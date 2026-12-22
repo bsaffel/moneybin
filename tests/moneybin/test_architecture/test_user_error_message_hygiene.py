@@ -1,10 +1,8 @@
 """No report-path ``UserError`` may interpolate author-chosen text into a message.
 
-In text mode ``handle_cli_errors`` writes a ``UserError``'s ``message`` and
-``hint`` through ``logger.error``, so both persist to the log file. A report
-name, an output alias, and a parameter name are all author-chosen — ``amazon_spend``
-is as plausible a merchant name as a filter one. Such names belong in ``details``, which reaches the caller and the
-JSON envelope and no durable log.
+A ``UserError``'s ``message`` travels further than the caller. A report name, an
+output alias, and a parameter name are all author-chosen — ``amazon_spend`` is
+as plausible a merchant name as a filter one. Such names belong in ``details``.
 
 **Why this test is a source scan.** The same defect was found and fixed five times
 across five review rounds, each time at whichever site a reviewer happened to walk

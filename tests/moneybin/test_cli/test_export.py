@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-import typer
 from typer.testing import CliRunner
 
 from moneybin.cli.main import app
@@ -1025,14 +1024,11 @@ def test_export_service_errors_are_safe_stderr_with_nonzero_exit(
 
 
 def test_local_export_oserror_discloses_destination_without_logging_filename(
-    tmp_path: Path,
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     destination_path = (tmp_path / "custom-destination").resolve()
     failed_filename = destination_path / ".publish.lock"
     destination = _local_destination(destination_path)
-
-    def echo_log(message: str) -> None:
-        typer.echo(message, err=True)
 
     def fail(
         _command: object,
@@ -1055,10 +1051,6 @@ def test_local_export_oserror_discloses_destination_without_logging_filename(
             "moneybin.exports.service.ExportService.run",
             side_effect=fail,
         ),
-        patch(
-            "moneybin.cli.utils.logger.error",
-            side_effect=echo_log,
-        ) as log_error,
     ):
         get_database.return_value.__enter__.return_value = MagicMock()
         result = runner.invoke(app, ["export", "bundle"])
@@ -1066,8 +1058,6 @@ def test_local_export_oserror_discloses_destination_without_logging_filename(
     assert result.exit_code == 1
     assert result.stdout == ""
     assert f"Exporting to {destination_path}" in result.stderr
-    assert "Local export could not be published." in result.stderr
-    log_error.assert_called_once_with("× Local export could not be published.")
-    assert str(failed_filename) not in result.stderr
-    assert str(failed_filename) not in str(log_error.call_args)
-    assert "Permission denied" not in str(log_error.call_args)
+    assert "× Local export could not be published." in result.stderr
+    assert str(failed_filename) not in result.stderr + caplog.text
+    assert "Permission denied" not in result.stderr + caplog.text

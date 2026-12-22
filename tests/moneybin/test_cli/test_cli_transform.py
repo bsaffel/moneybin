@@ -542,7 +542,7 @@ def test_investment_restate_uses_prerequisite_aware_refresh(
 
 @pytest.mark.parametrize("model", ["*", "unknown_model"])
 def test_restate_opaque_selector_cannot_bypass_membership_gate(
-    monkeypatch: pytest.MonkeyPatch, model: str, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, model: str
 ) -> None:
     monkeypatch.setattr("moneybin.database.get_database", _fake_get_database)
     direct, context = _mock_sqlmesh_context()
@@ -551,5 +551,5 @@ def test_restate_opaque_selector_cannot_bypass_membership_gate(
         app, ["restate", "--model", model, "--start", "2026-01-01", "--yes"]
     )
     assert result.exit_code != 0
-    assert "exact registered model" in caplog.text
+    assert "exact registered model" in result.output
     context.plan.assert_not_called()

@@ -178,7 +178,6 @@ def test_preview_still_handles_a_csv(tmp_path: Path) -> None:
 def test_preview_routes_a_tcc_denial_through_the_classifier(
     statement: Path,
     mocker: MockerFixture,
-    caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An unreadable file is a classified error message, never a traceback.
@@ -195,14 +194,6 @@ def test_preview_routes_a_tcc_denial_through_the_classifier(
 
     Darwin is pinned rather than read from the host so the conjunction under
     test is the code's, not the runner's — CI is Linux.
-
-    The ❌ message still routes through the logger (assert on caplog); the 💡
-    hint goes straight to stderr via ``typer.echo`` and never touches the log
-    (`handle_cli_errors`, so it never carries a DuckDB error's caller-authored
-    text into a durable file). Since click 8.2, ``result.output`` is its own
-    stream mixing stdout and stderr in write order (no ``mix_stderr`` flag
-    anymore), so that direct ``typer.echo(err=True)`` lands there too — the
-    hint assertions move there.
     """
     monkeypatch.setattr("moneybin.errors.platform.system", lambda: "Darwin")
     # The classifier reads `exc.filename`, so the protected root is expressed
@@ -215,21 +206,20 @@ def test_preview_routes_a_tcc_denial_through_the_classifier(
         ),
     )
 
-    with caplog.at_level("INFO"):
-        result = runner.invoke(app, ["preview", str(statement)])
+    result = runner.invoke(app, ["preview", str(statement)])
 
     assert result.exception is None or isinstance(result.exception, SystemExit)
     assert "Traceback" not in result.output
     assert result.exit_code == 1
     # Both halves matter: what failed, and the one-click OS fix for it.
-    assert "Operation not permitted" in caplog.text
+    assert "Operation not permitted" in result.output
     assert "Full Disk Access" in result.output
     # The pane the hardcoded advice used to name.
     assert "Files and Folders" not in result.output
 
 
 def test_preview_does_not_offer_the_tcc_remedy_for_a_mode_denial(
-    statement: Path, mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+    statement: Path, mocker: MockerFixture
 ) -> None:
     """EACCES is a `chmod` problem, and saying "System Settings" would be wrong.
 
@@ -237,13 +227,6 @@ def test_preview_does_not_offer_the_tcc_remedy_for_a_mode_denial(
     every PermissionError, so this case got advice that could not fix it. No
     platform pin is needed — the EACCES branch returns before any platform
     test, which is itself the property being checked.
-
-    The ❌ message routes through the logger (caplog); the 💡 hint goes
-    straight to stderr via ``typer.echo`` and never touches the log — see
-    ``test_preview_routes_a_tcc_denial_through_the_classifier`` above for why
-    — so the hint assertions read ``result.output`` instead (since click 8.2
-    it's its own stream mixing stdout and stderr in write order, so a direct
-    ``typer.echo(err=True)`` lands there too).
     """
     _patch_service(
         mocker,
@@ -252,11 +235,10 @@ def test_preview_does_not_offer_the_tcc_remedy_for_a_mode_denial(
         ),
     )
 
-    with caplog.at_level("INFO"):
-        result = runner.invoke(app, ["preview", str(statement)])
+    result = runner.invoke(app, ["preview", str(statement)])
 
     assert result.exit_code == 1
-    assert "Permission denied" in caplog.text
+    assert "Permission denied" in result.output
     assert "chmod" in result.output
     assert "Full Disk Access" not in result.output
 
