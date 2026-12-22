@@ -15,12 +15,18 @@ import json
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
-from fastmcp.tools import FunctionTool, ToolResult
+from fastmcp.tools import FunctionTool, InputRequiredToolResult, ToolResult
 from mcp.types import ToolAnnotations
 from pydantic import JsonValue, TypeAdapter
 
+from moneybin.errors import UserError
 from moneybin.mcp.decorator import privacy_actor_scope
-from moneybin.protocol.envelope import ResponseEnvelope
+from moneybin.mcp.direct_input import (
+    DirectInputRequiredError,
+    direct_input_scope,
+    require_no_pending_input,
+)
+from moneybin.protocol.envelope import ResponseEnvelope, build_error_envelope
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -39,8 +45,15 @@ def _wire_result_adapter(
 
     @functools.wraps(fn)
     async def wire_result(*args: Any, **kwargs: Any) -> ToolResult:
-        with privacy_actor_scope(privacy_actor):
-            envelope = cast(ResponseEnvelope[Any], await fn(*args, **kwargs))
+        try:
+            with privacy_actor_scope(privacy_actor), direct_input_scope():
+                envelope = cast(ResponseEnvelope[Any], await fn(*args, **kwargs))
+                if envelope.error is None:
+                    require_no_pending_input()
+        except DirectInputRequiredError as ask:
+            return InputRequiredToolResult(ask.result)
+        except UserError as exc:
+            envelope = build_error_envelope(error=exc, sensitivity="low")
         content_json = envelope.to_json()
         return ToolResult(
             content=content_json,

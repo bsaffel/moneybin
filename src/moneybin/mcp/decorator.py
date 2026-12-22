@@ -41,6 +41,7 @@ from moneybin.errors import (
     classify_user_error,
     exception_origin,
 )
+from moneybin.mcp.direct_input import DirectInputRequiredError
 from moneybin.privacy.classified_envelope import classify
 from moneybin.privacy.introspection import PrivacyContractError, derive_tier
 from moneybin.privacy.log import build_tool_call_event, write_privacy_event
@@ -768,6 +769,17 @@ def mcp_tool(
                 return await _finish(
                     _build_timeout_envelope(fn.__name__, elapsed, timeout_s)
                 )
+            except DirectInputRequiredError:
+                await _finish(
+                    build_error_envelope(
+                        error=UserError(
+                            "Human input required.",
+                            code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
+                        ),
+                        sensitivity="low",
+                    )
+                )
+                raise
             except Exception as exc:
                 # Unclassified exceptions return a structured envelope rather
                 # than propagating to mask_error_details, which would reduce

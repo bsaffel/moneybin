@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "suite": "age-x25519-v1",
+  "expected_generation": null,
+  "generation": "22222222-2222-4222-8222-222222222222",
+  "recipient": "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
+  "backup_ciphertext": "TUJLUgEAAQIDBAUGBwgJCgs8ILRpqo6nadIu5eLWgBZPufTvQIQLLEYXSIf3cgJlwC911p3CsX79Ws0Rm+nrQVzMdULqP7jGqF7jQ3Z2wc/Mwg70SOHjFFMxZphc3aI62gq45FpEUWFFz8+s/krCi7/5ymvUhm3qaux1SNM8EH4U3x5AkcGEYt9grBKO0KM6I/AXWeuFhpoCWbAZ8GyLHZNnpbJkZEDCG90OuSarg7i/wsbPRLiunS/2MoyrjtHX6syfm3Pa+iLtNI6RliCU5tE/bvifbrSmoFI4p8SAY7jjhE+JGg56jZkb6K/zMT+8kjpUo5qHWXpDNXDCedJnH2bfoNNH+Fz+nW0GFRm59yW0Z7ecqfyrJV0WvEp3lQEYea/WoKjj/6OVCg0EInmB3zkjOfwgzrG+ZKgTFTNu8M6n8b4icCzsrnroXXg4/lMziKX8GwWpTFqa1oIRRT6nP1ixaa7q6HzgfCDAVRb/3i6WNUrbpKl2Ab5J28EBrZcDT+HQZ0vbxDH4spMF/vB1L1fX8Km26SXp7dyLbEYM1d6/mS+CVDUDomTk",
+  "backup_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+  "operation": "enroll"
+}

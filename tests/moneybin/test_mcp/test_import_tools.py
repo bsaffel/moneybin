@@ -563,6 +563,7 @@ async def test_import_revert_confirms_inline_when_the_client_can_elicit(
 
     import_id = _seed_revertable_import(rows=1)
     ctx = SimpleNamespace(
+        request_context=SimpleNamespace(protocol_version="2025-11-25"),
         elicit=AsyncMock(return_value=AcceptedElicitation(data=True)),
     )
     monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: ctx)
@@ -591,6 +592,7 @@ async def test_import_revert_declined_elicitation_keeps_every_row(
 
     import_id = _seed_revertable_import(rows=2)
     ctx = SimpleNamespace(
+        request_context=SimpleNamespace(protocol_version="2025-11-25"),
         elicit=AsyncMock(return_value=AcceptedElicitation(data=False)),
     )
     monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: ctx)
@@ -2131,12 +2133,14 @@ async def test_import_confirm_coarse_refuses_disappeared_pdf_sign_proposal(
 
 @pytest.mark.parametrize("channel", ["pdf", "tabular", "bridge"])
 @pytest.mark.parametrize("proposal_state", ["changed", "disappeared"])
+@pytest.mark.parametrize("direct", [True, False])
 async def test_import_confirm_sign_revalidation_rolls_back_all_raw_rows(
     mcp_db: object,
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
     channel: str,
     proposal_state: str,
+    direct: bool,
 ) -> None:
     from moneybin.repositories.import_log_repo import ImportLogRepo
     from moneybin.services.import_service import ImportResult, ImportService
@@ -2227,21 +2231,44 @@ async def test_import_confirm_sign_revalidation_rolls_back_all_raw_rows(
         f"moneybin.services.import_service.ImportService.{method}",
         apply,
     )
-    monkeypatch.setattr(
-        "moneybin.mcp.tools.import_tools.grant_confirmation_or_raise",
-        AsyncMock(return_value=MagicMock()),
-    )
+    args: dict[str, Any] = {
+        "preview_id": preview_id,
+        "bridge_response": {"recipe": {"version": 1}, "rows": [{}]}
+        if channel == "bridge"
+        else None,
+        "account_name": "Credit card" if channel == "tabular" else None,
+    }
+    if direct:
+        from fastmcp import Client
+        from mcp.types import ElicitResult, InputRequiredResult
 
-    response = await import_confirm_coarse(
-        preview_id=preview_id,
-        bridge_response=(
-            {"recipe": {"version": 1}, "rows": [{}]} if channel == "bridge" else None
-        ),
-        account_name="Credit card" if channel == "tabular" else None,
-    )
-
-    assert response.error is not None
-    assert response.error.code == "import_sign_proposal_changed"
+        app = isolated_server(import_tools_module.register_import_workflow_tools)
+        async with Client(app, elicitation_handler=AsyncMock()) as client:
+            call = client.session.call_tool
+            ask = await call("import_confirm", args, allow_input_required=True)
+            assert isinstance(ask, InputRequiredResult) and ask.input_requests
+            [key] = ask.input_requests
+            resumed = await call(
+                "import_confirm",
+                args,
+                request_state=ask.request_state,
+                input_responses={
+                    key: ElicitResult(action="accept", content={"value": True})
+                },
+            )
+            assert resumed.structured_content
+            assert (
+                resumed.structured_content["error"]["code"]
+                == "mutation_confirmation_mismatch"
+            )
+    else:
+        monkeypatch.setattr(
+            "moneybin.mcp.tools.import_tools.grant_confirmation_or_raise",
+            AsyncMock(return_value=MagicMock()),
+        )
+        response = await import_confirm_coarse(**args)
+        assert response.error is not None
+        assert response.error.code == "import_sign_proposal_changed"
     assert calls == 2
     from moneybin.database import get_database
     from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
