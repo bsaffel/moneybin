@@ -230,7 +230,8 @@ MoneyBin does not write the encryption key into the init script or command argum
 
 ### What CAN appear
 - Record counts ("Loaded 142 transactions")
-- Entity IDs (transaction_id, account_id)
+- Entity IDs (transaction_id), but never `account_id` in a log line: in `raw` it
+  can hold the institution's own account number
 - Masked identifiers ("account ...1234")
 - Category labels, institution names (low sensitivity)
 - Status codes, error types, operation names
