@@ -66,7 +66,7 @@ safety family without duplicating FastMCP's drifting JSON schema.
 
 | Tool | Selector or discriminator | Intent | Safety family |
 |---|---|---|---|
-| `system_status` | `detail`, `sections` | Orientation and pending-work inventory | Read / dynamic / up to medium / status-derived |
+| `system_status` | `detail`, `sections` | Orientation and pending-work inventory | Read / dynamic / up to critical / status-derived |
 | `system_audit` | `audit_id`, `cursor`, `limit`, `operation_id`, `view` | Audited mutation history | Read / dynamic / up to high / audit-derived |
 | `system_audit_undo` | `operation_id` | Reverse one undoable operation | Audited recovery / at least low |
 | `profile` |  | Active profile metadata and managed settings | Read / at least low |

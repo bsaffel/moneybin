@@ -129,38 +129,21 @@ def test_system_status_json_reports_a_held_lock_as_an_error_envelope(
 
 
 @pytest.mark.usefixtures("_status_reads")
-def test_system_status_json_uses_typed_privacy_and_redaction_path(
+def test_system_status_json_uses_typed_privacy_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured_event: dict[str, object] = {}
-    redacted_payloads: list[object] = []
 
     monkeypatch.setattr(
         "moneybin.cli.output.write_privacy_event",
         captured_event.update,
     )
 
-    def always_active(_payload_type: object) -> bool:
-        return True
-
-    monkeypatch.setattr(
-        "moneybin.cli.output._has_active_transform",
-        always_active,
-    )
-
-    def capture_redaction(payload: object, consent: object) -> object:
-        redacted_payloads.append(payload)
-        return payload
-
-    monkeypatch.setattr("moneybin.cli.output.redact_typed", capture_redaction)
-
     result = runner.invoke(app, ["system", "status", "--output", "json"])
 
     assert result.exit_code == 0, result.output
     assert captured_event["sensitivity"] == "medium"
     assert "user_note" in captured_event["classes_returned"]  # type: ignore[operator]
-    assert len(redacted_payloads) == 1
-    assert not isinstance(redacted_payloads[0], dict)
 
 
 @pytest.mark.usefixtures("_status_reads")

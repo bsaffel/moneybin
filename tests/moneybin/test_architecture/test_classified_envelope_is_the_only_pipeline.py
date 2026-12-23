@@ -41,28 +41,6 @@ EXEMPT: dict[tuple[str, str], str] = {
         "body has already built its envelope — there is no builder call to "
         "route through."
     ),
-    ("cli/output.py", "redact_typed"): (
-        "`render_or_json` redacts an envelope a CLI command already built — it "
-        "is the CLI's equivalent of the builder, performing the same classify / "
-        "redact / declare steps on the finished envelope, and every CLI JSON "
-        "path now routes through it. Calling the builder here instead would "
-        "redact a second time over values the first pass already masked."
-    ),
-    ("cli/commands/import_inbox.py", "redact_typed"): (
-        "Masks one pending entry through its declared type before it becomes "
-        "part of a bare-dict payload; there is no typed envelope to build."
-    ),
-    ("cli/commands/investments/matches.py", "redact_typed"): (
-        "Masks the typed details of each row before the TEXT path prints them. "
-        "The envelope itself is built and rendered through `render_or_json`, "
-        "which redacts only the JSON path by design, so the terminal render "
-        "has no builder call to absorb this one."
-    ),
-    ("cli/commands/import_cmd.py", "redact_typed"): (
-        "Masks a nested `confirmation_payload` inside a bare dict, and an "
-        "account proposal rendered to the terminal. Neither value rides a "
-        "typed envelope, so neither reaches the envelope's redaction walk."
-    ),
     ("mcp/tools/import_tools.py", "redact_typed"): (
         "Redacts the preview payload for the durable `import_previews` row, "
         "which is persisted rather than returned; the tool's own envelope "

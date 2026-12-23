@@ -222,6 +222,7 @@ def system_doctor(full: bool = False) -> ResponseEnvelope[SystemDoctorPayload]:
                     status=r.status,
                     detail=r.detail,
                     affected_ids=r.affected_ids,
+                    account_ids=r.account_ids,
                     recovery_actions=[
                         RecoveryActionPayload(
                             tool=a.tool,
@@ -544,7 +545,7 @@ def _audit_list_actions(
 
 @mcp_tool(
     dynamic_classification=True,
-    maximum_sensitivity=Sensitivity.MEDIUM,
+    maximum_sensitivity=Sensitivity.CRITICAL,
     read_only=False,
 )
 async def system_status_coarse(
