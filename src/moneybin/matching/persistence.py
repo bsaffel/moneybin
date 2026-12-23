@@ -274,9 +274,9 @@ def get_active_dedup_edges(
 ) -> list[dict[str, str]]:
     """Return non-reversed dedup edges in the requested statuses.
 
-    Each row carries the four fields needed to build UnionFind components:
-    ``source_type_a``, ``source_transaction_id_a``, ``source_type_b``,
-    ``source_transaction_id_b``, and ``account_id``.
+    Each row carries its ``match_id`` and the fields needed to build UnionFind
+    components: ``source_type_a``, ``source_transaction_id_a``,
+    ``source_type_b``, ``source_transaction_id_b``, and ``account_id``.
 
     ``statuses`` is required and has no default because the two answers mean
     different things and picking the wrong one is not visible at the call site.
@@ -294,13 +294,13 @@ def get_active_dedup_edges(
         f"""
         SELECT source_type_a, source_transaction_id_a,
                source_type_b, source_transaction_id_b,
-               account_id
+               account_id, match_id
         FROM {MATCH_DECISIONS.full_name}
         WHERE match_type = 'dedup'
           AND match_status IN ({placeholders})
           AND reversed_at IS NULL
         ORDER BY account_id, source_type_a, source_transaction_id_a,
-                 source_type_b, source_transaction_id_b
+                 source_type_b, source_transaction_id_b, match_id
         """,  # noqa: S608  # placeholders only; every status is bound
         list(statuses),
     ).fetchall()
@@ -310,6 +310,7 @@ def get_active_dedup_edges(
         "source_type_b",
         "source_transaction_id_b",
         "account_id",
+        "match_id",
     )
     return [dict(zip(cols, row, strict=True)) for row in rows]
 

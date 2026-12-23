@@ -228,7 +228,7 @@ The provider sees the *results of the queries the agent ran*, not your database:
   the document.
 - **`raw` and `prep` are readable, and few of their columns are masked.** An
   agent can read what an importer produced — the point is answering "did my
-  import land correctly?" without an operator shell. 71 columns across 34 tables
+  import land correctly?" without an operator shell. 79 columns across 34 tables
   carry an explicit CRITICAL declaration and are masked; every other value is
   returned as stored. MoneyBin never masks a value because of what it looks like.
 - **A sheet you connect is readable as you typed it.** `raw.gsheet_<alias>` views
