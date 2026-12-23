@@ -26,7 +26,7 @@ from moneybin.connectors.sync_encryption_models import (
     RegistrationRequest,
     Subject,
 )
-from moneybin.connectors.sync_errors import SyncAPIError
+from moneybin.connectors.sync_errors import SyncAPIError, SyncAuthError
 from moneybin.connectors.sync_key_models import KeyActionStart, KeyModel, parse_key_json
 from moneybin.metrics.registry import SYNC_KEY_OUTCOMES
 from moneybin.privacy.sync_crypto import (
@@ -225,6 +225,7 @@ class SyncKeyService:
             yield
         except (
             SyncAPIError,
+            SyncAuthError,
             ValueError,
             SecretNotFoundError,
             SecretStorageUnavailableError,

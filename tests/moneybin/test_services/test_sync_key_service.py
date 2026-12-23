@@ -15,7 +15,7 @@ import pytest
 from pydantic import SecretStr
 
 from moneybin.connectors.sync_client import SyncClient
-from moneybin.connectors.sync_errors import SyncAPIError
+from moneybin.connectors.sync_errors import SyncAPIError, SyncAuthError
 from moneybin.secrets import SecretNotFoundError, SecretStore, SecretUnavailableError
 
 pytestmark = pytest.mark.unit
@@ -479,6 +479,39 @@ def test_malformed_secure_record_is_not_absence(tmp_path: Path) -> None:
     with pytest.raises(SecretStorageUnavailableError, match="state is invalid"):
         service.setup(terminal())
     assert not broker.paths
+
+
+@pytest.mark.parametrize(
+    ("command", "operation"), [("setup", "enroll"), ("recover", "recover")]
+)
+def test_expired_session_counts_one_key_refusal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    command: str,
+    operation: str,
+) -> None:
+    from moneybin.metrics.registry import SYNC_KEY_OUTCOMES
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    service, _, _ = context(tmp_path)
+    paths: list[str] = []
+
+    def expired(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return httpx.Response(401, text="private-response")
+
+    service._client._client = httpx.Client(transport=httpx.MockTransport(expired))
+    counter = SYNC_KEY_OUTCOMES.labels(operation=operation, outcome="refused")
+    before = counter._value.get()  # type: ignore[reportPrivateUsage]
+    with pytest.raises(SyncAuthError, match="moneybin sync login") as raised:
+        getattr(service, command)(terminal())
+    assert paths == ["/api/sync/keys/readiness", "/api/auth/refresh"]
+    assert counter._value.get() == before + 1  # type: ignore[reportPrivateUsage]
+    for marker in ("opaque-access", "opaque-refresh", "private-response"):
+        assert marker not in str(raised.value)
+        assert marker not in caplog.text
+        assert marker not in str(SYNC_KEY_OUTCOMES.collect())
 
 
 def test_wrong_secret_records_only_bounded_refusal_metric(tmp_path: Path) -> None:
