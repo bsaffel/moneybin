@@ -71,11 +71,11 @@ def _pending_gauge() -> int:
     return int(ACCOUNT_LINK_REVIEW_PENDING._value.get())  # type: ignore[reportPrivateUsage] — testing prometheus internals
 
 
-def _insert_dim_account(db: Database, account_id: str, display_name: str) -> None:
+def _insert_dim_account(db: Database, account_id: str, account_name: str) -> None:
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, source_type) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, source_type) "
         "VALUES (?, ?, ?)",
-        [account_id, display_name, "csv"],
+        [account_id, account_name, "csv"],
     )
 
 

@@ -529,21 +529,21 @@ def _seed_refresh_sources(path: Path) -> None:
                 VALUES
                     ('parity_csv', 'ACC001', DATE '2026-04-10',
                      DECIMAL '-12.34', 'Parity Coffee', 'csv',
-                     'parity_csv', 'parity.csv', 'USD'),
+                     'parity_csv', 'parity.csv', 'USD', 'parity_key'),
                     ('parity_ofx', 'ACC001', DATE '2026-04-10',
                      DECIMAL '-12.34', 'Parity Coffee', 'ofx',
-                     'parity_ofx', 'parity.ofx', 'USD')
+                     'parity_ofx', 'parity.ofx', 'USD', 'parity_key')
             ) AS source(
                 source_transaction_id, account_id, transaction_date, amount,
                 description, source_type, source_origin, source_file,
-                currency_code
+                currency_code, source_account_key
             )
             """
         )
         db.execute(
             """
             UPDATE core.dim_accounts
-            SET display_name = 'Parity Checking',
+            SET account_name = 'Parity Checking',
                 institution_name = 'Parity Bank',
                 last_four = '4242'
             WHERE account_id IN ('ACC001', 'ACC002')
@@ -796,12 +796,12 @@ async def test_balance_as_of_and_reconciliation_have_same_rows(
     _select_database(mcp_path)
     mcp_show = await accounts_balances_coarse(
         view="latest",
-        reference="ACC001",
+        account="ACC001",
         as_of=date(2026, 6, 29),
     )
     mcp_reconcile = await accounts_balances_coarse(
         view="reconcile",
-        reference="ACC001",
+        account="ACC001",
         threshold=Decimal("20"),
     )
 

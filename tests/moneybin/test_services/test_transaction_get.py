@@ -13,7 +13,7 @@ from moneybin.services.transaction_service import (
     TransactionGetResult,
     TransactionService,
 )
-from tests.moneybin.db_helpers import create_core_tables_raw
+from tests.moneybin.db_helpers import create_core_tables_raw, name_account
 
 
 @pytest.fixture()
@@ -32,6 +32,7 @@ def txn_db(db: Database) -> Database:
         ('A2', '222000050', 'SAVINGS', 'Other Bank', '5678', 'ofx',
          'other.qfx', '2026-01-01', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
     """)  # test input, not executing SQL
+    name_account(db, "A1", "Everyday Checking")
 
     conn.execute("""
         INSERT INTO core.fct_transactions (
@@ -160,8 +161,8 @@ class TestTransactionGet:
         assert result.transactions[0].transaction_id == "T3"
 
     @pytest.mark.unit
-    def test_filter_by_display_name(self, txn_db: Database) -> None:
-        result = TransactionService(txn_db).get(accounts=["Test Bank"])
+    def test_filter_by_account_name(self, txn_db: Database) -> None:
+        result = TransactionService(txn_db).get(accounts=["Everyday Checking"])
         assert len(result.transactions) == 3
         for t in result.transactions:
             assert t.account_id == "A1"

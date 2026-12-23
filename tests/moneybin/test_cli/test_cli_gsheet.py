@@ -229,7 +229,7 @@ def test_gsheet_connect_text_output(mock_build: MagicMock) -> None:
             "gsheet",
             "connect",
             "https://docs.google.com/spreadsheets/d/ssid_xyz/edit#gid=0",
-            "--account-name",
+            "--new-account",
             "Checking",
         ],
     )
@@ -1460,7 +1460,7 @@ def test_gsheet_connect_text_output_shows_detection_notes(
             "gsheet",
             "connect",
             "https://docs.google.com/spreadsheets/d/ssid_xyz/edit#gid=0",
-            "--account-name",
+            "--new-account",
             "Checking",
         ],
     )

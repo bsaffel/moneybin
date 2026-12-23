@@ -218,18 +218,17 @@ def gsheet_connect(
         help="Short identifier for seed adapter — becomes raw.gsheet_<alias>. "
         "Required when --adapter=seed.",
     ),
-    account_name: str | None = typer.Option(
+    account: str | None = typer.Option(
         None,
-        "--account-name",
-        help="Account name to attribute every imported transaction to. "
+        "--account",
+        help="Existing account every row belongs to: name, handle or id. "
         "Omit for a sheet with its own account column — each row is then "
         "attributed to the account it names.",
     ),
-    account_id: str | None = typer.Option(
+    new_account: str | None = typer.Option(
         None,
-        "--account-id",
-        help="Canonical account_id to attribute every imported transaction "
-        "to. Omit for a sheet with its own account column.",
+        "--new-account",
+        help="Name for a new account every row belongs to.",
     ),
     column_mapping: str | None = typer.Option(
         None,
@@ -284,8 +283,8 @@ def gsheet_connect(
                 url=url,
                 adapter=adapter,
                 alias=alias,
-                account_name=account_name,
-                account_id=account_id,
+                account=account,
+                new_account=new_account,
                 column_mapping=parsed_mapping,
                 sign=sign,
                 yes=yes,

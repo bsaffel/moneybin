@@ -175,7 +175,7 @@ def plan_settings_reconciliation(
     )
 
 
-def _resolve_display_name(db: Database, account_id: str) -> str:
+def _resolve_account_name(db: Database, account_id: str) -> str:
     """Return the account's current name; empty string when it has none.
 
     Thin alias that localizes the sole ``account_resolver`` seam to one place
@@ -184,16 +184,16 @@ def _resolve_display_name(db: Database, account_id: str) -> str:
     # Function-local for the same reason as run() below: a module-level import
     # of account_resolver cycles (AccountResolver <- AccountLinkDecisionsRepo
     # <- AccountLinksService).
-    from moneybin.services.account_resolver import fetch_display_name
+    from moneybin.services.account_resolver import fetch_account_name
 
-    return fetch_display_name(db, account_id)
+    return fetch_account_name(db, account_id)
 
 
-def _resolve_display_names(db: Database, account_ids: Iterable[str]) -> dict[str, str]:
-    """Batched twin of ``_resolve_display_name``."""
-    from moneybin.services.account_resolver import fetch_display_names
+def _resolve_account_names(db: Database, account_ids: Iterable[str]) -> dict[str, str]:
+    """Batched twin of ``_resolve_account_name``."""
+    from moneybin.services.account_resolver import fetch_account_names
 
-    return fetch_display_names(db, account_ids)
+    return fetch_account_names(db, account_ids)
 
 
 class AccountLinksService:
@@ -295,7 +295,7 @@ class AccountLinksService:
             for d in decisions
         ]
         overlaps = dict(zip(pairs, probe_ledger_overlaps(self._db, pairs), strict=True))
-        names = _resolve_display_names(
+        names = _resolve_account_names(
             self._db, {account for pair in pairs for account in pair}
         )
         sizes = self._ledger_sizes(groups)
@@ -306,7 +306,7 @@ class AccountLinksService:
                 PendingLinkCandidate(
                     decision_id=d["decision_id"],
                     candidate_account_id=d["candidate_account_id"],
-                    candidate_display_name=names.get(d["candidate_account_id"], ""),
+                    candidate_account_name=names.get(d["candidate_account_id"], ""),
                     # match_signals is already decoded by list_pending(); cast for pyright.
                     signal=signal_from_match_signals(d["match_signals"]),
                     overlap=overlaps[(provisional_id, d["candidate_account_id"])],
@@ -316,7 +316,7 @@ class AccountLinksService:
             result.append(
                 PendingLinkGroup(
                     provisional_account_id=provisional_id,
-                    provisional_display_name=names.get(provisional_id, ""),
+                    provisional_account_name=names.get(provisional_id, ""),
                     candidates=candidates,
                     transactions=sizes.get(provisional_id, 0),
                 )
@@ -364,7 +364,7 @@ class AccountLinksService:
             row = None
         if row is not None:
             # Subtype before type, the way dim_accounts derives its own
-            # display_name: "checking" reads to a human where the canonical
+            # account_name: "checking" reads to a human where the canonical
             # "depository" does not.
             subtype = str(row[0]) if row[0] else (str(row[1]) if row[1] else None)
             currency = str(row[2]) if row[2] else None
@@ -387,7 +387,7 @@ class AccountLinksService:
         source_list: list[Any] = list(sources) if sources else []
         return AccountLedgerFacts(
             account_id=account_id,
-            display_name=_resolve_display_name(self._db, account_id),
+            account_name=_resolve_account_name(self._db, account_id),
             # Sorted because LIST() carries no order of its own, and the label it
             # feeds is compared against the other side's.
             source_types=tuple(sorted(str(s) for s in source_list if s)),
@@ -470,7 +470,7 @@ class AccountLinksService:
         has a name of its own: accepting moves its names to the survivor. An
         account with no name freezes as ``""``.
         """
-        names = _resolve_display_names(
+        names = _resolve_account_names(
             self._db,
             [
                 account_id
@@ -503,13 +503,13 @@ class AccountLinksService:
             row[f"{key}_account_id"]
             for row in rows
             for key in ("provisional", "candidate")
-            if row.get(f"{key}_display_name") is None and row.get(f"{key}_account_id")
+            if row.get(f"{key}_account_name") is None and row.get(f"{key}_account_id")
         ]
-        live = _resolve_display_names(self._db, unfrozen) if unfrozen else {}
+        live = _resolve_account_names(self._db, unfrozen) if unfrozen else {}
         for row in rows:
             for key in ("provisional", "candidate"):
-                if row.get(f"{key}_display_name") is None:
-                    row[f"{key}_display_name"] = live.get(
+                if row.get(f"{key}_account_name") is None:
+                    row[f"{key}_account_name"] = live.get(
                         row.get(f"{key}_account_id", ""), ""
                     )
         return rows
@@ -719,12 +719,12 @@ class AccountLinksService:
                         provisional_account_id=account_id,
                         candidate_account_id=candidate.account_id,
                         confidence_score=candidate.confidence,
-                        # value = matched candidate's display_name (schema intent:
+                        # value = matched candidate's account_name (schema intent:
                         # "which weak signal fired + its value"), mirroring import-time.
-                        # Internal field; the queue surfaces signal/display_name, not this.
+                        # Internal field; the queue surfaces signal/account_name, not this.
                         match_signals={
                             "signal": candidate.signal,
-                            "value": candidate.display_name,
+                            "value": candidate.account_name,
                         },
                         decided_by=decided_by,
                         actor=self._actor,
@@ -852,7 +852,7 @@ class AccountLinksService:
             confidence_score=None,
             match_signals={
                 "signal": "manual",
-                "value": _resolve_display_name(self._db, survivor),
+                "value": _resolve_account_name(self._db, survivor),
             },
             decided_by=decided_by,
             actor=self._actor,
@@ -1052,8 +1052,8 @@ class AccountLinksService:
                         status="accepted",
                         decided_by=decided_by,
                         actor=self._actor,
-                        provisional_display_name=accepted_names[0],
-                        candidate_display_name=accepted_names[1],
+                        provisional_account_name=accepted_names[0],
+                        candidate_account_name=accepted_names[1],
                         in_outer_txn=True,
                     )
                     # Auto-reject every other pending decision that touches the
@@ -1080,8 +1080,8 @@ class AccountLinksService:
                             status="rejected",
                             decided_by=decided_by,
                             actor=self._actor,
-                            provisional_display_name=sibling_names[sid][0],
-                            candidate_display_name=sibling_names[sid][1],
+                            provisional_account_name=sibling_names[sid][0],
+                            candidate_account_name=sibling_names[sid][1],
                             in_outer_txn=True,
                         )
                     # After every decision above has recorded the names it had.
@@ -1117,8 +1117,8 @@ class AccountLinksService:
                             status="rejected",
                             decided_by=decided_by,
                             actor=self._actor,
-                            provisional_display_name=rejected_names[did][0],
-                            candidate_display_name=rejected_names[did][1],
+                            provisional_account_name=rejected_names[did][0],
+                            candidate_account_name=rejected_names[did][1],
                             in_outer_txn=True,
                         )
 

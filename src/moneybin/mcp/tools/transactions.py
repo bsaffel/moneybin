@@ -62,7 +62,6 @@ from moneybin.protocol.pagination import (
     decode_keyset_cursor,
 )
 from moneybin.protocol.write_contracts import AnnotationRequest
-from moneybin.services.account_resolution_types import matchable_account_name
 from moneybin.services.account_service import AccountService
 from moneybin.services.categorization import CategorizationService
 from moneybin.services.entity_reference import (
@@ -197,57 +196,24 @@ def transactions_get(
     )
 
 
-def _resolve_transaction_reference(
-    reference: str,
-    candidates: list[EntityCandidate],
-    *,
-    noun: Literal["account", "merchant"],
+def _resolve_transaction_merchant(
+    reference: str, candidates: list[EntityCandidate]
 ) -> str:
-    """Resolve one transaction filter without echoing it in errors."""
+    """Resolve one merchant filter without echoing it in errors."""
     resolution = resolve_entity_reference(reference, candidates)
     if isinstance(resolution, AmbiguousEntity):
         raise UserError(
-            f"The {noun} reference matches multiple {noun}s.",
+            "The merchant reference matches multiple merchants.",
             code=error_codes.ENTITY_REFERENCE_AMBIGUOUS,
             details={"candidate_ids": list(resolution.candidate_ids)},
         )
     if isinstance(resolution, MissingEntity):
         raise UserError(
-            f"The {noun} reference did not match a {noun}.",
+            "The merchant reference did not match a merchant.",
             code=error_codes.ENTITY_REFERENCE_NOT_FOUND,
             details={"candidate_ids": []},
         )
     return resolution.entity_id
-
-
-def _resolve_transaction_account(reference: str, service: AccountService) -> str:
-    """Resolve exact account IDs across history and names among active accounts."""
-    rows = service.list_accounts(
-        include_archived=True,
-        type_filter=None,
-    ).rows
-    for row in rows:
-        if row.account_id == reference:
-            return row.account_id
-
-    candidates = [
-        EntityCandidate(
-            entity_id=row.account_id,
-            display_name=matchable_account_name(row.display_name),
-            aliases=tuple(
-                value
-                for value in (
-                    row.institution_name,
-                    row.account_type,
-                    row.account_subtype,
-                )
-                if value is not None
-            ),
-        )
-        for row in rows
-        if not row.archived
-    ]
-    return _resolve_transaction_reference(reference, candidates, noun="account")
 
 
 def _transaction_merchant_candidates(
@@ -392,18 +358,12 @@ def transactions_coarse(
 
     with get_database(read_only=True) as db:
         account_id = (
-            _resolve_transaction_account(
-                account,
-                AccountService(db),
-            )
-            if account is not None
-            else None
+            AccountService(db).resolve_account(account) if account is not None else None
         )
         merchant_id = (
-            _resolve_transaction_reference(
+            _resolve_transaction_merchant(
                 merchant,
                 _transaction_merchant_candidates(CategorizationService(db)),
-                noun="merchant",
             )
             if merchant is not None
             else None

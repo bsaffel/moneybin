@@ -108,9 +108,12 @@ def transactions_categorize_rules() -> ResponseEnvelope[CategorizeRulesPayload]:
     )
 
 
-def _to_rule_state_target(target: CategorizationRuleTarget) -> RuleStateTarget:
+def _to_rule_state_target(
+    target: CategorizationRuleTarget, accounts: AccountService
+) -> RuleStateTarget:
     """Translate the strict MCP target contract into the service-owned type."""
     matcher = target.matcher
+    account = matcher.account if matcher is not None else None
     return RuleStateTarget(
         rule_id=target.rule_id,
         state=target.state,
@@ -118,7 +121,7 @@ def _to_rule_state_target(target: CategorizationRuleTarget) -> RuleStateTarget:
         match_type=matcher.type if matcher is not None else None,
         min_amount=matcher.min_amount if matcher is not None else None,
         max_amount=matcher.max_amount if matcher is not None else None,
-        account_id=matcher.account_id if matcher is not None else None,
+        account_id=accounts.resolve_account(account) if account is not None else None,
         category=target.category,
         subcategory=target.subcategory,
         priority=target.priority,
@@ -157,8 +160,9 @@ def _rule_targets_binding(
 def _preview_rule_targets(rules: list[CategorizationRuleTarget]) -> RuleTargetPlan:
     """Validate target-state resolution without opening a mutation transaction."""
     with get_database(read_only=True) as db:
+        accounts = AccountService(db)
         return CategorizationService(db).plan_rule_targets([
-            _to_rule_state_target(rule) for rule in rules
+            _to_rule_state_target(rule, accounts) for rule in rules
         ])
 
 
@@ -422,14 +426,13 @@ def transactions_categorize_pending(
         sort: ``date`` (most recent first, default) or ``impact`` (ABS(amount)
             * age_days — highest-value/oldest transactions first).
         min_amount: Filter to ABS(amount) >= this value. Default 0 returns all.
-        account: Filter to a specific account; accepts ``account_id`` or
-            case-insensitive display_name. Ambiguous matches raise. Default
-            None returns all accounts.
+        account: Filter to a specific account; accepts its name,
+            handle or id. Default None returns all accounts.
     """
     with get_database(read_only=True) as db:
         account_id: str | None = None
         if account is not None:
-            account_id = AccountService(db).resolve_strict(account)
+            account_id = AccountService(db).resolve_account(account)
         records = CategorizationService(db).list_uncategorized_transactions(
             limit=min(limit, 1000),
             sort=sort,
@@ -534,7 +537,7 @@ def transactions_categorize_rules_create(
 
     Each rule should have ``name``, ``merchant_pattern``, and ``category``.
     Optional fields: ``subcategory``, ``match_type`` (default 'contains'),
-    ``min_amount``, ``max_amount``, ``account_id``, ``priority`` (default 100).
+    ``min_amount``, ``max_amount``, ``account`` (name, handle or id), ``priority`` (default 100).
 
     A ``contains`` rule whose ``merchant_pattern`` is too short to
     discriminate (below ``auto_rule_min_contains_length``, default 4 chars —

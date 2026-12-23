@@ -277,7 +277,7 @@ SQL_UNKNOWN_COLUMN = "sql_unknown_column"
 # Account — accounts and balances surface
 # ---------------------------------------------------------------------------
 
-ACCOUNT_AMBIGUOUS = "account_ambiguous"
+ACCOUNT_ARCHIVED = "account_archived"
 ACCOUNT_BALANCE_AS_OF_NOT_ALLOWED = "account_balance_as_of_not_allowed"
 ACCOUNT_BALANCE_CURSOR_INVALID = "account_balance_cursor_invalid"
 ACCOUNT_BALANCE_DATE_RANGE_INVALID = "account_balance_date_range_invalid"

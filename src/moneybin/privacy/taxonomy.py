@@ -155,8 +155,8 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "candidate_account_id": DataClass.RECORD_ID,
         # Both names as they stood when the decision was made, frozen because an
         # accepted merge moves the provisional's names to the survivor. USER_NOTE
-        # matches display_name everywhere else.
-        "candidate_display_name": DataClass.USER_NOTE,
+        # matches account_name everywhere else.
+        "candidate_account_name": DataClass.USER_NOTE,
         "confidence_score": DataClass.AGGREGATE,
         "decided_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "decided_by": DataClass.TXN_TYPE,
@@ -172,8 +172,8 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         # (M1S.5) presents signals with structured masking.
         "match_signals": DataClass.COMPOSITE_IDENTIFIER,
         "provisional_account_id": DataClass.RECORD_ID,
-        # Frozen alongside candidate_display_name above; same reasoning.
-        "provisional_display_name": DataClass.USER_NOTE,
+        # Frozen alongside candidate_account_name above; same reasoning.
+        "provisional_account_name": DataClass.USER_NOTE,
         "reversed_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "reversed_by": DataClass.TXN_TYPE,
         "status": DataClass.TXN_TYPE,
@@ -199,7 +199,7 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
     ("app", "account_names"): {
         "handle": DataClass.USER_NOTE,
         "account_id": DataClass.RECORD_ID,
-        "display_name": DataClass.USER_NOTE,
+        "account_name": DataClass.USER_NOTE,
         "is_current": DataClass.TXN_TYPE,
         "created_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "replaced_at": DataClass.TIMESTAMP_OBSERVABILITY,
@@ -978,8 +978,8 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "archived_at": DataClass.TXN_DATE,
         "credit_limit": DataClass.BALANCE,
         "currency_code": DataClass.CURRENCY,
-        "display_name": DataClass.USER_NOTE,
-        # Computed from display_name, so it takes the same class.
+        "account_name": DataClass.USER_NOTE,
+        # Computed from account_name, so it takes the same class.
         "handle": DataClass.USER_NOTE,
         "extracted_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "holder_category": DataClass.TXN_TYPE,
@@ -1489,7 +1489,7 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     # [slugify(name) for name in raw_names]` while `acct_id_to_name` retains the
     # original, which is written straight to this column (import_service.py).
     # Declaring only the slug masks the derivative and publishes the source.
-    # `core` is no precedent for passing it through — `dim_accounts.display_name`
+    # `core` is no precedent for passing it through — `dim_accounts.account_name`
     # is CONSTRUCTED from institution + subtype + last4, never the raw file value.
     ("raw", "tabular_accounts"): {
         "account_id": DataClass.ACCOUNT_IDENTIFIER,
@@ -1497,7 +1497,7 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
         # `account_label` beside it is deliberately ABSENT, and that is the
         # difference between the two columns: it is account_name after the
         # importer stripped the last four and masked any embedded number, and it
-        # becomes core.dim_accounts.display_name (USER_NOTE). Declaring it in a
+        # becomes core.dim_accounts.account_name (USER_NOTE). Declaring it in a
         # registry of CRITICAL columns would claim one string is two classes
         # depending on which layer read it.
         "account_number": DataClass.INSTITUTION_ACCOUNT_NUMBER,

@@ -650,7 +650,7 @@ def _pending_account_link_rows(
         decision_id = payload.candidates[0].decision_id
         # Both, not either. The name is what an agent chooses by and the id is
         # what it acts on, so "name or id" left every row missing one of them.
-        label = payload.provisional_display_name or UNNAMED_ACCOUNT_LABEL
+        label = payload.provisional_account_name or UNNAMED_ACCOUNT_LABEL
         result.append(
             AccountLinkReviewRow(
                 decision_id=decision_id,
@@ -679,9 +679,9 @@ def _account_link_history_rows(
                 status=decision.status,
                 created_at=decision.decided_at,
                 summary=(
-                    f"{decision.provisional_display_name or UNNAMED_ACCOUNT_LABEL} "
+                    f"{decision.provisional_account_name or UNNAMED_ACCOUNT_LABEL} "
                     f"[{decision.provisional_account_id}] to "
-                    f"{decision.candidate_display_name or UNNAMED_ACCOUNT_LABEL} "
+                    f"{decision.candidate_account_name or UNNAMED_ACCOUNT_LABEL} "
                     f"[{decision.candidate_account_id}]: {decision.status}"
                 ),
                 details=AccountLinkHistoryDetails(decision=decision),
@@ -1753,9 +1753,9 @@ def _apply_identity_decisions(
     # MEDIUM, not CRITICAL, and reviewers have asked twice, so: the one
     # genuinely CRITICAL value this prompt could once render was
     # `raw.tabular_accounts.account_name` -- a file-supplied free-text label
-    # that can be a bare account number. `fetch_display_names` no longer
+    # that can be a bare account number. `fetch_account_names` no longer
     # returns it on any path, so every label the prompt can now show is either
-    # `core.dim_accounts.display_name` or the resolver's constructed
+    # `core.dim_accounts.account_name` or the resolver's constructed
     # institution + masked last four.
     #
     # What remains is the last-four evidence line, from

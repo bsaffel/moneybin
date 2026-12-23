@@ -9,7 +9,7 @@ MODEL (
 
    Every free-text column here is wrapped in NULLIF(TRIM(...), '') for the same
    reason: dim_accounts merges these with FILTER(WHERE NOT ... IS NULL) and
-   concatenates them into display_name, and '' passes a NULL check while
+   concatenates them into account_name, and '' passes a NULL check while
    rendering as a malformed label. Plaid's SyncAccount declares them `str | None`
    and nothing upstream promises blank arrives as NULL rather than ''.
 

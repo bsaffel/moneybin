@@ -138,7 +138,7 @@ def doctor_db(db: Database) -> Database:
         INSERT INTO core.dim_accounts (
             account_id, routing_number, account_type, institution_name,
             institution_fid, source_type, source_file, extracted_at, loaded_at,
-            updated_at, display_name, currency_code,
+            updated_at, account_name, currency_code,
             archived, include_in_net_worth
         ) VALUES ('ACC1', '111', 'CHECKING', 'Bank', 'fid', 'ofx',
                   'a.qfx', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
@@ -809,7 +809,7 @@ def test_categorization_coverage_ignores_archived_accounts(
     """)  # test input, not user data
     doctor_db.execute(
         "INSERT INTO core.dim_accounts "
-        "(account_id, display_name, currency_code, archived) "
+        "(account_id, account_name, currency_code, archived) "
         "VALUES ('ACC_CLOSED', 'Closed Card', 'USD', TRUE)"
     )
     for i in range(10):
@@ -4099,7 +4099,7 @@ def _insert_overlap_account(
         INSERT INTO core.dim_accounts (
             account_id, account_type, institution_name, institution_slug,
             source_type, source_file, extracted_at, loaded_at, updated_at,
-            display_name, currency_code, archived, include_in_net_worth
+            account_name, currency_code, archived, include_in_net_worth
         ) VALUES (?, 'CHECKING', 'Bank', ?, ?, 'a.qfx',
                   CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
                   ?, 'USD', FALSE, TRUE)
@@ -4328,7 +4328,7 @@ def test_currency_integrity_overlap_message_names_the_pair_and_fallback(
     assert "DUP_B:DUP_A" in detail, detail
     assert "moneybin accounts links run DUP_B DUP_A" in detail, detail
     # Scoped to the new two-id fallback command this test adds — the
-    # message's other, pre-existing `<decision_id> --into <account_id>`
+    # message's other, pre-existing `<decision_id> --into <account>`
     # placeholder text is illustrative prose, not a literal invocation, and
     # is out of scope here.
     assert_published_commands_resolve("`moneybin accounts links run DUP_B DUP_A`")
@@ -4382,7 +4382,7 @@ def test_currency_integrity_overlap_message_names_a_fallback_for_every_pair(
     assert "moneybin accounts links run DUP_F DUP_E" in detail, detail
     # Scoped to the two new two-id fallback commands, matching the sibling
     # single-pair test above — the message's other, pre-existing
-    # `<decision_id> --into <account_id>` placeholder text is illustrative
+    # `<decision_id> --into <account>` placeholder text is illustrative
     # prose, not a literal invocation, and is out of scope here.
     assert_published_commands_resolve("`moneybin accounts links run DUP_B DUP_A`")
     assert_published_commands_resolve("`moneybin accounts links run DUP_F DUP_E`")
@@ -4993,8 +4993,7 @@ def test_currency_integrity_sanitizes_an_unsafe_id(
     # account than the one in the database. The unaltered id keeps its place, so
     # the command still says which account the placeholder resolves against.
     assert (
-        "`moneybin accounts links run <unknown-currency-account-id> DUP_CANON`"
-        in detail
+        "`moneybin accounts links run <unknown-currency-account> DUP_CANON`" in detail
     ), detail
     assert "links run ****1098" not in detail, detail
     # A masked id cannot be pasted back, so the message has to say where the
@@ -5062,7 +5061,7 @@ def test_currency_integrity_neutralizes_injection_chars_in_a_published_id(
     assert "AB_C_D_E" in detail, detail
     assert "*" not in detail.split("each pair shown as ")[1].split(" (")[0], detail
     assert (
-        "`moneybin accounts links run <unknown-currency-account-id> DUP_SAFE`" in detail
+        "`moneybin accounts links run <unknown-currency-account> DUP_SAFE`" in detail
     ), detail
     assert "links run AB_C_D_E" not in detail, detail
     assert result.affected_ids is not None
@@ -5114,13 +5113,13 @@ def test_currency_integrity_publishes_a_runnable_command_for_a_dashed_id(
     assert result.status == "fail"
     detail = result.detail or ""
     assert (
-        "`moneybin accounts links run <unknown-currency-account-id> DUP_SAFE`" in detail
+        "`moneybin accounts links run <unknown-currency-account> DUP_SAFE`" in detail
     ), detail
     # Drop the leading-dash rule and the id stops counting as altered, so the
     # real `-12-34` is published instead of a placeholder and this reds.
     assert "links run -12-34" not in detail, detail
     # Scoped to `links run` rather than the whole detail: the sibling
-    # `accounts links set <decision_id> --into <account_id>` cannot go through
+    # `accounts links set <decision_id> --into <account>` cannot go through
     # this helper at all, because filtering its placeholders leaves `--into` to
     # swallow the `--help` the helper appends. That is a gap in the helper, not
     # in this message.
@@ -5200,7 +5199,7 @@ def test_currency_integrity_mixed_branches_enumerate_the_same_accounts(
     # Both branches populated on one result — the case nothing else covered.
     assert "Separately, 1 pair(s)" in detail, detail
     # Scoped rather than whole-detail: the review_pairs branch's own sibling
-    # `accounts links set <decision_id> --into <account_id>` cannot go
+    # `accounts links set <decision_id> --into <account>` cannot go
     # through the helper at all (see test_currency_integrity_publishes_a_
     # runnable_command_for_a_dashed_id).
     assert_published_commands_resolve("`moneybin accounts links run MIX_V MIX_W`")
@@ -5776,10 +5775,10 @@ def test_currency_integrity_pending_pair_routes_away_from_dead_end_command(
     assert "`moneybin accounts links run DUP_B DUP_A`" not in detail, detail
     assert "1 pair(s) already have a pending account-link decision" in detail, detail
     assert "DUP_A:DUP_B" in detail or "DUP_B:DUP_A" in detail, detail
-    assert "moneybin accounts links set <decision_id> --into <account_id>" in detail, (
+    assert "moneybin accounts links set <decision_id> --into <account>" in detail, (
         detail
     )
-    # `accounts links set <decision_id> --into <account_id>` cannot go
+    # `accounts links set <decision_id> --into <account>` cannot go
     # through the helper (see test_currency_integrity_publishes_a_runnable_
     # command_for_a_dashed_id) — scoped to `accounts links pending`, which can.
     assert_published_commands_resolve("`moneybin accounts links pending`")
@@ -5837,7 +5836,7 @@ def test_currency_integrity_pending_pair_names_the_pair_when_mixed_with_review(
     assert "already have a pending account-link decision" in detail, detail
     assert "PEND_A:PEND_B" in detail or "PEND_B:PEND_A" in detail, detail
     assert "moneybin accounts links pending" in detail, detail
-    assert "moneybin accounts links set <decision_id> --into <account_id>" in detail, (
+    assert "moneybin accounts links set <decision_id> --into <account>" in detail, (
         detail
     )
 

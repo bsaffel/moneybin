@@ -34,7 +34,7 @@ Usage: `moneybin investments add [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--account` | text |  | Required. Account ID or free-text reference |
+| `--account` | text |  | Required. Account name, handle or id |
 | `--type` | text |  | Required. Event type: buy, sell, reinvest, dividend, interest, capital_gain_distribution, transfer_in, transfer_out, deposit, withdrawal, split, fee, return_of_capital, other |
 | `--date` | text |  | Required. Trade date YYYY-MM-DD |
 | `--security` | text |  | Ticker, CUSIP, ISIN, or catalog name (resolved to a security_id) |
@@ -63,7 +63,7 @@ Usage: `moneybin investments list [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--account` | text |  | Account ID or free-text reference |
+| `--account` | text |  | Account name, handle or id |
 | `--security` | text |  | Ticker, CUSIP, ISIN, or catalog name |
 | `--type` | text |  | Filter by event type |
 | `--from` | text |  | Start trade date YYYY-MM-DD (inclusive) |
@@ -102,7 +102,7 @@ Usage: `moneybin investments holdings [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--account` | text |  | Account ID or free-text reference |
+| `--account` | text |  | Account name, handle or id |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--wide` | flag |  | Render every column, not just the default set. |
@@ -137,7 +137,7 @@ Usage: `moneybin investments gains [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--account` | text |  | Account ID or free-text reference |
+| `--account` | text |  | Account name, handle or id |
 | `--security` | text |  | Ticker, CUSIP, ISIN, or catalog name |
 | `--from` | text |  | Start disposal date YYYY-MM-DD (inclusive) |
 | `--to` | text |  | End disposal date YYYY-MM-DD (inclusive) |
@@ -185,7 +185,7 @@ Usage: `moneybin investments lots list [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--account` | text |  | Account ID or free-text reference |
+| `--account` | text |  | Account name, handle or id |
 | `--security` | text |  | Ticker, CUSIP, ISIN, or catalog name |
 | `--open / --all` | flag | `true` | Show only open lots (default) or the full open+closed history |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |

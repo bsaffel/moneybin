@@ -431,7 +431,7 @@ class TestDBReadOnlyCommands:
     def test_accounts_get_help(self) -> None:
         result = _runner.invoke(app, ["accounts", "get", "--help"])
         assert result.exit_code == 0, result.output
-        assert "account_id" in result.output.lower() or "ACCOUNT_ID" in result.output
+        assert "{account}" in result.output.lower()
 
     def test_accounts_resolve_help(self) -> None:
         result = _runner.invoke(app, ["accounts", "resolve", "--help"])

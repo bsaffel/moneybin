@@ -104,7 +104,7 @@ Three details are load-bearing:
 - **Amount equality carries the sign.** A transfer between two accounts at one institution is equal in magnitude and opposite in sign, so the most common same-institution pair shape is excluded without a special case.
 - **`warn`, never `fail`.** Only the user knows whether two accounts at one bank are one account, and merging them is not undone by re-running anything.
 
-Remedy: `moneybin accounts links run` raises a proposal for existing accounts, `accounts links pending` shows it, `accounts links set <decision_id> --into <account_id>` merges. Deciding the proposal standalone leaves the warning in place.
+Remedy: `moneybin accounts links run` raises a proposal for existing accounts, `accounts links pending` shows it, `accounts links set <decision_id> --into <account>` merges. Deciding the proposal standalone leaves the warning in place.
 
 **The remedy is not guaranteed to reach this check's pairs.** `AccountLinksService.run()` delegates to `AccountResolver.propose_existing()`, which searches institution+last-four and fuzzy name only — never the transaction-overlap signal this invariant measures. A pair flagged here was flagged *because* identity resolution failed to bind it, so `run()` can legitimately write zero decisions and leave `pending` empty. Closing that gap — materializing a detected overlap pair as a review decision, or accepting two account ids directly — is tracked as follow-up work, not shipped here.
 

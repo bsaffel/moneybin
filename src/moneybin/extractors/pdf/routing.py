@@ -242,7 +242,7 @@ def pdf_account_type(decision: RouteDecision) -> str | None:
     It does NOT drive liability signing, despite the shared word: PDF balances
     reach ``core.fct_balances`` through the tabular_balances CTE, which applies
     no type-based negation at all (the ``IN ('credit','loan')`` negation is
-    scoped to plaid_balances). This value feeds ``display_name`` and the
+    scoped to plaid_balances). This value feeds ``account_name`` and the
     ``accounts --type`` filter — which is why the mint report reads it here too,
     from the one expression, rather than deriving a second answer.
     """

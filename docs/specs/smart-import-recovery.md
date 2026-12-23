@@ -249,11 +249,37 @@ An OFX file that loads accounts or balances but no transactions logs
 `needs_help` with `rows_imported = 0`, like a CSV or PDF with no transactions;
 its `status` stays `complete` because those rows did land and stay revertable.
 
-`needs_help` writes a log row with `status = 'failed'`, replacing the drain's
-current behavior of writing none. The saved diagnosis lets someone build a report
-later without re-reading the file. `rows_imported` counts transactions for
-`imported` and table rows for `kept_as_tables`; the result's `row_kind`
-(`transactions` or `table_rows`) says which.
+A file MoneyBin tried to read and could not leaves one `app.import_log` row with
+`status = 'failed'`, its outcome and `rows_imported = 0`, from `import files`,
+`import_files`, `import confirm`, `import_confirm` and the inbox drain:
+
+| File | Outcome |
+|---|---|
+| Corrupt OFX | `needs_help` |
+| Corrupt, empty or header-only CSV or Excel | `needs_help` |
+| CSV or Excel that fails while its rows are written; neither raw table keeps any | `needs_help` |
+| PDF that cannot be opened, or a statement that cannot be read | `needs_help` |
+| PDF with no text layer, or no tables and no sign of a statement | `unsupported` |
+
+The row survives the rollback of a failed `import_confirm`, and it does not make
+a later attempt on the same file a duplicate. These write no row:
+
+- a missing file, a permission error or an unsupported file type;
+- a CSV or Excel file refused for the row limit or the size limit;
+- a readable CSV or Excel file that failed because of a caller's option
+  (`--sheet`, `--delimiter`, `--encoding`, `--date-format` or `--format`). When
+  a read with any of these fails, MoneyBin reads the file again without them: if
+  that yields rows, or stops at a limit, no row is written; if it fails too, the
+  file is unreadable and gets its row;
+- a duplicate; and
+- a file waiting for an answer, such as a confirmation or an OFX institution
+  name.
+
+A PDF statement MoneyBin offers to an AI app logs its `needs_help` row before it
+asks, one per attempt. The saved diagnosis lets someone build a report later
+without re-reading the file. `rows_imported` counts transactions for `imported`
+and table rows for `kept_as_tables`; the result's `row_kind` (`transactions` or
+`table_rows`) says which.
 
 ## CLI interface
 

@@ -272,8 +272,8 @@ def test_source_overlap_offers_one_choice_per_source(db: Database) -> None:
     assert [a.tool for a in actions] == ["accounts_set", "accounts_set"]
     assert all(a.confidence == "suggested" and a.idempotent for a in actions)
     assert [a.arguments for a in actions] == [
-        {"account_id": "acc_choice", "investment_source_type": "manual"},
-        {"account_id": "acc_choice", "investment_source_type": "plaid"},
+        {"account": "acc_choice", "investment_source_type": "manual"},
+        {"account": "acc_choice", "investment_source_type": "plaid"},
     ]
     sig = inspect.signature(_underlying(_TOOLS["accounts_set"]))
     members = _literal_members(
@@ -300,7 +300,7 @@ def test_source_overlap_recipe_uses_a_placeholder_for_an_altered_id(
 
     assert actions
     for action in actions:
-        assert action.arguments["account_id"] == "<account_id>"
+        assert action.arguments["account"] == "<account>"
         assert "moneybin accounts list" in action.rationale
         assert "acct#5555" not in action.rationale
 

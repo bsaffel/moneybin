@@ -41,7 +41,7 @@ def saved_db(db: Database) -> Database:
     db.execute(
         """
         INSERT INTO core.dim_accounts
-            (account_id, routing_number, institution_name, display_name)
+            (account_id, routing_number, institution_name, account_name)
         VALUES ('acct_11112222', '021000021', 'Test Bank', 'Checking'),
                ('acct_99998888', '026009593', 'Other Bank', 'Savings')
         """
@@ -314,7 +314,7 @@ def test_a_question_mark_inside_a_string_literal_is_not_a_placeholder(
     forms = render_sql_forms(
         ReportQuery(
             "SELECT account_id FROM core.dim_accounts "
-            "WHERE display_name = 'who? me' AND account_id = ?",
+            "WHERE account_name = 'who? me' AND account_id = ?",
             [Binding("acct_11112222", DataClass.RECORD_ID)],
         )
     )

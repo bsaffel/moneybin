@@ -263,7 +263,7 @@ class AccountSettingsRepo(BaseRepo):
                 "since moved out of account settings.",
                 code=error_codes.RECOVERY_NO_PATH,
                 hint=f"Set the name you want with `moneybin accounts set "
-                f"{event.target_id} --display-name <name>`.",
+                f"{event.target_id} --account-name <name>`.",
             )
 
         def without_name(row: dict[str, Any] | None) -> dict[str, Any] | None:

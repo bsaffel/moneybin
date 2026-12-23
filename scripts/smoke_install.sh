@@ -100,7 +100,7 @@ with get_database(read_only=False) as db:
     ).fetchone()[0]
     result = TransactionService(db).create_manual_batch(
         [{
-            "account_id": account_id,
+            "account": account_id,
             "amount": Decimal("-12"),
             "transaction_date": date(2026, 1, 1),
             "description": "SMOKE MERCHANT LEARNING",

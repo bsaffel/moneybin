@@ -79,7 +79,7 @@ def test_v2_institution_keeps_embedded_number_as_raw(
     bind_account(db)
     materialize(db)
     assert db.execute(
-        "SELECT institution_name, institution_slug, display_name FROM core.dim_accounts WHERE account_id='canonical'"
+        "SELECT institution_name, institution_slug, account_name FROM core.dim_accounts WHERE account_id='canonical'"
     ).fetchone() == (
         "Bank 123456789012",
         "Bank 123456789012",
@@ -452,7 +452,7 @@ def test_v1_institution_keeps_embedded_number_as_raw(
     bind_account(db)
     materialize(db)
     assert db.execute(
-        "SELECT institution_name, institution_slug, display_name FROM core.dim_accounts WHERE account_id='canonical'"
+        "SELECT institution_name, institution_slug, account_name FROM core.dim_accounts WHERE account_id='canonical'"
     ).fetchone() == (expected, expected, "Bank Checking")
 
 
@@ -473,7 +473,7 @@ def test_v2_whitespace_institution_is_null_without_changing_raw(
     bind_account(db)
     materialize(db)
     assert db.execute(
-        "SELECT institution_name, institution_slug, display_name FROM core.dim_accounts WHERE account_id='canonical'"
+        "SELECT institution_name, institution_slug, account_name FROM core.dim_accounts WHERE account_id='canonical'"
     ).fetchone() == (None, None, "Synthetic account")
 
 
@@ -494,7 +494,7 @@ def test_legacy_v1_missing_safe_institution_label_does_not_fall_back_to_raw(
     bind_account(db)
     materialize(db)
     row = db.execute(
-        "SELECT institution_name, institution_slug, display_name FROM core.dim_accounts WHERE account_id='canonical'"
+        "SELECT institution_name, institution_slug, account_name FROM core.dim_accounts WHERE account_id='canonical'"
     ).fetchone()
     assert row is not None and row[:2] == (None, None)
     assert "123456789012" not in str(row)

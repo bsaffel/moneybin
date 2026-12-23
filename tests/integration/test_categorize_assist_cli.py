@@ -67,6 +67,12 @@ def _make_db_with_uncategorized(tmp_path: Path) -> tuple[Database, MagicMock]:
         ('txn-assist-2', 'acct_b', '2026-02-01', 'CHASE DEPOSIT', 100.00, 'csv', false)
         """
     )
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS core.dim_accounts AS
+        SELECT * FROM (VALUES ('acct_a'), ('acct_b')) AS t(account_id)
+        """
+    )
     return db, store
 
 
@@ -117,13 +123,13 @@ class TestCategorizeAssistCLI:
     def test_account_filter_scopes_results(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """--account-filter restricts results to specified accounts."""
+        """--account restricts results to specified accounts."""
         db, store = _make_db_with_uncategorized(tmp_path)
         result = _invoke(
             monkeypatch,
             db,
             store,
-            ["assist", "--account-filter", "acct_a", "--output", "json"],
+            ["assist", "--account", "acct_a", "--output", "json"],
         )
         assert result.exit_code == 0, result.stderr  # type: ignore[union-attr]
         envelope = json.loads(result.output)  # type: ignore[union-attr]

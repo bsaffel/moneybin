@@ -69,7 +69,7 @@ def svc(db: Database) -> AccountLinksService:
     create_core_tables(db)
     for account_id in (_ABSORBED, _SURVIVOR):
         db.execute(
-            "INSERT INTO core.dim_accounts (account_id, display_name, source_type) "
+            "INSERT INTO core.dim_accounts (account_id, account_name, source_type) "
             "VALUES (?, ?, 'csv')",
             [account_id, account_id],
         )
@@ -573,7 +573,7 @@ def test_a_batch_plans_each_merge_against_the_survivor_the_earlier_ones_leave(
     """Two duplicates into one survivor: the first fills the gap, the second is kept."""
     second = "absorbed_two"
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, source_type) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, source_type) "
         "VALUES (?, ?, 'csv')",
         [second, second],
     )

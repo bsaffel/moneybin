@@ -42,7 +42,7 @@ class SyncHistoryAccountRow:
     """History associated with a safe canonical reference or unresolved scope."""
 
     account_id: Annotated[str | None, DataClass.RECORD_ID]
-    display_name: Annotated[str, DataClass.USER_NOTE]
+    account_name: Annotated[str, DataClass.USER_NOTE]
     acknowledged_intervals: list[SyncCoverageInterval]
     history_target: Annotated[str | None, DataClass.TIMESTAMP_OBSERVABILITY]
 
@@ -63,7 +63,7 @@ class SyncScopeRow:
     """Safe retrieval outcome at its original scope."""
 
     account_id: Annotated[str | None, DataClass.RECORD_ID]
-    display_name: Annotated[str, DataClass.USER_NOTE]
+    account_name: Annotated[str, DataClass.USER_NOTE]
     scope_kind: Annotated[str, DataClass.TXN_TYPE]
     status: Annotated[str, DataClass.TXN_TYPE]
     error_code: Annotated[str | None, DataClass.TXN_TYPE]
