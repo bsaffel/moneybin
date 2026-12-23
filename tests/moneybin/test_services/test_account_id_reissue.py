@@ -25,6 +25,7 @@ from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisio
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.services.account_id_reissue import AccountIdReissueService, is_issued_id
 from moneybin.services.account_links_service import AccountLinksService
+from moneybin.services.account_resolver import AccountResolver
 from moneybin.services.account_service import AccountService
 from moneybin.services.balance_service import BalanceService
 from moneybin.services.doctor_service import DoctorService
@@ -392,6 +393,15 @@ def test_a_number_id_is_replaced_everywhere_and_nothing_moves(
     result = service.apply()
     assert (result.replaced, result.held) == (1, 0)
     _transform(db)
+    # Undoing a lot choice writes back the audited lot ids, so they move too.
+    assert (
+        db.execute("""
+        SELECT after_value ->> '$.selections[0].lot_id' FROM app.audit_log
+        WHERE action = 'lot_selections.set'
+        EXCEPT SELECT lot_id FROM core.fct_investment_lots
+    """).fetchall()
+        == []
+    )
 
     new_id = str(_scalar(db, "SELECT account_id FROM core.dim_accounts"))
     assert is_issued_id(new_id)
@@ -460,11 +470,8 @@ def test_an_id_left_behind_by_a_later_import_joins_that_account(
     assert service.plan().replaceable == 0
 
 
-@pytest.mark.integration
-@pytest.mark.slow
-def test_a_merged_away_number_keeps_its_rows_on_the_surviving_account(
-    db: Database, tmp_path: Path, numbered: Profile
-) -> None:
+def _merge_away(db: Database, tmp_path: Path) -> tuple[str, str]:
+    """Merge the numbered account into a second one; return it and the operation."""
     survivor = _import(db, tmp_path, OTHER_NUMBER, "other")
     _transform(db)  # the merge moves lot choices, which needs the survivor built
     AccountLinkDecisionsRepo(db).insert(
@@ -477,8 +484,18 @@ def test_a_merged_away_number_keeps_its_rows_on_the_surviving_account(
         match_reason=None,
         actor="system",
     )
-    AccountLinksService(db, actor="cli").set("dec1", target_account_id=survivor)
+    with operation() as merge:
+        AccountLinksService(db, actor="cli").set("dec1", target_account_id=survivor)
     _transform(db)
+    return survivor, merge
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_a_merged_away_number_keeps_its_rows_on_the_surviving_account(
+    db: Database, tmp_path: Path, numbered: Profile
+) -> None:
+    survivor, _ = _merge_away(db, tmp_path)
     before = _ledger(db)
 
     result = AccountIdReissueService(db).apply()
@@ -496,8 +513,35 @@ def test_a_merged_away_number_keeps_its_rows_on_the_surviving_account(
         "SELECT provisional_account_id, status FROM app.account_link_decisions"
     ).fetchone()
     assert decision is not None
-    assert is_issued_id(str(decision[0]))
+    reissued = str(decision[0])
+    assert is_issued_id(reissued)
     assert decision[1] == "accepted"
+    assert not AccountResolver(db, actor="cli").knows_account_id(reissued)
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_undoing_an_earlier_merge_brings_hand_entered_rows_back(
+    db: Database, tmp_path: Path, numbered: Profile
+) -> None:
+    # Undoing a merge is refused while lots are chosen by hand, repair or not.
+    db.execute("DELETE FROM app.lot_selections")
+    _, merge = _merge_away(db, tmp_path)
+    AccountIdReissueService(db).apply()
+    _transform(db)
+    reissued = _scalar(
+        db, "SELECT provisional_account_id FROM app.account_link_decisions"
+    )
+    assert reissued != NUMBER
+
+    UndoService(db).undo(merge, actor="cli")
+    _transform(db)
+
+    for sql in (
+        "SELECT DISTINCT account_id FROM core.fct_investment_transactions",
+        "SELECT account_id FROM core.fct_transactions WHERE source_type = 'manual'",
+    ):
+        assert db.execute(sql).fetchall() == [(reissued,)]
 
 
 @pytest.mark.integration

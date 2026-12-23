@@ -1504,8 +1504,9 @@ one from being created, and one command replaces those already stored.
   `AccountResolver.knows_account_id` reads `app.account_links` and nothing else,
   so an import pin, a binding or a Sheets connection to any other id is refused,
   before the first refresh as well as after. `core.dim_accounts` can lag the
-  links, so it proves nothing. Accepting a merge checks its target the same way;
-  such a proposal can only be rejected.
+  links, so it proves nothing. An account whose rows reached the models without
+  the resolver reads as unknown until it has a link. Accepting a merge checks
+  its target the same way; such a proposal can only be rejected.
 - **What counts as unissued.** Any id that is not 12 lowercase hex characters
   with at least one letter. New ids always have a letter, so a 12-digit number
   is never mistaken for one. Demo ids (`SYN` and 8 digits) are left alone.
@@ -1523,7 +1524,9 @@ Three properties keep the user's work attached:
 
 - **Transaction ids do not change.** They fold the source key, not the account
   id. Hand-entered rows store the account id *as* that key, so their raw rows are
-  left alone and an accepted `manual` link translates the old value.
+  left alone and a `manual` link translates the old value. The link is accepted,
+  or reversed when the account was merged away before the repair: that account
+  must not count as live again, and undoing the merge brings its rows back.
   `raw.*.account_id` is a masked column. A bound sheet likewise keeps stamping
   the key its link records.
 - **Accepted investment matches stay accepted.** Ids inside match evidence and

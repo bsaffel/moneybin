@@ -166,11 +166,11 @@ class AccountIdReissueService:
 
         generations = self._repo.manual_generations()
         lot_ids: dict[str, str] = {}
-        manual_owner: dict[str, str] = {}
+        merged_away: set[str] = set()
         for old, new in new_ids.items():
             lot_ids |= self._repo.lot_ids(old, new) or {}
-            owner = plan.folded.get(old) or bound_account_owner(self._db, old) or old
-            manual_owner[old] = new_ids.get(owner, owner)
+            if bound_account_owner(self._db, old) not in (None, old):
+                merged_away.add(old)
         dropped = 0
         for old, owner in plan.folded.items():
             dropped += self._repo.fold(
@@ -183,8 +183,10 @@ class AccountIdReissueService:
         self._repo.replace_lot_ids(lot_ids)
         # After the ids are gone from app.account_links: the investment identity
         # model follows this link only for an id that is no longer an account's.
-        for old, account_id in manual_owner.items():
-            self._repo.link_manual_rows(old, account_id, actor=self._actor)
+        for old, new in new_ids.items():
+            self._repo.link_manual_rows(
+                old, new, live=old not in merged_away, actor=self._actor
+            )
         self._repo.carry_generations(generations, new_ids)
         result = ReissueResult(len(new_ids), len(plan.held), dropped)
         self._repo.record(
@@ -199,8 +201,7 @@ class AccountIdReissueService:
                 str(row[0])
                 for row in self._db.execute(
                     f"SELECT DISTINCT ref_value FROM {ACCOUNT_LINKS.full_name} "  # TableRef constant
-                    "WHERE status = 'accepted' AND ref_kind = 'source_native' "
-                    "AND source_type = 'manual'"
+                    "WHERE ref_kind = 'source_native' AND source_type = 'manual'"
                 ).fetchall()
             }
             & manual_ids

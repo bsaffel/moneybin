@@ -14,7 +14,7 @@ from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.repositories.securities_repo import SecuritiesRepo
 from moneybin.services.investment_service import InvestmentService
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
 
 
 def _manual_service(db: Database) -> InvestmentService:
@@ -24,6 +24,7 @@ def _manual_service(db: Database) -> InvestmentService:
             (account_id, account_type, institution_name, source_type)
         VALUES ('acct_brokerage', 'investment', 'Test Institution', 'manual')
     """)
+    link_dim_accounts(db)
     SecuritiesRepo(db).upsert(
         security_id="security",
         name="Test Security",

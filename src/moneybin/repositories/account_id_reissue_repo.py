@@ -239,8 +239,16 @@ class AccountIdReissueRepo:
             context={"fields_filled": sorted(values)},
         )
 
-    def link_manual_rows(self, old_id: str, account_id: str, *, actor: str) -> None:
-        """Translate hand-entered rows stored under ``old_id`` with an account link."""
+    def link_manual_rows(
+        self, old_id: str, account_id: str, *, live: bool, actor: str
+    ) -> None:
+        """Translate hand-entered rows stored under ``old_id`` with an account link.
+
+        A merged-away account (``live`` false) gets a reversed link: it must not
+        count as an account again, and its rows must come back to it, not stay on
+        the survivor, if the merge is undone.
+        """
+        status = "accepted" if live else "reversed"
         origins = self._db.execute(
             " UNION ".join(
                 f"SELECT source_type, source_origin FROM {table.full_name} "  # noqa: S608  # TableRef constants
@@ -253,7 +261,7 @@ class AccountIdReissueRepo:
             if self._db.execute(
                 f"""
                 SELECT 1 FROM {ACCOUNT_LINKS.full_name}
-                WHERE status = 'accepted' AND ref_kind = 'source_native'
+                WHERE ref_kind = 'source_native'
                   AND source_type = ? AND source_origin = ? AND ref_value = ?
                 """,  # noqa: S608  # TableRef constant, values parameterized
                 [source_type, source_origin, old_id],
@@ -264,10 +272,23 @@ class AccountIdReissueRepo:
                 f"""
                 INSERT INTO {ACCOUNT_LINKS.full_name} (
                     link_id, account_id, ref_kind, ref_value, source_type,
-                    source_origin, status, decided_by, decided_at
-                ) VALUES (?, ?, 'source_native', ?, ?, ?, 'accepted', 'system', NOW())
+                    source_origin, status, decided_by, decided_at,
+                    reversed_at, reversed_by
+                ) VALUES (
+                    $link_id, $account_id, 'source_native', $old_id, $source_type,
+                    $source_origin, $status, 'system', NOW(),
+                    CASE WHEN $status = 'reversed' THEN NOW() END,
+                    CASE WHEN $status = 'reversed' THEN 'system' END
+                )
                 """,  # noqa: S608  # TableRef constant, values parameterized
-                [link_id, account_id, old_id, source_type, source_origin],
+                {
+                    "link_id": link_id,
+                    "account_id": account_id,
+                    "old_id": old_id,
+                    "source_type": source_type,
+                    "source_origin": source_origin,
+                    "status": status,
+                },
             )
             self._audit.record_audit_event(
                 action=ALIAS_ACTION,
@@ -280,7 +301,7 @@ class AccountIdReissueRepo:
                     "ref_value": old_id,
                     "source_type": source_type,
                     "source_origin": source_origin,
-                    "status": "accepted",
+                    "status": status,
                 },
                 actor=actor,
             )
@@ -374,11 +395,22 @@ class AccountIdReissueRepo:
                 )
 
     def replace_lot_ids(self, lot_ids: Mapping[str, str]) -> None:
-        """Point saved lot choices at the same lots under their new ids."""
+        """Point saved lot choices, and their undo images, at the renamed lots."""
         for old, new in lot_ids.items():
             self._db.execute(
                 f"UPDATE {LOT_SELECTIONS.full_name} SET lot_id = ? WHERE lot_id = ?",  # noqa: S608  # TableRef constant
                 [new, old],
+            )
+            # Undoing a past choice writes these images back.
+            self._db.execute(
+                f"""
+                UPDATE {AUDIT_LOG.full_name}
+                SET before_value = REPLACE(before_value::VARCHAR, $old, $new),
+                    after_value = REPLACE(after_value::VARCHAR, $old, $new)
+                WHERE target_table = $table AND contains(
+                    CONCAT_WS(' ', before_value::VARCHAR, after_value::VARCHAR), $old)
+                """,  # noqa: S608  # TableRef constant, values parameterized
+                {"old": old, "new": new, "table": LOT_SELECTIONS.name},
             )
 
     def carry_generations(
