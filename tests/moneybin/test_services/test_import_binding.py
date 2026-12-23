@@ -636,7 +636,7 @@ def test_a_binding_to_an_unknown_account_id_loads_nothing(db: Database) -> None:
     """
     _seed_existing_account(db, account_id="wf_existing01", account_name="WF Checking")
     svc = ImportService(db)
-    with pytest.raises(UserError, match="wf_existng01"):
+    with pytest.raises(UserError, match="No account matches") as refused:
         svc.import_file(
             _STANDARD_CSV,
             account_label="WF Checking",
@@ -645,6 +645,7 @@ def test_a_binding_to_an_unknown_account_id_loads_nothing(db: Database) -> None:
             actor_kind="human",
             account_bindings={"wf-checking": "wf_existng01"},
         )
+    assert "wf_existng01" in (refused.value.hint or "")
     n = db.execute("SELECT COUNT(*) FROM app.account_links").fetchone()
     assert n is not None and n[0] == 0
 
