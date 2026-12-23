@@ -132,6 +132,14 @@ _MASKED_FRAGMENT = re.compile(
     r"(?:[*\u2022\u00b7\u2026]+|\.{2,}|\b[xX]{2,}|\b[xX](?=\d{3}))[\s-]*\d+"
 )
 _WORD = re.compile(r"[^\W_]+")
+_DIGIT_WORD = r"[^\W\d_]*\d[^\W_]*"
+_TIGHT = r"(?:[^\w\s]|_)+"
+#: Words holding digits that read as one number: neighbors (``AB123 CD456``), or
+#: joined through words without a digit and without a space (``AB12-CD-34``).
+_DIGIT_WORD_RUN = re.compile(
+    rf"{_DIGIT_WORD}(?:(?:[\W_]+|{_TIGHT}(?:[^\W\d_]+{_TIGHT})+){_DIGIT_WORD})+"
+)
+_REMOVED = "\0"
 _KIND_ACRONYMS = frozenset({"cd", "gic", "hsa", "ira", "isa", "tfsa", "rrsp"})
 #: Says only that the account holds money, which is no help in a name.
 _UNHELPFUL_KINDS = frozenset({"depository", "other"})
@@ -174,16 +182,19 @@ def _decimal_digits(text: str) -> int:
 def written_label(label: str | None) -> str | None:
     """A source's text as MoneyBin may write it into a name, else None.
 
-    Drops masked fragments, every word holding four or more digits, and every
-    stretch with no letter in it that does, so neither a separator nor a letter
-    in the middle hides an account number. None when no
+    Drops masked fragments, then every word, run of digit-holding words, and
+    stretch without a letter that holds four or more digits, so neither a
+    separator nor a letter in the middle hides an account number. None when no
     letter is left or the result could never be an account's handle.
     """
     text = _MASKED_FRAGMENT.sub(" ", label or "")
-    # Such a word becomes plain digits, so the pass below takes its separators too.
-    text = _WORD.sub(
-        lambda word: "0000" if _decimal_digits(word[0]) >= 4 else word[0], text
-    )
+    for pattern in (_WORD, _DIGIT_WORD_RUN):
+        text = pattern.sub(
+            lambda match: _REMOVED if _decimal_digits(match[0]) >= 4 else match[0],
+            text,
+        )
+    # As plain digits, so the pass below takes the separators around it too.
+    text = text.replace(_REMOVED, "0000")
     kept: list[str] = []
     for has_letters, group in groupby(
         text, key=lambda character: unicodedata.category(character)[0] in "LM"

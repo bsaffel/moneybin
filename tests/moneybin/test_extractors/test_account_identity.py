@@ -59,6 +59,12 @@ def test_an_ordinary_handle_is_not_refused() -> None:
     [
         ("Everyday Spending", "Everyday Spending"),
         ("401k Plan", "401k Plan"),
+        ("401k 2024", "401k"),
+        ("Checking AB123-CD456", "Checking"),
+        ("Checking AB123 CD456", "Checking"),
+        ("AB12-CD-34 Checking", "Checking"),
+        ("AB1.CD2/EF3_GH4 Savings", "Savings"),
+        ("360 Checking 360", "360 Checking 360"),
         ("5/1 ARM", "5/1 ARM"),
         ("Checking (...7777)", "Checking"),
         ("Primary ****٦٧٨٩ account", "Primary account"),

@@ -75,11 +75,13 @@ A stored reference to an account (a rule, a saved filter, an audit row) holds
       falling back to whichever of the two is known, then to `Account`. The bare
       types `depository` and `other` say nothing to a person and are left out.
 3. **A name MoneyBin writes never carries four digits together.** For rungs 2
-   and 3, masked fragments are removed, and so is every word that holds four or
-   more decimal digits (`\p{Nd}`) and every stretch of text with no letter in it
-   that does. Neither separators nor letters hide a number: `Acct 12-34-56`,
-   `Savings 123 456` and `Brokerage 12AB34CD56` become `Acct`, `Savings` and `Brokerage`, while
-   `401k Plan` is untouched. A label left without a letter is not usable. The
+   and 3, masked fragments are removed, and so is anything that holds four or more
+   decimal digits (`\p{Nd}`) in one word, in one stretch of text with no letter
+   in it, or in a run of words that each hold a digit. Words without a digit
+   join such a run only where no space separates them (`AB12-CD-34`). Neither
+   separators nor letters hide a number: `Acct 12-34-56`, `Savings 123 456`,
+   `Brokerage 12AB34CD56` and `Checking AB123-CD456` become `Acct`, `Savings`,
+   `Brokerage` and `Checking`, while `401k Plan` is untouched. A label left without a letter is not usable. The
    rule also drops a year (`CD 2024`); the user can put it back, because a name
    a person types is stored as typed. Up to three digits together can remain,
    which is less than the last four that MoneyBin already shows.

@@ -72,8 +72,8 @@ outside. Three rules follow:
   (`report_user_error`). Passing through the masker is not what makes a key safe.
 - **That shortfall has exactly three accepted surfaces, and this is the list.**
   The refusal message above is one. The second is the account name MoneyBin writes
-  from a source's label: `written_label` drops every word holding four or more
-  digits, so `'ACCT-XY9Z'` can become an account's `display_name` and reach
+  from a source's label: `written_label` drops every word, and every run of
+  words holding digits, with four or more digits, so `'ACCT-XY9Z'` can become an account's `display_name` and reach
   every report and MCP response with at most three digits of anything together —
   less than the last four MoneyBin already prints beside every account. Refusing
   identifier-shaped labels outright was the alternative, and it takes `401k` and

@@ -119,7 +119,7 @@ User-controlled fields (`archived`, `include_in_net_worth`, `last_four`, `accoun
 
 ## Names and handles
 
-Every account has exactly one current name, stored in `app.account_names` when the account is created. It is the name given at the import confirmation, else the source's own label, else a suggestion built from institution and subtype (`Northbank Checking`). A name MoneyBin writes drops every word that holds four or more digits, and takes a number when the name is taken (`Northbank Checking 2`).
+Every account has exactly one current name, stored in `app.account_names` when the account is created. It is the name given at the import confirmation, else the source's own label, else a suggestion built from institution and subtype (`Northbank Checking`). A name MoneyBin writes drops anything that holds four or more digits, even split by a hyphen or letters, and takes a number when the name is taken (`Northbank Checking 2`).
 
 - **The name changes only when a person changes it**, with `moneybin accounts set <account_id> --display-name "..."` or `accounts_set`. A later import, sync or card reissue leaves it alone. It can be changed but not cleared.
 - **The handle is computed from the name.** `Joint Checking`, `joint  checking` and `Joint-Checking` have one handle, so they count as one name.
