@@ -1230,6 +1230,7 @@ async def test_import_gsheet_privacy_coarse_reject_invalid_raw_arguments(
                 "aggregate",
                 "category",
                 "institution",
+                "record_id",
                 "timestamp_observability",
                 "txn_type",
             },

@@ -1912,7 +1912,9 @@ def test_sign_preview_shows_both_polarities_when_credits_print_first(
     assert any(row["description"] == "PAYMENT THANK YOU" for row in rows)
     assert payload["sign_positive_row_count"] == 2
     assert payload["sign_negative_row_count"] == 4
-    message = _sign_confirmation_message(payload, source="PDF statement")
+    message = _sign_confirmation_message(
+        payload, source="PDF statement", save_format=True
+    )
     assert "2 printed positive, 4 printed negative" in message
     proposed = outcome.proposed
     assert isinstance(proposed, SignConventionProposal)

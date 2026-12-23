@@ -102,6 +102,10 @@ class PrivacyLogRow:
     sensitivity: Annotated[str | None, DataClass.AGGREGATE] = None
     row_count: Annotated[int | None, DataClass.AGGREGATE] = None
     classes_returned: Annotated[list[str] | None, DataClass.AGGREGATE] = None
+    # Only on a call that arrived over a network (remote-consent-gate.md).
+    sharing_decision: Annotated[str | None, DataClass.TXN_TYPE] = None
+    sharing_grant_id: Annotated[str | None, DataClass.RECORD_ID] = None
+    recipient_key: Annotated[str | None, DataClass.INSTITUTION] = None
 
     @classmethod
     def from_event(cls, event: dict[str, Any]) -> PrivacyLogRow:
@@ -112,6 +116,9 @@ class PrivacyLogRow:
         sv = event.get("sensitivity")
         rc = event.get("row_count")
         cr = event.get("classes_returned")
+        sd = event.get("sharing_decision")
+        sg = event.get("sharing_grant_id")
+        rk = event.get("recipient_key")
         return cls(
             ts=str(event.get("ts", "")),
             action=str(event.get("action", "")),
@@ -122,6 +129,9 @@ class PrivacyLogRow:
             sensitivity=str(sv) if sv is not None else None,
             row_count=int(rc) if rc is not None else None,
             classes_returned=list(cr) if cr is not None else None,
+            sharing_decision=str(sd) if sd is not None else None,
+            sharing_grant_id=str(sg) if sg is not None else None,
+            recipient_key=str(rk) if rk is not None else None,
         )
 
 

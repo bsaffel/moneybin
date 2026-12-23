@@ -57,6 +57,8 @@ def privacy_log(
             classes = ",".join(e.classes_returned or []) or "(none)"
             row_count = e.row_count if e.row_count is not None else "(n/a)"
             detail = f"sensitivity={e.sensitivity or '(n/a)'} classes={classes} rows={row_count}"
+            if e.sharing_decision is not None:
+                detail += f" consent={e.sharing_decision}"
         else:
             mode = f" | {e.consent_mode}" if e.consent_mode else ""
             detail = f"{e.feature_category or ''} | {e.backend or ''}{mode}"

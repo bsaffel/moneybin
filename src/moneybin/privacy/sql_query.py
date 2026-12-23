@@ -39,6 +39,7 @@ from moneybin.privacy.sql_lineage import (
     derive_query_tier,
     expand_star,
     get_current_schema_snapshot,
+    input_tier,
     is_data_query,
     is_metadata_query,
     is_multi_statement,
@@ -595,12 +596,28 @@ def _release_pdf_text(
     }
 
 
+def query_read_tier(db: Database, sql: str) -> Tier:
+    """The highest tier of every column ``sql`` reads; CRITICAL when unknowable."""
+    try:
+        tree = parse_cached(sql)
+        if is_metadata_query(tree):
+            return Tier.LOW
+        if not is_data_query(tree):
+            return Tier.CRITICAL
+        snapshot = get_current_schema_snapshot(db)
+        return input_tier(tree, expand_star(tree, snapshot), snapshot)
+    # sqlglot asserts, rather than raises, on shapes qualify() cannot scope.
+    except (SqlParseError, SqlSchemaError, AssertionError):
+        return Tier.CRITICAL
+
+
 def execute_sql_query(
     db: Database,
     query: str,
     *,
     max_rows: int,
     pdf_row_gate: Callable[[], None] = _refuse_pdf_rows,
+    read_gate: Callable[[Database, str], None] | None = None,
 ) -> SqlQueryResult:
     """Run a read-only SQL query with full privacy enforcement.
 
@@ -617,6 +634,8 @@ def execute_sql_query(
             ``raw.pdf_*`` table, which it then refuses, and when a result column
             holds saved PDF layout text, which then stays masked. Refuses by
             default, so a new surface has to choose.
+        read_gate: Raises to refuse a data query before it runs, from what it
+            reads (remote-consent-gate.md). Surfaces that stay local pass none.
 
     Raises:
         UserError: On a rejected, unparseable, out-of-scope, unknown-table, or
@@ -694,6 +713,8 @@ def execute_sql_query(
         require_current_query(db, query)
         qtree = expand_star(tree, snapshot)
         _refuse_disallowed_schemas(qtree, snapshot)
+        if read_gate is not None:
+            read_gate(db, query)
         if reads_pdf_seeds(tree, snapshot):
             pdf_row_gate()
         output_classes = resolve_output_classes(qtree, snapshot, query)

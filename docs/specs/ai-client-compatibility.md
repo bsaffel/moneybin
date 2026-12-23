@@ -281,10 +281,9 @@ organizational prerequisites. Sequenced last, deliberately.
 ## Egress posture
 
 Per the privacy framework: **cloud clients get remote MCP only behind
-authentication plus the sensitivity consent gate** (the planned
-medium/high-tier downgrade for cloud consumers in
-[`privacy-and-ai-trust.md`](privacy-and-ai-trust.md) becomes an M3D
-prerequisite, not a fast-follow). Local-first remains the headline; remote is
+authentication plus the sensitivity consent gate** (shipped:
+[`remote-consent-gate.md`](remote-consent-gate.md); authenticated transport
+supplies its verified caller). Local-first remains the headline; remote is
 opt-in with visible consent. The unauthenticated transports stay behind
 `--insecure` until removed. No tunnel-based workaround (ngrok/Cloudflare to a
 live profile) is ever documented as a recommended path — dev-only, ephemeral,

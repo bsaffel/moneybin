@@ -509,21 +509,61 @@ def test_cli_grant_recipient_refused_inside_agent_shell(
     assert db.execute("SELECT COUNT(*) FROM app.ai_consent_grants").fetchone() == (0,)
 
 
-def test_cli_revoke_recipient_rejects_other_category(
-    runner: CliRunner, db: Database
+@pytest.mark.parametrize("verb", ["grant", "revoke"])
+def test_cli_recipient_rejects_a_category_no_app_grant_governs(
+    runner: CliRunner, db: Database, verb: str
 ) -> None:
     result = runner.invoke(
         app,
-        [
-            "privacy",
-            "revoke",
-            "mcp-data-sharing",
-            "--recipient",
-            "claude-code",
-            "--yes",
-        ],
+        ["privacy", verb, "ml-categorization", "--recipient", "claude-code", "--yes"],
     )
     assert result.exit_code == 2, result.output
+    assert "mcp-data-sharing" in result.output
+
+
+def test_cli_sharing_consent_names_the_app_over_a_network(
+    runner: CliRunner, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "moneybin.cli.commands.privacy.grant._stdin_is_tty", lambda: True
+    )
+    active = (
+        "SELECT feature_category, recipient_kind, backend FROM app.ai_consent_grants "
+        "WHERE revoked_at IS NULL"
+    )
+    granted = runner.invoke(
+        app,
+        ["privacy", "grant", "mcp-data-sharing", "--recipient", "claude-ai"],
+        input="y\n",
+    )
+    assert granted.exit_code == 0, granted.output
+    assert "amounts, balances, dates, merchants" in granted.output
+    assert "cannot pull it back" in granted.output
+    # This consent never opens stored PDF rows, so it must not claim to.
+    assert "raw.pdf_" not in granted.output
+    assert db.execute(active).fetchall() == [
+        ("mcp-data-sharing", "ai_host", "remote:claude-ai")
+    ]
+
+    revoked = runner.invoke(
+        app,
+        ["privacy", "revoke", "mcp-data-sharing", "--recipient", "claude-ai", "--yes"],
+    )
+    assert revoked.exit_code == 0, revoked.output
+    assert db.execute(active).fetchall() == []
+
+
+@pytest.mark.parametrize("extra", [[], ["--yes"], ["--output", "json"]])
+def test_cli_sharing_consent_needs_a_person_at_a_terminal(
+    runner: CliRunner, db: Database, extra: list[str]
+) -> None:
+    result = runner.invoke(
+        app,
+        ["privacy", "grant", "mcp-data-sharing", "--recipient", "claude-ai", *extra],
+        input="y\n",
+    )
+    assert result.exit_code == 2, result.output
+    assert db.execute("SELECT COUNT(*) FROM app.ai_consent_grants").fetchone() == (0,)
 
 
 def test_cli_revoke_recipient_and_backend_exclusive(
