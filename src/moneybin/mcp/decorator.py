@@ -712,7 +712,7 @@ def mcp_tool(
                 holder_token = _call_conn_holder.set(_conn_for_this_call)
                 try:
                     with (
-                        operation() as operation_id,
+                        operation(surface="mcp") as operation_id,
                         request_lifetime_scope(request_lifetime),
                         sharing_gate_scope(gate),
                     ):

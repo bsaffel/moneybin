@@ -2557,7 +2557,7 @@ def test_unanimous_critical_class_keeps_its_own_transform(
         ),
         (
             "medium-over-low-is-still-max",
-            "SELECT display_name || institution_name AS x FROM core.dim_accounts",
+            "SELECT account_name || institution_name AS x FROM core.dim_accounts",
             DataClass.USER_NOTE,
             Tier.MEDIUM,
             "My CheckingChase",
@@ -2575,7 +2575,7 @@ def test_below_critical_merge_behaviour_is_unchanged(
     """Ties below CRITICAL keep the max-by-tier answer, unmasked."""
     populated_db.execute(
         "INSERT INTO core.dim_accounts (account_id, routing_number, last_four, "
-        "account_type, institution_name, display_name) "
+        "account_type, institution_name, account_name) "
         "VALUES ('ACC000123456789', '021000021', '6789', 'checking', "
         "'Chase', 'My Checking')"
     )
@@ -2716,7 +2716,7 @@ def test_metadata_unknown_column_log_names_the_error_type_not_the_query(
             execute_sql_query(
                 populated_db,
                 "DESCRIBE SELECT nope FROM core.dim_accounts "  # noqa: S608  # `_MERCHANT` is a test constant; the query is meant to fail
-                f"WHERE display_name = '{_MERCHANT}'",
+                f"WHERE account_name = '{_MERCHANT}'",
                 max_rows=10,
             )
     assert ei.value.code == error_codes.SQL_UNKNOWN_COLUMN

@@ -53,7 +53,7 @@ Related specs and docs:
 5. **Aggregate to `core.agg_net_worth`** — a SQLMesh VIEW that sums `fct_balances_daily` across all included accounts per day.
 6. **Account inclusion/exclusion:** All accounts in `core.dim_accounts` are included by default. Users can exclude accounts via `app.account_settings` (new table with `include_in_net_worth BOOLEAN DEFAULT TRUE`). Excluded accounts still have daily balances computed but are omitted from `agg_net_worth`.
 7. **Reconciliation deltas:** When the transaction-derived balance at a given date doesn't match the next authoritative observation, compute and surface the delta. Deltas are informational (not blocking) and self-heal — they are recomputed on every `sqlmesh run`, so reimporting missing transactions resolves them naturally.
-8. **Manual balance assertions:** Users can assert a known balance via `moneybin accounts balance assert <account_id> <date> <amount>`. Stored in `app.balance_assertions`. Serves as an authoritative observation alongside institution-provided balances.
+8. **Manual balance assertions:** Users can assert a known balance via `moneybin accounts balance assert <account> <date> <amount>`. Stored in `app.balance_assertions`. Serves as an authoritative observation alongside institution-provided balances.
 9. **No balance without an anchor:** Accounts with zero balance observations produce no `fct_balances_daily` rows. The system does not estimate an opening balance from transactions alone.
 10. **CLI commands:** `moneybin reports networth`, `moneybin reports networth-history`, `moneybin accounts balance show`, `moneybin accounts balance history`, `moneybin accounts balance assert`, `moneybin accounts balance list`, `moneybin accounts balance assertion-delete`, `moneybin accounts balance reconcile`. The `accounts` parent group is registered by [`account-management.md`](account-management.md); this spec contributes the `balance` sub-group.
 11. **MCP surface** (per [`moneybin-mcp.md`](moneybin-mcp.md)): use `reports(report_id="core:networth")` for a snapshot and `reports(report_id="core:networth_history", parameters={"from_date":"2026-01-01","to_date":"2026-06-30","interval":"monthly"})` for history. History requires `from_date` and `to_date`; `interval` is optional. Balance operations use `accounts_balances(view=...)` and `accounts_balance_assert(account=..., as_of=..., state=...)`.
@@ -218,7 +218,7 @@ moneybin accounts balance history --account ACCOUNT_ID [--from DATE] [--to DATE]
 - Default interval: daily; default range: full available history for the account
 
 ```
-moneybin accounts balance assert <account_id> <date> <amount> [--notes "reason"] [--yes]
+moneybin accounts balance assert <account> <date> <amount> [--notes "reason"] [--yes]
 ```
 - Inserts or updates a row in `app.balance_assertions`
 - Validates `account_id` exists in `dim_accounts`
@@ -235,7 +235,7 @@ moneybin accounts balance list [--account ACCOUNT_ID] [--output json|table]
 - Shows all balance assertions, optionally filtered by account
 
 ```
-moneybin accounts balance assertion-delete <account_id> <date> [--yes]
+moneybin accounts balance assertion-delete <account> <date> [--yes]
 ```
 - Removes a manual assertion
 - Existing assertions preview their balance and notes before interactive

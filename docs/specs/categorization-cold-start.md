@@ -507,7 +507,7 @@ New commands:
 # Export uncategorized as redacted JSON (Mode 2 + Mode 3)
 moneybin transactions categorize export-uncategorized
 moneybin transactions categorize export-uncategorized --output /tmp/uncat.json
-moneybin transactions categorize export-uncategorized --account-filter acct_abc123 --limit 100
+moneybin transactions categorize export-uncategorized --account joint-checking --limit 100
 
 # Apply categorizations from a JSON file or stdin
 moneybin transactions categorize commit-from-file decisions.json

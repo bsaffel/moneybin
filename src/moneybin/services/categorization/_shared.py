@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from moneybin.config import get_settings
 from moneybin.database import Database
 from moneybin.limits import (
+    ACCOUNT_REFERENCE_MAX_LEN,
     CATEGORY_NAME_MAX_LEN,
     IDENTIFIER_MAX_LEN,
     MERCHANT_NAME_MAX_LEN,
@@ -367,10 +368,11 @@ class CategorizationRuleInput(BaseModel):
     match_type: MatchType = "contains"
     min_amount: float | None = None
     max_amount: float | None = None
-    account_id: str | None = Field(
+    account: str | None = Field(
         default=None,
         min_length=1,
-        max_length=IDENTIFIER_MAX_LEN,
+        max_length=ACCOUNT_REFERENCE_MAX_LEN,
+        description="Account name, handle or id the rule is limited to.",
     )
     priority: int = Field(default=100, ge=RULE_PRIORITY_MIN, le=RULE_PRIORITY_MAX)
 

@@ -72,7 +72,7 @@ def prepared(db: Database, target: str | None) -> tuple[SyncService, MagicMock]:
         create_core_tables(db)
         db.execute(
             """INSERT INTO core.dim_accounts
-            (account_id, display_name, account_type, account_subtype, currency_code)
+            (account_id, account_name, account_type, account_subtype, currency_code)
             VALUES (?, ?, 'depository', 'checking', 'USD')""",
             [target, SAFE_NAME],
         )
@@ -177,14 +177,14 @@ async def test_accepted_legacy_target_is_withheld_from_sync_public_history_and_o
     )
     account = row["history"]["accounts"][0]
     assert account["account_id"] is None
-    assert account["display_name"] == SAFE_NAME
+    assert account["account_name"] == SAFE_NAME
     assert len(account["acknowledged_intervals"]) == 1
     assert account["history_target"] is None
     if operation == "pull":
         assert body["data"]["complete"] is True
         outcome = row["outcomes"][0]
         assert outcome["account_id"] is None
-        assert outcome["display_name"] == SAFE_NAME
+        assert outcome["account_name"] == SAFE_NAME
         assert outcome["status"] == "complete"
         assert not any("Unresolved account" in action for action in body["actions"])
         receipt = db.execute(
@@ -213,6 +213,6 @@ def test_unresolved_history_stays_incomplete_despite_identical_public_null_id(
     source = body["data"]["sources"][0]
     account = source["history"]["accounts"][0]
     assert account["account_id"] is None
-    assert account["display_name"] == "Unresolved account"
+    assert account["account_name"] == "Unresolved account"
     assert len(account["acknowledged_intervals"]) == 1
     assert any("Unresolved account" in action for action in body["actions"])

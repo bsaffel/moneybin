@@ -14,14 +14,18 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast, get_args
 
 import duckdb
 
 if TYPE_CHECKING:
+    import polars as pl
+
     from moneybin.extractors.pdf.ir import PdfDocument
     from moneybin.extractors.pdf.routing import RouteDecision
+    from moneybin.extractors.tabular import TabularExtractor
     from moneybin.extractors.tabular.format_detector import FormatInfo
     from moneybin.extractors.tabular.formats import TabularFormat
     from moneybin.extractors.tabular.readers import ReadResult
@@ -40,7 +44,7 @@ from moneybin.extractors.account_identity import (
 from moneybin.extractors.confidence import Confidence
 from moneybin.extractors.institution_resolution import resolve_institution_tabular
 from moneybin.extractors.pdf.confidence import sign_row_counts, sign_sample_rows
-from moneybin.extractors.pdf.fingerprint import pdf_alias, pdf_format_name
+from moneybin.extractors.pdf.fingerprint import file_alias, pdf_format_name
 from moneybin.extractors.pdf.identity import (
     PdfAccountIdentity,
     derive_pdf_source_account,
@@ -97,6 +101,7 @@ from moneybin.services.account_resolution_types import (
     ResolvedAccount,
 )
 from moneybin.services.account_resolver import AccountResolver
+from moneybin.services.account_service import AccountService
 from moneybin.services.audit_service import AuditService
 from moneybin.services.import_confirmation import (
     ActorKind,
@@ -158,7 +163,7 @@ class CreatedAccount:
     The visible half of "gate the merge, not the mint": a first-contact mint no
     longer stops the import, so the import has to say what it created. Both
     fields are safe to show — ``account_id`` is an opaque uuid4[:12], and
-    ``display_name`` is the name ``core.dim_accounts`` stores for the account,
+    ``account_name`` is the name ``core.dim_accounts`` stores for the account,
     derived at mint time from the same seed registries the model joins, never
     its ``source_account_key``, which is an account number on several channels.
 
@@ -172,14 +177,14 @@ class CreatedAccount:
     """
 
     account_id: str
-    display_name: str
+    account_name: str
 
 
 def authored_label_parts(label: str) -> tuple[str, str, str | None]:
     """Return ``(display_label, clean_name, last_four)`` for an authored label.
 
     Every authored-label site goes through here so the parse cannot drift
-    apart: one path derives the key, one takes --account-name, one reads a
+    apart: one path derives the key, one takes --new-account, one reads a
     tabular file's Account column, one reads a connected Google Sheet's, and
     all four feed the same two consumers. Public for that last caller — the
     gsheet transactions adapter imports it rather than re-deriving a label,
@@ -223,10 +228,10 @@ def _created_account(resolved: ResolvedAccount) -> CreatedAccount | None:
     One definition of "created" for all three channels, so a new channel cannot
     report a different set than the one it bound.
     """
-    if resolved.outcome != "minted_new" or resolved.display_name is None:
+    if resolved.outcome != "minted_new" or resolved.account_name is None:
         return None
     return CreatedAccount(
-        account_id=resolved.account_id, display_name=resolved.display_name
+        account_id=resolved.account_id, account_name=resolved.account_name
     )
 
 
@@ -1028,31 +1033,31 @@ def _gate_header_position_ambiguous(
 # ``account_bindings`` is absent by design: every channel honors it, because it
 # is the answer to the account gate they all raise.
 _HONORED_ACCOUNT_SIGNALS: dict[str, frozenset[str]] = {
-    "tabular": frozenset({"account_id", "account_name", "account_metadata"}),
+    "tabular": frozenset({"account", "new_account", "account_metadata"}),
     # OFX names its own accounts (``<ACCTID>``) and a file can carry several,
     # so a single whole-file pin has no coherent target.
     "ofx": frozenset(),
     # A PDF is one statement, so a single pin does have a target; the tabular
     # naming arguments still bottom out in ``_import_tabular`` only.
-    "pdf": frozenset({"account_id"}),
+    "pdf": frozenset({"account"}),
 }
 
 
-def channel_honors_account_name(channel: str) -> bool:
-    """Whether this channel's import path forwards ``account_name``.
+def channel_honors_new_account(channel: str) -> bool:
+    """Whether this channel can name an account that does not exist yet.
 
-    The channel-keyed form of :func:`honors_account_name`, for the callers that
+    The channel-keyed form of :func:`honors_new_account`, for the callers that
     already know the channel and have no file to sniff — the inbox sidecar
     decides which account recoveries to print from the pending row's own
     ``channel``. Spelling that as ``channel == "tabular"`` would put a second
     copy of the table beside this one, and the next channel to gain
-    ``account_name`` would have to remember both.
+    ``new_account`` would have to remember both.
     """
-    return "account_name" in _HONORED_ACCOUNT_SIGNALS.get(channel, frozenset())
+    return "new_account" in _HONORED_ACCOUNT_SIGNALS.get(channel, frozenset())
 
 
-def honors_account_name(file_path: Path) -> bool:
-    """Whether this file's channel forwards ``account_name`` to the resolver.
+def honors_new_account(file_path: Path) -> bool:
+    """Whether this file's channel can name an account that does not exist yet.
 
     For a caller-supplied name the answer is enforced by
     :func:`reject_unhonored_account_signals` — passing one to a channel that
@@ -1069,14 +1074,14 @@ def honors_account_name(file_path: Path) -> bool:
         file_type = _detect_file_type(file_path)
     except ValueError:
         return False
-    return channel_honors_account_name(file_type)
+    return channel_honors_new_account(file_type)
 
 
 def reject_unhonored_account_signals(
     file_type: str,
     *,
-    account_id: str | None = None,
-    account_name: str | None = None,
+    account: str | None = None,
+    new_account: str | None = None,
     account_metadata: dict[str, dict[str, str]] | None = None,
 ) -> None:
     """Refuse an account signal this channel's import path would discard.
@@ -1095,8 +1100,8 @@ def reject_unhonored_account_signals(
     if honored is None:  # pragma: no cover — _detect_file_type raised already
         return
     supplied = (
-        ("account_id", account_id),
-        ("account_name", account_name),
+        ("account", account),
+        ("new_account", new_account),
         ("account_metadata", account_metadata),
     )
     unhonored = next(
@@ -1317,6 +1322,38 @@ def _selected_tabular_format(
     return all_formats[format_name]
 
 
+def _reads_by_detection_alone(
+    path: Path,
+    source_bytes: bytes | None,
+    *,
+    no_row_limit: bool,
+    no_size_limit: bool,
+) -> bool:
+    """Whether the file reads into rows with none of the caller's read options.
+
+    If it does, an option made the read fail (``--sheet``, ``--delimiter``,
+    ``--encoding``, a ``--format``'s settings) and the file is readable.
+    """
+    from moneybin.extractors.tabular.format_detector import (
+        TabularLimitError,
+        detect_format,
+    )
+    from moneybin.extractors.tabular.readers import read_file
+
+    try:
+        info = detect_format(
+            path, source_bytes=source_bytes, no_size_limit=no_size_limit
+        )
+        result = read_file(
+            path, info, no_row_limit=no_row_limit, source_bytes=source_bytes
+        )
+    except TabularLimitError:  # refused for its size, so not unreadable
+        return True
+    except Exception:  # any parser failure means unreadable
+        return False
+    return len(result.df) > 0
+
+
 def read_tabular_import_source(
     file_path: Path,
     *,
@@ -1352,7 +1389,7 @@ def read_tabular_import_source(
 # Fields a caller may capture for a freshly-minted ("new"-bound) account at
 # import time. Mirrors the import-time-relevant subset of app.account_settings.
 _NEW_ACCOUNT_META_KEYS = frozenset({
-    "display_name",
+    "account_name",
     "account_subtype",
     "last_four",
     "currency_code",
@@ -1379,8 +1416,8 @@ def _validate_account_metadata(metadata: dict[str, dict[str, str]] | None) -> No
                 f"Valid: {sorted(_NEW_ACCOUNT_META_KEYS)}."
             )
         # Whether the name is free is checked once the accounts are known.
-        if meta.get("display_name") is not None:
-            check_account_name(meta["display_name"])
+        if meta.get("account_name") is not None:
+            check_account_name(meta["account_name"])
         # Construct AccountSettings to trigger its __post_init__ field
         # validation (last_four 4-digits, currency code).
         AccountSettings(
@@ -1606,7 +1643,7 @@ def _apply_account_bindings(
             # as blank rather than as a contradiction of some other id.
             raise ValueError(
                 f"account_bindings entry for {proposal_ref(index)} has an empty "
-                'value; use an existing account_id or "new".'
+                'value; name an existing account, or use "new".'
             )
         if target.strip().lower() == "new" and target != "new":
             # "New", "NEW", "new " all fall through to the adopt branch below
@@ -1619,7 +1656,7 @@ def _apply_account_bindings(
             raise ValueError(
                 f"account_bindings entry for {proposal_ref(index)} is {target!r}; "
                 'the mint keyword is exactly "new" (lowercase, no surrounding '
-                "spaces). Every other value is read as an existing account_id."
+                "spaces). Every other value is read as an existing account."
             )
         if src.explicit_account_id and target != src.explicit_account_id:
             # A caller-supplied account_id already answered this account. The
@@ -1631,7 +1668,7 @@ def _apply_account_bindings(
             # what it already had.
             raise ValueError(
                 f"account_bindings binds {proposal_ref(index)} to {target!r}, "
-                f"but account_id pinned {src.explicit_account_id!r}. Send one."
+                f"but account names {src.explicit_account_id!r}. Send one."
             )
         if target == "new":
             bound.append(
@@ -1642,46 +1679,6 @@ def _apply_account_bindings(
         else:
             bound.append(dataclasses.replace(src, explicit_account_id=target))
     return bound, targets
-
-
-def _refuse_unknown_account_ids(
-    resolver: AccountResolver,
-    source_accounts: list[SourceAccount],
-    binding_targets: list[str | None],
-) -> None:
-    """Reject a pin or binding onto an account id this database does not have.
-
-    Step 0 of the ladder adopts ``explicit_account_id`` verbatim, so an unknown
-    value became a canonical account id made of caller text: a typo, or an
-    account number in a field every surface prints unmasked. A caller selects an
-    account; only the resolver mints one, as an opaque id.
-
-    Runs before the contradiction refusal: when an id is both unknown and
-    contradicting, "no such account" is the more useful answer.
-
-    ``binding_targets`` says which parameter supplied each id, as in
-    :func:`_refuse_contradicted_bindings`.
-    """
-    for index, src in enumerate(source_accounts):
-        account_id = src.explicit_account_id
-        if not account_id or resolver.knows_account_id(account_id):
-            continue
-        # Names the positional ref, never source_account_key, for the reason
-        # _apply_account_bindings documents: this reaches an MCP caller intact.
-        if binding_targets[index] is not None:
-            raise ValueError(
-                f"account_bindings binds {proposal_ref(index)} to {account_id!r}, "
-                "which is not an account in this database. Use an id the "
-                'confirmation offered as a candidate, or "new" to mint one.'
-            )
-        # The pin is not echoed: nothing has vouched for what was typed into it.
-        raise ValueError(
-            f"account_id pins {proposal_ref(index)} to an account that is not in "
-            "this database. It selects an existing account and never creates "
-            "one. List ids with `moneybin accounts list`, or leave it out: for "
-            "a new account, name it with account_name (CSV and Excel) or answer "
-            'the account question with "new".'
-        )
 
 
 def _refuse_contradicted_bindings(
@@ -1706,7 +1703,7 @@ def _refuse_contradicted_bindings(
     contradiction.
 
     ``binding_targets`` says which parameter supplied each id — non-None for an
-    ``account_bindings`` answer, None for the direct ``account_id``. The message
+    ``account_bindings`` answer, None for the direct ``account``. The message
     names it, because a refusal that cites an argument the caller never sent
     sends them looking for it instead of at the one they have to change.
     """
@@ -1721,7 +1718,7 @@ def _refuse_contradicted_bindings(
         supplied_by = (
             f"account_bindings binds {proposal_ref(index)}"
             if binding_targets[index] is not None
-            else f"account_id pins {proposal_ref(index)}"
+            else f"account binds {proposal_ref(index)}"
         )
         raise CallerKeyRefusalError(
             f"{supplied_by} to a different account, but this file's account is "
@@ -1773,7 +1770,7 @@ def _pdf_source_account(
     rather than refusing or minting. One key per adopted statement is the
     ordinary state of any card with a history, so minting there would re-open
     the double count for the accounts holding the most; refusing would
-    hard-fail an import the user has no --account-name to disambiguate with.
+    hard-fail an import the user has no --new-account to disambiguate with.
     Which key it lands on does not matter — transaction_id already separates
     the statements — only that both imports of one statement land on the same
     one.
@@ -1845,6 +1842,9 @@ class ImportService:
         self._imports = ImportsRepo(db, audit=self._audit)
         self._pdf_formats = PdfFormatsRepo(db)
         self._import_log = ImportLogRepo(db)
+        # The `failed` row owed if this attempt raises inside a caller's
+        # transaction, whose rollback takes the logged one with it.
+        self._attempt_row: Callable[[], None] | None = None
 
     def allocate_import_log(
         self,
@@ -2138,6 +2138,9 @@ class ImportService:
             # no longer log-only — `per_file_failure` puts the classified
             # message on the wire in `PerFileResult.error`, so interpolating
             # `e` here publishes statement contents.
+            self._log_unreadable_file(
+                canonical_path, source_type="ofx", file_sha256=digest
+            )
             raise ValueError(f"Invalid OFX file format: {type(e).__name__}") from e
 
         # Resolve institution (raises InstitutionResolutionError on non-interactive failure)
@@ -2384,7 +2387,7 @@ class ImportService:
         given: dict[str, str] = {}
         named: list[SourceAccount] = []
         for src in source_accounts:
-            name = metadata.get(src.source_account_key, {}).get("display_name")
+            name = metadata.get(src.source_account_key, {}).get("account_name")
             if name is None or not resolver.propose(src).is_new:
                 named.append(src)
                 continue
@@ -2393,7 +2396,7 @@ class ImportService:
                 raise UserError(
                     "Two accounts in this file were given the same name.",
                     code=error_codes.MUTATION_INVALID_INPUT,
-                    hint="Give each account its own display_name.",
+                    hint="Give each account its own account_name.",
                 )
             given[account_handle(name)] = src.source_account_key
             named.append(replace(src, given_name=name))
@@ -2450,7 +2453,7 @@ class ImportService:
         — a decision-support pick-list of existing accounts instead of an empty
         ``candidates``, and the flag that sets ``identity_unknown``. Two sources
         opt in, both for the same reason: the bare single-account tabular import
-        (no ``--account-name``, no account column) and a PDF whose text yields no
+        (no ``--new-account``, no account column) and a PDF whose text yields no
         account anchor. Each would otherwise mint under a filename guess, and an
         empty pick-list would force the user to type a raw account id. Every
         other source leaves it off, because a named account that matches nothing
@@ -2473,10 +2476,9 @@ class ImportService:
         measured zero — same as passing nothing at all.
         """
         source_accounts, binding_targets = _apply_account_bindings(
-            source_accounts, bindings or {}
+            source_accounts, self._resolve_bindings(bindings or {})
         )
         ratified = _ratified_binding_refs(binding_targets)
-        _refuse_unknown_account_ids(resolver, source_accounts, binding_targets)
         _refuse_contradicted_bindings(resolver, source_accounts, binding_targets)
         wanted_fallback = set(fallback_keys)
         proposals: list[AccountProposalDict] = []
@@ -2572,6 +2574,35 @@ class ImportService:
             )
         )
 
+    def _resolve_bindings(self, bindings: dict[str, str]) -> dict[str, str]:
+        """Turn each binding's account name, handle or id into an ``account_id``.
+
+        Blank values and spellings of ``"new"`` pass through for
+        :func:`_apply_account_bindings` to read or refuse.
+        """
+        accounts = AccountService(self._db)
+        return {
+            key: value
+            if value.strip().lower() in ("", "new")
+            else accounts.resolve_account(value)
+            for key, value in bindings.items()
+        }
+
+    def _select_account(
+        self, account: str | None, new_account: str | None
+    ) -> tuple[str | None, str | None]:
+        """The ``account_id`` and new-account name the caller chose for a file."""
+        if account and new_account:
+            raise UserError(
+                "Pass either an existing account or a new account's name, not both.",
+                code=error_codes.MUTATION_INVALID_INPUT,
+            )
+        accounts = AccountService(self._db)
+        return (
+            accounts.resolve_account(account) if account else None,
+            accounts.check_new_account_name(new_account) if new_account else None,
+        )
+
     def _pinned_native_key(
         self,
         *,
@@ -2581,9 +2612,8 @@ class ImportService:
         source_bytes: bytes | None,
         source_type: str,
         source_origin: str,
-        account_name: str | None = None,
     ) -> str:
-        """The native key a pinned import with no ``--account-name`` should use.
+        """The native key an import into an existing account should use.
 
         ``bare_account_key`` hashes the file's bytes, which identifies a
         *document*: stable for an unchanged file, different the moment a
@@ -2595,14 +2625,16 @@ class ImportService:
         the file grows, a filename breaks when it is renamed.
 
         So the pin itself carries the identity. Reuse the key this account
-        already resolved to for this source; the first import has none and
-        falls back to the content hash, which every later pinned import then
-        finds. Nothing canonical enters the key-space — the key stays the one
-        the document itself produced.
+        already resolved to for this source. An account that ``--new-account``
+        made from a file with no saved format has its key under that name's own
+        origin, which this import cannot derive, so that key is looked up next.
+        The first import has neither and falls back to the content hash, which
+        every later pinned import then finds. Nothing canonical enters the
+        key-space — the key stays the one the document itself produced.
 
         Refuses rather than guesses when the account holds several keys for one
         source: picking one would silently bind this file to whichever sorted
-        first, and ``--account-name`` states the answer explicitly.
+        first.
 
         Reuse only fires while this file's own key is unclaimed.
         ``_refuse_contradicted_bindings`` looks up whatever key the
@@ -2618,15 +2650,7 @@ class ImportService:
         # source-key column. Reusing THAT would write it back into raw for this
         # import — the exact defect this change removes — so it is residue to be
         # ignored, never a key to adopt.
-        # What this file calls its account with no history to consult. A label
-        # is the caller naming which account in the file the pin means, so it
-        # seeds the key exactly as an unpinned import with the same label would;
-        # otherwise the file's own content key does.
-        own_key = (
-            label_account_key(account_name)
-            if account_name
-            else bare_account_key(file_path, source_bytes=source_bytes)
-        )
+        own_key = bare_account_key(file_path, source_bytes=source_bytes)
         if (
             resolver.accepted_native_owner(
                 source_type=source_type, source_origin=source_origin, key=own_key
@@ -2642,24 +2666,23 @@ class ImportService:
         )
         if len(keys) == 1:
             return keys[0]
-        if len(keys) > 1 and account_name:
-            # The refusal below asks for exactly this flag, so honour it rather
-            # than refusing a caller who already answered.
-            return own_key
         if len(keys) > 1:
-            # Masked like every other refusal that quotes a caller's key: the pin
-            # arrives from the command line, and account_id is not always a minted
-            # surrogate — stg_tabular__transactions falls back to the source-native
-            # key when nothing resolves, so the id a caller reads back can be the
-            # institution's own. source_origin is left out rather than masked; on
-            # this branch it is a registered format name, and naming the file's own
-            # coordinates tells the caller nothing they did not just type.
             raise CallerKeyRefusalError(
-                f"--account-id already has {len(keys)} source keys for this "
-                f"{source_type} source; pass --account-name to say which account "
-                "in this file the pin refers to",
+                f"This account already has {len(keys)} source keys for this "
+                f"{source_type} source, so MoneyBin cannot tell which one this "
+                "file continues.",
                 keys=[account_id],
+                remedy="Leave the account out and answer the account question "
+                "with a binding instead (--account-binding @0=<account> on the "
+                "command line, account_bindings in a tool call).",
             )
+        named_key = resolver.key_from_new_account_name(
+            account_id=account_id, source_type=source_type
+        )
+        if named_key is not None and resolver.accepted_native_owner(
+            source_type=source_type, source_origin=source_origin, key=named_key
+        ) in (None, account_id):
+            return named_key
         return own_key
 
     def _finalize_tabular_batch(
@@ -2724,23 +2747,51 @@ class ImportService:
         )
         return outcome
 
+    def _load_tabular(
+        self,
+        extractor: "TabularExtractor",
+        transactions: "pl.DataFrame",
+        accounts: "pl.DataFrame",
+        *,
+        in_outer_txn: bool,
+    ) -> int:
+        """Write both raw tables in one transaction, so a failure leaves neither."""
+        if not in_outer_txn:
+            self._db.begin()
+        try:
+            rows_imported = extractor.load_transactions(transactions)
+            extractor.load_accounts(accounts)
+            if not in_outer_txn:
+                self._db.commit()
+        except BaseException:
+            if not in_outer_txn:
+                self._db.rollback()
+            raise
+        return rows_imported
+
     def prepare_tabular_import(
         self,
         file_path: Path,
         *,
         source_bytes: bytes,
         omitted_fields: frozenset[str] = frozenset(),
+        account: str | None = None,
+        new_account: str | None = None,
         **options: Any,
     ) -> PreparedTabularImport:
         """Prepare and propose accounts without any repository mutation."""
         if _detect_file_type(file_path) != "tabular":
             raise ValueError("Preparation requires a tabular file.")
+        account_id, account_name = self._select_account(account, new_account)
         prepared = self._import_tabular(
             file_path,
             source_bytes=source_bytes,
             _omitted_fields=omitted_fields,
             _prepare_only=True,
             emit_metrics=False,
+            account_id=account_id,
+            account_name=account_name,
+            name_given=account_name is not None,
             **options,
         )
         return cast(PreparedTabularImport, prepared)
@@ -2752,6 +2803,7 @@ class ImportService:
         source_bytes: bytes | None = None,
         reviewed_plan: ReviewedTabularPlan | None = None,
         account_name: str | None = None,
+        name_given: bool = False,
         account_id: str | None = None,
         format_name: str | None = None,
         overrides: dict[str, str] | None = None,
@@ -2783,6 +2835,9 @@ class ImportService:
             source_bytes: Immutable source object to parse instead of reopening path.
             reviewed_plan: Persisted parse and mapping decisions to replay exactly.
             account_name: Account name for single-account files.
+            name_given: Whether a person gave ``account_name`` as the new
+                account's name, so it is stored as typed. An inbox folder's
+                name is only a label.
             account_id: Id of an existing account (bypasses matching).
             format_name: Explicit format name (bypass detection).
             overrides: Field→column overrides.
@@ -2805,7 +2860,7 @@ class ImportService:
                 ratifying the account-binding confirmation. An unbound account
                 gates when it carries weak candidates, for every caller.
             account_metadata: Map of proposal_ref ("@0") or source_account_key
-                -> {display_name, account_subtype, last_four, currency_code}
+                -> {account_name, account_subtype, last_four, currency_code}
                 captured into app.account_settings for accounts minted this
                 import. Same key vocabulary as account_bindings, because the
                 confirmation masks source_account_key and the ref is the only
@@ -2819,7 +2874,10 @@ class ImportService:
         """
         from moneybin.extractors.tabular import TabularExtractor
         from moneybin.extractors.tabular.extractor import build_account_dataframe
-        from moneybin.extractors.tabular.format_detector import detect_format
+        from moneybin.extractors.tabular.format_detector import (
+            TabularLimitError,
+            detect_format,
+        )
         from moneybin.extractors.tabular.formats import (
             TabularFormat,
             load_builtin_formats,
@@ -2912,47 +2970,68 @@ class ImportService:
             no_size_limit=no_size_limit,
         )
 
-        if reviewed_plan is None:
-            format_info = detect_format(
-                file_path,
-                source_bytes=source_bytes,
-                format_override=read_settings.format_override,
-                delimiter_override=read_settings.delimiter,
-                encoding_override=read_settings.encoding,
-                no_size_limit=no_size_limit,
-            )
-            read_result = read_file(
-                file_path,
-                format_info,
-                sheet=read_settings.sheet,
-                skip_rows=read_settings.skip_rows,
-                skip_trailing_patterns=read_settings.skip_trailing_patterns,
-                no_row_limit=no_row_limit,
-                source_bytes=source_bytes,
-                declared_date_format=read_settings.date_format,
-            )
-        else:
-            from moneybin.extractors.tabular.format_detector import FormatInfo
+        try:
+            if reviewed_plan is None:
+                format_info = detect_format(
+                    file_path,
+                    source_bytes=source_bytes,
+                    format_override=read_settings.format_override,
+                    delimiter_override=read_settings.delimiter,
+                    encoding_override=read_settings.encoding,
+                    no_size_limit=no_size_limit,
+                )
+                read_result = read_file(
+                    file_path,
+                    format_info,
+                    sheet=read_settings.sheet,
+                    skip_rows=read_settings.skip_rows,
+                    skip_trailing_patterns=read_settings.skip_trailing_patterns,
+                    no_row_limit=no_row_limit,
+                    source_bytes=source_bytes,
+                    declared_date_format=read_settings.date_format,
+                )
+            else:
+                from moneybin.extractors.tabular.format_detector import FormatInfo
 
-            format_info = FormatInfo(
-                file_type=reviewed_plan.file_type,
-                delimiter=reviewed_plan.delimiter,
-                encoding=reviewed_plan.encoding,
-                file_size=reviewed_plan.file_size,
-            )
-            read_result = read_file(
-                file_path,
-                format_info,
-                sheet=reviewed_plan.sheet,
-                skip_rows=reviewed_plan.skip_rows,
-                no_row_limit=no_row_limit,
-                source_bytes=source_bytes,
-                has_header=reviewed_plan.has_header,
-            )
-        df = read_result.df
+                format_info = FormatInfo(
+                    file_type=reviewed_plan.file_type,
+                    delimiter=reviewed_plan.delimiter,
+                    encoding=reviewed_plan.encoding,
+                    file_size=reviewed_plan.file_size,
+                )
+                read_result = read_file(
+                    file_path,
+                    format_info,
+                    sheet=reviewed_plan.sheet,
+                    skip_rows=reviewed_plan.skip_rows,
+                    no_row_limit=no_row_limit,
+                    source_bytes=source_bytes,
+                    has_header=reviewed_plan.has_header,
+                )
+            df = read_result.df
 
-        if len(df) == 0:
-            raise ValueError(f"No data rows found in {file_path.name}")
+            if len(df) == 0:
+                raise ValueError(f"No data rows found in {file_path.name}")
+        except TabularLimitError:  # refused for its size
+            raise
+        except Exception:
+            if not _prepare_only:  # a preview writes nothing
+                read_options = (
+                    format_name,
+                    sheet,
+                    delimiter,
+                    encoding,
+                    date_format_override,
+                )
+                self._log_failed_tabular_read(
+                    file_path,
+                    source_bytes,
+                    caller_options=reviewed_plan is None
+                    and any(option is not None for option in read_options),
+                    no_row_limit=no_row_limit,
+                    no_size_limit=no_size_limit,
+                )
+            raise
 
         # Digest here rather than at batch creation below: Phase 3 commits
         # account mappings and pending decisions, so a hash that raised after it
@@ -3917,7 +3996,7 @@ class ImportService:
 
         # The display-safe label Stage 5 stamps on raw.tabular_accounts. Keyed by
         # native key, and populated ONLY where a human authored the name — the file's
-        # account column or --account-name. The bare branch below synthesizes
+        # account column or --new-account. The bare branch below synthesizes
         # one from the filename, which names the upload rather than the account.
         source_label_by_key: dict[str, str] = {}
 
@@ -3936,14 +4015,6 @@ class ImportService:
             # what the file calls that account. Derive the same native key the
             # unpinned branches below would, and carry the pin in
             # explicit_account_id alone.
-            # --account-name does not pick the key here. It labels the account,
-            # and the pin already said which account this is; letting the label
-            # key the row means adding or dropping the flag between two imports
-            # of one recurring export re-keys it — and tabular derives
-            # transaction_id FROM this key, so every row in the overlap changes
-            # id and both copies clear staging's dedup. It still seeds a first
-            # import that has nothing to reuse, which is what keeps two accounts
-            # exported to one file on separate keys.
             native_key = self._pinned_native_key(
                 resolver=resolver,
                 account_id=account_id,
@@ -3951,34 +4022,19 @@ class ImportService:
                 source_bytes=source_bytes,
                 source_type=source_type,
                 source_origin=source_origin,
-                account_name=account_name,
             )
             account_ids: str | list[str] = native_key
-            # Parse only a real display label, never a derived key: both a
-            # canonical id and a bare content key can end in 4 digits
-            # ("acct-1234", "statement-9f2c1234"), and parsing one would
-            # fabricate a "****1234" bank mask in dim_accounts. No label
-            # supplied → no derived last4.
-            if account_name:
-                display_name = account_name
-                (
-                    source_label_by_key[native_key],
-                    clean_name,
-                    label_last4,
-                ) = authored_label_parts(account_name)
-            else:
-                display_name = file_path.stem or native_key
-                clean_name, label_last4 = display_name, None
-            acct_id_to_name[native_key] = display_name
-            label_parsed_by_key[native_key] = (clean_name, label_last4)
+            # Never parse a last four from the filename or the key: both can end
+            # in four digits that are not the account's.
+            account_name = file_path.stem or native_key
+            acct_id_to_name[native_key] = account_name
+            label_parsed_by_key[native_key] = (account_name, None)
             source_accounts.append(
                 SourceAccount(
                     source_type=source_type,
                     source_origin=source_origin,
                     source_account_key=native_key,
-                    source_label=account_name,
                     institution=institution,
-                    last_four=label_last4,
                     name_facts=tabular_name_facts(native_key),
                     explicit_account_id=account_id,
                     # Deliberately does NOT teach this file's own content key the
@@ -4017,6 +4073,7 @@ class ImportService:
                     source_origin=source_origin,
                     source_account_key=native_key,
                     source_label=account_name,
+                    given_name=account_name if name_given else None,
                     institution=institution,
                     last_four=label_last4 or number_last4_by_key.get(native_key),
                     name_facts=tabular_name_facts(native_key),
@@ -4091,12 +4148,12 @@ class ImportService:
             )
         else:
             # Single-account file with no caller-supplied identity (no
-            # --account-name/--account-id and no account-name column). The
+            # --new-account/--account and no account-name column). The
             # account is real but unnamed — surface it through the
             # account_confirmation envelope like every other import ambiguity,
             # not a hard error ("magic stays visible"). The synthetic source key
             # is stable across the confirm round-trip, so an --account-binding
-            # answer re-enumerates and applies in Phase 2; --account-name takes
+            # answer re-enumerates and applies in Phase 2; --new-account takes
             # the branch above instead.
             native_key = bare_account_key(file_path, source_bytes=source_bytes)
             account_ids = native_key
@@ -4121,7 +4178,7 @@ class ImportService:
             # fallback pick-list of existing accounts rather than an empty
             # candidates: [] that would force the user to type a raw account_id.
             # The gate itself is the shared one in Phase 2 — a binding answer
-            # (--account-binding <native_key>=<account_id|new>) re-enters here,
+            # (--account-binding <native_key>=<account|new>) re-enters here,
             # binds in Phase 2, and passes through; a MISTYPED binding key fails
             # loud on the known_keys check rather than silently re-eliciting; and
             # an exact-same-file re-import adopts via the resolver's source_native
@@ -4201,7 +4258,7 @@ class ImportService:
             meta = {
                 key: value
                 for key, value in metadata.get(src.source_account_key, {}).items()
-                if key != "display_name"  # stored with the mint
+                if key != "account_name"  # stored with the mint
             }
             if minted := _created_account(resolved_account):
                 created.append(minted)
@@ -4241,6 +4298,11 @@ class ImportService:
             file_sha256=digest,
         )
         result.import_id = import_id
+        self._note_attempt(
+            file_path,
+            source_type=source_type,  # type: ignore[arg-type]  # validated by begin_import above
+            file_sha256=digest,
+        )
 
         # Stage 4: Transform
         from moneybin.config import get_settings
@@ -4293,20 +4355,42 @@ class ImportService:
         # without that fallback the account's dim row stores institution_name=NULL,
         # and a later cross-source twin can't match it on (institution, last4).
         institution_by_key = {aid: raw_institution_name(aid) for aid in acct_id_to_name}
-        account_df = build_account_dataframe(
-            acct_id_to_name=acct_id_to_name,
-            source_label_by_key=source_label_by_key,
-            label_parsed_by_key=label_parsed_by_key,
-            number_last4_by_key=number_last4_by_key,
-            institution_by_key=institution_by_key,
-            file_path=file_path,
-            source_type=source_type,
-            source_origin=source_origin,
-            import_id=import_id,
-        )
-
-        rows_imported = extractor.load_transactions(transform_result.transactions)
-        extractor.load_accounts(account_df)
+        try:
+            account_df = build_account_dataframe(
+                acct_id_to_name=acct_id_to_name,
+                source_label_by_key=source_label_by_key,
+                label_parsed_by_key=label_parsed_by_key,
+                number_last4_by_key=number_last4_by_key,
+                institution_by_key=institution_by_key,
+                file_path=file_path,
+                source_type=source_type,
+                source_origin=source_origin,
+                import_id=import_id,
+            )
+            rows_imported = self._load_tabular(
+                extractor,
+                transform_result.transactions,
+                account_df,
+                in_outer_txn=in_outer_txn,
+            )
+        except Exception:
+            if not in_outer_txn:  # else the transaction may already be aborted
+                self._finalize_tabular_batch(
+                    import_id,
+                    rows_total=len(df),
+                    rows_imported=0,
+                    emit_metrics=emit_metrics,
+                    observations=observations,
+                    metric_disposition="rollback",
+                )
+            record_counter(
+                IMPORT_ERRORS_TOTAL,
+                labels={"source_type": source_type, "error_type": "load"},
+                emit_metrics=emit_metrics,
+                observations=observations,
+                disposition="rollback",
+            )
+            raise
 
         result.outcome = self._finalize_tabular_batch(
             import_id,
@@ -4755,7 +4839,7 @@ class ImportService:
         bridge_response: dict[str, Any],
         *,
         save_format: bool = True,
-        account_id: str | None = None,
+        account: str | None = None,
         account_bindings: dict[str, str] | None = None,
         source_bytes: bytes | None = None,
         in_outer_txn: bool = False,
@@ -4798,9 +4882,8 @@ class ImportService:
             save_format: Persist the recipe for future deterministic replay.
                 False mirrors ``--no-save-format`` (one-off / sensitive
                 statement; layout fingerprint never lands in ``app.pdf_formats``).
-            account_id: Pin the rows to an existing ``dim_accounts`` row when
-                the statement carries no account anchor (mirrors the tabular
-                and deterministic-PDF ``account_id`` semantics).
+            account: Name, handle or id of the existing account the statement
+                belongs to, as on ``import_file``.
             account_bindings: Answers to a prior account-confirmation gate,
                 keyed by the statement's source-native account key.
             source_bytes: Immutable PDF object captured by the preview.
@@ -4809,6 +4892,7 @@ class ImportService:
             observations: Buffer observations for a caller-owned transaction.
             confirm: Human-only ratification of an inferred sign inversion.
         """
+        account_id, _ = self._select_account(account, None)
         from moneybin.extractors.pdf.bridge import (
             BridgeResponseError,
             parse_bridge_response,
@@ -4842,6 +4926,7 @@ class ImportService:
         #    the expectation; these re-executed rows are what we reconcile and
         #    load — so the persisted recipe is proven to reproduce them.
         canonical = file_path.resolve()
+        file_sha256: str | None = None
         try:
             immutable_source_bytes = (
                 source_bytes if source_bytes is not None else canonical.read_bytes()
@@ -4860,7 +4945,18 @@ class ImportService:
                 observations=observations,
                 disposition="rollback",
             )
+            if file_sha256 is not None:  # the bytes were read; the content wasn't
+                self._log_unreadable_file(
+                    canonical, source_type="pdf", file_sha256=file_sha256
+                )
             raise
+        if not doc.text_lines and not doc.tables:  # no recipe can read a scan
+            self._log_unreadable_file(
+                canonical,
+                source_type="pdf",
+                file_sha256=file_sha256,
+                outcome="unsupported",
+            )
         actual_row_count = len(decision.rows)
         rows_diverged = expected_row_count != actual_row_count
 
@@ -4921,7 +5017,7 @@ class ImportService:
         #    fire here: we already gated on outcome=="transactions" above, and
         #    route_forced_recipe attaches both recipe and fp on that outcome —
         #    so begin_import's row can't be stranded in "importing".
-        resolved_alias = pdf_alias(canonical)
+        resolved_alias = file_alias(canonical)
 
         # Account-identity gate, same position as the deterministic path's: after
         # routing settles, before begin_import. A bridge recipe is agent-authored,
@@ -4961,6 +5057,7 @@ class ImportService:
             file_sha256=file_sha256,
         )
         result.import_id = import_id
+        self._note_attempt(canonical, source_type="pdf", file_sha256=file_sha256)
 
         # Assign the return value (it mutates `result` in place and returns it)
         # so rows_loaded below doesn't silently depend on the mutation contract
@@ -5001,6 +5098,7 @@ class ImportService:
         # stale recipe untouched until #40's bump_version), or when the save
         # failed for any other reason — so the result never claims a save that
         # didn't land. Agents can't read the warning log; this is their signal.
+        self._attempt_row = None
         return BridgeApplyResult(
             outcome="applied",
             import_id=import_id,
@@ -5401,6 +5499,103 @@ class ImportService:
                 f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
             )
 
+    def _log_unreadable_file(
+        self,
+        source: Path,
+        *,
+        source_type: Literal[
+            "csv", "tsv", "excel", "parquet", "feather", "pipe", "ofx", "pdf"
+        ],
+        file_sha256: str,
+        outcome: ImportOutcome = "needs_help",
+    ) -> None:
+        """Record one finished ``failed`` import attempt; no document content.
+
+        Best-effort: callers are raising the import's own error.
+        """
+        # A caller's rollback discards this row; arm `log_rolled_back_failure` to redo it.
+        self._note_attempt(
+            source, source_type=source_type, file_sha256=file_sha256, outcome=outcome
+        )
+        try:
+            alias = file_alias(source)
+            import_id = self._import_log.begin_import(
+                source_file=str(source),
+                source_type=source_type,
+                source_origin=alias,
+                account_names=[alias],
+                file_sha256=file_sha256,
+            )
+            self._import_log.finalize_import(
+                import_id,
+                status="failed",
+                rows_total=0,
+                rows_imported=0,
+                outcome=outcome,
+            )
+        except Exception as e:  # must not replace the error being raised
+            logger.warning(f"Failed import not logged: {type(e).__name__}")
+
+    def _log_failed_tabular_read(
+        self,
+        file_path: Path,
+        source_bytes: bytes | None,
+        *,
+        caller_options: bool,
+        no_row_limit: bool,
+        no_size_limit: bool,
+    ) -> None:
+        """Log a failed CSV or Excel read, when the file itself is at fault."""
+        from moneybin.extractors.tabular.format_detector import (
+            file_type_from_extension,
+        )
+
+        try:
+            digest = source_sha256(file_path, source_bytes)
+        except OSError:  # the bytes were never read
+            return
+        if caller_options and _reads_by_detection_alone(
+            file_path,
+            source_bytes,
+            no_row_limit=no_row_limit,
+            no_size_limit=no_size_limit,
+        ):
+            return
+        self._log_unreadable_file(
+            file_path,
+            source_type=file_type_from_extension(file_path),  # type: ignore[arg-type]  # extension map values are log source types
+            file_sha256=digest,
+        )
+
+    def _note_attempt(
+        self,
+        source: Path,
+        *,
+        source_type: Literal[
+            "csv", "tsv", "excel", "parquet", "feather", "pipe", "ofx", "pdf"
+        ],
+        file_sha256: str,
+        outcome: ImportOutcome = "needs_help",
+    ) -> None:
+        """Remember the ``failed`` row this attempt owes until the import returns."""
+        self._attempt_row = partial(
+            self._log_unreadable_file,
+            source,
+            source_type=source_type,
+            file_sha256=file_sha256,
+            outcome=outcome,
+        )
+
+    def log_rolled_back_failure(self) -> None:
+        """Write the ``failed`` row a caller's rollback discarded, if there is one.
+
+        A caller that passes ``in_outer_txn=True`` calls this after rolling back.
+        An import that returned owes none, whatever the caller did next.
+        """
+        write, self._attempt_row = self._attempt_row, None
+        if write is not None:
+            write()
+
     def _log_unreadable_pdf(
         self,
         canonical: Path,
@@ -5410,26 +5605,11 @@ class ImportService:
         emit_metrics: bool,
         observations: MetricObservations | None,
     ) -> None:
-        """Record one finished ``failed`` import attempt; no document content."""
+        """Record a statement whose text could not be read into rows."""
         from moneybin.metrics.registry import PDF_IMPORT_TOTAL
 
-        alias = pdf_alias(canonical)
-        import_id = self._import_log.begin_import(
-            source_file=str(canonical),
-            source_type="pdf",
-            source_origin=alias,
-            account_names=[alias],
-            file_sha256=file_sha256,
-        )
         # A text layer exists but no table could be read: help can still resolve it.
-        # A scanned PDF (no text layer) raises before any log row, so none lands here.
-        self._import_log.finalize_import(
-            import_id,
-            status="failed",
-            rows_total=0,
-            rows_imported=0,
-            outcome="needs_help",
-        )
+        self._log_unreadable_file(canonical, source_type="pdf", file_sha256=file_sha256)
         record_counter(
             PDF_IMPORT_TOTAL,
             labels={"outcome": "needs_extraction", "rung": "deterministic"},
@@ -5524,11 +5704,12 @@ class ImportService:
 
         canonical = file_path.resolve()
         result = ImportResult(file_path=str(canonical), file_type="pdf")
-        resolved_alias = pdf_alias(canonical)
+        resolved_alias = file_alias(canonical)
 
-        # Extract + route BEFORE opening an import_log row, so an extraction
-        # failure leaves no dangling one. begin_import below marks the commitment
-        # to a write; an unreadable statement logs its own finished `failed` row.
+        # Extract + route BEFORE opening an import_log row, so none is left
+        # dangling. begin_import below marks the commitment to a write; a file
+        # that cannot be read logs its own finished `failed` row.
+        file_sha256: str | None = None
         try:
             immutable_source_bytes = (
                 source_bytes if source_bytes is not None else canonical.read_bytes()
@@ -5544,6 +5725,10 @@ class ImportService:
                 observations=observations,
                 disposition="rollback",
             )
+            if file_sha256 is not None:  # the bytes were read; the content wasn't
+                self._log_unreadable_file(
+                    canonical, source_type="pdf", file_sha256=file_sha256
+                )
             raise
 
         # Scanned / image-only PDF: no selectable text layer. Nothing for the
@@ -5552,8 +5737,7 @@ class ImportService:
         # read it (vision backends are out of scope, Req 5). Surface an explicit,
         # actionable unsupported outcome — for agent and human callers alike,
         # hence before the bridge-escalation gate below — instead of a generic
-        # no-tables failure or a silent empty seed. Raised before
-        # begin_import, so no dangling import_log row is left behind.
+        # no-tables failure or a silent empty seed.
         if not doc.text_lines and not doc.tables:
             record_counter(
                 PDF_IMPORT_TOTAL,
@@ -5561,6 +5745,12 @@ class ImportService:
                 emit_metrics=emit_metrics,
                 observations=observations,
                 disposition="rollback",
+            )
+            self._log_unreadable_file(
+                canonical,
+                source_type="pdf",
+                file_sha256=file_sha256,
+                outcome="unsupported",
             )
             raise _no_text_layer_error()
 
@@ -5678,6 +5868,7 @@ class ImportService:
             file_sha256=file_sha256,
         )
         result.import_id = import_id
+        self._note_attempt(canonical, source_type="pdf", file_sha256=file_sha256)
 
         # ------------------------------------------------------------------
         # Dispatch on routing decision
@@ -5727,18 +5918,25 @@ class ImportService:
                     f"PDF cleanup DELETE failed for import_id={import_id[:8]}...: "
                     f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
+            # Not a statement and nothing tabular to keep: no help can read it.
+            seed_outcome: ImportOutcome = (
+                "unsupported"
+                if isinstance(seed_exc, PDFNoTablesError)
+                else "needs_help"
+            )
+            self._note_attempt(
+                canonical,
+                source_type="pdf",
+                file_sha256=file_sha256,
+                outcome=seed_outcome,
+            )
             try:
-                # Not a statement and nothing tabular to keep: no help can read it.
                 self._import_log.finalize_import(
                     import_id,
                     status="failed",
                     rows_total=0,
                     rows_imported=0,
-                    outcome=(
-                        "unsupported"
-                        if isinstance(seed_exc, PDFNoTablesError)
-                        else "needs_help"
-                    ),
+                    outcome=seed_outcome,
                 )
             except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
@@ -6195,7 +6393,7 @@ class ImportService:
                 "account_name": [
                     source_account.source_label
                     or decision.metadata.product_name
-                    or pdf_alias(canonical)
+                    or file_alias(canonical)
                 ],
                 # Only what the statement calls the account, never the filename.
                 "account_label": [
@@ -6471,8 +6669,9 @@ class ImportService:
         institution: str | None = None,
         force: bool = False,
         interactive: bool = False,
-        account_id: str | None = None,
-        account_name: str | None = None,
+        account: str | None = None,
+        new_account: str | None = None,
+        account_label: str | None = None,
         format_name: str | None = None,
         overrides: dict[str, str] | None = None,
         _omitted_fields: frozenset[str] = frozenset(),
@@ -6519,9 +6718,13 @@ class ImportService:
                 omitted.
             force: Re-import even if the file has been imported before (OFX only).
             interactive: Prompt for institution when resolution fails (OFX only).
-            account_id: Explicit account ID for tabular imports (bypasses name
-                matching).
-            account_name: Account name for single-account tabular files.
+            account: Name, handle or id of the existing account a single-account
+                tabular or PDF file belongs to.
+            new_account: Name for the new account a single-account tabular file
+                belongs to. Refused when it already means an account.
+            account_label: What a single-account tabular file's surroundings call
+                its account, such as its inbox folder. Unlike ``new_account``,
+                it may be the label an existing account was imported under.
             format_name: Explicit format name for tabular imports (bypasses
                 auto-detection).
             overrides: Field→column overrides for tabular imports.
@@ -6547,7 +6750,7 @@ class ImportService:
                 An unreadable PDF statement raises ``PDFNeedsExtractionError``
                 and never builds a bridge request, whatever ``actor_kind`` says.
             account_bindings: Map of proposal_ref ("@0", the file's first source
-                account) or source_account_key -> canonical account_id (adopt)
+                account) or source_account_key -> existing account (adopt)
                 or "new" (mint standalone), ratifying the account-binding
                 confirmation. Honored on every channel — tabular, OFX and PDF
                 all raise the same gate.
@@ -6575,8 +6778,9 @@ class ImportService:
             institution=institution,
             force=force,
             interactive=interactive,
-            account_id=account_id,
-            account_name=account_name,
+            account=account,
+            new_account=new_account,
+            account_label=account_label,
             format_name=format_name,
             overrides=overrides,
             _omitted_fields=_omitted_fields,
@@ -6601,6 +6805,7 @@ class ImportService:
             observations=observations,
             disclosure_consent=disclosure_consent,
         )
+        self._attempt_row = None
 
         # Gate rationale: see ImportResult.needs_refresh.
         if refresh and result.needs_refresh:
@@ -6637,8 +6842,9 @@ class ImportService:
         institution: str | None = None,
         force: bool = False,
         interactive: bool = False,
-        account_id: str | None = None,
-        account_name: str | None = None,
+        account: str | None = None,
+        new_account: str | None = None,
+        account_label: str | None = None,
         format_name: str | None = None,
         overrides: dict[str, str] | None = None,
         _omitted_fields: frozenset[str] = frozenset(),
@@ -6680,10 +6886,11 @@ class ImportService:
             raise ValueError("Optional omissions require a tabular import.")
         reject_unhonored_account_signals(
             file_type,
-            account_id=account_id,
-            account_name=account_name,
+            account=account,
+            new_account=new_account or account_label,
             account_metadata=account_metadata,
         )
+        account_id, given_name = self._select_account(account, new_account)
         logger.info(f"Importing {_display_label(file_type, path)} file: {path}")
 
         if file_type == "ofx":
@@ -6699,7 +6906,8 @@ class ImportService:
                 path,
                 source_bytes=source_bytes,
                 reviewed_plan=reviewed_plan,
-                account_name=account_name,
+                account_name=given_name or account_label,
+                name_given=given_name is not None,
                 account_id=account_id,
                 format_name=format_name,
                 overrides=overrides,

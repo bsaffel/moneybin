@@ -24,7 +24,7 @@ def seed_account_selections(db: Database) -> str:
     create_core_tables(db)
     create_core_dim_stub_views(db)
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, currency_code) VALUES ('a', 'First', 'USD'), ('b', 'Second', 'USD')"
+        "INSERT INTO core.dim_accounts (account_id, account_name, currency_code) VALUES ('a', 'First', 'USD'), ('b', 'Second', 'USD')"
     )
     add_account_terminal(db, "a")
     add_account_terminal(db, "b")

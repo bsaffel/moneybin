@@ -91,12 +91,12 @@ def refresh_account_link_pending_gauge(db: Database) -> None:
         )
 
 
-def fetch_display_name(db: Database, account_id: str) -> str:
+def fetch_account_name(db: Database, account_id: str) -> str:
     """Return one account's current name, or ``""`` when it has none."""
-    return fetch_display_names(db, [account_id]).get(account_id, "")
+    return fetch_account_names(db, [account_id]).get(account_id, "")
 
 
-def fetch_display_names(db: Database, account_ids: Iterable[str]) -> dict[str, str]:
+def fetch_account_names(db: Database, account_ids: Iterable[str]) -> dict[str, str]:
     """Current names by account id, read from where they are stored.
 
     Not from ``core.dim_accounts``, which lacks an account until the refresh
@@ -368,7 +368,7 @@ class AccountResolver:
             return ResolvedAccount(
                 account_id=account_id,
                 is_new=True,
-                display_name=self._name_new_account(src, account_id),
+                account_name=self._name_new_account(src, account_id),
                 outcome="minted_new",
             )
         # Step 2 - candidate pass. Mint first (never orphaned), then propose.
@@ -393,12 +393,12 @@ class AccountResolver:
             fallback=src.last_four is None,
             reissue=True,
         )
-        display_name = self._name_new_account(src, account_id)
+        account_name = self._name_new_account(src, account_id)
         if not candidates:
             return ResolvedAccount(
                 account_id=account_id,
                 is_new=True,
-                display_name=display_name,
+                account_name=account_name,
                 outcome="minted_new",
             )
 
@@ -433,7 +433,7 @@ class AccountResolver:
         return ResolvedAccount(
             account_id=account_id,
             is_new=True,
-            display_name=display_name,
+            account_name=account_name,
             pending_decision_ids=tuple(pending_ids),
             outcome="pending_review",
         )
@@ -515,7 +515,7 @@ class AccountResolver:
         candidates = tuple(
             AccountCandidate(
                 account_id=c.account_id,
-                display_name=self._fetch_display_name(c.account_id),
+                account_name=self._fetch_account_name(c.account_id),
                 confidence=c.confidence,
                 signal=c.signal,
             )
@@ -585,7 +585,7 @@ class AccountResolver:
         candidates = tuple(
             AccountCandidate(
                 account_id=c.account_id,
-                display_name=self._fetch_display_name(c.account_id),
+                account_name=self._fetch_account_name(c.account_id),
                 confidence=c.confidence,
                 signal=c.signal,
             )
@@ -598,9 +598,9 @@ class AccountResolver:
             candidates=candidates,
         )
 
-    def _fetch_display_name(self, account_id: str) -> str:
+    def _fetch_account_name(self, account_id: str) -> str:
         """Return a candidate account's current name."""
-        return fetch_display_name(self._db, account_id)
+        return fetch_account_name(self._db, account_id)
 
     def _source_labels(self) -> dict[str, str]:
         """Each materialized account's own source label, by account id.
@@ -635,7 +635,7 @@ class AccountResolver:
         names = {
             (str(row[0]), str(row[1]))
             for row in self._db.execute(
-                f"SELECT account_id, display_name FROM {ACCOUNT_NAMES.full_name}"  # TableRef only
+                f"SELECT account_id, account_name FROM {ACCOUNT_NAMES.full_name}"  # TableRef only
             ).fetchall()
         }
         names |= {
@@ -762,12 +762,31 @@ class AccountResolver:
         ).fetchall()
         return [str(r[0]) for r in rows]
 
+    def key_from_new_account_name(
+        self, *, account_id: str, source_type: str
+    ) -> str | None:
+        """The key an account got when an import named it, or None.
+
+        A file with no saved format takes its origin and its key from the same
+        name, so the two match, or the origin is empty for a name with no Latin
+        letters or digits. Newest first: a later file overlaps the last import.
+        """
+        row = self._db.execute(
+            f"SELECT ref_value FROM {ACCOUNT_LINKS.full_name} "  # TableRef + parameterized values
+            "WHERE status = 'accepted' AND ref_kind = 'source_native' "
+            "AND account_id = ? AND source_type = ? "
+            "AND source_origin IN (ref_value, '') AND ref_value <> account_id "
+            "ORDER BY decided_at DESC, ref_value LIMIT 1",
+            [account_id, source_type],
+        ).fetchone()
+        return str(row[0]) if row else None
+
     def account_ids_ever_self_mapped(
         self, candidates: Sequence[str], *, source_type: str, source_origin: str
     ) -> set[str]:
         """Which of these strings a link on THIS source carried as both account and ref.
 
-        That pairing is what a pre-fix ``--account-id`` pin left behind, and it
+        That pairing is what a pre-fix ``--account`` pin left behind, and it
         is the whole signature. "This string appears somewhere in the
         ``account_id`` column" is not: a legitimate native key is only ever a
         ``ref_value``, so the wider test would call it residue as soon as any
@@ -811,7 +830,7 @@ class AccountResolver:
         dim_accounts alone. Reading both is what lets a caller answer "new" for
         one file and bind its sibling to the id that answer just produced.
 
-        The catalog guard mirrors :func:`fetch_display_name` — ``core`` does
+        The catalog guard mirrors :func:`fetch_account_name` — ``core`` does
         not exist before its first materialization, and its absence means no
         account is known *there*, not that the question cannot be answered.
 
@@ -820,7 +839,7 @@ class AccountResolver:
         merge primitive — reverses the old row *in place*, leaving its
         ``account_id`` intact, so an unpredicated match would keep answering
         "yes" for an account the user already merged away. The caller
-        (``_refuse_unknown_account_ids``) would then let that stale id
+        (``AccountService.resolve_account``) would then let that stale id
         through as a pin or binding target and step 0 would write a fresh accepted
         link onto it, resurrecting the merged-away account as a second,
         disconnected transaction stream.

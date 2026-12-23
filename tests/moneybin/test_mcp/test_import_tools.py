@@ -1282,7 +1282,7 @@ async def test_import_preview_coarse_post_date_matches_what_import_stores(
         )
 
         import_kwargs: dict[str, Any] = {
-            "account_name": "post_date_preview_test",
+            "new_account": "post_date_preview_test",
             "refresh": False,
             "confirm": True,
             "overrides": {"transaction_date": "Date", "post_date": "Posted"},
@@ -1363,7 +1363,7 @@ async def test_import_preview_post_date_only_override_matches_what_import_stores
         )
 
         import_kwargs: dict[str, Any] = {
-            "account_name": "post_date_only_preview_test",
+            "new_account": "post_date_only_preview_test",
             "refresh": False,
             "confirm": True,
             "overrides": {"post_date": "Posted"},
@@ -1439,7 +1439,7 @@ async def test_import_preview_post_date_only_override_with_native_transaction_da
         )
 
         import_kwargs: dict[str, Any] = {
-            "account_name": "e1_native_preview_test",
+            "new_account": "e1_native_preview_test",
             "refresh": False,
             "confirm": True,
             "overrides": {"post_date": "Posted"},
@@ -1665,7 +1665,7 @@ async def test_import_confirm_loads_stored_bytes_after_post_hash_swap(
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     assert response.data.import_id == "imp_snapshot"
@@ -1719,7 +1719,7 @@ async def test_import_confirm_ignores_format_created_after_preview(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
         save_format=False,
     )
@@ -2247,7 +2247,7 @@ async def test_import_confirm_sign_revalidation_rolls_back_all_raw_rows(
         "bridge_response": {"recipe": {"version": 1}, "rows": [{}]}
         if channel == "bridge"
         else None,
-        "account_name": "Credit card" if channel == "tabular" else None,
+        "new_account": "Credit card" if channel == "tabular" else None,
     }
     if direct:
         from fastmcp import Client
@@ -2330,7 +2330,7 @@ async def test_import_confirm_coarse_revalidates_tabular_sign_inside_write_attem
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Credit card",
+        new_account="Credit card",
     )
 
     assert response.error is None
@@ -2365,7 +2365,7 @@ async def test_import_confirm_coarse_names_the_account_it_created(
                 import_id="imp_tabular_mint",
                 accounts_created=(
                     CreatedAccount(
-                        account_id="acct00000001", display_name="WF Checking"
+                        account_id="acct00000001", account_name="WF Checking"
                     ),
                 ),
             )
@@ -2374,12 +2374,12 @@ async def test_import_confirm_coarse_names_the_account_it_created(
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="WF Checking",
+        new_account="WF Checking",
     )
 
     assert response.error is None
     assert response.data.accounts_created == [
-        {"account_id": "acct00000001", "display_name": "WF Checking"}
+        {"account_id": "acct00000001", "account_name": "WF Checking"}
     ]
     joined = " ".join(response.actions or [])
     assert "accounts_set" in joined
@@ -3000,7 +3000,7 @@ async def test_import_confirm_coarse_preserves_sign_warning(
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     assert any(
@@ -3229,7 +3229,7 @@ async def test_import_confirm_late_failure_discards_success_observations(
 
     result = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
     assert result.error is not None
     assert result.error.code == error_codes.INFRA_UNCLASSIFIED_ERROR
@@ -3279,7 +3279,7 @@ async def test_import_confirm_success_flushes_observations_exactly_once(
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     assert response.data.status == "complete"
@@ -3421,7 +3421,7 @@ async def test_import_confirm_tabular_transform_failures_observed_after_rollback
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
     )
 
@@ -3534,7 +3534,7 @@ async def test_import_confirm_coarse_answers_the_pdf_account_gate(
     with get_database(read_only=False) as db:
         db.conn.execute(
             "INSERT INTO core.dim_accounts "  # test fixture
-            "(account_id, display_name, institution_slug, last_four) "
+            "(account_id, account_name, institution_slug, last_four) "
             "VALUES (?, ?, ?, ?)",
             ["acct_twin01", "Chase Card", "chase", "1234"],
         )
@@ -3644,10 +3644,10 @@ async def test_import_confirm_coarse_forwards_bindings_to_the_bridge_apply(
 @pytest.mark.parametrize(
     "signal",
     [
-        {"account_name": "Checking"},
+        {"new_account": "Checking"},
         {"account_metadata": {"stmt-key": {"institution": "Chase"}}},
     ],
-    ids=["account_name", "account_metadata"],
+    ids=["new_account", "account_metadata"],
 )
 async def test_import_confirm_coarse_rejects_every_tabular_account_signal_for_pdf(
     mcp_db: object,
@@ -3657,7 +3657,7 @@ async def test_import_confirm_coarse_rejects_every_tabular_account_signal_for_pd
 ) -> None:
     """A PDF preview refuses the tabular account signals no PDF path can honor.
 
-    ``account_name`` and ``account_metadata`` still bottom out in tabular-only
+    ``new_account`` and ``account_metadata`` still bottom out in tabular-only
     service arguments. ``account_bindings`` used to sit here too and no longer
     does — the PDF account gate made it the answer, covered above. Each arm
     needs its own case: a guard narrowed to the one signal under test would
@@ -3727,7 +3727,7 @@ async def test_import_preview_coarse_mapping_override_corrects_swapped_columns(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
     )
     assert confirmed.data.status == "complete"
@@ -3769,7 +3769,7 @@ async def test_mapping_override_to_single_amount_retires_the_split_sign_rule(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
     )
     assert confirmed.data.status == "complete"
@@ -3807,7 +3807,7 @@ async def test_headerless_excel_previews_and_confirms_cleanly(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
     )
     assert confirmed.data.status == "complete"
@@ -3876,7 +3876,7 @@ async def test_import_preview_confirm_status_coarse_workflow(
     )
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
     )
     status = await import_status_coarse(
@@ -3955,7 +3955,7 @@ async def test_import_confirm_coarse_gates_low_confidence_reviewed_plan(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     assert confirmed.error is None
@@ -3998,7 +3998,7 @@ async def test_refusing_an_unreadable_date_reports_the_tier_the_preview_showed(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     data = confirmed.data
@@ -4034,7 +4034,7 @@ async def test_confirm_refusal_names_both_recoveries_for_an_unreadable_date(
     preview = await import_preview_coarse(file_path=str(csv))
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     hint = " ".join(confirmed.actions)
@@ -4073,7 +4073,7 @@ async def test_confirm_recovery_retains_optional_omissions(
             ["status"] if omit_status else None
         )
     confirmed = await import_confirm_coarse(
-        preview_id=preview.data.preview_id, account_name="Checking"
+        preview_id=preview.data.preview_id, new_account="Checking"
     )
     hint = " ".join(confirmed.actions)
     assert ("omit_fields=['status']" in hint) is omit_status, hint
@@ -5163,7 +5163,7 @@ class TestImportFilesConfirmationRequired:
             file_type="csv",
             transactions=2,
             accounts_created=(
-                CreatedAccount(account_id="acct00000001", display_name="WF Checking"),
+                CreatedAccount(account_id="acct00000001", account_name="WF Checking"),
             ),
         )
 
@@ -5174,7 +5174,7 @@ class TestImportFilesConfirmationRequired:
             result = await import_files_coarse(paths=[str(csv_file)])
 
         assert result.data.files[0].accounts_created == [
-            {"account_id": "acct00000001", "display_name": "WF Checking"}
+            {"account_id": "acct00000001", "account_name": "WF Checking"}
         ]
         joined = " ".join(result.actions or [])
         assert "accounts_set" in joined
@@ -5241,7 +5241,7 @@ class TestImportFilesConfirmationRequired:
         assert "accounts_links_run" in action
         assert "accounts_links_run" in STANDARD_TOOL_NAMES
         pair_params = inspect.signature(inspect.unwrap(accounts_links_run)).parameters
-        for param in ("account_id", "candidate_account_id"):
+        for param in ("account", "candidate_account"):
             assert param in pair_params
             assert param in action
 
@@ -5271,7 +5271,7 @@ class TestImportFilesConfirmationRequired:
                     "filename": "statement.csv",
                     "transactions": 2,
                     "accounts_created": [
-                        {"account_id": "acct_new01", "display_name": "Checking"}
+                        {"account_id": "acct_new01", "account_name": "Checking"}
                     ],
                 }
             ],
@@ -5479,13 +5479,13 @@ class TestImportFilesConfirmationRequired:
         # Still never the raw key — it is CRITICAL and actions[] is not redacted.
         assert "bare-abc123" not in joined, joined
 
-    async def test_pdf_account_action_does_not_advertise_account_name(
+    async def test_pdf_account_action_does_not_advertise_new_account(
         self, tmp_path: Path
     ) -> None:
         """A hint must not name a parameter the same tool refuses.
 
         ``import_confirm`` runs ``_reject_unsupported_pdf_account_signals``
-        before it looks at anything else, so ``account_name`` on a PDF is a hard
+        before it looks at anything else, so ``new_account`` on a PDF is a hard
         UserError. Offering it as an alternative answer sends the agent into a
         refusal it cannot diagnose from the hint that suggested it. Tabular does
         honor it, so the sentence is channel-conditional rather than deleted.
@@ -5523,9 +5523,9 @@ class TestImportFilesConfirmationRequired:
             )
         )
 
-        assert "account_name" not in pdf_actions, pdf_actions
+        assert "new_account" not in pdf_actions, pdf_actions
         assert "account_bindings" in pdf_actions
-        assert "account_name" in tabular_actions
+        assert "new_account" in tabular_actions
 
     async def test_low_tier_envelope_includes_missing_required(
         self, tmp_path: Path, monkeypatch: MonkeyPatch
@@ -6652,7 +6652,7 @@ async def test_import_confirm_coarse_surfaces_the_assumed_sign(
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     joined = " ".join(response.actions or [])

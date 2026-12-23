@@ -1645,7 +1645,7 @@ class TestManualEntry:
     @staticmethod
     def _entry(**overrides: object) -> dict[str, object]:
         base: dict[str, object] = {
-            "account_id": "A1",
+            "account": "A1",
             "amount": Decimal("-12.34"),
             "transaction_date": "2026-04-15",
             "description": "Coffee Shop",
@@ -1763,11 +1763,11 @@ class TestManualEntry:
     ) -> None:
         self._seed_account(transaction_db)
         service = TransactionService(transaction_db)
-        with pytest.raises(ValueError, match=r"entries\[1\]\.account_id"):
+        with pytest.raises(UserError, match="No account matches"):
             service.create_manual_batch(
                 [
                     self._entry(),
-                    self._entry(account_id="GHOST"),
+                    self._entry(account="GHOST"),
                     self._entry(),
                 ],
                 actor="cli",
@@ -2438,7 +2438,7 @@ class TestCurationTransactionIdResolution:
         batch = service.create_manual_batch(
             [
                 {
-                    "account_id": "A1",
+                    "account": "A1",
                     "amount": Decimal("-12.34"),
                     "transaction_date": "2026-04-15",
                     "description": "Coffee Shop",

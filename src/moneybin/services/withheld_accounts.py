@@ -225,7 +225,7 @@ def _single_account_batches(
     """Withheld one-account tabular and PDF batches: file -> (import, key, named).
 
     A file naming several accounts in a column repeats their keys when imported
-    again. A one-account file's key comes from ``--account-name``, a column naming
+    again. A one-account file's key comes from ``--new-account``, a column naming
     just that account, a pinned account's earlier key, or the file's name and bytes.
     """
     from moneybin.services.import_service import label_account_key

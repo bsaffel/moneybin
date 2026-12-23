@@ -214,10 +214,10 @@ def test_dim_accounts_names_a_plaid_account_by_the_name_plaid_sent(
 
     rows = db_with_data.execute(
         """
-        SELECT display_name
+        SELECT account_name
         FROM core.dim_accounts
         WHERE source_type = 'plaid'
-        ORDER BY display_name
+        ORDER BY account_name
         """
     ).fetchall()
     assert rows == [("Chase Checking",), ("Chase Savings",)]

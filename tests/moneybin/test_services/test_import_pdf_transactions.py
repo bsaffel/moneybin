@@ -211,7 +211,7 @@ def _seed_chase_twin(db: Database, account_id: str = "acct_existing01") -> None:
     create_core_tables(db)
     db.conn.execute(
         "INSERT INTO core.dim_accounts "  # test fixture
-        "(account_id, display_name, institution_slug, last_four) "
+        "(account_id, account_name, institution_slug, last_four) "
         "VALUES (?, ?, ?, ?)",
         [account_id, "Chase Card", "chase", "1234"],
     )
@@ -1180,7 +1180,7 @@ def test_pdf_batch_surfaces_prior_partial_account_before_refresh(
         created.account_id,
         "institution_last4",
     )
-    assert candidate["display_name"]
+    assert candidate["account_name"]
 
 
 @pytest.mark.integration
@@ -1273,7 +1273,7 @@ def test_reimport_retires_pre_document_identity_pdf_transaction_hashes(
     create_core_tables(db)
     db.execute(
         "INSERT INTO core.dim_accounts "
-        "(account_id, display_name, institution_slug, last_four) "
+        "(account_id, account_name, institution_slug, last_four) "
         "VALUES ('acct_legacy_pdf', 'Chase account', 'chase', '1234')"
     )
     AccountLinksRepo(db).insert(
@@ -1345,7 +1345,7 @@ def test_reimport_keeps_new_rows_beside_superseded_legacy_pdf_rows(
     create_core_tables(db)
     db.execute(
         "INSERT INTO core.dim_accounts "
-        "(account_id, display_name, institution_slug, last_four) "
+        "(account_id, account_name, institution_slug, last_four) "
         "VALUES ('acct_legacy_pdf', 'Chase account', 'chase', '1234')"
     )
     AccountLinksRepo(db).insert(
@@ -1411,7 +1411,7 @@ def test_filename_alias_collision_cannot_retire_account_identifier_rows(
     create_core_tables(db)
     db.execute(
         "INSERT INTO core.dim_accounts "
-        "(account_id, display_name, institution_slug, last_four) "
+        "(account_id, account_name, institution_slug, last_four) "
         "VALUES ('acct_existing', 'Chase account', 'chase', '2024')"
     )
     AccountLinksRepo(db).insert(
@@ -1538,7 +1538,7 @@ def test_distinct_full_pdf_account_numbers_with_same_last_four_do_not_collide(
     create_core_tables(db)
     db.conn.execute(
         "INSERT INTO core.dim_accounts "  # test fixture
-        "(account_id, display_name, institution_slug, last_four) "
+        "(account_id, account_name, institution_slug, last_four) "
         "VALUES (?, ?, ?, ?)",
         [first_link[0], "First Chase account", "chase", "7890"],
     )
@@ -1593,7 +1593,7 @@ def test_distinct_full_pdf_account_numbers_with_same_last_four_do_not_collide(
 def test_account_id_override_pins_identity_through_the_resolver(
     db: Database, tmp_path: Path
 ) -> None:
-    """`--account-id` must bind explicitly rather than mint from the statement.
+    """`--account` must bind explicitly rather than mint from the statement.
 
     This branch skips mask derivation entirely (`masked_acct = None`), so it
     reaches the resolver with `last_four=None` and an explicit binding. It
@@ -1611,7 +1611,7 @@ def test_account_id_override_pins_identity_through_the_resolver(
         return_value=doc,
     ):
         result = import_answering_gate(
-            svc, pdf, refresh=False, account_id="my_pinned_account"
+            svc, pdf, refresh=False, account="my_pinned_account"
         )
 
     assert result.transactions == 2
@@ -1651,9 +1651,9 @@ def test_a_pdf_pin_naming_no_account_loads_nothing(
             "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
             return_value=_standard_doc(),
         ),
-        pytest.raises(ValueError, match="never creates one"),
+        pytest.raises(UserError, match="No account matches"),
     ):
-        svc.import_file(pdf, refresh=False, account_id="999900001111")
+        svc.import_file(pdf, refresh=False, account="999900001111")
 
     assert _count(db, "SELECT COUNT(*) FROM app.account_links") == 0
     assert _count(db, "SELECT COUNT(*) FROM app.import_log") == 0
@@ -1798,8 +1798,8 @@ def test_pdf_scanned_no_text_layer_raises_unsupported(
     Nothing to structure, nothing to seed, and the text bridge can't read a page
     image — so the import surfaces a clear 'needs a vision-capable backend'
     UserError (Req 5 no-agent degradation) rather than a generic 'No tables
-    extracted' failure or a silent empty seed. Raised before begin_import, so no
-    import_log row or orphan seed view is left behind.
+    extracted' failure or a silent empty seed. Logs one finished ``failed`` row
+    and leaves no orphan seed view behind.
     """
     from moneybin import error_codes
     from moneybin.errors import UserError
@@ -1825,9 +1825,11 @@ def test_pdf_scanned_no_text_layer_raises_unsupported(
     )._value.get()  # type: ignore[reportPrivateUsage]
     assert after == before + 1
 
-    # Raised before begin_import — no import_log row, no orphan seed view.
-    log_rows = db.execute("SELECT COUNT(*) FROM app.import_log").fetchone()
-    assert log_rows is not None and log_rows[0] == 0
+    # One finished `failed` row, and no orphan seed view.
+    log_rows = db.execute(
+        "SELECT status, outcome, rows_imported FROM app.import_log"
+    ).fetchall()
+    assert log_rows == [("failed", "unsupported", 0)]
     views = db.execute(
         "SELECT COUNT(*) FROM duckdb_views() "
         "WHERE schema_name = 'raw' AND view_name LIKE 'pdf_%'"
@@ -2965,7 +2967,7 @@ def test_pinning_an_anchorless_pdf_teaches_exact_document_identity(
             refresh=False,
             confirm=True,
             actor_kind="human",
-            account_id="acct_existing01",
+            account="acct_existing01",
         )
 
     taught = db.execute(
@@ -3093,7 +3095,7 @@ def test_account_id_pin_keeps_the_statements_own_key(
     db: Database,
     tmp_path: Path,
 ) -> None:
-    """Pinning with --account-id says which account, not what the document is called.
+    """Pinning with --account says which account, not what the document is called.
 
     The pin belongs in ``explicit_account_id`` alone. ``source_account_key``
     stays the document's own opaque key, so one accepted link points that key at
@@ -3106,7 +3108,7 @@ def test_account_id_pin_keeps_the_statements_own_key(
     """
     create_core_tables(db)
     db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+        "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
     doc = _standard_doc()
@@ -3120,7 +3122,7 @@ def test_account_id_pin_keeps_the_statements_own_key(
             refresh=False,
             confirm=True,
             actor_kind="human",
-            account_id="acct_pinned01",
+            account="acct_pinned01",
         )
 
     linked = dict(
@@ -3166,7 +3168,7 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
         ("acct_other01", "Other"),
     ):
         db.conn.execute(
-            "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+            "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
             [account_id, name],
         )
     doc = _standard_doc()
@@ -3200,7 +3202,7 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
             refresh=False,
             confirm=True,
             actor_kind="human",
-            account_id="acct_pinned01",
+            account="acct_pinned01",
         )
 
     assert "Already accepted onto 'acct_other01'" in (excinfo.value.hint or "")
@@ -3245,7 +3247,7 @@ def test_a_regenerated_pinned_statement_does_not_double_count(
     """
     create_core_tables(db)
     db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+        "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
     doc = _standard_doc()
@@ -3266,7 +3268,7 @@ def test_a_regenerated_pinned_statement_does_not_double_count(
                 refresh=False,
                 confirm=True,
                 actor_kind="human",
-                account_id="acct_pinned01",
+                account="acct_pinned01",
             )
 
     # Raw keeps a row per import batch; that is fine, because staging dedups on
@@ -3321,7 +3323,7 @@ def test_a_regenerated_pinned_statement_dedups_when_the_account_holds_many_keys(
     """
     create_core_tables(db)
     db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+        "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
     for link_id, key in (
@@ -3347,7 +3349,7 @@ def test_a_regenerated_pinned_statement_dedups_when_the_account_holds_many_keys(
                 refresh=False,
                 confirm=True,
                 actor_kind="human",
-                account_id="acct_pinned01",
+                account="acct_pinned01",
             )
 
     forked = db.execute(
@@ -3380,7 +3382,7 @@ def test_account_id_pin_refuses_a_bound_document_even_when_the_target_has_a_key(
         ("acct_other01", "Other"),
     ):
         db.conn.execute(
-            "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+            "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
             [account_id, name],
         )
     # The pin target already answers to a document key, so reuse is live.
@@ -3419,7 +3421,7 @@ def test_account_id_pin_refuses_a_bound_document_even_when_the_target_has_a_key(
             refresh=False,
             confirm=True,
             actor_kind="human",
-            account_id="acct_pinned01",
+            account="acct_pinned01",
         )
 
     assert "Already accepted onto 'acct_other01'" in (excinfo.value.hint or "")
@@ -3453,7 +3455,7 @@ def test_the_pinned_key_pick_does_not_move_when_a_newer_key_is_added(
     """
     create_core_tables(db)
     db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+        "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
     # Sort order and decision order disagree, so only one of the two rules can
@@ -3480,7 +3482,7 @@ def test_the_pinned_key_pick_does_not_move_when_a_newer_key_is_added(
             refresh=False,
             confirm=True,
             actor_kind="human",
-            account_id="acct_pinned01",
+            account="acct_pinned01",
         )
 
     keys = [
@@ -3506,7 +3508,7 @@ def test_a_pinned_import_still_records_the_documents_own_digest(
     The raw row carries the reused key so the statement dedups, but the document
     digest is the only thing that identifies this file when it arrives WITHOUT a
     pin — dropped into an inbox drain, or re-imported by an agent that does not
-    know to re-supply ``--account-id``. Without the digest on record that import
+    know to re-supply ``--account``. Without the digest on record that import
     finds no link, so it stops to ask or mints a second account for a statement
     already filed. So the pin teaches the digest alongside the key it borrowed.
     """
@@ -3514,7 +3516,7 @@ def test_a_pinned_import_still_records_the_documents_own_digest(
 
     create_core_tables(db)
     db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+        "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
     _accept_pdf_link(
@@ -3536,7 +3538,7 @@ def test_a_pinned_import_still_records_the_documents_own_digest(
             refresh=False,
             confirm=True,
             actor_kind="human",
-            account_id="acct_pinned01",
+            account="acct_pinned01",
         )
 
     owner = db.execute(
@@ -3574,7 +3576,7 @@ def test_a_borrowed_pin_key_survives_reimporting_the_same_regenerated_statement(
     """
     create_core_tables(db)
     db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+        "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
     doc = _standard_doc()
@@ -3598,7 +3600,7 @@ def test_a_borrowed_pin_key_survives_reimporting_the_same_regenerated_statement(
                 refresh=False,
                 confirm=True,
                 actor_kind="human",
-                account_id="acct_pinned01",
+                account="acct_pinned01",
             )
 
     forked = db.execute(

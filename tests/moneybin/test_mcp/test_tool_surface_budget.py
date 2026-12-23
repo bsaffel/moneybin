@@ -136,7 +136,7 @@ _REPLACED_TOOL_NAME_COHORTS = {
 _CANONICAL_CARRYING_WEIGHT_BYTES = {
     "system_status": (921, 2_728),
     "system_audit": (770, 1_961),
-    "accounts": (843, 2_244),
+    "accounts": (846, 2_244),
     "accounts_balances": (1_177, 2_790),
     # Grew 116 bytes when display conversion gave the holdings total a currency
     # to be denominated in: `data.total_market_value` is now published across
@@ -186,7 +186,7 @@ _CANONICAL_CARRYING_WEIGHT_BYTES = {
     # under a different category fails the *whole* batch with
     # `taxonomy_rule_conflict`. An agent that reads the refusal as a partial
     # failure retries the batch instead of opening the conflict queue.
-    "transactions_categorize_rules_set": (3_334, 2_672),
+    "transactions_categorize_rules_set": (3_332, 2_672),
     # The one cohort whose candidate now costs more than the four tools it
     # replaced (5,054 vs 2,568). The overrun includes disclosures the replaced
     # tools never owed. First: accepting a match can reverse a transfer the

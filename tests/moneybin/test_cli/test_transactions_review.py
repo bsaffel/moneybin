@@ -968,7 +968,7 @@ def test_scripted_categorization_discovery_and_rejection_persists_versioned_stat
         VALUES ('scripted-transaction', 'synthetic-account', DATE '2026-10-15',
                 -1.00, 'USD', 'Synthetic purchase', 'manual')
     """)
-    database.execute("""INSERT INTO core.dim_accounts (account_id, display_name, archived)
+    database.execute("""INSERT INTO core.dim_accounts (account_id, account_name, archived)
                        VALUES ('synthetic-account', 'Synthetic account', FALSE)""")
     from tests.moneybin.db_helpers import derive_is_categorizable
 
@@ -1078,7 +1078,7 @@ def test_scripted_categorization_rejection_refuses_transaction_no_longer_eligibl
         VALUES ('stale-scripted-transaction', 'synthetic-account', DATE '2026-10-15',
                 -1.00, 'USD', 'Synthetic purchase', 'manual', FALSE)
     """)
-    database.execute("""INSERT INTO core.dim_accounts (account_id, display_name, archived)
+    database.execute("""INSERT INTO core.dim_accounts (account_id, account_name, archived)
                        VALUES ('synthetic-account', 'Synthetic account', FALSE)""")
     derive_is_categorizable(database)
     with (

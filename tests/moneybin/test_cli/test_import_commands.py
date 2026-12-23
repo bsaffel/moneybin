@@ -147,8 +147,8 @@ class TestImportFilesCommand:
             institution="Wells Fargo",
             force=False,
             interactive=False,
-            account_id=None,
-            account_name=None,
+            account=None,
+            new_account=None,
             format_name=None,
             overrides=None,
             sign=None,
@@ -599,7 +599,7 @@ class TestImportFilesCommand:
                                 candidates=(
                                     AccountCandidate(
                                         account_id="cand87654321",
-                                        display_name="Checking",
+                                        account_name="Checking",
                                         confidence=0.5,
                                         signal="name",
                                     ),

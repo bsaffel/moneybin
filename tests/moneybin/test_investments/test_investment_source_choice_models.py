@@ -276,7 +276,7 @@ def test_undo_of_a_choice_advances_the_account_watermark(db: Database) -> None:
     # An earlier unrelated write, so the undo restores the row rather than
     # deleting it (deleting a row that held a choice is refused).
     AccountService(db).settings_update(
-        _ACCOUNT, actor="test", display_name="Synthetic Brokerage"
+        _ACCOUNT, actor="test", account_name="Synthetic Brokerage"
     )
     with operation() as op:
         AccountService(db).settings_update(

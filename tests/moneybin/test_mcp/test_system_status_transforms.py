@@ -106,13 +106,13 @@ async def test_system_status_surfaces_schema_drift_when_columns_missing(
 ) -> None:
     """schema_drift block lists missing columns when drift is detected."""
     with get_database(read_only=False) as db:
-        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN display_name")
+        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN account_name")
     env = system_status()
     data = env.to_dict()["data"]
     assert data.get("schema_drift") is not None
     tables = data["schema_drift"]["tables"]
     entry = next(t for t in tables if t["name"] == "core.dim_accounts")
-    assert "display_name" in entry["missing_columns"]
+    assert "account_name" in entry["missing_columns"]
     assert data["schema_drift"]["remediation"] == "moneybin refresh"
 
 
@@ -120,7 +120,7 @@ async def test_system_status_surfaces_schema_drift_when_columns_missing(
 async def test_system_status_action_hint_for_schema_drift(mcp_db: object) -> None:
     """Actions array includes a refresh remediation hint when drift detected."""
     with get_database(read_only=False) as db:
-        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN display_name")
+        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN account_name")
     env = system_status()
     actions = env.to_dict()["actions"]
     assert any("drifted" in a for a in actions)
@@ -133,11 +133,11 @@ def test_check_schema_at_boot_self_heals_drift(mcp_db: object, mocker: object) -
     from moneybin.orchestration.refresh import RefreshResult
 
     with get_database(read_only=False) as db:
-        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN display_name")
+        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN account_name")
 
     def _fake_apply(db: Any, **kwargs: Any) -> RefreshResult:
         # Simulate SQLMesh restoring the dropped column.
-        db.execute("ALTER TABLE core.dim_accounts ADD COLUMN display_name VARCHAR")
+        db.execute("ALTER TABLE core.dim_accounts ADD COLUMN account_name VARCHAR")
         return RefreshResult(applied=True, duration_seconds=0.01)
 
     mocker.patch("moneybin.orchestration.refresh.refresh", _fake_apply)  # type: ignore[attr-defined]
@@ -155,7 +155,7 @@ def test_check_schema_at_boot_raises_when_heal_does_not_resolve(
     from moneybin.orchestration.refresh import RefreshResult
 
     with get_database(read_only=False) as db:
-        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN display_name")
+        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN account_name")
 
     def _fake_apply(db: Any, **kwargs: Any) -> RefreshResult:
         return RefreshResult(applied=True, duration_seconds=0.01)
@@ -176,7 +176,7 @@ def test_check_schema_at_boot_propagates_apply_failure(
     from moneybin.orchestration.refresh import RefreshResult
 
     with get_database(read_only=False) as db:
-        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN display_name")
+        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN account_name")
 
     def _failing_apply(db: Any, **kwargs: Any) -> RefreshResult:
         return RefreshResult(applied=False, duration_seconds=0.01, error="PlanError")

@@ -1323,7 +1323,7 @@ def sync_status(
                         or "No acknowledged intervals"
                     )
                     history_rows.append((
-                        account.display_name,
+                        account.account_name,
                         f"{intervals}; older target={account.history_target or 'none requested'}",
                     ))
             parts.append(build_summary(history_rows, title="History and local work"))
