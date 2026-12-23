@@ -710,7 +710,12 @@ class TestMatchesPending:
         # point of routing it through the envelope.
         assert data["summary"]["total_count"] == 3
         assert data["summary"]["has_more"] is True
-        assert captured["classes_returned"] == ["aggregate", "record_id", "txn_type"]
+        assert captured["classes_returned"] == [
+            "account_identifier",
+            "aggregate",
+            "record_id",
+            "txn_type",
+        ]
 
     @patch("moneybin.cli.commands.transactions.matches.get_database")
     @patch("moneybin.services.matching_service.MatchingService.get_log")

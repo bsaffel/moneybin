@@ -102,7 +102,7 @@ compares `duckdb_columns()` against `CLASSIFICATION` in both directions.
 | (app, match_decisions) | account_id | RECORD_ID | opaque minted surrogate. |
 | (app, match_decisions) | account_id_b | RECORD_ID | second account in a transfer pair; same class as account_id. |
 | (app, match_decisions) | match_id | RECORD_ID | internal UUID PK for the decision row. |
-| (app, match_decisions) | source_transaction_id_a | RECORD_ID | transaction-level external ID (FITID, Plaid transaction_id, content hash); transaction-bound, not account-bound — rule 1 third bullet. |
+| (app, match_decisions) | source_transaction_id_a | ACCOUNT_IDENTIFIER | usually a transaction-level external ID (FITID, Plaid transaction_id, content hash), but a CSV row with its own id is stored as `<source account key>:<transaction id>`, and that key can be the account number. The partial mask keeps the end of the transaction id. The same applies to `source_transaction_id` in `prep.int_transactions__*` and to `from_`/`to_source_transaction_id` in `core.bridge_currency_conversions` and `reports.realized_fx`. |
 | (app, match_decisions) | source_transaction_id_b | RECORD_ID | same as `_a`. |
 | (app, proposed_rules) | category_id | RECORD_ID | FK to `core.dim_categories.category_id` (V014 dual-write). |
 | (app, proposed_rules) | proposed_rule_id | RECORD_ID | 12-char truncated UUID4 per identifiers.md. |

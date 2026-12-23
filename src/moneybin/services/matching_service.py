@@ -506,9 +506,9 @@ class MatchingService:
         """Build a map from (account_id, source_type, stid) to component_key.
 
         Fetches all active (accepted + pending) non-reversed dedup edges, builds
-        connected components via UnionFind, and keys each by
-        MIN(f"{source_type}|{source_transaction_id}") over its members within the
-        same account_id.
+        connected components via UnionFind, and keys each by the MIN ``match_id``
+        among its edges. A key built from member ids would carry the account
+        number a tabular ``source_transaction_id`` can hold.
 
         This is a *prospective* grouping identifier, NOT the prep fold's
         ``match_group_id``: the fold groups accepted edges only, so a cluster
@@ -518,23 +518,23 @@ class MatchingService:
 
         Returns a dict keyed on (account_id, source_type, stid).
         """
+        rows = get_active_dedup_edges(self._db, statuses=("accepted", "pending"))
         edges: list[tuple[NodeKey, NodeKey]] = [
             (
                 (e["source_type_a"], e["source_transaction_id_a"], e["account_id"]),
                 (e["source_type_b"], e["source_transaction_id_b"], e["account_id"]),
             )
-            for e in get_active_dedup_edges(self._db, statuses=("accepted", "pending"))
+            for e in rows
         ]
-        # Dedup edges only ever connect same-account nodes, so each component is
-        # account-scoped. component_key = account_id prefixed onto the MIN packed
-        # "stype|stid" over members — the account prefix makes it globally unique
-        # (source_transaction_id only repeats within an account), matching the
-        # prep fold's account-prefixed group_id and preventing two accounts'
-        # clusters from colliding in the review queue.
+        match_ids: dict[NodeKey, str] = {}
+        for edge, row in zip(edges, rows, strict=True):
+            for node in edge:
+                match_ids[node] = min(
+                    match_ids.get(node, row["match_id"]), row["match_id"]
+                )
         result: dict[tuple[str, str, str], str] = {}
         for members in connected_components(edges):
-            acct = members[0][2]  # all members of a component share one account
-            component_key = f"{acct}|" + min(f"{st}|{stid}" for st, stid, _ in members)
+            component_key = min(match_ids[node] for node in members)
             for st, stid, member_acct in members:
                 result[(member_acct, st, stid)] = component_key
         return result
