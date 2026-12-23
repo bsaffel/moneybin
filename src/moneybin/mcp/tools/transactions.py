@@ -578,6 +578,7 @@ def _build_review_envelope() -> ResponseEnvelope[ReviewStatusPayload]:
     (which queries all four review queues), and returns the envelope.
     """
     from moneybin.services.account_links_service import AccountLinksService
+    from moneybin.services.account_name_reviews_service import AccountNameReviewsService
     from moneybin.services.categorization import CategorizationService
     from moneybin.services.investment_matching_service import InvestmentMatchingService
     from moneybin.services.merchant_links_service import MerchantLinksService
@@ -592,6 +593,7 @@ def _build_review_envelope() -> ResponseEnvelope[ReviewStatusPayload]:
             merchant_links_service=MerchantLinksService(db=db),
             security_links_service=SecurityLinksService(db=db),
             investment_matching_service=InvestmentMatchingService(db=db),
+            account_name_reviews_service=AccountNameReviewsService(db),
         ).status()
 
     return build_envelope(
@@ -603,6 +605,7 @@ def _build_review_envelope() -> ResponseEnvelope[ReviewStatusPayload]:
             security_links_pending=status.security_links_pending,
             total=status.total,
             investment_matches_pending=status.investment_matches_pending,
+            account_names_pending=status.account_names_pending,
         ),
         actions=[
             "Use reviews(kind='categorization') for the categorization queue",
@@ -610,6 +613,7 @@ def _build_review_envelope() -> ResponseEnvelope[ReviewStatusPayload]:
             "Use reviews(kind='account_links') for the account-link queue",
             "Use reviews(kind='merchant_links') for the merchant-link queue",
             "Use reviews(kind='security_links') for the security-link queue",
+            "Use reviews(kind='account_names') for accounts to name",
         ],
     )
 

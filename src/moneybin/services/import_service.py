@@ -40,6 +40,7 @@ from moneybin.extractors.account_identity import (
     IncomingTransaction,
     SourceAccount,
     account_handle,
+    first_name_for,
 )
 from moneybin.extractors.confidence import Confidence
 from moneybin.extractors.institution_resolution import resolve_institution_tabular
@@ -1036,10 +1037,9 @@ _HONORED_ACCOUNT_SIGNALS: dict[str, frozenset[str]] = {
     "tabular": frozenset({"account", "new_account", "account_metadata"}),
     # OFX names its own accounts (``<ACCTID>``) and a file can carry several,
     # so a single whole-file pin has no coherent target.
-    "ofx": frozenset(),
-    # A PDF is one statement, so a single pin does have a target; the tabular
-    # naming arguments still bottom out in ``_import_tabular`` only.
-    "pdf": frozenset({"account"}),
+    "ofx": frozenset({"account_metadata"}),
+    # A PDF is one statement, so a single pin does have a target.
+    "pdf": frozenset({"account", "account_metadata"}),
 }
 
 
@@ -1550,12 +1550,12 @@ def _resolve_metadata_keys(
     arrives in.
 
     Mirrors :func:`_resolve_binding_targets`: a real source key wins over the
-    ref it happens to spell, and an unrecognized key is passed through for the
-    caller's own unknown-key refusal to name (echoing what they sent is safe;
-    enumerating the file's real keys is not).
+    ref it happens to spell, and a key that names no account in this file is
+    refused, because ignoring a typo would do the wrong thing invisibly. The
+    refusal echoes the caller's own keys and never the file's real ones.
     """
     if not metadata:
-        return metadata
+        return {}
     known = {src.source_account_key for src in source_accounts}
     source_key_by_ref = {
         proposal_ref(index): src.source_account_key
@@ -1575,6 +1575,14 @@ def _resolve_metadata_keys(
                 keys=[key],
             )
         resolved[target] = fields
+    if unknown := set(resolved) - known:
+        raise CallerKeyRefusalError(
+            f"account_metadata references unknown source key(s). "
+            f"This file has {len(source_accounts)} "
+            "account(s) — key each entry by its proposal_ref (@0, @1, …) as "
+            "the confirmation reported it, or by a source key.",
+            keys=unknown,
+        )
     return resolved
 
 
@@ -2038,6 +2046,7 @@ class ImportService:
         force: bool = False,
         interactive: bool = False,
         account_bindings: dict[str, str] | None = None,
+        account_metadata: dict[str, dict[str, str]] | None = None,
     ) -> ImportResult:
         """Import an OFX/QFX/QBO file via the shared import-batch pipeline.
 
@@ -2051,6 +2060,8 @@ class ImportService:
                 nothing. False for --yes, MCP, and scripts.
             account_bindings: Answers to a prior account-confirmation gate, keyed
                 by OFX ``<ACCTID>``: an existing account_id to adopt, or "new".
+            account_metadata: Name and settings for accounts this import
+                creates, keyed the same way.
 
         Returns:
             ImportResult with summary.
@@ -2073,6 +2084,7 @@ class ImportService:
         )
         from moneybin.metrics.registry import OFX_IMPORT_BATCHES
 
+        _validate_account_metadata(account_metadata)
         # Canonicalize the path so relative + absolute + symlink-resolved
         # variants of the same file are detected as the same source.
         canonical_path = file_path.resolve()
@@ -2163,13 +2175,16 @@ class ImportService:
         # stable institution-assigned key, so the answer binds for good: the next
         # import of the same account adopts via source_native without re-asking.
         resolver = AccountResolver(self._db, actor="system")
+        source_accounts = ofx_source_accounts(parsed_ofx, source_origin)
+        metadata = _resolve_metadata_keys(source_accounts, account_metadata or {})
         source_accounts = self._gate_account_proposals(
             resolver,
-            ofx_source_accounts(parsed_ofx, source_origin),
+            source_accounts,
             account_bindings,
             channel="ofx",
             incoming_transactions=incoming_ofx_transactions(parsed_ofx),
         )
+        source_accounts = self._with_given_names(resolver, source_accounts, metadata)
 
         # OFX <ACCTID> values are institution-assigned account numbers, not
         # display names. We pass them through to import_log as-is — the
@@ -2264,6 +2279,9 @@ class ImportService:
                 ).inc()
                 if minted := _created_account(resolved_account):
                     created.append(minted)
+                self._capture_new_account_metadata(
+                    resolved_account, metadata.get(src.source_account_key, {})
+                )
             result.accounts_created = tuple(created)
         except Exception:
             self._import_log.finalize_import(
@@ -2325,12 +2343,17 @@ class ImportService:
 
     def _capture_new_account_metadata(
         self,
-        account_id: str,
-        meta: dict[str, str],
+        resolved: ResolvedAccount,
+        metadata: dict[str, str],
         *,
         in_outer_txn: bool = False,
     ) -> None:
         """Write user-supplied metadata for a freshly-minted account to settings.
+
+        Only for a genuinely new account (``outcome="minted_new"``). A
+        ``pending_review`` provisional is ``is_new`` too, but accepting its
+        proposal abandons the provisional id and would orphan the settings; an
+        adopted account keeps the settings it has.
 
         Field keys + values are validated up-front by ``_validate_account_metadata``
         (before any writes), so this method assumes a clean ``meta``. The write
@@ -2342,10 +2365,21 @@ class ImportService:
         from moneybin.repositories.account_settings_repo import AccountSettingsRepo
         from moneybin.services.account_service import AccountSettings
 
+        meta = {key: value for key, value in metadata.items() if key != "account_name"}
+        if not meta:
+            return
+        if resolved.outcome != "minted_new":
+            # Routine: a binding adopted an existing account. Not an error.
+            logger.info(
+                "account_metadata ignored: account resolved to "
+                f"{resolved.outcome!r}, not a new mint."
+            )
+            return
+
         # Construct AccountSettings first so its __post_init__ validation runs
         # (last_four 4-digits, currency 3-letter, etc.).
         settings = AccountSettings(
-            account_id=account_id,
+            account_id=resolved.account_id,
             last_four=meta.get("last_four"),
             account_subtype=meta.get("account_subtype"),
             currency_code=meta.get("currency_code"),
@@ -2382,6 +2416,10 @@ class ImportService:
         Runs before the first resolve, so a name that is taken stops the import
         with nothing written. A name given for an account that already exists is
         ignored, which keeps a re-import with the same metadata working.
+
+        Accounts with a given name come first in the result: a name MoneyBin
+        writes takes the next free number, while a given one that a sibling had
+        already taken would fail halfway through the resolve pass.
         """
         names = AccountNamesRepo(self._db)
         given: dict[str, str] = {}
@@ -2400,7 +2438,7 @@ class ImportService:
                 )
             given[account_handle(name)] = src.source_account_key
             named.append(replace(src, given_name=name))
-        return named
+        return sorted(named, key=lambda src: src.given_name is None)
 
     def _gate_account_proposals(
         self,
@@ -2481,6 +2519,8 @@ class ImportService:
         ratified = _ratified_binding_refs(binding_targets)
         _refuse_contradicted_bindings(resolver, source_accounts, binding_targets)
         wanted_fallback = set(fallback_keys)
+        names = AccountNamesRepo(self._db)
+        reserved: set[str] = set()
         proposals: list[AccountProposalDict] = []
         # enumerate over the FULL list, not the surfaced subset: bindings are
         # applied above, so a ref can only index the file's own accounts.
@@ -2489,7 +2529,10 @@ class ImportService:
         for index, src in enumerate(source_accounts):
             # A bound account (explicit_account_id / force_standalone) is already
             # decided; only unratified accounts gate.
-            if src.explicit_account_id or src.force_standalone:
+            if src.explicit_account_id:
+                continue
+            if src.force_standalone:
+                names.suggest(first_name_for(src), reserved=reserved)
                 continue
             proposal = resolver.propose(
                 src, fallback=src.source_account_key in wanted_fallback
@@ -2512,8 +2555,17 @@ class ImportService:
                         for candidate in proposal.candidates
                     ),
                 )
+            if not proposal.requires_confirm and not proposal.is_new:
+                continue
+            # Every account this file could create reserves its name, so no two
+            # suggestions in one file are the same.
+            suggested = names.suggest(first_name_for(src), reserved=reserved)
             if proposal.requires_confirm:
-                proposals.append(proposal.to_dict(proposal_ref=proposal_ref(index)))
+                proposals.append(
+                    proposal.to_dict(
+                        proposal_ref=proposal_ref(index), suggested_name=suggested
+                    )
+                )
         if not proposals:
             return source_accounts
         from moneybin.extractors.confidence import Confidence
@@ -4185,29 +4237,9 @@ class ImportService:
             # step without re-prompting (idempotency, not a filename guess).
             fallback_keys.add(native_key)
 
-        # Fail loud on a metadata source key that doesn't match any of this
-        # file's accounts (a typo) — silently ignoring it would do the wrong
-        # thing invisibly ("magic stays visible"). account_metadata is
-        # tabular-only; the binding half of this check lives in
-        # _resolve_binding_targets, which every channel reaches — and this
-        # message follows that one's rule: echo the caller's own unknown keys
-        # (they sent them), never enumerate the file's real ones. A tabular key
-        # is slugify(account_name), and an account label routinely carries the
-        # number it names.
         # Refs first: the confirmation masks source_account_key, so a caller on
         # a multi-account file can only key metadata by the ref it showed them.
-        account_metadata = _resolve_metadata_keys(
-            source_accounts, account_metadata or {}
-        )
-        known_keys = {s.source_account_key for s in source_accounts}
-        if unknown_keys := set(account_metadata or {}) - known_keys:
-            raise CallerKeyRefusalError(
-                f"account_metadata references unknown source key(s). "
-                f"This file has {len(source_accounts)} "
-                "account(s) — key each entry by its proposal_ref (@0, @1, …) as "
-                "the confirmation reported it, or by a source key.",
-                keys=unknown_keys,
-            )
+        metadata = _resolve_metadata_keys(source_accounts, account_metadata or {})
 
         # Phase 2 — gate on any account identity the caller hasn't ratified.
         # Raises ImportConfirmationRequiredError (no rows load) and returns the
@@ -4244,7 +4276,6 @@ class ImportService:
 
         # Phase 3 — resolve (writes native->canonical mapping + pending decisions),
         # then capture any caller-supplied metadata for accounts minted this import.
-        metadata = account_metadata or {}
         source_accounts = self._with_given_names(resolver, source_accounts, metadata)
         created: list[CreatedAccount] = []
         for src in source_accounts:
@@ -4255,35 +4286,13 @@ class ImportService:
                 emit_metrics=emit_metrics,
                 observations=observations,
             )
-            meta = {
-                key: value
-                for key, value in metadata.get(src.source_account_key, {}).items()
-                if key != "account_name"  # stored with the mint
-            }
             if minted := _created_account(resolved_account):
                 created.append(minted)
-            if not meta:
-                continue
-            # Capture only for a genuinely-new account (outcome="minted_new",
-            # i.e. a "new" binding or a clean no-candidate mint). A
-            # pending_review provisional is is_new=True too, but a later
-            # accept re-points it onto the candidate and abandons the
-            # provisional id — settings written here would be orphaned. An
-            # adopted account keeps its existing settings.
-            if resolved_account.outcome == "minted_new":
-                self._capture_new_account_metadata(
-                    resolved_account.account_id,
-                    meta,
-                    in_outer_txn=in_outer_txn,
-                )
-            else:
-                # Routine on the agent path (a binding adopted an existing
-                # account, or the account went to pending_review) — info, not a
-                # warning about an error.
-                logger.info(
-                    "account_metadata ignored: account resolved to "
-                    f"{resolved_account.outcome!r}, not a new mint."
-                )
+            self._capture_new_account_metadata(
+                resolved_account,
+                metadata.get(src.source_account_key, {}),
+                in_outer_txn=in_outer_txn,
+            )
         result.accounts_created = tuple(created)
 
         # Create import batch
@@ -4841,6 +4850,7 @@ class ImportService:
         save_format: bool = True,
         account: str | None = None,
         account_bindings: dict[str, str] | None = None,
+        account_metadata: dict[str, dict[str, str]] | None = None,
         source_bytes: bytes | None = None,
         in_outer_txn: bool = False,
         emit_metrics: bool = True,
@@ -4886,12 +4896,15 @@ class ImportService:
                 belongs to, as on ``import_file``.
             account_bindings: Answers to a prior account-confirmation gate,
                 keyed by the statement's source-native account key.
+            account_metadata: Name and settings for each account being created,
+                keyed as ``account_bindings`` is.
             source_bytes: Immutable PDF object captured by the preview.
             in_outer_txn: Join a caller-owned transaction for every write.
             emit_metrics: Emit Prometheus observations during this call.
             observations: Buffer observations for a caller-owned transaction.
             confirm: Human-only ratification of an inferred sign inversion.
         """
+        _validate_account_metadata(account_metadata)
         account_id, _ = self._select_account(account, None)
         from moneybin.extractors.pdf.bridge import (
             BridgeResponseError,
@@ -5035,6 +5048,7 @@ class ImportService:
             document_sha256=file_sha256,
             source_file=str(canonical),
         )
+        metadata = _resolve_metadata_keys([identity.source], account_metadata or {})
         gated = self._gate_account_proposals(
             pdf_resolver,
             [identity.source],
@@ -5047,6 +5061,7 @@ class ImportService:
             emit_metrics=emit_metrics,
             observations=observations,
         )
+        gated = self._with_given_names(pdf_resolver, gated, metadata)
 
         result = ImportResult(file_path=str(canonical), file_type="pdf")
         import_id = self._import_log.begin_import(
@@ -5071,6 +5086,7 @@ class ImportService:
             doc=doc,
             save_format=save_format,
             bound_source=gated[0],
+            account_metadata=metadata.get(gated[0].source_account_key, {}),
             rung="bridge",
             in_outer_txn=in_outer_txn,
             emit_metrics=emit_metrics,
@@ -5631,6 +5647,7 @@ class ImportService:
         sign: str | None = None,
         confirm: bool = False,
         account_bindings: dict[str, str] | None = None,
+        account_metadata: dict[str, dict[str, str]] | None = None,
         include_unmaterialized_account_candidates: bool = False,
         in_outer_txn: bool = False,
         emit_metrics: bool = True,
@@ -5679,6 +5696,8 @@ class ImportService:
             account_bindings: Answers to a prior account-confirmation gate,
                 keyed by the statement's source-native account key: an existing
                 account_id to adopt, or "new".
+            account_metadata: Name and settings for each account being created,
+                keyed as ``account_bindings`` is.
             actor_kind: 'agent' when a driving agent that can fulfill a bridge
                 extraction is present (MCP, agent-driven CLI) — enables bridge
                 escalation. 'human'/default raises ``PDFNeedsExtractionError``.
@@ -5702,6 +5721,7 @@ class ImportService:
         from moneybin.metrics.registry import PDF_IMPORT_TOTAL, PDF_SEED_ROWS_TOTAL
         from moneybin.tables import PDF_SEEDS
 
+        _validate_account_metadata(account_metadata)
         canonical = file_path.resolve()
         result = ImportResult(file_path=str(canonical), file_type="pdf")
         resolved_alias = file_alias(canonical)
@@ -5827,6 +5847,7 @@ class ImportService:
         # them — the compiler cannot see that the second implies the first, which
         # is exactly the coupling that let the load re-derive its own copy.
         pdf_bound: SourceAccount | None = None
+        pdf_metadata: dict[str, str] = {}
         if decision.outcome == "transactions":
             pdf_resolver = AccountResolver(
                 self._db,
@@ -5843,6 +5864,7 @@ class ImportService:
                 document_sha256=file_sha256,
                 source_file=str(canonical),
             )
+            metadata = _resolve_metadata_keys([identity.source], account_metadata or {})
             gated = self._gate_account_proposals(
                 pdf_resolver,
                 [identity.source],
@@ -5857,7 +5879,8 @@ class ImportService:
                 emit_metrics=emit_metrics,
                 observations=observations,
             )
-            pdf_bound = gated[0]
+            pdf_bound = self._with_given_names(pdf_resolver, gated, metadata)[0]
+            pdf_metadata = metadata.get(pdf_bound.source_account_key, {})
 
         # Committing to a write — open the import_log row now.
         import_id = self._import_log.begin_import(
@@ -5889,6 +5912,7 @@ class ImportService:
                 doc=doc,
                 save_format=save_format,
                 bound_source=pdf_bound,
+                account_metadata=pdf_metadata,
                 sign_override=sign,
                 in_outer_txn=in_outer_txn,
                 emit_metrics=emit_metrics,
@@ -5999,6 +6023,7 @@ class ImportService:
         doc: "PdfDocument",
         save_format: bool = True,
         bound_source: SourceAccount,
+        account_metadata: dict[str, str],
         rung: Literal["deterministic", "bridge"] = "deterministic",
         sign_override: str | None = None,
         in_outer_txn: bool = False,
@@ -6076,6 +6101,9 @@ class ImportService:
                 emit_metrics=emit_metrics,
                 observations=observations,
             ).resolve(source_account, in_outer_txn=in_outer_txn)
+            self._capture_new_account_metadata(
+                resolved_account, account_metadata, in_outer_txn=in_outer_txn
+            )
         except Exception:
             try:
                 self._import_log.finalize_import(
@@ -6755,9 +6783,8 @@ class ImportService:
                 confirmation. Honored on every channel — tabular, OFX and PDF
                 all raise the same gate.
             account_metadata: Map of proposal_ref ("@0") or source_account_key
-                -> settings dict captured for accounts minted this import.
-                Tabular only; refused with
-                ``import_account_signal_unsupported`` elsewhere.
+                -> name and settings for accounts this import creates.
+                Honored on every channel.
             in_outer_txn: Join a caller-owned transaction for every write.
             emit_metrics: Emit Prometheus observations during this call.
             observations: Buffer observations for a caller-owned transaction.
@@ -6900,6 +6927,7 @@ class ImportService:
                 force=force,
                 interactive=interactive,
                 account_bindings=account_bindings,
+                account_metadata=account_metadata,
             )
         if file_type == "tabular":
             tabular_result = self._import_tabular(
@@ -6944,6 +6972,7 @@ class ImportService:
                 sign=sign,
                 confirm=confirm,
                 account_bindings=account_bindings,
+                account_metadata=account_metadata,
                 include_unmaterialized_account_candidates=(
                     include_unmaterialized_account_candidates
                 ),

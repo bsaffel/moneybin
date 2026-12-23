@@ -63,6 +63,7 @@ if TYPE_CHECKING:
     from moneybin.extractors.tabular.formats import TabularFormat
     from moneybin.privacy.payloads.imports import CLIConfirmationRequiredPayload
     from moneybin.repositories.pdf_formats_repo import PdfFormat
+    from moneybin.services.account_resolution_types import AccountProposalDict
     from moneybin.services.import_confirmation import (
         ConfirmationRequired,
         DisclosureConsent,
@@ -1498,6 +1499,7 @@ def _echo_account_proposals(outcome: ConfirmationRequired, *, err: bool) -> None
             f"     {p['proposal_ref']}  account: {p['source_account_key']}",
             err=err,
         )
+        typer.echo(f"       suggested name: {p['suggested_name']}", err=err)
         for c in p["candidates"]:
             typer.echo(
                 f"       candidate: {format_account_candidate(c)}",
@@ -1510,32 +1512,21 @@ def _choose_account_bindings(
     bindings: dict[str, str] | None,
     *,
     policy: Any,
-    allow_new: bool = False,
 ) -> dict[str, str] | None:
-    """Ask only for existing candidates returned by an account confirmation.
-
-    A proposal with no candidates has no existing target to select.  Its
-    deliberate ``new`` decision remains an explicit ``--account-binding``
-    value, rather than a prompt default that could widen an import.
-    """
+    """Ask which account each proposal belongs to; ``None`` when cancelled."""
     selected = dict(bindings or {})
     added = False
     for proposal in outcome.account_proposals:
-        candidates = proposal["candidates"]
-        if not candidates and not allow_new:
-            continue
         choices = tuple(
             Choice(
                 str(candidate["account_id"]),
                 f"{candidate['account_name']} · {candidate['account_id']}",
             )
-            for candidate in candidates
+            for candidate in proposal["candidates"]
+        ) + (
+            Choice("new", "Create a separate account"),
+            Choice("cancel", "Cancel"),
         )
-        if allow_new:
-            choices += (
-                Choice("new", "Create a separate account"),
-                Choice("cancel", "Cancel"),
-            )
         answer = choose_required(
             None,
             choices=choices,
@@ -1547,6 +1538,51 @@ def _choose_account_bindings(
         selected[proposal["proposal_ref"]] = answer
         added = True
     return selected if added else None
+
+
+def _metadata_key(
+    proposal: AccountProposalDict, metadata: dict[str, dict[str, str]]
+) -> str:
+    """The key the caller's metadata already uses for this account, else its ref."""
+    source_key = proposal["source_account_key"]
+    return source_key if source_key in metadata else proposal["proposal_ref"]
+
+
+def _ask_new_account_names(
+    outcome: ConfirmationRequired,
+    bindings: dict[str, str],
+    metadata: dict[str, dict[str, str]] | None,
+) -> dict[str, dict[str, str]] | None:
+    """Ask for the name of each account being created, offering the suggestion.
+
+    Returns the metadata with the answers added. A name the caller already gave
+    is not asked for again.
+    """
+    from moneybin.database import get_database
+    from moneybin.services.account_service import AccountService
+
+    named = {key: dict(fields) for key, fields in (metadata or {}).items()}
+    for proposal in outcome.account_proposals:
+        if bindings.get(proposal["proposal_ref"]) != "new":
+            continue
+        fields = named.setdefault(_metadata_key(proposal, named), {})
+        siblings = [
+            other["account_name"]
+            for other in named.values()
+            if other is not fields and "account_name" in other
+        ]
+        while "account_name" not in fields:
+            answer = typer.prompt(
+                "Name for the new account", default=proposal["suggested_name"]
+            )
+            try:
+                with get_database(read_only=True) as db:
+                    fields["account_name"] = AccountService(db).check_new_account_name(
+                        answer, siblings=siblings
+                    )
+            except UserError as exc:
+                typer.echo(format_cli_attention(exc.message), err=True)
+    return named or None
 
 
 def _tabular_recovery_args(
@@ -1774,6 +1810,14 @@ def _account_recovery_command(
         bindings.setdefault(str(proposal["proposal_ref"]), "<account|new>")
     if not bindings:
         bindings["<proposal_ref>"] = "<account|new>"
+    # The suggested name rides along, ready to edit; it is ignored for an
+    # account bound to an existing one. --new-account already names it.
+    if new_account is None:
+        account_metadata = {k: dict(v) for k, v in (account_metadata or {}).items()}
+        for proposal in outcome.account_proposals:
+            account_metadata.setdefault(
+                _metadata_key(proposal, account_metadata), {}
+            ).setdefault("account_name", proposal["suggested_name"])
 
     return _import_confirm_command(
         file_path_str,
@@ -2692,10 +2736,10 @@ def _complete_import_confirmation(
         # --institution joins the refusal rather than the forward list:
         # apply_pdf_bridge_response has no institution parameter (the recipe
         # carries the format), so accepting it would silently discard it.
-        if new_account or account_meta or institution:
+        if new_account or institution:
             raise typer.BadParameter(
-                "--bridge-response supports --account and --account-binding "
-                "only; PDF rows do not use --new-account, --account-meta, or "
+                "--bridge-response supports --account, --account-binding and "
+                "--account-meta; PDF rows do not use --new-account or "
                 "--institution.",
                 param_hint="'--bridge-response'",
             )
@@ -2827,6 +2871,7 @@ def _complete_import_confirmation(
 
     def run_confirmation(
         bindings: dict[str, str] | None,
+        metadata: dict[str, dict[str, str]] | None,
     ) -> tuple[ImportResult | None, BridgeApplyResult | None]:
         nonlocal refresh_failed
         from moneybin.services.import_service import ImportRefreshError
@@ -2848,6 +2893,7 @@ def _complete_import_confirmation(
                     save_format=save_format,
                     account=account,
                     account_bindings=bindings,
+                    account_metadata=metadata,
                     confirm=True,
                 )
                 return None, bridge_result
@@ -2860,7 +2906,7 @@ def _complete_import_confirmation(
                     "account": account,
                     "new_account": new_account,
                     "account_bindings": bindings,
-                    "account_metadata": parsed_metadata,
+                    "account_metadata": metadata,
                     "save_format": save_format,
                     "sign": sign,
                     "actor_kind": "human",
@@ -2992,12 +3038,16 @@ def _complete_import_confirmation(
                         pending,
                         parsed_bindings,
                         policy=get_terminal_policy(),
-                        allow_new=True,
                     )
                     if selected_bindings is None:
                         raise typer.Exit(1)
                     parsed_bindings = selected_bindings
                     preparation_options["account_bindings"] = parsed_bindings
+                    if new_account is None:
+                        parsed_metadata = _ask_new_account_names(
+                            pending, parsed_bindings, parsed_metadata
+                        )
+                        preparation_options["account_metadata"] = parsed_metadata
                 else:
                     raise ImportConfirmationRequiredError(pending)
 
@@ -3013,6 +3063,9 @@ def _complete_import_confirmation(
             review_facts.append(("Sign convention", prepared_plan.sign_convention))
             for ref, binding in (parsed_bindings or {}).items():
                 review_facts.append((f"Account {ref}", binding))
+            for ref, fields in (parsed_metadata or {}).items():
+                if name := fields.get("account_name"):
+                    review_facts.append((f"Name {ref}", name))
             _confirm_receipt("Prepared import", review_facts)
             answer = choose_required(
                 None,
@@ -3026,7 +3079,7 @@ def _complete_import_confirmation(
             if answer != "confirm":
                 raise typer.Exit(1)
         try:
-            result, bridge_result = run_confirmation(parsed_bindings)
+            result, bridge_result = run_confirmation(parsed_bindings, parsed_metadata)
         except ImportConfirmationRequiredError as initial_error:
             policy = get_terminal_policy()
             if (
@@ -3042,7 +3095,11 @@ def _complete_import_confirmation(
             # One explicit answer gets one retry through the same service API.
             # If the target has gone stale or another confirmation remains, its
             # exception reaches the normal recovery renderer below; do not loop.
-            result, bridge_result = run_confirmation(selected_bindings)
+            if new_account is None:
+                parsed_metadata = _ask_new_account_names(
+                    initial_error.outcome, selected_bindings, parsed_metadata
+                )
+            result, bridge_result = run_confirmation(selected_bindings, parsed_metadata)
     except ImportConfirmationRequiredError as e:
         # The confirm attempt itself can re-surface ConfirmationRequired —
         # e.g. an override that names an unknown source column, or a

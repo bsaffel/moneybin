@@ -1254,8 +1254,15 @@ class InboxService:
             bindings = " ".join(
                 f"--account-binding {key}=<account|new>" for key in keys
             )
+            # Each suggested name, ready to edit; ignored for an adopted account.
+            names = "".join(
+                " --account-meta "
+                + shlex.quote(f"{p['proposal_ref']}:account_name={p['suggested_name']}")
+                for p in proposals
+                if p.get("suggested_name")
+            )
             actions.append(
-                f"moneybin import confirm {quoted_path} --accept {bindings} "
+                f"moneybin import confirm {quoted_path} --accept {bindings}{names} "
                 "(adopt existing accounts, or 'new' to mint distinct ones; "
                 "supply every proposal ref in this one command)"
             )

@@ -37,7 +37,7 @@ Capabilities below are shipped and exercised end-to-end. Work that has not shipp
 
 ## Categorization
 
-- **Interactive review** — `moneybin review --interactive` walks matches, uncategorized transactions, and account, merchant, and security link groups with explicit decisions, skip, and quit. Category and identity targets are selected explicitly; bounded sessions report decisions retained after cancellation. -> [CLI reference](guides/cli-reference.md#interactive-review)
+- **Interactive review** — `moneybin review --interactive` walks matches, uncategorized transactions, account, merchant, and security link groups, and account names to confirm with explicit decisions, skip, and quit. Category and identity targets are selected explicitly; bounded sessions report decisions retained after cancellation. -> [CLI reference](guides/cli-reference.md#interactive-review)
 
 - **Rule-based engine** — Exact / contains / regex / `oneOf` exemplars. Your manual categorizations are immune to subsequent auto-categorization (source precedence enforced on write: user beats rule, rule beats LLM-assist, and so on). -> [Categorization guide](guides/categorization.md)
 - **Provider categorization (Plaid)** — Transactions synced from Plaid are auto-categorized from Plaid's Personal Finance Category, mapped to your canonical categories through the category-source bridge and confidence-gated (assigns only when Plaid is confident). It runs after your rules and merchants — so it never overrides a deliberate choice, it just clears the long tail before the LLM is ever asked. -> [Categorization guide](guides/categorization.md)

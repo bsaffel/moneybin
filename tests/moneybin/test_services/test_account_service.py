@@ -1831,6 +1831,16 @@ class TestResolveAccount:
             AccountService(named_db).check_new_account_name(name)
 
     @pytest.mark.unit
+    def test_a_new_account_cannot_take_a_name_given_to_a_sibling(
+        self, named_db: Database
+    ) -> None:
+        """Same handle is the same name, however it is spelled."""
+        with pytest.raises(UserError, match="in this file"):
+            AccountService(named_db).check_new_account_name(
+                "travel-card", siblings=["Travel Card"]
+            )
+
+    @pytest.mark.unit
     def test_an_unused_name_is_returned_trimmed(self, named_db: Database) -> None:
         name = AccountService(named_db).check_new_account_name("  Travel Card ")
         assert name == "Travel Card"
