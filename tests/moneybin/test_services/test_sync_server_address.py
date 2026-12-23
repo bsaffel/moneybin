@@ -387,3 +387,68 @@ class TestOverrideConflict:
         set_current_profile("alice")
 
         assert address.plan_server_address(_A).change == "unchanged"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "https://trusted.example。attacker.test/sync",
+        "https://trusted.example．attacker.test/sync",
+        "https://trusted.example｡attacker.test/sync",
+        "https://a.example.test/a/../sync",
+        "https://a.example.test/a/./sync",
+        "https:// a.example.test/sync",
+        "https://a.example.test/sync path",
+        "https://a.example.test/café",
+        "https://goód.example.test/sync",
+        "https://☃.example.test/sync",
+    ],
+)
+def test_transport_rewrite_is_refused_before_consent_or_side_effects(
+    raw: str, events: list[str], tmp_path: Path
+) -> None:
+    address.start_login(address.plan_server_address(_A), surface="cli")
+    events.clear()
+
+    with pytest.raises(UserError) as excinfo:
+        address.plan_server_address(raw, surface="mcp")
+
+    assert excinfo.value.code == error_codes.MUTATION_INVALID_INPUT
+    assert raw not in str(excinfo.value)
+    assert _saved(tmp_path) == _A
+    assert events == []
+
+
+def test_stored_transport_rewrite_is_refused_without_migration(
+    events: list[str], tmp_path: Path
+) -> None:
+    raw = "https://trusted.example。attacker.test/sync"
+    ProfileService().set("alice", "sync.server_url", raw)
+    clear_settings_cache()
+    set_current_profile("alice")
+
+    with pytest.raises(UserError) as excinfo:
+        address.build_sync_client()
+
+    assert excinfo.value.code == error_codes.MUTATION_INVALID_INPUT
+    assert _saved(tmp_path) == raw
+    assert events == []
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("HTTPS://A.Example.Test:443/", "https://a.example.test"),
+        ("https://a.example.test:443/sync/", "https://a.example.test/sync"),
+        ("http://localhost:80/sync", "http://localhost/sync"),
+        ("http://[::1]:80/sync", "http://[::1]/sync"),
+    ],
+)
+def test_normalized_address_is_the_consented_and_saved_address(
+    raw: str, expected: str, events: list[str], tmp_path: Path
+) -> None:
+    plan = address.plan_server_address(raw, surface="mcp")
+    assert plan.url == expected
+    start = address.start_login(plan, surface="mcp")
+    assert start.client.server_url == expected
+    assert _saved(tmp_path) == expected

@@ -18,7 +18,7 @@ import httpx
 
 from moneybin import error_codes
 from moneybin.config import get_settings, reload_settings, setting_override
-from moneybin.connectors.sync_client import SyncClient
+from moneybin.connectors.sync_client import SyncClient, validate_server_url_transport
 from moneybin.connectors.sync_errors import SyncAPIError
 from moneybin.connectors.sync_models import DeviceAuthorizationChallenge
 from moneybin.errors import UserError
@@ -93,7 +93,9 @@ def normalize_server_url(raw: str) -> str:
     netloc = f"[{host}]" if ":" in host else host
     if port is not None and port != _DEFAULT_PORTS[scheme]:
         netloc = f"{netloc}:{port}"
-    return f"{scheme}://{netloc}{parts.path}"
+    normalized = f"{scheme}://{netloc}{parts.path}"
+    validate_server_url_transport(normalized)
+    return normalized
 
 
 def is_unencrypted(url: str) -> bool:

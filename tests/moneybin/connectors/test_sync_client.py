@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
 import respx
 
+from moneybin import error_codes
 from moneybin.connectors.sync_client import (
     _DEFAULT_TIMEOUT,  # type: ignore[reportPrivateUsage]
     _KEYRING_JWT_KEY,  # type: ignore[reportPrivateUsage]
@@ -29,6 +31,7 @@ from moneybin.connectors.sync_models import (
     SyncAckV2Response,
     SyncEnvelopeV2,
 )
+from moneybin.errors import UserError
 from moneybin.secrets import SecretNotFoundError, SecretStore
 
 JOB_ID = "00000000-0000-4000-8000-000000000abc"
@@ -982,3 +985,94 @@ def test_logout_removes_the_server_binding(sync_client: SyncClient) -> None:
     issuer.logout()
 
     assert store.values == {}
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "https://trusted.example。attacker.test/sync",
+        "https://trusted.example．attacker.test/sync",
+        "https://trusted.example｡attacker.test/sync",
+        "https://test.api/a/../sync",
+        "https://test.api/a/./sync",
+        "https:// test.api/sync",
+        "https://test.api/sync path",
+        "https://test.api/café",
+        "https://goód.example.test/sync",
+        "https://☃.example.test/sync",
+    ],
+)
+def test_transport_rewrite_is_refused_before_client_or_credential_access(
+    raw: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport = Mock()
+    store_factory = Mock()
+    monkeypatch.setattr(httpx, "Client", transport)
+    monkeypatch.setattr(SecretStore, "for_sync", store_factory)
+
+    with pytest.raises(UserError) as excinfo:
+        SyncClient(raw, profile_id="synthetic-profile")
+
+    assert excinfo.value.code == error_codes.MUTATION_INVALID_INPUT
+    assert raw not in str(excinfo.value)
+    transport.assert_not_called()
+    store_factory.assert_not_called()
+
+
+def test_malformed_address_refusal_keeps_credentials_and_errors_private(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    raw = "https://synthetic-user:synthetic-password@☃.example.test/sync?private=query"
+    store = FakeSecretStore()
+    before = {"jwt": "existing-access", "refresh_token": "existing-refresh"}
+    store.values.update(before)
+    transport = Mock()
+    monkeypatch.setattr(httpx, "Client", transport)
+
+    with pytest.raises(UserError) as excinfo:
+        SyncClient(raw, secret_store=store)
+
+    assert excinfo.value.code == error_codes.MUTATION_INVALID_INPUT
+    assert excinfo.value.__cause__ is None
+    assert excinfo.value.__suppress_context__
+    for private in (raw, "synthetic-user", "synthetic-password", "private=query"):
+        assert private not in str(excinfo.value)
+        assert private not in caplog.text
+    assert store.values == before
+    transport.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("server_url", "endpoint"),
+    [
+        ("https://test.api", "https://test.api/auth/device/code"),
+        ("https://test.api/sync/", "https://test.api/sync/auth/device/code"),
+        ("http://localhost:8000/sync", "http://localhost:8000/sync/auth/device/code"),
+        ("http://[::1]:8000/sync", "http://[::1]:8000/sync/auth/device/code"),
+    ],
+)
+@respx.mock
+def test_canonical_address_preserves_transport_prefix_and_credential_issuer(
+    server_url: str, endpoint: str
+) -> None:
+    route = respx.post(endpoint).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "device_code": "synthetic-device-code",
+                "user_code": "ABCD-EFGH",
+                "verification_uri": "https://test.api/device",
+                "expires_in": 600,
+            },
+        )
+    )
+    store = FakeSecretStore()
+    client = SyncClient(server_url, secret_store=store)
+    try:
+        client.begin_login()
+        client._store_tokens(access_token="jwt-1", refresh_token="ref-1")  # type: ignore[reportPrivateUsage]  # noqa: S106  # synthetic credentials
+        assert str(route.calls.last.request.url) == endpoint
+        assert client.server_url == server_url.rstrip("/")
+        assert store.values["server"] == server_url.rstrip("/")
+    finally:
+        client._client.close()  # type: ignore[reportPrivateUsage]  # close test transport
