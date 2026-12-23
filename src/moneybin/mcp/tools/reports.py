@@ -12,6 +12,7 @@ from moneybin.database import Database, get_database
 from moneybin.errors import UserError, next_step_text
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.pdf_disclosure import has_pdf_row_consent, require_pdf_row_consent
+from moneybin.mcp.sharing_consent import require_consent_for_query
 from moneybin.privacy.payloads.reports import ReportCatalogPayload, ReportsPayload
 from moneybin.privacy.sensitivity import Sensitivity, get_max_rows, tier_to_sensitivity
 from moneybin.privacy.sql_lineage import is_pdf_seed_table
@@ -122,6 +123,7 @@ def reports(
             limit=max_rows,
             display_currency=display_currency,
             home_currency=profile_home_currency(db),
+            read_gate=require_consent_for_query,
         )
     payload = result_to_payload(result)
     # Built by hand rather than through `ReportResult.to_envelope`, which sends

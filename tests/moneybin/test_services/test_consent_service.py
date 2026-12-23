@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from moneybin import error_codes
 from moneybin.config import clear_settings_cache, set_current_profile
 from moneybin.database import Database
 from moneybin.errors import UserError
@@ -13,6 +14,7 @@ from moneybin.privacy.consent import ConsentMode
 from moneybin.privacy.disclosure import (
     host_from_client_info,
     host_from_environment,
+    remote_host_for_recipient_name,
     terms_version_for,
 )
 from moneybin.privacy.log import read_privacy_events
@@ -319,6 +321,7 @@ def test_consent_target_batch_rolls_back_late_failure(
         feature_category: str,
         backend: str,
         actor: str,
+        recipient_kind: str = "ai_backend",
         parent_audit_id: str | None = None,
         in_outer_txn: bool = False,
     ) -> int:
@@ -331,6 +334,7 @@ def test_consent_target_batch_rolls_back_late_failure(
             feature_category=feature_category,
             backend=backend,
             actor=actor,
+            recipient_kind=recipient_kind,
             parent_audit_id=parent_audit_id,
             in_outer_txn=in_outer_txn,
         )
@@ -539,3 +543,25 @@ def test_stale_terms_regrant_logs_consent_revoke(
     assert [(e["feature_category"], e["backend"]) for e in revokes] == [
         (_HOST_CATEGORY, "local:claude-ai")
     ]
+
+
+def test_a_target_revocation_can_name_an_app_but_a_grant_cannot(db: Database) -> None:
+    host = remote_host_for_recipient_name("claude-ai")
+    assert host is not None
+    svc = ConsentService(db)
+    svc.grant_host_consent(
+        host=host, approved_via="cli_prompt", actor="test", category="mcp-data-sharing"
+    )
+
+    with pytest.raises(UserError) as refused:
+        svc.plan_targets(
+            ["mcp-data-sharing"], state="granted", backend="remote:claude-ai"
+        )
+    plan = svc.plan_targets(
+        ["mcp-data-sharing"], state="revoked", backend="remote:claude-ai"
+    )
+    result = svc.apply_targets(plan, actor="mcp", operation_id="op-revoke")
+
+    assert refused.value.code == error_codes.PRIVACY_CONSENT_RECIPIENT_UNSUPPORTED
+    assert result.effective_categories == ()
+    assert svc.active_host_grant(host=host, category="mcp-data-sharing") is None

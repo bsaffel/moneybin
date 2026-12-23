@@ -15,7 +15,7 @@ caller that already holds a spec and wants neither — today only tests.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from types import MappingProxyType
@@ -713,12 +713,19 @@ def execute_catalog_report(
     *,
     max_rows: int | None,
     defer_truncation: bool = False,
+    read_gate: Callable[[Database, str], None] | None = None,
     **params: Any,
 ) -> CatalogReportExecution:
-    """Execute a catalog runner once; do not apply terminal redaction."""
+    """Execute a catalog runner once; do not apply terminal redaction.
+
+    ``read_gate`` raises to refuse the report's SQL before it runs, from what it
+    reads (remote-consent-gate.md).
+    """
     from moneybin.investments.freshness import require_current_query
 
     rq = spec.runner(db, **params)
+    if read_gate is not None:
+        read_gate(db, rq.sql)
     require_current_query(db, rq.sql)
     # `list()` on a Mapping yields its KEYS, which would bind parameter names as
     # values. A named-binding runner's params must reach DuckDB as the mapping.

@@ -576,9 +576,9 @@ Pure prompt content; no schema work. These two prompts wrap the curation-specifi
   `transactions_annotate` is `low`; only its destructive-confirmation decision
   varies by request, and destructive branches require payload-bound confirmation.
 - `system_audit` classifies dynamically up to `high`.
-- Critical fields are masked in responses and left out of logs. Global
-  consent enforcement is deferred, so this spec does not promise an automatic
-  aggregate-only response when consent is absent.
+- Critical fields are masked in responses and left out of logs. Consent for AI
+  apps connected over a network is
+  [`remote-consent-gate.md`](remote-consent-gate.md)'s contract.
 
 ## Audit Emission Contract
 

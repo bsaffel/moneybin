@@ -15,6 +15,7 @@ from mcp.types import TextContent
 from pydantic import JsonValue
 
 from moneybin.database import Database, DatabaseNotInitializedError
+from moneybin.mcp.sharing_consent import require_consent_for_query
 from moneybin.mcp.tools.reports import reports
 from moneybin.privacy.taxonomy import CLASSIFICATION, DataClass, Tier
 from moneybin.reports._framework.catalog import (
@@ -420,6 +421,7 @@ async def test_reports_with_id_opens_one_read_only_database_and_executes() -> No
         limit=50,
         display_currency=None,
         home_currency=None,
+        read_gate=require_consent_for_query,
     )
     assert response.data.kind == "result"
     assert response.data.report_id == "core:spending_trend"

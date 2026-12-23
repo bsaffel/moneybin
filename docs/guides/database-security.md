@@ -372,7 +372,11 @@ Processes: No other processes have moneybin.duckdb open
 - **No `db restore --dry-run`.** Restore into a scratch profile instead — the sequence is in [Restore verification](#restore-verification-without-clobbering-live-data).
 - **No in-place conversion between auto-key and passphrase mode.** `db key rotate` always mints a fresh random key and `db init --passphrase` fails on an existing database. The backup-and-reinit workaround is in [Switching modes](#switching-modes-auto-key--passphrase); it leaves the restored bytes under the old key until `db key rotate` runs.
 - **No backup retention.** `db backup` is a one-shot copy; snapshots accumulate until you prune them. Use the `find -mtime` line in the cron pattern above, or your backup tool's own retention.
-- **The consent gate is not enforced.** Grants are recorded in `app.ai_consent_grants` and can be granted and revoked, but no tool withholds a `medium` or `high` sensitivity result for a missing grant. Control the exposure at the client: connect only the MCP hosts you accept sending data to, and read [What the AI Provider Sees](what-the-ai-sees.md) per tool.
+- **Local AI apps are not consent-gated.** A client on your computer gets
+  amounts, balances, descriptions, and dates with no consent step; only account
+  and routing numbers are masked, and PDF content needs consent. Treat every
+  answer as sent to that client's model provider, and read
+  [What the AI Provider Sees](what-the-ai-sees.md) before you connect real data.
 
 ## See also
 

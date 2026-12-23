@@ -2095,6 +2095,19 @@ class TestPrivacyConsent:
             "privacy", "revoke", "mcp-data-sharing", "--yes", env=env
         ).assert_success()
 
+    def test_privacy_app_consent_needs_a_person(
+        self, _mutating_profile_template: Path, tmp_path: Path
+    ) -> None:
+        """A script cannot grant an app consent, but it can always revoke it."""
+        env = make_workflow_env_fast(tmp_path, "privapp", _mutating_profile_template)
+        app_consent = ("mcp-data-sharing", "--recipient", "claude-ai", "--yes")
+
+        granted = run_cli("privacy", "grant", *app_consent, env=env)
+        assert granted.exit_code == 2
+        assert "terminal" in granted.output
+
+        run_cli("privacy", "revoke", *app_consent, env=env).assert_success()
+
     def test_privacy_revoke_all(
         self, _mutating_profile_template: Path, tmp_path: Path
     ) -> None:
