@@ -161,7 +161,7 @@ class TestTransactionGet:
         assert result.transactions[0].transaction_id == "T3"
 
     @pytest.mark.unit
-    def test_filter_by_display_name(self, txn_db: Database) -> None:
+    def test_filter_by_account_name(self, txn_db: Database) -> None:
         result = TransactionService(txn_db).get(accounts=["Everyday Checking"])
         assert len(result.transactions) == 3
         for t in result.transactions:

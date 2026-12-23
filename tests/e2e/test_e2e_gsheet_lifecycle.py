@@ -84,7 +84,7 @@ def lifecycle_db(tmp_path: Path) -> Generator[Database, None, None]:
         # The account the connection is bound to; a pin only selects.
         create_core_tables(db)
         db.execute(
-            "INSERT INTO core.dim_accounts (account_id, display_name) "
+            "INSERT INTO core.dim_accounts (account_id, account_name) "
             "VALUES ('acct_checking', 'Checking')"
         )
         yield db

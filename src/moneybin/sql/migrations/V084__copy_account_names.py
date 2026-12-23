@@ -44,6 +44,14 @@ def migrate(conn: Any) -> None:
             """
         ).fetchall()
     }
+    # init_schemas may have made the table after V085 renamed this column.
+    name_column = conn.execute(
+        """
+        SELECT column_name FROM duckdb_columns()
+        WHERE schema_name = 'app' AND table_name = 'account_names'
+          AND column_name IN ('account_name', 'display_name')
+        """
+    ).fetchone()[0]
     for account_id, wanted in overrides:
         # The naming step suggests a name instead, and asks about it.
         if handle_refusal(account_handle(wanted)) is not None:
@@ -54,11 +62,11 @@ def migrate(conn: Any) -> None:
             name = numbered_name(wanted, number)
         taken.add(account_handle(name))
         conn.execute(
-            """
+            f"""
             INSERT INTO app.account_names
-                (handle, account_id, display_name, is_current, created_at, updated_at)
+                (handle, account_id, {name_column}, is_current, created_at, updated_at)
             VALUES (?, ?, ?, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-            """,
+            """,  # noqa: S608  # one of the two literals above
             [account_handle(name), account_id, name],
         )
         if name != wanted:

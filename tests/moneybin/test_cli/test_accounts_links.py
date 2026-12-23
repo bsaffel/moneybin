@@ -123,7 +123,7 @@ def _make_pending_group(
     candidate = MagicMock()
     candidate.decision_id = decision_id
     candidate.candidate_account_id = candidate_id
-    candidate.candidate_display_name = candidate_name
+    candidate.candidate_account_name = candidate_name
     candidate.signal = signal
     candidate.overlap = overlap or LedgerOverlap(
         comparable=346,
@@ -134,7 +134,7 @@ def _make_pending_group(
 
     group = MagicMock()
     group.provisional_account_id = provisional_id
-    group.provisional_display_name = provisional_name
+    group.provisional_account_name = provisional_name
     group.candidates = [candidate]
     group.transactions = transactions
     return group
@@ -980,13 +980,13 @@ class TestLinksSet:
     ) -> None:
         """The prompt named which settings move; a different plan is a different yes."""
         mock_plan.return_value = _merge_plan(transactions=("t1",))
-        approved = replace(_approved_merge(), settings_moved=("display_name",))
+        approved = replace(_approved_merge(), settings_moved=("account_name",))
         verify = merge_drift_check(MagicMock(), "dec001", approved)
         assert verify is not None
 
         drifted = replace(
             _accept_impact(),
-            settings_moved=("credit_limit", "display_name"),
+            settings_moved=("credit_limit", "account_name"),
         )
 
         with pytest.raises(UserError) as excinfo:
@@ -1392,8 +1392,8 @@ class TestLinksHistory:
                 "decision_id": "dh001",
                 "provisional_account_id": "PROV_H",
                 "candidate_account_id": "CAND_H",
-                "provisional_display_name": "Provisional One",
-                "candidate_display_name": "Candidate Alpha",
+                "provisional_account_name": "Provisional One",
+                "candidate_account_name": "Candidate Alpha",
                 "status": "accepted",
                 "decided_by": "user",
                 "decided_at": datetime(2025, 6, 1, 10, 0, tzinfo=UTC),
@@ -1410,7 +1410,7 @@ class TestLinksHistory:
 
     @patch("moneybin.cli.commands.accounts.links.get_database")
     @patch("moneybin.services.account_links_service.AccountLinksService.history")
-    def test_history_columns_stay_aligned_for_real_display_names(
+    def test_history_columns_stay_aligned_for_real_account_names(
         self, mock_history: MagicMock, mock_get_db: MagicMock, wide_terminal: None
     ) -> None:
         """Two resolved names plus an arrow must still leave the row aligned.
@@ -1432,8 +1432,8 @@ class TestLinksHistory:
                 "decision_id": "dh002",
                 "provisional_account_id": "PROV_W",
                 "candidate_account_id": "CAND_W",
-                "provisional_display_name": "Example Bank checking \u20260000",
-                "candidate_display_name": "Example Bank savings \u20261111",
+                "provisional_account_name": "Example Bank checking \u20260000",
+                "candidate_account_name": "Example Bank savings \u20261111",
                 "status": "accepted",
                 "decided_by": "user",
                 "decided_at": datetime(2025, 6, 1, 10, 0, tzinfo=UTC),
@@ -1475,8 +1475,8 @@ class TestLinksHistory:
                 "decision_id": "dh003",
                 "provisional_account_id": "471166339912",
                 "candidate_account_id": "CAND_U",
-                "provisional_display_name": "",
-                "candidate_display_name": "Candidate Alpha",
+                "provisional_account_name": "",
+                "candidate_account_name": "Candidate Alpha",
                 "status": "rejected",
                 "decided_by": "user",
                 "decided_at": datetime(2025, 6, 1, 10, 0, tzinfo=UTC),

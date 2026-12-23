@@ -139,7 +139,7 @@ def transactions_list(
     from moneybin.cli.utils import handle_cli_errors
     from moneybin.database import get_database
     from moneybin.services.account_resolution_types import UNNAMED_ACCOUNT_LABEL
-    from moneybin.services.account_resolver import fetch_display_names
+    from moneybin.services.account_resolver import fetch_account_names
     from moneybin.services.transaction_service import TransactionService
 
     with handle_cli_errors():
@@ -156,7 +156,7 @@ def transactions_list(
                 limit=limit,
                 cursor=cursor,
             )
-            names = fetch_display_names(
+            names = fetch_account_names(
                 db, (transaction.account_id for transaction in result.transactions)
             )
 

@@ -161,7 +161,7 @@ async def test_transactions_coarse_preserves_archived_account_id_parity(
         db.execute(
             """
             UPDATE core.dim_accounts
-            SET archived = TRUE, display_name = 'Archived Checking'
+            SET archived = TRUE, account_name = 'Archived Checking'
             WHERE account_id = 'ACC001'
             """
         )

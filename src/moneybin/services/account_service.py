@@ -213,7 +213,7 @@ _LAST_FOUR_RE = re.compile(r"^[0-9]{4}$")
 #: patterns are anchored and reject padding outright; a whitespace-only value
 #: strips to ``""`` and fails the same length check ``""`` already failed.
 _TRIMMED_SETTING_FIELDS = (
-    "display_name",
+    "account_name",
     "official_name",
     "account_subtype",
     "holder_category",
@@ -275,7 +275,7 @@ class AccountSettings:
     """
 
     account_id: str
-    display_name: str | None = None
+    account_name: str | None = None
     official_name: str | None = None
     last_four: str | None = None
     account_subtype: str | None = None
@@ -299,7 +299,7 @@ class AccountSettings:
         """Serialize to a plain dict for JSON / envelope transport."""
         return {
             "account_id": self.account_id,
-            "display_name": self.display_name,
+            "account_name": self.account_name,
             "official_name": self.official_name,
             "last_four": self.last_four,
             "account_subtype": self.account_subtype,
@@ -330,9 +330,9 @@ class AccountSettings:
             value: str | None = getattr(self, field_name)
             if value is not None:
                 object.__setattr__(self, field_name, normalize_setting_text(value))
-        if self.display_name is not None:
-            if not 1 <= len(self.display_name) <= 80:
-                raise ValueError("display_name must be 1-80 characters")
+        if self.account_name is not None:
+            if not 1 <= len(self.account_name) <= 80:
+                raise ValueError("account_name must be 1-80 characters")
         if self.official_name is not None:
             if not 1 <= len(self.official_name) <= 200:
                 raise ValueError("official_name must be 1-200 characters")
@@ -383,7 +383,7 @@ class AccountResolution:
     """
 
     account_id: str
-    display_name: str
+    account_name: str
     account_subtype: str | None
     institution_name: str | None
     confidence: float
@@ -392,7 +392,7 @@ class AccountResolution:
         """Serialize to plain dict for JSON / envelope transport."""
         return {
             "account_id": self.account_id,
-            "display_name": self.display_name,
+            "account_name": self.account_name,
             "account_subtype": self.account_subtype,
             "institution_name": self.institution_name,
             "confidence": round(self.confidence, 3),
@@ -513,7 +513,7 @@ class AccountService:
         r = dict(zip(fields, row, strict=True))
         return AccountSettings(
             account_id=r["account_id"],
-            display_name=self._names.current_name(account_id),
+            account_name=self._names.current_name(account_id),
             official_name=_stored_text(r["official_name"]),  # type: ignore[arg-type]
             last_four=r["last_four"],  # type: ignore[arg-type]
             account_subtype=_stored_text(r["account_subtype"]),  # type: ignore[arg-type]
@@ -612,7 +612,7 @@ class AccountService:
         has_archived_at = has_column(self._db, DIM_ACCOUNTS, "archived_at")
         fields = [
             "account_id",
-            "display_name",
+            "account_name",
             "institution_name",
             "account_type",
             "account_subtype",
@@ -643,7 +643,7 @@ class AccountService:
             account_summaries.append(
                 AccountSummary(
                     account_id=str(r["account_id"]),
-                    display_name=r["display_name"],  # type: ignore[arg-type]
+                    account_name=r["account_name"],  # type: ignore[arg-type]
                     institution_name=r["institution_name"],  # type: ignore[arg-type]
                     account_type=r["account_type"],  # type: ignore[arg-type]
                     account_type_override=r.get("account_type_override"),  # type: ignore[arg-type]
@@ -676,7 +676,7 @@ class AccountService:
         has_source_choice = has_column(self._db, DIM_ACCOUNTS, "investment_source_type")
         fields = [
             "account_id",
-            "display_name",
+            "account_name",
             "institution_name",
             "account_type",
             "account_subtype",
@@ -711,7 +711,7 @@ class AccountService:
         r = dict(zip(fields, row, strict=True))
         return AccountDetail(
             account_id=str(r["account_id"]),
-            display_name=r["display_name"],  # type: ignore[arg-type]
+            account_name=r["account_name"],  # type: ignore[arg-type]
             official_name=r["official_name"],  # type: ignore[arg-type]
             institution_name=r["institution_name"],  # type: ignore[arg-type]
             account_type=r["account_type"],  # type: ignore[arg-type]
@@ -793,21 +793,21 @@ class AccountService:
     def _load_or_default(self, account_id: str) -> AccountSettings:
         """Load existing settings or construct a default for the given account."""
         return self._load_settings(account_id) or AccountSettings(
-            account_id=account_id, display_name=self._names.current_name(account_id)
+            account_id=account_id, account_name=self._names.current_name(account_id)
         )
 
     def rename(
-        self, account_id: str, display_name: str, *, actor: str = "system"
+        self, account_id: str, account_name: str, *, actor: str = "system"
     ) -> AccountSettings:
         """Give the account a new current name.
 
-        Deprecated: prefer ``settings_update(display_name=...)``. Kept as a
+        Deprecated: prefer ``settings_update(account_name=...)``. Kept as a
         thin delegate for internal callers that haven't migrated; ``actor``
         defaults to ``"system"`` (the programmatic-caller convention from
         ``MatchApplier.add_merchant``) since no surface drives this path.
         """
         settings, _ = self.settings_update(
-            account_id, display_name=display_name, actor=actor
+            account_id, account_name=account_name, actor=actor
         )
         return settings
 
@@ -853,7 +853,7 @@ class AccountService:
         holder_category: str | None | object = None,
         currency_code: str | None | object = None,
         credit_limit: Decimal | None | object = None,
-        display_name: str | None = None,
+        account_name: str | None = None,
         default_cost_basis_method: str | None | object = None,
         investment_source_type: str | None | object = None,
         verify_source_choice: Callable[[SourceChoicePreview], None] | None = None,
@@ -867,7 +867,7 @@ class AccountService:
         the updated settings and a list of soft-validation warnings (empty if
         all values are canonical).
 
-        ``display_name`` renames the account. The old name keeps finding it, and
+        ``account_name`` renames the account. The old name keeps finding it, and
         there is no clearing one: an account always has a name. Repeating the
         current name keeps it, which settles an open question about it.
 
@@ -1043,10 +1043,10 @@ class AccountService:
 
         # Refused before the transaction, so a bad name leaves every other field
         # as it was.
-        if display_name is not None:
-            display_name = self._names.validate(display_name, account_id=account_id)
-        naming = display_name is not None and (
-            display_name != current.display_name
+        if account_name is not None:
+            account_name = self._names.validate(account_name, account_id=account_id)
+        naming = account_name is not None and (
+            account_name != current.account_name
             or self._name_reviews.status(account_id) == "pending"
         )
 
@@ -1108,14 +1108,14 @@ class AccountService:
                         else None
                     ),
                 )
-            if naming and display_name is not None:
+            if naming and account_name is not None:
                 self._names.rename(
-                    account_id, display_name, actor=actor, in_outer_txn=True
+                    account_id, account_name, actor=actor, in_outer_txn=True
                 )
                 self._name_reviews.close(
                     account_id,
                     status="kept"
-                    if display_name == current.display_name
+                    if account_name == current.account_name
                     else "renamed",
                     actor=actor,
                     in_outer_txn=True,
@@ -1125,7 +1125,7 @@ class AccountService:
             self._db.rollback()
             raise
         # No account id: a legacy one can be the bank's own account number.
-        fields = sorted([*diff, *(["display_name"] if naming else [])])
+        fields = sorted([*diff, *(["account_name"] if naming else [])])
         logger.info(f"Updated account settings: fields={fields}")
         if naming:
             self._name_reviews.refresh_pending_gauge()
@@ -1150,7 +1150,7 @@ class AccountService:
     def resolve(self, query: str, limit: int | None = 5) -> AccountResolvePayload:
         """Fuzzy-match a free-text query against core.dim_accounts.
 
-        Scores each account against display_name, account_subtype, and
+        Scores each account against account_name, account_subtype, and
         institution_name using difflib.SequenceMatcher. Returns the top-`limit`
         matches sorted by confidence descending, then stable account ID.
         ``limit=None`` returns every match; ``limit < 1`` returns an empty payload.
@@ -1163,20 +1163,20 @@ class AccountService:
 
         rows = self._db.execute(
             f"""
-            SELECT account_id, display_name, account_subtype, institution_name
+            SELECT account_id, account_name, account_subtype, institution_name
             FROM {DIM_ACCOUNTS.full_name}
             """
         ).fetchall()
 
         scored: list[AccountResolutionItem] = []
-        for account_id, display_name, account_subtype, institution_name in rows:
+        for account_id, account_name, account_subtype, institution_name in rows:
             best = 0.0
             # The sentinel is the one label every unnameable account shares, so
             # scoring it reports a perfect match between accounts that have
-            # nothing in common. Only display_name is filtered: a subtype or
+            # nothing in common. Only account_name is filtered: a subtype or
             # institution is a real attribute even when the name is absent.
             scorable = (
-                display_name if is_a_name(display_name) else None,
+                account_name if is_a_name(account_name) else None,
                 account_subtype,
                 institution_name,
             )
@@ -1191,12 +1191,12 @@ class AccountService:
                 scored.append(
                     AccountResolutionItem(
                         account_id=account_id,
-                        display_name=display_name,
+                        account_name=account_name,
                         account_subtype=account_subtype,
                         institution_name=institution_name,
                         confidence=best,
-                        handle=account_handle(display_name)
-                        if is_a_name(display_name)
+                        handle=account_handle(account_name)
+                        if is_a_name(account_name)
                         else None,
                     )
                 )

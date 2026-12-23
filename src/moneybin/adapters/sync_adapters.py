@@ -88,7 +88,7 @@ def _history_payload(history: SyncHistoryView | None) -> SyncHistoryPayload | No
             SyncHistoryAccountRow(
                 # Accepted legacy targets do not prove safe minted-ID provenance.
                 account_id=None,
-                display_name=account.display_name,
+                account_name=account.account_name,
                 acknowledged_intervals=[
                     SyncCoverageInterval(
                         start=format_utc(window.start), end=format_utc(window.end)
@@ -116,7 +116,7 @@ def _source_row(source: SyncSourceView) -> SyncSourceRow:
             SyncScopeRow(
                 # Accepted legacy targets do not prove safe minted-ID provenance.
                 account_id=None,
-                display_name=outcome.display_name,
+                account_name=outcome.account_name,
                 scope_kind=outcome.scope_kind,
                 status=outcome.status,
                 error_code=outcome.error_code,

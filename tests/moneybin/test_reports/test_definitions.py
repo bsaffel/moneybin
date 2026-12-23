@@ -459,7 +459,7 @@ def _install_balance_drift(db: Database) -> None:
             ('A2', 'Beta', false),
             ('A3', 'Joint', false),
             ('A4', 'Joint', false)
-        ) AS t(account_id, display_name, archived)
+        ) AS t(account_id, account_name, archived)
     """)
     db.execute("CREATE SCHEMA IF NOT EXISTS reports")
     db.execute("""
@@ -529,7 +529,7 @@ def test_balance_drift_resolves_account_id(db: Database) -> None:
     assert {r["account_id"] for r in rows} == {"A1"}
 
 
-def test_balance_drift_resolves_display_name(db: Database) -> None:
+def test_balance_drift_resolves_account_name(db: Database) -> None:
     _install_balance_drift(db)
     rows = _rows(db, balance_drift, account="Beta")
     assert {r["account_id"] for r in rows} == {"A2"}

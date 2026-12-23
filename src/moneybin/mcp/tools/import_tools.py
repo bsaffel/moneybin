@@ -243,7 +243,7 @@ def _created_account_rows(
 ) -> list[ImportCreatedAccount]:
     """Project the accounts an import minted into the typed envelope rows."""
     return [
-        ImportCreatedAccount(account_id=a.account_id, display_name=a.display_name)
+        ImportCreatedAccount(account_id=a.account_id, account_name=a.account_name)
         for a in accounts
     ]
 
@@ -301,7 +301,7 @@ def accounts_created_action(count: int) -> str | None:
         f"This import created {count} new account(s) — see accounts_created in "
         "the result, and report them to the user: a first-contact account is "
         "bound without asking. Rename one with accounts_set(account=..., "
-        "display_name=...). If one duplicates an account they already have, "
+        "account_name=...). If one duplicates an account they already have, "
         "refresh_run(steps=['identity']) proposes the merge, "
         "reviews(kind='account_links') shows it, and identity_links_decide "
         "accepts it. If that sweep proposes nothing, the pair shares no signal "

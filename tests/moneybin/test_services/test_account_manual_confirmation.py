@@ -47,7 +47,7 @@ def test_account_merge_confirmation_binds_affected_manual_identity(
     create_core_tables(db)
     create_core_dim_stub_views(db)
     db.execute("""
-        INSERT INTO core.dim_accounts (account_id, display_name, currency_code)
+        INSERT INTO core.dim_accounts (account_id, account_name, currency_code)
         VALUES ('a', 'First', 'USD'), ('b', 'Second', 'USD')
     """)
     add_account_terminal(db, "a")

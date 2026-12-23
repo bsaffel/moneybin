@@ -177,12 +177,12 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
             parts.append(
                 build_summary(
                     [
-                        ("Account", str(account.get("display_name", "-"))),
+                        ("Account", str(account.get("account_name", "-"))),
                         ("Account ID", str(account.get("account_id", "-"))),
                         (
                             "Recovery",
                             "Rename with moneybin accounts set <account> "
-                            "--display-name <name>; inspect identity merges with "
+                            "--account-name <name>; inspect identity merges with "
                             "moneybin accounts links run.",
                         ),
                     ],
@@ -413,7 +413,7 @@ def inbox_default(
         #
         # A drain that minted an account is medium for the same reason, with
         # nothing pending to raise the tier on its behalf: accounts_created[]
-        # .display_name is USER_NOTE. It is counted here rather than derived
+        # .account_name is USER_NOTE. It is counted here rather than derived
         # because the payload below is dataclasses.asdict output — a bare dict,
         # so render_or_json's walk never reaches the annotation and the low
         # fallback would stand in the privacy audit record. Every other

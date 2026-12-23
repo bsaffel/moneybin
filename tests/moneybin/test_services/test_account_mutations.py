@@ -154,13 +154,13 @@ def test_settings_without_new_warehouse_eligibility_do_not_refresh(
         "account",
         actor="cli",
         account_type="depository" if kind == "never_built" else "credit",
-        display_name="New name" if kind == "display_only" else None,
+        account_name="New name" if kind == "display_only" else None,
     )
     assert settings.account_type == (
         "depository" if kind == "never_built" else "credit"
     )
     if kind == "display_only":
-        assert settings.display_name == "New name"
+        assert settings.account_name == "New name"
 
 
 @pytest.mark.parametrize("actor", ["cli", "mcp"])

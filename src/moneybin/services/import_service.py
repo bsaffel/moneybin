@@ -161,7 +161,7 @@ class CreatedAccount:
     The visible half of "gate the merge, not the mint": a first-contact mint no
     longer stops the import, so the import has to say what it created. Both
     fields are safe to show — ``account_id`` is an opaque uuid4[:12], and
-    ``display_name`` is the name ``core.dim_accounts`` stores for the account,
+    ``account_name`` is the name ``core.dim_accounts`` stores for the account,
     derived at mint time from the same seed registries the model joins, never
     its ``source_account_key``, which is an account number on several channels.
 
@@ -175,7 +175,7 @@ class CreatedAccount:
     """
 
     account_id: str
-    display_name: str
+    account_name: str
 
 
 #: What ``mask_embedded_account_number`` leaves behind, so a residue can be
@@ -254,10 +254,10 @@ def _created_account(resolved: ResolvedAccount) -> CreatedAccount | None:
     One definition of "created" for all three channels, so a new channel cannot
     report a different set than the one it bound.
     """
-    if resolved.outcome != "minted_new" or resolved.display_name is None:
+    if resolved.outcome != "minted_new" or resolved.account_name is None:
         return None
     return CreatedAccount(
-        account_id=resolved.account_id, display_name=resolved.display_name
+        account_id=resolved.account_id, account_name=resolved.account_name
     )
 
 
@@ -1383,7 +1383,7 @@ def read_tabular_import_source(
 # Fields a caller may capture for a freshly-minted ("new"-bound) account at
 # import time. Mirrors the import-time-relevant subset of app.account_settings.
 _NEW_ACCOUNT_META_KEYS = frozenset({
-    "display_name",
+    "account_name",
     "account_subtype",
     "last_four",
     "currency_code",
@@ -1410,8 +1410,8 @@ def _validate_account_metadata(metadata: dict[str, dict[str, str]] | None) -> No
                 f"Valid: {sorted(_NEW_ACCOUNT_META_KEYS)}."
             )
         # Whether the name is free is checked once the accounts are known.
-        if meta.get("display_name") is not None:
-            check_account_name(meta["display_name"])
+        if meta.get("account_name") is not None:
+            check_account_name(meta["account_name"])
         # Construct AccountSettings to trigger its __post_init__ field
         # validation (last_four 4-digits, currency code).
         AccountSettings(
@@ -2381,7 +2381,7 @@ class ImportService:
         given: dict[str, str] = {}
         named: list[SourceAccount] = []
         for src in source_accounts:
-            name = metadata.get(src.source_account_key, {}).get("display_name")
+            name = metadata.get(src.source_account_key, {}).get("account_name")
             if name is None or not resolver.propose(src).is_new:
                 named.append(src)
                 continue
@@ -2390,7 +2390,7 @@ class ImportService:
                 raise UserError(
                     "Two accounts in this file were given the same name.",
                     code=error_codes.MUTATION_INVALID_INPUT,
-                    hint="Give each account its own display_name.",
+                    hint="Give each account its own account_name.",
                 )
             given[account_handle(name)] = src.source_account_key
             named.append(replace(src, given_name=name))
@@ -2832,7 +2832,7 @@ class ImportService:
                 ratifying the account-binding confirmation. An unbound account
                 gates when it carries weak candidates, for every caller.
             account_metadata: Map of proposal_ref ("@0") or source_account_key
-                -> {display_name, account_subtype, last_four, currency_code}
+                -> {account_name, account_subtype, last_four, currency_code}
                 captured into app.account_settings for accounts minted this
                 import. Same key vocabulary as account_bindings, because the
                 confirmation masks source_account_key and the ref is the only
@@ -3974,9 +3974,9 @@ class ImportService:
             account_ids: str | list[str] = native_key
             # Never parse a last four from the filename or the key: both can end
             # in four digits that are not the account's.
-            display_name = file_path.stem or native_key
-            acct_id_to_name[native_key] = display_name
-            label_parsed_by_key[native_key] = (display_name, None)
+            account_name = file_path.stem or native_key
+            acct_id_to_name[native_key] = account_name
+            label_parsed_by_key[native_key] = (account_name, None)
             source_accounts.append(
                 SourceAccount(
                     source_type=source_type,
@@ -4206,7 +4206,7 @@ class ImportService:
             meta = {
                 key: value
                 for key, value in metadata.get(src.source_account_key, {}).items()
-                if key != "display_name"  # stored with the mint
+                if key != "account_name"  # stored with the mint
             }
             if minted := _created_account(resolved_account):
                 created.append(minted)

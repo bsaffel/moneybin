@@ -477,7 +477,7 @@ def test_identity_loader_keeps_siblings_in_one_bounded_item(
         candidate.decision_id = f"decision-{suffix}"
         candidate.overlap = MagicMock(measurable=False)
         candidate.candidate_account_id = f"account-{suffix}"
-        candidate.candidate_display_name = f"Account {suffix}"
+        candidate.candidate_account_name = f"Account {suffix}"
         candidate.candidate_merchant_id = f"merchant-{suffix}"
         candidate.candidate_canonical_name = f"Merchant {suffix}"
         candidate.candidate_security_id = f"security-{suffix}"
@@ -486,7 +486,7 @@ def test_identity_loader_keeps_siblings_in_one_bounded_item(
     group = MagicMock(
         candidates=tuple(candidates),
         provisional_account_id="provisional",
-        provisional_display_name="Provisional",
+        provisional_account_name="Provisional",
         transactions=2,
         ref_value="provider-ref",
         ref_kind="plaid_security_id",
@@ -590,7 +590,7 @@ def test_rejected_newest_does_not_hide_older_pending_next_session(db: object) ->
         VALUES ('a', 'acct', DATE '2026-10-02', -2.00, 'USD', 'Newest purchase', 'manual'),
                ('b', 'acct', DATE '2026-10-01', -1.00, 'USD', 'Older purchase', 'manual')
     """)
-    database.execute("""INSERT INTO core.dim_accounts (account_id, display_name, archived)
+    database.execute("""INSERT INTO core.dim_accounts (account_id, account_name, archived)
                        VALUES ('acct', 'Synthetic account', FALSE)""")
     from tests.moneybin.db_helpers import derive_is_categorizable
 
@@ -639,7 +639,7 @@ def test_match_load_and_render_show_both_actual_source_observations(
         ('shared-id', 'wrong', 'manual', DATE '2026-10-03', 999.00, 'EUR', 'Wrong account decoy')
     """)
     database.execute("""
-        INSERT INTO core.dim_accounts (account_id, display_name)
+        INSERT INTO core.dim_accounts (account_id, account_name)
         VALUES ('first', 'Synthetic checking'), ('second', 'Synthetic savings')
     """)
     MatchDecisionsRepo(database).insert(

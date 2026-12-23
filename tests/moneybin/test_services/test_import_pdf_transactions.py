@@ -210,7 +210,7 @@ def _seed_chase_twin(db: Database, account_id: str = "acct_existing01") -> None:
     create_core_tables(db)
     db.conn.execute(
         "INSERT INTO core.dim_accounts "  # test fixture
-        "(account_id, display_name, institution_slug, last_four) "
+        "(account_id, account_name, institution_slug, last_four) "
         "VALUES (?, ?, ?, ?)",
         [account_id, "Chase Card", "chase", "1234"],
     )
@@ -1179,7 +1179,7 @@ def test_pdf_batch_surfaces_prior_partial_account_before_refresh(
         created.account_id,
         "institution_last4",
     )
-    assert candidate["display_name"]
+    assert candidate["account_name"]
 
 
 @pytest.mark.integration
@@ -1272,7 +1272,7 @@ def test_reimport_retires_pre_document_identity_pdf_transaction_hashes(
     create_core_tables(db)
     db.execute(
         "INSERT INTO core.dim_accounts "
-        "(account_id, display_name, institution_slug, last_four) "
+        "(account_id, account_name, institution_slug, last_four) "
         "VALUES ('acct_legacy_pdf', 'Chase account', 'chase', '1234')"
     )
     AccountLinksRepo(db).insert(
@@ -1344,7 +1344,7 @@ def test_reimport_keeps_new_rows_beside_superseded_legacy_pdf_rows(
     create_core_tables(db)
     db.execute(
         "INSERT INTO core.dim_accounts "
-        "(account_id, display_name, institution_slug, last_four) "
+        "(account_id, account_name, institution_slug, last_four) "
         "VALUES ('acct_legacy_pdf', 'Chase account', 'chase', '1234')"
     )
     AccountLinksRepo(db).insert(
@@ -1410,7 +1410,7 @@ def test_filename_alias_collision_cannot_retire_account_identifier_rows(
     create_core_tables(db)
     db.execute(
         "INSERT INTO core.dim_accounts "
-        "(account_id, display_name, institution_slug, last_four) "
+        "(account_id, account_name, institution_slug, last_four) "
         "VALUES ('acct_existing', 'Chase account', 'chase', '2024')"
     )
     AccountLinksRepo(db).insert(
@@ -1537,7 +1537,7 @@ def test_distinct_full_pdf_account_numbers_with_same_last_four_do_not_collide(
     create_core_tables(db)
     db.conn.execute(
         "INSERT INTO core.dim_accounts "  # test fixture
-        "(account_id, display_name, institution_slug, last_four) "
+        "(account_id, account_name, institution_slug, last_four) "
         "VALUES (?, ?, ?, ?)",
         [first_link[0], "First Chase account", "chase", "7890"],
     )
@@ -3103,7 +3103,7 @@ def test_account_id_pin_keeps_the_statements_own_key(
     """
     create_core_tables(db)
     db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+        "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
     doc = _standard_doc()
@@ -3163,7 +3163,7 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
         ("acct_other01", "Other"),
     ):
         db.conn.execute(
-            "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+            "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
             [account_id, name],
         )
     doc = _standard_doc()
@@ -3239,7 +3239,7 @@ def test_a_regenerated_pinned_statement_does_not_double_count(
     """
     create_core_tables(db)
     db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+        "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
     doc = _standard_doc()
@@ -3315,7 +3315,7 @@ def test_a_regenerated_pinned_statement_dedups_when_the_account_holds_many_keys(
     """
     create_core_tables(db)
     db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+        "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
     for link_id, key in (
@@ -3374,7 +3374,7 @@ def test_account_id_pin_refuses_a_bound_document_even_when_the_target_has_a_key(
         ("acct_other01", "Other"),
     ):
         db.conn.execute(
-            "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+            "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
             [account_id, name],
         )
     # The pin target already answers to a document key, so reuse is live.
@@ -3444,7 +3444,7 @@ def test_the_pinned_key_pick_does_not_move_when_a_newer_key_is_added(
     """
     create_core_tables(db)
     db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+        "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
     # Sort order and decision order disagree, so only one of the two rules can
@@ -3505,7 +3505,7 @@ def test_a_pinned_import_still_records_the_documents_own_digest(
 
     create_core_tables(db)
     db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+        "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
     _accept_pdf_link(
@@ -3565,7 +3565,7 @@ def test_a_borrowed_pin_key_survives_reimporting_the_same_regenerated_statement(
     """
     create_core_tables(db)
     db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+        "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
     doc = _standard_doc()

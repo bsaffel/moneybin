@@ -89,7 +89,7 @@ def _rebucket_status(rows: list[dict[str, Any]], _currency: str) -> None:
     view=REPORTS_BALANCE_DRIFT,
     classes={
         "account_id": DataClass.RECORD_ID,
-        # dim_accounts.display_name (user-authored) → USER_NOTE; not the bank's
+        # dim_accounts.account_name (user-authored) → USER_NOTE; not the bank's
         # official_name (INSTITUTION) nor gsheet_connections.account_name.
         "account_name": DataClass.USER_NOTE,
         "currency_code": DataClass.CURRENCY,
@@ -250,7 +250,7 @@ def balance_drift(
     Args:
         db: Open read-only database connection.
         account: Filter to an account; accepts account_id or case-insensitive
-            display_name. Ambiguous display_name matches raise; None for all.
+            account_name. Ambiguous account_name matches raise; None for all.
         status: drift | warning | clean | no-data | currency-mismatch |
             investment-ledger | all.
             Selects on the bucket in each row's own currency. A display-

@@ -179,7 +179,7 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
     return build_envelope(
         # The service returns loosely-typed per-file dicts; declaring their shape
         # is this adapter's job, and it is what lets the redaction walk reach
-        # `display_name` (USER_NOTE) and `source_account_key`
+        # `account_name` (USER_NOTE) and `source_account_key`
         # (ACCOUNT_IDENTIFIER) instead of classing each row as a single opaque
         # value. cast, not copy: the shapes already match key for key.
         data=ImportInboxSyncPayload(

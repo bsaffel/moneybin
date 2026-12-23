@@ -155,7 +155,7 @@ def accounts(
         include_archived: Include archived accounts (default: hide them)
         type_filter: Match account_type (canonical: depository, credit, loan, investment, other) or account_subtype (source detail: checking, savings, credit card, ...), case-insensitive
 
-    Returns the resolved view from core.dim_accounts including display_name,
+    Returns the resolved view from core.dim_accounts including account_name,
     institution_name, account_type, account_subtype, holder_category,
     currency_code, archived, include_in_net_worth, last_four, and
     credit_limit. CRITICAL-tier fields (last_four) are masked by the
@@ -238,7 +238,7 @@ async def accounts_set(
     holder_category: str | None = None,
     currency_code: str | None = None,
     credit_limit: float | None = None,
-    display_name: str | None = None,
+    account_name: str | None = None,
     default_cost_basis_method: str | None = None,
     investment_source_type: Literal["manual", "plaid"] | None = None,
     include_in_net_worth: bool | None = None,
@@ -259,7 +259,7 @@ async def accounts_set(
       source evidence; clear it to restore that evidence.
 
     Behavioral fields:
-      ``display_name`` — the account's name, 1-80 characters. The old name
+      ``account_name`` — the account's name, 1-80 characters. The old name
         still finds the account, and no other account can take either. A name
         that is taken or reserved raises ``mutation_invalid_input`` with one
         that is free. It cannot be cleared.
@@ -308,7 +308,7 @@ async def accounts_set(
         "credit_limit": Decimal(str(credit_limit))
         if credit_limit is not None
         else None,
-        "display_name": display_name,
+        "account_name": account_name,
         "default_cost_basis_method": default_cost_basis_method,
         "investment_source_type": investment_source_type,
         "include_in_net_worth": include_in_net_worth,
@@ -403,10 +403,10 @@ async def accounts_set(
     require_no_pending_input()
     settings, warnings, confirmation = await asyncio.to_thread(apply_settings)
     d = settings.to_dict()
-    name = settings.display_name
+    name = settings.account_name
     payload = AccountSettingsPayload(
         account_id=str(d["account_id"]),
-        display_name=d.get("display_name"),  # type: ignore[arg-type]
+        account_name=d.get("account_name"),  # type: ignore[arg-type]
         official_name=d.get("official_name"),  # type: ignore[arg-type]
         last_four=d.get("last_four"),  # type: ignore[arg-type]
         account_subtype=d.get("account_subtype"),  # type: ignore[arg-type]
@@ -556,7 +556,7 @@ def accounts_resolve(
 ) -> ResponseEnvelope[AccountResolvePayload]:
     """Resolve a free-text account reference to an account_id.
 
-    Fuzzy-matches against display_name, account_subtype, and institution_name
+    Fuzzy-matches against account_name, account_subtype, and institution_name
     from core.dim_accounts. Use this to convert natural-language references
     ("my Chase account", "checking", "Schwab brokerage") into an account_id
     before calling tools that require one.

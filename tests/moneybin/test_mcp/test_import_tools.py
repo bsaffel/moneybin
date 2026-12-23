@@ -2358,7 +2358,7 @@ async def test_import_confirm_coarse_names_the_account_it_created(
                 import_id="imp_tabular_mint",
                 accounts_created=(
                     CreatedAccount(
-                        account_id="acct00000001", display_name="WF Checking"
+                        account_id="acct00000001", account_name="WF Checking"
                     ),
                 ),
             )
@@ -2372,7 +2372,7 @@ async def test_import_confirm_coarse_names_the_account_it_created(
 
     assert response.error is None
     assert response.data.accounts_created == [
-        {"account_id": "acct00000001", "display_name": "WF Checking"}
+        {"account_id": "acct00000001", "account_name": "WF Checking"}
     ]
     joined = " ".join(response.actions or [])
     assert "accounts_set" in joined
@@ -3288,7 +3288,7 @@ async def test_import_confirm_coarse_answers_the_pdf_account_gate(
     with get_database(read_only=False) as db:
         db.conn.execute(
             "INSERT INTO core.dim_accounts "  # test fixture
-            "(account_id, display_name, institution_slug, last_four) "
+            "(account_id, account_name, institution_slug, last_four) "
             "VALUES (?, ?, ?, ?)",
             ["acct_twin01", "Chase Card", "chase", "1234"],
         )
@@ -4915,7 +4915,7 @@ class TestImportFilesConfirmationRequired:
             file_type="csv",
             transactions=2,
             accounts_created=(
-                CreatedAccount(account_id="acct00000001", display_name="WF Checking"),
+                CreatedAccount(account_id="acct00000001", account_name="WF Checking"),
             ),
         )
 
@@ -4926,7 +4926,7 @@ class TestImportFilesConfirmationRequired:
             result = await import_files_coarse(paths=[str(csv_file)])
 
         assert result.data.files[0].accounts_created == [
-            {"account_id": "acct00000001", "display_name": "WF Checking"}
+            {"account_id": "acct00000001", "account_name": "WF Checking"}
         ]
         joined = " ".join(result.actions or [])
         assert "accounts_set" in joined
@@ -5023,7 +5023,7 @@ class TestImportFilesConfirmationRequired:
                     "filename": "statement.csv",
                     "transactions": 2,
                     "accounts_created": [
-                        {"account_id": "acct_new01", "display_name": "Checking"}
+                        {"account_id": "acct_new01", "account_name": "Checking"}
                     ],
                 }
             ],

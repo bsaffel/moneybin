@@ -261,7 +261,7 @@ def test_unresolved_stale_source_id_is_never_published_as_canonical(
     create_core_tables(db)
     db.execute(
         """INSERT INTO core.dim_accounts
-        (account_id, display_name, account_type, account_subtype, currency_code,
+        (account_id, account_name, account_type, account_subtype, currency_code,
          source_type, include_in_net_worth, archived)
         VALUES (?, 'Synthetic unresolved', 'depository', 'checking', 'USD',
             'ofx', TRUE, FALSE)""",

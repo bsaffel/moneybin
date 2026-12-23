@@ -599,7 +599,7 @@ class TestImportFilesCommand:
                                 candidates=(
                                     AccountCandidate(
                                         account_id="cand87654321",
-                                        display_name="Checking",
+                                        account_name="Checking",
                                         confidence=0.5,
                                         signal="name",
                                     ),

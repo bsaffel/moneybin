@@ -43,7 +43,7 @@ class AccountSummary:
     """One row in the list view. last_four / credit_limit included; middleware masks."""
 
     account_id: Annotated[str, DataClass.RECORD_ID]
-    display_name: Annotated[str | None, DataClass.USER_NOTE]
+    account_name: Annotated[str | None, DataClass.USER_NOTE]
     institution_name: Annotated[str | None, DataClass.INSTITUTION]
     account_type: Annotated[str | None, DataClass.TXN_TYPE]
     account_subtype: Annotated[str | None, DataClass.TXN_TYPE]
@@ -74,7 +74,7 @@ class AccountDetail:
     """Full account record for accounts_get. Includes routing_number (CRITICAL)."""
 
     account_id: Annotated[str, DataClass.RECORD_ID]
-    display_name: Annotated[str | None, DataClass.USER_NOTE]
+    account_name: Annotated[str | None, DataClass.USER_NOTE]
     official_name: Annotated[str | None, DataClass.INSTITUTION]
     institution_name: Annotated[str | None, DataClass.INSTITUTION]
     account_type: Annotated[str | None, DataClass.TXN_TYPE]
@@ -113,7 +113,7 @@ class AccountResolutionItem:
     """One candidate in the accounts_resolve result."""
 
     account_id: Annotated[str, DataClass.RECORD_ID]
-    display_name: Annotated[str | None, DataClass.USER_NOTE]
+    account_name: Annotated[str | None, DataClass.USER_NOTE]
     account_subtype: Annotated[str | None, DataClass.TXN_TYPE]
     institution_name: Annotated[str | None, DataClass.INSTITUTION]
     confidence: Annotated[float, DataClass.AGGREGATE]
@@ -249,7 +249,7 @@ class AccountSettingsPayload:
     """
 
     account_id: Annotated[str, DataClass.RECORD_ID]
-    display_name: Annotated[str | None, DataClass.USER_NOTE]
+    account_name: Annotated[str | None, DataClass.USER_NOTE]
     official_name: Annotated[str | None, DataClass.INSTITUTION]
     last_four: Annotated[str | None, DataClass.INSTITUTION_ACCOUNT_NUMBER]
     account_subtype: Annotated[str | None, DataClass.TXN_TYPE]
@@ -293,10 +293,10 @@ class LinkCandidateRow:
 
     decision_id: Annotated[str, DataClass.RECORD_ID]
     candidate_account_id: Annotated[str, DataClass.RECORD_ID]
-    # USER_NOTE (MEDIUM) — matches the canonical display_name class everywhere
+    # USER_NOTE (MEDIUM) — matches the canonical account_name class everywhere
     # else (taxonomy.py / AccountSummary / AccountDetail); a user/auto label can
     # embed identifying text, so it must not be under-classified to LOW here.
-    candidate_display_name: Annotated[str, DataClass.USER_NOTE]
+    candidate_account_name: Annotated[str, DataClass.USER_NOTE]
     # "institution_last4", "last_four", "name", "institution_reissue", or "manual"
     signal: Annotated[str, DataClass.TXN_TYPE]
     #: Transactions of the provisional account that also appear in this
@@ -318,7 +318,7 @@ class LinkCandidateRow:
         return cls(
             decision_id=c.decision_id,
             candidate_account_id=c.candidate_account_id,
-            candidate_display_name=c.candidate_display_name,
+            candidate_account_name=c.candidate_account_name,
             signal=c.signal,
             overlap_matched=c.overlap.matched,
             overlap_comparable=c.overlap.comparable,
@@ -332,8 +332,8 @@ class LinkPendingGroup:
     """One provisional account with its candidate merge proposals."""
 
     provisional_account_id: Annotated[str, DataClass.RECORD_ID]
-    # USER_NOTE (MEDIUM) — see LinkCandidateRow.candidate_display_name.
-    provisional_display_name: Annotated[str, DataClass.USER_NOTE]
+    # USER_NOTE (MEDIUM) — see LinkCandidateRow.candidate_account_name.
+    provisional_account_name: Annotated[str, DataClass.USER_NOTE]
     candidates: list[LinkCandidateRow]
     #: How much history an accept moves. Browse-time magnitude: the reviewer
     #: chooses which proposals are worth opening before any confirm gate runs.
@@ -344,7 +344,7 @@ class LinkPendingGroup:
         """Map a service ``PendingLinkGroup`` into the surfaced payload group."""
         return cls(
             provisional_account_id=g.provisional_account_id,
-            provisional_display_name=g.provisional_display_name,
+            provisional_account_name=g.provisional_account_name,
             candidates=[LinkCandidateRow.from_candidate(c) for c in g.candidates],
             transactions=g.transactions,
         )
@@ -408,11 +408,11 @@ class LinkHistoryRow:
     decision_id: Annotated[str, DataClass.RECORD_ID]
     provisional_account_id: Annotated[str, DataClass.RECORD_ID]
     candidate_account_id: Annotated[str, DataClass.RECORD_ID]
-    # USER_NOTE (MEDIUM) — see LinkCandidateRow.candidate_display_name. A
+    # USER_NOTE (MEDIUM) — see LinkCandidateRow.candidate_account_name. A
     # history row that carried only ids made the record of an irreversible
     # merge unreadable to the person who approved it.
-    provisional_display_name: Annotated[str, DataClass.USER_NOTE]
-    candidate_display_name: Annotated[str, DataClass.USER_NOTE]
+    provisional_account_name: Annotated[str, DataClass.USER_NOTE]
+    candidate_account_name: Annotated[str, DataClass.USER_NOTE]
     status: Annotated[str, DataClass.TXN_TYPE]
     decided_by: Annotated[str, DataClass.TXN_TYPE]
     decided_at: Annotated[str | None, DataClass.TIMESTAMP_OBSERVABILITY]
@@ -427,8 +427,8 @@ class LinkHistoryRow:
             candidate_account_id=r["candidate_account_id"],
             # .get, not [] — a caller holding rows from somewhere other than
             # AccountLinksService.history() still builds a valid row.
-            provisional_display_name=r.get("provisional_display_name", ""),
-            candidate_display_name=r.get("candidate_display_name", ""),
+            provisional_account_name=r.get("provisional_account_name", ""),
+            candidate_account_name=r.get("candidate_account_name", ""),
             status=r["status"],
             decided_by=r["decided_by"],
             decided_at=(

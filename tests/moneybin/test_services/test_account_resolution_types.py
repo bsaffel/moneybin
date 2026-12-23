@@ -12,7 +12,7 @@ def test_account_proposal_round_trips_to_dict() -> None:
     """A proposal with a weak candidate serialises cleanly and requires confirmation."""
     candidate = AccountCandidate(
         account_id="abc123",
-        display_name="WF Checking",
+        account_name="WF Checking",
         confidence=0.5,
         signal="institution_last4",
     )
@@ -107,7 +107,7 @@ def test_a_mint_with_a_candidate_still_requires_confirm() -> None:
         candidates=(
             AccountCandidate(
                 account_id="abc123",
-                display_name="WF Checking",
+                account_name="WF Checking",
                 confidence=0.5,
                 signal="institution_last4",
             ),

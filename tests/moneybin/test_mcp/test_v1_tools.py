@@ -76,11 +76,11 @@ class TestCategorizePendingGet:
 
     @staticmethod
     def _install_resolver_accounts() -> None:
-        """Add display_name / collision-pair rows to core.dim_accounts."""
+        """Add account_name / collision-pair rows to core.dim_accounts."""
         with get_database(read_only=False) as db:
             db.conn.execute("""
                 INSERT INTO core.dim_accounts
-                    (account_id, source_type, display_name, archived)
+                    (account_id, source_type, account_name, archived)
                 VALUES
                 ('A1', 'ofx', 'Alpha', false),
                 ('AJ1', 'ofx', 'Joint', false),
@@ -88,7 +88,7 @@ class TestCategorizePendingGet:
             """)
 
     @pytest.mark.unit
-    async def test_account_filter_accepts_display_name(self, mcp_db: Path) -> None:
+    async def test_account_filter_accepts_account_name(self, mcp_db: Path) -> None:
         # Seed a pending row on A1 and an Alpha→A1 dim_accounts row.
         # The resolver must translate "Alpha" → "A1" before binding to SQL.
         self._install_view()

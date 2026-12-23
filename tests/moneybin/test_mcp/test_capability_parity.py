@@ -538,7 +538,7 @@ def _seed_refresh_sources(path: Path) -> None:
         db.execute(
             """
             UPDATE core.dim_accounts
-            SET display_name = 'Parity Checking',
+            SET account_name = 'Parity Checking',
                 institution_name = 'Parity Bank',
                 last_four = '4242'
             WHERE account_id IN ('ACC001', 'ACC002')

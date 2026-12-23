@@ -154,13 +154,13 @@ def load_items(
                             (
                                 (
                                     "Provisional account",
-                                    group.provisional_display_name or "Unnamed account",
+                                    group.provisional_account_name or "Unnamed account",
                                 ),
                                 ("Transactions affected", str(group.transactions)),
                                 *(
                                     (
                                         f"Candidate [{c.decision_id}]",
-                                        f"{c.candidate_display_name} [{c.candidate_account_id}]; {c.signal}; {overlap_cell(c.overlap)}",
+                                        f"{c.candidate_account_name} [{c.candidate_account_id}]; {c.signal}; {overlap_cell(c.overlap)}",
                                     )
                                     for c in candidates
                                 ),
@@ -169,7 +169,7 @@ def load_items(
                                 ReviewCandidate(
                                     c.decision_id,
                                     c.candidate_account_id,
-                                    c.candidate_display_name,
+                                    c.candidate_account_name,
                                 )
                                 for c in candidates
                             ),

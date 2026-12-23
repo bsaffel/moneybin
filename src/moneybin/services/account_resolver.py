@@ -92,12 +92,12 @@ def refresh_account_link_pending_gauge(db: Database) -> None:
         )
 
 
-def fetch_display_name(db: Database, account_id: str) -> str:
+def fetch_account_name(db: Database, account_id: str) -> str:
     """Return one account's current name, or ``""`` when it has none."""
-    return fetch_display_names(db, [account_id]).get(account_id, "")
+    return fetch_account_names(db, [account_id]).get(account_id, "")
 
 
-def fetch_display_names(db: Database, account_ids: Iterable[str]) -> dict[str, str]:
+def fetch_account_names(db: Database, account_ids: Iterable[str]) -> dict[str, str]:
     """Current names by account id, read from where they are stored.
 
     Not from ``core.dim_accounts``, which lacks an account until the refresh
@@ -369,7 +369,7 @@ class AccountResolver:
             return ResolvedAccount(
                 account_id=account_id,
                 is_new=True,
-                display_name=self._name_new_account(src, account_id),
+                account_name=self._name_new_account(src, account_id),
                 outcome="minted_new",
             )
         # Step 2 - candidate pass. Mint first (never orphaned), then propose.
@@ -394,12 +394,12 @@ class AccountResolver:
             fallback=src.last_four is None,
             reissue=True,
         )
-        display_name = self._name_new_account(src, account_id)
+        account_name = self._name_new_account(src, account_id)
         if not candidates:
             return ResolvedAccount(
                 account_id=account_id,
                 is_new=True,
-                display_name=display_name,
+                account_name=account_name,
                 outcome="minted_new",
             )
 
@@ -434,7 +434,7 @@ class AccountResolver:
         return ResolvedAccount(
             account_id=account_id,
             is_new=True,
-            display_name=display_name,
+            account_name=account_name,
             pending_decision_ids=tuple(pending_ids),
             outcome="pending_review",
         )
@@ -516,7 +516,7 @@ class AccountResolver:
         candidates = tuple(
             AccountCandidate(
                 account_id=c.account_id,
-                display_name=self._fetch_display_name(c.account_id),
+                account_name=self._fetch_account_name(c.account_id),
                 confidence=c.confidence,
                 signal=c.signal,
             )
@@ -586,7 +586,7 @@ class AccountResolver:
         candidates = tuple(
             AccountCandidate(
                 account_id=c.account_id,
-                display_name=self._fetch_display_name(c.account_id),
+                account_name=self._fetch_account_name(c.account_id),
                 confidence=c.confidence,
                 signal=c.signal,
             )
@@ -599,9 +599,9 @@ class AccountResolver:
             candidates=candidates,
         )
 
-    def _fetch_display_name(self, account_id: str) -> str:
+    def _fetch_account_name(self, account_id: str) -> str:
         """Return a candidate account's current name."""
-        return fetch_display_name(self._db, account_id)
+        return fetch_account_name(self._db, account_id)
 
     def _source_labels(self) -> dict[str, str]:
         """Each materialized account's own source label, by account id.
@@ -636,7 +636,7 @@ class AccountResolver:
         names = {
             (str(row[0]), str(row[1]))
             for row in self._db.execute(
-                f"SELECT account_id, display_name FROM {ACCOUNT_NAMES.full_name}"  # TableRef only
+                f"SELECT account_id, account_name FROM {ACCOUNT_NAMES.full_name}"  # TableRef only
             ).fetchall()
         }
         names |= {
@@ -833,7 +833,7 @@ class AccountResolver:
         dim_accounts alone. Reading both is what lets a caller answer "new" for
         one file and bind its sibling to the id that answer just produced.
 
-        The catalog guard mirrors :func:`fetch_display_name` — ``core`` does
+        The catalog guard mirrors :func:`fetch_account_name` — ``core`` does
         not exist before its first materialization, and its absence means no
         account is known *there*, not that the question cannot be answered.
 

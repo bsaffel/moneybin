@@ -48,7 +48,7 @@ from moneybin.services.ledger_overlap import LedgerOverlap
 
 runner = CliRunner()
 
-_MINTED = (CreatedAccount(account_id="acct00000001", display_name="WF Checking"),)
+_MINTED = (CreatedAccount(account_id="acct00000001", account_name="WF Checking"),)
 
 
 def test_long_confirm_receipt_never_pages(mocker: Any) -> None:
@@ -84,7 +84,7 @@ def _account_proposal_dict(
         candidates=(
             AccountCandidate(
                 account_id="cand87654321",
-                display_name="Checking",
+                account_name="Checking",
                 confidence=0.5,
                 signal="name",
                 overlap=overlap,
@@ -209,7 +209,7 @@ def test_pdf_sign_recoveries_keep_the_account_pin(prior_sign: str | None) -> Non
         institution="Wells Fargo",
         account="acc existing",
         account_bindings={"@0": "new"},
-        account_metadata={"@0": {"display_name": "Owner's Card"}},
+        account_metadata={"@0": {"account_name": "Owner's Card"}},
         proposed_sign="negative_is_income",
         prior_sign=prior_sign,
     )
@@ -225,7 +225,7 @@ def test_pdf_sign_recoveries_keep_the_account_pin(prior_sign: str | None) -> Non
         assert tokens[tokens.index("--account-binding") + 1] == "@0=new"
         assert "--account-meta" in tokens
         assert (
-            tokens[tokens.index("--account-meta") + 1] == "@0:display_name=Owner's Card"
+            tokens[tokens.index("--account-meta") + 1] == "@0:account_name=Owner's Card"
         )
 
 
@@ -256,7 +256,7 @@ def test_pdf_sign_recoveries_drop_a_raw_source_key_but_say_so(
         account=None,
         new_account=None,
         account_bindings={"chase_1234": "new"},
-        account_metadata={"chase_1234": {"display_name": "Owner's Card"}},
+        account_metadata={"chase_1234": {"account_name": "Owner's Card"}},
         proposed_sign="negative_is_income",
         prior_sign=prior_sign,
     )
@@ -284,7 +284,7 @@ def test_tabular_sign_recoveries_preserve_confirmation_inputs() -> None:
         account_bindings={"settled key": "acct existing", "minted card": "new"},
         account_metadata={
             "minted card": {
-                "display_name": "Owner's Card",
+                "account_name": "Owner's Card",
                 "last_four": "1212",
             }
         },
@@ -312,7 +312,7 @@ def test_tabular_sign_recoveries_preserve_confirmation_inputs() -> None:
         assert {
             tokens[i + 1] for i, arg in enumerate(tokens) if arg == "--account-meta"
         } == {
-            "minted card:display_name=Owner's Card",
+            "minted card:account_name=Owner's Card",
             "minted card:last_four=1212",
         }
         assert "human_sign_confirmation" not in command
@@ -884,7 +884,7 @@ class TestImportFilesConfirmFlow:
 
             create_core_tables(db)
             db.conn.execute(
-                "INSERT INTO core.dim_accounts (account_id, display_name) VALUES ('existing1234', 'Existing account')"
+                "INSERT INTO core.dim_accounts (account_id, account_name) VALUES ('existing1234', 'Existing account')"
             )
 
         path = tmp_path / "geography.csv"
@@ -2349,7 +2349,7 @@ class TestImportFilesConfirmFlow:
         assert result.exit_code == 0
         payload = json.loads(result.stdout)
         assert payload["data"]["files"][0]["accounts_created"] == [
-            {"account_id": "acct00000001", "display_name": "WF Checking"}
+            {"account_id": "acct00000001", "account_name": "WF Checking"}
         ]
 
     def test_a_created_account_lifts_the_batch_envelope_to_medium(
@@ -2360,7 +2360,7 @@ class TestImportFilesConfirmFlow:
     ) -> None:
         """A mint is medium-tier content, so the declaration has to say so.
 
-        ``ImportCreatedAccount.display_name`` is ``DataClass.USER_NOTE``, but the
+        ``ImportCreatedAccount.account_name`` is ``DataClass.USER_NOTE``, but the
         batch path builds a bare ``dict`` rather than the typed payload, so
         ``render_or_json`` cannot derive the tier from annotations and whatever
         ``batch_sensitivity`` says stands. A clean batch whose only notable
@@ -2416,7 +2416,7 @@ class TestImportFilesConfirmFlow:
         mocker: Any,
         tmp_path: Path,
     ) -> None:
-        """``accounts set --display-name`` takes a value, so the hint must show one.
+        """``accounts set --account-name`` takes a value, so the hint must show one.
 
         The option is declared ``str | None`` on ``accounts set``, so the
         advertised form ending at the flag exits with a missing-option-value
@@ -2432,9 +2432,9 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(csv_file), "--confirm"])
 
         hint = next(
-            line for line in result.output.splitlines() if "--display-name" in line
+            line for line in result.output.splitlines() if "--account-name" in line
         )
-        assert "--display-name <name>" in hint
+        assert "--account-name <name>" in hint
 
     def test_the_merge_hint_names_the_recovery_for_a_pair_no_signal_finds(
         self,
@@ -4685,7 +4685,7 @@ class TestImportConfirmCommand:
         assert as_json.exit_code == 0
         payload = json.loads(as_json.stdout)
         assert payload["data"]["accounts_created"] == [
-            {"account_id": "acct00000001", "display_name": "WF Checking"}
+            {"account_id": "acct00000001", "account_name": "WF Checking"}
         ]
 
     def test_confirm_with_mapping_loads(
@@ -4749,7 +4749,7 @@ class TestImportConfirmCommand:
             account_bindings={"settled key": "acct existing", "minted card": "new"},
             account_metadata={
                 "minted card": {
-                    "display_name": "Owner's Card",
+                    "account_name": "Owner's Card",
                     "last_four": "1212",
                 }
             },
@@ -4776,7 +4776,7 @@ class TestImportConfirmCommand:
             }
             assert call_kwargs["account_metadata"] == {
                 "minted card": {
-                    "display_name": "Owner's Card",
+                    "account_name": "Owner's Card",
                     "last_four": "1212",
                 }
             }
@@ -5468,7 +5468,7 @@ class TestImportConfirmCommand:
                 "--account-binding",
                 "wf-checking=new",
                 "--account-meta",
-                "wf-checking:display_name=WF Checking",
+                "wf-checking:account_name=WF Checking",
                 "--account-meta",
                 "wf-checking:last_four=1212",
             ],
@@ -5477,7 +5477,7 @@ class TestImportConfirmCommand:
         assert result.exit_code == 0
         call_kwargs = mock_import_file.call_args.kwargs
         assert call_kwargs["account_metadata"] == {
-            "wf-checking": {"display_name": "WF Checking", "last_four": "1212"}
+            "wf-checking": {"account_name": "WF Checking", "last_four": "1212"}
         }
 
     def test_account_meta_invalid_format_exits(
@@ -5640,7 +5640,7 @@ class TestImportConfirmCommand:
                 "--account-binding",
                 "minted=new",
                 "--account-meta",
-                "minted:display_name=Travel Card",
+                "minted:account_name=Travel Card",
                 "--account-meta",
                 "minted:last_four=1212",
                 "--account",
@@ -5680,7 +5680,7 @@ class TestImportConfirmCommand:
         assert {
             tokens[i + 1] for i, arg in enumerate(tokens) if arg == "--account-meta"
         } == {
-            "minted:display_name=Travel Card",
+            "minted:account_name=Travel Card",
             "minted:last_four=1212",
         }
         assert "human_sign_confirmation" not in command

@@ -244,7 +244,7 @@ def test_an_unknown_metadata_key_is_not_echoed_in_full(db: Any, tmp_path: Path) 
             refresh=False,
             confirm=True,
             account_bindings={"@0": "new"},
-            account_metadata={MISTYPED_ACCTID: {"display_name": "X"}},
+            account_metadata={MISTYPED_ACCTID: {"account_name": "X"}},
         )
 
     message = _refusal_message(raised.value)
@@ -274,8 +274,8 @@ def test_a_duplicated_metadata_referent_is_not_echoed_in_full(
             confirm=True,
             account_bindings={"@0": "new"},
             account_metadata={
-                "@0": {"display_name": "A"},
-                ACCTID: {"display_name": "B"},
+                "@0": {"account_name": "A"},
+                ACCTID: {"account_name": "B"},
             },
         )
     # The refusal has to be the duplicate-referent one, not unknown-key: if the
@@ -332,7 +332,7 @@ def test_a_minted_accounts_name_drops_every_account_number_shape(
 
     created = result.accounts_created
     assert len(created) == 1, created
-    assert created[0].display_name == expected
+    assert created[0].account_name == expected
 
 
 def test_unknown_account_metadata_key_does_not_list_the_real_keys(
@@ -355,7 +355,7 @@ def test_unknown_account_metadata_key_does_not_list_the_real_keys(
             new_account=f"Checking {ACCTID}",
             confirm=True,
             auto_accept=True,
-            account_metadata={"mistyped-key": {"display_name": "Joint"}},
+            account_metadata={"mistyped-key": {"account_name": "Joint"}},
         )
 
     message, _code, _hint, _details = per_file_failure(raised.value)

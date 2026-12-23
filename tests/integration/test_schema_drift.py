@@ -59,12 +59,12 @@ def test_boot_check_runs_self_heal_under_real_sqlmesh(
     assert result.core_tables_rebuilt, "transforms must run to materialize core.*"
 
     # Simulate live-view drift by replacing the SQLMesh-managed view with
-    # one that omits display_name. The underlying physical snapshot is
+    # one that omits account_name. The underlying physical snapshot is
     # untouched, but the view's frozen column list now diverges from
     # EXPECTED_CORE_COLUMNS.
     db.execute(
         "CREATE OR REPLACE TABLE core._dim_accounts_drift AS "
-        "SELECT * EXCLUDE (display_name) FROM core.dim_accounts"
+        "SELECT * EXCLUDE (account_name) FROM core.dim_accounts"
     )
     db.execute("DROP VIEW core.dim_accounts")
     db.execute(

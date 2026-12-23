@@ -584,7 +584,7 @@ async def test_accounts_coarse_raw_errors_are_canonical_and_sanitized(
         db.execute(
             """
             UPDATE core.dim_accounts
-            SET display_name = 'Savings'
+            SET account_name = 'Savings'
             WHERE account_id IN ('ACC001', 'ACC002')
             """
         )
@@ -985,7 +985,7 @@ async def test_investment_and_transaction_raw_errors_are_sanitized(
         db.execute(
             """
             UPDATE core.dim_accounts
-            SET display_name = 'Shared Account'
+            SET account_name = 'Shared Account'
             WHERE account_id IN ('ACC001', 'ACC002')
             """
         )

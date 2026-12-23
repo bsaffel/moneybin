@@ -46,7 +46,7 @@ from moneybin.services.account_links_service import (
     AccountLinksService,
 )
 from moneybin.services.account_resolution_types import UNNAMED_ACCOUNT_LABEL
-from moneybin.services.account_resolver import fetch_display_name
+from moneybin.services.account_resolver import fetch_account_name
 from moneybin.services.account_service import AccountService
 from moneybin.services.identity_confirmation import identity_confirm_message
 from moneybin.services.ledger_overlap import LedgerOverlap
@@ -118,7 +118,7 @@ def links_pending(
                     f"Provisional Account [{group.provisional_account_id}]"
                     if wide
                     else "Provisional account",
-                    group.provisional_display_name or UNNAMED_ACCOUNT_LABEL,
+                    group.provisional_account_name or UNNAMED_ACCOUNT_LABEL,
                 ),
                 ("Transactions affected", f"{group.transactions:,} transactions move"),
                 ("Candidates", str(len(group.candidates))),
@@ -139,7 +139,7 @@ def links_pending(
                 ],
                 [
                     (
-                        c.candidate_display_name or "-",
+                        c.candidate_account_name or "-",
                         c.signal,
                         overlap_cell(c.overlap),
                         c.decision_id[:12],
@@ -249,7 +249,7 @@ def links_set(
             with get_database(read_only=True) as db:
                 target_account_id = AccountService(db).resolve_account(into)
                 target_name = (
-                    fetch_display_name(db, target_account_id) or UNNAMED_ACCOUNT_LABEL
+                    fetch_account_name(db, target_account_id) or UNNAMED_ACCOUNT_LABEL
                 )
         approved: _ApprovedMerge | None = None
         if target_account_id is not None and not yes:
@@ -708,8 +708,8 @@ def links_history(
         the two cannot render as two spellings in one table.
         """
         return (
-            f"{d.provisional_display_name or UNNAMED_ACCOUNT_LABEL} → "
-            f"{d.candidate_display_name or UNNAMED_ACCOUNT_LABEL}"
+            f"{d.provisional_account_name or UNNAMED_ACCOUNT_LABEL} → "
+            f"{d.candidate_account_name or UNNAMED_ACCOUNT_LABEL}"
         )
 
     # `merged` holds two resolved names and the arrow between them, which

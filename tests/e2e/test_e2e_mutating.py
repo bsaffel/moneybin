@@ -893,10 +893,10 @@ class TestAccountsEntityOps:
 
     _ACCOUNT = _OFX_ACCOUNT_ID
 
-    def test_accounts_set_display_name_persists(
+    def test_accounts_set_account_name_persists(
         self, _accounts_with_data_template: Path, tmp_path: Path
     ) -> None:
-        """`accounts set --display-name` writes; no traceback."""
+        """`accounts set --account-name` writes; no traceback."""
         env = make_workflow_env_fast(
             tmp_path, "acct-rename", _accounts_with_data_template
         )
@@ -905,7 +905,7 @@ class TestAccountsEntityOps:
             "accounts",
             "set",
             account_id,
-            "--display-name",
+            "--account-name",
             "My Test Account",
             env=env,
         )

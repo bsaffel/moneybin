@@ -45,7 +45,7 @@ def _terminal(
 
 def _make_account(
     account_id: str = "acct_a",
-    display_name: str = "Chase Checking",
+    account_name: str = "Chase Checking",
     institution_name: str = "Chase",
     account_type: str = "CHECKING",
     account_subtype: str | None = "checking",
@@ -58,7 +58,7 @@ def _make_account(
 ) -> dict[str, object]:
     return {
         "account_id": account_id,
-        "display_name": display_name,
+        "account_name": account_name,
         "institution_name": institution_name,
         "account_type": account_type,
         "account_subtype": account_subtype,
@@ -94,7 +94,7 @@ def test_resolve_keeps_confidence_atomic_in_a_narrow_terminal(
         matches=[
             AccountResolutionItem(
                 account_id="account_identifier_that_is_intentionally_long",
-                display_name="Everyday checking account with a long name",
+                account_name="Everyday checking account with a long name",
                 account_subtype="checking",
                 institution_name="Example financial institution",
                 confidence=0.987,
@@ -127,7 +127,7 @@ def _as_account_summary(d: dict[str, object]) -> AccountSummary:
     credit = d.get("credit_limit")
     return AccountSummary(
         account_id=str(d["account_id"]),
-        display_name=d.get("display_name"),  # type: ignore[arg-type]
+        account_name=d.get("account_name"),  # type: ignore[arg-type]
         institution_name=d.get("institution_name"),  # type: ignore[arg-type]
         account_type=str(d["account_type"]),
         account_subtype=d.get("account_subtype"),  # type: ignore[arg-type]
@@ -324,7 +324,7 @@ class TestAccountsHumanPresentation:
         mock_get_db.return_value = MagicMock()
         mock_svc_cls.return_value.get_account.return_value = AccountDetail(
             account_id="acct_a",
-            display_name="Everyday Checking",
+            account_name="Everyday Checking",
             institution_name="Example Bank",
             official_name=None,
             account_type="depository",
@@ -365,7 +365,7 @@ class TestAccountsHumanPresentation:
             matches=[
                 AccountResolutionItem(
                     account_id="acct_a",
-                    display_name="Everyday Checking",
+                    account_name="Everyday Checking",
                     account_subtype="checking",
                     institution_name="Example Bank",
                     confidence=0.987,
@@ -383,7 +383,7 @@ class TestAccountsHumanPresentation:
     @pytest.mark.unit
     @patch("moneybin.cli.commands.accounts.get_database")
     @patch("moneybin.cli.commands.accounts.AccountService")
-    def test_list_distinguishes_two_accounts_sharing_a_display_name(
+    def test_list_distinguishes_two_accounts_sharing_a_account_name(
         self,
         mock_svc_cls: MagicMock,
         mock_get_db: MagicMock,
@@ -489,7 +489,7 @@ class TestAccountsGet:
         svc = mock_svc_cls.return_value
         svc.get_account.return_value = AccountDetail(
             account_id="acct_a",
-            display_name="Chase Checking",
+            account_name="Chase Checking",
             official_name=None,
             institution_name="Chase",
             account_type="CHECKING",
@@ -547,7 +547,7 @@ class TestAccountsSetBehavioralFlags:
     @pytest.mark.unit
     @patch("moneybin.cli.commands.accounts.get_database")
     @patch("moneybin.cli.commands.accounts.update_account_settings")
-    def test_set_display_name_writes(
+    def test_set_account_name_writes(
         self,
         mock_svc_cls: MagicMock,
         mock_get_db: MagicMock,
@@ -556,15 +556,15 @@ class TestAccountsSetBehavioralFlags:
         mock_get_db.return_value = MagicMock()
         mock_service = mock_svc_cls
         mock_service.return_value = (
-            MagicMock(display_name="Checking"),
+            MagicMock(account_name="Checking"),
             [],
         )
         result = runner.invoke(
-            app, ["accounts", "set", "acct_a", "--display-name", "Checking"]
+            app, ["accounts", "set", "acct_a", "--account-name", "Checking"]
         )
         assert result.exit_code == 0, result.stderr
         kwargs = mock_service.call_args.kwargs
-        assert kwargs["display_name"] == "Checking"
+        assert kwargs["account_name"] == "Checking"
 
     @pytest.mark.unit
     @patch("moneybin.cli.commands.accounts.get_database")
@@ -711,7 +711,7 @@ class TestAccountsSet:
         assert "refresh --step transform" not in result.output
 
     @pytest.mark.unit
-    def test_set_display_name_alone_has_no_rebuild_warning(
+    def test_set_account_name_alone_has_no_rebuild_warning(
         self, runner: CliRunner
     ) -> None:
         """A field the report pipeline never reads gets no rebuild disclosure."""
@@ -723,11 +723,11 @@ class TestAccountsSet:
         ):
             mock_service = mock_service_class
             mock_service.return_value = (
-                MagicMock(display_name="Checking"),
+                MagicMock(account_name="Checking"),
                 [],
             )
             result = runner.invoke(
-                app, ["accounts", "set", "acct_a", "--display-name", "Checking"]
+                app, ["accounts", "set", "acct_a", "--account-name", "Checking"]
             )
 
         assert result.exit_code == 0, result.output
@@ -905,7 +905,7 @@ class TestAccountsSet:
         ):
             mock_service = mock_service_class.return_value
             result = runner.invoke(
-                app, ["accounts", "set", "acct_a", "--display-name", "Checking"]
+                app, ["accounts", "set", "acct_a", "--account-name", "Checking"]
             )
 
         assert result.exit_code == 0, result.output
@@ -1193,14 +1193,14 @@ class TestAccountsResolve:
         mock_get_db: MagicMock,
         runner: CliRunner,
     ) -> None:
-        """Text mode prints account_id and display_name for each match."""
+        """Text mode prints account_id and account_name for each match."""
         mock_get_db.return_value = MagicMock()
         svc = mock_svc_cls.return_value
         svc.resolve.return_value = AccountResolvePayload(
             matches=[
                 AccountResolutionItem(
                     account_id="a1",
-                    display_name="Chase Checking",
+                    account_name="Chase Checking",
                     account_subtype="checking",
                     institution_name="Chase",
                     confidence=1.0,
@@ -1228,7 +1228,7 @@ class TestAccountsResolve:
             matches=[
                 AccountResolutionItem(
                     account_id="a1",
-                    display_name="Chase Checking",
+                    account_name="Chase Checking",
                     account_subtype="checking",
                     institution_name="Chase",
                     confidence=1.0,
@@ -1240,7 +1240,7 @@ class TestAccountsResolve:
         )
         assert result.exit_code == 0, result.stderr
         payload = json.loads(result.stdout)
-        # AccountResolvePayload's highest class is USER_NOTE (display_name) → MEDIUM;
+        # AccountResolvePayload's highest class is USER_NOTE (account_name) → MEDIUM;
         # account_id is RECORD_ID (spec D6). render_or_json stamps the derived tier.
         assert payload["summary"]["sensitivity"] == "medium"
         # data is {"matches": [...]} from AccountResolvePayload serialization

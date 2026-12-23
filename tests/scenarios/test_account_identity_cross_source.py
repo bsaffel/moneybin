@@ -450,7 +450,7 @@ def test_reissued_card_surfaces_a_reissue_candidate_through_real_import() -> Non
 
 @pytest.mark.scenarios
 @pytest.mark.slow
-def test_tabular_display_name_lands_as_the_canonical_registry_slug() -> None:
+def test_tabular_account_name_lands_as_the_canonical_registry_slug() -> None:
     """A sheet's hand-written institution must reach the dim as the registry slug.
 
     `institution_slug` is the column account matching compares, and OFX fills it
@@ -614,7 +614,7 @@ def test_accepting_a_link_rematches_without_a_second_manual_step() -> None:
         # 4) The precondition the incident ran into: two accounts, both ledgers
         #    intact, and the matcher blind to the pair rather than declining it.
         accounts = db.execute(
-            "SELECT account_id, display_name, institution_slug, last_four "
+            "SELECT account_id, account_name, institution_slug, last_four "
             "FROM core.dim_accounts ORDER BY account_id"
         ).fetchall()
         assert len(accounts) == 2, accounts

@@ -51,7 +51,7 @@ def dynamic_db(reports_db: Database) -> Database:
     reports_db.execute(
         """
         INSERT INTO core.dim_accounts
-            (account_id, routing_number, institution_name, display_name)
+            (account_id, routing_number, institution_name, account_name)
         VALUES ('acct_11112222', '021000021', 'Test Bank', 'Checking'),
                ('acct_99998888', '026009593', 'Other Bank', 'Savings')
         """
@@ -549,7 +549,7 @@ def test_a_failed_describe_logs_no_query_text(
                 dynamic_db,
                 query_sql=(
                     "SELECT account_id FROM core.dim_accounts "  # noqa: S608  # `_MERCHANT` is a test constant; the query is meant to fail
-                    f"WHERE display_name = '{_MERCHANT}' "
+                    f"WHERE account_name = '{_MERCHANT}' "
                     "AND date_part($n, CURRENT_DATE) = 1"
                 ),
                 params=(_param("n", int),),
@@ -724,7 +724,7 @@ def test_fingerprint_moves_when_an_upstream_column_is_reclassified(
     reclassified = dict(CLASSIFICATION)
     reclassified[("core", "dim_accounts")] = {
         **CLASSIFICATION[("core", "dim_accounts")],
-        "display_name": DataClass.ROUTING_NUMBER,
+        "account_name": DataClass.ROUTING_NUMBER,
     }
     monkeypatch.setattr("moneybin.privacy.sql_lineage.CLASSIFICATION", reclassified)
 
@@ -1020,7 +1020,7 @@ def test_spec_from_row_serves_normally_when_drift_leaves_the_map_unchanged(
     reclassified = dict(CLASSIFICATION)
     reclassified[("core", "dim_accounts")] = {
         **CLASSIFICATION[("core", "dim_accounts")],
-        "display_name": DataClass.MERCHANT_NAME,
+        "account_name": DataClass.MERCHANT_NAME,
     }
     monkeypatch.setattr("moneybin.privacy.sql_lineage.CLASSIFICATION", reclassified)
 
@@ -1412,7 +1412,7 @@ def test_spec_from_row_re_resolves_stored_parameter_classes(
     row = _saved(
         dynamic_db,
         query_sql=(
-            "SELECT account_id FROM core.dim_accounts WHERE display_name = $who"
+            "SELECT account_id FROM core.dim_accounts WHERE account_name = $who"
         ),
         params=[{"name": "who", "annotation": "str"}],
     )
@@ -1424,7 +1424,7 @@ def test_spec_from_row_re_resolves_stored_parameter_classes(
     reclassified = dict(CLASSIFICATION)
     reclassified[("core", "dim_accounts")] = {
         **CLASSIFICATION[("core", "dim_accounts")],
-        "display_name": DataClass.ROUTING_NUMBER,
+        "account_name": DataClass.ROUTING_NUMBER,
     }
     monkeypatch.setattr("moneybin.privacy.sql_lineage.CLASSIFICATION", reclassified)
 

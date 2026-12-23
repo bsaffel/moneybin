@@ -621,7 +621,7 @@ class InboxService:
             **(
                 {
                     "accounts_created": [
-                        {"account_id": a.account_id, "display_name": a.display_name}
+                        {"account_id": a.account_id, "account_name": a.account_name}
                         for a in import_result.accounts_created
                     ]
                 }

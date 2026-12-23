@@ -859,7 +859,7 @@ def test_balance_drift_resolved_filter_excludes_unrelated_held_scope(
     load(model_db, data)
     _bind(model_db, canonical_id="selected")
     _bind(model_db, "held", "unrelated")
-    model_db.execute("""UPDATE core.dim_accounts SET display_name = 'Selected account'
+    model_db.execute("""UPDATE core.dim_accounts SET account_name = 'Selected account'
         WHERE account_id = 'selected'""")
     model_db.execute("""INSERT INTO app.balance_assertions
         (account_id, assertion_date, balance)

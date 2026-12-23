@@ -410,7 +410,7 @@ def test_inbox_drain_json_pending_is_medium_sensitivity(
                         "candidates": [
                             {
                                 "account_id": "9f8e7d6c5b4a",
-                                "display_name": "Wells Fargo Checking ••3030",
+                                "account_name": "Wells Fargo Checking ••3030",
                             }
                         ],
                     }
@@ -431,7 +431,7 @@ def test_inbox_drain_json_minted_account_is_medium_sensitivity(
 ) -> None:
     """A minted account is medium even when nothing is pending.
 
-    ``accounts_created[].display_name`` is the source's own label for an account
+    ``accounts_created[].account_name`` is the source's own label for an account
     the drain just minted (USER_NOTE/medium), and a clean drain that mints is
     the common first-import case — no pending entry to raise the tier on its
     behalf. The tier cannot be derived here either: the branch builds its
@@ -444,7 +444,7 @@ def test_inbox_drain_json_minted_account_is_medium_sensitivity(
                 "filename": "march.ofx",
                 "transactions": 47,
                 "accounts_created": [
-                    {"account_id": "9f8e7d6c5b4a", "display_name": "Chase Checking"}
+                    {"account_id": "9f8e7d6c5b4a", "account_name": "Chase Checking"}
                 ],
             }
         ],
@@ -475,7 +475,7 @@ def test_inbox_drain_names_accounts_it_minted(
                 "filename": "chase-checking/march.ofx",
                 "transactions": 47,
                 "accounts_created": [
-                    {"account_id": "9f8e7d6c5b4a", "display_name": "Chase Checking"}
+                    {"account_id": "9f8e7d6c5b4a", "account_name": "Chase Checking"}
                 ],
             }
         ],
@@ -847,7 +847,7 @@ def test_inbox_drain_renders_candidate_ledger_overlap(
                         "candidates": [
                             {
                                 "account_id": "acct_existing01",
-                                "display_name": "Checking",
+                                "account_name": "Checking",
                                 "signal": "institution_last4",
                                 "overlap_matched": 2,
                                 "overlap_comparable": 2,

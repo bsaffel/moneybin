@@ -95,7 +95,7 @@ def categorize_pending(
     from moneybin.privacy.payloads.categorize import CatPendingPayload, PendingTxnRow
     from moneybin.protocol.envelope import build_envelope
     from moneybin.services.account_resolution_types import UNNAMED_ACCOUNT_LABEL
-    from moneybin.services.account_resolver import fetch_display_names
+    from moneybin.services.account_resolver import fetch_account_names
     from moneybin.services.account_service import AccountService
     from moneybin.services.categorization import CategorizationService
 
@@ -151,7 +151,7 @@ def categorize_pending(
                     transaction_id: str(attempt["decision_id"])
                     for transaction_id, attempt in attempts.items()
                 }
-            names = fetch_display_names(
+            names = fetch_account_names(
                 db,
                 (
                     *(str(row["account_id"]) for row in records or []),

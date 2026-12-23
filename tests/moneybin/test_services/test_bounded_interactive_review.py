@@ -264,8 +264,8 @@ def test_bounded_identity_preserves_legacy_order_and_anchor_guards(
             status="rejected",
             decided_by="user",
             actor="test",
-            provisional_display_name="Synthetic provisional",
-            candidate_display_name="Synthetic candidate",
+            provisional_account_name="Synthetic provisional",
+            candidate_account_name="Synthetic candidate",
         )
     else:
         repo.update_status(

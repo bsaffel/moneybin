@@ -2,7 +2,7 @@
 
 Owns account entity operations (list, get, set, resolve) and per-account
 workflows (balance, links) per moneybin-cli.md v2 + account-management.md.
-`set` is the single partial-update entry point — display_name,
+`set` is the single partial-update entry point — account_name,
 include_in_net_worth, and is_archived fold in via flags (see
 `accounts set --help`). Investment holdings live under the top-level
 `investments` group (see `cli/commands/investments.py`), not here.
@@ -88,7 +88,7 @@ _LIST_COLUMNS: list[tuple[str, Callable[[AccountSummary], object]]] = [
     (
         "account",
         lambda a: (
-            a.display_name if is_a_name(a.display_name) else UNNAMED_ACCOUNT_LABEL
+            a.account_name if is_a_name(a.account_name) else UNNAMED_ACCOUNT_LABEL
         ),
     ),
     ("handle", lambda a: a.handle),
@@ -236,7 +236,7 @@ def accounts_get(
         )
         return
     pairs = [
-        ("Name", record.display_name or UNNAMED_ACCOUNT_LABEL),
+        ("Name", record.account_name or UNNAMED_ACCOUNT_LABEL),
         ("Handle", record.handle or "-"),
         ("Account ID", record.account_id),
         ("Institution", record.institution_name or "-"),
@@ -329,9 +329,9 @@ def accounts_set(
     credit_limit: str | None = typer.Option(
         None, "--credit-limit", help="Credit limit (for credit cards / lines)"
     ),
-    display_name: str | None = typer.Option(
+    account_name: str | None = typer.Option(
         None,
-        "--display-name",
+        "--account-name",
         help="Rename the account; its old name still finds it",
     ),
     default_cost_basis_method: str | None = typer.Option(
@@ -387,7 +387,7 @@ def accounts_set(
     rejected before any write. --investment-source-type picks which
     investment history feeds the account's ledger when it has both recorded
     and synced trades; the other history is kept, not deleted.
-    Behavioral: --display-name, --include/--exclude, --archive/--unarchive.
+    Behavioral: --account-name, --include/--exclude, --archive/--unarchive.
     --archive/--unarchive and --include/--exclude are independent flags with
     different jobs. --archive today excludes the account from net worth
     entirely, history included — the archive date is recorded so a future
@@ -410,7 +410,7 @@ def accounts_set(
     _add("account_type", account_type, clear_type)
     _add("holder_category", holder_category, clear_holder_category)
     _add("currency_code", currency, clear_currency)
-    _add("display_name", display_name, False)
+    _add("account_name", account_name, False)
     _add(
         "default_cost_basis_method",
         default_cost_basis_method,
@@ -501,7 +501,7 @@ def accounts_set(
                 else None
             )
     summary_pairs = [
-        ("Account", settings.display_name or UNNAMED_ACCOUNT_LABEL),
+        ("Account", settings.account_name or UNNAMED_ACCOUNT_LABEL),
         ("Updated fields", ", ".join(sorted(diff))),
     ]
     if "investment_source_type" in diff:
@@ -521,7 +521,7 @@ def accounts_set(
 
 
 _RESOLVE_COLUMNS: list[tuple[str, Callable[[AccountResolutionItem], object]]] = [
-    ("account", lambda m: m.display_name or UNNAMED_ACCOUNT_LABEL),
+    ("account", lambda m: m.account_name or UNNAMED_ACCOUNT_LABEL),
     ("handle", lambda m: m.handle),
     ("subtype", lambda m: m.account_subtype),
     ("institution", lambda m: m.institution_name),
@@ -550,7 +550,7 @@ def accounts_resolve(
 ) -> None:
     """Search accounts by free text and rank the candidates.
 
-    Fuzzy-matches against display_name, account_subtype, and institution_name.
+    Fuzzy-matches against account_name, account_subtype, and institution_name.
     Commands that take an account need its exact name, handle or id; use this
     when you only remember roughly what it is called. ``--wide`` adds the
     account_id.

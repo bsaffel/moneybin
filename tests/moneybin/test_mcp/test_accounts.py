@@ -55,7 +55,7 @@ def no_restate(mocker: MockerFixture) -> MagicMock:
 
 def _seed_named_account(
     account_id: str,
-    display_name: str | None,
+    account_name: str | None,
     account_subtype: str | None = None,
     institution_name: str = "Test Bank",
     account_type: str = "CHECKING",
@@ -65,8 +65,8 @@ def _seed_named_account(
 
     Opens and closes its own write connection so the caller doesn't hold an
     open connection when the MCP tool runs.  The mcp_db template inserts
-    ACC001/ACC002 with display_name=NULL, so resolve tests need to seed their
-    own rows to exercise display_name and institution_name matches.
+    ACC001/ACC002 with account_name=NULL, so resolve tests need to seed their
+    own rows to exercise account_name and institution_name matches.
     """
     with get_database(read_only=False) as db:
         db.execute(
@@ -74,7 +74,7 @@ def _seed_named_account(
             INSERT INTO core.dim_accounts (
                 account_id, routing_number, account_type, institution_name,
                 institution_fid, source_type, source_file, extracted_at,
-                loaded_at, updated_at, display_name, account_subtype, archived
+                loaded_at, updated_at, account_name, account_subtype, archived
             ) VALUES (?, NULL, ?, ?, NULL, 'ofx', 'test.qfx',
                       '2025-01-01', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?, ?)
             """,
@@ -82,7 +82,7 @@ def _seed_named_account(
                 account_id,
                 account_type,
                 institution_name,
-                display_name,
+                account_name,
                 account_subtype,
                 archived,
             ],
@@ -116,7 +116,7 @@ def _seed_archived_balance_data() -> None:
     """Insert one archived account with observations and an assertion."""
     _seed_named_account(
         "ARCHIVED_BALANCE",
-        display_name="Old Checking",
+        account_name="Old Checking",
         account_type="CHECKING",
         archived=True,
     )
@@ -187,7 +187,7 @@ def _prepend_balance_view(
             )
         return
 
-    _seed_named_account("000_PREPENDED", display_name="New")
+    _seed_named_account("000_PREPENDED", account_name="New")
     with get_database(read_only=False) as db:
         db.execute(
             """
@@ -217,7 +217,7 @@ class TestStandardCoarseAccountReads:
     ) -> None:
         with get_database(read_only=False) as db:
             db.execute(
-                "UPDATE core.dim_accounts SET display_name = ? WHERE account_id = ?",
+                "UPDATE core.dim_accounts SET account_name = ? WHERE account_id = ?",
                 ["Checking", "ACC001"],
             )
 
@@ -242,7 +242,7 @@ class TestStandardCoarseAccountReads:
             db.execute(
                 """
                 UPDATE core.dim_accounts
-                SET display_name = ?, currency_code = ?
+                SET account_name = ?, currency_code = ?
                 WHERE account_id = ?
                 """,
                 ["Checking", "EUR", "ACC001"],
@@ -262,7 +262,7 @@ class TestStandardCoarseAccountReads:
             db.execute(
                 """
                 UPDATE core.dim_accounts
-                SET display_name = ?, currency_code = NULL
+                SET account_name = ?, currency_code = NULL
                 WHERE account_id = ?
                 """,
                 ["Checking", "ACC001"],
@@ -281,7 +281,7 @@ class TestStandardCoarseAccountReads:
         for account_id in savings_ids:
             _seed_named_account(
                 account_id,
-                display_name="Savings",
+                account_name="Savings",
                 account_type="SAVINGS",
             )
 
@@ -335,7 +335,7 @@ class TestStandardCoarseAccountReads:
         assert first.next_cursor is not None
         first_id = first.data.rows[0].account_id
 
-        _seed_named_account("000_PREPENDED", display_name="New")
+        _seed_named_account("000_PREPENDED", account_name="New")
         with get_database(read_only=False) as db:
             db.execute(
                 "DELETE FROM core.dim_accounts WHERE account_id = ?",
@@ -376,7 +376,7 @@ class TestStandardCoarseAccountReads:
     @pytest.mark.unit
     async def test_account_resolve_ranks_exact_stable_ties(self, mcp_db: Path) -> None:
         for account_id in ("tie_c", "tie_a", "tie_b"):
-            _seed_named_account(account_id, display_name="zzzz")
+            _seed_named_account(account_id, account_name="zzzz")
 
         response = await accounts_coarse(
             view="resolve",
@@ -397,9 +397,9 @@ class TestStandardCoarseAccountReads:
     async def test_account_resolve_ranks_by_confidence_then_account_id(
         self, mcp_db: Path
     ) -> None:
-        _seed_named_account("zzz_exact", display_name="alpha")
-        _seed_named_account("aaa_partial", display_name="alpha!")
-        _seed_named_account("bbb_partial", display_name="alpha!!")
+        _seed_named_account("zzz_exact", account_name="alpha")
+        _seed_named_account("aaa_partial", account_name="alpha!")
+        _seed_named_account("bbb_partial", account_name="alpha!!")
 
         response = await accounts_coarse(
             view="resolve",
@@ -423,7 +423,7 @@ class TestStandardCoarseAccountReads:
         self, mcp_db: Path
     ) -> None:
         for account_id in ("tie_c", "tie_a", "tie_b"):
-            _seed_named_account(account_id, display_name="zzzz")
+            _seed_named_account(account_id, account_name="zzzz")
 
         response = await accounts_coarse(
             view="resolve",
@@ -445,7 +445,7 @@ class TestStandardCoarseAccountReads:
     async def test_account_list_include_closed_is_strict_and_effective(
         self, mcp_db: Path
     ) -> None:
-        _seed_named_account("CLOSED_ID", display_name="Closed", archived=True)
+        _seed_named_account("CLOSED_ID", account_name="Closed", archived=True)
 
         active = await accounts_coarse(view="list")
         all_accounts = await accounts_coarse(view="list", include_closed=True)
@@ -461,7 +461,7 @@ class TestStandardCoarseAccountReads:
     async def test_account_detail_resolves_exact_archived_id_without_listing_it(
         self, mcp_db: Path
     ) -> None:
-        _seed_named_account("CLOSED_ID", display_name="Closed", archived=True)
+        _seed_named_account("CLOSED_ID", account_name="Closed", archived=True)
 
         detail = await accounts_coarse(view="detail", account="CLOSED_ID")
         active = await accounts_coarse(view="list")
@@ -918,7 +918,7 @@ class TestStandardCoarseBalanceAssertionWrite:
     ) -> None:
         with get_database(read_only=False) as db:
             db.execute(
-                "UPDATE core.dim_accounts SET display_name = ? WHERE account_id = ?",
+                "UPDATE core.dim_accounts SET account_name = ? WHERE account_id = ?",
                 ["House Checking", "ACC001"],
             )
 
@@ -1223,7 +1223,7 @@ class TestAccountsResolve:
         """The undecorated compatibility helper leaves privacy to its caller."""
         _seed_named_account(
             "a1",
-            display_name="Chase Checking",
+            account_name="Chase Checking",
             account_subtype="checking",
             institution_name="Chase",
         )
@@ -1238,7 +1238,7 @@ class TestAccountsResolve:
         assert matches[0].account_id == "a1"
         # Data shape matches AccountResolutionItem fields
         assert matches[0].confidence
-        assert matches[0].display_name
+        assert matches[0].account_name
 
     @pytest.mark.unit
     async def test_no_matches_returns_action_hint(
@@ -1287,7 +1287,7 @@ class TestAccountsResolve:
         """Top match below 0.6 confidence triggers a verify-with-user hint."""
         _seed_named_account(
             "a1",
-            display_name="XYZ Account",
+            account_name="XYZ Account",
             institution_name="XYZ Bank",
         )
         result = accounts_resolve(query="qq")
@@ -1305,7 +1305,7 @@ class TestAccountsResolve:
     async def test_limit_caps_returned_candidates(self, mcp_db: Path) -> None:
         """Limit parameter caps the number of returned candidates."""
         for i in range(4):
-            _seed_named_account(f"acct_{i}", display_name=f"Account {i}")
+            _seed_named_account(f"acct_{i}", account_name=f"Account {i}")
         result = accounts_resolve(query="account", limit=2)
         parsed = result.to_dict()
         assert len(parsed["data"]["matches"]) == 2
@@ -1319,18 +1319,18 @@ class TestAccountsSetExtended:
     """
 
     @pytest.mark.unit
-    async def test_accepts_display_name_and_include(self, mcp_db: Path) -> None:
-        """accounts_set accepts display_name and include_in_net_worth together."""
+    async def test_accepts_account_name_and_include(self, mcp_db: Path) -> None:
+        """accounts_set accepts account_name and include_in_net_worth together."""
         result = await accounts_set(
             account="ACC001",
-            display_name="My Custom Name",
+            account_name="My Custom Name",
             include_in_net_worth=False,
         )
         parsed = result.to_dict()
         # AccountSettingsPayload is CRITICAL via last_four (INSTITUTION_ACCOUNT_NUMBER);
         # account_id is RECORD_ID (spec D6).
         assert parsed["summary"]["sensitivity"] == "critical"
-        assert parsed["data"]["display_name"] == "My Custom Name"
+        assert parsed["data"]["account_name"] == "My Custom Name"
         assert parsed["data"]["include_in_net_worth"] is False
         assert parsed["data"]["archived"] is False
 
@@ -1362,8 +1362,8 @@ class TestAccountsSetExtended:
     @pytest.mark.unit
     async def test_a_name_cannot_be_cleared(self, mcp_db: Path) -> None:
         """Every account keeps exactly one name, so there is nothing to clear to."""
-        await accounts_set(account="ACC001", display_name="Initial Name")
-        result = await accounts_set(account="ACC001", clear_fields=["display_name"])
+        await accounts_set(account="ACC001", account_name="Initial Name")
+        result = await accounts_set(account="ACC001", clear_fields=["account_name"])
         assert result.to_dict()["status"] == "error"
 
     @pytest.mark.unit
@@ -1422,7 +1422,7 @@ class TestAccountsSetExtended:
             "investment_source_confirmation",
             MagicMock(return_value="Using 2 recorded trades"),
         )
-        result = await accounts_set(account="ACC001", display_name="Renamed")
+        result = await accounts_set(account="ACC001", account_name="Renamed")
         assert not result.to_dict().get("actions")
 
     @pytest.mark.unit

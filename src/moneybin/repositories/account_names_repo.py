@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 _COLUMNS = (
     "handle",
     "account_id",
-    "display_name",
+    "account_name",
     "is_current",
     "created_at",
     "replaced_at",
@@ -70,6 +70,7 @@ class AccountNamesRepo(BaseRepo):
     repository: ClassVar[str] = "account_names"
     table_ref: ClassVar[TableRef] = ACCOUNT_NAMES
     pk_columns: ClassVar[tuple[str, ...]] = ("handle",)
+    renamed_columns: ClassVar[Mapping[str, str]] = {"display_name": "account_name"}
 
     def __init__(
         self,
@@ -99,7 +100,7 @@ class AccountNamesRepo(BaseRepo):
                 "Cannot restore this account name: another account has it now.",
                 code=error_codes.RECOVERY_NO_PATH,
                 hint="Rename that account, or give this one a different name with "
-                "`moneybin accounts set --display-name`.",
+                "`moneybin accounts set --account-name`.",
             )
         super()._insert_row(row)
 
@@ -117,7 +118,7 @@ class AccountNamesRepo(BaseRepo):
                 return {}
             where = f"AND account_id IN ({', '.join('?' * len(params))})"
         rows = self._db.execute(
-            f"SELECT account_id, display_name FROM {ACCOUNT_NAMES.full_name} "  # noqa: S608  # TableRef + bound placeholders
+            f"SELECT account_id, account_name FROM {ACCOUNT_NAMES.full_name} "  # noqa: S608  # TableRef + bound placeholders
             f"WHERE is_current {where}",
             params,
         ).fetchall()
@@ -289,11 +290,11 @@ class AccountNamesRepo(BaseRepo):
                 )
         existing = rows.get(handle)
         if existing is not None:
-            if existing["is_current"] and existing["display_name"] == name:
+            if existing["is_current"] and existing["account_name"] == name:
                 return False
             self._update(
                 handle,
-                {"display_name": name, "is_current": True, "replaced_at": None},
+                {"account_name": name, "is_current": True, "replaced_at": None},
                 action="account_name.set",
                 actor=actor,
             )
@@ -301,7 +302,7 @@ class AccountNamesRepo(BaseRepo):
         self._db.execute(
             f"""
             INSERT INTO {ACCOUNT_NAMES.full_name}
-                (handle, account_id, display_name, is_current,
+                (handle, account_id, account_name, is_current,
                  created_at, replaced_at, updated_at)
             VALUES (?, ?, ?, TRUE, ?, NULL, ?)
             """,  # noqa: S608  # TableRef; values parameterized

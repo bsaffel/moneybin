@@ -585,7 +585,7 @@ class MatchingService:
         result = self._db.execute(
             f"""
             SELECT tx.source_type, tx.source_transaction_id, tx.account_id,
-                   accounts.display_name AS account_name, tx.transaction_date,
+                   accounts.account_name, tx.transaction_date,
                    tx.amount, tx.currency_code, tx.description
             FROM {INT_TRANSACTIONS_UNIONED.full_name} AS tx
             LEFT JOIN {DIM_ACCOUNTS.full_name} AS accounts

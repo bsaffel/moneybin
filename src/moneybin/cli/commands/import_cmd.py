@@ -955,7 +955,7 @@ def import_files_command(
     # failing path, so a batch carrying either is medium on this surface too —
     # otherwise the same bytes ship as `low` from the CLI and `medium` from
     # MCP, and the privacy-audit row inherits the under-declaration.
-    # `accounts_created` is here for the same reason: its `display_name` is
+    # `accounts_created` is here for the same reason: its `account_name` is
     # USER_NOTE in `ImportCreatedAccount`, but this path builds a bare dict, so
     # nothing downstream can re-derive that tier from the annotation.
     batch_sensitivity = (
@@ -1123,7 +1123,7 @@ def _batch_payload(
             **(
                 {
                     "accounts_created": [
-                        {"account_id": a.account_id, "display_name": a.display_name}
+                        {"account_id": a.account_id, "account_name": a.account_name}
                         for a in r.accounts_created
                     ]
                 }
@@ -1296,7 +1296,7 @@ def _accounts_created_payload(
 ) -> list[dict[str, str]]:
     """Project minted accounts for a JSON envelope."""
     return [
-        {"account_id": a.account_id, "display_name": a.display_name} for a in accounts
+        {"account_id": a.account_id, "account_name": a.account_name} for a in accounts
     ]
 
 
@@ -1349,7 +1349,7 @@ def echo_accounts_created(accounts: Sequence[dict[str, str]]) -> None:
     recoveries are named because they are different commands — a wrong *name* is
     a rename, a wrong *identity* is a merge — and neither is guessable.
 
-    ``typer.echo``, not ``logger.info``: a display_name is the resolved account
+    ``typer.echo``, not ``logger.info``: a account_name is the resolved account
     label ``core.dim_accounts`` stores, which a user override can turn into
     anything they typed — including the holder's name — so it must not reach the
     log pipeline.
@@ -1359,14 +1359,14 @@ def echo_accounts_created(accounts: Sequence[dict[str, str]]) -> None:
     for account in accounts:
         typer.echo(
             format_cli_attention(
-                f"Created account: {account['display_name']} ({account['account_id']})"
+                f"Created account: {account['account_name']} ({account['account_id']})"
             ),
             err=True,
         )
     typer.echo(
-        # --display-name takes a value; ending the hint at the flag prints a
+        # --account-name takes a value; ending the hint at the flag prints a
         # command that exits on a missing option value.
-        "   Rename with 'moneybin accounts set <account> --display-name <name>'; "
+        "   Rename with 'moneybin accounts set <account> --account-name <name>'; "
         "if it duplicates an account you already have, "
         "'moneybin accounts links run' proposes the merge — and if that "
         "proposes nothing, the pair shares no signal, so name it yourself with "
@@ -1491,9 +1491,9 @@ def _confirmation_envelope_data(
 def format_account_candidate(candidate: Mapping[str, object]) -> str:
     """Format one account candidate with any available ledger evidence."""
     account_id = str(candidate.get("account_id", ""))
-    display_name = str(candidate.get("display_name", ""))
+    account_name = str(candidate.get("account_name", ""))
     signal = str(candidate.get("signal", ""))
-    rendered = f"{account_id}  ({display_name}, {signal})"
+    rendered = f"{account_id}  ({account_name}, {signal})"
 
     matched = candidate.get("overlap_matched")
     comparable = candidate.get("overlap_comparable")
@@ -1586,7 +1586,7 @@ def _choose_account_bindings(
         choices = tuple(
             Choice(
                 str(candidate["account_id"]),
-                f"{candidate['display_name']} · {candidate['account_id']}",
+                f"{candidate['account_name']} · {candidate['account_id']}",
             )
             for candidate in candidates
         )
@@ -2616,7 +2616,7 @@ def import_confirm_command(
             "Metadata for a 'new' account (repeatable): "
             "--account-meta REF:field=value, where REF is the @0/@1 ref the "
             "confirmation showed (or the source key), and field is one of "
-            "display_name, account_subtype, last_four, currency_code."
+            "account_name, account_subtype, last_four, currency_code."
         ),
     ),
     save_format: bool = typer.Option(

@@ -46,7 +46,7 @@ from moneybin.privacy.payloads.balances import (
 )
 from moneybin.protocol.envelope import build_envelope
 from moneybin.services.account_resolution_types import UNNAMED_ACCOUNT_LABEL
-from moneybin.services.account_resolver import fetch_display_name, fetch_display_names
+from moneybin.services.account_resolver import fetch_account_name, fetch_account_names
 from moneybin.services.account_service import AccountService
 from moneybin.services.balance_service import (
     BalanceAssertionSnapshot,
@@ -210,7 +210,7 @@ def accounts_balance_show(
                 account_ids=[account_id] if account_id else None,
                 as_of_date=as_of_date,
             )
-            names = fetch_display_names(db, (o.account_id for o in result.observations))
+            names = fetch_account_names(db, (o.account_id for o in result.observations))
 
     envelope = build_envelope(
         data=result, display_currency=balances_display_currency(result)
@@ -252,7 +252,7 @@ def accounts_balance_history(
                 from_date=from_d,
                 to_date=to_d,
             )
-            names = fetch_display_names(db, (o.account_id for o in result.observations))
+            names = fetch_account_names(db, (o.account_id for o in result.observations))
 
     envelope = build_envelope(
         data=result, display_currency=balances_display_currency(result)
@@ -290,7 +290,7 @@ def accounts_balance_assert(
         verify = None
         with get_database(read_only=True) as db:
             account_id = AccountService(db).resolve_account(account)
-            name = fetch_display_name(db, account_id) or UNNAMED_ACCOUNT_LABEL
+            name = fetch_account_name(db, account_id) or UNNAMED_ACCOUNT_LABEL
         if not yes:
             with get_database(read_only=True) as db:
                 service = BalanceService(db)
@@ -356,7 +356,7 @@ def accounts_balance_list(
     ):
         with get_database(read_only=True) as db:
             result = BalanceService(db).list_assertions(_account_id(db, account))
-            names = fetch_display_names(db, (a.account_id for a in result.assertions))
+            names = fetch_account_names(db, (a.account_id for a in result.assertions))
     if output == OutputFormat.JSON:
         render_or_json(
             build_envelope(data=result),
@@ -414,7 +414,7 @@ def accounts_balance_assertion_delete(
         verify = None
         with get_database(read_only=True) as db:
             account_id = AccountService(db).resolve_account(account)
-            name = fetch_display_name(db, account_id) or UNNAMED_ACCOUNT_LABEL
+            name = fetch_account_name(db, account_id) or UNNAMED_ACCOUNT_LABEL
         if not yes:
             with get_database(read_only=True) as db:
                 service = BalanceService(db)
@@ -473,7 +473,7 @@ def accounts_balance_reconcile(
                 account_ids=[account_id] if account_id else None,
                 threshold=parsed_threshold,
             )
-            names = fetch_display_names(db, (o.account_id for o in result.observations))
+            names = fetch_account_names(db, (o.account_id for o in result.observations))
     if output == OutputFormat.JSON:
         render_or_json(
             build_envelope(

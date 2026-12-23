@@ -31,7 +31,7 @@ Tier derivation summary:
                                      and vendor-terms metadata)
   - ``ImportConfirmCoarsePayload`` → Tier.MEDIUM (union max; reject_reason on
                                      ImportPdfBridgeInvalidPayload = DESCRIPTION
-                                     and accounts_created[].display_name =
+                                     and accounts_created[].account_name =
                                      USER_NOTE; every other member field is LOW);
                                      confirmation_required re-surfaces build a
                                      raw dict envelope instead (see
@@ -150,7 +150,7 @@ class ImportConfirmationAccountCandidate(TypedDict, total=False):
     """
 
     account_id: Annotated[str, DataClass.RECORD_ID]
-    display_name: Annotated[str, DataClass.USER_NOTE]
+    account_name: Annotated[str, DataClass.USER_NOTE]
     signal: Annotated[str, DataClass.TXN_TYPE]
     overlap_matched: Annotated[int, DataClass.AGGREGATE]
     overlap_comparable: Annotated[int, DataClass.AGGREGATE]
@@ -166,14 +166,14 @@ class ImportCreatedAccount(TypedDict, total=False):
 
     Same two fields, and the same classes, as an existing-account candidate: a
     minted account is the account a candidate would have been, and USER_NOTE is
-    what ``core.dim_accounts.display_name`` carries everywhere else — because
-    ``display_name`` here IS that label, derived at mint time from the same seed
+    what ``core.dim_accounts.account_name`` carries everywhere else — because
+    ``account_name`` here IS that label, derived at mint time from the same seed
     registries the model joins, so this row and ``accounts`` name the account
     identically.
 
     There is no ``source_account_key`` field, because an OFX ``<ACCTID>`` can be
     an account number and the opaque ``account_id`` already names the row.
-    ``display_name`` may still be built from a file's own account column — it is
+    ``account_name`` may still be built from a file's own account column — it is
     the model's top derived rung — but only in the display-safe form the
     importer writes to ``raw.tabular_accounts.account_label``, with embedded
     account numbers masked and a label carrying no letter rejected outright as
@@ -181,7 +181,7 @@ class ImportCreatedAccount(TypedDict, total=False):
     """
 
     account_id: Annotated[str, DataClass.RECORD_ID]
-    display_name: Annotated[str, DataClass.USER_NOTE]
+    account_name: Annotated[str, DataClass.USER_NOTE]
 
 
 class ImportConfirmationAccountProposal(TypedDict, total=False):
@@ -791,7 +791,7 @@ class ImportInboxProcessedEntry(TypedDict, total=False):
     """One file the inbox drain imported successfully.
 
     Declared rather than opaque for the same reason as
-    ``ImportInboxPendingEntry``: ``accounts_created[].display_name`` is the
+    ``ImportInboxPendingEntry``: ``accounts_created[].account_name`` is the
     resolved label ``core.dim_accounts`` stores for an account it just minted
     (USER_NOTE → MEDIUM), and an opaque ``dict[str, object]`` would have handed
     the whole row one class.

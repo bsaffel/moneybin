@@ -2659,7 +2659,7 @@ class DoctorService:
                 detail=(
                     f"{len(affected)} account(s) do not have exactly one current "
                     "name. Run `moneybin refresh` to name them, or `moneybin "
-                    "accounts set <account> --display-name <name>`."
+                    "accounts set <account> --account-name <name>`."
                 ),
                 affected_ids=affected,
             )
