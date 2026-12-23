@@ -5544,6 +5544,7 @@ class ImportService:
 
         Best-effort: callers are raising the import's own error.
         """
+        # A caller's rollback discards this row; arm `log_rolled_back_failure` to redo it.
         self._note_attempt(
             source, source_type=source_type, file_sha256=file_sha256, outcome=outcome
         )
