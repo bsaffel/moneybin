@@ -72,7 +72,8 @@ features need.
   AI host, and rows stored from a PDF (`raw.pdf_seeds` and `raw.pdf_<alias>`),
   can carry an account number to the AI host because the person chose it. Those
   rows are refused until the host has a remembered PDF consent, and are
-  returned as stored after it.
+  returned as stored after it. The statement headers and lines saved with a PDF
+  layout (`app.pdf_formats`) follow the same consent, masked until it exists.
 - **Local output.** CLI output goes to the person running it. An agent with a
   shell can also run the CLI, so CLI masking would not be a boundary anyway.
 - **Data the AI host already has**, such as a file the person shared with it

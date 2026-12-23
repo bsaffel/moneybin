@@ -407,6 +407,12 @@ grant. Without it, `DESCRIBE` on a PDF table is refused, and `SHOW ALL TABLES`,
 no columns. The `reports` catalog lists a saved report that reads a PDF table the
 same way.
 
+A saved PDF layout (`app.pdf_formats`) keeps statement headers and lines in
+`layout_fingerprint` and `extraction_recipe`. An MCP `sql_query` returns those
+two columns as `*****` without the grant, leaving the rest of the row readable,
+and returns them as stored with it. A saved report over them always masks them.
+That sentence joined the consent text with redaction policy version 3.
+
 A saved report's stored definition is the person's own text and is not gated:
 its SQL and column map in `app.user_reports`, and their copies in the audit log,
 can name a PDF column.

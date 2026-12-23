@@ -129,6 +129,11 @@ def _mask_composite_identifier(value: Any, _consent: ConsentSet | None) -> Any:
     return _mask_to_constant(value)
 
 
+def _mask_pdf_statement_text(value: Any, _consent: ConsentSet | None) -> Any:
+    """PDF_STATEMENT_TEXT → constant ``"*****"`` (or ``None`` for nullable)."""
+    return _mask_to_constant(value)
+
+
 def _mask_unresolved(value: Any, _consent: ConsentSet | None) -> Any:
     """UNRESOLVED → constant ``"*****"`` (or ``None`` for nullable).
 
@@ -194,6 +199,7 @@ _TRANSFORMS: dict[DataClass, Any] = {
     DataClass.INSTITUTION_ACCOUNT_NUMBER: _mask_account_identifier,
     DataClass.ROUTING_NUMBER: _mask_routing_number,
     DataClass.COMPOSITE_IDENTIFIER: _mask_composite_identifier,
+    DataClass.PDF_STATEMENT_TEXT: _mask_pdf_statement_text,
     DataClass.UNRESOLVED: _mask_unresolved,
     # HIGH-tier — pass through in PR 2 (PR 3 adds bucketing).
     DataClass.BALANCE: _passthrough,
