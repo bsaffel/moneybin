@@ -33,6 +33,7 @@ def test_status_total_includes_real_pending_investment_proposals(
         empty,
         empty,
         investment_matching_service=InvestmentMatchingService(comparison_db),
+        account_name_reviews_service=empty,
     ).status()
     assert result.investment_matches_pending == 2
     assert result.total == 2

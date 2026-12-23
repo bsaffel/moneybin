@@ -113,7 +113,9 @@ Guide: [Categorization](guides/categorization.md).
 
 ### With your review
 
-- **Interactive review** — `moneybin review --interactive` walks matches, uncategorized transactions, and account, merchant, and security link groups, with explicit decisions, skip, and quit. -> [Interactive review](guides/cli-reference.md#interactive-review)
+- **Interactive review** — `moneybin review --interactive` walks matches, uncategorized transactions, link groups, and account names to confirm.
+    - Link groups cover accounts, merchants, and securities.
+    - Each item takes an explicit decision, skip, or quit. -> [Interactive review](guides/cli-reference.md#interactive-review)
 - **Curator-impact queue** — What still needs categorizing, ranked by `ABS(amount) × age_days`. CLI: `moneybin transactions categorize pending`; MCP: `reviews(kind="categorization", status="pending")`.
 - **LLM-assist (opt-in)** — `moneybin transactions categorize assist` starts a propose → review → commit workflow.
     - The redactor strips amounts, dates, and account identifiers before any prompt leaves the machine. Structural fields are exposed as signals.

@@ -127,7 +127,7 @@ The CLI has a few task-shaped overlaps; this section disambiguates the common on
 
 - **`transactions list`** — filtered scanning ("show me April groceries"). Supports `--account`, `--from`/`--to`, `--category`, `--uncategorized`, `--limit`. Returns raw rows; no workflow.
 - **`transactions categorize pending`** — specifically hunting uncategorized rows for a categorization pass. Supports `--sort {date,impact}`, `--min-amount`, and `--account`.
-- **`review`** — the curator queue across every pending decision: dedup/transfer matches, uncategorized rows, and account/merchant/security links. A bare `moneybin review` prints the counts; `--type` narrows to one queue and `--confirm`/`--reject` drive matches from a script.
+- **`review`** — the curator queue across every pending decision: dedup/transfer matches, uncategorized rows, account/merchant/security links, and account names to confirm. A bare `moneybin review` prints the counts; `--type` narrows to one queue and `--confirm`/`--reject` drive matches from a script.
 
 **"Refresh / transform / categorize run — which?"**
 
@@ -189,17 +189,17 @@ Commands: [`reference/cli/system.md`](../reference/cli/system.md).
 ### `review`
 
 What needs your attention, across every queue that holds a pending decision.
-A bare `moneybin review` prints the counts for all five queues: matches,
-uncategorized, account-links, merchant-links, security-links. `--type` narrows
-to one queue. `--interactive` walks pending decisions in a terminal, with
+A bare `moneybin review` prints the counts for every queue: matches,
+investment-matches, uncategorized, account-links, merchant-links,
+security-links, account-names. `--type` narrows to one queue. `--interactive` walks pending decisions in a terminal, with
 accept, reject, skip, and quit actions; `--limit` bounds the items shown.
 For scripted match decisions, use `--type matches` with `--confirm <id>`,
 `--reject <id>`, or `--confirm-all`. To reject a categorization attempt, discover
 its ID with `transactions categorize pending --pending-only`, then pass
 `--type categorize --reject <decision-id>`. To inspect the queues, use
 `transactions matches pending`, `transactions categorize pending`,
-`accounts links pending`, `merchants links pending`, or `investments securities
-links pending`. Commands: [`reference/cli/review.md`](../reference/cli/review.md).
+`accounts links pending`, `merchants links pending`, `investments securities
+links pending`, or `review --type account-names`. Commands: [`reference/cli/review.md`](../reference/cli/review.md).
 
 ## Ingestion
 
@@ -820,14 +820,16 @@ moneybin system status --output json \
 ### Interactive review
 
 Run `moneybin review --interactive --type all --limit 20` in a terminal to
-review matches, uncategorized transactions, and account, merchant, and security
-links. Bare `moneybin review` continues to show queue counts.
+review matches, uncategorized transactions, account, merchant, and security
+links, and accounts MoneyBin had to name. Bare `moneybin review` continues to show queue counts.
 
 Each item shows its evidence before offering accept, reject, skip, or quit.
 Identity groups show all candidates together; accepting requires an explicit
 candidate choice. Categorization requires an explicit active category. Account
 merges keep their impact confirmation. Security identity accepts merge and delete
-the provisional security; price-feed accepts only bind a key.
+the provisional security; price-feed accepts only bind a key. An account name
+offers keep or rename instead, and either settles it for good; `accounts set
+<account> --account-name <name>` does the same from a script.
 
 The session limit counts every displayed item, including skipped items; one
 identity group counts as one item. Changed decisions are skipped for fresh review.

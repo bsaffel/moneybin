@@ -348,6 +348,17 @@ class SourceAccount:
             object.__setattr__(self, "last_four", stripped or None)
 
 
+def first_name_for(src: SourceAccount) -> FirstName:
+    """The first name this source account gets if it becomes a new account."""
+    facts = src.name_facts
+    return first_account_name(
+        given_name=src.given_name,
+        source_label=src.source_label,
+        institution_name=facts.institution_name if facts else None,
+        category=facts.category if facts else None,
+    )
+
+
 @dataclass(frozen=True)
 class IncomingTransaction:
     """One normalized incoming row available before an account is resolved.

@@ -132,7 +132,9 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
             "Some pending files need an account identity — run `moneybin import "
             "confirm <pending-path> --accept --account-binding "
             "@N=<account|new>` (--accept ratifies the settled mapping; @N is "
-            "the proposal_ref on each data.pending[].account_proposals[] entry)"
+            "the proposal_ref on each data.pending[].account_proposals[] entry; "
+            "to name a new account, show the person its suggested_name and add "
+            "--account-meta '@N:account_name=<name>')"
             f"{subfolder_alternative}",
         )
     # Mapping confirmations only — account_confirmation entries are handled

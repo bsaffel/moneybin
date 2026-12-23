@@ -509,7 +509,7 @@ def test_alphanumeric_pdf_proposal_is_review_only_and_does_not_surface_identifie
     proposal = AccountResolver(
         db, actor="system", include_unmaterialized_candidates=True
     ).propose(src)
-    payload = proposal.to_dict(proposal_ref="@0")
+    payload = proposal.to_dict(proposal_ref="@0", suggested_name="Example Checking")
 
     assert proposal.adopted_via is None
     assert proposal.requires_confirm is True

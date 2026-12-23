@@ -19,6 +19,7 @@ from prometheus_client import REGISTRY
 
 from moneybin import error_codes
 from moneybin.database import get_database
+from moneybin.extractors.account_identity import FirstName
 from moneybin.mcp.tools import reviews as reviews_module
 from moneybin.mcp.tools.reviews import (
     _identity_binding,  # pyright: ignore[reportPrivateUsage]
@@ -425,12 +426,52 @@ def _seed_identity_merchant_transaction(
         "account_links",
         "merchant_links",
         "security_links",
+        "account_names",
     ],
 )
 async def test_review_queue_uses_one_envelope(kind: str) -> None:
     response = await reviews_coarse(kind=kind, status="pending")  # type: ignore[arg-type]
     assert response.data.kind == kind
     assert response.data.status == "pending"
+
+
+async def test_account_name_queue_is_settled_by_accounts_set() -> None:
+    """The row says which account; accounts_set with the name closes it for good."""
+    from moneybin.mcp.tools.accounts import accounts_set
+    from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
+
+    with get_database(read_only=False) as db:
+        for account_id, name in (("ACC001", "Checking"), ("ACC002", "Savings")):
+            AccountNamesRepo(db).assign_first(
+                account_id, FirstName(name, "suggested", ask=True), actor="system"
+            )
+            db.execute(
+                "UPDATE core.dim_accounts SET account_name = ? WHERE account_id = ?",
+                [name, account_id],
+            )
+            AccountNameReviewsRepo(db).open(account_id, actor="system")
+
+    first = await reviews_coarse(kind="account_names", limit=1)
+    (row,) = first.data.rows
+    assert (row.decision_id, row.status) == ("ACC001", "pending")
+    assert row.details.account_id == "ACC001"
+    assert "accounts_set(account=" in " ".join(first.actions)
+    # The action points at the field; it never repeats a name.
+    assert row.details.account_name not in " ".join(first.actions)
+    assert first.summary.total_count == 2
+
+    kept = await accounts_set(account="ACC001", account_name=row.details.account_name)
+    assert kept.error is None
+
+    # The closed row does not shift the second page.
+    second = await reviews_coarse(
+        kind="account_names", limit=1, cursor=first.next_cursor
+    )
+    assert [r.decision_id for r in second.data.rows] == ["ACC002"]
+    history = await reviews_coarse(kind="account_names", status="history")
+    assert [(r.decision_id, r.status) for r in history.data.rows] == [
+        ("ACC001", "kept")
+    ]
 
 
 async def test_categorization_queue_reports_a_pre_refresh_fact() -> None:
@@ -467,6 +508,7 @@ async def test_review_summary_returns_exact_kind_status_matrix() -> None:
             "merchant_links",
             "security_links",
             "source_categories",
+            "account_names",
         )
         for status in ("pending", "history")
     }
@@ -874,6 +916,7 @@ async def test_review_standard_registrar_renders_closed_contract() -> None:
             "merchant_links",
             "security_links",
             "source_categories",
+            "account_names",
         },
     )
     assert_literal_values(
@@ -948,6 +991,20 @@ async def test_review_standard_registrar_renders_closed_contract() -> None:
                 "record_id",
                 "timestamp_observability",
                 "txn_amount",
+                "txn_type",
+                "user_note",
+            ],
+        ),
+        (
+            "account_names",
+            "critical",
+            [
+                "aggregate",
+                "institution",
+                "institution_account_number",
+                "record_id",
+                "timestamp_observability",
+                "txn_date",
                 "txn_type",
                 "user_note",
             ],

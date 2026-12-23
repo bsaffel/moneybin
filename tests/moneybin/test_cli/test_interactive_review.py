@@ -96,7 +96,14 @@ def test_interactive_skip_counts_toward_limit() -> None:
 
 @pytest.mark.parametrize(
     "queue",
-    ["matches", "categorize", "account-links", "merchant-links", "security-links"],
+    [
+        "matches",
+        "categorize",
+        "account-links",
+        "merchant-links",
+        "security-links",
+        "account-names",
+    ],
 )
 def test_review_revalidates_before_deciding(queue: str) -> None:
     from moneybin.cli.commands.interactive_review import ReviewItem, run_review

@@ -519,6 +519,7 @@ class TestDBReadOnlyCommands:
         assert "account_links_pending" in payload
         assert "merchant_links_pending" in payload
         assert "security_links_pending" in payload
+        assert "account_names_pending" in payload
         assert "total" in payload
         assert payload["total"] == (
             payload["matches_pending"]
@@ -526,7 +527,17 @@ class TestDBReadOnlyCommands:
             + payload["account_links_pending"]
             + payload["merchant_links_pending"]
             + payload["security_links_pending"]
+            + payload["account_names_pending"]
         )
+
+    def test_review_type_account_names(self, e2e_profile: dict[str, str]) -> None:
+        """`moneybin review --type account-names` reads the queue it counts."""
+        result = run_cli(
+            "review", "--type", "account-names", "--output", "json", env=e2e_profile
+        )
+        result.assert_success()
+        payload = json.loads(result.stdout)["data"]
+        assert payload["account_names_pending"] == len(payload["accounts"])
 
     def test_review_type_account_links_status(
         self, e2e_profile: dict[str, str]

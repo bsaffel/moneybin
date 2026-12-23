@@ -1,5 +1,5 @@
 {
-  "sha256": "bded87e12bc6f76e9a012bc07e10f1e47461841d07f70564024826890486bc0e",
+  "sha256": "26d33b3e7956c319bcf1662273f3e34db0f4d44fb960eb227c6a99ae9fa9916c",
   "tool_count": 50,
   "tools": [
     {
@@ -1585,7 +1585,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Atomically consume an unchanged preview and import its file. Sign changes require human approval. Omit both approval fields for a native prompt. Without form support, show approval_request to the person. Only on explicit approval repeat the same call with confirmation_token and the matching approved_sign_convention. Never decide for them. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; name a new account with new_account, pick an existing one with account (name, handle or id), or answer any number with account_bindings={ref: account or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name an account it mints.",
+        "description": "Atomically consume an unchanged preview and import its file. Sign changes require human approval. Omit both approval fields for a native prompt. Without form support, show approval_request to the person. Only on explicit approval repeat the same call with confirmation_token and the matching approved_sign_convention. Never decide for them. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; name a new account with new_account, pick an existing one with account (name, handle or id), or answer any number with account_bindings={ref: account or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name a new account; offer the person its suggested_name.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -1697,12 +1697,12 @@
         "name": "import_confirm",
         "title": "Import Confirm"
       },
-      "description_bytes": 772,
+      "description_bytes": 803,
       "input_schema_bytes": 945,
       "name": "import_confirm",
       "other_bytes": 82,
       "output_schema_bytes": 0,
-      "total_bytes": 1939
+      "total_bytes": 1970
     },
     {
       "annotation_bytes": 91,
@@ -1718,7 +1718,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Import one or more files. When a file's account identity is unresolved it imports nothing and returns account proposals whose source_account_key is masked; answer with account_bindings={ref: account or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). A completed import runs the refresh cascade, whose match step can reverse a transfer the user already accepted: `transfers_retired` counts those, and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.",
+        "description": "Import one or more files. When a file's account identity is unresolved it imports nothing and returns account proposals whose source_account_key is masked; answer with account_bindings={ref: account or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account), and name a new one with account_metadata={ref: {\"account_name\": ...}}. A completed import runs the refresh cascade, whose match step can reverse a transfer the user already accepted: `transfers_retired` counts those, and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -1727,6 +1727,23 @@
                 {
                   "additionalProperties": {
                     "type": "string"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "account_metadata": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
                   },
                   "type": "object"
                 },
@@ -1770,12 +1787,12 @@
         "name": "import_files",
         "title": "Import Files"
       },
-      "description_bytes": 789,
-      "input_schema_bytes": 423,
+      "description_bytes": 860,
+      "input_schema_bytes": 585,
       "name": "import_files",
       "other_bytes": 78,
       "output_schema_bytes": 0,
-      "total_bytes": 1430
+      "total_bytes": 1665
     },
     {
       "annotation_bytes": 91,
@@ -2960,7 +2977,7 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "Return exact review counts or one normalized pending/history queue with deterministic cursor pagination. kind='rule_conflicts' holds categorization rules refused because an active rule already matches the same transactions under a different category; each row names the rule deciding today and the category the refused rule wanted. kind='source_categories' holds category terms imported files carry: pending terms have no mapping yet, history holds mapped and ignored terms; resolve either with taxonomy_set kind='source_category'.",
+        "description": "Return exact review counts or one normalized pending/history queue with deterministic cursor pagination. kind='rule_conflicts' holds categorization rules refused because an active rule already matches the same transactions under a different category; each row names the rule deciding today and the category the refused rule wanted. kind='source_categories' holds category terms imported files carry: pending terms have no mapping yet, history holds mapped and ignored terms; resolve either with taxonomy_set kind='source_category'. kind='account_names' holds accounts MoneyBin named itself; settle one with accounts_set account_name, new or unchanged.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -2987,7 +3004,8 @@
                 "account_links",
                 "merchant_links",
                 "security_links",
-                "source_categories"
+                "source_categories",
+                "account_names"
               ],
               "type": "string"
             },
@@ -3010,12 +3028,12 @@
         "name": "reviews",
         "title": "Reviews"
       },
-      "description_bytes": 531,
-      "input_schema_bytes": 472,
+      "description_bytes": 651,
+      "input_schema_bytes": 488,
       "name": "reviews",
       "other_bytes": 68,
       "output_schema_bytes": 0,
-      "total_bytes": 1207
+      "total_bytes": 1343
     },
     {
       "annotation_bytes": 90,
@@ -5779,5 +5797,5 @@
       "total_bytes": 599
     }
   ],
-  "total_bytes": 70992
+  "total_bytes": 71394
 }
