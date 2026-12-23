@@ -1436,7 +1436,7 @@ def _emit_key_readiness(result: "LocalKeyReadiness") -> None:
     )
 
 
-@key_app.command("setup", hidden=True)
+@key_app.command("setup")
 def sync_key_setup(
     restart: bool = typer.Option(False, "--restart"),
     output: OutputFormat = output_option,
@@ -1449,7 +1449,7 @@ def sync_key_setup(
         )
 
 
-@key_app.command("recover", hidden=True)
+@key_app.command("recover")
 def sync_key_recover(output: OutputFormat = output_option) -> None:
     """Recover the active recipient through hidden local secret entry."""
     with handle_cli_errors():
@@ -1457,7 +1457,7 @@ def sync_key_recover(output: OutputFormat = output_option) -> None:
         _emit_key_readiness(_build_sync_key_service().recover(interaction))
 
 
-@key_app.command("status", hidden=True)
+@key_app.command("status")
 def sync_key_status() -> None:
     """Show local readiness as text only, without creating an identity pin."""
     with handle_cli_errors():

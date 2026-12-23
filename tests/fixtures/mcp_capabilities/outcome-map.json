@@ -1206,20 +1206,27 @@
       "db key rotate",
       "db key export",
       "db key import",
-      "db key verify"
+      "db key verify",
+      "sync key setup",
+      "sync key recover",
+      "sync key status"
     ],
     "service_methods": [
       "moneybin.secrets.SecretStore.get_key",
       "moneybin.secrets.SecretStore.set_key",
-      "moneybin.secrets.SecretStore.delete_key"
+      "moneybin.secrets.SecretStore.delete_key",
+      "moneybin.services.sync_key_service.SyncKeyService.setup",
+      "moneybin.services.sync_key_service.SyncKeyService.recover",
+      "moneybin.services.sync_key_service.SyncKeyService.status"
     ],
     "observable_outcomes": [
-      "database or sync key material is changed or verified without entering an LLM context"
+      "database or sync key material is changed or verified without entering an LLM context",
+      "the operator can check local sync key readiness without creating an identity pin"
     ],
     "exemption": {
       "surface": "mcp",
       "category": "secret-material",
-      "reason": "Passphrases, encryption keys, and key-derivation material must never transit the LLM context."
+      "reason": "Passphrases, encryption keys, recovery secrets, and key-derivation material must never transit the LLM context. Sync key setup and recovery require a local terminal. Status checks local key custody without disclosing key material."
     }
   },
   {

@@ -1454,6 +1454,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_sync_partial_scopes": "Sync",
     "moneybin_sync_disconnect_outcomes": "Sync",
     "moneybin_sync_purge_rows_deleted": "Sync",
+    "moneybin_sync_key_outcomes": "Sync",
     "moneybin_sync_server_address_outcomes": "Sync",
     # Investments sync
     "moneybin_sync_investments_records_loaded": "Investments sync",
