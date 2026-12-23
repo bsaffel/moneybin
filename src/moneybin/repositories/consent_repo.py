@@ -22,6 +22,7 @@ from moneybin.database import has_column
 from moneybin.errors import UserError
 from moneybin.privacy.consent import ConsentMode, GrantInfo
 from moneybin.repositories.base import BaseRepo, quote_ident
+from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import AI_CONSENT_GRANTS
 
 _COLUMNS = (
@@ -71,6 +72,17 @@ class ConsentRepo(BaseRepo):
 
     table_ref = AI_CONSENT_GRANTS
     pk_columns = ("grant_id",)
+
+    def _require_admissible(self, row: dict[str, Any], event: AuditEvent) -> None:
+        """Refuse to bring an AI app's consent back: only the person grants it."""
+        super()._require_admissible(row, event)
+        if row.get("recipient_kind") == "ai_host" and row.get("revoked_at") is None:
+            raise UserError(
+                "Undo cannot restore an AI app's consent.",
+                code=error_codes.PRIVACY_CONSENT_GRANT_NOT_ALLOWED,
+                hint="The person can grant it again with `moneybin privacy grant "
+                "<category> --recipient <app>` in their own terminal.",
+            )
 
     def _fetch_row(self, grant_id: str) -> dict[str, Any] | None:
         return self._fetch_one(AI_CONSENT_GRANTS, _COLUMNS, "grant_id", grant_id)

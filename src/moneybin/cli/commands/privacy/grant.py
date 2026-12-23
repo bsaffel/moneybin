@@ -22,17 +22,20 @@ from moneybin.privacy.disclosure import (
     host_for_recipient_name,
     host_from_environment,
     known_host_names,
-    risk_statement,
+    remote_host_for_recipient_name,
 )
 from moneybin.privacy.payloads.consent import ConsentMutationPayload
 from moneybin.protocol.envelope import build_envelope
-from moneybin.services.consent_service import ConsentService
+from moneybin.services.consent_service import (
+    HOST_CATEGORIES,
+    PDF_CATEGORY,
+    SHARING_CATEGORY,
+    ConsentService,
+)
 
 from ._presentation import emit_receipt, require_confirmation
 
 logger = logging.getLogger(__name__)
-
-_HOST_CATEGORY = "smart-import-parsing"
 
 
 def _stdin_is_tty() -> bool:
@@ -47,8 +50,10 @@ def privacy_grant(
     recipient: str | None = typer.Option(
         None,
         "--recipient",
-        help="AI app that may receive PDF statement content "
-        "(claude-ai, claude-code, cursor); interactive only",
+        help="AI app to allow (claude-ai, claude-code, cursor): "
+        "smart-import-parsing covers PDF statement content, mcp-data-sharing "
+        "covers your financial data when the app connects over a network; "
+        "interactive only",
     ),
     mode: ConsentMode = typer.Option(
         ConsentMode.PERSISTENT, "--mode", help="persistent or one-time"
@@ -135,11 +140,16 @@ def _grant_recipient(
     """Remember consent for an AI host: interactive terminal only, never --yes."""
     if backend is not None:
         raise typer.BadParameter("--recipient and --backend are mutually exclusive.")
-    if category != _HOST_CATEGORY or mode != ConsentMode.PERSISTENT:
+    if category not in HOST_CATEGORIES or mode != ConsentMode.PERSISTENT:
         raise typer.BadParameter(
-            f"--recipient applies only to '{_HOST_CATEGORY}' with --mode persistent."
+            f"--recipient applies only to {', '.join(sorted(HOST_CATEGORIES))} "
+            "with --mode persistent."
         )
-    host = host_for_recipient_name(recipient)
+    host = (
+        remote_host_for_recipient_name(recipient)
+        if category == SHARING_CATEGORY
+        else host_for_recipient_name(recipient)
+    )
     if host is None:
         raise typer.BadParameter(
             f"Unknown recipient {recipient!r}. "
@@ -157,7 +167,9 @@ def _grant_recipient(
             "Granting consent to an AI host requires an interactive terminal "
             "and cannot be skipped with --yes or --output json."
         )
-    prompt = f"{risk_statement(host, file_names=[])} {stored_rows_text(host)}"
+    prompt = ConsentService.host_statement(host, category)
+    if category == PDF_CATEGORY:
+        prompt = f"{prompt} {stored_rows_text(host)}"
     typer.echo(prompt, err=True)
     if not typer.confirm("Remember this consent?", default=False, err=True):
         emit_receipt("Consent grant cancelled", [("Outcome", "No consent was granted")])
@@ -171,6 +183,7 @@ def _grant_recipient(
                 approved_via="cli_prompt",
                 actor="cli.privacy_grant",
                 grant_prompt=prompt,
+                category=category,
             )
     emit_receipt(
         "Consent granted" if created else "Consent unchanged",

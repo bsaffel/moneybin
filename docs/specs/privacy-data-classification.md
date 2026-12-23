@@ -346,8 +346,8 @@ Shipped alongside PR 2 middleware as a separate PR. Adds:
 
 `redact_typed`, the `ConsentSet` enrichment path, the `@mcp_tool` decorator,
 and all per-class HIGH/MEDIUM transforms are **unchanged**. The enforcement
-gate (degraded/aggregate responses when consent is absent) is **deferred** —
-PR 3 records and reports consent but does not yet gate MCP data. The
+gate came later, for AI apps connected over a network
+([`remote-consent-gate.md`](remote-consent-gate.md)). The
 verified-local detection and CRITICAL-unmask path remain deferred.
 
 ## Out of Scope
@@ -517,8 +517,8 @@ Report a reconstruction path as a documented limit, not as a masking bug. Reopen
 
 - CRITICAL-tier columns (`ACCOUNT_IDENTIFIER`, `INSTITUTION_ACCOUNT_NUMBER`, `ROUTING_NUMBER`, `UNRESOLVED`, `COMPOSITE_IDENTIFIER`) are **always masked** in `sql_query` results (`PDF_STATEMENT_TEXT` is masked until PDF consent), exactly as the typed tools mask them (account number → `****<last4>`, routing/unresolved/composite → `*****`).
 - HIGH/MEDIUM/LOW columns (amounts, descriptions, dates, categories) **pass through in the clear**, matching the current behavior of `transactions(account=..., start=..., end=..., merchant=..., category=..., min_amount=..., max_amount=..., text=..., limit=..., cursor=...)` and other typed tools.
-- PDF content is the one consent gate on `sql_query` (`pdf-disclosure-consent.md`); there is **no general consent gate**. The consent enforcement gate is deferred project-wide. When the gate un-defers, `sql_query` will inherit it automatically because it routes column → class → `_TRANSFORMS`, the same path the typed surface uses.
-- There are **no degraded/refusal responses**. Those were explicitly dropped from the PR 4 scope.
+- Two consent gates cover `sql_query`: PDF content (`pdf-disclosure-consent.md`), and Medium or High data for an AI app connected over a network (`remote-consent-gate.md`). The second judges every column the query reads, filters included, not only its output.
+- There are **no degraded responses**: a gated query is answered or refused.
 
 Coverage boundary: lineage resolution covers all five schemas `sql_query` admits. `core.*` and `app.*` resolve through `CLASSIFICATION`, `reports.*` through each report's declared `@report` map, and `raw.*`/`prep.*` through `INTERNAL_CRITICAL` over an `INTERNAL` (passthrough) fallback (M2O.2) — the schema snapshot reads the same five, because a schema admitted at the gate but missing from the snapshot resolves no columns and floors at `AGGREGATE` (LOW, passthrough) rather than failing closed. A query reading no classified table at all — a projection over a `VALUES` list — still falls back to `AGGREGATE`.
 
