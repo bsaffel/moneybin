@@ -1253,6 +1253,10 @@ class AccountService:
             )
         return account_id
 
+    def check_rename(self, account_id: str, name: str) -> str:
+        """Return a new name for this account, trimmed, or refuse it."""
+        return self._names.validate(name, account_id=account_id)
+
     def check_new_account_name(self, name: str) -> str:
         """Return a name for an account that does not exist yet, trimmed.
 

@@ -19,7 +19,7 @@ import duckdb
 from moneybin.database import Database
 from moneybin.extractors.account_identity import (
     SourceAccount,
-    first_account_name,
+    first_name_for,
     normalize_account_identifier,
     written_label,
 )
@@ -310,15 +310,9 @@ class AccountResolver:
 
     def _name_new_account(self, src: SourceAccount, account_id: str) -> str:
         """Store the account's first name, in the transaction that mints it."""
-        facts = src.name_facts
         name, ask = self._names.assign_first(
             account_id,
-            first_account_name(
-                given_name=src.given_name,
-                source_label=src.source_label,
-                institution_name=facts.institution_name if facts else None,
-                category=facts.category if facts else None,
-            ),
+            first_name_for(src),
             actor=self._actor,
             in_outer_txn=True,
         )

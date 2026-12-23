@@ -72,6 +72,7 @@ class AccountProposalDict(TypedDict):
     adopted_via: str | None
     requires_confirm: bool
     candidates: list[AccountCandidateDict]
+    suggested_name: str
 
 
 @dataclass(frozen=True)
@@ -150,7 +151,7 @@ class AccountProposal:
         """True when the proposal must be shown to the user before import proceeds."""
         return bool(self.candidates) or self.identity_unknown
 
-    def to_dict(self, *, proposal_ref: str) -> AccountProposalDict:
+    def to_dict(self, *, proposal_ref: str, suggested_name: str) -> AccountProposalDict:
         """Serialise to a typed dict for surface display.
 
         Includes opaque ids, account_name, signal, and optional
@@ -160,6 +161,8 @@ class AccountProposal:
         ``proposal_ref`` is supplied by the caller rather than held on the
         proposal: it names this account's position in the file being imported,
         which is a fact about that import, not about the resolver's verdict.
+        ``suggested_name`` comes from the caller for the same reason: it is the
+        name the account gets if it is created and nobody types another.
         """
         candidates: list[AccountCandidateDict] = []
         for candidate in self.candidates:
@@ -193,6 +196,7 @@ class AccountProposal:
             "adopted_via": self.adopted_via,
             "requires_confirm": self.requires_confirm,
             "candidates": candidates,
+            "suggested_name": suggested_name,
         }
 
 

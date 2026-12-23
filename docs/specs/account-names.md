@@ -6,7 +6,7 @@
 
 1. **Stored names** (Requirements 1–9, 16, 18, 21–23): done.
 2. **One resolver** and the `account` parameter (Requirements 10–15): done.
-3. The surfaces that ask for a name (Requirements 17, 19, 20): next.
+3. **Asking for a name** (Requirements 17, 19, 20): done.
 4. A migration that drops `app.account_settings.display_name`.
 
 ## Goal

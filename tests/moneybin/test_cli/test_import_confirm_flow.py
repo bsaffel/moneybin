@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import shlex
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Any, cast
@@ -22,6 +23,7 @@ import typer
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.import_cmd import app
+from moneybin.cli.utils import get_terminal_policy
 from moneybin.database import Database
 from moneybin.extractors.confidence import Confidence
 from moneybin.services.account_resolution_types import (
@@ -90,7 +92,7 @@ def _account_proposal_dict(
                 overlap=overlap,
             ),
         ),
-    ).to_dict(proposal_ref=ref)
+    ).to_dict(proposal_ref=ref, suggested_name="Example Checking")
 
 
 def _make_import_result(**kwargs: Any) -> ImportResult:
@@ -878,6 +880,7 @@ class TestImportFilesConfirmFlow:
         from contextlib import contextmanager
 
         from moneybin.extractors.tabular.formats import load_formats_from_db
+        from tests.moneybin.db_helpers import name_account
 
         if decision == "account_changed":
             from tests.moneybin.db_helpers import create_core_tables
@@ -958,7 +961,10 @@ class TestImportFilesConfirmFlow:
         mocker.patch(
             "moneybin.cli.commands.import_cmd.choose_required", side_effect=choose
         )
-        result = runner.invoke(app, ["files", str(path), "--no-refresh"])
+        name_account(db, "taken1234567", "Existing")
+        result = runner.invoke(
+            app, ["files", str(path), "--no-refresh"], input="Existing\nRoad Trips\n"
+        )
         required_stage = {
             "cancel_sign": "sign convention",
             "cancel_account": "--account-binding",
@@ -979,6 +985,14 @@ class TestImportFilesConfirmFlow:
         if decision == "confirm":
             assert rows == [(None,)]
             assert "status" not in next(iter(formats.values())).field_mapping
+            # The taken name was asked about again; the second answer is settled.
+            assert "already an account" in result.output
+            assert db.conn.execute(
+                "SELECT account_name FROM app.account_names WHERE is_current ORDER BY 1"
+            ).fetchall() == [("Existing",), ("Road Trips",)]
+            assert db.conn.execute(
+                "SELECT COUNT(*) FROM app.account_name_reviews"
+            ).fetchone() == (0,)
             assert next(iter(formats.values())).sign_convention == "negative_is_income"
             assert observed[-3:] == [
                 "sign convention",
@@ -5203,37 +5217,75 @@ class TestImportConfirmCommand:
         assert "--accept" not in recovery
         assert "--account-binding" not in caplog.text, caplog.text
 
+    def test_confirming_a_statement_asks_what_to_call_the_new_account(
+        self, mock_db: MagicMock, mocker: Any, tmp_path: Path
+    ) -> None:
+        """Enter takes the suggestion, and it goes back as a given name."""
+        ofx_file = tmp_path / "statement.ofx"
+        ofx_file.write_text("synthetic")
+        outcome = ConfirmationRequired(
+            channel="ofx",
+            confidence=Confidence(
+                score=1.0, tier="high", flagged=(), missing_required=()
+            ),
+            proposed=ProposedMapping(
+                field_mapping={}, sample_values={}, unmapped_columns=()
+            ),
+            reason="account_confirmation",
+            account_proposals=[_account_proposal_dict("example-key")],
+        )
+        service = mocker.patch(
+            "moneybin.services.import_service.ImportService.import_file",
+            side_effect=[
+                ImportConfirmationRequiredError(outcome),
+                ImportConfirmationRequiredError(outcome),
+            ],
+        )
+        module = "moneybin.cli.commands.import_cmd"
+        mocker.patch(
+            f"{module}.get_terminal_policy",
+            return_value=replace(get_terminal_policy(), interactive=True),
+        )
+        mocker.patch(f"{module}._choose_account_bindings", return_value={"@0": "new"})
+        mocker.patch(
+            "moneybin.services.account_service.AccountService.check_new_account_name",
+            side_effect=str.strip,
+        )
+
+        result = runner.invoke(app, ["confirm", str(ofx_file), "--accept"], input="\n")
+
+        assert "Name for the new account [Example Checking]" in result.output
+        retried = service.call_args_list[1].kwargs
+        assert retried["account_bindings"] == {"@0": "new"}
+        assert retried["account_metadata"] == {
+            "@0": {"account_name": "Example Checking"}
+        }
+
     def test_bridge_response_still_refuses_the_tabular_account_flags(
         self, tmp_path: Path
     ) -> None:
-        """--new-account and --account-meta stay refused; only bindings opened.
-
-        A PDF's account identity comes from the statement, not from a column,
-        and neither flag reaches the bridge service. Refusing them is the
-        contract; refusing --account-binding alongside them was the bug.
-        """
+        """--new-account stays refused: it never reaches the bridge service."""
         pdf_file = tmp_path / "statement.pdf"
         pdf_file.write_bytes(b"%PDF-1.4\n")
         response_file = tmp_path / "response.json"
         response_file.write_text('{"recipe": {}, "rows": []}')
 
-        for flag, value in (("--new-account", "Chase"), ("--account-meta", "k:a=b")):
-            result = runner.invoke(
-                app,
-                [
-                    "confirm",
-                    str(pdf_file),
-                    "--bridge-response",
-                    str(response_file),
-                    "--confirm",
-                    flag,
-                    value,
-                ],
-            )
-            assert result.exit_code != 0, flag
-            # …and the refusal advertises the one account flag that IS accepted,
-            # so a caller who reached for the wrong one is pointed at it.
-            assert "--account-binding only" in result.output, flag
+        result = runner.invoke(
+            app,
+            [
+                "confirm",
+                str(pdf_file),
+                "--bridge-response",
+                str(response_file),
+                "--confirm",
+                "--new-account",
+                "Chase",
+            ],
+        )
+        assert result.exit_code != 0
+        # …and the refusal advertises the account flags that ARE accepted, so a
+        # caller who reached for the wrong one is pointed at them.
+        assert "--account-binding and --account-meta" in result.output
 
     def test_institution_override_reaches_the_service(
         self, mock_db: MagicMock, mocker: Any, tmp_path: Path
@@ -5295,7 +5347,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code != 0
-        assert "--new-account, --account-meta, or --institution" in result.output
+        assert "do not use --new-account or --institution" in result.output
 
     def test_requires_accept_or_mapping(
         self,
@@ -5659,10 +5711,7 @@ class TestImportConfirmCommand:
             "@1=new",
             "@2=<account|new>",
         }
-        # --account-meta stays source-keyed: account_metadata accepts source
-        # keys only (the gate refuses a "@0" as an unknown key), so re-keying it
-        # would print a command that fails. Teaching it the @N vocabulary is the
-        # separate change that closes this last raw key.
+        # --account-meta keeps the keys the caller sent.
         assert {
             tokens[i + 1] for i, arg in enumerate(tokens) if arg == "--account-meta"
         } == {

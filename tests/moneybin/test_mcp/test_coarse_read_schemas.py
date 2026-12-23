@@ -156,6 +156,7 @@ async def test_live_standard_read_selectors_render_exactly() -> None:
             "merchant_links",
             "security_links",
             "source_categories",
+            "account_names",
         },
         ("reviews", "status"): {"pending", "history"},
         ("taxonomy", "view"): {"categories", "merchants"},

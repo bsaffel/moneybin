@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -30,6 +30,9 @@ from moneybin.privacy.payloads.transactions import MatchHistoryRow, MatchPending
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.row_set import NO_ROW_SET, row_set
 
+if TYPE_CHECKING:
+    from moneybin.services.account_name_reviews_service import PendingAccountName
+
 ReviewQueueKind = Literal[
     "categorization",
     "auto_rules",
@@ -40,6 +43,7 @@ ReviewQueueKind = Literal[
     "merchant_links",
     "security_links",
     "source_categories",
+    "account_names",
 ]
 ReviewStatus = Literal["pending", "history"]
 ReviewDecisionKind = Literal[
@@ -720,6 +724,90 @@ class ReviewsSourceCategoriesView(BaseModel):
     rows: list[SourceCategoryReviewRow]
 
 
+@row_set(NO_ROW_SET)
+class AccountNamePendingDetails(BaseModel):
+    """One account whose name MoneyBin suggested, with what identifies it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    state: Annotated[Literal["pending"], DataClass.TXN_TYPE] = "pending"
+    # RECORD_ID (spec D6): opaque canonical surrogate, not PII.
+    account_id: Annotated[str, DataClass.RECORD_ID]
+    account_name: Annotated[str, DataClass.USER_NOTE]
+    institution_name: Annotated[str | None, DataClass.INSTITUTION]
+    account_subtype: Annotated[str | None, DataClass.TXN_TYPE]
+    last_four: Annotated[str | None, DataClass.INSTITUTION_ACCOUNT_NUMBER]
+    first_transaction_date: Annotated[str | None, DataClass.TXN_DATE]
+    last_transaction_date: Annotated[str | None, DataClass.TXN_DATE]
+    transaction_count: Annotated[int, DataClass.AGGREGATE]
+
+    @classmethod
+    def from_domain(cls, item: PendingAccountName) -> AccountNamePendingDetails:
+        """Map a service row into the payload row."""
+        first, last = item.first_transaction_date, item.last_transaction_date
+        return cls(
+            account_id=item.account_id,
+            account_name=item.account_name,
+            institution_name=item.institution_name,
+            account_subtype=item.account_subtype,
+            last_four=item.last_four,
+            first_transaction_date=first.isoformat() if first else None,
+            last_transaction_date=last.isoformat() if last else None,
+            transaction_count=item.transaction_count,
+        )
+
+
+@row_set("accounts")
+class AccountNamesPendingPayload(BaseModel):
+    """Payload for ``moneybin review --type account-names``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    account_names_pending: Annotated[int, DataClass.AGGREGATE]
+    accounts: list[AccountNamePendingDetails]
+
+
+class AccountNameHistoryDetails(BaseModel):
+    """One settled account name; no name once the account was merged away."""
+
+    model_config = ConfigDict(frozen=True)
+
+    state: Annotated[Literal["history"], DataClass.TXN_TYPE] = "history"
+    account_id: Annotated[str, DataClass.RECORD_ID]
+    account_name: Annotated[str | None, DataClass.USER_NOTE]
+    decided_by: Annotated[str | None, DataClass.TXN_TYPE]
+
+
+AccountNameDetails = Annotated[
+    AccountNamePendingDetails | AccountNameHistoryDetails,
+    Field(discriminator="state"),
+]
+
+
+class AccountNameReviewRow(BaseModel):
+    """Normalized account-name queue row."""
+
+    model_config = ConfigDict(frozen=True)
+
+    decision_id: Annotated[str, DataClass.RECORD_ID]
+    kind: Annotated[Literal["account_names"], DataClass.TXN_TYPE] = "account_names"
+    status: Annotated[str, DataClass.TXN_TYPE]
+    created_at: Annotated[str | None, DataClass.TIMESTAMP_OBSERVABILITY]
+    summary: Annotated[str, DataClass.USER_NOTE]
+    details: AccountNameDetails
+
+
+@row_set("rows")
+class ReviewsAccountNamesView(BaseModel):
+    """Account-name pending or history collection."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Annotated[Literal["account_names"], DataClass.TXN_TYPE] = "account_names"
+    status: Annotated[ReviewStatus, DataClass.TXN_TYPE]
+    rows: list[AccountNameReviewRow]
+
+
 class RuleConflictMatcher(BaseModel):
     """The matcher both rules in a conflict share."""
 
@@ -815,6 +903,7 @@ ReviewsCoarsePayload = (
     | ReviewsMerchantLinksView
     | ReviewsSecurityLinksView
     | ReviewsSourceCategoriesView
+    | ReviewsAccountNamesView
 )
 
 

@@ -112,6 +112,7 @@ class ReviewStatusPayload:
     security_links_pending: Annotated[int, DataClass.AGGREGATE]
     total: Annotated[int, DataClass.AGGREGATE]
     investment_matches_pending: Annotated[int, DataClass.AGGREGATE] = 0
+    account_names_pending: Annotated[int, DataClass.AGGREGATE] = 0
 
 
 # ---------------------------------------------------------------------------

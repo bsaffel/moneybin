@@ -187,7 +187,7 @@ If you're working from raw bank or institution exports rather than another perso
 moneybin import confirm <file> --accept --account-binding @0=<account|new>
 ```
 
-`@0` is the first account the file declares, `@1` the second; `new` mints a distinct account rather than adopting the candidate. Agents get the same stop, not a pass. A file matching nothing has only one possible answer, so it loads and reports the account it created instead of asking — except a bare Date/Description/Amount CSV, which names no account at all and is asked with a pick-list. Full ladder: [account matching](../reference/account-matching.md).
+`@0` is the first account the file declares, `@1` the second; `new` mints a distinct account rather than adopting the candidate. The stop also shows the name MoneyBin would give a new account. In a terminal you can accept or change it; elsewhere pass `--account-meta '@0:account_name=Joint Checking'` next to `@0=new`. When MoneyBin has to name an account without asking, it asks once afterwards: `moneybin review --type account-names` lists those accounts. Agents get the same stop, not a pass. A file matching nothing has only one possible answer, so it loads and reports the account it created instead of asking — except a bare Date/Description/Amount CSV, which names no account at all and is asked with a pick-list. Full ladder: [account matching](../reference/account-matching.md).
 
 ### OFX / QFX / QBO
 

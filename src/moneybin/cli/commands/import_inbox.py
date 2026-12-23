@@ -212,7 +212,9 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
                         (
                             "Binding",
                             "@N is the proposal ref below; =<account> adopts an "
-                            f"existing account, =new mints one{subfolder_hint}.",
+                            f"existing account, =new mints one{subfolder_hint}. "
+                            "To name a new one, add --account-meta "
+                            "'@N:account_name=<name>'.",
                         ),
                     ],
                     title="Account identity needed",
@@ -234,6 +236,10 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
                             (
                                 "Account key",
                                 str(proposal.get("source_account_key", "<account>")),
+                            ),
+                            (
+                                "Suggested name",
+                                str(proposal.get("suggested_name", "")),
                             ),
                         ],
                         title="Account proposal",

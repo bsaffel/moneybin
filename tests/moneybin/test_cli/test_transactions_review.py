@@ -847,6 +847,7 @@ def test_review_status_json_output(
         "merchant_links_pending": 0,
         "security_links_pending": 0,
         "investment_matches_pending": 0,
+        "account_names_pending": 0,
         "total": 0,
     }
 

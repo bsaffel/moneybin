@@ -604,7 +604,9 @@ class TestImportFilesCommand:
                                         signal="name",
                                     ),
                                 ),
-                            ).to_dict(proposal_ref="@0")
+                            ).to_dict(
+                                proposal_ref="@0", suggested_name="Example Checking"
+                            )
                         ],
                     },
                 ),
