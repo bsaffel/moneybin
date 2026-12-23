@@ -44,7 +44,7 @@ from moneybin.extractors.account_identity import (
 from moneybin.extractors.confidence import Confidence
 from moneybin.extractors.institution_resolution import resolve_institution_tabular
 from moneybin.extractors.pdf.confidence import sign_row_counts, sign_sample_rows
-from moneybin.extractors.pdf.fingerprint import pdf_alias, pdf_format_name
+from moneybin.extractors.pdf.fingerprint import file_alias, pdf_format_name
 from moneybin.extractors.pdf.identity import (
     PdfAccountIdentity,
     derive_pdf_source_account,
@@ -5048,7 +5048,7 @@ class ImportService:
         #    fire here: we already gated on outcome=="transactions" above, and
         #    route_forced_recipe attaches both recipe and fp on that outcome —
         #    so begin_import's row can't be stranded in "importing".
-        resolved_alias = pdf_alias(canonical)
+        resolved_alias = file_alias(canonical)
 
         # Account-identity gate, same position as the deterministic path's: after
         # routing settles, before begin_import. A bridge recipe is agent-authored,
@@ -5549,7 +5549,7 @@ class ImportService:
             source, source_type=source_type, file_sha256=file_sha256, outcome=outcome
         )
         try:
-            alias = pdf_alias(source)
+            alias = file_alias(source)
             import_id = self._import_log.begin_import(
                 source_file=str(source),
                 source_type=source_type,
@@ -5735,7 +5735,7 @@ class ImportService:
 
         canonical = file_path.resolve()
         result = ImportResult(file_path=str(canonical), file_type="pdf")
-        resolved_alias = pdf_alias(canonical)
+        resolved_alias = file_alias(canonical)
 
         # Extract + route BEFORE opening an import_log row, so none is left
         # dangling. begin_import below marks the commitment to a write; a file
@@ -6424,7 +6424,7 @@ class ImportService:
                 "account_name": [
                     source_account.source_label
                     or decision.metadata.product_name
-                    or pdf_alias(canonical)
+                    or file_alias(canonical)
                 ],
                 # Only what the statement calls the account, never the filename.
                 "account_label": [
