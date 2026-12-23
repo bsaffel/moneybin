@@ -865,37 +865,10 @@ def test_create_reports_unresolved_columns_as_a_warning_not_a_failure() -> None:
     assert "mystery" in result.output
 
 
-def test_create_names_the_floored_columns_and_the_scan_that_covers_them() -> None:
-    """A floored column returns values in the clear, so the note is the only tell.
-
-    The line has to say more than the column name: the author's question is
-    whether the column is protected, and "scanned per value, with these gaps" is
-    a different answer from ``unresolved_columns``' "masked whole".
-    """
-    service = _service(create=_save_outcome(floored_columns=("raw_note",)))
-
-    with _patch_database(), _patch_service(service):
-        result = runner.invoke(
-            app,
-            [
-                "reports",
-                "create",
-                "peek",
-                "--sql",
-                "SELECT note AS raw_note FROM prep.stg_tabular__transactions",
-            ],
-        )
-
-    assert result.exit_code == 0, result.output
-    assert "raw_note" in result.output
-    assert "DECIMAL" in result.output
-
-
 @pytest.mark.parametrize(
     ("field", "alias"),
     [
         ("unresolved_columns", "amazon_spend"),
-        ("floored_columns", "costco_run"),
         ("cleared_downgrades", "wholefoods_total"),
     ],
 )
@@ -905,8 +878,7 @@ def test_a_save_note_keeps_the_column_alias_out_of_the_durable_log(
     """The alias reaches the terminal; the log keeps an id and a count.
 
     A saved report's output alias is user-authored text — ``amazon_spend`` is as
-    plausible a merchant name as a column one, and ``SanitizedLogFormatter``
-    cannot recognize either. These notes are console presentation, so the detail
+    plausible a merchant name as a column one. These notes are console presentation, so the detail
     belongs in an echoed line and the durable record keeps only what identifies
     the event.
 

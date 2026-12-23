@@ -86,6 +86,7 @@ from moneybin.repositories.import_log_repo import (
     REVERT_TABLES,
     ImportHistoryPage,
     ImportLogRepo,
+    ImportOutcome,
 )
 from moneybin.repositories.imports_repo import ImportsRepo
 from moneybin.repositories.pdf_formats_repo import PdfFormatsRepo
@@ -233,10 +234,8 @@ def _mask_caller_keys(keys: Iterable[str]) -> str:
     """Render caller-supplied binding/metadata keys for a refusal message.
 
     A refusal quoting the caller's own key reads as safe — they typed it — but
-    the CLI writes these through ``logger.error``, and a log file is exactly the
-    "artifact that outlives the session" ``.claude/rules/security.md`` names as a
-    boundary. On OFX a key is the institution's ``<ACCTID>``, and the log
-    sanitizer masks recognized shapes, not every issuer's numbering.
+    the same refusal reaches the AI host over MCP. On OFX a key is the
+    institution's ``<ACCTID>``.
 
     Masked rather than omitted: the caller still has to learn *which* of their
     keys was wrong, and the valid-ref list alone cannot tell that to someone who
@@ -331,6 +330,12 @@ class ImportResult:
     replay is surfaced rather than applied silently."""
     import_id: str | None = None
     """UUID of the app.import_log row this import created."""
+    outcome: ImportOutcome | None = None
+    """What the import came to; the same value written to ``app.import_log.outcome``."""
+    row_kind: Literal["transactions", "table_rows"] | None = None
+    """What ``row_count`` counts: transactions, or seeded PDF table rows."""
+    row_count: int = 0
+    """Rows written to ``app.import_log.rows_imported``; ``row_kind`` says what they are."""
     accounts_created: tuple[CreatedAccount, ...] = ()
     """Canonical accounts this import minted; empty when every account was adopted.
 
@@ -1679,7 +1684,7 @@ def _apply_account_bindings(
             )
         if target.strip().lower() == "new" and target != "new":
             # "New", "NEW", "new " all fall through to the adopt branch below
-            # and become an explicit_account_id. The unknown-target refusal
+            # and become an explicit_account_id. The unknown-id refusal
             # catches them, but in the vocabulary of ids rather than of the
             # keyword the caller plainly meant. Folding case and surrounding
             # space into the keyword instead would be a guess: an account_id is
@@ -1713,48 +1718,43 @@ def _apply_account_bindings(
     return bound, targets
 
 
-def _refuse_unknown_binding_targets(
+def _refuse_unknown_account_ids(
     resolver: AccountResolver,
     source_accounts: list[SourceAccount],
-    bindings: dict[str, str],
+    binding_targets: list[str | None],
 ) -> None:
-    """Reject a binding onto an account id this database does not have.
+    """Reject a pin or binding onto an account id this database does not have.
 
-    Step 0 of the ladder adopts ``explicit_account_id`` verbatim and reports
-    ``outcome="adopted_strong"``, ``is_new=False`` — so an id naming nothing
-    became a canonical account with no mint announced and no ``accounts_created``
-    entry carrying it. The statement's rows then landed under an account the
-    caller invented by typo, under a name no surface would ever show them. That
-    is what the shared reference-resolution contract exists to prevent: a write
-    never invents its own target (``.claude/rules/services.md``, "Entity resolution").
+    Step 0 of the ladder adopts ``explicit_account_id`` verbatim, so an unknown
+    value became a canonical account id made of caller text: a typo, or an
+    account number in a field every surface prints unmasked. A caller selects an
+    account; only the resolver mints one, as an opaque id.
 
-    Scoped to values that arrived through ``account_bindings``, which is why it
-    reads them rather than every ``explicit_account_id``. A binding answers a
-    confirmation that *just enumerated* the ids worth naming, so one that
-    matches none of them is a typo by construction. The ``account_id``
-    parameter is a different contract: it names the account this file becomes,
-    minting under that id when it is unknown, and validating it would delete
-    that capability rather than protect it.
+    Runs before the contradiction refusal: when an id is both unknown and
+    contradicting, "no such account" is the more useful answer.
 
-    Runs before the contradiction refusal below: when a binding is both unknown
-    and contradicting, "no such account" is the more useful answer.
+    ``binding_targets`` says which parameter supplied each id, as in
+    :func:`_refuse_contradicted_bindings`.
     """
-    bound_ids = {value for value in bindings.values() if value != "new"}
-    if not bound_ids:
-        return
     for index, src in enumerate(source_accounts):
         account_id = src.explicit_account_id
-        if not account_id or account_id not in bound_ids:
-            continue
-        if resolver.knows_account_id(account_id):
+        if not account_id or resolver.knows_account_id(account_id):
             continue
         # Names the positional ref, never source_account_key, for the reason
         # _apply_account_bindings documents: this reaches an MCP caller intact.
-        # The id itself is echoed back because the caller is the one who sent it.
+        if binding_targets[index] is not None:
+            raise ValueError(
+                f"account_bindings binds {proposal_ref(index)} to {account_id!r}, "
+                "which is not an account in this database. Use an id the "
+                'confirmation offered as a candidate, or "new" to mint one.'
+            )
+        # The pin is not echoed: nothing has vouched for what was typed into it.
         raise ValueError(
-            f"account_bindings binds {proposal_ref(index)} to {account_id!r}, "
-            "which is not an account in this database. Use an id the "
-            'confirmation offered as a candidate, or "new" to mint one.'
+            f"account_id pins {proposal_ref(index)} to an account that is not in "
+            "this database. It selects an existing account and never creates "
+            "one. List ids with `moneybin accounts list`, or leave it out: for "
+            "a new account, name it with account_name (CSV and Excel) or answer "
+            'the account question with "new".'
         )
 
 
@@ -2301,11 +2301,15 @@ class ImportService:
             # touches the database — would be counted as a write failure.
             write_failed = isinstance(e, OFXLoadError)
             partial_total = e.rows_loaded.total_rows if write_failed else 0
+            partial_transactions = (
+                e.rows_loaded.transactions_loaded if write_failed else 0
+            )
             self._import_log.finalize_import(
                 import_id,
                 status="failed",
                 rows_total=partial_total,
-                rows_imported=partial_total,
+                rows_imported=partial_transactions,
+                outcome="needs_help",
             )
             OFX_IMPORT_BATCHES.labels(status="failed").inc()
             IMPORT_ERRORS_TOTAL.labels(
@@ -2343,7 +2347,8 @@ class ImportService:
                 import_id,
                 status="failed",
                 rows_total=sum(rows_loaded.values()),
-                rows_imported=sum(rows_loaded.values()),
+                rows_imported=rows_loaded["transactions"],
+                outcome="needs_help",
             )
             OFX_IMPORT_BATCHES.labels(status="failed").inc()
             IMPORT_ERRORS_TOTAL.labels(source_type="ofx", error_type="resolve").inc()
@@ -2361,12 +2366,22 @@ class ImportService:
         # comparability with tabular/Plaid metrics.
         transactions_imported = rows_loaded["transactions"]
 
+        # rows_imported counts transactions, matching ImportResult.row_count;
+        # rows_total keeps the all-table count. Outcome keys on transactions like
+        # tabular and PDF: a file with accounts or balances but none needs help.
+        outcome: ImportOutcome = (
+            "imported" if transactions_imported > 0 else "needs_help"
+        )
         self._import_log.finalize_import(
             import_id,
             status=finalize_status,
             rows_total=total_rows,
-            rows_imported=total_rows,
+            rows_imported=transactions_imported,
+            outcome=outcome,
         )
+        result.outcome = outcome
+        result.row_kind = "transactions"
+        result.row_count = transactions_imported
         OFX_IMPORT_BATCHES.labels(status=finalize_status).inc()
         IMPORT_RECORDS_TOTAL.labels(source_type="ofx").inc(transactions_imported)
         IMPORT_DURATION_SECONDS.labels(source_type="ofx").observe(
@@ -2511,7 +2526,7 @@ class ImportService:
             source_accounts, bindings or {}
         )
         ratified = _ratified_binding_refs(binding_targets)
-        _refuse_unknown_binding_targets(resolver, source_accounts, bindings or {})
+        _refuse_unknown_account_ids(resolver, source_accounts, binding_targets)
         _refuse_contradicted_bindings(resolver, source_accounts, binding_targets)
         wanted_fallback = set(fallback_keys)
         proposals: list[AccountProposalDict] = []
@@ -2713,8 +2728,10 @@ class ImportService:
         emit_metrics: bool = True,
         observations: MetricObservations | None = None,
         metric_disposition: ObservationDisposition = "commit",
-    ) -> None:
+    ) -> ImportOutcome:
         """Finalize a tabular import batch and record the TABULAR_IMPORT_BATCHES metric.
+
+        Returns the outcome written to the log row (needs_help when nothing landed).
 
         Moved here from ``TabularExtractor.finalize_import_batch`` (MB-248):
         deciding and recording the batch's terminal status is import-batch
@@ -2738,11 +2755,13 @@ class ImportService:
             observations=observations,
             disposition=metric_disposition,
         )
+        outcome: ImportOutcome = "imported" if rows_imported > 0 else "needs_help"
         self._import_log.finalize_import(
             import_id,
             status=status,
             rows_total=rows_total,
             rows_imported=rows_imported,
+            outcome=outcome,
             rows_rejected=rows_rejected,
             rows_skipped_trailing=rows_skipped_trailing,
             rejection_details=rejection_details,
@@ -2752,6 +2771,7 @@ class ImportService:
             sign_convention=sign_convention,
             balance_validated=balance_validated,
         )
+        return outcome
 
     def prepare_tabular_import(
         self,
@@ -2812,7 +2832,7 @@ class ImportService:
             source_bytes: Immutable source object to parse instead of reopening path.
             reviewed_plan: Persisted parse and mapping decisions to replay exactly.
             account_name: Account name for single-account files.
-            account_id: Explicit account ID (bypass matching).
+            account_id: Id of an existing account (bypasses matching).
             format_name: Explicit format name (bypass detection).
             overrides: Field→column overrides.
             sign: Sign convention override.
@@ -4367,7 +4387,7 @@ class ImportService:
         rows_imported = extractor.load_transactions(transform_result.transactions)
         extractor.load_accounts(account_df)
 
-        self._finalize_tabular_batch(
+        result.outcome = self._finalize_tabular_batch(
             import_id,
             rows_total=len(df),
             rows_imported=rows_imported,
@@ -4406,6 +4426,8 @@ class ImportService:
 
         result.accounts = len(acct_id_to_name)
         result.transactions = rows_imported
+        result.row_kind = "transactions"
+        result.row_count = rows_imported
         result.details = {
             "transactions": rows_imported,
             "accounts": len(acct_id_to_name),
@@ -5478,8 +5500,14 @@ class ImportService:
             account_names=[alias],
             file_sha256=file_sha256,
         )
+        # A text layer exists but no table could be read: help can still resolve it.
+        # A scanned PDF (no text layer) raises before any log row, so none lands here.
         self._import_log.finalize_import(
-            import_id, status="failed", rows_total=0, rows_imported=0
+            import_id,
+            status="failed",
+            rows_total=0,
+            rows_imported=0,
+            outcome="needs_help",
         )
         record_counter(
             PDF_IMPORT_TOTAL,
@@ -5767,7 +5795,7 @@ class ImportService:
                 # unsupported error; reaching here means the document HAS a text
                 # layer but no table structure the seed extractor could parse.
                 raise PDFNoTablesError()
-        except Exception:
+        except Exception as seed_exc:
             try:
                 self._db.execute(
                     f"DELETE FROM {PDF_SEEDS.full_name} WHERE import_id = ?",
@@ -5779,11 +5807,17 @@ class ImportService:
                     f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
             try:
+                # Not a statement and nothing tabular to keep: no help can read it.
                 self._import_log.finalize_import(
                     import_id,
                     status="failed",
                     rows_total=0,
                     rows_imported=0,
+                    outcome=(
+                        "unsupported"
+                        if isinstance(seed_exc, PDFNoTablesError)
+                        else "needs_help"
+                    ),
                 )
             except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
@@ -5804,7 +5838,11 @@ class ImportService:
             status="complete",
             rows_total=extracted,
             rows_imported=inserted,
+            outcome="kept_as_tables",
         )
+        result.outcome = "kept_as_tables"
+        result.row_kind = "table_rows"
+        result.row_count = inserted
         record_counter(
             PDF_IMPORT_TOTAL,
             labels={"outcome": "seed", "rung": "deterministic"},
@@ -5922,7 +5960,11 @@ class ImportService:
         except Exception:
             try:
                 self._import_log.finalize_import(
-                    import_id, status="failed", rows_total=0, rows_imported=0
+                    import_id,
+                    status="failed",
+                    rows_total=0,
+                    rows_imported=0,
+                    outcome="needs_help",
                 )
             except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
@@ -6285,7 +6327,11 @@ class ImportService:
                     )
             try:
                 self._import_log.finalize_import(
-                    import_id, status="failed", rows_total=0, rows_imported=0
+                    import_id,
+                    status="failed",
+                    rows_total=0,
+                    rows_imported=0,
+                    outcome="needs_help",
                 )
             except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
@@ -6469,11 +6515,13 @@ class ImportService:
                     f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
                 )
 
+        pdf_outcome: ImportOutcome = "imported" if rows_inserted > 0 else "needs_help"
         self._import_log.finalize_import(
             import_id,
             status="complete",
             rows_total=transactions_extracted,
             rows_imported=rows_inserted,
+            outcome=pdf_outcome,
         )
         record_counter(
             PDF_IMPORT_TOTAL,
@@ -6482,6 +6530,9 @@ class ImportService:
             observations=observations,
         )
 
+        result.outcome = pdf_outcome
+        result.row_kind = "transactions"
+        result.row_count = rows_inserted
         result.transactions = rows_inserted
         result.accounts = 1
         result.details = {

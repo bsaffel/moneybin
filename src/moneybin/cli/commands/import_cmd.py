@@ -128,13 +128,9 @@ def _parse_kv(
     if not values:
         return None
     result: dict[str, str] = {}
-    # Masked before logging, on both refusals: --account-binding and
-    # --account-meta accept a raw source key, which on OFX is the institution's
-    # <ACCTID>, and logger.error persists it to a file that outlives the session
-    # (.claude/rules/security.md). SanitizedLogFormatter masks recognized shapes,
-    # not every issuer's numbering. Harmless for --override, whose keys are field
-    # names with no digit run to find. Same mask the service-layer refusals use,
-    # so a key is never disclosed to two different depths.
+    # Echoed, never logged: --account-binding and --account-meta accept a raw
+    # source key, which on OFX is the institution's <ACCTID>. The key is masked
+    # as well, to the same depth as the service-layer refusals.
     from moneybin.extractors.account_identity import (
         mask_embedded_account_number,
     )
@@ -142,20 +138,22 @@ def _parse_kv(
     for raw in values:
         if "=" not in raw:
             masked = mask_embedded_account_number(raw)
-            logger.error(
+            typer.echo(
                 format_cli_failure(
                     f"Invalid {flag} format (expected {fmt}): {masked!r}"
-                )
+                ),
+                err=True,
             )
             raise typer.Exit(1)
         key, _, value = raw.partition("=")
         key, value = key.strip(), value.strip()
         if key in result and result[key] != value:
-            logger.error(
+            typer.echo(
                 format_cli_failure(
                     f"{flag} {mask_embedded_account_number(key)!r} was given twice "
                     f"with different values ({result[key]!r} and {value!r}). Send one."
-                )
+                ),
+                err=True,
             )
             raise typer.Exit(1)
         result[key] = value
@@ -181,11 +179,12 @@ def _parse_account_metadata(
     result: dict[str, dict[str, str]] = {}
     for raw in meta:
         if ":" not in raw or "=" not in raw.split(":", 1)[1]:
-            logger.error(
+            typer.echo(
                 format_cli_failure(
                     "Invalid --account-meta format "
                     f"(expected source_key:field=value): {raw!r}"
-                )
+                ),
+                err=True,
             )
             raise typer.Exit(1)
         key, _, field_value = raw.partition(":")
@@ -269,7 +268,8 @@ def import_files_command(
         "--account-id",
         "-a",
         help=(
-            "Account identifier (bypasses name matching). Single-file mode only. "
+            "Id of an existing account (bypasses name matching); never creates one. "
+            "Single-file mode only. "
             "Not honored for OFX/QFX/QBO, which name their own accounts and can "
             "carry several — use --account-binding there; supplying it is "
             "refused rather than ignored."
@@ -2582,7 +2582,7 @@ def import_confirm_command(
         None,
         "--account-id",
         help=(
-            "Account ID to associate with imported transactions. Not honored "
+            "Id of an existing account to file the transactions under. Not honored "
             "for OFX/QFX/QBO, which name their own accounts and can carry "
             "several — use --account-binding there; supplying it is refused "
             "rather than ignored."
@@ -3236,8 +3236,7 @@ def _complete_import_confirmation(
             # options and two of those are arbitrary user text: a --sheet is a
             # worksheet name out of the user's own workbook, a --format is a
             # name they authored, and either can carry an account label. The
-            # log allowlist admits neither, and SanitizedLogFormatter does not
-            # catch them — it matches digit shapes, and these are words. The
+            # log allowlist admits neither. The
             # diagnostic above stays logged; only the parameterized command
             # leaves. Same reason _echo_account_proposals is already err=True.
             typer.echo(
@@ -3273,8 +3272,7 @@ def _complete_import_confirmation(
             # stderr, not the logger: this text now carries the read options the
             # retry needs, and two of those are arbitrary user text — a --sheet
             # is a worksheet name out of the user's own workbook and a --format
-            # is a name they authored. The log allowlist admits neither, and
-            # SanitizedLogFormatter matches digit shapes, not words.
+            # is a name they authored. The log allowlist admits neither.
             typer.echo(
                 f"{get_terminal_policy().symbols.action} "
                 + header_row_consumed_recovery(
@@ -3321,7 +3319,9 @@ def _complete_import_confirmation(
             msg = format_cli_failure(f"Confirmation failed: {outcome.reason}") + (
                 f" — {outcome.error_message}" if outcome.error_message else ""
             )
-            logger.error(msg)
+            # Echoed: the error text can quote the file.
+            logger.info(f"Import confirmation failed: {outcome.reason}")
+            typer.echo(msg, err=True)
             if _can_preview(outcome):
                 preview_args_str = (
                     read_options.cli_fragment()
@@ -3900,7 +3900,7 @@ def _preview_pdf(
                 )
                 return
             # The shared renderer, never the logger: sample rows carry
-            # descriptions and bare amounts that SanitizedLogFormatter misses.
+            # descriptions and bare amounts.
             _render_sign_convention_prompt(proposed, str(source), channel="pdf")
         return
 
@@ -4251,8 +4251,7 @@ def import_preview(
             # file, same split as header_position_ambiguous just below: it
             # repeats the caller's read options, and a --sheet (a worksheet
             # name from the user's own workbook) or --format (a name they
-            # authored) is neither log-allowlisted nor caught by
-            # SanitizedLogFormatter (it matches digit shapes, not words).
+            # authored) is not log-allowlisted.
             # Reuses header_row_consumed_recovery — the one shared text for
             # "a real row was consumed as the header" — instead of hand-
             # writing a fourth copy that names "a corrected --format" as the
@@ -4304,8 +4303,7 @@ def import_preview(
             # options and two of those are arbitrary user text — a --sheet is
             # a worksheet name out of the user's own workbook and a --format
             # is a name they authored, either of which can carry an account
-            # label. The log allowlist admits neither, and no formatter
-            # catches them: they are not digit-shaped. The disputed row's own
+            # label. The log allowlist admits neither. The disputed row's own
             # content is stderr-only for the same reason, through
             # echo_disputed_rows further down, once the mapping resolves —
             # it needs a field_mapping to resolve column identity, and

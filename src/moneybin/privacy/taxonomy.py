@@ -77,6 +77,10 @@ class DataClass(StrEnum):
     # explicitly would defeat the completeness tests that exist to catch that
     # gap. Origin: match_signals (issue #451).
     COMPOSITE_IDENTIFIER = "composite_identifier"
+    # Verbatim statement text in a saved PDF layout (table headers, anchor
+    # lines). Masked whole like COMPOSITE_IDENTIFIER; ``execute_sql_query``
+    # alone relabels it DESCRIPTION once its PDF consent gate passes.
+    PDF_STATEMENT_TEXT = "pdf_statement_text"
     # Not a classification — the absence of one. Assigned by the fail-closed
     # paths in ``sql_lineage`` / ``sql_query`` when a column reaches the user
     # WITHOUT lineage having positively established what it holds (an
@@ -88,13 +92,17 @@ class DataClass(StrEnum):
     # ``CLASSIFICATION`` or a ``@report(classes=…)`` map — declaring a column
     # "unresolved" defeats the completeness tests that exist to catch gaps.
     UNRESOLVED = "unresolved"
-    # Not a classification either — the absence of a DECLARED one, in a schema
-    # where declaring every column was never the plan. Assigned by
-    # ``_class_of_key`` to an undeclared raw/prep column. Unlike UNRESOLVED it
-    # is LOW and passes values through, masking only account/routing/SSN
-    # SHAPES: raw/prep exist to be read while debugging an import. Never write
-    # it into ``CLASSIFICATION`` or a ``@report(classes=…)`` map.
-    FLOORED = "floored"
+    # An undeclared raw/prep column, assigned by ``_class_of_key``. LOW and
+    # passed through: every raw/prep column that can carry an identifier is
+    # declared in ``INTERNAL_CRITICAL``, and the rest exist to be read while
+    # debugging an import. Never write it into ``CLASSIFICATION`` or a
+    # ``@report(classes=…)`` map.
+    INTERNAL = "internal"
+
+    @classmethod
+    def _missing_(cls, value: object) -> DataClass | None:
+        """Read the retired name saved reports still store."""
+        return cls.INTERNAL if value == "floored" else None
 
     @property
     def tier(self) -> Tier:
@@ -121,8 +129,9 @@ _TIER_BY_CLASS: dict[DataClass, Tier] = {
     DataClass.RECORD_ID: Tier.LOW,
     DataClass.TIMESTAMP_OBSERVABILITY: Tier.LOW,
     DataClass.COMPOSITE_IDENTIFIER: Tier.CRITICAL,
+    DataClass.PDF_STATEMENT_TEXT: Tier.CRITICAL,
     DataClass.UNRESOLVED: Tier.CRITICAL,
-    DataClass.FLOORED: Tier.LOW,
+    DataClass.INTERNAL: Tier.LOW,
 }
 
 #: The data classes whose columns hold an amount of money. ``AGGREGATE`` is
@@ -410,8 +419,8 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "updated_at": DataClass.TIMESTAMP_OBSERVABILITY,
     },
     # --- Import log (MB-255 moved this table raw -> app; it used to ride
-    # raw's FLOORED content net with only `account_names` declared in
-    # INTERNAL_CRITICAL). `app` is not floored, so every column needs an
+    # raw's INTERNAL default with only `account_names` declared in
+    # INTERNAL_CRITICAL). `app` has no such default, so every column needs an
     # explicit class now — an undeclared one fails closed to UNRESOLVED and
     # whole-masks, silently hiding a column that used to display.
     ("app", "sync_job_state"): {
@@ -445,12 +454,11 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "format_source": DataClass.TXN_TYPE,
         "import_id": DataClass.RECORD_ID,
         "number_format": DataClass.TXN_TYPE,
-        "rejection_details": (
-            # JSON [{row_number, reason}]. transforms.py quotes the unparseable
-            # date or amount cell verbatim in `reason`, and a misaligned or
-            # footer row can put an account number in that cell.
-            DataClass.COMPOSITE_IDENTIFIER
-        ),
+        "outcome": DataClass.TXN_TYPE,
+        # JSON [{row_number, reason}]; `reason` quotes a date or amount cell of a
+        # tabular file verbatim, so a misaligned row can carry other cell text.
+        # Readable by decision (MB-350). PDF imports never write it.
+        "rejection_details": DataClass.DESCRIPTION,
         "reverted_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "rows_imported": DataClass.AGGREGATE,
         "rows_rejected": DataClass.AGGREGATE,
@@ -800,16 +808,14 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "created_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "date_format": DataClass.TXN_TYPE,
         "document_kind": DataClass.TXN_TYPE,
-        # `row_region.start_anchor` is a whole statement line and can carry an
-        # account number; bridge-authored patterns are unconstrained text.
-        "extraction_recipe": DataClass.COMPOSITE_IDENTIFIER,
+        # `row_region.start_anchor` is a whole statement line.
+        "extraction_recipe": DataClass.PDF_STATEMENT_TEXT,
         "field_mapping": DataClass.DESCRIPTION,
         "front_end": DataClass.TXN_TYPE,
         "institution_name": DataClass.INSTITUTION,
         "last_used_at": DataClass.TIMESTAMP_OBSERVABILITY,
-        # `headers` are raw table cells; an account-summary grid puts the
-        # account number there. Previews redact the same value before release.
-        "layout_fingerprint": DataClass.COMPOSITE_IDENTIFIER,
+        # `headers` are raw table cells.
+        "layout_fingerprint": DataClass.PDF_STATEMENT_TEXT,
         "name": DataClass.RECORD_ID,
         "number_format": DataClass.TXN_TYPE,
         "routing": DataClass.TXN_TYPE,
@@ -1364,9 +1370,9 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
 # not a part of it: CLASSIFICATION's completeness test asserts total coverage,
 # and raw/prep have hundreds of columns that grow with every new import format
 # (raw.gsheet_<alias> views are minted from a user's own spreadsheet headers and
-# cannot be enumerated at all). Everything not listed here rides the FLOORED
-# content net instead, which passes a value through unless it is SHAPED like an
-# SSN or a run of eight or more digits.
+# cannot be enumerated at all). Everything not listed here is INTERNAL and
+# reaches the caller as stored, so a column that can carry an account or routing
+# number MUST be listed: nothing downstream looks at the value.
 #
 # `account_id` is NOT one class across these tables — it holds each source's
 # NATIVE key, and what that is differs per source. `core`/`app` declare
@@ -1475,8 +1481,6 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     # [slugify(name) for name in raw_names]` while `acct_id_to_name` retains the
     # original, which is written straight to this column (import_service.py).
     # Declaring only the slug masks the derivative and publishes the source.
-    # The content net cannot cover the gap: a 7-digit number is under the 8-digit
-    # run it looks for, and a separator-formatted one contains no run at all.
     # `core` is no precedent for passing it through — `dim_accounts.display_name`
     # is CONSTRUCTED from institution + subtype + last4, never the raw file value.
     ("raw", "tabular_accounts"): {
@@ -1487,8 +1491,7 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
         # importer stripped the last four and masked any embedded number, and it
         # becomes core.dim_accounts.display_name (USER_NOTE). Declaring it in a
         # registry of CRITICAL columns would claim one string is two classes
-        # depending on which layer read it. It rides the FLOORED content net,
-        # which its masking has already put it on the safe side of.
+        # depending on which layer read it.
         "account_number": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         "account_number_masked": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
@@ -1522,9 +1525,7 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
         # `match_group_id` is `account_id || '|' || MIN(packed member)`
         # (int_transactions__matched.sql), so it carries the account key of
         # every row it groups — a real <ACCTID> whenever the account has no
-        # resolver link. The content net cannot reach it: the account sits at
-        # the HEAD of a longer string, and the two documented gaps (a 4-to-7
-        # digit key, a separator-formatted one) leave no 8-digit run to find.
+        # resolver link.
         # UNRESOLVED rather than the partial mask `account_id` takes, for the
         # same reason as the two payloads below: this is a composite, so
         # ACCOUNT_IDENTIFIER would misname the shape AND `"****" + value[-4:]`
@@ -1579,8 +1580,7 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
         "routing_number": DataClass.ROUTING_NUMBER,
     },
     # --- Staged import bytes: a bank file held verbatim (an OFX export carries
-    # <ACCTID> and <BANKID> in the clear). `_mask_floored` deliberately passes
-    # `bytes` through untouched, so the content net offers this column nothing.
+    # <ACCTID> and <BANKID> in the clear).
     # UNRESOLVED is the honest class — we cannot name what the bytes hold — and
     # is the only one that masks WHOLE without claiming a shape. The prohibition
     # in UNRESOLVED's own comment is scoped to CLASSIFICATION and

@@ -514,10 +514,8 @@ def scrub_key_material(exc: BaseException, *keys: str) -> None:
 
     DuckDB echoes the failing statement back in ``ParserException`` messages —
     a truncated window centred on the error position — so a statement carrying
-    an ENCRYPTION_KEY can surface most of that key in ``str(exc)``. Neither a
-    traceback nor an f-stringed ``{e}`` is a log record the sanitizer can
-    reach, and ``SanitizedLogFormatter`` would not match a hex key anyway: it
-    masks SSNs, dollar amounts and 8+ *digit* runs.
+    an ENCRYPTION_KEY can surface most of that key in ``str(exc)``. Nothing
+    downstream of a traceback or an f-stringed ``{e}`` removes it.
 
     Mutates ``exc`` in place instead of raising a sanitized replacement. That
     preserves the exception's type and identity for callers, and avoids the

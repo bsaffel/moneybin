@@ -155,35 +155,6 @@ def test_saved_report_exports_computed_wall_times(db: Database, tmp_path: Path) 
         assert list(csv.reader(stream))[1] == expected
 
 
-def test_floored_report_export_formats_timestamps_after_privacy(
-    db: Database, tmp_path: Path
-) -> None:
-    service = _service(
-        db,
-        """
-        SELECT TIMESTAMP '2026-10-01 00:00:00' AS wall,
-               {'times': [TIMESTAMP '2026-10-01 09:00:00.123456'],
-                'routing': '021000021'} AS nested,
-               TIMESTAMPTZ '2026-10-01 09:00:00.123456-04:00' AS instant
-        """,
-        timestamp_class=DataClass.FLOORED,
-    )
-
-    snapshot = service.prepare_report(profile="test", report_id="test:wall_time")
-    expected = [
-        "2026-10-01T00:00:00.000000",
-        "{'times': ['2026-10-01T09:00:00.123456'], 'routing': '****...0021'}",
-        "2026-10-01T13:00:00.123456Z",
-    ]
-    artifact = render_csv(snapshot, tmp_path / "csv")
-    with artifact.table_files["test:wall_time"].open(newline="") as stream:
-        assert list(csv.reader(stream))[1] == expected
-    parquet = render_parquet(snapshot, tmp_path / "parquet")
-    assert duckdb.read_parquet(
-        str(parquet.table_files["test:wall_time"])
-    ).fetchall() == [tuple(expected)]
-
-
 @pytest.mark.parametrize(
     ("expression", "expected_key"),
     [
@@ -194,35 +165,23 @@ def test_floored_report_export_formats_timestamps_after_privacy(
         ),
     ],
 )
-@pytest.mark.parametrize(
-    "data_class", [DataClass.TIMESTAMP_OBSERVABILITY, DataClass.FLOORED]
-)
 def test_report_exports_format_timestamp_map_keys(
     db: Database,
     tmp_path: Path,
     expression: str,
     expected_key: str,
-    data_class: DataClass,
 ) -> None:
     service = _service(
         db,
         f"SELECT map([{expression}], [7]) AS wall",
-        timestamp_class=data_class,
     )
     snapshot = service.prepare_report(profile="test", report_id="test:wall_time")
-    expected = (
-        f"{{'{expected_key}': 7}}"
-        if data_class is DataClass.FLOORED
-        else f'{{"{expected_key}":7}}'
-    )
+    expected = f'{{"{expected_key}":7}}'
 
     artifact = render_csv(snapshot, tmp_path / "csv")
     with artifact.table_files["test:wall_time"].open(newline="") as stream:
         assert list(csv.reader(stream))[1] == [expected]
-    if data_class is DataClass.TIMESTAMP_OBSERVABILITY:
-        assert snapshot.tables[0].rows == (
-            ({datetime.fromisoformat(expected_key): 7},),
-        )
+    assert snapshot.tables[0].rows == (({datetime.fromisoformat(expected_key): 7},),)
 
 
 @pytest.mark.parametrize("timestamp_type", ["TIMESTAMP", "TIMESTAMPTZ"])

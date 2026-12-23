@@ -719,7 +719,8 @@ CREATE TABLE app.import_log (
     balance_validated BOOLEAN,                  -- Whether running balance validation passed (NULL if no balance column)
     started_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- When the import batch began
     completed_at TIMESTAMPTZ,                     -- When the import batch finished (NULL if still running or failed)
-    reverted_at TIMESTAMPTZ                       -- When the import was reverted (NULL if not reverted)
+    reverted_at TIMESTAMPTZ,                      -- When the import was reverted (NULL if not reverted)
+    outcome VARCHAR                               -- Added in V083, see smart-import-recovery.md: imported, needs_decision, needs_help, kept_as_tables, unsupported
 );
 ```
 
@@ -962,8 +963,8 @@ moneybin import files data.txt --account-name "Acme Checking" --delimiter="|" --
 # Excel with sheet selection
 moneybin import files workbook.xlsx --account-name "Savings" --sheet="Transactions"
 
-# Direct account ID (bypass name matching)
-moneybin import files statement.csv --account-id chase-checking
+# Direct account ID of an existing account (bypass name matching)
+moneybin import files statement.csv --account-id 3f9a1c7b2e4d
 
 # Skip the default gsheet → match → transform → categorize → identity refresh
 moneybin import files statement.csv --account-name "Checking" --no-refresh

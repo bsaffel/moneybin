@@ -89,7 +89,7 @@ def test_a_merged_away_account_is_no_longer_known(db: Database) -> None:
     ``repoint()`` — the merge primitive — reverses the old row *in place*,
     leaving its ``account_id`` untouched, so an unpredicated
     ``WHERE account_id = ?`` still matches the account the user merged away.
-    That answer reaches ``_refuse_unknown_binding_targets``, which would accept
+    That answer reaches ``_refuse_unknown_account_ids``, which would accept
     the stale id as a binding target; ladder step 0 then writes a fresh accepted
     ``source_native`` link onto it, resurrecting a merged-away account as a
     second, disconnected transaction stream — the silent-merge class this gate

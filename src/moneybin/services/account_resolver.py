@@ -107,7 +107,7 @@ def refresh_account_link_pending_gauge(db: Database) -> None:
     except Exception as exc:  # telemetry must not abort its caller's tail
         # Type, not message: this query names the profile database, so a DuckDB
         # connection or encryption error can carry that path into the durable
-        # log, and SanitizedLogFormatter masks known PII patterns, not paths.
+        # log.
         logger.warning(
             f"Could not refresh the account-link pending gauge: {type(exc).__name__}"
         )
@@ -550,6 +550,8 @@ class AccountResolver:
     def _run_ladder(self, src: SourceAccount) -> ResolvedAccount:
         """Resolution-ladder body; runs inside ``resolve()``'s transaction."""
         # Step 0 - explicit binding: caller pinned identity, adopt above detection.
+        # The id is adopted as given, so a caller passing user input checks
+        # knows_account_id first.
         if src.explicit_account_id:
             self._write_native_mapping(
                 src, account_id=src.explicit_account_id, decided_by="user"
@@ -1012,8 +1014,8 @@ class AccountResolver:
         merge primitive — reverses the old row *in place*, leaving its
         ``account_id`` intact, so an unpredicated match would keep answering
         "yes" for an account the user already merged away. The caller
-        (``_refuse_unknown_binding_targets``) would then let that stale id
-        through as a binding target and step 0 would write a fresh accepted
+        (``_refuse_unknown_account_ids``) would then let that stale id
+        through as a pin or binding target and step 0 would write a fresh accepted
         link onto it, resurrecting the merged-away account as a second,
         disconnected transaction stream.
 
@@ -1175,7 +1177,8 @@ class AccountResolver:
                 if existing[0] != account_id:
                     logger.warning(
                         f"Strong ref {ref_kind} already bound to account "
-                        f"{existing[0]!r}; adopted {account_id!r} via source_native "
+                        f"{mask_embedded_account_number(existing[0])}; adopted "
+                        f"{mask_embedded_account_number(account_id)} via source_native "
                         "and did not re-point it."
                     )
                 continue

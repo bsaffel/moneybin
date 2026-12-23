@@ -197,7 +197,8 @@ class BalanceService:
         except BaseException:
             self._db.rollback()
             raise
-        logger.info(f"Asserted balance for account {account_id} on {assertion_date}")
+        # No account id: it can be a typed or legacy bank account number.
+        logger.info(f"Asserted balance on {assertion_date}")
         self._restate()
         return BalanceAssertionPayload(
             assertion=self._load_assertion(account_id, assertion_date)
@@ -244,15 +245,10 @@ class BalanceService:
             raise
 
         if deleted is None:
-            logger.info(
-                f"No balance assertion to delete for account {account_id} "
-                f"on {assertion_date}"
-            )
+            logger.info(f"No balance assertion to delete on {assertion_date}")
             return False
         else:
-            logger.info(
-                f"Deleted balance assertion for account {account_id} on {assertion_date}"
-            )
+            logger.info(f"Deleted balance assertion on {assertion_date}")
             self._restate()
             return True
 

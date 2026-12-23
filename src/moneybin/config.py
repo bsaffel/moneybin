@@ -281,8 +281,6 @@ class LoggingConfig(BaseModel):
     format: Literal["human", "json"] = Field(
         default="human", description="Log output format: human-readable or JSON"
     )
-    # PII sanitization (SanitizedLogFormatter) is always on and cannot be
-    # disabled — it's a security invariant, not a tunable preference.
 
     @field_validator("level", mode="before")
     @classmethod

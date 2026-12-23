@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.services.import_service import ImportService
 from tests.import_helpers import import_answering_gate
 from tests.scenarios._runner.loader import Scenario, SetupSpec
@@ -78,6 +79,18 @@ def _import_explicit_id_digits(svc: ImportService) -> None:
     The canonical id ("acct-1234") is opaque, not an account label; parsing its
     trailing digits as a mask would write a fake "****1234" to dim_accounts.
     """
+    # A pin only selects, so the account has to exist under that id first.
+    db = svc._db  # pyright: ignore[reportPrivateUsage]  # test fixture
+    AccountLinksRepo(db).insert(
+        link_id="link-acct-1234",
+        account_id="acct-1234",
+        ref_kind="source_native",
+        ref_value="seeded",
+        source_type="ofx",
+        source_origin="synthetic-bank",
+        decided_by="auto",
+        actor="test",
+    )
     svc.import_file(
         _CAPTURE / "transactions.csv",
         account_id="acct-1234",

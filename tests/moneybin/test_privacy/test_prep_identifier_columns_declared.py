@@ -1,7 +1,7 @@
 """Every prep model that projects an identifier-named column declares it CRITICAL.
 
-Undeclared `prep` columns ride the FLOORED value-shape scan, which is being
-removed. This walks projected column NAMES only, never values, so it holds
+An undeclared `prep` column is returned as stored, so an identifier has to be
+declared. This walks projected column NAMES only, never values, so it holds
 without a database and cannot pass by luck of what a fixture contains.
 """
 
