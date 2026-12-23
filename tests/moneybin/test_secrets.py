@@ -14,6 +14,13 @@ from moneybin.secrets import (
 )
 
 
+def test_sync_identity_requires_a_store_without_environment_fallback() -> None:
+    # A database profile named "sync" shares the service name.
+    with pytest.raises(SecretStorageUnavailableError):
+        SecretStore(profile="sync").require_sync_scope()
+    SecretStore.for_sync("synthetic").require_sync_scope()
+
+
 class TestGetKey:
     """SecretStore.get_key() — keychain → env var → error."""
 
