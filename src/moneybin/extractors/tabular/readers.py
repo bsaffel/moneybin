@@ -23,6 +23,7 @@ from moneybin.extractors.tabular.date_detection import (
 )
 from moneybin.extractors.tabular.format_detector import (
     FormatInfo,
+    TabularLimitError,
     _read_sample_lines,  # pyright: ignore[reportPrivateUsage]  # shared package helper
 )
 from moneybin.extractors.tabular.formats import DATE_TYPED_TABULAR_FIELDS
@@ -183,7 +184,7 @@ def read_file(
     tabular_cfg = get_settings().providers.tabular
     row_count = len(result.df)
     if row_count > tabular_cfg.row_refuse_threshold and not no_row_limit:
-        raise ValueError(
+        raise TabularLimitError(
             f"File has {row_count:,} rows, exceeding the "
             f"{tabular_cfg.row_refuse_threshold:,} row limit. "
             f"Use --no-row-limit to override."
