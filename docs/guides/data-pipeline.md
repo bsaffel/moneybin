@@ -263,7 +263,7 @@ More pending matches remain; raise --limit to review them.
 Use 'moneybin transactions matches set <match-id> --status accepted|rejected' to decide a match.
 ```
 
-`--limit` defaults to 50, so this run reads the first 50 of 108 pending matches on this profile, and the `Scope:` line says so. The 48 components between the second one and the closing two lines are trimmed above; they have the same shape, and every one of the 50 is `type = transfer`. Raise `--limit` to read the rest of the queue.
+`--limit` defaults to 50, so this run reads the first 50 of 108 pending matches on this profile, and the `Scope:` line says so. The 48 components between the second one and the closing two lines are trimmed above; they have the same shape, and every one of the 50 is `type = transfer`. Raise `--limit` to read the rest of the queue. A pending match is left out while either of its transactions is not loaded, for example after `import revert`; it returns when you import the file again.
 
 Notably **not** part of the comparison: payee fuzzy match (description similarity does the work), merchant ID, category, or any field that the matcher itself is supposed to harmonize downstream. Dedup is identity, not normalization.
 
@@ -271,8 +271,9 @@ Notably **not** part of the comparison: payee fuzzy match (description similarit
 
 The pipeline is built so re-running a loader against changed source data converges, never duplicates:
 
-- **Plaid revisions.** When a pending Plaid transaction posts, or Plaid corrects an existing transaction, `/transactions/sync` returns it under `modified` with the same `transaction_id`. The Plaid loader upserts on `transaction_id`, so the row in `raw.plaid_transactions` is overwritten in place. After the next `refresh`, the gold record reflects the new fields.
-- **Plaid removals.** `removed_transactions` IDs are deleted from `raw.plaid_transactions`. The downstream gold row vanishes on the next refresh.
+- **Plaid revisions.** When Plaid corrects an existing transaction, `/transactions/sync` returns it under `modified` with the same `transaction_id`. The Plaid loader upserts on `transaction_id`, so the row in `raw.plaid_transactions` is overwritten in place. After the next `refresh`, the gold record reflects the new fields.
+- **Plaid pending charges that post.** A posted transaction arrives as a new row with its own `transaction_id`, and its `pending_transaction_id` names the pending row it replaces. Plaid lists the pending id under `removed_transactions` in the same update. Your category, notes, tags, and splits move to the posted transaction on the next `refresh`.
+- **Plaid removals.** `removed_transactions` IDs are deleted from `raw.plaid_transactions`. The downstream gold row vanishes on the next refresh. An undecided match that names a removed ID is retired in the same sync, with the reason in the audit log; if the charge posted under a new ID, the next `refresh` compares the posted transaction afresh.
 - **CSV re-imports.** The tabular loader upserts on the content-hash `transaction_id` (SHA-256 of `date|amount|description|account_id`, truncated and prefixed). Re-importing a file with a *fixed* description, amount, or date produces a *new* `transaction_id` — so the corrected row lands alongside the original. Use `moneybin import revert <import-id>` to remove the prior import first if you want a clean swap.
 - **Manual edits.** Manual entries live in `raw.manual_transactions` and have their own write paths; correcting one is a normal `transactions` update.
 

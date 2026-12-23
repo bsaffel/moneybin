@@ -160,6 +160,7 @@ Metric definitions live in `src/moneybin/metrics/registry.py` (single source of 
 | `moneybin_materialized_restate_total` | Counter | `input`, `outcome` |
 | `moneybin_dedup_matches_total` | Counter | `match_tier`, `decided_by` |
 | `moneybin_transfer_retirements_total` | Counter | `cause` |
+| `moneybin_pending_matches_retired_total` | Counter | — |
 | `moneybin_categorization_auto_rate` | Gauge | — |
 | `moneybin_categorization_rules_fired_total` | Counter | `rule_id` |
 | `moneybin_profile_currencies` | Gauge | — |
