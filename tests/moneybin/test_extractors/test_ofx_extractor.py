@@ -222,7 +222,7 @@ class TestCreditCardAccountExtraction:
 
         ofxparse exposes the distinction as ``account.type``; discarding it left
         these accounts untyped, which made two cards on one institution render
-        the same display_name and hid them from ``accounts --type credit``.
+        the same account_name and hid them from ``accounts --type credit``.
         """
         extractor = OFXExtractor(extractor_config)
         results = extractor.extract_from_file(

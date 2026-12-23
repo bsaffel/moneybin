@@ -31,7 +31,7 @@ WITH positions AS (
      `--status investment-ledger` lists every ledger account. */
   SELECT
     ba.account_id,
-    a.display_name AS account_name,
+    a.account_name,
     a.currency_code,
     ba.assertion_date,
     ba.balance AS asserted_balance,

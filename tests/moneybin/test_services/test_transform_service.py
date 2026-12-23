@@ -1011,7 +1011,7 @@ def test_freshness_pending_after_a_manual_transaction_is_recorded(
     TransactionService(manual_db).create_manual_batch(
         [
             {
-                "account_id": "A1",
+                "account": "A1",
                 "amount": Decimal("-12.34"),
                 "transaction_date": "2026-04-15",
                 "description": "Coffee Shop",

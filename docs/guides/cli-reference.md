@@ -125,7 +125,7 @@ The CLI has a few task-shaped overlaps; this section disambiguates the common on
 
 **"Review my transactions" — three candidates, pick by intent:**
 
-- **`transactions list`** — filtered scanning ("show me April groceries"). Supports `--account-id`, `--from`/`--to`, `--category`, `--uncategorized`, `--limit`. Returns raw rows; no workflow.
+- **`transactions list`** — filtered scanning ("show me April groceries"). Supports `--account`, `--from`/`--to`, `--category`, `--uncategorized`, `--limit`. Returns raw rows; no workflow.
 - **`transactions categorize pending`** — specifically hunting uncategorized rows for a categorization pass. Supports `--sort {date,impact}`, `--min-amount`, and `--account`.
 - **`review`** — the curator queue across every pending decision: dedup/transfer matches, uncategorized rows, and account/merchant/security links. A bare `moneybin review` prints the counts; `--type` narrows to one queue and `--confirm`/`--reject` drive matches from a script.
 
@@ -388,7 +388,7 @@ free-text reference (for example `"my Chase account"`) to ranked account-ID
 candidates; use it before any command that needs an account id. `accounts
 balance show` gives the current or as-of balance per account, `balance
 history` a daily series with carry-forward interpolation, `balance assert
-<account-id> <date> <amount>` a point-in-time assertion that reconciles through
+<account> <date> <amount>` a point-in-time assertion that reconciles through
 a delta row, `balance assertion-delete` its removal, and `balance reconcile`
 the observed days whose reconciliation delta is non-zero. `accounts links
 pending` lists provisional accounts and the merges proposed for them with the

@@ -94,11 +94,11 @@ Read the accounts table on the demo profile and the masking is in the payload,
 not in the renderer:
 
 ```console
-$ uv run moneybin sql query "SELECT display_name, institution_name, last_four, routing_number FROM core.dim_accounts ORDER BY display_name LIMIT 3" --output json
-{"status": "ok", "summary": {"total_count": 3, "returned_count": 3, "has_more": false, "sensitivity": "critical", "display_currency": null}, "data": [{"display_name": "Ally Bank Savings", "institution_name": "Ally Bank", "last_four": "****0002", "routing_number": null}, {"display_name": "Chase Bank Checking", "institution_name": "Chase Bank", "last_four": "****0001", "routing_number": null}, {"display_name": "Chase Bank Credit Card", "institution_name": "Chase Bank", "last_four": null, "routing_number": null}], "actions": []}
+$ uv run moneybin sql query "SELECT account_name, institution_name, last_four, routing_number FROM core.dim_accounts ORDER BY account_name LIMIT 3" --output json
+{"status": "ok", "summary": {"total_count": 3, "returned_count": 3, "has_more": false, "sensitivity": "critical", "display_currency": null}, "data": [{"account_name": "Ally Bank Savings", "institution_name": "Ally Bank", "last_four": "****0002", "routing_number": null}, {"account_name": "Chase Bank Checking", "institution_name": "Chase Bank", "last_four": "****0001", "routing_number": null}, {"account_name": "Chase Bank Credit Card", "institution_name": "Chase Bank", "last_four": null, "routing_number": null}], "actions": []}
 ```
 
-`institution_name` and `display_name` come back whole, `last_four` comes back
+`institution_name` and `account_name` come back whole, `last_four` comes back
 masked, and an MCP client receives the same object for the same query.
 
 This is enforced by **field classification**, not convention. Every tool in

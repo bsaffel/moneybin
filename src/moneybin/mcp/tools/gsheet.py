@@ -151,8 +151,8 @@ def _connect_cli_equivalent(
     for flag, value in (
         ("--adapter", req.adapter),
         ("--alias", req.alias),
-        ("--account-name", req.account_name),
-        ("--account-id", req.account_id),
+        ("--account", req.account),
+        ("--new-account", req.new_account),
     ):
         if value is not None:
             parts.extend((flag, value))
@@ -227,8 +227,8 @@ async def gsheet_connect(
     url: str,
     adapter: str | None = None,
     alias: str | None = None,
-    account_name: str | None = None,
-    account_id: str | None = None,
+    account: str | None = None,
+    new_account: str | None = None,
     column_mapping: dict[str, str] | None = None,
     yes: bool = False,
     accept_seed_fallback: bool = False,
@@ -262,8 +262,8 @@ async def gsheet_connect(
         url=url,
         adapter=adapter,
         alias=alias,
-        account_name=account_name,
-        account_id=account_id,
+        account=account,
+        new_account=new_account,
         column_mapping=column_mapping,
         yes=yes,
         no_initial_pull=no_initial_pull,
@@ -557,8 +557,8 @@ async def gsheet_connect_coarse(
     force_reauth: StrictBool = False,
     adapter: str | None = None,
     alias: str | None = None,
-    account_name: str | None = None,
-    account_id: str | None = None,
+    account: str | None = None,
+    new_account: str | None = None,
     column_mapping: dict[str, str] | None = None,
     confirm_mapping: StrictBool = False,
     accept_seed_fallback: StrictBool = False,
@@ -566,9 +566,10 @@ async def gsheet_connect_coarse(
 ) -> ResponseEnvelope[GsheetConnectCoarsePayload]:
     """Authenticate, connect, or reconnect through one mode-aware workflow.
 
-    account_name/account_id attribute every row to one account. Omit both for a
-    sheet with its own account column: each row is attributed to the account it
-    names, and new accounts reach the account-link review queue.
+    account attributes every row to one existing account (name, handle or id);
+    new_account names one to create for them. Omit both for a sheet with its own
+    account column: each row is attributed to the account it names, and new
+    accounts reach the account-link review queue.
     """
     if url is not None and connection_id is not None:
         raise UserError(
@@ -579,8 +580,8 @@ async def gsheet_connect_coarse(
         auth_only = {
             "adapter": adapter,
             "alias": alias,
-            "account_name": account_name,
-            "account_id": account_id,
+            "account": account,
+            "new_account": new_account,
             "column_mapping": column_mapping,
             "confirm_mapping": bool(confirm_mapping),
             "accept_seed_fallback": bool(accept_seed_fallback),
@@ -609,8 +610,8 @@ async def gsheet_connect_coarse(
             url=url,
             adapter=adapter,
             alias=alias,
-            account_name=account_name,
-            account_id=account_id,
+            account=account,
+            new_account=new_account,
             column_mapping=column_mapping,
             yes=bool(confirm_mapping),
             accept_seed_fallback=bool(accept_seed_fallback),
@@ -633,8 +634,8 @@ async def gsheet_connect_coarse(
     unsupported = {
         "adapter": adapter,
         "alias": alias,
-        "account_name": account_name,
-        "account_id": account_id,
+        "account": account,
+        "new_account": new_account,
         "column_mapping": column_mapping,
         "accept_seed_fallback": bool(accept_seed_fallback),
         "no_initial_pull": bool(no_initial_pull),
@@ -832,7 +833,8 @@ def register_gsheet_workflow_tools(mcp: FastMCP) -> None:
             "Connect a sheet with url, reconnect with connection_id, or omit "
             "both to authenticate only. Passing both is an error. "
             "Naming an account is required only when the sheet has no account "
-            "column: omit account_id and account_name for a sheet that names "
+            "column: pass account (name, handle or id) for an existing one or "
+            "new_account to name a new one. Omit both for a sheet that names "
             "its own accounts, and each row is filed under the account it names.",
         ),
         (gsheet_pull_coarse, "gsheet_pull", "Pull one or all connections."),

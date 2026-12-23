@@ -166,7 +166,7 @@ def _warn_rule_create_rows(
     persists to disk.
 
     The exact-match rerun carries the refused row's own scoping
-    (`account_id`, amount bounds, a non-default `priority`), read from the
+    (`account`, amount bounds, a non-default `priority`), read from the
     row itself so a `--from-file` batch keeps each rule's constraints, plus
     ``carry`` — the caller's command-level flags (`--reapply`) — so the
     suggested command creates the rule that was refused, not a broader one:
@@ -195,8 +195,8 @@ def _warn_rule_create_rows(
             if subcategory:
                 args.extend(["--subcategory", subcategory])
             args.extend(["--match-type", "exact"])
-            if account_id := err.get("account_id"):
-                args.extend(["--account-id", account_id])
+            if account := err.get("account"):
+                args.extend(["--account", account])
             if min_amount := err.get("min_amount"):
                 args.extend(["--min-amount", min_amount])
             if max_amount := err.get("max_amount"):
@@ -238,8 +238,8 @@ def rules_create(
     ),
     min_amount: float | None = typer.Option(None, "--min-amount"),
     max_amount: float | None = typer.Option(None, "--max-amount"),
-    account_id: str | None = typer.Option(
-        None, "--account-id", help="Restrict to one account"
+    account: str | None = typer.Option(
+        None, "--account", help="Restrict to one account: name, handle or id"
     ),
     from_file: Path | None = typer.Option(
         None, "--from-file", help="JSON file with a list of rule dicts"
@@ -285,7 +285,7 @@ def rules_create(
             "--priority": priority,
             "--min-amount": min_amount,
             "--max-amount": max_amount,
-            "--account-id": account_id,
+            "--account": account,
         }
         conflicting = [
             flag for flag, val in single_rule_flags.items() if val is not None
@@ -344,7 +344,7 @@ def rules_create(
                 "priority": priority if priority is not None else 100,
                 "min_amount": min_amount,
                 "max_amount": max_amount,
-                "account_id": account_id,
+                "account": account,
             }
         ]
 

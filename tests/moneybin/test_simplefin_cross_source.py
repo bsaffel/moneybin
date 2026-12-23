@@ -208,7 +208,7 @@ def test_weak_v1_institution_and_native_id_collision_need_account_review(
 
     create_core_tables(db)
     db.execute("""INSERT INTO core.dim_accounts
-        (account_id, display_name, institution_name, institution_slug)
+        (account_id, account_name, institution_name, institution_slug)
         VALUES ('existing', 'Synthetic', 'Synthetic', 'synthetic')""")
     resolved_ids: list[str] = []
     for number in (1, 2):

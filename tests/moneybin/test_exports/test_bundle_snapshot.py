@@ -56,7 +56,7 @@ def _seed_bundle_rows(db: Database) -> None:
         """
         INSERT INTO core.dim_accounts (
             account_id, routing_number, account_type, institution_name,
-            source_type, source_file, display_name, currency_code
+            source_type, source_file, account_name, currency_code
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [
@@ -74,7 +74,7 @@ def _seed_bundle_rows(db: Database) -> None:
         """
         INSERT INTO core.dim_accounts (
             account_id, routing_number, account_type, institution_name,
-            source_type, source_file, display_name, currency_code
+            source_type, source_file, account_name, currency_code
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [

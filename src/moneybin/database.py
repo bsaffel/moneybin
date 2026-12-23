@@ -405,7 +405,7 @@ EXPECTED_CORE_COLUMNS: dict[str, frozenset[str]] = {
         "extracted_at",
         "loaded_at",
         "updated_at",
-        "display_name",
+        "account_name",
         "handle",
         "official_name",
         "last_four",

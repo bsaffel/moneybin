@@ -32,7 +32,7 @@ from moneybin.tables import REPORTS_CASH_FLOW
     classes={
         "year_month": DataClass.TXN_DATE,
         "account_id": DataClass.RECORD_ID,
-        # dim_accounts.display_name (user-authored) → USER_NOTE; not the bank's
+        # dim_accounts.account_name (user-authored) → USER_NOTE; not the bank's
         # official_name (INSTITUTION) nor gsheet_connections.account_name.
         "account_name": DataClass.USER_NOTE,
         "category": DataClass.CATEGORY,
@@ -169,7 +169,7 @@ def cash_flow(
     # are a standing invitation to drift.
     cols: list[str] = []
     if by in ("account", "account-and-category"):
-        # account_id keeps rows distinct when two accounts share a display_name.
+        # account_id keeps rows distinct when two accounts share a account_name.
         cols += ["account_id", "account_name"]
     if by in ("category", "account-and-category"):
         cols.append("category")

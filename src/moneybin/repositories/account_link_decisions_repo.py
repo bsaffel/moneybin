@@ -12,7 +12,7 @@ reject / reverse them.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, ClassVar
 
 from moneybin.database import Database
@@ -29,8 +29,8 @@ _ACCOUNT_LINK_DECISIONS_COLUMNS = (
     "status",
     "decided_by",
     "match_reason",
-    "provisional_display_name",
-    "candidate_display_name",
+    "provisional_account_name",
+    "candidate_account_name",
     "decided_at",
     "reversed_at",
     "reversed_by",
@@ -40,7 +40,7 @@ _ACCOUNT_LINK_DECISIONS_COLUMNS = (
 # skips migrations — so the first read after an upgrade can land on a table that
 # never got them. The same list with literal NULLs in their place, positions
 # preserved so `_decode_row`'s strict zip still lines up.
-_V051_COLUMNS = frozenset({"provisional_display_name", "candidate_display_name"})
+_V051_COLUMNS = frozenset({"provisional_account_name", "candidate_account_name"})
 _PRE_V051_COLS = ", ".join(
     f'NULL AS "{c}"' if c in _V051_COLUMNS else f'"{c}"'
     for c in _ACCOUNT_LINK_DECISIONS_COLUMNS
@@ -62,6 +62,10 @@ class AccountLinkDecisionsRepo(LinkDecisionsRepoBase):
     repository: ClassVar[str] = "account_link_decisions"
     table_ref: ClassVar[TableRef] = ACCOUNT_LINK_DECISIONS
     pk_columns: ClassVar[tuple[str, ...]] = ("decision_id",)
+    renamed_columns: ClassVar[Mapping[str, str]] = {
+        "provisional_display_name": "provisional_account_name",
+        "candidate_display_name": "candidate_account_name",
+    }
     columns: ClassVar[tuple[str, ...]] = _ACCOUNT_LINK_DECISIONS_COLUMNS
     json_columns: ClassVar[frozenset[str]] = frozenset({"match_signals"})
     action_prefix: ClassVar[str] = "account_link_decision"
@@ -93,7 +97,7 @@ class AccountLinkDecisionsRepo(LinkDecisionsRepoBase):
                 "SELECT 1 FROM information_schema.columns "
                 "WHERE table_schema = 'app' "
                 "AND table_name = 'account_link_decisions' "
-                "AND column_name = 'provisional_display_name'"
+                "AND column_name = 'provisional_account_name'"
             ).fetchone()
             self._has_v051_columns = row is not None
         return super()._columns_sql() if self._has_v051_columns else _PRE_V051_COLS
@@ -151,8 +155,8 @@ class AccountLinkDecisionsRepo(LinkDecisionsRepoBase):
         status: str,
         decided_by: str,
         actor: str,
-        provisional_display_name: str,
-        candidate_display_name: str,
+        provisional_account_name: str,
+        candidate_account_name: str,
         parent_audit_id: str | None = None,
         in_outer_txn: bool = False,
     ) -> AuditEvent:
@@ -176,8 +180,8 @@ class AccountLinkDecisionsRepo(LinkDecisionsRepoBase):
             decided_by=decided_by,
             actor=actor,
             extra_values={
-                "provisional_display_name": provisional_display_name,
-                "candidate_display_name": candidate_display_name,
+                "provisional_account_name": provisional_account_name,
+                "candidate_account_name": candidate_account_name,
             },
             parent_audit_id=parent_audit_id,
             in_outer_txn=in_outer_txn,

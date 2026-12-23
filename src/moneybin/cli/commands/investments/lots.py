@@ -138,7 +138,7 @@ _LOTS_ALL_OPTIONAL = ("currency", "method", "security id")
 @app.command("list")
 def investments_lots_list(
     account: str | None = typer.Option(
-        None, "--account", help="Account ID or free-text reference"
+        None, "--account", help="Account name, handle or id"
     ),
     security: str | None = typer.Option(
         None, "--security", help="Ticker, CUSIP, ISIN, or catalog name"

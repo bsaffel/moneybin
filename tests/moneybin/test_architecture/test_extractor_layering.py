@@ -206,10 +206,10 @@ def test_collect_imports_ignores_unguarded_statements(tmp_path: Path) -> None:
         # `moneybin.extractors`; two walk up to `moneybin` and reach services/.
         (
             "extractors/evasion.py",
-            "from ..services.account_display_name import AccountNameFacts",
+            "from ..services.account_account_name import AccountNameFacts",
             (
                 "extractors/evasion.py",
-                "moneybin.services.account_display_name",
+                "moneybin.services.account_account_name",
                 "AccountNameFacts",
             ),
         ),

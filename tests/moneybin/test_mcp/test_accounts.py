@@ -24,9 +24,7 @@ from pytest_mock import MockerFixture
 
 from moneybin.database import get_database
 from moneybin.errors import UserError
-from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL
 from moneybin.mcp.tools.accounts import (
-    _account_candidates,  # pyright: ignore[reportPrivateUsage]
     _load_pending_account_proposal,  # pyright: ignore[reportPrivateUsage]  # the untested wiring is the subject
     accounts_balance_assert,
     accounts_balance_assert_coarse,
@@ -39,10 +37,9 @@ from moneybin.mcp.tools.accounts import (
     register_accounts_coarse_writes,
     register_accounts_tools,
 )
-from moneybin.privacy.payloads.accounts import AccountListPayload, AccountSummary
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
-from moneybin.services.entity_reference import ResolvedEntity, resolve_entity_reference
+from tests.moneybin.db_helpers import name_account
 
 pytestmark = pytest.mark.usefixtures("mcp_db", "no_restate")
 
@@ -57,9 +54,14 @@ def no_restate(mocker: MockerFixture) -> MagicMock:
     return mocker.patch("moneybin.services.restate.restate_after_write")
 
 
+def _name(account_id: str, name: str) -> None:
+    with get_database(read_only=False) as db:
+        name_account(db, account_id, name)
+
+
 def _seed_named_account(
     account_id: str,
-    display_name: str | None,
+    account_name: str | None,
     account_subtype: str | None = None,
     institution_name: str = "Test Bank",
     account_type: str = "CHECKING",
@@ -69,8 +71,8 @@ def _seed_named_account(
 
     Opens and closes its own write connection so the caller doesn't hold an
     open connection when the MCP tool runs.  The mcp_db template inserts
-    ACC001/ACC002 with display_name=NULL, so resolve tests need to seed their
-    own rows to exercise display_name and institution_name matches.
+    ACC001/ACC002 with account_name=NULL, so resolve tests need to seed their
+    own rows to exercise account_name and institution_name matches.
     """
     with get_database(read_only=False) as db:
         db.execute(
@@ -78,7 +80,7 @@ def _seed_named_account(
             INSERT INTO core.dim_accounts (
                 account_id, routing_number, account_type, institution_name,
                 institution_fid, source_type, source_file, extracted_at,
-                loaded_at, updated_at, display_name, account_subtype, archived
+                loaded_at, updated_at, account_name, account_subtype, archived
             ) VALUES (?, NULL, ?, ?, NULL, 'ofx', 'test.qfx',
                       '2025-01-01', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?, ?)
             """,
@@ -86,7 +88,7 @@ def _seed_named_account(
                 account_id,
                 account_type,
                 institution_name,
-                display_name,
+                account_name,
                 account_subtype,
                 archived,
             ],
@@ -120,7 +122,7 @@ def _seed_archived_balance_data() -> None:
     """Insert one archived account with observations and an assertion."""
     _seed_named_account(
         "ARCHIVED_BALANCE",
-        display_name="Old Checking",
+        account_name="Old Checking",
         account_type="CHECKING",
         archived=True,
     )
@@ -191,7 +193,7 @@ def _prepend_balance_view(
             )
         return
 
-    _seed_named_account("000_PREPENDED", display_name="New")
+    _seed_named_account("000_PREPENDED", account_name="New")
     with get_database(read_only=False) as db:
         db.execute(
             """
@@ -221,11 +223,12 @@ class TestStandardCoarseAccountReads:
     ) -> None:
         with get_database(read_only=False) as db:
             db.execute(
-                "UPDATE core.dim_accounts SET display_name = ? WHERE account_id = ?",
+                "UPDATE core.dim_accounts SET account_name = ? WHERE account_id = ?",
                 ["Checking", "ACC001"],
             )
+            name_account(db, "ACC001", "Checking")
 
-        response = await accounts_coarse(view="detail", reference="Checking")
+        response = await accounts_coarse(view="detail", account="Checking")
 
         assert response.data.kind == "detail"
         assert response.data.account.account_id == "ACC001"
@@ -246,13 +249,14 @@ class TestStandardCoarseAccountReads:
             db.execute(
                 """
                 UPDATE core.dim_accounts
-                SET display_name = ?, currency_code = ?
+                SET account_name = ?, currency_code = ?
                 WHERE account_id = ?
                 """,
                 ["Checking", "EUR", "ACC001"],
             )
+            name_account(db, "ACC001", "Checking")
 
-        response = await accounts_coarse(view="detail", reference="Checking")
+        response = await accounts_coarse(view="detail", account="Checking")
 
         assert response.data.account.currency_code == "EUR"
         assert response.summary.display_currency == "EUR"
@@ -266,46 +270,28 @@ class TestStandardCoarseAccountReads:
             db.execute(
                 """
                 UPDATE core.dim_accounts
-                SET display_name = ?, currency_code = NULL
+                SET account_name = ?, currency_code = NULL
                 WHERE account_id = ?
                 """,
                 ["Checking", "ACC001"],
             )
+            name_account(db, "ACC001", "Checking")
 
-        response = await accounts_coarse(view="detail", reference="Checking")
+        response = await accounts_coarse(view="detail", account="Checking")
 
         assert response.data.account.currency_code is None
         assert response.summary.display_currency is None
 
     @pytest.mark.unit
-    async def test_account_detail_refuses_ambiguous_reference(
-        self, mcp_db: Path
-    ) -> None:
-        savings_ids = ["SAVINGS_B", "SAVINGS_A"]
-        for account_id in savings_ids:
-            _seed_named_account(
-                account_id,
-                display_name="Savings",
-                account_type="SAVINGS",
-            )
-
-        response = await accounts_coarse(view="detail", reference="Savings")
-
-        assert response.error is not None
-        assert response.error.code == "entity_reference_ambiguous"
-        assert response.error.details == {
-            "candidate_ids": sorted(["ACC002", *savings_ids])
-        }
-
-    @pytest.mark.unit
     async def test_account_detail_returns_structured_missing_reference(
         self, mcp_db: Path
     ) -> None:
-        response = await accounts_coarse(view="detail", reference="Vacation")
+        response = await accounts_coarse(view="detail", account="Vacation")
 
         assert response.error is not None
-        assert response.error.code == "entity_reference_not_found"
-        assert response.error.details == {"candidate_ids": []}
+        assert response.error.code == "account_not_found"
+        assert response.error.hint is not None
+        assert "'Vacation'" in response.error.hint
 
     @pytest.mark.unit
     async def test_account_list_paginates_with_exact_counts(self, mcp_db: Path) -> None:
@@ -339,7 +325,7 @@ class TestStandardCoarseAccountReads:
         assert first.next_cursor is not None
         first_id = first.data.rows[0].account_id
 
-        _seed_named_account("000_PREPENDED", display_name="New")
+        _seed_named_account("000_PREPENDED", account_name="New")
         with get_database(read_only=False) as db:
             db.execute(
                 "DELETE FROM core.dim_accounts WHERE account_id = ?",
@@ -380,7 +366,7 @@ class TestStandardCoarseAccountReads:
     @pytest.mark.unit
     async def test_account_resolve_ranks_exact_stable_ties(self, mcp_db: Path) -> None:
         for account_id in ("tie_c", "tie_a", "tie_b"):
-            _seed_named_account(account_id, display_name="zzzz")
+            _seed_named_account(account_id, account_name="zzzz")
 
         response = await accounts_coarse(
             view="resolve",
@@ -401,9 +387,9 @@ class TestStandardCoarseAccountReads:
     async def test_account_resolve_ranks_by_confidence_then_account_id(
         self, mcp_db: Path
     ) -> None:
-        _seed_named_account("zzz_exact", display_name="alpha")
-        _seed_named_account("aaa_partial", display_name="alpha!")
-        _seed_named_account("bbb_partial", display_name="alpha!!")
+        _seed_named_account("zzz_exact", account_name="alpha")
+        _seed_named_account("aaa_partial", account_name="alpha!")
+        _seed_named_account("bbb_partial", account_name="alpha!!")
 
         response = await accounts_coarse(
             view="resolve",
@@ -427,7 +413,7 @@ class TestStandardCoarseAccountReads:
         self, mcp_db: Path
     ) -> None:
         for account_id in ("tie_c", "tie_a", "tie_b"):
-            _seed_named_account(account_id, display_name="zzzz")
+            _seed_named_account(account_id, account_name="zzzz")
 
         response = await accounts_coarse(
             view="resolve",
@@ -449,7 +435,7 @@ class TestStandardCoarseAccountReads:
     async def test_account_list_include_closed_is_strict_and_effective(
         self, mcp_db: Path
     ) -> None:
-        _seed_named_account("CLOSED_ID", display_name="Closed", archived=True)
+        _seed_named_account("CLOSED_ID", account_name="Closed", archived=True)
 
         active = await accounts_coarse(view="list")
         all_accounts = await accounts_coarse(view="list", include_closed=True)
@@ -465,9 +451,9 @@ class TestStandardCoarseAccountReads:
     async def test_account_detail_resolves_exact_archived_id_without_listing_it(
         self, mcp_db: Path
     ) -> None:
-        _seed_named_account("CLOSED_ID", display_name="Closed", archived=True)
+        _seed_named_account("CLOSED_ID", account_name="Closed", archived=True)
 
-        detail = await accounts_coarse(view="detail", reference="CLOSED_ID")
+        detail = await accounts_coarse(view="detail", account="CLOSED_ID")
         active = await accounts_coarse(view="list")
 
         assert detail.error is None
@@ -478,16 +464,16 @@ class TestStandardCoarseAccountReads:
     @pytest.mark.parametrize(
         ("kwargs", "code"),
         [
-            ({"view": "list", "reference": "ACC001"}, "account_reference_not_allowed"),
+            ({"view": "list", "account": "ACC001"}, "account_reference_not_allowed"),
             ({"view": "summary", "query": "checking"}, "account_query_not_allowed"),
             ({"view": "detail"}, "account_reference_required"),
             (
-                {"view": "detail", "reference": "ACC001", "query": "checking"},
+                {"view": "detail", "account": "ACC001", "query": "checking"},
                 "account_query_not_allowed",
             ),
             ({"view": "resolve"}, "account_query_required"),
             (
-                {"view": "resolve", "query": "checking", "reference": "ACC001"},
+                {"view": "resolve", "query": "checking", "account": "ACC001"},
                 "account_reference_not_allowed",
             ),
             (
@@ -507,7 +493,7 @@ class TestStandardCoarseAccountReads:
                 "account_include_closed_not_allowed",
             ),
             (
-                {"view": "detail", "reference": "ACC001", "limit": 1},
+                {"view": "detail", "account": "ACC001", "limit": 1},
                 "account_limit_not_allowed",
             ),
             (
@@ -532,16 +518,17 @@ class TestStandardCoarseAccountReads:
         self, mcp_db: Path
     ) -> None:
         _seed_balance_data()
+        _name("ACC001", "Checking")
 
         history = await accounts_balances_coarse(
             view="history",
-            reference="CHECKING",
+            account="CHECKING",
             start=date(2025, 6, 30),
             end=date(2025, 6, 30),
         )
         assertions = await accounts_balances_coarse(
             view="assertions",
-            reference="CHECKING",
+            account="CHECKING",
         )
 
         assert history.data.kind == "history"
@@ -555,9 +542,10 @@ class TestStandardCoarseAccountReads:
         self, mcp_db: Path
     ) -> None:
         _seed_balance_data()
+        _name("ACC001", "Checking")
         first = await accounts_balances_coarse(
             view="history",
-            reference="CHECKING",
+            account="CHECKING",
             start=date(2025, 6, 29),
             end=date(2025, 6, 30),
             limit=1,
@@ -565,13 +553,13 @@ class TestStandardCoarseAccountReads:
         assert first.next_cursor is not None
         assert (
             "Continue with accounts_balances(view='history', "
-            "reference='CHECKING', start='2025-06-29', end='2025-06-30', "
+            "account='CHECKING', start='2025-06-29', end='2025-06-30', "
             f"limit=1, cursor='{first.next_cursor}')"
         ) in first.actions
 
         reused = await accounts_balances_coarse(
             view="history",
-            reference="CHECKING",
+            account="CHECKING",
             start=date(2025, 6, 30),
             end=date(2025, 6, 30),
             limit=1,
@@ -588,7 +576,7 @@ class TestStandardCoarseAccountReads:
         _seed_balance_data()
         first = await accounts_balances_coarse(
             view="history",
-            reference="ACC001",
+            account="ACC001",
             limit=1,
         )
         assert first.next_cursor is not None
@@ -604,7 +592,7 @@ class TestStandardCoarseAccountReads:
             )
         second = await accounts_balances_coarse(
             view="history",
-            reference="ACC001",
+            account="ACC001",
             limit=1,
             cursor=first.next_cursor,
         )
@@ -715,7 +703,7 @@ class TestStandardCoarseAccountReads:
         _seed_paginated_balance_views()
         kwargs: dict[str, object] = {}
         if view == "history":
-            kwargs["reference"] = "ACC001"
+            kwargs["account"] = "ACC001"
         first = await accounts_balances_coarse(
             view=view,
             limit=1,
@@ -747,7 +735,7 @@ class TestStandardCoarseAccountReads:
         _seed_paginated_balance_views()
         kwargs: dict[str, object] = {}
         if view == "history":
-            kwargs["reference"] = "ACC001"
+            kwargs["account"] = "ACC001"
         first = await accounts_balances_coarse(
             view=view,
             limit=1,
@@ -780,7 +768,7 @@ class TestStandardCoarseAccountReads:
         _seed_archived_balance_data()
         kwargs: dict[str, Any] = {
             "view": view,
-            "reference": "ARCHIVED_BALANCE",
+            "account": "ARCHIVED_BALANCE",
         }
         if view == "history":
             kwargs["start"] = date(2025, 6, 29)
@@ -922,9 +910,10 @@ class TestStandardCoarseBalanceAssertionWrite:
     ) -> None:
         with get_database(read_only=False) as db:
             db.execute(
-                "UPDATE core.dim_accounts SET display_name = ? WHERE account_id = ?",
+                "UPDATE core.dim_accounts SET account_name = ? WHERE account_id = ?",
                 ["House Checking", "ACC001"],
             )
+            name_account(db, "ACC001", "House Checking")
 
         created = await accounts_balance_assert_coarse(
             account="House Checking",
@@ -1227,7 +1216,7 @@ class TestAccountsResolve:
         """The undecorated compatibility helper leaves privacy to its caller."""
         _seed_named_account(
             "a1",
-            display_name="Chase Checking",
+            account_name="Chase Checking",
             account_subtype="checking",
             institution_name="Chase",
         )
@@ -1242,7 +1231,7 @@ class TestAccountsResolve:
         assert matches[0].account_id == "a1"
         # Data shape matches AccountResolutionItem fields
         assert matches[0].confidence
-        assert matches[0].display_name
+        assert matches[0].account_name
 
     @pytest.mark.unit
     async def test_no_matches_returns_action_hint(
@@ -1291,7 +1280,7 @@ class TestAccountsResolve:
         """Top match below 0.6 confidence triggers a verify-with-user hint."""
         _seed_named_account(
             "a1",
-            display_name="XYZ Account",
+            account_name="XYZ Account",
             institution_name="XYZ Bank",
         )
         result = accounts_resolve(query="qq")
@@ -1309,7 +1298,7 @@ class TestAccountsResolve:
     async def test_limit_caps_returned_candidates(self, mcp_db: Path) -> None:
         """Limit parameter caps the number of returned candidates."""
         for i in range(4):
-            _seed_named_account(f"acct_{i}", display_name=f"Account {i}")
+            _seed_named_account(f"acct_{i}", account_name=f"Account {i}")
         result = accounts_resolve(query="account", limit=2)
         parsed = result.to_dict()
         assert len(parsed["data"]["matches"]) == 2
@@ -1323,18 +1312,18 @@ class TestAccountsSetExtended:
     """
 
     @pytest.mark.unit
-    async def test_accepts_display_name_and_include(self, mcp_db: Path) -> None:
-        """accounts_set accepts display_name and include_in_net_worth together."""
+    async def test_accepts_account_name_and_include(self, mcp_db: Path) -> None:
+        """accounts_set accepts account_name and include_in_net_worth together."""
         result = await accounts_set(
-            account_id="ACC001",
-            display_name="My Custom Name",
+            account="ACC001",
+            account_name="My Custom Name",
             include_in_net_worth=False,
         )
         parsed = result.to_dict()
         # AccountSettingsPayload is CRITICAL via last_four (INSTITUTION_ACCOUNT_NUMBER);
         # account_id is RECORD_ID (spec D6).
         assert parsed["summary"]["sensitivity"] == "critical"
-        assert parsed["data"]["display_name"] == "My Custom Name"
+        assert parsed["data"]["account_name"] == "My Custom Name"
         assert parsed["data"]["include_in_net_worth"] is False
         assert parsed["data"]["archived"] is False
 
@@ -1343,7 +1332,7 @@ class TestAccountsSetExtended:
         self, mcp_db: Path
     ) -> None:
         """is_archived=True translates to archived=True; no cascade to include."""
-        result = await accounts_set(account_id="ACC001", is_archived=True)
+        result = await accounts_set(account="ACC001", is_archived=True)
         parsed = result.to_dict()
         # AccountSettingsPayload emits "archived", not "is_archived".
         assert parsed["data"]["archived"] is True
@@ -1357,8 +1346,8 @@ class TestAccountsSetExtended:
     @pytest.mark.unit
     async def test_unarchive_leaves_include_untouched(self, mcp_db: Path) -> None:
         """Archive then unarchive leaves include_in_net_worth untouched throughout."""
-        await accounts_set(account_id="ACC001", is_archived=True)
-        result = await accounts_set(account_id="ACC001", is_archived=False)
+        await accounts_set(account="ACC001", is_archived=True)
+        result = await accounts_set(account="ACC001", is_archived=False)
         parsed = result.to_dict()
         assert parsed["data"]["archived"] is False
         assert parsed["data"]["include_in_net_worth"] is True
@@ -1366,25 +1355,23 @@ class TestAccountsSetExtended:
     @pytest.mark.unit
     async def test_a_name_cannot_be_cleared(self, mcp_db: Path) -> None:
         """Every account keeps exactly one name, so there is nothing to clear to."""
-        await accounts_set(account_id="ACC001", display_name="Initial Name")
-        result = await accounts_set(account_id="ACC001", clear_fields=["display_name"])
+        await accounts_set(account="ACC001", account_name="Initial Name")
+        result = await accounts_set(account="ACC001", clear_fields=["account_name"])
         assert result.to_dict()["status"] == "error"
 
     @pytest.mark.unit
     async def test_default_cost_basis_method_round_trips(self, mcp_db: Path) -> None:
         """default_cost_basis_method param round-trips through the payload."""
-        result = await accounts_set(
-            account_id="ACC001", default_cost_basis_method="hifo"
-        )
+        result = await accounts_set(account="ACC001", default_cost_basis_method="hifo")
         parsed = result.to_dict()
         assert parsed["data"]["default_cost_basis_method"] == "hifo"
 
     @pytest.mark.unit
     async def test_clear_default_cost_basis_method(self, mcp_db: Path) -> None:
         """default_cost_basis_method is in _CLEARABLE_FIELDS; clearing it returns NULL."""
-        await accounts_set(account_id="ACC001", default_cost_basis_method="fifo")
+        await accounts_set(account="ACC001", default_cost_basis_method="fifo")
         result = await accounts_set(
-            account_id="ACC001", clear_fields=["default_cost_basis_method"]
+            account="ACC001", clear_fields=["default_cost_basis_method"]
         )
         parsed = result.to_dict()
         assert parsed["data"]["default_cost_basis_method"] is None
@@ -1392,16 +1379,16 @@ class TestAccountsSetExtended:
     @pytest.mark.unit
     async def test_investment_source_type_round_trips(self, mcp_db: Path) -> None:
         """investment_source_type round-trips through the payload."""
-        result = await accounts_set(account_id="ACC001", investment_source_type="plaid")
+        result = await accounts_set(account="ACC001", investment_source_type="plaid")
         parsed = result.to_dict()
         assert parsed["data"]["investment_source_type"] == "plaid"
 
     @pytest.mark.unit
     async def test_clear_investment_source_type(self, mcp_db: Path) -> None:
         """investment_source_type is in _CLEARABLE_FIELDS; clearing it returns NULL."""
-        await accounts_set(account_id="ACC001", investment_source_type="manual")
+        await accounts_set(account="ACC001", investment_source_type="manual")
         result = await accounts_set(
-            account_id="ACC001", clear_fields=["investment_source_type"]
+            account="ACC001", clear_fields=["investment_source_type"]
         )
         parsed = result.to_dict()
         assert parsed["data"]["investment_source_type"] is None
@@ -1416,9 +1403,7 @@ class TestAccountsSetExtended:
             "investment_source_confirmation",
             MagicMock(return_value="Using 2 recorded trades"),
         )
-        result = await accounts_set(
-            account_id="ACC001", investment_source_type="manual"
-        )
+        result = await accounts_set(account="ACC001", investment_source_type="manual")
         assert result.to_dict()["actions"] == ["Using 2 recorded trades"]
 
     @pytest.mark.unit
@@ -1430,7 +1415,7 @@ class TestAccountsSetExtended:
             "investment_source_confirmation",
             MagicMock(return_value="Using 2 recorded trades"),
         )
-        result = await accounts_set(account_id="ACC001", display_name="Renamed")
+        result = await accounts_set(account="ACC001", account_name="Renamed")
         assert not result.to_dict().get("actions")
 
     @pytest.mark.unit
@@ -1438,7 +1423,7 @@ class TestAccountsSetExtended:
         self, mcp_db: Path
     ) -> None:
         result = await accounts_set(
-            account_id="ACC001",
+            account="ACC001",
             investment_source_type="ofx",  # type: ignore[arg-type]  # service must still refuse
         )
         parsed = result.to_dict()
@@ -1938,59 +1923,6 @@ async def test_links_set_accept_flags_a_match_pass_that_never_ran(
     )
 
 
-def _summary(account_id: str, display_name: str | None) -> AccountSummary:
-    """Minimal account row for exercising the reference-candidate projection."""
-    return AccountSummary(
-        account_id=account_id,
-        display_name=display_name,
-        institution_name=None,
-        account_type=None,
-        account_subtype=None,
-        holder_category=None,
-        currency_code="USD",
-        archived=False,
-        archived_at=None,
-        include_in_net_worth=True,
-        last_four=None,
-        credit_limit=None,
-    )
-
-
-def test_the_unnamed_sentinel_is_not_offered_as_a_resolvable_name() -> None:
-    """The placeholder must not become the name a caller can resolve against.
-
-    ``resolve_entity_reference`` matches a reference against a candidate's name
-    and returns a single hit as resolved, so leaving the sentinel there lets the
-    label MoneyBin printed select an account nobody chose -- including on the
-    write path behind ``accounts_balances_assertion_set``.
-    """
-    payload = AccountListPayload(
-        rows=[_summary("acct_nameless", UNNAMED_ACCOUNT_LABEL)]
-    )
-
-    candidate = _account_candidates(payload)[0]
-
-    assert candidate.entity_id == "acct_nameless"
-    assert UNNAMED_ACCOUNT_LABEL not in (candidate.display_name, *candidate.aliases)
-    # ...and not by trading the label for the id. An account with no resolver
-    # link carries its source-native key here -- on OFX a real <ACCTID> -- and
-    # AccountNotFoundError renders every candidate name into a message the CLI
-    # writes to its durable log.
-    assert "acct_nameless" not in (candidate.display_name, *candidate.aliases)
-
-
-def test_an_unnameable_account_is_still_resolvable_by_its_id() -> None:
-    """Refusing the label must not strand the row: the id still resolves."""
-    payload = AccountListPayload(
-        rows=[_summary("acct_nameless", UNNAMED_ACCOUNT_LABEL)]
-    )
-
-    resolution = resolve_entity_reference("acct_nameless", _account_candidates(payload))
-
-    assert isinstance(resolution, ResolvedEntity)
-    assert resolution.entity_id == "acct_nameless"
-
-
 # ---------------------------------------------------------------------------
 # accounts_links_run — sweep, or one pair the caller names (issue #450)
 # ---------------------------------------------------------------------------
@@ -2027,9 +1959,7 @@ async def test_links_run_with_a_named_pair_returns_the_decision_it_wrote() -> No
     """
     _seed_mergeable("ACC001", "lnk_run_acc001")
 
-    envelope = await accounts_links_run(
-        account_id="ACC001", candidate_account_id="ACC002"
-    )
+    envelope = await accounts_links_run(account="ACC001", candidate_account="ACC002")
 
     assert envelope.data.new_proposals == 1
     decision_id = envelope.data.decision_id
@@ -2045,11 +1975,11 @@ async def test_links_run_with_a_named_pair_returns_the_decision_it_wrote() -> No
 
 async def test_links_run_refuses_a_half_named_pair_rather_than_sweeping() -> None:
     """One id is ambiguous, and the safe reading is not the whole-book backfill."""
-    response = await accounts_links_run(account_id="ACC001")
+    response = await accounts_links_run(account="ACC001")
 
     assert response.error is not None
     assert response.error.code == "mutation_invalid_input"
-    assert "candidate_account_id" in response.error.message
+    assert "candidate_account" in response.error.message
 
 
 async def test_links_run_does_not_promise_a_safe_retry() -> None:
@@ -2090,7 +2020,7 @@ async def test_type_override_normalizes_and_clears_through_mcp(
         )
     )
     monkeypatch.setattr("moneybin.orchestration.account_mutations.refresh", refresh)
-    result = await accounts_set(account_id="ACC001", account_type="  CREDIT  ")
+    result = await accounts_set(account="ACC001", account_type="  CREDIT  ")
     assert result.to_dict()["data"]["account_type"] == "credit"
     refresh.assert_called_once()
     assert refresh.call_args.kwargs == {
@@ -2099,7 +2029,7 @@ async def test_type_override_normalizes_and_clears_through_mcp(
     }
     refresh.reset_mock()
     cleared = await accounts_set(
-        account_id="ACC001", account_type="loan", clear_fields=["account_type"]
+        account="ACC001", account_type="loan", clear_fields=["account_type"]
     )
     assert cleared.to_dict()["data"]["account_type"] is None
     refresh.assert_called_once()
@@ -2111,5 +2041,5 @@ async def test_type_override_normalizes_and_clears_through_mcp(
 
 @pytest.mark.unit
 async def test_type_alias_is_rejected_through_mcp() -> None:
-    result = await accounts_set(account_id="ACC001", account_type="checking")
+    result = await accounts_set(account="ACC001", account_type="checking")
     assert result.to_dict()["error"]["code"] == "mutation_invalid_input"

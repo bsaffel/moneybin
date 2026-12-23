@@ -23,13 +23,13 @@ from tests.moneybin.db_helpers import create_core_tables, name_account
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def _seed_dim_account(db: Database, *, account_id: str, display_name: str) -> None:
+def _seed_dim_account(db: Database, *, account_id: str, account_name: str) -> None:
     """Insert a minimal, person-named ``core.dim_accounts`` row."""
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",
-        [account_id, display_name],
+        "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",
+        [account_id, account_name],
     )
-    name_account(db, account_id, display_name)
+    name_account(db, account_id, account_name)
 
 
 def load_fixture(name: str) -> dict[str, Any]:
@@ -483,9 +483,9 @@ def test_a_filler_label_is_not_a_name_the_resolver_matches(
     """
     create_core_tables(in_memory_db)
     _seed_dim_account(
-        in_memory_db, account_id="acct_authored", display_name="Everyday Checking"
+        in_memory_db, account_id="acct_authored", account_name="Everyday Checking"
     )
-    _seed_dim_account(in_memory_db, account_id="acct_filler", display_name="unknown")
+    _seed_dim_account(in_memory_db, account_id="acct_filler", account_name="unknown")
 
     adapter = TransactionsAdapter()
     conn = _unbound(sample_connection)

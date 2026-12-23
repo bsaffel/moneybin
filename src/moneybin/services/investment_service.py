@@ -981,7 +981,7 @@ class InvestmentService:
         from moneybin.services.account_service import AccountService
 
         account_svc = AccountService(self._db)
-        account_id = account_svc.resolve_strict(account_ref)
+        account_id = account_svc.resolve_account(account_ref, allow_archived=False)
         self._refuse_excluded_source(account_svc, account_id)
         currency_code = _blank_to_none(currency_code)
         security_id = (
@@ -1079,7 +1079,9 @@ class InvestmentService:
                 amount=ev["amount"],
                 security_ref=security_ref,
             )
-            account_id = account_svc.resolve_strict(ev["account_ref"])
+            account_id = account_svc.resolve_account(
+                ev["account_ref"], allow_archived=False
+            )
             self._refuse_excluded_source(account_svc, account_id)
             # SOFT: an unresolved/ambiguous security skips just this event.
             try:
@@ -1901,13 +1903,12 @@ class InvestmentService:
 
         Guard 2 (identifiers.md): the caller's WHERE binds to the returned ids,
         never the free text. Both resolvers raise UserError-family errors
-        (``AccountNotFoundError``/``AmbiguousAccountError``/
-        ``SecurityResolutionError``) on no-match or ambiguity, which propagate.
+        (``AccountNotFoundError``/``SecurityResolutionError``), which propagate.
         """
         from moneybin.services.account_service import AccountService
 
         account_id = (
-            AccountService(self._db).resolve_strict(account_ref)
+            AccountService(self._db).resolve_account(account_ref)
             if account_ref is not None
             else None
         )

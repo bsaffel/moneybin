@@ -125,7 +125,7 @@ class AccountLedgerFacts:
     """
 
     account_id: str
-    display_name: str = ""
+    account_name: str = ""
     source_types: tuple[str, ...] = ()
     subtype: str | None = None
     currency_code: str | None = None
@@ -163,8 +163,8 @@ class AccountMergeFacts:
     @property
     def names(self) -> tuple[str, str]:
         """The merged account's name, then the one that becomes a former name."""
-        absorbed = self.absorbed.display_name
-        survivor = self.survivor_name or self.survivor.display_name
+        absorbed = self.absorbed.account_name
+        survivor = self.survivor_name or self.survivor.account_name
         if absorbed and (self.keep_name == "absorbed" or not survivor):
             return absorbed, survivor
         return survivor, absorbed
@@ -201,7 +201,7 @@ def _account_label(side: AccountLedgerFacts) -> str:
     own fallbacks; sharing this would mean giving it a second signature, which
     buys less than it costs while there are exactly two shapes.
     """
-    name = (side.display_name or "").strip()
+    name = (side.account_name or "").strip()
     source = _source_label(side)
     if name and source:
         return f"{name}, {source}-derived"
@@ -264,7 +264,7 @@ def _evidence_line(overlap: LedgerOverlap) -> str:
 #: check — which would let a pair the prompt calls distinguishable render as two
 #: identical descriptions again.
 COMPARED_LEDGER_FACTS = (
-    "display_name",
+    "account_name",
     "source_types",
     "subtype",
     "currency_code",
@@ -282,7 +282,7 @@ COMPARED_LEDGER_FACTS = (
 #: became a list that omits one. Two fields share a phrase — a date range is one
 #: idea to a reader and two columns to the comparison.
 FACT_PHRASES = {
-    "display_name": "name",
+    "account_name": "name",
     "source_types": "source",
     "subtype": "subtype",
     "currency_code": "currency",

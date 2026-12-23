@@ -73,7 +73,7 @@ def record_model_execution(
 CORE_DIM_ACCOUNTS_DDL = """\
 CREATE TABLE IF NOT EXISTS core.dim_accounts (
     account_id VARCHAR PRIMARY KEY,
-    display_name VARCHAR,
+    account_name VARCHAR,
     handle VARCHAR,
     official_name VARCHAR,
     account_type VARCHAR,

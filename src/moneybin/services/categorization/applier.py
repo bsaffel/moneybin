@@ -70,6 +70,7 @@ from moneybin.services._validators import (
     validate_category_hierarchy,
     validate_category_text,
 )
+from moneybin.services.account_service import AccountNotFoundError, AccountService
 from moneybin.services.audit_service import AuditService
 from moneybin.services.categorization._shared import (
     PROVIDER_SOURCE_TYPE,
@@ -855,14 +856,20 @@ class MatchApplier:
         # rules that predate the call.
         active: list[ActiveRule] = load_active_rules(self._db)
 
+        accounts = AccountService(self._db)
         for index, item in enumerate(items):
             try:
+                account_id = (
+                    accounts.resolve_account(item.account)
+                    if item.account is not None
+                    else None
+                )
                 key = canonical_matcher_key(
                     merchant_pattern=item.merchant_pattern,
                     match_type=item.match_type,
                     min_amount=item.min_amount,
                     max_amount=item.max_amount,
-                    account_id=item.account_id,
+                    account_id=account_id,
                 )
                 twin = next(
                     (
@@ -911,7 +918,7 @@ class MatchApplier:
                         # rule rather than an account- or amount-agnostic one.
                         # Strings, like every value here: `error_details` is
                         # `list[dict[str, str]]` on the MCP payload; "" is unset.
-                        "account_id": item.account_id or "",
+                        "account": item.account or "",
                         "min_amount": ""
                         if item.min_amount is None
                         else str(item.min_amount),
@@ -929,7 +936,7 @@ class MatchApplier:
                     match_type=item.match_type,
                     min_amount=item.min_amount,
                     max_amount=item.max_amount,
-                    account_id=item.account_id,
+                    account_id=account_id,
                     category=item.category,
                     subcategory=item.subcategory,
                     priority=item.priority,
@@ -952,7 +959,7 @@ class MatchApplier:
                     match_type=item.match_type,
                     min_amount=item.min_amount,
                     max_amount=item.max_amount,
-                    account_id=item.account_id,
+                    account_id=account_id,
                     category=item.category,
                     subcategory=item.subcategory,
                     category_id=category_id,
@@ -966,6 +973,9 @@ class MatchApplier:
                 created += 1
                 rule_ids.append(rule_id)
                 active = load_active_rules(self._db)
+            except AccountNotFoundError as e:
+                skipped += 1
+                error_details.append({"name": item.name, "reason": e.message})
             except Exception as e:  # DuckDB constraint errors are untyped
                 skipped += 1
                 logger.error(

@@ -170,15 +170,15 @@ def _identity_decision_status(kind: str, decision_id: str) -> str:
     return str(row[0])
 
 
-def _seed_identity_account(account_id: str, display_name: str) -> None:
+def _seed_identity_account(account_id: str, account_name: str) -> None:
     with get_database(read_only=False) as db:
         db.execute(
             """
             INSERT INTO core.dim_accounts (
-                account_id, account_type, institution_name, display_name
+                account_id, account_type, institution_name, account_name
             ) VALUES (?, 'CHECKING', 'Test Bank', ?)
             """,
-            [account_id, display_name],
+            [account_id, account_name],
         )
 
 

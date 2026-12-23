@@ -139,7 +139,7 @@ def db_with_transactions(db: Database) -> Database:
     # `NOT is_transfer`). The fixture defaults the column to TRUE, so rows count
     # either way; the accounts and explicit is_transfer keep the data realistic.
     db.conn.execute("""
-        INSERT INTO core.dim_accounts (account_id, display_name, archived)
+        INSERT INTO core.dim_accounts (account_id, account_name, archived)
         VALUES ('ACC001', 'Checking', false), ('ACC002', 'Savings', false)
     """)
     db.conn.execute("""
@@ -801,7 +801,7 @@ class TestGetCategorizationStats:
         # population that needs categorizing, so a categorization with no
         # surviving transaction is not counted as coverage at all.
         db.execute(
-            "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+            "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
             "VALUES ('acct', 'Checking', false)"
         )
         _insert_coverage_txn(db, "t_1", account_id="acct")
@@ -880,7 +880,7 @@ def db_with_coverage_population(db: Database) -> Database:
     for account_id, archived in (("ACC_OPEN", False), ("ACC_ARCHIVED", True)):
         db.execute(
             "INSERT INTO core.dim_accounts "
-            "(account_id, display_name, currency_code, archived) "
+            "(account_id, account_name, currency_code, archived) "
             "VALUES (?, ?, 'USD', ?)",
             [account_id, f"Account {account_id}", archived],
         )
@@ -4231,7 +4231,7 @@ class TestPlaidCategorizerObservability:
         # `_insert_plaid_txn` means by "callers pass the same value used for
         # the matching core.fct_transactions row".
         db.execute(
-            "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+            "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
             "VALUES ('acct', 'Checking', false)"
         )
         _insert_coverage_txn(db, "t1", account_id="acct")
@@ -4662,7 +4662,7 @@ def test_count_uncategorized_counts_exactly_the_pending_queue(db: Database) -> N
     app.transaction_categories would have counted.
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_open', 'Checking', false), "
         "('acct_archived', 'Closed Card', true)"
     )
@@ -4703,7 +4703,7 @@ def test_pending_queue_names_each_row_currency(db: Database) -> None:
     happens to be" (`multi-currency.md` Requirement 5).
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_eu', 'Euro Card', false), ('acct_us', 'Checking', false)"
     )
     db.execute(
@@ -4747,7 +4747,7 @@ def test_pending_queue_flags_rows_with_an_unresolved_transfer_match(
     ``COALESCE(account_id_b, account_id)`` rather than a bare ``account_id``.
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_checking', 'Checking', false), "
         "('acct_savings', 'Savings', false)"
     )
@@ -4823,7 +4823,7 @@ def test_pending_queue_ignores_dedup_decisions_for_transfer_flag(
     both halves of the UNION independently.
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_checking', 'Checking', false)"
     )
     db.execute(
@@ -4922,7 +4922,7 @@ def test_pending_queue_degrades_when_matched_view_predates_a_column(
     to "nothing flagged."
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_checking', 'Checking', false)"
     )
     db.execute(
@@ -4958,7 +4958,7 @@ def test_impact_queue_spans_currencies_under_cap(db: Database) -> None:
     the bug.
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_jp', 'Tokyo Card', false), ('acct_us', 'Checking', false)"
     )
     db.execute(
@@ -5009,7 +5009,7 @@ _PENDING_KEYS = [
 def test_pending_list_keeps_the_queue_columns_in_order(db: Database) -> None:
     """The MCP and CLI payloads read these keys; the view's removal changes none."""
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_open', 'Checking', false)"
     )
     db.execute(

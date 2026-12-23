@@ -169,7 +169,7 @@ def _import_csv(db: Database, path: Path, name: str | None = None) -> None:
             refresh=False,
             force=True,
             confirm=True,
-            account_name=name,
+            new_account=name,
             account_bindings=bindings,
         )
 
@@ -223,11 +223,12 @@ def test_a_named_file_asks_for_the_same_name(
         path.write_text(_CSV)
         _import_csv(db, path, "Holiday Fund")
     db.execute("DELETE FROM app.account_links")
+    db.execute("DELETE FROM app.account_names")
 
     held = withheld_accounts(db)
     assert held.repairs == ()
     assert withheld_recovery_actions(held) == []
-    assert f"import files {path} --account-name '<name>' --force" in held.summary
+    assert f"import files {path} --new-account '<name>' --force" in held.summary
     assert "if you gave none, the one in the file's account column" in held.summary
     assert "again by itself would create" not in held.summary
     assert "holiday" not in held.summary.lower()

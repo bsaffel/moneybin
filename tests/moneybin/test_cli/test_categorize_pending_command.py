@@ -171,26 +171,32 @@ def test_categorize_pending_filtered_empty_state_names_effective_scope(
 ) -> None:
     """A filtered empty queue must not read like the global queue is empty."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
-    mock_accounts.return_value.resolve_strict.return_value = "acct-12345678901234567890"
+    mock_accounts.return_value.resolve_account.return_value = (
+        "acct-12345678901234567890"
+    )
     mock_svc_cls.return_value.list_uncategorized_transactions.return_value = []
 
-    result = runner.invoke(
-        app,
-        [
-            "pending",
-            "--account",
-            "Checking",
-            "--min-amount",
-            "20",
-            "--sort",
-            "impact",
-            "--no-pager",
-        ],
-    )
+    with patch(
+        "moneybin.services.account_resolver.fetch_account_names",
+        return_value={"acct-12345678901234567890": "Joint Checking"},
+    ):
+        result = runner.invoke(
+            app,
+            [
+                "pending",
+                "--account",
+                "Checking",
+                "--min-amount",
+                "20",
+                "--sort",
+                "impact",
+                "--no-pager",
+            ],
+        )
 
     assert result.exit_code == 0, result.output
-    assert "account acct-12345678901234567890" in result.stdout
-    assert "minimum amount 20" in result.stdout
+    assert "account Joint Checking" in result.stdout
+    assert "minimum amount 20" in " ".join(result.stdout.split())
     assert "sort impact" in result.stdout
     assert "moneybin transactions categorize pending --min-amount 0" in result.stdout
 
@@ -249,16 +255,20 @@ def test_categorize_pending_narrow_layout_keeps_identity_and_money_facts(
         }
     ]
 
-    result = runner.invoke(
-        app, ["pending", "--no-pager"], env={"COLUMNS": str(columns)}
-    )
+    with patch(
+        "moneybin.services.account_resolver.fetch_account_names",
+        return_value={"acct_1": "Checking"},
+    ):
+        result = runner.invoke(
+            app, ["pending", "--no-pager"], env={"COLUMNS": str(columns)}
+        )
 
     assert result.exit_code == 0, result.output
     assert transaction_id in result.stdout
     assert "−123,456,789.12 USD" in result.stdout
     assert "2026-07-01" in result.stdout
     assert "Test Merchant" in result.stdout
-    assert "acct_1" in result.stdout
+    assert "Checking" in result.stdout
     assert "Age days" in result.stdout
 
 
@@ -286,7 +296,7 @@ def test_categorize_pending_stacked_amount_uses_the_ascii_minus(
 @patch("moneybin.cli.commands.transactions.categorize.get_database")
 @pytest.mark.parametrize(
     ("columns", "expects_table"),
-    [(106, False), (107, True)],
+    [(107, False), (108, True)],
 )
 def test_categorize_pending_uses_a_table_only_when_complete_rows_fit(
     mock_get_db: MagicMock,
@@ -311,7 +321,11 @@ def test_categorize_pending_uses_a_table_only_when_complete_rows_fit(
         lambda *, no_pager=False: _pager_policy(page=False, width=columns),
     )
 
-    result = runner.invoke(app, ["pending", "--no-pager"])
+    with patch(
+        "moneybin.services.account_resolver.fetch_account_names",
+        return_value={"acct_1": "Checking"},
+    ):
+        result = runner.invoke(app, ["pending", "--no-pager"])
 
     assert result.exit_code == 0, result.output
     assert ("+-" in result.stdout) is expects_table

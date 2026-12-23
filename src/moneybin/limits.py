@@ -14,6 +14,9 @@ enforce, so those live here too.
 from decimal import ROUND_HALF_UP, Decimal
 
 IDENTIFIER_MAX_LEN = 64
+#: A name, handle or id naming an existing account. Twice the 80 characters an
+#: account name may hold, so a loosely spelled name is not refused for length.
+ACCOUNT_REFERENCE_MAX_LEN = 160
 CATEGORY_NAME_MAX_LEN = 100
 MERCHANT_NAME_MAX_LEN = 200
 MERCHANT_PATTERN_MAX_LEN = 500

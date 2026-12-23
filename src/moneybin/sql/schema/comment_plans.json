@@ -1201,13 +1201,13 @@
   ]
  },
  "extractors/tabular/schema/raw_tabular_accounts.sql": {
-  "sha256": "05171ea21d2e70c6e9ab5838c148181e2e513275c85d7f07763af75348eb4ac7",
+  "sha256": "7c3266bdea812edb01072b38b9dfe7ce78247bf8113748a42148063eca0c7ac3",
   "plan": [
    {
     "schema_name": "raw",
     "table_name": "tabular_accounts",
     "table_sql": "raw.tabular_accounts",
-    "table_comment": "Accounts discovered during tabular file imports. For single-account files, one\n   record is created from the --account-name flag. For multi-account files (Tiller,\n   Mint), one record per unique account found in the data. Account numbers are stored\n   here (not per-transaction) and masked at the application layer for display.",
+    "table_comment": "Accounts discovered during tabular file imports. For single-account files, one\n   record is created from the --new-account flag. For multi-account files (Tiller,\n   Mint), one record per unique account found in the data. Account numbers are stored\n   here (not per-transaction) and masked at the application layer for display.",
     "column_comments": [
      [
       "account_id",
@@ -1219,7 +1219,7 @@
      ],
      [
       "account_label",
-      "Display-safe form of account_name for core.dim_accounts.display_name: trailing last-four token dropped, embedded account numbers masked. NULL when no human authored a name and the importer synthesized one from the filename"
+      "Display-safe form of account_name for core.dim_accounts.account_name: trailing last-four token dropped, embedded account numbers masked. NULL when no human authored a name and the importer synthesized one from the filename"
      ],
      [
       "account_number",
@@ -1403,7 +1403,7 @@
   "plan": []
  },
  "sql/schema/app_account_link_decisions.sql": {
-  "sha256": "da242254bfbf5093c64d6b42605e597f8b5d4c80645768da24577e62177733d8",
+  "sha256": "4ae9fa0d53dc715313a9b545209a8f72643c27526c2ffbf2c744a27844434706",
   "plan": [
    {
     "schema_name": "app",
@@ -1436,11 +1436,11 @@
       "human-readable explanation of why this pairing was proposed"
      ],
      [
-      "provisional_display_name",
+      "provisional_account_name",
       "both accounts' names as they stood when the decision was made; NULL while pending, when they resolve live"
      ],
      [
-      "candidate_display_name",
+      "candidate_account_name",
       "frozen because accepting removes the provisional from core.dim_accounts, leaving the record of the merge unreadable"
      ],
      [
@@ -1526,24 +1526,24 @@
   ]
  },
  "sql/schema/app_account_names.sql": {
-  "sha256": "b4ec6a5ecb50a7fb7451cc25ba2bd79c20ef1ef212018f9daf7ba058ca0684c5",
+  "sha256": "0020c11d541539b36aede7fc6ac4410a480bab2db06b1f0c03a01daf0aff489a",
   "plan": [
    {
     "schema_name": "app",
     "table_name": "account_names",
     "table_sql": "app.account_names",
-    "table_comment": "Every name an account has had. The current row is the account's display_name; former\n   rows keep resolving to the same account and are never given to another one.\n   Written only through AccountNamesRepo, which computes the handle and keeps exactly one\n   current row per account (DuckDB has no partial unique index). See docs/specs/account-names.md.",
+    "table_comment": "Every name an account has had. The current row is the account's account_name; former\n   rows keep resolving to the same account and are never given to another one.\n   Written only through AccountNamesRepo, which computes the handle and keeps exactly one\n   current row per account (DuckDB has no partial unique index). See docs/specs/account-names.md.",
     "column_comments": [
      [
       "handle",
-      "Typeable form of display_name, computed by account_handle(); unique across current and former names"
+      "Typeable form of account_name, computed by account_handle(); unique across current and former names"
      ],
      [
       "account_id",
       "Canonical account the name belongs to; foreign key to core.dim_accounts.account_id"
      ],
      [
-      "display_name",
+      "account_name",
       "The name as shown, 1-80 characters; free text once a person has set it"
      ],
      [
@@ -2202,7 +2202,7 @@
   ]
  },
  "sql/schema/app_gsheet_connections.sql": {
-  "sha256": "bbfcd3d84166196da1d5b19ac51ceed386c899a8021ca0e0a7417927e66ad0f5",
+  "sha256": "6e1ecd04eb51a4be643ace2505ac1760fb2e2f97d8003921ed3931666dfd2c55",
   "plan": [
    {
     "schema_name": "app",
@@ -2236,11 +2236,11 @@
      ],
      [
       "account_id",
-      "FK to dim_accounts: the one account every row is attributed to. NULL for the seed adapter, and for a transactions sheet carrying its own account column — there each row is keyed by the account it names and this stays NULL."
+      "FK to dim_accounts: the existing account every row is attributed to. NULL for the seed adapter, for a transactions sheet carrying its own account column (each row is keyed by the account it names), and for one that created its account (see account_name)."
      ],
      [
       "account_name",
-      "As provided via --account-name at connect time; denormalized for display"
+      "Name given to --new-account at connect time. With no account_id, every row belongs to the account the connection created under this name"
      ],
      [
       "column_mapping",
