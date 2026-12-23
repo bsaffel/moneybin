@@ -199,6 +199,37 @@ def test_derivation_rejects_a_table_outside_the_classified_schemas(
         )
 
 
+def test_derivation_refuses_a_pivot_named_after_a_masked_value(
+    dynamic_db: Database,
+) -> None:
+    """The stored class map is keyed by column name, so the value would be saved."""
+    with pytest.raises(UserError) as raised:
+        derive_classification(
+            dynamic_db,
+            query_sql=(
+                "SELECT * FROM (PIVOT (SELECT routing_number FROM core.dim_accounts) "
+                "ON routing_number USING count(*))"
+            ),
+        )
+
+    assert raised.value.code == error_codes.REPORT_QUERY_INVALID
+    assert "021000021" not in f"{raised.value.message} {raised.value.hint}"
+
+
+def test_derivation_keeps_a_pivot_named_after_unmasked_values(
+    dynamic_db: Database,
+) -> None:
+    derived = derive_classification(
+        dynamic_db,
+        query_sql=(
+            "SELECT * FROM (PIVOT (SELECT display_name FROM core.dim_accounts) "
+            "ON display_name USING count(*))"
+        ),
+    )
+
+    assert set(derived.classes) == {"Checking", "Savings"}
+
+
 def test_derivation_rejects_duplicate_result_column_names(
     dynamic_db: Database,
 ) -> None:

@@ -692,6 +692,117 @@ def test_describe_of_a_plain_table_still_lists_its_columns(
     assert "021000021" not in repr(described.records)
 
 
+# A pivot with no value list names one result column per stored value of what
+# it pivots on. Masking covers values, never keys, so the name is the leak.
+_PIVOTS_NAMED_AFTER_STORED_VALUES = {
+    "table": "SELECT * FROM (PIVOT core.dim_accounts ON {col} USING count(*))",
+    "expression": (
+        "SELECT * FROM (PIVOT core.dim_accounts ON substr({col}, 1, 9) USING count(*))"
+    ),
+    "second-entry": (
+        "SELECT * FROM (PIVOT core.dim_accounts ON account_type, {col} USING count(*))"
+    ),
+    "beside-a-listed-entry": (
+        "SELECT * FROM (PIVOT core.dim_accounts "
+        "ON account_type IN ('checking'), {col} USING count(*))"
+    ),
+    "subquery-source": (
+        "SELECT * FROM (PIVOT (SELECT {col}, account_type FROM core.dim_accounts) "
+        "ON {col} USING count(*))"
+    ),
+    "renamed-in-source": (
+        "SELECT * FROM (PIVOT (SELECT {col} AS account_type FROM core.dim_accounts) "
+        "ON account_type USING count(*))"
+    ),
+    "union-source": (
+        "SELECT * FROM (PIVOT (SELECT account_type FROM core.dim_accounts "
+        "UNION ALL SELECT {col} FROM core.dim_accounts) "
+        "ON account_type USING count(*))"
+    ),
+    "cte-source": (
+        "WITH c AS (SELECT {col} AS k FROM core.dim_accounts) "
+        "SELECT * FROM (PIVOT c ON k USING count(*))"
+    ),
+    "pivot-in-cte": (
+        "WITH p AS (PIVOT core.dim_accounts ON {col} USING count(*)) SELECT * FROM p"
+    ),
+    "values-from-a-subquery": (
+        "SELECT * FROM (PIVOT core.dim_accounts ON account_type "
+        "IN (SELECT {col} FROM core.dim_accounts) USING count(*))"
+    ),
+    "one-named-column": (
+        'SELECT "{value}" FROM (PIVOT core.dim_accounts ON {col} USING count(*))'
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("column", "value"), [("routing_number", "021000021"), ("last_four", "6789")]
+)
+@pytest.mark.parametrize(
+    "template",
+    list(_PIVOTS_NAMED_AFTER_STORED_VALUES.values()),
+    ids=list(_PIVOTS_NAMED_AFTER_STORED_VALUES),
+)
+def test_a_pivot_never_names_a_column_after_a_masked_value(
+    populated_db: Database, template: str, column: str, value: str
+) -> None:
+    _seed_account(populated_db, last_four="6789")
+    sql = template.format(col=column, value=value)
+
+    # The source really holds the value, so a refusal is not a vacuous pass.
+    assert populated_db.execute(
+        f"SELECT count(*) FROM core.dim_accounts WHERE {column} = ?",  # noqa: S608  # column is a test literal
+        [value],
+    ).fetchone() == (1,)
+    with pytest.raises(UserError) as ei:
+        execute_sql_query(populated_db, sql, max_rows=10)
+
+    assert ei.value.code == error_codes.SQL_INVALID_QUERY
+    assert "IN (" in (ei.value.hint or "")
+    refusal = f"{ei.value.message} {ei.value.hint} {ei.value.details}"
+    assert value not in refusal.replace(sql, "")
+
+
+def test_a_pivot_on_an_unmasked_column_still_names_its_columns(
+    populated_db: Database,
+) -> None:
+    _seed_account(populated_db)
+    _seed_txn(populated_db)
+
+    by_type = execute_sql_query(
+        populated_db,
+        "SELECT * FROM (PIVOT core.dim_accounts ON account_type USING count(*))",
+        max_rows=10,
+    )
+    by_category = execute_sql_query(
+        populated_db,
+        "SELECT * FROM (PIVOT (SELECT category, amount FROM core.fct_transactions) "
+        "ON category USING sum(amount))",
+        max_rows=10,
+    )
+
+    assert "checking" in by_type.columns
+    assert by_category.columns == ["Food"]
+
+
+def test_a_pivot_over_listed_values_runs_on_any_column(
+    populated_db: Database,
+) -> None:
+    """The names are the caller's own text, and the counts under them stay masked."""
+    _seed_account(populated_db)
+
+    result = execute_sql_query(
+        populated_db,
+        "SELECT * FROM (PIVOT (SELECT routing_number FROM core.dim_accounts) "
+        "ON routing_number IN ('021000021', '999999999') USING count(*))",
+        max_rows=10,
+    )
+
+    assert result.columns == ["021000021", "999999999"]
+    assert result.records == [{"021000021": "*****", "999999999": "*****"}]
+
+
 def test_disallowed_schema_raises(populated_db: Database) -> None:
     """Querying outside the allowlist raises UserError with the schema-gate code.
 
@@ -1159,7 +1270,7 @@ def test_binder_error_head_without_a_line_marker_can_carry_caller_text(
     ``execute_sql_query``): the first line quotes only what the caller typed.
     (A struct key DuckDB derives from row data, not a literal, is the
     genuinely dangerous shape — see
-    ``test_pivot_near_miss_hint_omits_row_derived_candidate_prefixes`` and
+    ``test_pivot_near_miss_hint_omits_row_derived_candidate_names`` and
     ``test_struct_key_near_miss_hint_omits_row_derived_candidate_keys``
     below, where the candidate-enumeration clause carries exactly that and is
     dropped.) Making the ``LINE`` split fail-closed to plug this was tried
@@ -1184,53 +1295,50 @@ def test_binder_error_head_without_a_line_marker_can_carry_caller_text(
     assert literal not in caplog.text
 
 
-def test_pivot_near_miss_hint_omits_row_derived_candidate_prefixes(
+def test_pivot_near_miss_hint_omits_row_derived_candidate_names(
     populated_db: Database, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A near-miss PIVOT reference must not leak candidate routing-number prefixes.
+    """A near-miss PIVOT reference must not list the names DuckDB derived from rows.
 
-    DuckDB names PIVOT output columns from the pivoted expression's runtime
-    VALUES — here, ``substr(routing_number, 1, 4)`` over three distinct
-    accounts. Referencing a near-miss column (``"0211"``, one digit off every
-    real prefix) makes DuckDB's binder list the real prefixes it has in a
-    ``Candidate bindings:`` clause, verbatim:
+    DuckDB names PIVOT output columns from the pivoted column's runtime VALUES.
+    Referencing a near-miss column (``"brokerag"``) makes DuckDB's binder list
+    the real names it has in a ``Candidate bindings:`` clause, verbatim:
 
-        Binder Error: Referenced column "0211" not found in FROM clause!
-        Candidate bindings: "0210", "0260", "1210"
+        Binder Error: Referenced column "brokerag" not found in FROM clause!
+        Candidate bindings: "brokerage", ...
 
-    Those prefixes are read out of STORED rows, not typed by the caller. Only
-    truncating at the ``Candidate `` marker keeps them out of the
-    hint. The literal the caller DID type (``"0211"``) is expected to survive
-    in the first line — it identifies which reference failed without
-    revealing any account's real prefix.
+    Those names are read out of STORED rows, not typed by the caller. Only
+    truncating at the ``Candidate `` marker keeps them out of the hint. The
+    literal the caller DID type is expected to survive in the first line.
+
+    The pivot is on an unmasked column: one on a masked column is refused before
+    DuckDB binds it (``test_a_pivot_never_names_a_column_after_a_masked_value``).
     """
     database = populated_db
     database.execute(
         "INSERT INTO core.dim_accounts "
         "(account_id, routing_number, last_four, account_type) VALUES "
-        "('ACC1', '021000021', '1111', 'checking'),"
-        "('ACC2', '121000248', '2222', 'checking'),"
+        "('ACC1', '021000021', '1111', 'brokerage'),"
+        "('ACC2', '121000248', '2222', 'mortgage'),"
         "('ACC3', '026009593', '3333', 'checking')"
     )
     with caplog.at_level(logging.WARNING, logger="moneybin.privacy.sql_query"):
         with pytest.raises(UserError) as ei:
             execute_sql_query(
                 database,
-                'SELECT "0211" FROM '
-                "(PIVOT core.dim_accounts ON substr(routing_number,1,4) "
-                "USING count(*))",
+                'SELECT "brokerag" FROM '
+                "(PIVOT core.dim_accounts ON account_type USING count(*))",
                 max_rows=10,
             )
     assert ei.value.code == error_codes.SQL_UNKNOWN_COLUMN
     hint = ei.value.hint or ""
-    assert "0211" in hint
-    for real_prefix in ("0210", "0260", "1210"):
-        assert real_prefix not in hint
+    assert '"brokerag"' in hint
+    for stored in ("brokerage", "mortgage", "checking"):
+        assert stored not in hint
+        assert stored not in ei.value.message
+        assert stored not in caplog.text
     assert "Candidate" not in hint
     assert "LINE" not in hint
-    for real_prefix in ("0210", "0260", "1210"):
-        assert real_prefix not in ei.value.message
-        assert real_prefix not in caplog.text
 
 
 def test_struct_key_near_miss_hint_omits_row_derived_candidate_keys(

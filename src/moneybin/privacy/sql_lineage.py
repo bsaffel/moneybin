@@ -60,7 +60,7 @@ from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, build_scope
 
 from moneybin.database import Database
-from moneybin.privacy.redaction import mask_strength
+from moneybin.privacy.redaction import MaskStrength, mask_strength
 from moneybin.privacy.taxonomy import (
     CLASSIFICATION,
     INTERNAL_CRITICAL,
@@ -1904,6 +1904,118 @@ def resolve_output_classes(
         # with no representative — see that helper.
         out[name] = _combined_class(candidates) if candidates else DataClass.AGGREGATE
     return out
+
+
+# What a pivot's value list may hold for its column names to be the caller's text.
+_PIVOT_LISTED_VALUE_NODES = (
+    exp.Literal,
+    exp.Tuple,
+    exp.Neg,
+    exp.Paren,
+    exp.Boolean,
+    exp.Null,
+)
+
+
+def _lists_its_values(entry: exp.Expr) -> bool:
+    """True when a pivot entry is ``<expr> IN (<constants>)`` and nothing more."""
+    return (
+        isinstance(entry, exp.In)
+        and bool(entry.expressions)
+        and not _has_args(entry, {"this", "expressions"})
+        and all(
+            isinstance(node, _PIVOT_LISTED_VALUE_NODES)
+            for value in entry.expressions
+            for node in value.walk()
+        )
+    )
+
+
+def _pivot_name_probe(pivot: exp.Pivot, entries: list[exp.Expr]) -> exp.Select | None:
+    """``SELECT <entries> FROM <the pivot's source>``, under the CTEs the pivot sees.
+
+    None when those CTEs cannot be restated faithfully. A pivot inside a CTE
+    sees only the CTEs written before it, so a later one sharing a catalog
+    table's name must not answer for that table. Recursive visibility and a
+    name defined at two nesting levels are refused, not modeled.
+    """
+    levels: list[list[exp.Expr]] = []
+    child: exp.Expr = pivot
+    climbed: exp.Expr | None = None
+    node = pivot.parent
+    while node is not None:
+        if isinstance(node, exp.With) and isinstance(child, exp.CTE):
+            if node.args.get("recursive"):
+                return None
+            # By identity: `list.index` compares structurally and finds a twin.
+            position = next(i for i, cte in enumerate(node.expressions) if cte is child)
+            levels.append(node.expressions[:position])
+            climbed = node
+        else:
+            enclosing = node.args.get("with_")
+            if isinstance(enclosing, exp.With) and enclosing is not climbed:
+                levels.append(enclosing.expressions)
+        child, node = node, node.parent
+    ctes = [cte for level in reversed(levels) for cte in level]
+    names = [cte.alias_or_name.lower() for cte in ctes]
+    if len(set(names)) != len(names):
+        return None
+    probe = exp.select(
+        *(exp.alias_(entry.copy(), f"n{i}") for i, entry in enumerate(entries))
+    ).from_(pivot.this.copy())
+    if ctes:
+        probe.set("with_", exp.With(expressions=[cte.copy() for cte in ctes]))
+    return probe
+
+
+def pivot_names_a_masked_value(
+    tree: exp.Expr, snapshot: SchemaSnapshot, sql_for_log: str = ""
+) -> bool:
+    """True when a PIVOT in ``tree`` may name a result column after a masked value.
+
+    DuckDB names a pivot's output columns after the stored values of what it
+    pivots on. Redaction masks values and never keys, so a name is returned as
+    stored. A pivot may therefore draw its names from two places only: a value
+    list the caller wrote, or an expression lineage positively resolves to
+    classes that pass through unmasked. Everything else answers True, including
+    a pivot this function cannot model.
+    """
+    for pivot in tree.find_all(exp.Pivot):
+        if pivot.args.get("unpivot"):
+            # An unpivot's names are the caller's; its values are classified.
+            continue
+        # `FROM t PIVOT (… FOR x IN (…))` keeps its entries in `fields`;
+        # `PIVOT t ON x` keeps them in `expressions`.
+        standard = pivot.this is None
+        entries = pivot.args.get("fields") if standard else pivot.expressions
+        if not entries:
+            return True
+        unlisted = [entry for entry in entries if not _lists_its_values(entry)]
+        if not unlisted:
+            continue
+        # The probe below needs a source to select from; this form carries none.
+        if standard:
+            return True
+        try:
+            probe = _pivot_name_probe(pivot, unlisted)
+            if probe is None:
+                return True
+            # A value list that is not constants supplies the names itself, and
+            # the probe reads it along with the entry. Strict: an entry lineage
+            # cannot resolve is refused, not floored.
+            classes = resolve_output_classes(
+                expand_star(probe, snapshot), snapshot, sql_for_log, strict=True
+            )
+        except (
+            Exception
+        ):  # sqlglot raises untyped errors on exotic ASTs; any failure refuses
+            return True
+        if any(
+            mask_strength(data_class) is not MaskStrength.PASSTHROUGH
+            for data_class in classes.values()
+        ):
+            return True
+    return False
 
 
 def is_data_query(tree: exp.Expr) -> bool:

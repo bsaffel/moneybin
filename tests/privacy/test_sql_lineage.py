@@ -34,6 +34,7 @@ from moneybin.privacy.sql_lineage import (
     is_metadata_query,
     is_multi_statement,
     parse_cached,
+    pivot_names_a_masked_value,
     read_column_classes,
     reports_class_map,
     resolve_output_classes,
@@ -2536,3 +2537,98 @@ def test_scope_input_max_carries_a_critical_input(populated_db: Database) -> Non
     assert select is not None
 
     assert _scope_input_max(select, snapshot, "") is DataClass.ROUTING_NUMBER
+
+
+# ---------------------------------------------------------------------------
+# A pivot names its result columns after stored values
+# ---------------------------------------------------------------------------
+
+_PIVOTS_NAMED_AFTER_A_MASKED_VALUE = {
+    "masked-column": (
+        "SELECT * FROM (PIVOT core.dim_accounts ON routing_number USING count(*))"
+    ),
+    "unknown-column": "SELECT * FROM (PIVOT core.dim_accounts ON nope USING count(*))",
+    # No masked column in reach, so only refusing the unresolved catches it.
+    "unknown-column-of-an-unmasked-table": (
+        "SELECT * FROM (PIVOT core.dim_categories ON nope USING count(*))"
+    ),
+    "values-from-a-masked-subquery": (
+        "SELECT * FROM (PIVOT core.dim_categories ON class "
+        "IN (SELECT routing_number FROM core.dim_accounts) USING count(*))"
+    ),
+    # The outer pivot reads names the inner one made out of routing numbers.
+    "pivot-over-a-pivot": (
+        "SELECT * FROM (PIVOT (PIVOT core.dim_accounts ON account_type "
+        "USING max(routing_number)) ON checking USING count(*))"
+    ),
+    # A CTE sees only the CTEs before it, so this pivot reads the real table.
+    "later-cte-named-like-the-table": (
+        "WITH p AS (PIVOT dim_accounts ON routing_number USING count(*)), "
+        "dim_accounts AS (SELECT 'x' AS routing_number) SELECT * FROM p"
+    ),
+    "standard-syntax-without-constants": (
+        "SELECT * FROM core.dim_accounts "
+        "PIVOT (count(*) FOR account_type IN (routing_number))"
+    ),
+    # Unmodeled visibility is refused whatever the column.
+    "recursive-with": (
+        "WITH RECURSIVE p AS (PIVOT core.dim_accounts ON account_type "
+        "USING count(*)) SELECT * FROM p"
+    ),
+    "one-name-at-two-levels": (
+        "WITH c AS (SELECT routing_number AS k FROM core.dim_accounts) "
+        "SELECT * FROM (WITH c AS (SELECT account_type AS k FROM core.dim_accounts) "
+        "SELECT * FROM (PIVOT c ON k USING count(*)))"
+    ),
+}
+
+_PIVOTS_NAMED_SAFELY = {
+    "unmasked-column": (
+        "SELECT * FROM (PIVOT core.dim_accounts ON account_type USING count(*))"
+    ),
+    "listed-values": (
+        "SELECT * FROM (PIVOT core.dim_accounts "
+        "ON routing_number IN ('021000021', '026009593') USING count(*))"
+    ),
+    "standard-syntax-listed-values": (
+        "SELECT * FROM core.dim_accounts "
+        "PIVOT (count(*) FOR routing_number IN ('021000021'))"
+    ),
+    "unpivot": (
+        "SELECT * FROM "
+        "(UNPIVOT core.dim_accounts ON routing_number INTO NAME k VALUE v)"
+    ),
+    "earlier-cte": (
+        "WITH c AS (SELECT account_type AS k FROM core.dim_accounts), "
+        "p AS (PIVOT c ON k USING count(*)) SELECT * FROM p"
+    ),
+    "values-from-an-unmasked-subquery": (
+        "SELECT * FROM (PIVOT core.dim_accounts ON account_type "
+        "IN (SELECT account_type FROM core.dim_accounts) USING count(*))"
+    ),
+    "no-pivot": "SELECT routing_number FROM core.dim_accounts",
+}
+
+
+@pytest.mark.parametrize(
+    "sql",
+    list(_PIVOTS_NAMED_AFTER_A_MASKED_VALUE.values()),
+    ids=list(_PIVOTS_NAMED_AFTER_A_MASKED_VALUE),
+)
+def test_a_pivot_that_could_name_a_masked_value_is_flagged(
+    sql: str, populated_db: Database
+) -> None:
+    snapshot = get_current_schema_snapshot(populated_db)
+
+    assert pivot_names_a_masked_value(parse_cached(sql), snapshot)
+
+
+@pytest.mark.parametrize(
+    "sql", list(_PIVOTS_NAMED_SAFELY.values()), ids=list(_PIVOTS_NAMED_SAFELY)
+)
+def test_a_pivot_named_from_text_or_unmasked_values_is_not_flagged(
+    sql: str, populated_db: Database
+) -> None:
+    snapshot = get_current_schema_snapshot(populated_db)
+
+    assert not pivot_names_a_masked_value(parse_cached(sql), snapshot)

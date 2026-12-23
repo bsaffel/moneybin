@@ -45,6 +45,7 @@ from moneybin.privacy.sql_lineage import (
     is_multi_statement,
     is_pdf_seed_table,
     parse_cached,
+    pivot_names_a_masked_value,
     reads_pdf_seeds,
     resolve_output_classes,
     tables_outside_schemas,
@@ -727,6 +728,19 @@ def execute_sql_query(
             read_gate(db, query)
         if reads_pdf_seeds(tree, snapshot):
             pdf_row_gate()
+        # Masking covers values, never column names, and a pivot makes names
+        # out of values. Nothing after execution can take one back.
+        if pivot_names_a_masked_value(tree, snapshot, query):
+            raise UserError(
+                "This PIVOT would name result columns after values that are "
+                "masked or that could not be classified.",
+                code=error_codes.SQL_INVALID_QUERY,
+                hint=(
+                    "List the values to pivot: PIVOT <source> ON <column> "
+                    "IN ('a', 'b') USING <aggregate>. A pivot without a list "
+                    "runs on a column whose values are returned unmasked."
+                ),
+            )
         output_classes = resolve_output_classes(qtree, snapshot, query)
         columns, rows, truncated = _fetch(db, query, max_rows)
     # SqlSchemaError comes from the lineage qualify step; CatalogException from

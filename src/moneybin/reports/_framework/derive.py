@@ -40,6 +40,7 @@ from moneybin.privacy.sql_lineage import (
     get_current_schema_snapshot,
     is_data_query,
     parse_cached,
+    pivot_names_a_masked_value,
     read_column_classes,
     resolve_output_classes,
     resolve_placeholder_classes,
@@ -206,12 +207,24 @@ def derive_classification(
     Raises:
         UserError: if the query is not a row-returning read-only SELECT over
             ``SAVE_SCHEMAS``, produces duplicate result column names, cannot be
-            described, declares one parameter name twice, or declares a default
-            on an above-LOW parameter.
+            described, declares one parameter name twice, declares a default
+            on an above-LOW parameter, or pivots on values that are masked.
     """
     _refuse_duplicate_parameters(params)
     tree, snapshot = _parsed(db, query_sql)
     qualified = _qualified_or_refuse(tree, snapshot, query_sql)
+    # The stored class map is keyed by result column name, so a name made from
+    # a masked value would be persisted and listed in the catalog.
+    if pivot_names_a_masked_value(tree, snapshot, query_sql):
+        raise UserError(
+            "This PIVOT would name result columns after values that are "
+            "masked or that could not be classified.",
+            code=error_codes.REPORT_QUERY_INVALID,
+            hint=(
+                "List the values to pivot: PIVOT <source> ON <column> "
+                "IN ('a', 'b') USING <aggregate>."
+            ),
+        )
 
     resolved = resolve_placeholder_classes(qualified, snapshot)
     _refuse_unused_parameters(params, resolved)

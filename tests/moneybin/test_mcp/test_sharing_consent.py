@@ -169,6 +169,18 @@ def test_consent_never_unmasks_an_account_number() -> None:
     assert "111000025" not in json.dumps(body)
 
 
+def test_consent_never_returns_an_account_number_as_a_column_name() -> None:
+    _grant()
+
+    body = _call(
+        sql_query,
+        "SELECT * FROM (PIVOT core.dim_accounts ON routing_number USING count(*))",
+    )
+
+    assert _code(body) == error_codes.SQL_INVALID_QUERY
+    assert "111000025" not in json.dumps(body)
+
+
 def test_consent_to_share_does_not_open_pdf_rows() -> None:
     with get_database(read_only=False) as db:
         db.execute("CREATE VIEW raw.pdf_holdings AS SELECT 'stored' AS note")
