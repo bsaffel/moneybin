@@ -28,7 +28,7 @@ Tier derivation summary:
   - ``SystemStatusBuildInfo``       → Tier.LOW (AGGREGATE + RECORD_ID)
   - ``SystemStatusPayload``         → Tier.LOW (no DESCRIPTION fields)
   - ``ExportsStatus``               → Tier.MEDIUM (destination name = USER_NOTE)
-  - ``InvariantResultPayload``      → Tier.MEDIUM (detail = DESCRIPTION, affected_ids = RECORD_ID)
+  - ``InvariantResultPayload``      → Tier.MEDIUM (detail = DESCRIPTION, affected_ids = RECORD_ID, account_ids = ACCOUNT_IDENTIFIER)
   - ``SystemDoctorPayload``         → Tier.MEDIUM (via InvariantResultPayload)
   - ``RefreshRunPayload``           → Tier.MEDIUM (error = DESCRIPTION)
   - ``SystemAuditEventPayload``     → Tier.HIGH (masked before_value, after_value = TXN_AMOUNT)
@@ -361,6 +361,7 @@ class InvariantResultPayload:
     status: Annotated[str, DataClass.TXN_TYPE]
     detail: Annotated[str | None, DataClass.DESCRIPTION]
     affected_ids: Annotated[list[str], DataClass.RECORD_ID]
+    account_ids: list[Annotated[str, DataClass.ACCOUNT_IDENTIFIER]]
     recovery_actions: list[RecoveryActionPayload]
 
 

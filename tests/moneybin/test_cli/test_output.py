@@ -404,22 +404,17 @@ class TestJsonFieldsOnTypedPayloads:
         assert out["data"]["total"] == 1
 
     @pytest.mark.unit
-    def test_projection_cannot_surface_a_field_redaction_masked(
+    def test_projection_returns_a_critical_field_unredacted(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Asking for a CRITICAL field by name returns it masked, never raw.
-
-        The projection runs after `redact_typed`, and this is the assertion
-        that keeps it there: a filter applied to the pre-redaction payload
-        would hand back the account number the transform exists to hide.
-        """
+        """Local CLI JSON is unredacted, so a named CRITICAL field comes back as is."""
         render_or_json(
             build_envelope(data=_OneListPayload(rows=self._rows(), total=1)),
             OutputFormat.JSON,
             json_fields="account_number",
         )
         out = json.loads(capsys.readouterr().out)
-        assert out["data"]["rows"] == [{"account_number": "****6789"}]
+        assert out["data"]["rows"] == [{"account_number": "123456789"}]
 
     @pytest.mark.unit
     def test_no_ops_when_the_payload_declares_no_row_set(

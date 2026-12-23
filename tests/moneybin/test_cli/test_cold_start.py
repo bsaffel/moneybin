@@ -57,8 +57,7 @@ def test_account_links_service_does_not_eagerly_load_import_service() -> None:
     ``import_service`` sits on the CLI cold path today through
     ``import_inbox`` → ``inbox_service``, so a module-level import here costs
     nothing measurable *right now* — which is exactly why it would survive
-    review and then quietly defeat the deferral of that other path. Only
-    ``propose_pair``'s refusal branch needs ``mask_embedded_account_number``.
+    review and then quietly defeat the deferral of that other path.
 
     Scoped to this one module rather than to ``cli.main`` on purpose: a
     ``cli.main`` assertion would fail for the pre-existing ``inbox_service``

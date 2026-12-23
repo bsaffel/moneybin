@@ -26,7 +26,7 @@ CLI serves three peer consumers, not just one:
 What this means in practice:
 
 - Data primitives (export commands, file-based inputs, stdin/stdout JSON) are designed once and serve all three consumers.
-- Redaction contracts apply identically across CLI and MCP — never assume CLI users are "trusted enough to skip redaction."
+- Privacy declarations apply identically across CLI and MCP (the same payload types, sensitivity stamp and audit classes), but masking does not: MCP and `sql_query` mask declared Critical fields because they leave the machine, and local CLI output, text or JSON, is unmasked. Logs are not local output: never put a value that can be an account key into a `logger` call (see `identifiers.md`).
 - Every interactive prompt must have a flag equivalent (see Non-Interactive Parity below) — agents cannot navigate prompts.
 - `--output json` returns the same envelope shape MCP returns (see `mcp.md` Response Envelope).
 
@@ -173,7 +173,7 @@ or DEBUG. Locked by `tests/moneybin/test_logging_config.py::TestConsoleNoiseFilt
 
 Every command that **reads but does not mutate** state MUST accept:
 
-- `-o, --output {text,json}` — output format. `text` is human-readable, `json` is machine-readable. The `json` branch must serialize the same **records and values** the text branch displays: the same rows, the same amounts, the same masking. It may carry more *fields* — where a text table renders a declared subset of its columns, JSON still carries every one (see `--wide` below). Narrowing is a reading aid for a terminal, never a difference in what the two branches know.
+- `-o, --output {text,json}` — output format. `text` is human-readable, `json` is machine-readable. The `json` branch must serialize the same **records and values** the text branch displays: the same rows, the same amounts. It may carry more *fields* — where a text table renders a declared subset of its columns, JSON still carries every one (see `--wide` below). Narrowing is a reading aid for a terminal, never a difference in what the two branches know.
 - `-q, --quiet` — suppress informational output (status lines, progress, optional next-step hints). Preserve result rows and required recovery actions.
 - `--wide` — on a command whose text table renders a declared subset of its columns, restore the full projection. Text-only: `--output json` always carries every column. A command that renders everything by default does not need it.
 - `--json-fields` — comma-separated field projection for `--output json` (e.g. `--json-fields id,date,amount`). Only applies when `--output json` is active; silently ignored otherwise. Added progressively as each read-only command is extended — declare as `json_fields: str | None = json_fields_option` and pass to `render_or_json(json_fields=json_fields)`. Commands that implement it MUST enumerate available field names in their `--help` text (e.g. `"Available fields: id, date, amount, description, category, account_id"`).

@@ -79,7 +79,7 @@ def update_account_settings(
     holder_category: str | None | object = None,
     currency_code: str | None | object = None,
     credit_limit: Decimal | None | object = None,
-    display_name: str | None | object = None,
+    display_name: str | None = None,
     default_cost_basis_method: str | None | object = None,
     investment_source_type: str | None | object = None,
     verify_source_choice: Callable[[SourceChoicePreview], None] | None = None,

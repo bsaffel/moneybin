@@ -31,6 +31,7 @@ from moneybin.protocol.write_contracts import (
     OrdinaryReviewDecisionRequest,
     SecurityLinkDecisionRequest,
 )
+from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.categorization_decisions_repo import (
     CategorizationDecisionsRepo,
 )
@@ -939,6 +940,12 @@ class ReviewDecisionsService:
                 if material_accept
                 else None,
                 "lot_selections": selections,
+                "names": AccountNamesRepo(self._db).current_names([
+                    source_id,
+                    target_id,
+                ])
+                if material_accept
+                else {},
                 "settings": {
                     "moved": settings.moved,
                     "kept": settings.kept,
@@ -1458,6 +1465,7 @@ class ReviewDecisionsService:
                             request.decision_id,
                             target_account_id=request.target_id,
                             decided_by=decided_by,
+                            keep_name=request.keep_name,
                             in_outer_txn=True,
                         )
                     elif isinstance(request, MerchantLinkDecisionRequest):

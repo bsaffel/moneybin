@@ -22,7 +22,7 @@ from moneybin.mcp.tools.reviews import (
 )
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.services.account_links_service import AccountLinksService
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, name_account
 
 _PROV = "prov1_acct000"
 _CAND = "cand_a_acct00"
@@ -39,6 +39,7 @@ def reviewed(db: Database) -> AccountLinksService:
             "VALUES (?, ?, ?)",
             [account_id, name, "csv"],
         )
+        name_account(db, account_id, name)
     AccountLinkDecisionsRepo(db).insert(
         decision_id=_DEC,
         provisional_account_id=_PROV,

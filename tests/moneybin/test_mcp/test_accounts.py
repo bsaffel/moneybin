@@ -1364,14 +1364,11 @@ class TestAccountsSetExtended:
         assert parsed["data"]["include_in_net_worth"] is True
 
     @pytest.mark.unit
-    async def test_clear_display_name(self, mcp_db: Path) -> None:
-        """display_name is in _CLEARABLE_FIELDS; clearing it returns NULL."""
-        # Set a name first.
+    async def test_a_name_cannot_be_cleared(self, mcp_db: Path) -> None:
+        """Every account keeps exactly one name, so there is nothing to clear to."""
         await accounts_set(account_id="ACC001", display_name="Initial Name")
-        # Now clear it.
         result = await accounts_set(account_id="ACC001", clear_fields=["display_name"])
-        parsed = result.to_dict()
-        assert parsed["data"]["display_name"] is None
+        assert result.to_dict()["status"] == "error"
 
     @pytest.mark.unit
     async def test_default_cost_basis_method_round_trips(self, mcp_db: Path) -> None:
@@ -1659,7 +1656,7 @@ class TestPendingAccountProposal:
         """
         self._seed_merge_decision()
 
-        proposal = _load_pending_account_proposal("dec_merge_001")
+        proposal = _load_pending_account_proposal("dec_merge_001", "survivor")
 
         assert proposal.provisional_account_id == "ACC001"
         assert proposal.candidate_account_id == "ACC002"
@@ -1676,7 +1673,7 @@ class TestPendingAccountProposal:
         self._seed_merge_decision()
 
         with pytest.raises(UserError) as excinfo:
-            _load_pending_account_proposal("dec_does_not_exist")
+            _load_pending_account_proposal("dec_does_not_exist", "survivor")
 
         assert excinfo.value.code == "mutation_nothing_to_do"
 
@@ -1689,7 +1686,7 @@ def _stub_merge_prompt(monkeypatch: pytest.MonkeyPatch, accounts_module: Any) ->
     account merge no longer accepts — so the prompt itself is stubbed instead.
     """
 
-    def _proposal(_decision_id: str) -> SimpleNamespace:
+    def _proposal(_decision_id: str, _keep_name: str) -> SimpleNamespace:
         return SimpleNamespace(candidate_account_id="CAND001", impact=None)
 
     def _binding(**_kw: object) -> None:

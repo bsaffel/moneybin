@@ -154,17 +154,8 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
     ("app", "account_link_decisions"): {
         "candidate_account_id": DataClass.RECORD_ID,
         # Both names as they stood when the decision was made, frozen because an
-        # accepted merge removes the provisional from every live lookup. USER_NOTE
-        # matches display_name everywhere else — and holds because the freeze
-        # reads core.dim_accounts alone (a constructed institution + subtype +
-        # last4 label) *and* refuses an 'Account ' || account_id label, which
-        # once embedded an unlinked account's source-native key. The model no
-        # longer emits one -- its terminal arm is the literal 'Unnamed account'
-        # -- so that refusal is now defence in depth. Core alone is not
-        # sufficient either way; see
-        # fetch_core_display_names. The raw fallback derives its label from
-        # INSTITUTION_ACCOUNT_NUMBER columns, so it is deliberately never written
-        # here; see AccountLinksService._frozen_names.
+        # accepted merge moves the provisional's names to the survivor. USER_NOTE
+        # matches display_name everywhere else.
         "candidate_display_name": DataClass.USER_NOTE,
         "confidence_score": DataClass.AGGREGATE,
         "decided_at": DataClass.TIMESTAMP_OBSERVABILITY,
@@ -204,6 +195,22 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "source_origin": DataClass.TXN_TYPE,
         "source_type": DataClass.TXN_TYPE,
         "status": DataClass.TXN_TYPE,
+    },
+    ("app", "account_names"): {
+        "handle": DataClass.USER_NOTE,
+        "account_id": DataClass.RECORD_ID,
+        "display_name": DataClass.USER_NOTE,
+        "is_current": DataClass.TXN_TYPE,
+        "created_at": DataClass.TIMESTAMP_OBSERVABILITY,
+        "replaced_at": DataClass.TIMESTAMP_OBSERVABILITY,
+        "updated_at": DataClass.TIMESTAMP_OBSERVABILITY,
+    },
+    ("app", "account_name_reviews"): {
+        "account_id": DataClass.RECORD_ID,
+        "status": DataClass.TXN_TYPE,
+        "opened_at": DataClass.TIMESTAMP_OBSERVABILITY,
+        "decided_at": DataClass.TIMESTAMP_OBSERVABILITY,
+        "decided_by": DataClass.TXN_TYPE,
     },
     ("app", "account_settings"): {
         "account_type": DataClass.TXN_TYPE,
@@ -972,7 +979,8 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "credit_limit": DataClass.BALANCE,
         "currency_code": DataClass.CURRENCY,
         "display_name": DataClass.USER_NOTE,
-        "display_name_is_user_set": DataClass.TXN_TYPE,
+        # Computed from display_name, so it takes the same class.
+        "handle": DataClass.USER_NOTE,
         "extracted_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "holder_category": DataClass.TXN_TYPE,
         "include_in_net_worth": DataClass.TXN_TYPE,

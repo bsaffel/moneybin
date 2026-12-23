@@ -35,6 +35,7 @@ from moneybin.services.import_confirmation import (
     confirmation_payload_dict,
 )
 from moneybin.services.import_service import (
+    CallerKeyRefusalError,
     ImportResult,
     ImportService,
     PDFNeedsExtractionError,
@@ -2822,11 +2823,8 @@ def test_pdf_account_metadata_populates_the_raw_account(
         "SELECT account_name, account_label, account_type, currency "
         "FROM raw.tabular_accounts WHERE source_type = 'pdf'"
     ).fetchone()
-    # account_label distinct from account_name: dim_accounts.sql's
-    # tabular_accounts CTE reads account_label (never account_name) to decide
-    # display_name_is_user_set, so a captured "Account Name:" line must land
-    # there too -- not just on account_name -- or the next import/backfill
-    # would read this genuinely person-named account as unnamed.
+    # account_label is what the account is first named from, so a captured
+    # "Account Name:" line has to land there and not only on account_name.
     assert row == (
         "Household Checking",
         "Household Checking",
@@ -3193,7 +3191,7 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
         patch(
             "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
         ),
-        pytest.raises(ValueError, match="already accepted onto 'acct_other01'"),
+        pytest.raises(CallerKeyRefusalError) as excinfo,
     ):
         svc.import_file(
             other_pdf,
@@ -3202,6 +3200,9 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
             actor_kind="human",
             account_id="acct_pinned01",
         )
+
+    assert "Already accepted onto 'acct_other01'" in (excinfo.value.hint or "")
+    assert "acct_other01" not in excinfo.value.message
 
     # Refused before load: no second copy of the statement, under either account.
     assert _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions") == rows_before
@@ -3409,7 +3410,7 @@ def test_account_id_pin_refuses_a_bound_document_even_when_the_target_has_a_key(
         patch(
             "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
         ),
-        pytest.raises(ValueError, match="already accepted onto 'acct_other01'"),
+        pytest.raises(CallerKeyRefusalError) as excinfo,
     ):
         svc.import_file(
             other_pdf,
@@ -3418,6 +3419,9 @@ def test_account_id_pin_refuses_a_bound_document_even_when_the_target_has_a_key(
             actor_kind="human",
             account_id="acct_pinned01",
         )
+
+    assert "Already accepted onto 'acct_other01'" in (excinfo.value.hint or "")
+    assert "acct_other01" not in excinfo.value.message
 
     assert _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions") == rows_before
 
