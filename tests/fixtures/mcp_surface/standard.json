@@ -1,5 +1,5 @@
 {
-  "sha256": "780dbe9ec012d64bbceea1599e24a69add4b704a7d0352c5b2e64163374e629a",
+  "sha256": "c1f6f9e2c964090db16b732e167511ff80819cbe62c28702e0a77485f7a18f20",
   "tool_count": 50,
   "tools": [
     {
@@ -1585,7 +1585,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Atomically consume an unchanged preview and import its file, eliciting human approval before any sign inversion. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; bind a single account with account_name, or any number with account_bindings={ref: account_id or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name an account it mints.",
+        "description": "Atomically consume an unchanged preview and import its file. Sign changes require human approval. Omit both approval fields for a native prompt. Without form support, show approval_request to the person. Only on explicit approval repeat the same call with confirmation_token and the matching approved_sign_convention. Never decide for them. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; bind a single account with account_name, or any number with account_bindings={ref: account_id or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name an account it mints.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -1642,6 +1642,22 @@
               ],
               "default": null
             },
+            "approved_sign_convention": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "negative_is_expense",
+                    "negative_is_income",
+                    "split_debit_credit"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "bridge_response": {
               "anyOf": [
                 {
@@ -1681,12 +1697,12 @@
         "name": "import_confirm",
         "title": "Import Confirm"
       },
-      "description_bytes": 488,
-      "input_schema_bytes": 788,
+      "description_bytes": 716,
+      "input_schema_bytes": 949,
       "name": "import_confirm",
       "other_bytes": 82,
       "output_schema_bytes": 0,
-      "total_bytes": 1498
+      "total_bytes": 1887
     },
     {
       "annotation_bytes": 91,
@@ -5763,5 +5779,5 @@
       "total_bytes": 599
     }
   ],
-  "total_bytes": 70420
+  "total_bytes": 70809
 }

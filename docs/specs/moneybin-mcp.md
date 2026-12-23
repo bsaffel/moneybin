@@ -96,7 +96,7 @@ safety family without duplicating FastMCP's drifting JSON schema.
 | `taxonomy_set` | `confirmation_token`, `items` | Taxonomy target state: `category`, `merchant`, and `source_category` items; a `source_category` item maps an imported term to a category (by id, or by name including one the same batch creates), ignores it, or removes its mapping, and its result reports `categorized` / `recategorized` | Audited write / at least low |
 | `import_files` | `account_bindings`, `confirmation_token`, `force`, `paths`, `refresh` | Import files | Audited workflow / at least critical / file-derived |
 | `import_preview` | `confirmation_token`, `file_path`, `mapping`, `omit_fields` | Stage and inspect an import proposal | Staged write (`readOnlyHint=false`, `idempotentHint=false`) / dynamic / up to critical / file-derived |
-| `import_confirm` | `account_bindings`, `account_id`, `account_metadata`, `account_name`, `bridge_response`, `confirmation_token`, `preview_id`, `save_format` | Ratify an import proposal | Confirmed write / dynamic / up to critical / preview-derived |
+| `import_confirm` | `account_bindings`, `account_id`, `account_metadata`, `account_name`, `approved_sign_convention`, `bridge_response`, `confirmation_token`, `preview_id`, `save_format` | Ratify an import proposal | Confirmed write / dynamic / up to critical / preview-derived |
 | `import_status` | `cursor`, `import_id`, `limit`, `sections` | Import lifecycle status | Read / dynamic / up to medium / import-derived |
 | `import_revert` | `confirmation_token`, `format_name`, `import_id`, `operation` | Revert an import batch or delete a saved format | Confirmed destructive / at least low — rollback is permanent with no undo; format deletion is audited and `system_audit_undo`-recoverable |
 | `import_inbox_sync` | `refresh` | Drain the import inbox | Audited workflow / at least critical |
@@ -261,12 +261,21 @@ and confirmation contracts.
   and a merge re-keys a whole account's transaction history, the case
   `design-principles.md` places at the top of the confirmation bar. Merchant-
   and security-link accepts keep the token path: neither re-keys a transaction.
-- `import_files` and `import_preview` establish an import; `import_confirm`
-  ratifies system proposals, including an elicited human decision for a PDF
-  sign inversion. Clients without elicitation receive an opaque,
-  payload-bound `confirmation_token` and retry the same operation; both paths
-  recompute and compare the live proposal inside the write transaction before
-  importing. `import_status` and `import_revert` provide recovery.
+- `import_confirm` requires human approval for a proposed sign change on
+  tabular files, deterministic PDFs and PDF bridge responses. When the request
+  supports a native form, MoneyBin uses either server-to-client elicitation
+  or a direct input request. Neither route accepts a token. A direct answer
+  can resume only the unchanged operation, once. MoneyBin rolls back the
+  import if the sign proposal changes or disappears while approval is pending.
+  Only an accepted `true` grants approval. Refusal, cancellation,
+  timeout and transport failure never issue a fallback token.
+- With no active context or no form support (including URL-only elicitation),
+  `mutation_confirmation_required` carries a one-use `confirmation_token` and
+  a content-free `approval_request`. After the person explicitly approves,
+  relay the exact `sign_convention` as `approved_sign_convention` with the token.
+  The server can verify the proposal and the request, but must trust the agent
+  to report the person's answer. Both paths recheck the live proposal and
+  binding in the write transaction. See the [import confirmation contract](smart-import-confirmation.md).
 
 - `import_preview` persists encrypted metadata in `app.import_previews` and
   staged bytes in `raw.import_preview_snapshots`. Preview issue, consume, and
