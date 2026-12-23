@@ -524,14 +524,14 @@ def _seed_refresh_sources(path: Path) -> None:
                 VALUES
                     ('parity_csv', 'ACC001', DATE '2026-04-10',
                      DECIMAL '-12.34', 'Parity Coffee', 'csv',
-                     'parity_csv', 'parity.csv', 'USD'),
+                     'parity_csv', 'parity.csv', 'USD', 'parity_key'),
                     ('parity_ofx', 'ACC001', DATE '2026-04-10',
                      DECIMAL '-12.34', 'Parity Coffee', 'ofx',
-                     'parity_ofx', 'parity.ofx', 'USD')
+                     'parity_ofx', 'parity.ofx', 'USD', 'parity_key')
             ) AS source(
                 source_transaction_id, account_id, transaction_date, amount,
                 description, source_type, source_origin, source_file,
-                currency_code
+                currency_code, source_account_key
             )
             """
         )
