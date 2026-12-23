@@ -26,7 +26,6 @@ from moneybin.database import Database, has_column
 from moneybin.errors import UserError
 from moneybin.extractors.account_identity import (
     account_handle,
-    mask_embedded_account_number,
 )
 from moneybin.investments.source_overlap import (
     INVESTMENT_SOURCE_TYPES,
@@ -369,7 +368,7 @@ class AccountNotFoundError(UserError):
         suffix = " (and others, see hint)" if len(handles) > len(self.handles) else ""
         known = ", ".join(self.handles) or "none yet"
         super().__init__(
-            f"No account matches {mask_embedded_account_number(query)!r}. Known accounts: {known}{suffix}",
+            f"No account matches {query!r}. Known accounts: {known}{suffix}",
             code=error_codes.ACCOUNT_NOT_FOUND,
             hint="Run 'moneybin accounts list' to see every account.",
         )
@@ -1259,7 +1258,7 @@ class AccountService:
             account_handle(name)
         ):
             raise UserError(
-                f"{mask_embedded_account_number(name)!r} is already an account, so it cannot name a new one.",
+                f"{name!r} is already an account, so it cannot name a new one.",
                 code=error_codes.MUTATION_INVALID_INPUT,
                 hint="Pass it as the account instead: --account on the command "
                 "line, account in a tool call.",

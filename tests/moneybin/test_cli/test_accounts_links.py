@@ -311,7 +311,7 @@ class TestLinksPending:
         mock_pending.return_value = [group]
         mock_count.return_value = 1
 
-        result = runner.invoke(app, ["pending"])
+        result = runner.invoke(app, ["pending", "--wide"])
         assert result.exit_code == 0
         assert "PROV1" in result.output
         assert "dec001" in result.output
@@ -335,7 +335,7 @@ class TestLinksPending:
         mock_pending.return_value = [_make_pending_group()]
         mock_count.return_value = 1
 
-        result = runner.invoke(app, ["pending"])
+        result = runner.invoke(app, ["pending", "--wide"])
 
         assert result.exit_code == 0
         row = next(ln for ln in result.output.splitlines() if "CAND001" in ln)
@@ -355,7 +355,7 @@ class TestLinksPending:
         mock_pending.return_value = [_make_pending_group()]
         mock_count.return_value = 1
 
-        result = runner.invoke(app, ["pending"])
+        result = runner.invoke(app, ["pending", "--wide"])
 
         assert result.exit_code == 0
         header = next(ln for ln in result.output.splitlines() if "PROV1" in ln)

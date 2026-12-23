@@ -84,7 +84,7 @@ Files:        1 of 1 imported
 Saved:        statement.ofx — 3 rows loaded (import 559f5441-ae3d-470c-980e-6d583890213e)
 Derived data: Core tables rebuilt
 ! Created account: Example Bank checking …4321 (f6d00a3b4665)
-   Rename with 'moneybin accounts set <account_id> --display-name <name>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account_id> <candidate_account_id>'.
+   Rename with 'moneybin accounts set <account_id> --account-name <name>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account_id> <candidate_account_id>'.
 ```
 
 Two lines are trimmed from that transcript: the pandas `FutureWarning` SQLMesh

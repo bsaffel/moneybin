@@ -1106,7 +1106,7 @@ put them: counts of the grain are grouped at the head of the measure block, and
 
 ```
 account_id            VARCHAR        -- Grain. FK to core.dim_accounts
-account_name          VARCHAR        -- dim_accounts.display_name
+account_name          VARCHAR        -- dim_accounts.account_name
 currency_code         VARCHAR        -- The account's own denomination; NULL is the unknown segment
 home_currency_code    VARCHAR        -- app.profile_settings.home_currency
 account_type          VARCHAR        -- depository / credit / loan / investment / other

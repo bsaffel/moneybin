@@ -164,7 +164,7 @@ projection of the existing `import_status` tool.
          {"source_account_key": "unknown-bank-<hash>", "proposed_account_id": "ab12cd34ef56",
           "is_new": true, "requires_confirm": true,
           "candidates": [
-            {"account_id": "9f8e7d6c5b4a", "display_name": "Wells Fargo Checking ••3030",
+            {"account_id": "9f8e7d6c5b4a", "account_name": "Wells Fargo Checking ••3030",
              "signal": "institution"}
           ]}
        ]}
@@ -178,7 +178,7 @@ projection of the existing `import_status` tool.
   pending entry carries the resolver's `account_proposals[]` **in the response
   envelope itself** (mirrored in the `.pending.yml` sidecar). A proposal has
   `{source_account_key, proposed_account_id, is_new, requires_confirm,
-  candidates[]}`; each candidate is `{account_id, display_name, signal}`, plus
+  candidates[]}`; each candidate is `{account_id, account_name, signal}`, plus
   `{overlap_matched, overlap_comparable, overlap_window_start,
   overlap_window_end}` when the channel supplied the incoming ledger to measure
   against. There is no `confidence` field — it was a per-signal constant, so

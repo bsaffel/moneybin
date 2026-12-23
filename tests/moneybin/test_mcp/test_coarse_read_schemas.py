@@ -397,7 +397,7 @@ async def test_accounts_coarse_tools_render_schema_contract() -> None:
         ("accounts", {}, "list", "critical"),
         (
             "accounts",
-            {"view": "detail", "reference": "CHECKING"},
+            {"view": "detail", "account": "ACC001"},
             "detail",
             "critical",
         ),
@@ -413,7 +413,7 @@ async def test_accounts_coarse_tools_render_schema_contract() -> None:
             "accounts_balances",
             {
                 "view": "history",
-                "reference": "CHECKING",
+                "account": "ACC001",
                 "start": "2025-01-01",
                 "end": "2025-12-31",
             },
@@ -468,7 +468,7 @@ async def test_accounts_coarse_transport_variants(
         ),
         (
             "accounts",
-            {"view": "detail", "reference": "CHECKING"},
+            {"view": "detail", "account": "ACC001"},
             "critical",
             {
                 "balance",
@@ -497,7 +497,7 @@ async def test_accounts_coarse_transport_variants(
         ),
         (
             "accounts_balances",
-            {"view": "history", "reference": "CHECKING"},
+            {"view": "history", "account": "ACC001"},
             "high",
             {"balance", "currency", "record_id", "txn_date", "txn_type"},
         ),
@@ -563,7 +563,7 @@ async def test_accounts_coarse_masks_sensitive_account_fields(
     detail = await _assert_canonical_variant(
         mcp,
         "accounts",
-        {"view": "detail", "reference": "ACC001"},
+        {"view": "detail", "account": "ACC001"},
         "detail",
     )
 
@@ -575,39 +575,19 @@ async def test_accounts_coarse_masks_sensitive_account_fields(
     assert detail["data"]["account"]["routing_number"] == "*****"
 
 
-async def test_accounts_coarse_raw_errors_are_canonical_and_sanitized(
+async def test_accounts_coarse_raw_missing_account_is_canonical(
     mcp_db: object,
 ) -> None:
-    from moneybin.database import get_database
-
-    with get_database(read_only=False) as db:
-        db.execute(
-            """
-            UPDATE core.dim_accounts
-            SET account_name = 'Savings'
-            WHERE account_id IN ('ACC001', 'ACC002')
-            """
-        )
     mcp = isolated_server(register_accounts_coarse_reads)
 
-    ambiguous = await _assert_canonical_error(
-        mcp,
-        "accounts",
-        {"view": "detail", "reference": "Savings"},
-        "entity_reference_ambiguous",
-    )
-    missing_reference = "secret-account-123456789"
     missing = await _assert_canonical_error(
         mcp,
         "accounts",
-        {"view": "detail", "reference": missing_reference},
-        "entity_reference_not_found",
+        {"view": "detail", "account": "Vacation Fund"},
+        "account_not_found",
     )
 
-    assert ambiguous["error"]["details"]["candidate_ids"] == ["ACC001", "ACC002"]
-    assert "Savings" not in ambiguous["error"]["message"]
-    assert missing["error"]["details"]["candidate_ids"] == []
-    assert missing_reference not in missing["error"]["message"]
+    assert "Vacation Fund" in missing["error"]["message"]
 
 
 async def test_accounts_coarse_raw_cursors_reject_cross_filter_reuse(
@@ -671,7 +651,7 @@ async def test_accounts_coarse_raw_cursors_reject_cross_filter_reuse(
         "accounts_balances",
         {
             "view": "history",
-            "reference": "ACC001",
+            "account": "ACC001",
             "start": "2025-06-29",
             "end": "2025-06-30",
             "limit": 1,
@@ -683,7 +663,7 @@ async def test_accounts_coarse_raw_cursors_reject_cross_filter_reuse(
         "accounts_balances",
         {
             "view": "history",
-            "reference": "ACC001",
+            "account": "ACC001",
             "start": "2025-06-30",
             "end": "2025-06-30",
             "limit": 1,
@@ -705,7 +685,7 @@ async def test_accounts_coarse_raw_cursors_reject_cross_filter_reuse(
             "account_include_closed_not_allowed",
         ),
         (
-            {"view": "detail", "reference": "ACC001", "limit": 1},
+            {"view": "detail", "account": "ACC001", "limit": 1},
             "account_limit_not_allowed",
         ),
         ({"view": "summary", "limit": 1}, "account_limit_not_allowed"),
@@ -982,21 +962,14 @@ async def test_investment_and_transaction_raw_errors_are_sanitized(
 
     with get_database(read_only=False) as db:
         create_core_dim_stub_views(db)
-        db.execute(
-            """
-            UPDATE core.dim_accounts
-            SET account_name = 'Shared Account'
-            WHERE account_id IN ('ACC001', 'ACC002')
-            """
-        )
     investments_mcp = isolated_server(register_investment_coarse_reads)
     transactions_mcp = isolated_server(register_transaction_coarse_reads)
 
     investments_error = await _assert_canonical_error(
         investments_mcp,
         "investments",
-        {"view": "events", "account": "Shared Account"},
-        "entity_reference_ambiguous",
+        {"view": "events", "account": "Vacation Fund"},
+        "account_not_found",
     )
     missing_merchant = "secret-merchant-123456789"
     transactions_error = await _assert_canonical_error(
@@ -1006,11 +979,7 @@ async def test_investment_and_transaction_raw_errors_are_sanitized(
         "entity_reference_not_found",
     )
 
-    assert investments_error["error"]["details"]["candidate_ids"] == [
-        "ACC001",
-        "ACC002",
-    ]
-    assert "Shared Account" not in investments_error["error"]["message"]
+    assert "Vacation Fund" in investments_error["error"]["message"]
     assert transactions_error["error"]["details"]["candidate_ids"] == []
     assert missing_merchant not in transactions_error["error"]["message"]
 

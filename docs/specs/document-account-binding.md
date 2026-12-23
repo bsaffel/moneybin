@@ -734,7 +734,7 @@ because `source_row_key` reproduces their existing value byte for byte.
 ### Invariants (testable as refusals)
 
 **R14.** No `COALESCE`, `IFNULL`, or `CASE` may place a `source_account_key`
-into an `account_id` column, a `display_name` into a `source_account_key`, a
+into an `account_id` column, a `account_name` into a `source_account_key`, a
 `source_path` into any key, or a MoneyBin-derived value into
 `source_transaction_id`. A source-scan guard enforces this across
 `src/moneybin/sqlmesh/models/`, paired with a behavioural test that a resolved

@@ -135,7 +135,7 @@ Usage: `moneybin import confirm [OPTIONS] {file_path}`
 | `--account` | text |  | Existing account to file the transactions under: name, handle or id. Not honored for OFX/QFX/QBO, which name their own accounts and can carry several — use --account-binding there; supplying it is refused rather than ignored. |
 | `--new-account` | text |  | Name for a new account to file the transactions under. |
 | `--account-binding` | text, repeatable |  | Ratify an account_confirmation (repeatable): --account-binding REF=ACCOUNT to adopt an existing account, or REF=new to mint a distinct new account. REF is the proposal_ref the gate printed (@0 is the file's first source account) or that proposal's source_account_key; both name the same account and supplying two different answers for one is an error. On retry, re-supply ALL bindings — no partial state persists between calls. |
-| `--account-meta` | text, repeatable |  | Metadata for a 'new' account (repeatable): --account-meta REF:field=value, where REF is the @0/@1 ref the confirmation showed (or the source key), and field is one of display_name, account_subtype, last_four, currency_code. |
+| `--account-meta` | text, repeatable |  | Metadata for a 'new' account (repeatable): --account-meta REF:field=value, where REF is the @0/@1 ref the confirmation showed (or the source key), and field is one of account_name, account_subtype, last_four, currency_code. |
 | `--save-format / --no-save-format` | flag | `true` | Auto-save the confirmed mapping as a named format for future imports. |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |

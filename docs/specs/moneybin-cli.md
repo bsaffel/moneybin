@@ -253,7 +253,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- set <account>              -- Partial update (structural + behavioral fields)
 |   |   [--official-name NAME] [--last-four XXXX] [--subtype TYPE]
 |   |   [--holder-category CAT] [--currency CODE] [--credit-limit AMT]
-|   |   [--display-name NAME] [--include/--exclude] [--archive/--unarchive]
+|   |   [--account-name NAME] [--include/--exclude] [--archive/--unarchive]
 |   |   [--clear-official-name] [--clear-last-four] [--clear-subtype]
 |   |   [--clear-holder-category] [--clear-currency] [--clear-credit-limit]
 |   |   [--yes]

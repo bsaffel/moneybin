@@ -33,16 +33,16 @@ Related specs and docs:
 ## Requirements
 
 1. **Per-account settings table `app.account_settings`.** One row per `account_id` (foreign key to `core.dim_accounts`). Plaid-parity metadata fields plus two lifecycle flags. Absence of a row means "all defaults." See [Data Model](#data-model).
-2. **Plaid Parity metadata fields:** `display_name`, `official_name`, `last_four`, `account_subtype`, `holder_category`, `currency_code`, `credit_limit`. These mirror Plaid's account object structure so future Plaid sync (`sync-plaid.md`) can populate them automatically.
+2. **Plaid Parity metadata fields:** `account_name`, `official_name`, `last_four`, `account_subtype`, `holder_category`, `currency_code`, `credit_limit`. These mirror Plaid's account object structure so future Plaid sync (`sync-plaid.md`) can populate them automatically.
 3. **Lifecycle flags:** `archived` (BOOLEAN, default FALSE) and `include_in_net_worth` (BOOLEAN, default TRUE).
 4. **Archive and include_in_net_worth are independent; archiving stamps a date.** Setting `archived = TRUE` stamps `archived_at` with today's date the first time the account transitions to archived (a later call while it is already archived leaves the date untouched); `archived = FALSE` clears `archived_at` back to NULL. Neither transition touches `include_in_net_worth` — an archive cascade shipped originally and was retired by [`reports-net-worth-sql-surface.md`](reports-net-worth-sql-surface.md) §Prerequisites, because archiving is a present-tense action while net worth is a stock measure whose history should stay immutable; `archived_at` is recorded on that transition so a future report can exclude the account only for dates after it, instead of retroactively — no report reads it that way yet; today `archived` alone still excludes the account from net worth entirely via the existing blanket filter.
 5. **Default reads hide archived accounts.** `accounts list` and `accounts(view="list")` omit accounts with `archived = TRUE`; detail lookup does the same by default. `--include-archived` (CLI) and `include_closed=true` (MCP) reveal them for list or detail reads. The contract is explicit: include_closed is a read filter only; archive changes flow through `accounts_set(is_archived=...)`.
 6. **Open vocabulary for `account_subtype` and `holder_category` with soft validation.** Any string accepted at the SQL layer. The service maintains a canonical Plaid list and warns on non-canonical values:
    - **CLI:** interactive `[y/N]` prompt in TTY mode; `--yes` skips. Suggestions for near-misses ("did you mean 'checking'?").
    - **MCP:** write always succeeds; the response payload carries a `list[str]` at `data.warnings`. The agent decides whether to retry.
-7. **`core.dim_accounts` is the single source of truth.** The dim model joins `app.account_settings` directly so `display_name`, `archived`, `include_in_net_worth`, and the metadata fields are always available to consumers without per-consumer join logic. This pattern is codified into [`.claude/rules/database.md`](#) by this spec — see [Files to Modify](#files-to-modify).
+7. **`core.dim_accounts` is the single source of truth.** The dim model joins `app.account_settings` directly so `account_name`, `archived`, `include_in_net_worth`, and the metadata fields are always available to consumers without per-consumer join logic. This pattern is codified into [`.claude/rules/database.md`](#) by this spec — see [Files to Modify](#files-to-modify).
 8. **Display name:** each account has one stored name in `app.account_names`; see [`account-names.md`](account-names.md), which replaced the resolution chain this spec first shipped. `app.account_settings.display_name` is no longer read or written.
-9. **CLI surface:** a single `accounts set` command is the partial-update entry point for every settings field. Structural metadata (`--official-name`, `--last-four`, `--subtype`, `--holder-category`, `--currency`, `--credit-limit`, `--default-cost-basis-method`, `--investment-source-type`, plus `--clear-FIELD` for each) sits alongside behavioral flags (`--display-name`, `--include/--exclude`, `--archive/--unarchive`). `--archive`/`--unarchive` and `--include`/`--exclude` are independent flags — see [CLI Interface](#cli-interface). The formerly-separate `accounts rename`, `accounts include`, `accounts archive`, `accounts unarchive` commands are folded into `accounts set` flags. (`--default-cost-basis-method` added by [`investments-data-model.md`](investments-data-model.md).)
+9. **CLI surface:** a single `accounts set` command is the partial-update entry point for every settings field. Structural metadata (`--official-name`, `--last-four`, `--subtype`, `--holder-category`, `--currency`, `--credit-limit`, `--default-cost-basis-method`, `--investment-source-type`, plus `--clear-FIELD` for each) sits alongside behavioral flags (`--account-name`, `--include/--exclude`, `--archive/--unarchive`). `--archive`/`--unarchive` and `--include`/`--exclude` are independent flags — see [CLI Interface](#cli-interface). The formerly-separate `accounts rename`, `accounts include`, `accounts archive`, `accounts unarchive` commands are folded into `accounts set` flags. (`--default-cost-basis-method` added by [`investments-data-model.md`](investments-data-model.md).)
 10. **MCP surface:** mirrors CLI — one write tool (`accounts_set`) and one typed read tool. Use `accounts(view="list")`, `accounts(view="detail", account=...)`, `accounts(view="summary")`, or `accounts(view="resolve", query=...)`. Detail requires `account`; resolve requires `query`; summary is aggregate-only. `include_closed` applies to list and detail reads, never mutates state, and response data emits `archived`.
 11. **Sensitivity tiers:** `accounts(view="summary")` is aggregate-only. `accounts` dynamically classifies its selected projection. `accounts_set` is statically classified with a sensitivity floor of `critical`; its mutations remain audited.
 12. **All commands support `--output json`** and the standard read-only flags (`-o`, `-q`) per `.claude/rules/cli.md`.
@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS app.account_settings (
 
 | Field | Constraint |
 |---|---|
-| `display_name` | 1–80 chars |
+| `account_name` | 1–80 chars |
 | `official_name` | 1–200 chars |
 | `last_four` | exactly 4 chars, `^[0-9]{4}$` |
 | `account_subtype` | 1–32 chars |
@@ -125,8 +125,8 @@ New columns (added to the final SELECT):
 
 | Column | Source | Notes |
 |---|---|---|
-| `display_name` | `COALESCE(n.display_name, 'Unnamed account')` | The current `app.account_names` row ([`account-names.md`](account-names.md)) |
-| `handle` | `n.handle` | Typeable form of `display_name` |
+| `account_name` | `COALESCE(n.account_name, 'Unnamed account')` | The current `app.account_names` row ([`account-names.md`](account-names.md)) |
+| `handle` | `n.handle` | Typeable form of `account_name` |
 | `official_name` | `s.official_name` | Pass-through |
 | `last_four` | `s.last_four` | Pass-through |
 | `account_subtype` | `s.account_subtype` | Pass-through |
@@ -162,7 +162,7 @@ moneybin accounts get <account> [--output json|table]
 
 ```
 moneybin accounts set <account>
-    [--display-name "..."]            # behavioral
+    [--account-name "..."]            # behavioral
     [--include | --exclude]           # behavioral (Optional[bool], Typer flag pair)
     [--archive | --unarchive]         # behavioral (Optional[bool], Typer flag pair)
     [--official-name "..."]           # structural
@@ -185,7 +185,7 @@ moneybin accounts set <account>
 ```
 - At least one field flag required (else exit `2` with usage error).
 - `--clear-FIELD` writes NULL for nullable text fields. Booleans (`include_in_net_worth`, `archived`) are not clearable — pass the explicit value.
-- Per-field service-boundary validation (see Data Model constraints). `display_name` is length-validated against the 1–80 constraint.
+- Per-field service-boundary validation (see Data Model constraints). `account_name` is length-validated against the 1–80 constraint.
 - **Archive and include are independent.** `--archive` flips `archived = TRUE` and stamps `archived_at`; `--unarchive` flips `archived = FALSE` and clears `archived_at`. `--archive` alone already excludes the account from net worth entirely, history included, via the existing blanket filter; `archived_at` is recorded for a future date-scoped release, not applied yet. `--include`/`--exclude` toggle net-worth inclusion independently of archived status — pass `--exclude` to exclude an account that stays active and listed.
 - **Soft validation on `--subtype` / `--holder-category`:** if value is not in the canonical Plaid list and stdin is a TTY, prompt:
   ```
@@ -214,7 +214,7 @@ view selectors. Account reads therefore share `accounts(view=...)`; the separate
 
 | Tool | Params | Runtime payload |
 |---|---|---|
-| `accounts_set` | `account_id`; behavioral: `display_name`, `include_in_net_worth` (bool), `is_archived` (bool); structural: `official_name`, `last_four`, `account_subtype`, `holder_category`, `currency_code`, `credit_limit`, `default_cost_basis_method` (added by [`investments-data-model.md`](investments-data-model.md); `fifo`/`hifo`/`specific`/`average`), `investment_source_type` (added by [`investment-source-choice.md`](investment-source-choice.md); `manual`/`plaid`; clearable, and a set or clear answers in `actions[]` with the trades now used and ignored). Pass `None` to leave unchanged; include the field name in `clear_fields` to clear (text fields only — booleans are not clearable). `is_archived` and `include_in_net_worth` are independent: archiving today excludes the account from net worth entirely, history included — `archived_at` records the transition for a future date-scoped release, not applied yet. Use `include_in_net_worth=False` to exclude an account regardless of archived status. | Updated settings in `data`, including `data.warnings` as `list[str]`. Data emits `archived`, not `is_archived`. The retired cascade's `cascaded_include_in_net_worth` field is removed outright (pre-launch posture; see `design-principles.md`) rather than kept as an always-`null` field. The current registry advertises no output schema. |
+| `accounts_set` | `account_id`; behavioral: `account_name`, `include_in_net_worth` (bool), `is_archived` (bool); structural: `official_name`, `last_four`, `account_subtype`, `holder_category`, `currency_code`, `credit_limit`, `default_cost_basis_method` (added by [`investments-data-model.md`](investments-data-model.md); `fifo`/`hifo`/`specific`/`average`), `investment_source_type` (added by [`investment-source-choice.md`](investment-source-choice.md); `manual`/`plaid`; clearable, and a set or clear answers in `actions[]` with the trades now used and ignored). Pass `None` to leave unchanged; include the field name in `clear_fields` to clear (text fields only — booleans are not clearable). `is_archived` and `include_in_net_worth` are independent: archiving today excludes the account from net worth entirely, history included — `archived_at` records the transition for a future date-scoped release, not applied yet. Use `include_in_net_worth=False` to exclude an account regardless of archived status. | Updated settings in `data`, including `data.warnings` as `list[str]`. Data emits `archived`, not `is_archived`. The retired cascade's `cascaded_include_in_net_worth` field is removed outright (pre-launch posture; see `design-principles.md`) rather than kept as an always-`null` field. The current registry advertises no output schema. |
 
 ### Soft-validation in MCP
 
@@ -256,9 +256,9 @@ This spec ships a new doc explaining the project-wide identifier conventions, si
 
 ### Tier 1 — Unit (`tests/moneybin/test_services/test_account_service.py`)
 
-- Settings upsert idempotence: `settings_update(A, display_name="Foo")` twice produces one row with the latest `updated_at`.
+- Settings upsert idempotence: `settings_update(A, account_name="Foo")` twice produces one row with the latest `updated_at`.
 - Display name resolution chain: settings override → derived default → the literal `Unnamed account`. One test per branch.
-- Reserved display name: `settings_update(A, display_name="Unnamed account")` raises before the DB write, as does any spelling with the same handle.
+- Reserved display name: `settings_update(A, account_name="Unnamed account")` raises before the DB write, as does any spelling with the same handle.
 - Archive stamps and clears `archived_at`: `settings_update(A, archived=True)` stamps `archived_at` with today's date (idempotent — a later call while still archived leaves it untouched); `settings_update(A, archived=False)` clears it back to NULL.
 - Inclusion / archive orthogonality: `settings_update(A, include_in_net_worth=False)` does not touch `archived`; `settings_update(A, archived=True)` does not touch `include_in_net_worth`, and an explicit `include_in_net_worth` passed in the same call as `archived=True` wins.
 - Soft-validation classifier: `is_canonical_subtype("checking")` TRUE, `is_canonical_subtype("chequing")` FALSE, `suggest_subtype("chequing") == "checking"`.
@@ -278,7 +278,7 @@ This spec ships a new doc explaining the project-wide identifier conventions, si
 
 - `test_e2e_help.py` — `--help` for `accounts` and every subcommand.
 - `test_e2e_readonly.py` — `accounts list`, `accounts get`, `accounts list --include-archived`.
-- `test_e2e_mutating.py` — full lifecycle: import → `accounts set --subtype …` → `accounts set --display-name "…"` → `accounts set --exclude` → `accounts set --archive` → assert `dim_accounts.archived = TRUE` and `include_in_net_worth = FALSE` → `accounts set --unarchive` → assert `archived` flipped, `include` did NOT.
+- `test_e2e_mutating.py` — full lifecycle: import → `accounts set --subtype …` → `accounts set --account-name "…"` → `accounts set --exclude` → `accounts set --archive` → assert `dim_accounts.archived = TRUE` and `include_in_net_worth = FALSE` → `accounts set --unarchive` → assert `archived` flipped, `include` did NOT.
 
 ### Tier 4 — Scenario (`tests/scenarios/scenario_account_settings.yaml`)
 
@@ -293,7 +293,7 @@ Synthetic persona with multiple account types. Hand-derived expectations:
 
 ### Tier 5 — MCP integration (`tests/e2e/test_e2e_mcp.py`)
 
-- `accounts` returns the resolved view including `display_name`.
+- `accounts` returns the resolved view including `account_name`.
 - `accounts(view="list")` accepts only the documented list inputs: `include_closed`, `limit`, and `cursor`.
 - `accounts_set` with non-canonical `account_subtype` returns `warnings` field; write succeeds.
 - `accounts(view="summary")` returns the aggregate shape; no per-account leakage.
@@ -327,7 +327,7 @@ Schema + migrations:
 - `src/moneybin/sql/migrations/V00N__create_app_account_settings.sql` — first-time creation in existing databases (next available version)
 
 CLI commands:
-- `src/moneybin/cli/commands/accounts/` — top-level `accounts` group with `list`, `get`, `set`, `resolve`. The `set` command is the partial-update entry point covering display_name, include/exclude, archive/unarchive, plus structural metadata. Net-worth ships the `balance` sub-app inside this same package.
+- `src/moneybin/cli/commands/accounts/` — top-level `accounts` group with `list`, `get`, `set`, `resolve`. The `set` command is the partial-update entry point covering account_name, include/exclude, archive/unarchive, plus structural metadata. Net-worth ships the `balance` sub-app inside this same package.
 
 Documentation:
 - `docs/reference/account-identifiers.md` — `account_id` vs `account_number` vs `last_four` vs `routing_number`, masking story (per Requirement 14 and §Identifier and PII Documentation)
@@ -348,7 +348,7 @@ Tests:
 - `src/moneybin/sqlmesh/models/core/dim_accounts.sql` — add `LEFT JOIN app.account_settings`; add the new columns per [Modified SQLMesh model](#modified-sqlmesh-model-coredim_accounts)
 - `src/moneybin/mcp/tools/__init__.py` (and per-tool registry) — register `accounts_set` (single write tool covering structural + behavioral fields after the Group 13 collapse); extend `accounts` with its typed read projections and revised sensitivity
 - `src/moneybin/protocol/sensitivity.py` (or equivalent) — register sensitivity tiers
-- `docs/specs/moneybin-cli.md` — amend the `accounts` subtree to describe the unified `accounts set` (folds in display_name, include/exclude, archive/unarchive)
+- `docs/specs/moneybin-cli.md` — amend the `accounts` subtree to describe the unified `accounts set` (folds in account_name, include/exclude, archive/unarchive)
 - `docs/specs/moneybin-mcp.md` — add `accounts_set` and the `accounts(view="summary")` projection to the surface tables (the Group 13 collapse leaves a single write tool)
 - `docs/specs/INDEX.md` — flip status to `in-progress` on entry; flip to `implemented` when shipped
 - `.claude/rules/database.md` — strengthen with a new rule: "core dimensions are the single source of truth for entity attributes — when app-layer metadata refines or overrides a dim, join it into the core dim model itself, never duplicate join logic in consumers." Cite this spec as the precedent.

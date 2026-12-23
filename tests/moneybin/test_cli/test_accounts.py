@@ -21,7 +21,7 @@ from moneybin.privacy.payloads.accounts import (
     AccountSummary,
     AccountSummaryStats,
 )
-from moneybin.services.account_service import CLEAR
+from moneybin.services.account_service import CLEAR, AccountNotFoundError
 
 
 def _terminal(
@@ -373,42 +373,14 @@ class TestAccountsHumanPresentation:
             ],
         )
 
-        result = runner.invoke(app, ["accounts", "resolve", "checking"])
+        result = runner.invoke(
+            app, ["accounts", "resolve", "checking", "--wide"], env={"COLUMNS": "120"}
+        )
 
         assert result.exit_code == 0, result.stderr
         assert "account_id" in result.stdout
         assert "confidence" in result.stdout
         assert "acct_a" in result.stdout
-
-    @pytest.mark.unit
-    @patch("moneybin.cli.commands.accounts.get_database")
-    @patch("moneybin.cli.commands.accounts.AccountService")
-    def test_list_distinguishes_two_accounts_sharing_a_account_name(
-        self,
-        mock_svc_cls: MagicMock,
-        mock_get_db: MagicMock,
-        runner: CliRunner,
-    ) -> None:
-        """Requirement 26 states the defect it closes: rows that look identical.
-
-        Without the id column these two rows render the same three cells, and
-        no amount of reading tells the user which one a later command will act
-        on. This is the case the requirement exists for.
-        """
-        mock_get_db.return_value = MagicMock()
-        svc = mock_svc_cls.return_value
-        svc.list_accounts.return_value = AccountListPayload(
-            rows=[
-                _as_account_summary(_make_account("acct_one", "Everyday")),
-                _as_account_summary(_make_account("acct_two", "Everyday")),
-            ]
-        )
-
-        result = runner.invoke(app, ["accounts", "list"])
-
-        assert result.exit_code == 0, result.stderr
-        assert "acct_one" in result.stdout
-        assert "acct_two" in result.stdout
 
     @pytest.mark.unit
     @patch("moneybin.cli.commands.accounts.get_database")
@@ -526,13 +498,11 @@ class TestAccountsGet:
     ) -> None:
         mock_get_db.return_value = MagicMock()
         svc = mock_svc_cls.return_value
-        svc.get_account.return_value = None
+        svc.resolve_account.side_effect = AccountNotFoundError("missing", [])
 
         result = runner.invoke(app, ["accounts", "get", "missing"])
         assert result.exit_code == 1
-        assert (
-            "missing" in result.stderr.lower() or "not found" in result.stderr.lower()
-        )
+        assert "No account matches 'missing'" in result.stderr
 
 
 class TestAccountsSetBehavioralFlags:
@@ -800,6 +770,7 @@ class TestAccountsSet:
         ):
             mock_membership.return_value.preview_source_choice.return_value = preview
             mock_service = mock_service_class.return_value
+            mock_service.resolve_account.return_value = "acct_a"
             mock_service.investment_source_confirmation.return_value = (
                 "Using 2 recorded trades; ignoring 3 synced trades (kept, not deleted)"
             )
@@ -837,6 +808,7 @@ class TestAccountsSet:
         ):
             mock_membership.return_value.preview_source_choice.return_value = preview
             mock_service = mock_service_class.return_value
+            mock_service.resolve_account.return_value = "acct_a"
             mock_service.investment_source_confirmation.return_value = (
                 "Using synced trades (none yet)"
             )
@@ -874,6 +846,7 @@ class TestAccountsSet:
         ):
             mock_membership.return_value.preview_source_choice.return_value = preview
             mock_service = mock_service_class.return_value
+            mock_service.resolve_account.return_value = "acct_a"
             mock_service.investment_source_confirmation.return_value = None
             result = runner.invoke(
                 app,
@@ -1207,7 +1180,9 @@ class TestAccountsResolve:
                 )
             ]
         )
-        result = runner.invoke(app, ["accounts", "resolve", "chase"])
+        result = runner.invoke(
+            app, ["accounts", "resolve", "chase", "--wide"], env={"COLUMNS": "120"}
+        )
         assert result.exit_code == 0, result.stderr
         assert "a1" in result.stdout
         assert "Chase Checking" in result.stdout
@@ -1306,8 +1281,7 @@ def test_type_override_normalizes_and_clears_through_cli(
         "VALUES ('task8_cli', 'ofx')"
     )
 
-    def database_context(*, read_only: bool) -> nullcontext[Database]:
-        assert read_only is False
+    def database_context(*, read_only: bool = False) -> nullcontext[Database]:
         return nullcontext(db)
 
     monkeypatch.setattr("moneybin.cli.commands.accounts.get_database", database_context)

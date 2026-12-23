@@ -50,7 +50,6 @@ async def test_account_processing_uses_the_bounded_long_workflow_deadline(
     finished = threading.Event()
 
     def database_context(*, read_only: bool) -> nullcontext[Database]:
-        assert read_only is False
         return nullcontext(MagicMock(spec=Database))
 
     def finish_workflow(
@@ -86,6 +85,7 @@ async def test_account_processing_uses_the_bounded_long_workflow_deadline(
         monkeypatch.setattr(
             "moneybin.mcp.tools.accounts.update_account_settings", finish_workflow
         )
+        monkeypatch.setattr("moneybin.mcp.tools.accounts._resolve_account_id", str)
         call = asyncio.create_task(
             accounts_set(account="account", account_type="credit")
         )

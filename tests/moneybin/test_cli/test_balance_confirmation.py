@@ -14,7 +14,7 @@ from moneybin.cli.main import app
 from moneybin.cli.utils import get_terminal_policy
 from moneybin.database import Database
 from moneybin.services.balance_service import BalanceService
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, name_account
 
 BalanceCLI = tuple[BalanceService, list[dict[str, bool]]]
 
@@ -25,6 +25,8 @@ def balance_cli(db: Database) -> Iterator[BalanceCLI]:
     db.execute("""INSERT INTO core.dim_accounts
         (account_id, account_type, institution_name, source_type, currency_code)
         VALUES ('acct_a', 'CHECKING', 'Test Bank', 'ofx', 'USD')""")
+    name_account(db, "acct_a", "Joint Checking")
+    db.execute("UPDATE core.dim_accounts SET account_name = 'Joint Checking'")
     active: list[dict[str, bool]] = []
 
     @contextmanager
@@ -169,7 +171,7 @@ def test_confirmation_previews_exact_state_outside_database(
     ):
         result = invoke(runner, *args)
     assert result.exit_code == 0, result.output
-    for value in ["acct_a", "2026-01-31", "100.00", "old note"]:
+    for value in ["Joint Checking", "2026-01-31", "100.00", "old note"]:
         assert value in result.output
     row = service.get_assertion("acct_a", date(2026, 1, 31))
     if not accept:
@@ -194,9 +196,7 @@ def test_new_identical_and_missing_deletion_do_not_prompt(
     with patch("typer.confirm", side_effect=AssertionError("unexpected prompt")):
         assert invoke(runner, "assert", "acct_a", "2026-01-31", "100").exit_code == 0
         assert invoke(runner, "assert", "acct_a", "2026-01-31", "100").exit_code == 0
-        assert (
-            invoke(runner, "assertion-delete", "missing", "2026-01-31").exit_code == 0
-        )
+        assert invoke(runner, "assertion-delete", "acct_a", "2026-02-28").exit_code == 0
     row = service.get_assertion("acct_a", date(2026, 1, 31))
     assert row is not None and row.balance == Decimal("100")
 

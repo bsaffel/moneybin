@@ -23,9 +23,10 @@ from tests.moneybin.db_helpers import name_account
 # Names that select an existing account. `candidate_account` is the second of a pair.
 SELECTORS = {"account", "accounts", "candidate_account"}
 # Everything else that may say "account". `new_account` names one that does not
-# exist, and the last four describe an account someone already picked.
+# exist, `account_name` renames one, and the rest describe an account someone already picked.
 NOT_SELECTORS = {
     "new_account",
+    "account_name",
     "account_bindings",
     "account_metadata",
     "account_type",
@@ -66,7 +67,7 @@ def _mcp_schemas() -> dict[str, Any]:
 
 
 def test_every_cli_account_selector_is_named_account() -> None:
-    flags = {"--new-account", "--account-binding", "--account-meta"}
+    flags = {"--new-account", "--account-name", "--account-binding", "--account-meta"}
     wrong = [
         (path, option)
         for path, param in _cli_params()

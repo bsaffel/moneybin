@@ -73,12 +73,12 @@ outside. Three rules follow:
 - **That shortfall has exactly three accepted surfaces, and this is the list.**
   The refusal message above is one. The second is the account name MoneyBin writes
   from a source's label: `written_label` drops every word, and every run of
-  words holding digits, with four or more digits, so `'ACCT-XY9Z'` can become an account's `display_name` and reach
-  every report and MCP response with at most three digits of anything together —
-  less than the last four MoneyBin already prints beside every account. Refusing
-  identifier-shaped labels outright was the alternative, and it takes `401k` and
-  the rest of the real names a label exists to surface with it. A name a person
-  types is stored as typed.
+  words holding digits, with four or more digits, so `'ACCT-XY9Z'` can become an
+  account's `account_name` and reach every report and MCP response with at most
+  three digits of anything together — less than the last four MoneyBin already
+  prints beside every account. Refusing identifier-shaped labels outright was the
+  alternative, and it takes `401k` and the rest of the real names a label exists
+  to surface with it. A name a person types is stored as typed.
 
   The third is `currency_integrity`'s duplicate-overlap remediation
   (`doctor_service.py::_run_currency_integrity`), which masks the `account_id`
@@ -228,7 +228,7 @@ Worked example: `core.fct_transactions` joins `core.dim_merchants` to resolve `m
 
 ### Guard 2 — Bind filters to the ID; resolve free-text at the boundary
 
-User-facing filters (CLI flags, MCP parameters) that reference a canonical entity SHOULD accept free-text (`display_name` or `account_id`) for agent ergonomics — but the SQL `WHERE` clause MUST bind to the ID column. Resolve the free-text to the canonical ID at the service boundary; raise an explicit error when nothing, or more than one thing, matches instead of silently returning doubled or empty results.
+User-facing filters (CLI flags, MCP parameters) that reference a canonical entity SHOULD accept free-text (`account_name` or `account_id`) for agent ergonomics — but the SQL `WHERE` clause MUST bind to the ID column. Resolve the free-text to the canonical ID at the service boundary; raise an explicit error when nothing, or more than one thing, matches instead of silently returning doubled or empty results.
 
 A strict-resolver lives alongside fuzzy resolvers when both exist. The two precedents serve different contracts:
 

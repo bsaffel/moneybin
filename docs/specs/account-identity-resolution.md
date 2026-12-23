@@ -253,8 +253,8 @@ match_signals          TEXT,               -- JSON-encoded (per match_decisions 
 status                 TEXT  NOT NULL,     -- pending | accepted | rejected | reversed
 decided_by             TEXT  NOT NULL,     -- auto | user
 match_reason           TEXT,
-provisional_display_name TEXT,             -- both names as they stood when the decision was made;
-candidate_display_name   TEXT,             --   NULL while pending, when they resolve live
+provisional_account_name TEXT,             -- both names as they stood when the decision was made;
+candidate_account_name   TEXT,             --   NULL while pending, when they resolve live
 decided_at             TIMESTAMPTZ NOT NULL,
 reversed_at            TIMESTAMPTZ,
 reversed_by            TEXT
@@ -274,7 +274,7 @@ reversed_by            TEXT
   `last_four` (the same match where either side names no institution),
   `account_name`, and `institution_reissue` (same institution, both sides carry
   a last-four and they differ) are *weak signals* the resolver computes live and matches
-  against **existing accounts' `last_four` / `institution_slug` / `display_name`
+  against **existing accounts' `last_four` / `institution_slug` / `account_name`
   on `core.dim_accounts`** (durably present there — captured at mint, Decision 7).
   The institution comparison is slug-to-slug, never against `institution_name`:
   the display name doesn't slugify back to the registry value (`U.S. Bank` →
@@ -578,7 +578,7 @@ COALESCE-across-group** that preserves the best non-null value:
 
 This is the same "golden-record merge across sources" rule
 [`matching-same-record-dedup.md`](matching-same-record-dedup.md) applies to
-transactions, lifted to the account grain. `display_name` is stored, not
+transactions, lifted to the account grain. `account_name` is stored, not
 derived ([`account-names.md`](account-names.md)), and carries no last four.
 `last_four` is `COALESCE(`user-set `app.account_settings.last_four`, per-source
 **derived** last4`)`, not user-set only (Decision 8).
@@ -1191,7 +1191,7 @@ remembered, so re-imports are silent.
 
 **AX (agent).** The same envelope is the agent's structured contract: per detected
 account an `account_proposal` (`{proposal_ref, proposed_account_id, is_new,
-candidates:[{account_id, display_name, signal, overlap_matched?,
+candidates:[{account_id, account_name, signal, overlap_matched?,
 overlap_comparable?, overlap_window_start?, overlap_window_end?}]}`) plus
 `actions[]`. `legacy_pdf_identity` is a review-only signal; overlap fields are
 aggregate/date-window evidence and never change the confirmation requirement.
@@ -1210,12 +1210,12 @@ never disambiguates a masked `****1212` — it names the account positionally in
 
 An import that minted returns `accounts_created` on the result — per file in
 `import_files`, top-level in `import_confirm` — plus one `actions[]` entry naming
-the recoveries. The rows carry `{account_id, display_name}` and never the
+the recoveries. The rows carry `{account_id, account_name}` and never the
 `source_account_key`, so nothing there is masked; the action names no account,
 because `actions[]` is prose the redaction pass does not classify. The agent's
 obligation is to tell the user an account came into existence.
 
-**`display_name` is the stored name.** The first name is written to
+**`account_name` is the stored name.** The first name is written to
 `app.account_names` in the same transaction that mints the account, so the
 report and `core.dim_accounts` read one value. Where that name comes from, what
 is removed from a source's label, and how a collision is avoided are in
@@ -1314,7 +1314,7 @@ dismissible confirm* (`design-principles.md` → "Magic stays visible").
 to tabular: **format metadata** (Tiller's `Institution`; a registered format's
 `institution_name`) → **filename heuristic** → **`--institution` flag** → **the
 confirm-step prompt** → *unknown is allowed*. Institution feeds the
-`institution+last4` candidate signal and the `display_name` default; it is never a
+`institution+last4` candidate signal and the `account_name` default; it is never a
 hard requirement (Decision 3).
 
 **New-account metadata capture.** Minting a new account is the one moment to
@@ -1322,7 +1322,7 @@ collect what a file-imported account otherwise never gets — today a minted acc
 is a bare slug. When the confirm outcome is **"new account,"** capture alongside
 the binding: **display name**, **account subtype** (checking/savings/**credit** —
 drives sign convention + net-worth inclusion), **last_four**, and **currency**.
-All four are **existing `app.account_settings` fields** (`display_name`,
+All four are **existing `app.account_settings` fields** (`account_name`,
 `account_subtype`, `last_four`, `currency_code`), so this needs no new schema
 and isn't blocked on `account-subtype-detail.md` / `multi-currency.md` (those
 refine validation/semantics later). Inferred defaults (subtype from the account
@@ -1415,7 +1415,7 @@ collapse onto, by construction.
 
 The full number / `full_number` `ref_value` is CRITICAL/PII: derive `RIGHT(·,4)`
 inside the model and expose only the last 4; never surface the full number in
-`dim`. `display_name` never includes it.
+`dim`. `account_name` never includes it.
 
 ### The account-label parser (Tier B)
 
@@ -1670,7 +1670,7 @@ nobody. Registering it means declaring the tier in the same change.
 - **M1S.7** — **capture layer + capture contract (Decision 8):** derive
   `dim_accounts.last_four` (+ institution) per source (OFX `RIGHT(number,4)`,
   Plaid `mask`, tabular label/`Account #`); the Tier-B account-label parser;
-  `display_name` fix; per-source capture-contract test. Unblocks OFX↔Plaid and
+  `account_name` fix; per-source capture-contract test. Unblocks OFX↔Plaid and
   aggregator-label detection. (The original M1S.7 last4-bridge fix, widened.)
 - **M1S.8** — **CSV bind-first + format/account decoupling (Decision 8):**
   `app.tabular_formats` = columns only (explicit `account_name`/`account_id`

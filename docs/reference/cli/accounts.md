@@ -85,7 +85,7 @@ and --investment-source-type one of manual, plaid — an invalid value is
 rejected before any write. --investment-source-type picks which
 investment history feeds the account's ledger when it has both recorded
 and synced trades; the other history is kept, not deleted.
-Behavioral: --display-name, --include/--exclude, --archive/--unarchive.
+Behavioral: --account-name, --include/--exclude, --archive/--unarchive.
 --archive/--unarchive and --include/--exclude are independent flags with
 different jobs. --archive today excludes the account from net worth
 entirely, history included — the archive date is recorded so a future
@@ -113,7 +113,7 @@ Usage: `moneybin accounts set [OPTIONS] {account}`
 | `--holder-category` | text |  | Account holder type (personal/business/joint) |
 | `--currency` | text |  | ISO-4217 currency code (e.g., USD) |
 | `--credit-limit` | text |  | Credit limit (for credit cards / lines) |
-| `--display-name` | text |  | Rename the account; its old name still finds it |
+| `--account-name` | text |  | Rename the account; its old name still finds it |
 | `--default-cost-basis-method` | text |  | Per-account cost-basis default: fifo, hifo, specific, or average (NULL falls back to the global FIFO default) |
 | `--investment-source-type` | text |  | Which investment history feeds this account's ledger: manual (recorded trades) or plaid (synced). Nothing is deleted; --clear-investment-source-type uses both again |
 | `--include / --exclude` | flag |  | Include or exclude this account from net worth |
@@ -133,7 +133,7 @@ Usage: `moneybin accounts set [OPTIONS] {account}`
 
 Search accounts by free text and rank the candidates.
 
-Fuzzy-matches against display_name, account_subtype, and institution_name.
+Fuzzy-matches against account_name, account_subtype, and institution_name.
 Commands that take an account need its exact name, handle or id; use this
 when you only remember roughly what it is called. ``--wide`` adds the
 account_id.

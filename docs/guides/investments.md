@@ -31,7 +31,7 @@ Saved:        2 rows
 Import:       7f595b80-31cd-4a33-937e-e854a5910be3
 Derived data: Run 'moneybin transform apply' to rebuild derived tables
 ! Created account: Brokerage (ec363a17c16f)
-   Rename with 'moneybin accounts set <account> --display-name <name>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account> <candidate_account>'.
+   Rename with 'moneybin accounts set <account> --account-name <name>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account> <candidate_account>'.
 ! Sign convention assumed: negative_is_expense (all amounts appear positive). If expense amounts look wrong, revert it with 'moneybin import revert 7f595b80-31cd-4a33-937e-e854a5910be3' and re-import the file with --sign negative_is_income.
 ```
 

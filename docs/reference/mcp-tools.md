@@ -131,7 +131,7 @@ Access: write, idempotent. Sensitivity: at least `critical`.
 | `holder_category` | string |  |  |
 | `currency_code` | string |  |  |
 | `credit_limit` | number |  |  |
-| `display_name` | string |  |  |
+| `account_name` | string |  |  |
 | `default_cost_basis_method` | string |  |  |
 | `investment_source_type` | one of `manual`, `plaid` |  |  |
 | `include_in_net_worth` | boolean |  |  |

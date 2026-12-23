@@ -973,7 +973,7 @@ class TestImportFilesConfirmFlow:
         if decision in {"source_changed", "mapping_changed"}:
             assert "file changed after review" in result.output
         if decision == "account_changed":
-            assert "not an account in this database" in result.output
+            assert "No account matches 'existing1234'" in result.stderr
         rows = db.conn.execute("SELECT status FROM raw.tabular_transactions").fetchall()
         formats = load_formats_from_db(db)
         if decision == "confirm":
@@ -2529,7 +2529,7 @@ class TestImportFilesConfirmFlow:
         executes ``reject_unhonored_account_signals``. The guard runs at the top
         of ``import_file`` — before any database work — so mocking
         ``get_database`` alone is enough to reach it. Without this, a CLI-side
-        regression that dropped the ``account_name`` kwarg would be caught only
+        regression that dropped the ``new_account`` kwarg would be caught only
         by the MCP suite.
         """
         ofx_file = tmp_path / "statement.ofx"
@@ -2539,7 +2539,7 @@ class TestImportFilesConfirmFlow:
 
         assert result.exit_code != 0
         # OFX names its own accounts, so its honored set is empty.
-        assert "account_name is not supported for a ofx import" in result.output
+        assert "new_account is not supported for a ofx import" in result.output
         assert "account_bindings" in result.output
 
     def test_mapping_flag_passed_as_overrides(
@@ -4768,8 +4768,8 @@ class TestImportConfirmCommand:
             assert call_kwargs["confirm"] is False
             assert call_kwargs["overrides"] == {"description": "Merchant Name"}
             assert call_kwargs["save_format"] is False
-            assert call_kwargs["account_id"] == "acct explicit"
-            assert call_kwargs["account_name"] == "Owner's Card"
+            assert call_kwargs["account"] == "acct explicit"
+            assert call_kwargs["new_account"] == "Owner's Card"
             assert call_kwargs["account_bindings"] == {
                 "settled key": "acct existing",
                 "minted card": "new",

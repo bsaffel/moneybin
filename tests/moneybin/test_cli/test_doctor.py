@@ -528,7 +528,7 @@ def test_doctor_text_maps_an_accounts_set_fix_to_its_command(
                     RecoveryAction(
                         tool="accounts_set",
                         arguments={
-                            "account_id": "acc_choice",
+                            "account": "acc_choice",
                             "investment_source_type": "manual",
                         },
                         rationale="keep the recorded history",
@@ -537,7 +537,7 @@ def test_doctor_text_maps_an_accounts_set_fix_to_its_command(
                     ),
                     RecoveryAction(
                         tool="accounts_set",
-                        arguments={"account_id": "acc_choice"},
+                        arguments={"account": "acc_choice"},
                         rationale="rename it",
                         confidence="suggested",
                         idempotent=True,

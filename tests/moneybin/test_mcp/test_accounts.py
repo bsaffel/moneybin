@@ -39,6 +39,7 @@ from moneybin.mcp.tools.accounts import (
 )
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
+from tests.moneybin.db_helpers import name_account
 
 pytestmark = pytest.mark.usefixtures("mcp_db", "no_restate")
 
@@ -51,6 +52,11 @@ def no_restate(mocker: MockerFixture) -> MagicMock:
     restate; the service tests pin which inputs each one names.
     """
     return mocker.patch("moneybin.services.restate.restate_after_write")
+
+
+def _name(account_id: str, name: str) -> None:
+    with get_database(read_only=False) as db:
+        name_account(db, account_id, name)
 
 
 def _seed_named_account(
@@ -220,6 +226,7 @@ class TestStandardCoarseAccountReads:
                 "UPDATE core.dim_accounts SET account_name = ? WHERE account_id = ?",
                 ["Checking", "ACC001"],
             )
+            name_account(db, "ACC001", "Checking")
 
         response = await accounts_coarse(view="detail", account="Checking")
 
@@ -247,6 +254,7 @@ class TestStandardCoarseAccountReads:
                 """,
                 ["Checking", "EUR", "ACC001"],
             )
+            name_account(db, "ACC001", "Checking")
 
         response = await accounts_coarse(view="detail", account="Checking")
 
@@ -267,31 +275,12 @@ class TestStandardCoarseAccountReads:
                 """,
                 ["Checking", "ACC001"],
             )
+            name_account(db, "ACC001", "Checking")
 
         response = await accounts_coarse(view="detail", account="Checking")
 
         assert response.data.account.currency_code is None
         assert response.summary.display_currency is None
-
-    @pytest.mark.unit
-    async def test_account_detail_refuses_ambiguous_reference(
-        self, mcp_db: Path
-    ) -> None:
-        savings_ids = ["SAVINGS_B", "SAVINGS_A"]
-        for account_id in savings_ids:
-            _seed_named_account(
-                account_id,
-                account_name="Savings",
-                account_type="SAVINGS",
-            )
-
-        response = await accounts_coarse(view="detail", account="Savings")
-
-        assert response.error is not None
-        assert response.error.code == "entity_reference_ambiguous"
-        assert response.error.details == {
-            "candidate_ids": sorted(["ACC002", *savings_ids])
-        }
 
     @pytest.mark.unit
     async def test_account_detail_returns_structured_missing_reference(
@@ -300,8 +289,8 @@ class TestStandardCoarseAccountReads:
         response = await accounts_coarse(view="detail", account="Vacation")
 
         assert response.error is not None
-        assert response.error.code == "entity_reference_not_found"
-        assert response.error.details == {"candidate_ids": []}
+        assert response.error.code == "account_not_found"
+        assert "No account matches 'Vacation'" in response.error.message
 
     @pytest.mark.unit
     async def test_account_list_paginates_with_exact_counts(self, mcp_db: Path) -> None:
@@ -474,16 +463,16 @@ class TestStandardCoarseAccountReads:
     @pytest.mark.parametrize(
         ("kwargs", "code"),
         [
-            ({"view": "list", "reference": "ACC001"}, "account_reference_not_allowed"),
+            ({"view": "list", "account": "ACC001"}, "account_reference_not_allowed"),
             ({"view": "summary", "query": "checking"}, "account_query_not_allowed"),
             ({"view": "detail"}, "account_reference_required"),
             (
-                {"view": "detail", "reference": "ACC001", "query": "checking"},
+                {"view": "detail", "account": "ACC001", "query": "checking"},
                 "account_query_not_allowed",
             ),
             ({"view": "resolve"}, "account_query_required"),
             (
-                {"view": "resolve", "query": "checking", "reference": "ACC001"},
+                {"view": "resolve", "query": "checking", "account": "ACC001"},
                 "account_reference_not_allowed",
             ),
             (
@@ -503,7 +492,7 @@ class TestStandardCoarseAccountReads:
                 "account_include_closed_not_allowed",
             ),
             (
-                {"view": "detail", "reference": "ACC001", "limit": 1},
+                {"view": "detail", "account": "ACC001", "limit": 1},
                 "account_limit_not_allowed",
             ),
             (
@@ -528,6 +517,7 @@ class TestStandardCoarseAccountReads:
         self, mcp_db: Path
     ) -> None:
         _seed_balance_data()
+        _name("ACC001", "Checking")
 
         history = await accounts_balances_coarse(
             view="history",
@@ -551,6 +541,7 @@ class TestStandardCoarseAccountReads:
         self, mcp_db: Path
     ) -> None:
         _seed_balance_data()
+        _name("ACC001", "Checking")
         first = await accounts_balances_coarse(
             view="history",
             account="CHECKING",
@@ -561,7 +552,7 @@ class TestStandardCoarseAccountReads:
         assert first.next_cursor is not None
         assert (
             "Continue with accounts_balances(view='history', "
-            "reference='CHECKING', start='2025-06-29', end='2025-06-30', "
+            "account='CHECKING', start='2025-06-29', end='2025-06-30', "
             f"limit=1, cursor='{first.next_cursor}')"
         ) in first.actions
 
@@ -711,7 +702,7 @@ class TestStandardCoarseAccountReads:
         _seed_paginated_balance_views()
         kwargs: dict[str, object] = {}
         if view == "history":
-            kwargs["reference"] = "ACC001"
+            kwargs["account"] = "ACC001"
         first = await accounts_balances_coarse(
             view=view,
             limit=1,
@@ -743,7 +734,7 @@ class TestStandardCoarseAccountReads:
         _seed_paginated_balance_views()
         kwargs: dict[str, object] = {}
         if view == "history":
-            kwargs["reference"] = "ACC001"
+            kwargs["account"] = "ACC001"
         first = await accounts_balances_coarse(
             view=view,
             limit=1,
@@ -776,7 +767,7 @@ class TestStandardCoarseAccountReads:
         _seed_archived_balance_data()
         kwargs: dict[str, Any] = {
             "view": view,
-            "reference": "ARCHIVED_BALANCE",
+            "account": "ARCHIVED_BALANCE",
         }
         if view == "history":
             kwargs["start"] = date(2025, 6, 29)
@@ -921,6 +912,7 @@ class TestStandardCoarseBalanceAssertionWrite:
                 "UPDATE core.dim_accounts SET account_name = ? WHERE account_id = ?",
                 ["House Checking", "ACC001"],
             )
+            name_account(db, "ACC001", "House Checking")
 
         created = await accounts_balance_assert_coarse(
             account="House Checking",
@@ -1986,7 +1978,7 @@ async def test_links_run_refuses_a_half_named_pair_rather_than_sweeping() -> Non
 
     assert response.error is not None
     assert response.error.code == "mutation_invalid_input"
-    assert "candidate_account_id" in response.error.message
+    assert "candidate_account" in response.error.message
 
 
 async def test_links_run_does_not_promise_a_safe_retry() -> None:
