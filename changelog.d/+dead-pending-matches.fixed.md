@@ -1,0 +1,1 @@
+A pending match whose bank transaction was removed no longer stops `moneybin review --interactive`. Sync and refresh retire such matches with an audit entry, review counts leave them out, and a charge that posted under a new id is matched again.

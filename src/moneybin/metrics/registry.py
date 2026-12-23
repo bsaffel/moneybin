@@ -381,6 +381,11 @@ TRANSFER_RETIREMENTS_TOTAL = Counter(
     ["cause"],
 )
 
+PENDING_MATCHES_RETIRED_TOTAL = Counter(
+    "moneybin_pending_matches_retired_total",
+    "Undecided match proposals retired because Plaid removed a transaction they name",
+)
+
 # ── Transfer detection ───────────────────────────────────────────────────────
 
 TRANSFER_PAIRS_SCORED = Counter(
@@ -1343,6 +1348,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_transaction_id_aliases_written": "Deduplication",
     "moneybin_transaction_curation_forwarded": "Deduplication",
     "moneybin_transaction_curation_restored": "Deduplication",
+    "moneybin_pending_matches_retired": "Deduplication",
     "moneybin_transfer_retirements": "Deduplication",
     # Transfer detection
     "moneybin_transfer_pairs_scored": "Transfer detection",
