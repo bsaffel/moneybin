@@ -197,7 +197,7 @@ by **preserving** the account-number property, not trading it:
 
 - `reports` columns are fully declared (ADR-013) — masking is as sound as
   the typed report tools today.
-- `raw`/`prep` CRITICAL columns are declared (D4) — 71 columns across 34
+- `raw`/`prep` CRITICAL columns are declared (D4) — 79 columns across 34
   tables; everything else is returned as stored (D5). A column built to hold an account
   identifier must therefore be declared, and
   `tests/moneybin/test_privacy/test_prep_identifier_columns_declared.py` fails

@@ -925,8 +925,15 @@ async def test_review_standard_registrar_renders_closed_contract() -> None:
         ),
         (
             "matches",
-            "low",
-            ["aggregate", "record_id", "timestamp_observability", "txn_type"],
+            # A tabular source id starts with the file's account key.
+            "critical",
+            [
+                "account_identifier",
+                "aggregate",
+                "record_id",
+                "timestamp_observability",
+                "txn_type",
+            ],
         ),
         (
             "rule_conflicts",

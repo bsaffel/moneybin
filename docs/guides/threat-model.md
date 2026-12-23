@@ -35,7 +35,7 @@ Concurrent writers across machines via a sync folder will corrupt the database (
 
 Interactive CLI output and MCP tool results don't print SSNs, raw account numbers, or full balances in the clear:
 
-- Reports and queries that surface account references render masked identifiers (`****1234`) rather than the full account number. A `sql_query` read of `raw` or `prep` masks 71 declared columns the same way and prints every other value as stored.
+- Reports and queries that surface account references render masked identifiers (`****1234`) rather than the full account number. A `sql_query` read of `raw` or `prep` masks 79 declared columns the same way and prints every other value as stored.
 
 
 This is a partial protection. Descriptions, merchant names, dates, and amounts ARE in plain output by design — you asked the tool for them. If "the screen behind you" is in your threat model, prefer non-shoulder-surfable environments over relying on this layer.

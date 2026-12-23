@@ -526,8 +526,10 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "reversed_by": DataClass.TXN_TYPE,
         "source_origin_a": DataClass.TXN_TYPE,
         "source_origin_b": DataClass.TXN_TYPE,
-        "source_transaction_id_a": DataClass.RECORD_ID,
-        "source_transaction_id_b": DataClass.RECORD_ID,
+        # A tabular id packs `<source account key>:<transaction id>`, and that key
+        # can be the account number. The partial mask keeps the transaction end.
+        "source_transaction_id_a": DataClass.ACCOUNT_IDENTIFIER,
+        "source_transaction_id_b": DataClass.ACCOUNT_IDENTIFIER,
         "source_type_a": DataClass.TXN_TYPE,
         "source_type_b": DataClass.TXN_TYPE,
     },
@@ -956,10 +958,10 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "valuation_source_type": DataClass.TXN_TYPE,
         "from_source_type": DataClass.TXN_TYPE,
         "from_source_origin": DataClass.TXN_TYPE,
-        "from_source_transaction_id": DataClass.RECORD_ID,
+        "from_source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
         "to_source_type": DataClass.TXN_TYPE,
         "to_source_origin": DataClass.TXN_TYPE,
-        "to_source_transaction_id": DataClass.RECORD_ID,
+        "to_source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
         "coverage_status": DataClass.TXN_TYPE,
         "coverage_reason": DataClass.TXN_TYPE,
         "updated_at": DataClass.TIMESTAMP_OBSERVABILITY,
@@ -1494,22 +1496,25 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     ("raw", "tabular_accounts"): {
         "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "account_name": DataClass.ACCOUNT_IDENTIFIER,
-        # `account_label` beside it is deliberately ABSENT, and that is the
-        # difference between the two columns: it is account_name after the
-        # importer stripped the last four and masked any embedded number, and it
-        # becomes core.dim_accounts.account_name (USER_NOTE). Declaring it in a
-        # registry of CRITICAL columns would claim one string is two classes
-        # depending on which layer read it.
+        # The same file value again, with only a trailing last-four token removed,
+        # so an Account column of bare numbers lands here whole. The name core
+        # stores drops such numbers (`written_label`), hence USER_NOTE there.
+        "account_label": DataClass.ACCOUNT_IDENTIFIER,
         "account_number": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         "account_number_masked": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
     ("raw", "tabular_transactions"): {
         "account_id": DataClass.ACCOUNT_IDENTIFIER,
+        # `<account_id>:<source transaction id>` when the file has its own ids
+        # (transforms.py::_generate_transaction_ids), so it packs the key above.
+        # The file's bare id stays readable in `source_transaction_id`.
+        "transaction_id": DataClass.ACCOUNT_IDENTIFIER,
     },
     ("prep", "stg_tabular__accounts"): {
         "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
         "account_name": DataClass.ACCOUNT_IDENTIFIER,
+        "account_label": DataClass.ACCOUNT_IDENTIFIER,
         "account_number": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         "account_number_masked": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         # `NULL::TEXT AS routing_number` placeholder, as for Plaid above.
@@ -1518,6 +1523,7 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     ("prep", "stg_tabular__transactions"): {
         "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+        "transaction_id": DataClass.ACCOUNT_IDENTIFIER,
     },
     # --- Cross-source int models: these UNION every source's native key into
     # one column, so the OFX branch alone makes the whole column an account
@@ -1526,10 +1532,13 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     ("prep", "int_transactions__unioned"): {
         "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+        # The tabular branch fills this from the packed `transaction_id`.
+        "source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
     },
     ("prep", "int_transactions__matched"): {
         "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+        "source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
         # `match_group_id` is `account_id || '|' || MIN(packed member)`
         # (int_transactions__matched.sql), so it carries the account key of
         # every row it groups — a real <ACCTID> whenever the account has no
@@ -1544,6 +1553,7 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     },
     ("prep", "int_transactions__merged"): {
         "account_id": DataClass.ACCOUNT_IDENTIFIER,
+        "conversion_source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
     },
     # --- Every other prep model that carries `source_account_key` (the
     # source-native key re-aliased from each provider's `account_id`). The name
@@ -1585,6 +1595,7 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     # projection and a later edit can expose it, so both are declared now.
     ("prep", "int_accounts__merged"): {
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+        "account_label": DataClass.ACCOUNT_IDENTIFIER,
         "routing_number": DataClass.ROUTING_NUMBER,
     },
     # --- Staged import bytes: a bank file held verbatim (an OFX export carries
