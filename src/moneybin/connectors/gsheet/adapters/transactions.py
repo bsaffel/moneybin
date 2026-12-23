@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from typing import cast
+from typing import NamedTuple, cast
 
 import polars as pl
 
@@ -394,7 +394,8 @@ def _resolve_account_ids(
 
     A bound ``account_id`` wins, mirroring the tabular import path's branch
     order — naming an account says which account the sheet belongs to, even
-    when the sheet also carries an account column.
+    when the sheet also carries an account column. An ``account_name`` with no
+    id is the same choice for an account this connection creates.
 
     Unbound, the sheet's own account column supplies a per-row native key.
     These keys are source-NATIVE (DP-1), not ``dim_accounts`` ids; the
@@ -417,6 +418,8 @@ def _resolve_account_ids(
     """
     if connection.account_id is not None:
         return connection.account_id
+    if connection.account_name is not None:
+        return _new_account_key(connection.account_name)
 
     account_col = field_mapping.get("account_name")
     if not account_col or account_col not in df.columns:
@@ -437,6 +440,39 @@ def _resolve_account_ids(
         live_keys,
     )
     return [key_by_label[label] for label in labels]
+
+
+def _new_account_key(account_name: str) -> str:
+    """The native key for the one account a ``--new-account`` connection makes."""
+    from moneybin.services.import_service import label_account_key
+
+    return label_account_key(account_name)
+
+
+def _register_new_account(
+    connection: GSheetConnection, account_name: str, db: Database, import_id: str
+) -> None:
+    """Create the account a ``--new-account`` connection names, once.
+
+    Resolved like every other sheet account, so one that looks like an account
+    MoneyBin already has is queued for review rather than merged or ignored.
+    """
+    from moneybin.extractors.account_identity import SourceAccount
+    from moneybin.services.account_resolver import AccountResolver
+
+    key = _new_account_key(account_name)
+    AccountResolver(db).resolve(
+        SourceAccount(
+            source_type=GSHEET_SOURCE_TYPE,
+            source_origin=connection.connection_id,
+            source_account_key=key,
+            source_label=account_name,
+            given_name=account_name,
+        )
+    )
+    _store_sheet_accounts(
+        connection, db, import_id, [_SheetAccount(key, account_name, None, None)]
+    )
 
 
 def _link_sheet_accounts(
@@ -502,6 +538,49 @@ def _link_bound_account(
         )
         return
     resolver.resolve(replace(source, explicit_account_id=owner))
+
+
+class _SheetAccount(NamedTuple):
+    """One account a connection registers in ``raw.tabular_accounts``."""
+
+    key: str
+    name: str
+    label: str | None
+    last_four: str | None
+
+
+def _store_sheet_accounts(
+    connection: GSheetConnection,
+    db: Database,
+    import_id: str,
+    accounts: list[_SheetAccount],
+) -> None:
+    """Upsert the raw account rows ``core.dim_accounts`` is built from."""
+    db.ingest_dataframe(
+        TABULAR_ACCOUNTS.full_name,
+        pl.DataFrame({
+            "account_id": [a.key for a in accounts],
+            "account_name": [a.name for a in accounts],
+            "account_label": [a.label for a in accounts],
+            "account_number": [None] * len(accounts),
+            "account_number_masked": [
+                f"****{a.last_four}" if a.last_four else None for a in accounts
+            ],
+            "account_type": [None] * len(accounts),
+            # A sheet names accounts, not institutions. Left NULL rather than
+            # guessed; a mapped institution column is a later adapter concern.
+            "institution_name": [None] * len(accounts),
+            "currency": [None] * len(accounts),
+            "source_file": [
+                f"gsheet://{connection.spreadsheet_id}/{connection.sheet_gid}"
+            ]
+            * len(accounts),
+            "source_type": [GSHEET_SOURCE_TYPE] * len(accounts),
+            "source_origin": [connection.connection_id] * len(accounts),
+            "import_id": [import_id] * len(accounts),
+        }),
+        on_conflict="upsert",
+    )
 
 
 def _register_sheet_accounts(
@@ -589,32 +668,19 @@ def _register_sheet_accounts(
             for key in keys
         },
     )
-    db.ingest_dataframe(
-        TABULAR_ACCOUNTS.full_name,
-        pl.DataFrame({
-            "account_id": keys,
-            "account_name": [name_by_key[k] for k in keys],
-            "account_label": [
-                parsed[k][0] if k in authored_keys else None for k in keys
-            ],
-            "account_number": [None] * len(keys),
-            "account_number_masked": [
-                f"****{parsed[k][2]}" if parsed[k][2] else None for k in keys
-            ],
-            "account_type": [None] * len(keys),
-            # A sheet names accounts, not institutions. Left NULL rather than
-            # guessed; a mapped institution column is a later adapter concern.
-            "institution_name": [None] * len(keys),
-            "currency": [None] * len(keys),
-            "source_file": [
-                f"gsheet://{connection.spreadsheet_id}/{connection.sheet_gid}"
-            ]
-            * len(keys),
-            "source_type": [GSHEET_SOURCE_TYPE] * len(keys),
-            "source_origin": [connection.connection_id] * len(keys),
-            "import_id": [import_id] * len(keys),
-        }),
-        on_conflict="upsert",
+    _store_sheet_accounts(
+        connection,
+        db,
+        import_id,
+        [
+            _SheetAccount(
+                key,
+                name_by_key[key],
+                parsed[key][0] if key in authored_keys else None,
+                parsed[key][2],
+            )
+            for key in keys
+        ],
     )
 
 
@@ -681,7 +747,8 @@ class TransactionsAdapter:
         by_dest = {dest: src for src, dest in connection.column_mapping.items()}
         non_split_required = required_sources_for_mapping(
             connection.column_mapping,
-            account_source_required=connection.account_id is None,
+            account_source_required=connection.account_id is None
+            and connection.account_name is None,
         )
         split_pair: tuple[str, str] | None = None
         if (
@@ -798,7 +865,12 @@ class TransactionsAdapter:
           - Empty current pull is a no-op for upsert; previously-active rows are
             still eligible for soft-delete.
         """
-        if connection.account_id is None:
+        if connection.account_id is None and connection.account_name is not None:
+            if len(df) > 0:
+                _register_new_account(
+                    connection, connection.account_name, db, import_id
+                )
+        elif connection.account_id is None:
             # Skipping this silently would load transactions keyed by native
             # slugs that nothing resolves: no raw.tabular_accounts row, no
             # app.account_links row, so core.dim_accounts has no account to

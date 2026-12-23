@@ -155,8 +155,8 @@ def transactions_create(
 ) -> ResponseEnvelope[ManualBatchPayload]:
     """Create 1..100 manual transactions atomically under one import_id.
 
-    Each entry requires ``account_id``, ``amount`` (Decimal-coerced), a
-    ``transaction_date`` (ISO 8601 ``YYYY-MM-DD``), and ``description``.
+    Each entry requires ``account`` (name, handle or id), ``amount``
+    (Decimal-coerced), a ``transaction_date`` (ISO 8601 ``YYYY-MM-DD``), and ``description``.
     Optional fields: ``merchant_name``, ``memo``, ``payment_channel``,
     ``transaction_type``, ``check_number``, ``currency_code``,
     ``category``, ``subcategory``.

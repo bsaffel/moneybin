@@ -91,9 +91,7 @@ def _parse_decimal(value: str | None) -> Decimal | None:
 
 @app.command("add")
 def investments_add(
-    account: str = typer.Option(
-        ..., "--account", help="Account ID or free-text reference"
-    ),
+    account: str = typer.Option(..., "--account", help="Account name, handle or id"),
     type_: str = typer.Option(
         ...,
         "--type",
@@ -226,7 +224,7 @@ _EVENTS_OPTIONAL = ("security id",)
 @app.command("list")
 def investments_list(
     account: str | None = typer.Option(
-        None, "--account", help="Account ID or free-text reference"
+        None, "--account", help="Account name, handle or id"
     ),
     security: str | None = typer.Option(
         None, "--security", help="Ticker, CUSIP, ISIN, or catalog name"
@@ -389,7 +387,7 @@ carries it and a reader rarely needs it beside a ticker.
 @app.command("holdings")
 def investments_holdings(
     account: str | None = typer.Option(
-        None, "--account", help="Account ID or free-text reference"
+        None, "--account", help="Account name, handle or id"
     ),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
@@ -595,7 +593,7 @@ survives either way, ungated on stderr. The id goes first, as in `holdings`.
 @app.command("gains")
 def investments_gains(
     account: str | None = typer.Option(
-        None, "--account", help="Account ID or free-text reference"
+        None, "--account", help="Account name, handle or id"
     ),
     security: str | None = typer.Option(
         None, "--security", help="Ticker, CUSIP, ISIN, or catalog name"

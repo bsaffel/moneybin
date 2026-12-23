@@ -107,7 +107,7 @@ class TestImportInboxSync:
                     "filename": "march.ofx",
                     "transactions": 47,
                     "accounts_created": [
-                        {"account_id": "9f8e7d6c5b4a", "display_name": "Chase Checking"}
+                        {"account_id": "9f8e7d6c5b4a", "account_name": "Chase Checking"}
                     ],
                 }
             ],
@@ -215,7 +215,7 @@ class TestImportInboxSync:
         """
         create_core_tables(db)
         db.execute(
-            "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+            "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
             "VALUES ('acct_open', 'Checking', false)"
         )
         db.execute(

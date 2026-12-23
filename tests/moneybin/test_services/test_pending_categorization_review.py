@@ -37,7 +37,7 @@ from tests.moneybin.db_helpers import (
 
 def _queue(db: Database) -> None:
     create_core_tables(db)
-    db.execute("""INSERT INTO core.dim_accounts (account_id, display_name, archived)
+    db.execute("""INSERT INTO core.dim_accounts (account_id, account_name, archived)
                   VALUES ('synthetic', 'Synthetic account', FALSE)""")
 
 

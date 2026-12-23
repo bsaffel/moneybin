@@ -142,7 +142,7 @@ def refresh_run(steps: list[str] | None = None) -> ResponseEnvelope: ...
   "data": {
     "transforms": {"pending": true, "last_apply_at": "2026-05-13T18:24:00Z"},
     "schema_drift": {
-      "tables": [{"name": "core.dim_accounts", "missing_columns": ["display_name", "last_four"]}],
+      "tables": [{"name": "core.dim_accounts", "missing_columns": ["account_name", "last_four"]}],
       "remediation": "moneybin transform apply"
     }
   },
@@ -155,7 +155,7 @@ def refresh_run(steps: list[str] | None = None) -> ResponseEnvelope: ...
 
 The `transforms` action appears only when `pending=true`. The `schema_drift` action appears only when drift is detected.
 
-**Failure mode of schema drift.** When the materialized snapshot of a core table lacks columns that current service code selects (for example, an account projection needs `display_name`, `last_four`, and `archived` after a model revision), DuckDB raises a binder error and user-facing reads fail with opaque envelopes. Drift detection makes the problem loud and actionable at boot rather than surfacing as one-off tool failures.
+**Failure mode of schema drift.** When the materialized snapshot of a core table lacks columns that current service code selects (for example, an account projection needs `account_name`, `last_four`, and `archived` after a model revision), DuckDB raises a binder error and user-facing reads fail with opaque envelopes. Drift detection makes the problem loud and actionable at boot rather than surfacing as one-off tool failures.
 
 ## Data Flow
 

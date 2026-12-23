@@ -91,7 +91,7 @@ def test_unresolved_history_cannot_claim_attempt_complete(
                 accounts=[
                     SyncHistoryAccountView(
                         account_id=None,
-                        display_name="Unresolved account",
+                        account_name="Unresolved account",
                         acknowledged_intervals=[
                             UTCWindow.model_validate({
                                 "start": "2026-09-01T00:00:00Z",

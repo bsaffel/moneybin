@@ -54,16 +54,16 @@ def _peer_holding_lock(
         t.join(timeout=10.0)
 
 
-def _drop_display_name() -> None:
+def _drop_account_name() -> None:
     with get_database(read_only=False) as db:
-        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN display_name")
+        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN account_name")
 
 
-def _restore_display_name() -> None:
+def _restore_account_name() -> None:
     # Runs on the peer thread inside its held lock; write_lock is reentrant per
     # thread, so this open joins the peer's lock rather than contending with it.
     with get_database(read_only=False) as db:
-        db.execute("ALTER TABLE core.dim_accounts ADD COLUMN display_name VARCHAR")
+        db.execute("ALTER TABLE core.dim_accounts ADD COLUMN account_name VARCHAR")
 
 
 def _fail_apply(svc: TransformService) -> ApplyResult:
@@ -75,14 +75,14 @@ def test_boot_waits_for_peer_heal_and_skips_its_own(
     mcp_db: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A peer's in-progress heal is waited out, and its result is reused."""
-    _drop_display_name()
+    _drop_account_name()
     monkeypatch.setattr(TransformService, "apply", _fail_apply)
 
     with _peer_holding_lock(
         mcp_db,
         "transform_apply",
         hold_seconds=1.0,
-        before_release=_restore_display_name,
+        before_release=_restore_account_name,
     ):
         started = time.monotonic()
         server.check_schema_at_boot()

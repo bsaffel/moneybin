@@ -1217,7 +1217,7 @@ above and then hand every author a way to switch it off by omission.
 **The class attaches to the binding, not to the signature.** A runner's
 signature describes what the *user* passes; the bound value can be something
 else entirely. `balance_drift` binds
-`AccountService(db).resolve_strict(account)` — the parameter is declared
+`AccountService(db).resolve_account(account)` — the parameter is declared
 `account: str`, free text a user typed, which classifies as the account name it
 is (`INSTITUTION`, or `USER_NOTE` for a nickname at MEDIUM). The value that
 reaches the query is a resolved `account_id`: `RECORD_ID`, LOW, because

@@ -1,5 +1,5 @@
 {
-  "sha256": "c1f6f9e2c964090db16b732e167511ff80819cbe62c28702e0a77485f7a18f20",
+  "sha256": "bded87e12bc6f76e9a012bc07e10f1e47461841d07f70564024826890486bc0e",
   "tool_count": 50,
   "tools": [
     {
@@ -16,10 +16,21 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "List accounts, inspect one deterministic reference, summarize the portfolio, or return resolution candidates. Amounts are in the currency named by summary.display_currency.",
+        "description": "List accounts, inspect one account (name, handle or id), summarize the portfolio, or return resolution candidates. Amounts are in the currency named by summary.display_currency.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "account": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "cursor": {
               "anyOf": [
                 {
@@ -51,17 +62,6 @@
               ],
               "default": null
             },
-            "reference": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
             "view": {
               "default": "list",
               "enum": [
@@ -78,12 +78,12 @@
         "name": "accounts",
         "title": "Accounts"
       },
-      "description_bytes": 172,
-      "input_schema_bytes": 465,
+      "description_bytes": 177,
+      "input_schema_bytes": 463,
       "name": "accounts",
       "other_bytes": 70,
       "output_schema_bytes": 0,
-      "total_bytes": 843
+      "total_bytes": 846
     },
     {
       "annotation_bytes": 89,
@@ -228,10 +228,21 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "Return balances by date, history, assertions, or reconciliation deltas. Resolve one account by reference; amounts are positions in summary.display_currency. `balance` is null for an account that holds value but has no recorded balance.",
+        "description": "Return balances by date, history, assertions, or reconciliation deltas. account takes a name, handle or id; amounts are positions in summary.display_currency. `balance` is null for an account that holds value but has no recorded balance.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "account": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "as_of": {
               "anyOf": [
                 {
@@ -271,17 +282,6 @@
               "default": 100,
               "minimum": 1,
               "type": "integer"
-            },
-            "reference": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
             },
             "start": {
               "anyOf": [
@@ -330,8 +330,8 @@
         "name": "accounts_balances",
         "title": "Accounts Balances"
       },
-      "description_bytes": 235,
-      "input_schema_bytes": 718,
+      "description_bytes": 237,
+      "input_schema_bytes": 716,
       "name": "accounts_balances",
       "other_bytes": 88,
       "output_schema_bytes": 0,
@@ -351,11 +351,11 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Propose account merges: sweep for duplicates, or link two accounts by id. With no arguments, writes weak-signal merge proposals for every account in core.dim_accounts that has no pending proposal yet \u2014 cross-source twins minted separately \u2014 skipping pairs already decided in either direction. With both account_id and candidate_account_id, proposes exactly that pair under signal 'manual' with no confidence score: the escape hatch for a duplicate no signal reaches (different last four, different institution). Passing only one id is an error, not a sweep. Merges nothing \u2014 both forms write pending app.account_link_decisions rows that still clear the same confirmation gate. Read them with reviews(kind='account_links') and decide with identity_links_decide. Revert via app.audit_log; no undo tool yet.",
+        "description": "Propose account merges: sweep for duplicates, or link two accounts. With no arguments, writes weak-signal merge proposals for every account in core.dim_accounts that has no pending proposal yet \u2014 cross-source twins minted separately \u2014 skipping pairs already decided in either direction. With both account and candidate_account (name, handle or id), proposes exactly that pair under signal 'manual' with no confidence score: the escape hatch for a duplicate no signal reaches (different last four, different institution). Passing only one is an error, not a sweep. Merges nothing \u2014 both forms write pending app.account_link_decisions rows that still clear the same confirmation gate. Read them with reviews(kind='account_links') and decide with identity_links_decide. Revert via app.audit_log; no undo tool yet.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
-            "account_id": {
+            "account": {
               "anyOf": [
                 {
                   "type": "string"
@@ -365,9 +365,9 @@
                 }
               ],
               "default": null,
-              "description": "The account to absorb \u2014 merged away if the proposal is\naccepted. Requires candidate_account_id."
+              "description": "The account to absorb, by name, handle or id \u2014 merged away if\nthe proposal is accepted. Requires candidate_account."
             },
-            "candidate_account_id": {
+            "candidate_account": {
               "anyOf": [
                 {
                   "type": "string"
@@ -377,7 +377,7 @@
                 }
               ],
               "default": null,
-              "description": "The account to keep. Requires account_id."
+              "description": "The account to keep. Requires account."
             }
           },
           "type": "object"
@@ -385,12 +385,12 @@
         "name": "accounts_links_run",
         "title": "Accounts Links Run"
       },
-      "description_bytes": 810,
-      "input_schema_bytes": 395,
+      "description_bytes": 816,
+      "input_schema_bytes": 406,
       "name": "accounts_links_run",
       "other_bytes": 90,
       "output_schema_bytes": 0,
-      "total_bytes": 1442
+      "total_bytes": 1459
     },
     {
       "annotation_bytes": 90,
@@ -406,12 +406,23 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Update account settings. None leaves fields unchanged; clear_fields resets nullable fields, never booleans. account_type: depository/credit/loan/investment/other; clear restores source evidence. Noncanonical subtype/holder values warn; invalid types or cost-basis methods fail. default_cost_basis_method: fifo/hifo/specific/average. investment_source_type: manual/plaid; clear uses both. Source changes preserve Matches and require a financial/lot-selection preview and bound confirmation. is_archived excludes all net-worth history; include_in_net_worth acts independently. Other fields set names, last_four, currency and credit_limit. Audited app.account_settings writes; restore values or system_audit_undo. Amounts use summary.display_currency.",
+        "description": "Update one account's settings; account is its name, handle or id. None leaves fields unchanged; clear_fields resets nullable fields, never booleans. account_type: depository/credit/loan/investment/other; clear restores source evidence. Noncanonical subtype/holder values warn; invalid types or cost-basis methods fail. default_cost_basis_method: fifo/hifo/specific/average. investment_source_type: manual/plaid; clear uses both. Source changes preserve Matches and require a financial/lot-selection preview and bound confirmation. is_archived excludes all net-worth history; include_in_net_worth acts independently. Other fields set names, last_four, currency and credit_limit. Audited app.account_settings writes; restore values or system_audit_undo. Amounts use summary.display_currency.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
-            "account_id": {
+            "account": {
               "type": "string"
+            },
+            "account_name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "account_subtype": {
               "anyOf": [
@@ -483,17 +494,6 @@
               "default": null
             },
             "default_cost_basis_method": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "display_name": {
               "anyOf": [
                 {
                   "type": "string"
@@ -576,19 +576,19 @@
             }
           },
           "required": [
-            "account_id"
+            "account"
           ],
           "type": "object"
         },
         "name": "accounts_set",
         "title": "Accounts Set"
       },
-      "description_bytes": 748,
-      "input_schema_bytes": 1276,
+      "description_bytes": 789,
+      "input_schema_bytes": 1270,
       "name": "accounts_set",
       "other_bytes": 78,
       "output_schema_bytes": 0,
-      "total_bytes": 2239
+      "total_bytes": 2274
     },
     {
       "annotation_bytes": 90,
@@ -1030,7 +1030,7 @@
           "openWorldHint": true,
           "readOnlyHint": false
         },
-        "description": "Connect a sheet with url, reconnect with connection_id, or omit both to authenticate only. Passing both is an error. Naming an account is required only when the sheet has no account column: omit account_id and account_name for a sheet that names its own accounts, and each row is filed under the account it names.",
+        "description": "Connect a sheet with url, reconnect with connection_id, or omit both to authenticate only. Passing both is an error. Naming an account is required only when the sheet has no account column: pass account (name, handle or id) for an existing one or new_account to name a new one. Omit both for a sheet that names its own accounts, and each row is filed under the account it names.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -1038,18 +1038,7 @@
               "default": false,
               "type": "boolean"
             },
-            "account_id": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "account_name": {
+            "account": {
               "anyOf": [
                 {
                   "type": "string"
@@ -1115,6 +1104,17 @@
               "default": false,
               "type": "boolean"
             },
+            "new_account": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "no_initial_pull": {
               "default": false,
               "type": "boolean"
@@ -1136,12 +1136,12 @@
         "name": "gsheet_connect",
         "title": "Gsheet Connect"
       },
-      "description_bytes": 313,
-      "input_schema_bytes": 828,
+      "description_bytes": 378,
+      "input_schema_bytes": 824,
       "name": "gsheet_connect",
       "other_bytes": 82,
       "output_schema_bytes": 0,
-      "total_bytes": 1360
+      "total_bytes": 1421
     },
     {
       "annotation_bytes": 89,
@@ -1585,17 +1585,14 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Atomically consume an unchanged preview and import its file. Sign changes require human approval. Omit both approval fields for a native prompt. Without form support, show approval_request to the person. Only on explicit approval repeat the same call with confirmation_token and the matching approved_sign_convention. Never decide for them. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; bind a single account with account_name, or any number with account_bindings={ref: account_id or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name an account it mints.",
+        "description": "Atomically consume an unchanged preview and import its file. Sign changes require human approval. Omit both approval fields for a native prompt. Without form support, show approval_request to the person. Only on explicit approval repeat the same call with confirmation_token and the matching approved_sign_convention. Never decide for them. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; name a new account with new_account, pick an existing one with account (name, handle or id), or answer any number with account_bindings={ref: account or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name an account it mints.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
-            "account_bindings": {
+            "account": {
               "anyOf": [
                 {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "type": "object"
+                  "type": "string"
                 },
                 {
                   "type": "null"
@@ -1603,10 +1600,13 @@
               ],
               "default": null
             },
-            "account_id": {
+            "account_bindings": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
                 },
                 {
                   "type": "null"
@@ -1624,17 +1624,6 @@
                     "type": "object"
                   },
                   "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "account_name": {
-              "anyOf": [
-                {
-                  "type": "string"
                 },
                 {
                   "type": "null"
@@ -1681,6 +1670,17 @@
               ],
               "default": null
             },
+            "new_account": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "preview_id": {
               "type": "string"
             },
@@ -1697,12 +1697,12 @@
         "name": "import_confirm",
         "title": "Import Confirm"
       },
-      "description_bytes": 716,
-      "input_schema_bytes": 949,
+      "description_bytes": 772,
+      "input_schema_bytes": 945,
       "name": "import_confirm",
       "other_bytes": 82,
       "output_schema_bytes": 0,
-      "total_bytes": 1887
+      "total_bytes": 1939
     },
     {
       "annotation_bytes": 91,
@@ -1718,7 +1718,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Import one or more files. When a file's account identity is unresolved it imports nothing and returns account proposals whose source_account_key is masked; answer with account_bindings={ref: account_id or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). A completed import runs the refresh cascade, whose match step can reverse a transfer the user already accepted: `transfers_retired` counts those, and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.",
+        "description": "Import one or more files. When a file's account identity is unresolved it imports nothing and returns account proposals whose source_account_key is masked; answer with account_bindings={ref: account or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). A completed import runs the refresh cascade, whose match step can reverse a transfer the user already accepted: `transfers_retired` counts those, and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -1770,12 +1770,12 @@
         "name": "import_files",
         "title": "Import Files"
       },
-      "description_bytes": 792,
+      "description_bytes": 789,
       "input_schema_bytes": 423,
       "name": "import_files",
       "other_bytes": 78,
       "output_schema_bytes": 0,
-      "total_bytes": 1433
+      "total_bytes": 1430
     },
     {
       "annotation_bytes": 91,
@@ -5194,7 +5194,7 @@
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
-            "account_filter": {
+            "accounts": {
               "anyOf": [
                 {
                   "items": {
@@ -5207,7 +5207,7 @@
                 }
               ],
               "default": null,
-              "description": "Restrict to specific account IDs."
+              "description": "Only transactions in these accounts, by name, handle or id."
             },
             "date_range": {
               "anyOf": [
@@ -5243,11 +5243,11 @@
         "title": "Transactions Categorize Assist"
       },
       "description_bytes": 278,
-      "input_schema_bytes": 556,
+      "input_schema_bytes": 576,
       "name": "transactions_categorize_assist",
       "other_bytes": 126,
       "output_schema_bytes": 0,
-      "total_bytes": 1099
+      "total_bytes": 1119
     },
     {
       "annotation_bytes": 90,
@@ -5537,10 +5537,10 @@
                         "additionalProperties": false,
                         "description": "Strict matching target for one categorization rule.",
                         "properties": {
-                          "account_id": {
+                          "account": {
                             "anyOf": [
                               {
-                                "maxLength": 64,
+                                "maxLength": 160,
                                 "minLength": 1,
                                 "type": "string"
                               },
@@ -5670,11 +5670,11 @@
         "title": "Transactions Categorize Rules Set"
       },
       "description_bytes": 638,
-      "input_schema_bytes": 2428,
+      "input_schema_bytes": 2426,
       "name": "transactions_categorize_rules_set",
       "other_bytes": 132,
       "output_schema_bytes": 0,
-      "total_bytes": 3334
+      "total_bytes": 3332
     },
     {
       "annotation_bytes": 90,
@@ -5779,5 +5779,5 @@
       "total_bytes": 599
     }
   ],
-  "total_bytes": 70809
+  "total_bytes": 70992
 }

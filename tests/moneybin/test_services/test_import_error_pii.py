@@ -65,7 +65,7 @@ def test_transform_failure_does_not_put_polars_text_on_the_wire(
             ImportService(db),
             csv,
             refresh=False,
-            account_name="Checking",
+            new_account="Checking",
             confirm=True,
             auto_accept=True,
         )
@@ -162,7 +162,7 @@ def test_a_minted_accounts_name_drops_every_account_number_shape(
 
     created = result.accounts_created
     assert len(created) == 1, created
-    assert created[0].display_name == expected
+    assert created[0].account_name == expected
 
 
 def test_unknown_account_metadata_key_does_not_list_the_real_keys(
@@ -183,10 +183,10 @@ def test_unknown_account_metadata_key_does_not_list_the_real_keys(
             ImportService(db),
             csv,
             refresh=False,
-            account_name=f"Checking {ACCTID}",
+            new_account=f"Checking {ACCTID}",
             confirm=True,
             auto_accept=True,
-            account_metadata={"mistyped-key": {"display_name": "Joint"}},
+            account_metadata={"mistyped-key": {"account_name": "Joint"}},
         )
 
     message, _code, hint, _details = per_file_failure(raised.value)

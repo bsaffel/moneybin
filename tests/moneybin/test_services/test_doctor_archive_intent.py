@@ -120,7 +120,7 @@ def test_explicit_include_or_exclude_clears_it(
 def test_unrelated_settings_write_does_not_clear_it(intent_db: Database) -> None:
     _cascade_archive(intent_db, "acct_a")
     service = AccountService(intent_db)
-    service.settings_update("acct_a", display_name="Renamed", actor="cli")
+    service.settings_update("acct_a", account_name="Renamed", actor="cli")
     service.settings_update("acct_a", currency_code="EUR", actor="cli")
     assert _result(intent_db).account_ids == ["acct_a"]
 

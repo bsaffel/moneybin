@@ -740,7 +740,7 @@ class TestImportMutating:
             "import",
             "files",
             str(fixture),
-            "--account-name",
+            "--new-account",
             "smoke-acct",
             "--no-refresh",
             env=env,
@@ -768,7 +768,7 @@ class TestImportMutating:
             "confirm",
             str(fixture),
             "--accept",
-            "--account-name",
+            "--new-account",
             "smoke-acct",
             "--no-save-format",
             "--output",
@@ -893,10 +893,10 @@ class TestAccountsEntityOps:
 
     _ACCOUNT = _OFX_ACCOUNT_ID
 
-    def test_accounts_set_display_name_persists(
+    def test_accounts_set_account_name_persists(
         self, _accounts_with_data_template: Path, tmp_path: Path
     ) -> None:
-        """`accounts set --display-name` writes; no traceback."""
+        """`accounts set --account-name` writes; no traceback."""
         env = make_workflow_env_fast(
             tmp_path, "acct-rename", _accounts_with_data_template
         )
@@ -905,7 +905,7 @@ class TestAccountsEntityOps:
             "accounts",
             "set",
             account_id,
-            "--display-name",
+            "--account-name",
             "My Test Account",
             env=env,
         )
@@ -1089,11 +1089,28 @@ class TestBalanceAssertions:
         assert json.loads(result.stdout)["data"]["assertions"] == []
 
     def test_balance_delete_nonexistent_is_noop(
+        self, _accounts_with_data_template: Path, tmp_path: Path
+    ) -> None:
+        """Deleting an assertion that was never made exits 0 (no-op per spec)."""
+        env = make_workflow_env_fast(
+            tmp_path, "bal-del-noop", _accounts_with_data_template
+        )
+        result = run_cli(
+            "accounts",
+            "balance",
+            "assertion-delete",
+            _resolve_account_id(env),
+            "2000-01-01",
+            env=env,
+        )
+        result.assert_success()
+
+    def test_balance_delete_for_an_unknown_account_is_refused(
         self, _mutating_profile_template: Path, tmp_path: Path
     ) -> None:
-        """Balance delete for a nonexistent row exits 0 (silent no-op per spec)."""
+        """A mistyped account is an error, not a delete that found nothing."""
         env = make_workflow_env_fast(
-            tmp_path, "bal-del-noop", _mutating_profile_template
+            tmp_path, "bal-del-unknown", _mutating_profile_template
         )
         result = run_cli(
             "accounts",
@@ -1103,7 +1120,8 @@ class TestBalanceAssertions:
             "2000-01-01",
             env=env,
         )
-        result.assert_success()
+        assert result.exit_code == 1, result.output
+        assert "No account matches" in result.stderr
 
     def test_balance_list_empty_is_success(
         self, _mutating_profile_template: Path, tmp_path: Path
@@ -1699,7 +1717,7 @@ class TestCategoriesMappingsMutating:
             "confirm",
             str(FIXTURES_DIR / "tabular" / "chase_credit.csv"),
             "--accept",
-            "--account-name",
+            "--new-account",
             "cmap-acct",
             "--no-save-format",
             "--output",

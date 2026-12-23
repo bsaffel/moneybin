@@ -125,7 +125,7 @@ def _install_net_worth_sources(db: Database) -> None:
     db.execute("""
         CREATE TABLE core.dim_accounts (
             account_id VARCHAR,
-            display_name VARCHAR,
+            account_name VARCHAR,
             account_type VARCHAR,
             currency_code VARCHAR,
             archived BOOLEAN,
@@ -193,7 +193,7 @@ def _account(
     db.execute(
         """
         INSERT INTO core.dim_accounts
-            (account_id, display_name, account_type, currency_code, archived,
+            (account_id, account_name, account_type, currency_code, archived,
              include_in_net_worth, archived_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
         """,

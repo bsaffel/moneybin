@@ -1575,7 +1575,7 @@ def test_rule_target_accepts_complete_present_and_id_only_terminal_states() -> N
             "value": "Cafe",
             "min_amount": -100,
             "max_amount": -1.25,
-            "account_id": "account_1",
+            "account": "account_1",
         }),
         category="Food",
         subcategory="Dining",

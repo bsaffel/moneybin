@@ -26,7 +26,7 @@ def in_memory_db(
     # so no account_links state appears that a test did not write.
     create_core_tables(database)
     database.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name) "
+        "INSERT INTO core.dim_accounts (account_id, account_name) "
         "VALUES ('acct_chase', 'Chase Checking'), ('acct_card', 'Card'), "
         "('acct_a', 'Account A'), ('acct_b', 'Account B'), ('acct_test', 'Test')"
     )

@@ -116,7 +116,7 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
     ]
     if account_pending:
         # The subfolder move is offered only when a tabular file is actually
-        # waiting on one: `account_name` is tabular-only, so on OFX and PDF the
+        # waiting on one: `new_account` is tabular-only, so on OFX and PDF the
         # inbox drops the folder hint and the move returns the file to the same
         # gate. Advertising it there costs an agent a full drain to disprove.
         subfolder_alternative = (
@@ -131,7 +131,7 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
             # referent an agent reading this response can act on.
             "Some pending files need an account identity — run `moneybin import "
             "confirm <pending-path> --accept --account-binding "
-            "@N=<account_id|new>` (--accept ratifies the settled mapping; @N is "
+            "@N=<account|new>` (--accept ratifies the settled mapping; @N is "
             "the proposal_ref on each data.pending[].account_proposals[] entry)"
             f"{subfolder_alternative}",
         )
@@ -187,7 +187,7 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
     return build_envelope(
         # The service returns loosely-typed per-file dicts; declaring their shape
         # is this adapter's job, and it is what lets the redaction walk reach
-        # `display_name` (USER_NOTE) and `source_account_key`
+        # `account_name` (USER_NOTE) and `source_account_key`
         # (ACCOUNT_IDENTIFIER) instead of classing each row as a single opaque
         # value. cast, not copy: the shapes already match key for key.
         data=ImportInboxSyncPayload(

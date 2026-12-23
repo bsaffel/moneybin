@@ -7,14 +7,14 @@ Both are pure value types and pure functions — no DB, no config — so they
 live in ``extractors/``, a layer both the extractor channels (OFX, tabular,
 PDF) and ``services/`` (``AccountResolver`` et al.) can import.
 
-Relocated by MB-246 from ``services/account_display_name.py`` and a slice of
+Relocated by MB-246 from ``services/account_account_name.py`` and a slice of
 ``services/account_resolution_types.py``, closing the upward layering
 inversion those two modules left in ``extractors/ofx/extractor.py`` (MB-52
 slice 1, PR #585): an extractor may not import from ``services/``, so the
 value objects both layers need had to move to one either can reach. The
 resolver-verdict types that also lived in ``account_resolution_types.py``
 (``AccountCandidate``, ``AccountProposal``, ``ResolvedAccount``, the
-pending-link types, plus ``is_a_name`` / ``matchable_account_name``) stay there — they depend on
+pending-link types, plus ``is_a_name``) stay there — they depend on
 ``services.ledger_overlap`` (a DB-touching module) or exist only to serve
 ``AccountResolver``'s own service-layer contract, and no extractor needs them.
 """
@@ -51,7 +51,7 @@ def normalize_account_identifier(value: str) -> str:
 UNNAMED_ACCOUNT_LABEL = "Unnamed account"
 """What every surface shows for an account that has no stored name.
 
-Duplicated as a literal in ``core.dim_accounts.display_name``, because SQL
+Duplicated as a literal in ``core.dim_accounts.account_name``, because SQL
 cannot import it; ``test_dim_accounts_merge.py`` pins the two together. Its
 handle is reserved, so no account can be given this name.
 """

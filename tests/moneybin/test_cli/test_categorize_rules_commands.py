@@ -664,7 +664,7 @@ def test_rules_create_exact_match_rerun_carries_the_scoping_flags(
                 "category": "Transfer",
                 "subcategory": "Internal Transfer",
                 # What the service echoes back from the refused row itself.
-                "account_id": "acct1234",
+                "account": "acct1234",
                 "min_amount": "5.0",
                 "max_amount": "",
                 "priority": "7",
@@ -677,7 +677,7 @@ def test_rules_create_exact_match_rerun_carries_the_scoping_flags(
         app,
         [
             *_ARGS,
-            "--account-id",
+            "--account",
             "acct1234",
             "--min-amount",
             "5",
@@ -689,7 +689,7 @@ def test_rules_create_exact_match_rerun_carries_the_scoping_flags(
 
     assert result.exit_code == 1, result.output
     assert (
-        "--match-type exact --account-id acct1234 --min-amount 5.0 --priority 7 "
+        "--match-type exact --account acct1234 --min-amount 5.0 --priority 7 "
         "--reapply" in result.stderr
     )
 
@@ -719,7 +719,7 @@ def test_rules_create_from_file_rerun_keeps_each_refused_rows_own_scoping(
                 "merchant_pattern": "TO",
                 "category": "Transfer",
                 "subcategory": "",
-                "account_id": "acct5678",
+                "account": "acct5678",
                 "min_amount": "",
                 "max_amount": "250.0",
                 "priority": "5",
@@ -745,7 +745,7 @@ def test_rules_create_from_file_rerun_keeps_each_refused_rows_own_scoping(
                 "name": "Transfer TO",
                 "merchant_pattern": "TO",
                 "category": "Transfer",
-                "account_id": "acct5678",
+                "account": "acct5678",
                 "max_amount": 250.0,
                 "priority": 5,
             },
@@ -757,7 +757,7 @@ def test_rules_create_from_file_rerun_keeps_each_refused_rows_own_scoping(
 
     assert result.exit_code == 1, result.output
     assert (
-        "--category Transfer --match-type exact --account-id acct5678 "
+        "--category Transfer --match-type exact --account acct5678 "
         "--max-amount 250.0 --priority 5" in result.stderr
     )
     assert "--category Fees --match-type exact" in result.stderr

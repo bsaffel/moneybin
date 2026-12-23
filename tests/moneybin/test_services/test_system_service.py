@@ -43,7 +43,7 @@ def system_db(db: Database) -> Database:
         INSERT INTO core.dim_accounts (
             account_id, routing_number, account_type, institution_name,
             institution_slug, institution_fid, source_type, source_file,
-            extracted_at, loaded_at, updated_at, display_name,
+            extracted_at, loaded_at, updated_at, account_name,
             currency_code, archived, include_in_net_worth
         ) VALUES
         ('ACC001', '111000025', 'CHECKING', 'Test Bank', 'test_bank', '1234', 'ofx',
@@ -212,7 +212,7 @@ def _insert_dim_account(
         INSERT INTO core.dim_accounts (
             account_id, routing_number, account_type, institution_name,
             institution_slug, institution_fid, source_type, source_file,
-            extracted_at, loaded_at, updated_at, display_name,
+            extracted_at, loaded_at, updated_at, account_name,
             currency_code, archived, include_in_net_worth
         ) VALUES
         ('ACC001', '111000025', 'CHECKING', 'Test Bank', 'test_bank', '1234', 'ofx',

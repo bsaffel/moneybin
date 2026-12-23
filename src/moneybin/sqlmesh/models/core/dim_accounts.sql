@@ -15,8 +15,8 @@ MODEL (
 
 SELECT
   b.account_id, /* Canonical account identifier; opaque and stable across imports; foreign key in fct_transactions */
-  COALESCE(n.display_name, 'Unnamed account') AS display_name, /* The account's one name, from app.account_names; changes only when a person changes it. 'Unnamed account' marks an account that has not been named yet, which the end of the next refresh fixes */
-  n.handle, /* Typeable form of display_name (Joint Checking -> joint-checking); NULL only while the account has no name */
+  COALESCE(n.account_name, 'Unnamed account') AS account_name, /* The account's one name, from app.account_names; changes only when a person changes it. 'Unnamed account' marks an account that has not been named yet, which the end of the next refresh fixes */
+  n.handle, /* Typeable form of account_name (Joint Checking -> joint-checking); NULL only while the account has no name */
   COALESCE(s.official_name, b.official_name) AS official_name, /* Institution's formal account name: user override (app.account_settings) else Plaid official_name */
   b.account_type, /* Effective canonical type after user override */
   b.account_type_override, /* User override; NULL uses source evidence */

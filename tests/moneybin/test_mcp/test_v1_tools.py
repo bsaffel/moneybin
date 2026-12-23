@@ -20,6 +20,7 @@ from moneybin.mcp.tools.transactions_categorize import (
 )
 from tests.moneybin.db_helpers import (
     insert_three_pending_transactions,
+    name_account,
     simulate_pre_refresh_fct_transactions,
 )
 
@@ -76,19 +77,18 @@ class TestCategorizePendingGet:
 
     @staticmethod
     def _install_resolver_accounts() -> None:
-        """Add display_name / collision-pair rows to core.dim_accounts."""
+        """Add a named account."""
         with get_database(read_only=False) as db:
             db.conn.execute("""
                 INSERT INTO core.dim_accounts
-                    (account_id, source_type, display_name, archived)
+                    (account_id, source_type, account_name, archived)
                 VALUES
-                ('A1', 'ofx', 'Alpha', false),
-                ('AJ1', 'ofx', 'Joint', false),
-                ('AJ2', 'ofx', 'Joint', false)
+                ('A1', 'ofx', 'Alpha', false)
             """)
+            name_account(db, "A1", "Alpha")
 
     @pytest.mark.unit
-    async def test_account_filter_accepts_display_name(self, mcp_db: Path) -> None:
+    async def test_account_filter_accepts_account_name(self, mcp_db: Path) -> None:
         # Seed a pending row on A1 and an Alpha→A1 dim_accounts row.
         # The resolver must translate "Alpha" → "A1" before binding to SQL.
         self._install_view()
@@ -115,16 +115,6 @@ class TestCategorizePendingGet:
         with pytest.raises(UserError) as exc_info:
             transactions_categorize_pending(account="Nonexistent")
         assert exc_info.value.code == "account_not_found"
-
-    @pytest.mark.unit
-    async def test_account_filter_ambiguous_returns_error_envelope(
-        self, mcp_db: Path
-    ) -> None:
-        self._install_view()
-        self._install_resolver_accounts()
-        with pytest.raises(UserError) as exc_info:
-            transactions_categorize_pending(account="Joint")
-        assert exc_info.value.code == "account_ambiguous"
 
     @pytest.mark.unit
     async def test_pre_refresh_fact_raises_schema_out_of_date(

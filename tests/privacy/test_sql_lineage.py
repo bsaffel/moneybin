@@ -2390,7 +2390,7 @@ def test_union_projection_sources_merge_by_position_not_by_alias(
     snapshot = get_current_schema_snapshot(populated_db)
     tree = parse_cached(
         "SELECT account_id AS a FROM core.dim_accounts "
-        "UNION ALL SELECT display_name AS b FROM core.dim_accounts"
+        "UNION ALL SELECT account_name AS b FROM core.dim_accounts"
     )
 
     sources = resolve_projection_sources(tree, snapshot)

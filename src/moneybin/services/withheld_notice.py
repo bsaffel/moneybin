@@ -33,7 +33,7 @@ class KeyedFile:
     import_id: str
     source_file: str  # where it was imported from
     path: str | None  # None when the file can no longer be found
-    # Keyed by an account name, from --account-name or the file's own account column:
+    # Keyed by an account name, from --new-account or the file's own account column:
     # the import does not record which. The name itself is never carried.
     named: bool
 
@@ -59,10 +59,10 @@ class KeyedFile:
             )
         return (
             f"{lead}The account in {path} is known by its name. Run `moneybin import "
-            f"files {path} --account-name '<name>' --force` with the name you gave it "
+            f"files {path} --new-account '<name>' --force` with the name you gave it "
             "the first time or, if you gave none, the one in the file's account "
             "column. A different name would create a second account. If you know "
-            f"neither, run {undo}"
+            f"neither, or MoneyBin says the name is taken, run {undo}"
         )
 
 
@@ -119,7 +119,7 @@ class WithheldAccounts:
             "it belongs to, so it has to be connected again. Find the account with "
             "`moneybin accounts list`, then run `moneybin gsheet disconnect "
             f"{connection_id} --purge` and `moneybin gsheet connect "
-            f"{shlex.quote(url)} --account-id <id>`. The purge deletes MoneyBin's "
+            f"{shlex.quote(url)} --account <account>`. The purge deletes MoneyBin's "
             "copy of the rows, not the sheet. Notes and categories you added to "
             "them do not carry over."
             for connection_id, url in self.unidentified_sheets

@@ -87,8 +87,8 @@ from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.sync_job_state_repo import SyncJobState, SyncJobStateRepo
 from moneybin.services.account_resolver import (
     AccountResolver,
-    fetch_display_name,
-    fetch_display_names,
+    fetch_account_name,
+    fetch_account_names,
 )
 from moneybin.services.matching_service import MatchingService
 from moneybin.services.security_resolver import SecurityResolver
@@ -1073,7 +1073,7 @@ class SyncService:
         if row is None:
             return None, "Unresolved account"
         account_id = str(row[0])
-        return account_id, fetch_display_name(self.db, account_id) or "Account"
+        return account_id, fetch_account_name(self.db, account_id) or "Account"
 
     def _history_view(
         self,
@@ -1091,7 +1091,7 @@ class SyncService:
             accounts.append(
                 SyncHistoryAccountView(
                     account_id=account_id,
-                    display_name=name,
+                    account_name=name,
                     acknowledged_intervals=account.acknowledged_intervals,
                     history_target=account.history_target,
                 )
@@ -1150,7 +1150,7 @@ class SyncService:
                 outcomes.append(
                     SyncScopeView(
                         account_id=account_id,
-                        display_name=name,
+                        account_name=name,
                         scope_kind="account"
                         if outcome.account_id is not None
                         else "connection"
@@ -1859,7 +1859,7 @@ class SyncService:
             """,  # TableRef + parameterized values
             list(decision_ids),
         ).fetchall()
-        names = fetch_display_names(
+        names = fetch_account_names(
             self.db, {str(row[1]) for row in pairs} | {str(row[2]) for row in pairs}
         )
         decisions = AccountLinkDecisionsRepo(self.db)
@@ -1869,8 +1869,8 @@ class SyncService:
                 status="rejected",
                 decided_by="user",
                 actor=actor,
-                provisional_display_name=names.get(str(provisional_id), ""),
-                candidate_display_name=names.get(str(candidate_id), ""),
+                provisional_account_name=names.get(str(provisional_id), ""),
+                candidate_account_name=names.get(str(candidate_id), ""),
                 in_outer_txn=True,
             )
 

@@ -27,7 +27,7 @@ existing table. `core.uncategorized_queue` does not meet it. It is a view over
 
 - the filter: `category IS NULL`, not a confirmed transfer leg, and an account
   that resolves in `core.dim_accounts` and is not archived;
-- the columns: `account_name` (a join to `dim_accounts.display_name`),
+- the columns: `account_name` (a join to `dim_accounts.account_name`),
   `age_days`, `priority_score`, and a `source_id` that is always NULL.
 
 The population half of that filter — everything except `category IS NULL` —

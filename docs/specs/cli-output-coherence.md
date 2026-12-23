@@ -742,6 +742,10 @@ Numbered, each independently testable.
 
 **Identity display (F7)**
 
+[`account-names.md`](account-names.md) (Requirements 14 and 15) has since
+replaced 26 to 28: names and handles are unique, so both tables show the name
+and `--wide` adds `account_id`.
+
 26. `accounts list` renders the account ID alongside the display name, so rows
     that share a display name are distinguishable. **Balance is deliberately not
     in scope:** `AccountSummary`

@@ -119,13 +119,13 @@ class TestTransactionsCreate:
             await transactions_create(
                 transactions=[
                     {
-                        "account_id": "ACC001",
+                        "account": "ACC001",
                         "amount": "-4.50",
                         "description": "Coffee",
                         "transaction_date": "2026-03-14",
                     },
                     {
-                        "account_id": "ACC001",
+                        "account": "ACC001",
                         "amount": "-10.00",
                         "description": "Lunch",
                         "transaction_date": "2026-03-14",

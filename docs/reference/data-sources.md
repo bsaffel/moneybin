@@ -58,7 +58,7 @@ The order below is what `ImportService._import_tabular_file` executes (`src/mone
    - `low` — any required field is missing. Raises `ValueError`; the import does not proceed.
 6. **Profile persistence.** When a detected mapping is accepted, it's saved as a user format in `app.tabular_formats` keyed by header signature, so subsequent files of the same shape skip to step 3 (first-match success).
 
-**`--yes` semantics — read before scripting.** `--yes` auto-accepts the top fuzzy match when resolving an `--account-name` against existing `dim_accounts` rows. It does **NOT** auto-accept low-confidence first-time column mappings; a low-confidence mapping raises `ValueError` regardless. For unattended automation against an unknown export shape: run one interactive import first to save the format profile, then re-run with `--yes` against subsequent files.
+**`--yes` semantics — read before scripting.** `--yes` auto-accepts the top fuzzy match when an account label in the file is close to an existing account name. It does **NOT** auto-accept low-confidence first-time column mappings; a low-confidence mapping raises `ValueError` regardless. For unattended automation against an unknown export shape: run one interactive import first to save the format profile, then re-run with `--yes` against subsequent files.
 
 **Programmatic profile authoring is not exposed today.** New built-in profiles require a YAML file in `src/moneybin/data/tabular_formats/`; user formats are populated only via interactive smart-import acceptance and the `moneybin import formats list / show / delete` surface. There is no public API to register a format from outside the repo.
 
@@ -142,7 +142,7 @@ Each named profile below ships in `src/moneybin/data/tabular_formats/<name>.yaml
 - **Required columns:** `Transaction Date`, `Post Date`, `Description`, `Category`, `Type`, `Amount`, `Memo`.
 - **Field mapping:** all seven columns map 1:1 to canonical fields (`Transaction Date` → `transaction_date`, `Post Date` → `post_date`, `Type` → `transaction_type`; remaining columns retain their lower-cased name).
 - **Fields dropped:** none.
-- **Notes:** Date `%m/%d/%Y`, sign `negative_is_expense`. Single-account file — `--account-name` required.
+- **Notes:** Date `%m/%d/%Y`, sign `negative_is_expense`. Single-account file — `--new-account` required.
 
 ### `citi_credit`
 
@@ -153,7 +153,7 @@ Each named profile below ships in `src/moneybin/data/tabular_formats/<name>.yaml
 
 ### Per-file overrides
 
-Combinable with named profiles (override only the named flag) or with smart-detected files: `--account-name`, `--account-id`, `--format`, `--override field=column` (repeatable), `--sign`, `--number-format`, `--date-format`, `--sheet`, `--encoding`, `--delimiter`, `--no-row-limit`, `--no-size-limit`.
+Combinable with named profiles (override only the named flag) or with smart-detected files: `--new-account`, `--account`, `--format`, `--override field=column` (repeatable), `--sign`, `--number-format`, `--date-format`, `--sheet`, `--encoding`, `--delimiter`, `--no-row-limit`, `--no-size-limit`.
 
 ## OFX / QFX / QBO
 
@@ -339,7 +339,7 @@ Per-source error surfaces. CLI exits 1 with the exception class name visible in 
 
 | Source | Exception | Trigger |
 |---|---|---|
-| Tabular | `ValueError` | Smart-import confidence `low` (date / amount / description not all mapped); unknown `--format` name; zero data rows; single-account profile with no `--account-name` / `--account-id`; unsupported extension; size-limit trip (use `--no-size-limit`). |
+| Tabular | `ValueError` | Smart-import confidence `low` (date / amount / description not all mapped); unknown `--format` name; zero data rows; single-account profile with no `--new-account` / `--account`; unsupported extension; size-limit trip (use `--no-size-limit`). |
 | OFX | `ValueError` | Malformed OFX payload or read error (wraps the underlying parser exception). |
 | OFX | `InstitutionResolutionError` | Institution chain exhausted with no match and no `--institution` override (non-interactive only). |
 | PDF | `UserError` (code `import_pdf_no_text_layer`) | Scanned / image-only PDF with no selectable text layer; no vision backend to fall back to. |
