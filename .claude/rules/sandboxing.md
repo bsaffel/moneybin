@@ -69,7 +69,7 @@ The sandbox is a guard, not an obstacle. Default to fixing the policy, not bypas
    - "Add `<path>` to the sandbox write allowlist" — preferred, durable fix.
    - "Run this one command unsandboxed: `<cmd>`" — only when the allowlist change would be too broad, too sensitive, or genuinely one-off.
 
-**Exception — `rm`:** `rm` traversals routinely touch paths outside the write-allowlist; sandboxing them adds friction without value. Use `dangerouslyDisableSandbox` for `rm` without the protocol.
+**Never run `rm` outside the sandbox.** The steps above don't apply to it: if the sandbox blocks a deletion, give Brandon the exact command to run instead. Never run `rm -rf`, sandboxed or not; hand that command over too.
 
 **Hook failures are NOT an allowlist problem.** When a pre-commit / lint hook (`end-of-file-fixer`, `trailing-whitespace`) fails because it touched a denied path (`.claude/settings.json`, `.claude/skills/*.md`, `.env*`), the deny is intentional. Two real fixes:
 - Scope the hook to exclude the denied directory in its config (e.g., `.pre-commit-config.yaml` `exclude:`).
