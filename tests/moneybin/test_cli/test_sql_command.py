@@ -21,7 +21,7 @@ from typer.testing import CliRunner
 from moneybin import error_codes
 from moneybin.cli.commands.sql import app
 from moneybin.database import Database
-from moneybin.privacy.sql_query import SqlQueryResult
+from moneybin.privacy.sql_query import SqlQueryResult, allow_pdf_rows
 from moneybin.privacy.taxonomy import DataClass, Tier
 from moneybin.tables import FCT_TRANSACTION_PROVENANCE
 from tests.moneybin.db_helpers import (
@@ -141,8 +141,11 @@ def test_query_text_marks_a_truncated_total_unknown_under_quiet(
 ) -> None:
     """The cap sentinel is not an exact `N of M` result count."""
 
-    def truncated_query(_db: Database, _query: str, *, max_rows: int) -> SqlQueryResult:
+    def truncated_query(
+        _db: Database, _query: str, *, max_rows: int, pdf_row_gate: object
+    ) -> SqlQueryResult:
         assert max_rows > 0
+        assert pdf_row_gate is allow_pdf_rows
         return SqlQueryResult(
             records=[{"value": 1}],
             columns=["value"],

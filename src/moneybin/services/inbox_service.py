@@ -61,7 +61,7 @@ _STAGING_PREFIX = "staging-"
 _ACCOUNT_SLUG_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 _YEAR_MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 # Cap exception message length in sidecars so unfiltered exception text can't
-# leak large amounts of PII (paths, parsed rows) past the log sanitizer.
+# leak large amounts of PII (paths, parsed rows).
 _SIDECAR_MESSAGE_MAX = 200
 # Defensive cap on filename collision suffixes (-1, -2, ...). Practical
 # imports never reach this; the bound just makes the loop terminate.

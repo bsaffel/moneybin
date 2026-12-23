@@ -27,9 +27,8 @@ columns that grow with every import format, and ``raw.gsheet_<alias>`` /
 ``raw.pdf_<alias>`` views are minted at connect time from a user's own
 headers, so no completeness test is possible. A short ``INTERNAL_CRITICAL``
 declaration covers the columns that provably hold account material; every
-other column resolves to ``DataClass.FLOORED``, a content net that passes a
-value through unless it is SHAPED like an SSN or a run of eight or more
-digits. So an undeclared column there is *floored*, never *unresolved*.
+other column resolves to ``DataClass.INTERNAL``, which passes values through.
+So an undeclared column there is readable, never *unresolved*.
 
 A query referencing a schema outside those five yields no classifiable input
 columns, and an unresolvable projection over one falls back to ``AGGREGATE``
@@ -61,7 +60,6 @@ from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, build_scope
 
 from moneybin.database import Database
-from moneybin.log_sanitizer import sql_digest
 from moneybin.privacy.redaction import mask_strength
 from moneybin.privacy.taxonomy import (
     CLASSIFICATION,
@@ -69,6 +67,7 @@ from moneybin.privacy.taxonomy import (
     DataClass,
     Tier,
 )
+from moneybin.sql_digest import sql_digest
 from moneybin.tables import SCHEMA_MIGRATIONS
 
 logger = logging.getLogger(__name__)
@@ -550,8 +549,8 @@ def collect_input_columns(
 # ---------------------------------------------------------------------------
 
 
-# The schemas that answer with a content floor instead of a declaration gap.
-_FLOORED_SCHEMAS = frozenset({"raw", "prep"})
+# The schemas where an undeclared column is readable, not a declaration gap.
+_INTERNAL_SCHEMAS = frozenset({"raw", "prep"})
 
 
 def _class_of_key(key: tuple[str, str, str]) -> DataClass | None:
@@ -564,19 +563,13 @@ def _class_of_key(key: tuple[str, str, str]) -> DataClass | None:
     # lineage can't classify (ADR-013).
     if schema == "reports":
         return reports_class_map().get((schema, table), {}).get(column)
-    # raw/prep: a short CRITICAL declaration, everything else floored. Resolved
+    # raw/prep: a short CRITICAL declaration, everything else INTERNAL. Resolved
     # HERE rather than at the redaction layer so `class_fingerprint` — which
     # keys on the classes of every column a query reads — moves when a
     # declaration is added, forcing saved reports to re-derive.
-    #
-    # Answering FLOORED instead of None also retires the `or FAIL_CLOSED_CLASS`
-    # short-circuits in `resolve_placeholder_classes` and `read_column_classes`
-    # for these two schemas. That is the intent: a raw/prep parameter or
-    # fingerprint entry is now shape-masked rather than whole-masked, which is
-    # the whole point of making these schemas readable.
-    if schema in _FLOORED_SCHEMAS:
+    if schema in _INTERNAL_SCHEMAS:
         declared = INTERNAL_CRITICAL.get((schema, table), {}).get(column)
-        return declared if declared is not None else DataClass.FLOORED
+        return declared if declared is not None else DataClass.INTERNAL
     return None
 
 
@@ -632,23 +625,12 @@ def _combined_class(classes: list[DataClass]) -> DataClass:
     # tie-break. Tier says how sensitive a class is; it says NOTHING about how
     # hard its transform hides a value, and seven classes above Tier.LOW are
     # `_passthrough` today (BALANCE, DESCRIPTION, INCOME_AMOUNT, MERCHANT_NAME,
-    # TXN_AMOUNT, TXN_DATE, USER_NOTE — PR 3 wires their transforms). Ranking on
-    # tier alone therefore handed a mixed position to a class that masks
-    # nothing: `SELECT description FROM prep.x UNION ALL SELECT description FROM
-    # core.fct_transactions` answered DESCRIPTION and published the prep row's
-    # digit run in the clear. Strength-first keeps whichever input masks
-    # hardest, so the merged class can never mask more weakly than any value the
-    # position actually draws from.
+    # TXN_AMOUNT, TXN_DATE, USER_NOTE — PR 3 wires their transforms). Strength
+    # first keeps whichever input masks hardest, so the merged class can never
+    # mask more weakly than any value the position actually draws from.
     #
-    # NAMED LIMITATION, accepted: the reported TIER can now understate. The case
-    # above reports Tier.LOW (FLOORED's) for a position that also carries MEDIUM
-    # `core` data, and `sql_query.derive_query_tier` reads this same class. That
-    # is inert today because no consent gate reads a tier at any tier — the
-    # tier's only consumers are the envelope's `sensitivity` string and the
-    # privacy event. It becomes a real understatement the moment one does.
-    #
-    # `best` is therefore no longer guaranteed to be the highest-TIER input, so
-    # the CRITICAL branch below could stop firing if a future non-CRITICAL class
+    # `best` is therefore not guaranteed to be the highest-TIER input, so the
+    # CRITICAL branch below could stop firing if a future non-CRITICAL class
     # masked WHOLE. That direction over-masks rather than leaking, and
     # `test_two_disagreeing_critical_classes_still_collapse` derives its pairs
     # from the registry so the change is red rather than silent.
@@ -730,6 +712,16 @@ def _tables_in_scope(tree: exp.Expr, snapshot: SchemaSnapshot) -> set[tuple[str,
     return found
 
 
+def is_pdf_seed_table(schema: str, table: str) -> bool:
+    """True for ``raw.pdf_seeds`` and every ``raw.pdf_<alias>`` view over it."""
+    return schema.lower() == "raw" and table.lower().startswith("pdf_")
+
+
+def reads_pdf_seeds(tree: exp.Expr, snapshot: SchemaSnapshot) -> bool:
+    """True when ``tree`` names a table holding rows stored from a PDF."""
+    return any(is_pdf_seed_table(*key) for key in _tables_in_scope(tree, snapshot))
+
+
 def _table_scope_max(
     tree: exp.Expr, snapshot: SchemaSnapshot, sql_for_log: str
 ) -> DataClass:
@@ -778,10 +770,7 @@ def _table_scope_max(
     #   * Reporting `institution_account_number` for a whole-row struct claims a
     #     precision this path does not have.
     #
-    # Below CRITICAL, the loop above merges each column via `_combined_class`,
-    # so a FLOORED column keeps this bound sticky the same way it keeps a
-    # projection sticky — never silently outvoted by an AGGREGATE/CATEGORY/etc.
-    # sibling column in the same table. Reporting UNRESOLVED there would
+    # Below CRITICAL the merged class is kept. Reporting UNRESOLVED there would
     # inflate a HIGH bound to CRITICAL, which is the over-classification this
     # floor must not introduce.
     return FAIL_CLOSED_CLASS if best.tier is Tier.CRITICAL else best
@@ -820,8 +809,8 @@ def _conservative_floor(
     over a ``VALUES`` list, whose values are the caller's own literals rather
     than database data). It remains correct only because the caller restricts
     the query to the classified schemas — core/app via CLASSIFICATION, reports
-    via declared @report class maps, raw/prep via INTERNAL_CRITICAL over the
-    FLOORED content net. See the module docstring.
+    via declared @report class maps, raw/prep via INTERNAL_CRITICAL.
+    See the module docstring.
     """
     # Never log the raw SQL — it can carry literal PII (e.g. a description or
     # account-number filter). A short hash gives forensic correlation without
@@ -853,10 +842,8 @@ def _conservative_floor(
     #   * Naming any specific CRITICAL class here claims a precision this path
     #     does not have, and CRITICAL transforms are not interchangeable.
     #
-    # Below CRITICAL, both merges above (the per-select loop and this one) go
-    # through `_combined_class`, so a FLOORED column stays sticky through
-    # either floor rather than losing to a same-tier sibling; otherwise the
-    # more specific of the two floors is kept. Reporting UNRESOLVED there would
+    # Below CRITICAL the stronger of the two floors is kept. Reporting
+    # UNRESOLVED there would
     # inflate a HIGH bound to CRITICAL.
     return FAIL_CLOSED_CLASS if floor.tier is Tier.CRITICAL else floor
 

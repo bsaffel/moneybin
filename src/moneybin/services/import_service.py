@@ -236,10 +236,8 @@ def _mask_caller_keys(keys: Iterable[str]) -> str:
     """Render caller-supplied binding/metadata keys for a refusal message.
 
     A refusal quoting the caller's own key reads as safe — they typed it — but
-    the CLI writes these through ``logger.error``, and a log file is exactly the
-    "artifact that outlives the session" ``.claude/rules/security.md`` names as a
-    boundary. On OFX a key is the institution's ``<ACCTID>``, and the log
-    sanitizer masks recognized shapes, not every issuer's numbering.
+    the same refusal reaches the AI host over MCP. On OFX a key is the
+    institution's ``<ACCTID>``.
 
     Masked rather than omitted: the caller still has to learn *which* of their
     keys was wrong, and the valid-ref list alone cannot tell that to someone who
@@ -1642,7 +1640,7 @@ def _apply_account_bindings(
             )
         if target.strip().lower() == "new" and target != "new":
             # "New", "NEW", "new " all fall through to the adopt branch below
-            # and become an explicit_account_id. The unknown-target refusal
+            # and become an explicit_account_id. The unknown-id refusal
             # catches them, but in the vocabulary of ids rather than of the
             # keyword the caller plainly meant. Folding case and surrounding
             # space into the keyword instead would be a guess: an account_id is
@@ -1676,48 +1674,43 @@ def _apply_account_bindings(
     return bound, targets
 
 
-def _refuse_unknown_binding_targets(
+def _refuse_unknown_account_ids(
     resolver: AccountResolver,
     source_accounts: list[SourceAccount],
-    bindings: dict[str, str],
+    binding_targets: list[str | None],
 ) -> None:
-    """Reject a binding onto an account id this database does not have.
+    """Reject a pin or binding onto an account id this database does not have.
 
-    Step 0 of the ladder adopts ``explicit_account_id`` verbatim and reports
-    ``outcome="adopted_strong"``, ``is_new=False`` — so an id naming nothing
-    became a canonical account with no mint announced and no ``accounts_created``
-    entry carrying it. The statement's rows then landed under an account the
-    caller invented by typo, under a name no surface would ever show them. That
-    is what the shared reference-resolution contract exists to prevent: a write
-    never invents its own target (``.claude/rules/services.md``, "Entity resolution").
+    Step 0 of the ladder adopts ``explicit_account_id`` verbatim, so an unknown
+    value became a canonical account id made of caller text: a typo, or an
+    account number in a field every surface prints unmasked. A caller selects an
+    account; only the resolver mints one, as an opaque id.
 
-    Scoped to values that arrived through ``account_bindings``, which is why it
-    reads them rather than every ``explicit_account_id``. A binding answers a
-    confirmation that *just enumerated* the ids worth naming, so one that
-    matches none of them is a typo by construction. The ``account_id``
-    parameter is a different contract: it names the account this file becomes,
-    minting under that id when it is unknown, and validating it would delete
-    that capability rather than protect it.
+    Runs before the contradiction refusal: when an id is both unknown and
+    contradicting, "no such account" is the more useful answer.
 
-    Runs before the contradiction refusal below: when a binding is both unknown
-    and contradicting, "no such account" is the more useful answer.
+    ``binding_targets`` says which parameter supplied each id, as in
+    :func:`_refuse_contradicted_bindings`.
     """
-    bound_ids = {value for value in bindings.values() if value != "new"}
-    if not bound_ids:
-        return
     for index, src in enumerate(source_accounts):
         account_id = src.explicit_account_id
-        if not account_id or account_id not in bound_ids:
-            continue
-        if resolver.knows_account_id(account_id):
+        if not account_id or resolver.knows_account_id(account_id):
             continue
         # Names the positional ref, never source_account_key, for the reason
         # _apply_account_bindings documents: this reaches an MCP caller intact.
-        # The id itself is echoed back because the caller is the one who sent it.
+        if binding_targets[index] is not None:
+            raise ValueError(
+                f"account_bindings binds {proposal_ref(index)} to {account_id!r}, "
+                "which is not an account in this database. Use an id the "
+                'confirmation offered as a candidate, or "new" to mint one.'
+            )
+        # The pin is not echoed: nothing has vouched for what was typed into it.
         raise ValueError(
-            f"account_bindings binds {proposal_ref(index)} to {account_id!r}, "
-            "which is not an account in this database. Use an id the "
-            'confirmation offered as a candidate, or "new" to mint one.'
+            f"account_id pins {proposal_ref(index)} to an account that is not in "
+            "this database. It selects an existing account and never creates "
+            "one. List ids with `moneybin accounts list`, or leave it out: for "
+            "a new account, name it with account_name (CSV and Excel) or answer "
+            'the account question with "new".'
         )
 
 
@@ -2519,7 +2512,7 @@ class ImportService:
             source_accounts, bindings or {}
         )
         ratified = _ratified_binding_refs(binding_targets)
-        _refuse_unknown_binding_targets(resolver, source_accounts, bindings or {})
+        _refuse_unknown_account_ids(resolver, source_accounts, binding_targets)
         _refuse_contradicted_bindings(resolver, source_accounts, binding_targets)
         wanted_fallback = set(fallback_keys)
         proposals: list[AccountProposalDict] = []
@@ -2825,7 +2818,7 @@ class ImportService:
             source_bytes: Immutable source object to parse instead of reopening path.
             reviewed_plan: Persisted parse and mapping decisions to replay exactly.
             account_name: Account name for single-account files.
-            account_id: Explicit account ID (bypass matching).
+            account_id: Id of an existing account (bypasses matching).
             format_name: Explicit format name (bypass detection).
             overrides: Field→column overrides.
             sign: Sign convention override.

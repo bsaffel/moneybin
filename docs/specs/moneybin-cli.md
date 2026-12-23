@@ -660,7 +660,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 +-- sql                            -- Privacy-safe ad-hoc SQL (CLI↔MCP parity: sql_query)
 |   +-- query <sql>                -- Read-only SQL over core/app/reports/raw/prep;
 |         [--output text|json]        CRITICAL columns masked via sqlglot lineage
-|                                     (****<last4>); raw/prep ride a value-shape net.
+|                                     (****<last4>); raw/prep declare few columns.
 |         [--json-fields a,b]         The privacy-safe counterpart to `db query`.
 |
 +-- db

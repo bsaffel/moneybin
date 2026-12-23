@@ -57,7 +57,7 @@ The existing `~/.moneybin/` location is the older Unix dotdir form of platform c
 13. **No background processes.** v1 is pull-only. No filesystem watcher, no daemon, no launchd/systemd integration.
 14. **No interactive resolution protocol.** v1 reports failures structurally; the LLM, the user, or a future web UI resolves by moving the file (typically into the right `<account-slug>/` subfolder) and re-running sync. v2 may layer a question/answer protocol on top.
 15. **Response envelopes.** MCP tools return the standard envelope per `mcp-architecture.md`. Sync results carry `summary` (counts), `data.processed`, `data.failed`, `data.skipped`, `data.ignored`, and `actions` hints (e.g., "Resolve files in failed/2026-05/").
-16. **Logging.** Filenames may appear in logs. File contents, account numbers, and amounts must not. The existing `SanitizedLogFormatter` covers the latter as a safety net.
+16. **Logging.** Filenames may appear in logs. File contents, account numbers, and amounts must not.
 17. **Observability.** Add metrics per `observability.md`: `inbox_sync_total{outcome=processed|failed|skipped|ignored}` counter, `inbox_sync_duration_seconds` histogram.
 
 ## Data Model

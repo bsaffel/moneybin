@@ -721,23 +721,13 @@ def test_transforms_covers_every_data_class() -> None:
 def test_every_masking_transform_returns_text_whatever_it_is_given() -> None:
     """The one fact ``apply_export_redaction`` retypes a masked column on.
 
-    True of every masking transform except FLOORED, which masks per-value.
     A redacted export declares ``VARCHAR`` for every masked column, because every
-    masking transform except FLOORED answers with a string. That is a property of
+    masking transform answers with a string. That is a property of
     ``_TRANSFORMS``, not a second list beside it — the same reason
     ``mask_strength`` measures rather than restates. PR 3's amount bucketing is
     the live case: a bucket returned as a ``Decimal`` or a range tuple would keep
     masking correctly while making ``VARCHAR`` a lie, and the export would fail on
     the typed channel only. This turns that into a red test at the transform.
-
-    FLOORED is exempt HERE by SET EQUALITY, not `<=` or a count — a second
-    value-dependent transform must still trip this test, because nothing else
-    guards it. It is exempt because ``apply_export_redaction`` closes the gap
-    at the export boundary instead, by stringifying every FLOORED value after
-    masking (``exports/redaction.py::_stringify_floored_columns``); see
-    ``test_floored_column_values_are_stringified_before_export`` in
-    ``tests/moneybin/test_exports/test_redaction.py`` for the other half of
-    this contract.
     """
     from moneybin.privacy.redaction import (
         _TRANSFORMS,  # pyright: ignore[reportPrivateUsage]
@@ -760,11 +750,9 @@ def test_every_masking_transform_returns_text_whatever_it_is_given() -> None:
         if not isinstance(masked := _TRANSFORMS[data_class](probe, None), str)
     }
 
-    assert set(offenders) == {DataClass.FLOORED.name}, (
-        "only FLOORED may return non-text — its column is stringified at the "
-        "export boundary instead, not in the transform. A masked column is "
-        "exported as VARCHAR, so every OTHER masking transform must return "
-        f"text; these returned something else: {offenders}"
+    assert not offenders, (
+        "a masked column is exported as VARCHAR, so every masking transform must "
+        f"return text; these returned something else: {offenders}"
     )
     # None survives as None — a masked column stays nullable, and VARCHAR is.
     assert all(
@@ -795,26 +783,15 @@ def test_unclassified_type_passes_through_with_warning(
 # ---------------------------------------------------------------------------
 
 
-def test_verbatim_gate_adds_exactly_floored_to_the_old_tier_rule() -> None:
-    """Exhaustive over ``DataClass``, because sampling is what hid the bug.
+def test_verbatim_gate_refuses_exactly_the_above_low_classes() -> None:
+    """Exhaustive over ``DataClass``: no LOW class masks, so the two rules agree.
 
-    Three surfaces used to ask ``data_class.tier > Tier.LOW`` before publishing a
-    value verbatim. That reads a tier as a claim about *content*, which is true
-    for every class except FLOORED: FLOORED is LOW because of what its transform
-    does per value at execution, not because its values are insensitive.
-
-    The union — above-LOW **or** masks — is the fix, and this asserts its exact
-    shape rather than spot-checking it: everything the tier rule refused is still
-    refused, and FLOORED is the only addition. A subset assertion would pass just
-    as happily if the gate started refusing half the registry, and an equality
-    against a hand-typed literal would rot the next time a class is added.
+    The gate also refuses a class whose transform masks. A LOW class that masks
+    would make the two sets differ here, and it would be the first of its kind.
     """
-    refused_by_tier_alone = {dc for dc in DataClass if dc.tier > Tier.LOW}
-    refused_by_the_gate = {
-        dc for dc in DataClass if not is_safe_to_publish_verbatim(dc)
-    }
+    refused = {dc for dc in DataClass if not is_safe_to_publish_verbatim(dc)}
 
-    assert refused_by_the_gate == refused_by_tier_alone | {DataClass.FLOORED}
+    assert refused == {dc for dc in DataClass if dc.tier > Tier.LOW}
 
 
 @pytest.mark.parametrize(

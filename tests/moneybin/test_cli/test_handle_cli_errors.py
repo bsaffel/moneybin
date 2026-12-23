@@ -22,20 +22,21 @@ def test_handle_cli_errors_yields_none() -> None:
 
 
 def test_handle_cli_errors_translates_key_error_to_exit(
-    caplog: LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """DatabaseKeyError raised inside the block is caught, logged, and converted to typer.Exit(1)."""
+    """DatabaseKeyError raised inside the block is caught, printed, and converted to typer.Exit(1)."""
     from moneybin.cli.utils import handle_cli_errors
 
-    with caplog.at_level("ERROR"), pytest.raises(typer.Exit) as exc_info:
+    with pytest.raises(typer.Exit) as exc_info:
         with handle_cli_errors():
             raise DatabaseKeyError("locked")
     assert exc_info.value.exit_code == 1
-    assert "locked" in caplog.text
+    err = capsys.readouterr().err
+    assert "locked" in err
 
 
 def test_handle_cli_errors_uses_ascii_failure_marker_when_requested(
-    caplog: LogCaptureFixture, mocker: Any
+    capsys: pytest.CaptureFixture[str], mocker: Any
 ) -> None:
     """Text-mode errors must respect an ASCII-only terminal policy."""
     from moneybin.cli.utils import handle_cli_errors
@@ -60,12 +61,14 @@ def test_handle_cli_errors_uses_ascii_failure_marker_when_requested(
         ),
     )
 
-    with caplog.at_level("ERROR"), pytest.raises(typer.Exit):
+    with pytest.raises(typer.Exit):
         with handle_cli_errors():
             raise DatabaseKeyError("locked")
 
-    assert "X locked" in caplog.text
-    assert "❌" not in caplog.text
+    err = capsys.readouterr().err
+
+    assert "X locked" in err
+    assert "❌" not in err
 
 
 def test_cli_failure_marker_uses_terminal_policy_and_strips_controls(
@@ -130,17 +133,35 @@ def test_handle_cli_errors_hint_reaches_console_not_log(
     assert hint_text in capsys.readouterr().err
 
 
-def test_handle_cli_errors_translates_file_not_found_in_block(
+def test_an_unmatched_account_number_is_printed_but_never_logged(
+    capsys: pytest.CaptureFixture[str],
     caplog: LogCaptureFixture,
+) -> None:
+    """A refusal quoting what the caller typed stays out of the log file."""
+    from moneybin.cli.utils import handle_cli_errors
+    from moneybin.services.account_service import AccountNotFoundError
+
+    with caplog.at_level("DEBUG"), pytest.raises(typer.Exit):
+        with handle_cli_errors():
+            raise AccountNotFoundError("987654321098", [])
+
+    assert "987654321098" in capsys.readouterr().err
+    assert "987654321098" not in caplog.text
+    assert "AccountNotFoundError" in caplog.text
+
+
+def test_handle_cli_errors_translates_file_not_found_in_block(
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """FileNotFoundError raised inside the block is classified and exits 1."""
     from moneybin.cli.utils import handle_cli_errors
 
-    with caplog.at_level("ERROR"), pytest.raises(typer.Exit) as exc_info:
+    with pytest.raises(typer.Exit) as exc_info:
         with handle_cli_errors():
             raise FileNotFoundError("missing.csv")
     assert exc_info.value.exit_code == 1
-    assert "missing.csv" in caplog.text
+    err = capsys.readouterr().err
+    assert "missing.csv" in err
 
 
 def test_handle_cli_errors_lets_other_exceptions_propagate() -> None:
@@ -210,18 +231,20 @@ def test_handle_cli_errors_json_mode_no_log_output(
 
 
 def test_handle_cli_errors_text_mode_unchanged(
-    caplog: LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Text mode (default) still logs and does not emit JSON."""
+    """Text mode (default) still prints to stderr and does not emit JSON."""
     from moneybin.cli.output import OutputFormat
     from moneybin.cli.utils import handle_cli_errors, set_output_flag
 
     set_output_flag(OutputFormat.TEXT)
-    with caplog.at_level("ERROR"), pytest.raises(typer.Exit):
+    with pytest.raises(typer.Exit):
         with handle_cli_errors():
             raise FileNotFoundError("also.csv")
 
-    assert "also.csv" in caplog.text
+    err = capsys.readouterr().err
+
+    assert "also.csv" in err
 
 
 def test_error_audit_classification_defaults_high_without_payload_type() -> None:

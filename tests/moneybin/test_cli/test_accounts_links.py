@@ -873,7 +873,6 @@ class TestLinksSet:
         mock_preview: MagicMock,
         mock_plan: MagicMock,
         mock_get_db: MagicMock,
-        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """What the operator approved must still be what commits.
 
@@ -892,7 +891,7 @@ class TestLinksSet:
         # The refusal reaches the operator through the error logger, not the
         # Click result stream, so assert on the record that actually carries it.
         assert result.exit_code != 0
-        assert "changed while the confirmation was open" in caplog.text
+        assert "changed while the confirmation was open" in result.output
 
     @patch("moneybin.cli.commands.accounts.links.get_database")
     @patch("moneybin.cli.commands.accounts.links._plan_merge")
@@ -931,7 +930,6 @@ class TestLinksSet:
         mock_preview: MagicMock,
         mock_plan: MagicMock,
         mock_get_db: MagicMock,
-        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """Drift the displayed sentence cannot express must still stop the write.
 
@@ -951,7 +949,7 @@ class TestLinksSet:
         result = runner.invoke(app, ["set", "dec001", "--into", "CAND001"], input="y\n")
 
         assert result.exit_code != 0
-        assert "changed while the confirmation was open" in caplog.text
+        assert "changed while the confirmation was open" in result.output
 
     @patch("moneybin.cli.commands.accounts.links._plan_merge")
     def test_drift_refusal_carries_the_retriable_confirmation_code(
@@ -1108,7 +1106,6 @@ class TestLinksSet:
         mock_set: MagicMock,
         mock_plan_identity: MagicMock,
         mock_get_db: MagicMock,
-        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """A mistyped id keeps naming itself once the gate reads it first.
 
@@ -1135,7 +1132,7 @@ class TestLinksSet:
         result = runner.invoke(app, ["set", "typo", "--into", "CAND001"], input="y\n")
 
         assert result.exit_code != 0
-        assert "No account-link decision found for id 'typo'." in caplog.text
+        assert "No account-link decision found for id 'typo'." in result.output
         mock_set.assert_not_called()
 
     def test_preflight_reason_keeps_the_specific_code(self) -> None:

@@ -3412,7 +3412,7 @@ class TestTabularConfirmationFlow:
         ):
             result = ImportService(db).import_file(
                 csv_file,
-                account_id="acct-matching",
+                account_name="Matching",
                 refresh=False,
                 confirm=True,
                 sign=sign,

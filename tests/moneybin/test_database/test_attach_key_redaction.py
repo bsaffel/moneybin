@@ -4,8 +4,7 @@
 statement (DuckDB cannot parameterize it). DuckDB echoes the statement text
 back in ``ParserException`` messages — a ~72-character window centred on the
 error position — so a syntax error positioned after the key puts a long
-contiguous run of it into ``str(exc)``. A traceback is not a log record, so
-``SanitizedLogFormatter`` never sees it: the message reaches terminal
+contiguous run of it into ``str(exc)``. The message reaches terminal
 scrollback and CI logs verbatim.
 
 Runs, not just whole keys: DuckDB's excerpt truncates, so the realistic leak

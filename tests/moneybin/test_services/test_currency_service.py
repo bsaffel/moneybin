@@ -882,9 +882,7 @@ def test_an_unresolvable_rate_keeps_the_date_out_of_the_logged_message(
     ``logger.error``, and the file handler is unfiltered, so the message
     persists to ``cli_YYYY-MM-DD.log``. That call site justifies itself on the
     grounds that ``message`` "IS a fixed MoneyBin string" — an FX date
-    interpolated into it breaks exactly that invariant. ``SanitizedLogFormatter``
-    is no backstop: its account pattern wants eight consecutive digits and
-    ``2026-03-16`` is hyphenated, so nothing masks it.
+    interpolated into it breaks exactly that invariant.
 
     The date is not dropped, only moved. ``hint`` goes straight to stderr and is
     never logged (``cli.md`` "Secrets in Error Output"), and it rides the JSON

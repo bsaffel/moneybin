@@ -2239,7 +2239,7 @@ class TestLotsSelect:
 
     @pytest.mark.unit
     def test_specific_method_recovery_quotes_literal_id_and_keeps_explicit_profile(
-        self, runner: CliRunner, db: Database, caplog: pytest.LogCaptureFixture
+        self, runner: CliRunner, db: Database
     ) -> None:
         from moneybin.cli.commands.investments.lots import app as lots_app
         from moneybin.cli.utils import set_quiet_flag, stash_cli_flags
@@ -2289,7 +2289,7 @@ class TestLotsSelect:
         assert "Elect specific identification before retrying the selection" in (
             " ".join(result.stderr.split())
         )
-        assert "replays under 'fifo' cost basis" in caplog.text
+        assert "replays under 'fifo' cost basis" in result.output
         assert json_result.exit_code == 1, json_result.output
         error = json.loads(json_result.stdout)["error"]
         assert error["code"] == "investment_method_not_specific"

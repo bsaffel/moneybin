@@ -366,7 +366,7 @@ class AccountNotFoundError(UserError):
         """Store the failed query and the (capped) candidate list."""
         shown = candidates[:_RESOLVE_STRICT_CANDIDATE_CAP]
         # Name the placeholder rather than the id for an account that has no
-        # name. This message reaches the durable CLI log, and in a profile
+        # name. This message reaches the AI host over MCP, and in a profile
         # not refreshed since staging began requiring a link, an unlinked account
         # still carries its source-native key as its id -- on OFX a real <ACCTID>. The listing this error's hint points at prints the id, which
         # is where a caller who needs one should get it.
@@ -1159,10 +1159,9 @@ class AccountService:
         except BaseException:
             self._db.rollback()
             raise
-        logger.info(
-            f"Updated settings for account {account_id}: "
-            f"fields={sorted([*diff, *(['display_name'] if naming else [])])}"
-        )
+        # No account id: a legacy one can be the bank's own account number.
+        fields = sorted([*diff, *(["display_name"] if naming else [])])
+        logger.info(f"Updated account settings: fields={fields}")
         if naming:
             self._name_reviews.refresh_pending_gauge()
         # A display-only edit (a last four) is read by the

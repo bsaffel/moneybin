@@ -1,1 +1,1 @@
-`sql_query` now declares every `prep` column named like an account key, account or routing number, or whole source record as Critical, so it is masked by declaration and no longer depends on the value-shape scan. A test fails when a `prep` model projects such a column without a declaration.
+`sql_query` now declares every `prep` column named like an account key, account or routing number, or whole source record as Critical, so it is masked by declaration. A test fails when a `prep` model projects such a column without a declaration.

@@ -903,7 +903,7 @@ async def test_import_preview_coarse_omits_unmapped_disputed_row_cells(
 
     Any shape-based masker has an irreducible hole -- a short or
     alphanumeric account key (``ACCT-XY9Z``, ``1234``) defeats
-    ``mask_pii_shaped``, and identifiers.md's "Account identifiers" section
+    it, and identifiers.md's "Account identifiers" section
     closes the list of surfaces allowed to leak such keys. The fix is a
     destination-field allowlist, not a stronger masker: a disputed row shows
     ONLY cells mapped to transaction_date/post_date/amount/debit_amount/

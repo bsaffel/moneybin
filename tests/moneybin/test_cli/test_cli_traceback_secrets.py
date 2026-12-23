@@ -2,8 +2,7 @@
 
 Frames on the database-open path hold the plaintext encryption key
 (``build_attach_sql`` interpolates it — DuckDB cannot parameterize
-ENCRYPTION_KEY) and profile passphrases. A rich traceback is not a log
-record, so ``SanitizedLogFormatter`` never sees it: rendered locals would go
+ENCRYPTION_KEY) and profile passphrases. Rendered locals would go
 straight to terminal scrollback and CI logs.
 
 Typer 0.25.1 already defaults ``pretty_exceptions_show_locals`` to False, so

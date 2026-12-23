@@ -384,6 +384,39 @@ terminal prompt; that residual limit is accepted.
 One-time consents are **not** written to the ledger. They live only as the
 consumed binding plus their audit row.
 
+#### Rows already stored from a PDF
+
+A PDF that is not a statement stores its rows in `raw.pdf_seeds`, with one
+generated `raw.pdf_<alias>` view per document. Those rows are the document's
+content, so the same remembered consent governs them. An MCP `sql_query`, or a
+saved report run through the `reports` tool, that reads any of these tables is
+refused with `privacy_pdf_consent_required` unless the connected host has an
+active grant. The refusal says how the person grants it in a terminal, and its
+recovery action reads the grant status. A one-time approval covers one import
+request and never opens stored rows, so an unidentified host cannot read them.
+
+With the grant, rows are returned as stored; nothing is redacted, and the
+consent text says so. That sentence joined the text with redaction policy
+version 2, so a grant remembered under version 1 is inactive and is asked for
+again. The CLI does not gate these rows: its output goes to the person running
+it.
+
+A view's column names come from the document's headers, so they need the same
+grant. Without it, `DESCRIBE` on a PDF table is refused, and `SHOW ALL TABLES`,
+`sql_schema` and the `moneybin://schema` resource list the PDF views by name with
+no columns. The `reports` catalog lists a saved report that reads a PDF table the
+same way.
+
+A saved PDF layout (`app.pdf_formats`) keeps statement headers and lines in
+`layout_fingerprint` and `extraction_recipe`. An MCP `sql_query` returns those
+two columns as `*****` without the grant, leaving the rest of the row readable,
+and returns them as stored with it. A saved report over them always masks them.
+That sentence joined the consent text with redaction policy version 3.
+
+A saved report's stored definition is the person's own text and is not gated:
+its SQL and column map in `app.user_reports`, and their copies in the audit log,
+can name a PDF column.
+
 ### 6. Vendor terms summary
 
 Extend `privacy-and-ai-trust.md`'s provider profiles into a release-shipped
@@ -406,9 +439,7 @@ through a **new, narrow redactor**. It redacts:
 - strictly formatted SSNs (`NNN-NN-NNNN`) and nine-digit routing numbers that
   pass the ABA checksum.
 
-It does **not** reuse the log maskers (`log_sanitizer.mask_pii_shaped`). Those
-mask any long digit run by design, which would mangle unseparated amounts and
-break recipe replay. A Critical value MoneyBin did not identify can still go out.
+It does **not** mask any long digit run, which would mangle unseparated amounts and break recipe replay. A Critical value MoneyBin did not identify can still go out.
 The consent text names exactly what is redacted, never "all sensitive
 numbers", and says everything else is sent as-is.
 

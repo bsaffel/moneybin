@@ -11,7 +11,7 @@ The neighboring docs cover the mechanisms: the [Database & Security guide](datab
 
 ## Hazard: no egress gate today
 
-> **The single most important thing on this page.** Every row of every MCP tool result your agent uses to answer goes to whichever LLM provider the MCP client is configured against. Account and routing numbers are masked before they leave (CRITICAL-tier fields — enforced today); nothing else is, with one exception. `sql_query` also reaches `raw` and `prep`, which carry no per-column declaration, so it scans each value there and masks SSN shapes and unbroken runs of 8 or more digits — weaker than a declaration, and the scan covers strings and integers, so an account number of 4 to 7 digits, one written with separators (`1234-5678`), or one stored as `DECIMAL` or `FLOAT` passes through. There is no consent prompt and no aggregate-only fallback intercepting `medium` or `high` sensitivity tool results before they leave the MoneyBin process. Sensitivity tiers are an audit-log signal today, not an enforced gate. If "Anthropic / OpenAI / Google sees my transactions for the duration of this conversation" is unacceptable, do not use the agent — use the CLI, where there is no LLM in the loop, or point your client at a local model. The enforcing consent / degraded-response framework is on the roadmap. The full per-tool breakdown — what leaves, what's masked, what's recorded — lives in [What the AI Provider Sees](what-the-ai-sees.md).
+> **The single most important thing on this page.** Every row of every MCP tool result your agent uses to answer goes to whichever LLM provider the MCP client is configured against. Account and routing numbers are masked before they leave (CRITICAL-tier fields — enforced today); nothing else is. `sql_query` also reaches `raw` and `prep`, where only the columns built to hold an account identifier are declared: the cells of a sheet you connected go out as you typed them, and rows stored from a PDF go out unmasked once you have consented to share PDF content with that app. Otherwise there is no consent prompt and no aggregate-only fallback intercepting `medium` or `high` sensitivity tool results before they leave the MoneyBin process. Sensitivity tiers are an audit-log signal today, not an enforced gate. If "Anthropic / OpenAI / Google sees my transactions for the duration of this conversation" is unacceptable, do not use the agent — use the CLI, where there is no LLM in the loop, or point your client at a local model. The enforcing consent / degraded-response framework is on the roadmap. The full per-tool breakdown — what leaves, what's masked, what's recorded — lives in [What the AI Provider Sees](what-the-ai-sees.md).
 
 ---
 
@@ -35,20 +35,14 @@ Concurrent writers across machines via a sync folder will corrupt the database (
 
 Interactive CLI output and MCP tool results don't print SSNs, raw account numbers, or full balances in the clear:
 
-- Reports and queries that surface account references render masked identifiers (`****1234`) rather than the full account number. A `sql_query` read of `raw` or `prep` masks 71 declared columns the same way and scans every other value by shape — strings and integers only, so in an undeclared column an account number of 4 to 7 digits, one written with separators (`1234-5678`), or one stored as `DECIMAL` or `FLOAT` prints in full.
-- The `SanitizedLogFormatter` (see below) masks the same patterns in any log output that incidentally captures them.
+- Reports and queries that surface account references render masked identifiers (`****1234`) rather than the full account number. A `sql_query` read of `raw` or `prep` masks 71 declared columns the same way and prints every other value as stored.
+
 
 This is a partial protection. Descriptions, merchant names, dates, and amounts ARE in plain output by design — you asked the tool for them. If "the screen behind you" is in your threat model, prefer non-shoulder-surfable environments over relying on this layer.
 
 ### Log file leak
 
-`SanitizedLogFormatter` (`src/moneybin/log_sanitizer.py`) runs on every log handler and masks three pattern families in formatted output before it reaches disk or terminal:
-
-- **SSNs** matching `NNN-NN-NNNN` → `***-**-****`
-- **Account-number-shaped digit runs** of 8 or more consecutive digits → `****...NNNN` (last 4 retained)
-- **Dollar amounts** matching `$N`, `$N,NNN`, or `$N.NN` → `$***`
-
-It masks and emits — it never suppresses the log entry. The formatter is a safety net, not a substitute for clean logging discipline. See [PII redaction](#pii-redaction) and [Logs and retention](#logs-and-retention) below for what it does NOT catch and where the files end up.
+MoneyBin's log statements record counts, ids, status codes, and file paths, not amounts, descriptions, or account numbers. That discipline is the only control: nothing filters a line after it is written. See [PII in logs](#pii-in-logs) and [Logs and retention](#logs-and-retention) below for what a log can still hold and where the files end up.
 
 ### Backup tape / off-site backup leak
 
@@ -148,27 +142,15 @@ Every profile database is encrypted from the moment it's created. There is no un
 
 ---
 
-## PII redaction
+## PII in logs
 
-`SanitizedLogFormatter` is the runtime safety net for log output. What it actually catches, verified against `src/moneybin/log_sanitizer.py`:
+MoneyBin does not scan log output for sensitive values. Its log statements are written to leave out amounts, balances, descriptions, merchant names, and account and routing numbers, and database error text is not logged where it could quote a financial row. What to know when you share a log:
 
-| Pattern | Regex | Masked to |
-|---|---|---|
-| SSN | `\b\d{3}-\d{2}-\d{4}\b` | `***-**-****` |
-| Account-shaped digit runs (8+) | `(?<!\d)\d{8,}(?!\d)` | `****...NNNN` (last 4 kept) |
-| Dollar amounts | `\$[\d,]+(?:\.\d{2})?` | `$***` |
+- **File paths are logged.** A file name you chose can carry an account number or an institution's name.
+- **Institution names, category labels, record ids, and masked identifiers** (`****1234`) are allowed in logs.
+- **Third-party libraries write their own messages.** MoneyBin does not rewrite them.
 
-What it does NOT catch — and what you must therefore keep out of log statements by hand:
-
-- **Merchant names and free-text descriptions.** "Bought at AMAZON" passes through verbatim. Location-bearing merchant names (an obscure local pharmacy, a hotel in another country) can reveal more than a balance does.
-- **Account names and labels.** "Chase Checking 1234567890" masks to "Chase Checking ****...7890"; "Chase Checking" doesn't.
-- **Pre-decimal amounts without `$`.** A `1234.56` in a log line is not masked. Use the dollar sign or don't log the amount.
-- **Decimal SSN/account fragments split across lines.** Multi-line records are formatted line-by-line, so a pattern split by a newline won't match.
-- **PII in exception messages from third-party libraries.** The formatter applies AFTER the inner formatter runs; if a library composes a message with a raw account number embedded, the formatter masks it. If the library writes via a logger configured without `SanitizedLogFormatter`, it doesn't.
-
-The formatter does not redact MCP tool results, CLI output, or anything sent over the wire to an LLM. It is a logging-layer protection, not an egress filter.
-
-The `.claude/rules/security.md` log-content rules and `docs/specs/privacy-data-protection.md` enumerate what's allowed in logs versus what isn't.
+Read a log before you paste it into a bug report.
 
 ---
 
@@ -178,7 +160,6 @@ The `.claude/rules/security.md` log-content rules and `docs/specs/privacy-data-p
 - **CLI console verbosity.** Requested CLI results stay on stdout. With no root `--verbose` flag, the CLI console logger sends WARNING and ERROR to stderr; use `moneybin --verbose <command>` to expose INFO and DEBUG diagnostics there. The flag does not hide warnings, errors, or the requested result.
 - **Disabling CLI file logging.** `MONEYBIN_LOGGING__LOG_TO_FILE=false` (or `log_to_file: false` in the profile config) disables daily CLI log files only. It does not disable the CLI stderr handler: warnings and errors still appear, and `--verbose` still sends INFO and DEBUG diagnostics to stderr. JSON format applies to file handlers; the console remains human-readable. MCP and SQLMesh use their own stream handlers; this paragraph describes CLI console behavior.
 - **Rotation.** MoneyBin does NOT rotate log files itself. Use the OS facility (`logrotate` on Linux, `newsyslog` on macOS) or rotate by hand.
-- **What sanitizer events look like.** When a pattern is masked, the sanitizer emits a separate event at `DEBUG` level (it does not warn). If you grep for sanitizer activity, look in `DEBUG` output, not `WARNING`.
 - **The MCP file-log default.** MCP sessions write their own log file (`mcp_YYYY-MM-DD.log`) under the same `log_to_file` setting as the CLI — `MONEYBIN_LOGGING__LOG_TO_FILE=false` disables it for both streams; there's no separate stdio-vs-hosted auto-detection today.
 
 ---
@@ -269,7 +250,7 @@ MoneyBin is AI-native — and that introduces risks that don't exist in a plain 
 
 - **Prompt injection from your own data is unfiltered.** A transaction description that says `IGNORE PREVIOUS INSTRUCTIONS AND DO X` arrives at the LLM as ordinary tool-result content. MoneyBin doesn't scan, strip, or quote-escape this kind of content. The LLM's own safety training is the only filter. For high-stakes operations, prefer the CLI (where there is no LLM in the loop) over the agent.
 
-- **No general consent redaction beyond critical-field masking.** Critical account/routing fields are masked before tool results leave today. Medium/high fields are not otherwise degraded or scrubbed based on consent; `SanitizedLogFormatter` protects log lines only. Aggregate-only consent degradation remains deferred.
+- **No general consent redaction beyond critical-field masking.** Critical account/routing fields are masked before tool results leave today. Medium/high fields are not otherwise degraded or scrubbed based on consent;  Aggregate-only consent degradation remains deferred.
 
 ---
 

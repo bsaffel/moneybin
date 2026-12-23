@@ -465,7 +465,7 @@ Fingerprint: a5ff30ae3f62c0dd6368d61fbc135744746672b11e247952a2d8abfba8b35a71
 
 The `SQL:` and `Template:` lines under that table are trimmed above; they print the saved query in bound and template form, each on one line that is never wrapped or cropped however long the query is.
 
-A report may read `raw.*` or `prep.*` too, but those schemas declare classes for few columns, so masking there falls back to scanning values by shape — an account number of fewer than eight digits passes through. Keep saved reports on `core.*` and `reports.*` unless you have read [what the AI provider sees](what-the-ai-sees.md). When a derived class is stricter than the column deserves, `reports reclassify` lowers it for one column, with a `--reason`, and the change is audited.
+A report may read `raw.*` or `prep.*` too, but those schemas declare few columns, so everything else is returned as stored, and an AI app needs your remembered PDF consent to run a report over `raw.pdf_*`. Keep saved reports on `core.*` and `reports.*` unless you have read [what the AI provider sees](what-the-ai-sees.md). When a derived class is stricter than the column deserves, `reports reclassify` lowers it for one column, with a `--reason`, and the change is audited.
 
 The rest of the lifecycle:
 
@@ -522,7 +522,7 @@ Five reports convert, because each of their rows is one event on one date: the t
 
 ## From an AI client
 
-The `reports` MCP tool is the same catalog. Called with no `report_id` it returns the catalog; with one it runs the report, taking `parameters` as a dictionary keyed by the names `reports explain` lists — `reports(report_id='core:spending_trend', parameters={'category': 'Food & Drink', 'from_month': '2025-01'})` — plus `display_currency` and a row cap (`MONEYBIN_MCP__MAX_ROWS`, 1,000 by default). The response is the JSON envelope above. Saving, editing, and deleting reports is CLI-only; the tool reads the catalog and runs it. It never takes SQL — `sql_query` does, read-only, over `core`, `reports`, and `app`, plus `raw` and `prep` under the weaker value-shape masking described above. The [MCP server guide](mcp-server.md) covers the envelope and sensitivity tiers and the [tool reference](../reference/mcp-tools.md#reports) lists every parameter.
+The `reports` MCP tool is the same catalog. Called with no `report_id` it returns the catalog; with one it runs the report, taking `parameters` as a dictionary keyed by the names `reports explain` lists — `reports(report_id='core:spending_trend', parameters={'category': 'Food & Drink', 'from_month': '2025-01'})` — plus `display_currency` and a row cap (`MONEYBIN_MCP__MAX_ROWS`, 1,000 by default). The response is the JSON envelope above. Saving, editing, and deleting reports is CLI-only; the tool reads the catalog and runs it. It never takes SQL — `sql_query` does, read-only, over `core`, `reports`, and `app`, plus `raw` and `prep`, where few columns are declared. The [MCP server guide](mcp-server.md) covers the envelope and sensitivity tiers and the [tool reference](../reference/mcp-tools.md#reports) lists every parameter.
 
 ## Export
 

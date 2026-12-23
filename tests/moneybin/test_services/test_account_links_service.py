@@ -1418,8 +1418,7 @@ def test_a_failing_retirement_counter_does_not_abort_the_post_merge_rematch(
         actor="test",
     )
     # A path-shaped message, because that is the leak the log must not carry:
-    # a DuckDB or metrics-client failure can name the profile database, and
-    # SanitizedLogFormatter masks known PII patterns, not arbitrary paths.
+    # a DuckDB or metrics-client failure can name the profile database.
     mocker.patch(
         "moneybin.matching.reconciliation.TRANSFER_RETIREMENTS_TOTAL.labels",
         side_effect=RuntimeError("/var/lib/some-profile/moneybin.duckdb unavailable"),
