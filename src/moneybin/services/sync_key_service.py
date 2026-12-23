@@ -340,14 +340,13 @@ class SyncKeyService:
         secret: SecretStr | None = None
         if pending is not None and pending.registration.operation != "enroll":
             raise SyncAPIError("A different key operation is already pending.")
-        if (
-            pending is not None
-            and pending.activation_bytes is None
-            and interaction.restart_unfinished()
-        ):
-            # Activation publication must win this CAS before any activation send.
-            record = self._save(record, record.model_copy(update={"pending": None}))
-            pending = None
+        if pending is not None and pending.activation_bytes is None:
+            abandon = interaction.restart_unfinished()
+            readiness = self._client.key_readiness(expected=record.owner)
+            if abandon:
+                # Activation publication must win this CAS before any activation send.
+                record = self._save(record, record.model_copy(update={"pending": None}))
+                pending = None
         if pending is None:
             if readiness.current_generation is not None:
                 return self._local(record, readiness)
@@ -386,6 +385,7 @@ class SyncKeyService:
         binding = self._binding(record, registration.generation)
         if not pending.recovery_verified:
             secret = interaction.read_secret()
+            self._client.key_readiness(expected=record.owner)
             unwrap_recovery(
                 base64.b64decode(registration.backup_ciphertext),
                 secret,
@@ -431,7 +431,8 @@ class SyncKeyService:
             )
             pending = pending.model_copy(update={"backup_verified": True})
             record = self._save(record, record.model_copy(update={"pending": pending}))
-        if pending.action is None:
+        action = pending.action
+        if action is None:
             body = json.dumps(
                 {
                     "operation": "enroll",
@@ -443,10 +444,7 @@ class SyncKeyService:
             action = self._client.key_action_start(body, expected=record.owner)
             pending = pending.model_copy(update={"action": action})
             record = self._save(record, record.model_copy(update={"pending": pending}))
-        action = pending.action
-        if action is None:
-            raise SyncAPIError("Sync key action is unavailable.")
-        if restart:
+        elif restart:
             action = self._client.key_action_restart(
                 action.action_id, expected=record.owner
             )

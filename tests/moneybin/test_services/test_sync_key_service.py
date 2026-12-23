@@ -359,6 +359,20 @@ def test_explicit_restart_preserves_staged_backup(tmp_path: Path) -> None:
     assert broker.stage_bodies == [original]
 
 
+@pytest.mark.parametrize("abandon", [False, True])
+def test_restart_never_restarts_a_fresh_action(tmp_path: Path, abandon: bool) -> None:
+    from dataclasses import replace
+
+    service, _, broker = context(tmp_path)
+    if abandon:
+        broker.action_state = "expired"
+        assert not service.setup(terminal()).ready
+        broker.action_state = "confirmed"
+    interaction = replace(terminal(), restart_unfinished=lambda: abandon)
+    assert service.setup(interaction, restart=True).ready
+    assert not any(path.endswith("/restart") for path in broker.paths)
+
+
 def test_denied_storage_is_not_first_use(tmp_path: Path) -> None:
     service, store, broker = context(tmp_path)
     store.denied = True
@@ -507,6 +521,47 @@ def test_explicit_unfinished_reset_retains_generation_key(tmp_path: Path) -> Non
     assert all(store.values[k] == v for k, v in keys.items())
     assert len([k for k in store.values if k.startswith("delivery_identity:")]) == 2
     assert len(broker.stage_bodies) == 1
+
+
+@pytest.mark.parametrize("pause", ["abandon", "resume", "secret"])
+def test_changed_owner_at_local_prompt_preserves_pending_before_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pause: str
+) -> None:
+    from moneybin.services import sync_key_service
+    from moneybin.services.sync_key_service import KeyInteraction
+
+    service, store, broker = context(tmp_path)
+    saved: list[SecretStr] = []
+
+    def interrupted() -> SecretStr:
+        raise KeyboardInterrupt
+
+    first = KeyInteraction(True, saved.append, interrupted, lambda _: None)
+    with pytest.raises(KeyboardInterrupt):
+        service.setup(first)
+    before = dict(store.values)
+
+    def confirm() -> bool:
+        if pause != "secret":
+            broker.owner = {**OWNER, "subject": "other-owner"}
+        return pause == "abandon"
+
+    def reenter() -> SecretStr:
+        assert pause == "secret", "the owner changed before reentry"
+        broker.owner = {**OWNER, "subject": "other-owner"}
+        return saved[-1]
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        pytest.fail("owner change allowed private key use or generation")
+
+    monkeypatch.setattr(sync_key_service, "generate_identity", forbidden)
+    monkeypatch.setattr(sync_key_service, "unwrap_recovery", forbidden)
+    retry = KeyInteraction(True, saved.append, reenter, lambda _: None, confirm)
+    with pytest.raises(SyncAPIError, match="identity"):
+        service.setup(retry)
+    assert store.values == before
+    assert len(saved) == 1
+    assert not broker.stage_bodies and not broker.activation_bodies
 
 
 def test_ambiguous_stage_defaults_to_exact_resume(tmp_path: Path) -> None:

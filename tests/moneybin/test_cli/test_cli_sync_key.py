@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import getpass
+import warnings
+from dataclasses import replace
+from pathlib import Path
+
 import pytest
 from typer.testing import CliRunner
 
@@ -45,3 +50,32 @@ def test_key_commands_refuse_before_build(
     result = runner.invoke(sync_app, ["key", command, *flags])
     assert result.exit_code == 1
     assert "interactive" in result.output
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("command", ["setup", "recover"])
+def test_key_commands_stop_before_echoed_fallback(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
+) -> None:
+    from moneybin.cli.commands import sync
+    from tests.moneybin.test_services.test_sync_key_service import context, terminal
+
+    service, _, broker = context(tmp_path)
+    if command == "recover":
+        assert service.setup(terminal()).ready
+    before = len(broker.stage_bodies)
+    policy = replace(sync.get_terminal_policy(), interactive=True)
+
+    def insecure_prompt(_: str, *, hide_input: bool) -> str:
+        assert hide_input
+        warnings.warn("synthetic echo marker", getpass.GetPassWarning, stacklevel=2)
+        pytest.fail("echoed fallback attempted to read a recovery secret")
+
+    monkeypatch.setattr(sync, "get_terminal_policy", lambda: policy)
+    monkeypatch.setattr(sync, "_build_sync_key_service", lambda: service)
+    monkeypatch.setattr(sync.typer, "prompt", insecure_prompt)
+    result = runner.invoke(sync_app, ["key", command])
+    assert result.exit_code == 1
+    assert "hidden input" in result.output
+    assert "synthetic echo marker" not in result.output
+    assert len(broker.stage_bodies) == before

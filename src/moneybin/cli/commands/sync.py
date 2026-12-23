@@ -1377,6 +1377,9 @@ def _build_sync_key_service() -> "SyncKeyService":
 
 
 def _key_interaction(output: OutputFormat) -> "KeyInteraction":
+    import getpass
+    import warnings
+
     from pydantic import SecretStr
 
     from moneybin.connectors.sync_errors import SyncAPIError
@@ -1391,6 +1394,17 @@ def _key_interaction(output: OutputFormat) -> "KeyInteraction":
         typer.echo("Save this recovery secret offline. It appears only once.", err=True)
         typer.echo(secret.get_secret_value(), err=True)
 
+    def read_secret() -> SecretStr:
+        # getpass warns before falling back to a read with terminal echo enabled.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                return SecretStr(typer.prompt("Recovery secret", hide_input=True))
+            except getpass.GetPassWarning:
+                raise SyncAPIError(
+                    "Recovery requires a terminal that supports hidden input."
+                ) from None
+
     def authorize(url: str) -> None:
         typer.echo(f"Confirm the key action in your browser: {url}", err=True)
         webbrowser.open(url)
@@ -1399,7 +1413,7 @@ def _key_interaction(output: OutputFormat) -> "KeyInteraction":
     return KeyInteraction(
         interactive=True,
         show_secret=show,
-        read_secret=lambda: SecretStr(typer.prompt("Recovery secret", hide_input=True)),
+        read_secret=read_secret,
         authorize=authorize,
         restart_unfinished=lambda: typer.confirm(
             "Abandon this unfinished setup and generate a new recovery secret? "
