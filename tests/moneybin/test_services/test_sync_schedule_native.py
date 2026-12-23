@@ -527,7 +527,9 @@ def make_job(tmp_path: Path) -> ScheduleDefinition:
     )
 
 
-@pytest.mark.parametrize("installation", ["persistent", "cache", "unresolved"])
+@pytest.mark.parametrize(
+    "installation", ["persistent", "import-name", "cache", "unresolved"]
+)
 def test_installed_launcher_binds_current_persistent_tool_console(
     monkeypatch: pytest.MonkeyPatch, installation: str
 ) -> None:
@@ -535,7 +537,9 @@ def test_installed_launcher_binds_current_persistent_tool_console(
     from moneybin.services import sync_schedule_native as native
 
     prefixes = {
-        "persistent": "/opt/uv-tools/moneybin",
+        "persistent": "/opt/uv-tools/moneybin-finance",
+        # uv names the tool environment after the distribution, not the import.
+        "import-name": "/opt/uv-tools/moneybin",
         "cache": "/opt/uv-cache/archive-v0/synthetic",
         "unresolved": "/opt/unregistered-venv",
     }

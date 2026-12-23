@@ -15,7 +15,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
-from moneybin import error_codes
+from moneybin import DISTRIBUTION_NAME, error_codes
 from moneybin.config import canonical_checkout_root, running_checkout_root
 from moneybin.errors import UserError
 from moneybin.secrets import ScheduledSecretAddressing
@@ -93,7 +93,7 @@ def resolve_schedule_launcher() -> tuple[str, ...]:
             if (
                 result.returncode
                 or not tools.is_absolute()
-                or prefix.resolve() != (tools / "moneybin").resolve()
+                or prefix.resolve() != (tools / DISTRIBUTION_NAME).resolve()
                 or not Path(__file__).resolve().is_relative_to(prefix.resolve())
                 or not console.is_file()
                 or not console.resolve().is_relative_to(prefix.resolve())
