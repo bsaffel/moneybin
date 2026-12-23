@@ -433,11 +433,11 @@ def inbox_default(
         # .display_name is USER_NOTE. It is counted here rather than derived
         # because the payload below is dataclasses.asdict output — a bare dict,
         # so render_or_json's walk never reaches the annotation and the low
-        # fallback would stand in the privacy audit record. Every other
-        # processed, failed, skipped, and ignored key is a path or a count.
+        # fallback would stand in the privacy audit record. A failed entry's
+        # message and suggestion are declared descriptions (medium) too.
         sensitivity = (
             "medium"
-            if result.pending or _minted_any([*result.processed, *result.failed])
+            if result.pending or result.failed or _minted_any(result.processed)
             else "low"
         )
         # An account gate outranks that: account_proposals[].source_account_key

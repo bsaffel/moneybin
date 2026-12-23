@@ -886,6 +886,19 @@ def test_cli_json_and_mcp_report_the_same_outcomes(
     assert not any("newly imported transactions" in a for a in mcp["actions"])
 
 
+def test_a_failures_only_drain_declares_the_same_sensitivity_as_mcp(
+    runner: CliRunner, patch_inbox: MagicMock
+) -> None:
+    """A failed entry's ``message`` and ``suggestion`` are declared descriptions."""
+    patch_inbox.sync.return_value = InboxSyncResult(
+        failed=[{"filename": "x.csv", "error_code": "empty_file", "message": "m"}]
+    )
+
+    out = runner.invoke(app, ["import", "inbox", "--output", "json"]).stdout
+
+    assert json.loads(out)["summary"]["sensitivity"] == "medium"
+
+
 def test_inbox_drain_words_each_outcome(
     runner: CliRunner, patch_inbox: MagicMock
 ) -> None:
