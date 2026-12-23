@@ -4,8 +4,8 @@
 
 draft
 
-Two product choices are still open and are marked **Open** below. The rest of
-the document follows the recommended answer to each.
+One product choice is still open and is marked **Open** below. The rest of the
+document follows the recommended answer.
 
 ## Goal
 
@@ -42,8 +42,7 @@ status and log surfaces already ship. No tool's output depends on an
 
 ### What an ungranted call gets
 
-4. **Open: refusal or totals.** Recommended: refuse. The response is the
-   standard error envelope with code `privacy_sharing_consent_required`, no data,
+4. The call is refused. The response is the standard error envelope with code `privacy_sharing_consent_required`, no data,
    a one-sentence reason and the command that grants consent. It contains no
    counts, dates, names or amounts from the withheld result.
 5. Low responses are unaffected: the report catalog, the schema, consent status,
@@ -147,7 +146,7 @@ an argument, rather than gaining a second copy.
 
 | Decision | Chosen | Alternative and why not |
 |---|---|---|
-| Ungranted response | Refuse (**Open**) | Totals: they are High data, every tool needs a second form, and free-form SQL still has to refuse |
+| Ungranted response | Refuse | Totals: they are High data, every tool needs a second form, and free-form SQL still has to refuse |
 | Local apps | Not gated (**Open**) | Gate them too: stops every existing local setup until its owner grants consent |
 | Placement | Decorator | Per tool: one missed tool is a leak |
 | SQL tier | Every column read | Output columns: a filter can answer questions about hidden values |
