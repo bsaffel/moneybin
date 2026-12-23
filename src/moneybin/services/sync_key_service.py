@@ -27,7 +27,7 @@ from moneybin.connectors.sync_encryption_models import (
     Subject,
 )
 from moneybin.connectors.sync_errors import SyncAPIError
-from moneybin.connectors.sync_key_models import KeyActionStart, KeyModel
+from moneybin.connectors.sync_key_models import KeyActionStart, KeyModel, parse_key_json
 from moneybin.metrics.registry import SYNC_KEY_OUTCOMES
 from moneybin.privacy.sync_crypto import (
     SyncKeyBinding,
@@ -140,7 +140,7 @@ class SyncKeyService:
         try:
             if len(value.encode("utf-8")) > _RECORD_MAX_BYTES:
                 raise ValueError
-            record = _Record.model_validate_json(value)
+            record = _Record.model_validate(parse_key_json(value))
             if record.server_url != self._client.server_url:
                 raise SyncAPIError(
                     "Sync server identity pin does not match the selected server."
@@ -148,7 +148,9 @@ class SyncKeyService:
             pending = record.pending
             if pending is not None:
                 if (
-                    RegistrationRequest.model_validate_json(pending.registration_bytes)
+                    RegistrationRequest.model_validate(
+                        parse_key_json(pending.registration_bytes)
+                    )
                     != pending.registration
                 ):
                     raise ValueError
@@ -156,8 +158,8 @@ class SyncKeyService:
                     if str(UUID(pending.registration_id)) != pending.registration_id:
                         raise ValueError
                 if pending.activation_bytes is not None:
-                    activation = ActivationRequest.model_validate_json(
-                        pending.activation_bytes
+                    activation = ActivationRequest.model_validate(
+                        parse_key_json(pending.activation_bytes)
                     )
                     if (
                         pending.action is None

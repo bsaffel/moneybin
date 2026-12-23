@@ -762,6 +762,75 @@ def test_missing_pending_progress_cannot_reclassify_upload_as_unfinished(
     assert not broker.paths
 
 
+@pytest.mark.parametrize(
+    "field",
+    [
+        "owner",
+        "subject",
+        "pending",
+        "recovery_verified",
+        "registration_bytes",
+        "activation_bytes",
+    ],
+)
+def test_duplicate_secure_fields_refuse_before_effects(
+    tmp_path: Path, field: str
+) -> None:
+    from moneybin.secrets import SecretStorageUnavailableError
+
+    service, store, broker = context(tmp_path)
+    broker.lose_activation = True
+    with pytest.raises(SyncAPIError):
+        service.setup(terminal())
+    raw = store.values["key_lifecycle:v1"]
+    if field == "owner":
+        raw = '{"owner":{"issuer":"other","subject":"other"},' + raw[1:]
+    elif field == "subject":
+        raw = raw.replace('"subject":', r'"sub\u006aect":"other","subject":', 1)
+    elif field == "pending":
+        raw = raw[:-1] + ',"pending":null}'
+    elif field == "recovery_verified":
+        raw = raw.replace(
+            '"recovery_verified":', '"recovery_verified":false,"recovery_verified":', 1
+        )
+    else:
+        record = json.loads(raw)
+        pending = record["pending"]
+        key = "generation" if field == "registration_bytes" else "reauth_proof"
+        pending[field] = '{"' + key + '":"other",' + pending[field][1:]
+        raw = json.dumps(record)
+    store.values["key_lifecycle:v1"] = raw
+    before = dict(store.values)
+    broker.paths.clear()
+    with pytest.raises(SecretStorageUnavailableError, match="state is invalid"):
+        service.setup(terminal())
+    assert not broker.paths and store.values == before
+
+
+@pytest.mark.parametrize("field", ["registration_bytes", "activation_bytes"])
+def test_resume_preserves_exact_retained_json_bytes(tmp_path: Path, field: str) -> None:
+    from moneybin.services.sync_key_service import KeyInteraction
+
+    service, store, broker = context(tmp_path)
+    broker.lose_stage = field == "registration_bytes"
+    broker.lose_activation = field == "activation_bytes"
+    saved: list[SecretStr] = []
+    interaction = KeyInteraction(True, saved.append, lambda: saved[-1], lambda _: None)
+    with pytest.raises(SyncAPIError):
+        service.setup(interaction)
+    record = json.loads(store.values["key_lifecycle:v1"])
+    exact = " " + record["pending"][field] + "\n"
+    record["pending"][field] = exact
+    store.values["key_lifecycle:v1"] = json.dumps(record)
+    assert service.setup(interaction).ready
+    bodies = (
+        broker.stage_bodies
+        if field == "registration_bytes"
+        else broker.activation_bodies
+    )
+    assert bodies[-1] == exact.encode()
+
+
 def test_missing_historical_receipt_reconciles_only_exact_current_tuple(
     tmp_path: Path,
 ) -> None:

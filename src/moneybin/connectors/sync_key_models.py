@@ -1,5 +1,6 @@
-"""Strict bounded broker key-action projections."""
+"""Strict decoding for sync key state and broker key actions."""
 
+import json
 from typing import Annotated, Literal, Self, cast
 from uuid import UUID
 
@@ -12,6 +13,25 @@ UUIDText = Annotated[
 ]
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 SafeInt = Annotated[int, Field(ge=0, le=9007199254740991)]
+
+
+def parse_key_json(body: str | bytes) -> object:
+    """Reject ambiguous objects before model validation can collapse field names."""
+
+    def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for name, value in pairs:
+            if name in result:
+                raise ValueError("Duplicate field")
+            result[name] = value
+        return result
+
+    def invalid_constant(_: str) -> None:
+        raise ValueError("Invalid constant")
+
+    return json.loads(
+        body, object_pairs_hook=unique_fields, parse_constant=invalid_constant
+    )
 
 
 class KeyModel(BaseModel):

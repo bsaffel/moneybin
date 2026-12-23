@@ -51,7 +51,11 @@ from moneybin.connectors.sync_errors import (
     SyncLinkError,
     SyncTimeoutError,
 )
-from moneybin.connectors.sync_key_models import KeyActionStart, KeyActionStatus
+from moneybin.connectors.sync_key_models import (
+    KeyActionStart,
+    KeyActionStatus,
+    parse_key_json,
+)
 from moneybin.connectors.sync_models import (
     AuthToken,
     ConnectedInstitution,
@@ -468,22 +472,8 @@ class SyncClient:
 
     @staticmethod
     def _key_model(model: type[ModelT], body: bytes) -> ModelT:
-        def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
-            result: dict[str, object] = {}
-            for name, value in pairs:
-                if name in result:
-                    raise ValueError("Duplicate field")
-                result[name] = value
-            return result
-
-        def invalid_constant(_: str) -> None:
-            raise ValueError("Invalid constant")
-
         try:
-            parsed: object = json.loads(
-                body, object_pairs_hook=unique_fields, parse_constant=invalid_constant
-            )
-            return model.model_validate(parsed)
+            return model.model_validate(parse_key_json(body))
         except (ValueError, RecursionError, httpx.InvalidURL):
             raise SyncAPIError("Invalid sync key response.") from None
 
