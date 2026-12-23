@@ -574,8 +574,9 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- redact                     -- Test the project redaction pipeline on a value
 |   +-- grant <category>           -- Grant consent for an AI feature category
 |   |     [--backend NAME]           Override the configured backend for this grant
-|   |     [--recipient HOST]         Grant smart-import-parsing to an AI host (claude-ai,
-|   |                                 claude-code, cursor); exclusive with --backend;
+|   |     [--recipient HOST]         Grant smart-import-parsing, or mcp-data-sharing over a
+|   |                                 network, to an AI host (claude-ai, claude-code,
+|   |                                 cursor); exclusive with --backend;
 |   |                                 interactive only, refused inside an identified agent shell
 |   |     [--mode persistent|one-time]  Consent duration (default: persistent)
 |   |     [--output json]
