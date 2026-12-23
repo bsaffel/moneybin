@@ -1,6 +1,7 @@
 """Bounded review sessions never apply an implicit decision."""
 
 import re
+from collections.abc import Generator
 from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
@@ -11,6 +12,16 @@ from moneybin.cli.main import app
 from moneybin.cli.utils import get_terminal_policy
 
 runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def no_unavailable_matches() -> Generator[None, None, None]:
+    """Most sessions here stub the queue and have no database to count from."""
+    with patch(
+        "moneybin.cli.commands.interactive_review._count_unavailable_matches",
+        return_value=0,
+    ):
+        yield
 
 
 @pytest.mark.parametrize("command", [["review"], ["transactions", "review"]])
@@ -687,9 +698,9 @@ def test_match_load_and_render_show_both_actual_source_observations(
 
 
 @pytest.mark.parametrize("missing_at", ["initial", "after_display", "before_write"])
-def test_unavailable_match_observations_never_authorize_writes(missing_at: str) -> None:
-    import typer
-
+def test_unavailable_match_observations_never_authorize_writes(
+    missing_at: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     from moneybin.cli.commands.interactive_review import run_review
     from moneybin.services.matching_service import MatchDecisionOutcome
 
@@ -738,9 +749,13 @@ def test_unavailable_match_observations_never_authorize_writes(missing_at: str) 
         service.return_value.set_status.return_value = MatchDecisionOutcome(
             "accepted", 0
         )
-        with pytest.raises(typer.Exit) as refused:
-            run_review("matches", 1, replace(get_terminal_policy(), interactive=True))
-    assert refused.value.exit_code == 1
+        run_review("matches", 1, replace(get_terminal_policy(), interactive=True))
+    output = capsys.readouterr().out
+    assert "complete" in output
+    assert re.search(
+        rf"Items shown:?\s+{0 if missing_at == 'initial' else 1}\b", output
+    )
+    assert re.search(r"Decisions saved:?\s+0\b", output)
     service.return_value.set_status.assert_not_called()
     assert all(call.kwargs.get("read_only") is True for call in database.call_args_list)
 
