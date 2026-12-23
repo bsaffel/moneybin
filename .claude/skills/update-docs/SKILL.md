@@ -180,9 +180,16 @@ would notice. Common mappings:
 
 If a change has no user-visible effect, say so in the report and move on.
 
-### 2. Dispatch one subagent per affected doc file, in parallel
+### 2. Decide who writes each affected doc file
 
-Dispatch them in a single message so they run concurrently.
+Write small incremental edits yourself; the steps below that say "subagent"
+then apply to you.
+
+Use one subagent per file when several files each need substantial,
+independent work, such as from-scratch mode across multiple docs. Each
+subagent rebuilds context and reports back, so the work has to be large
+enough to repay that. Dispatch them in a single message so they run
+concurrently.
 
 Each subagent receives a self-contained prompt with:
 

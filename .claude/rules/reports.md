@@ -152,8 +152,7 @@ complete, and fails the build if the two disagree.
   enumerates every **deployed** `reports.*` view from the live DuckDB catalog
   (not the declared registry) and fails if any real column is undeclared —
   this is what makes the guard capable of catching a view nobody declared at
-  all, the exact shape of gap that let a coverage hole through undetected
-  before this branch.
+  all, a gap that once let a coverage hole through undetected.
 
 **Runner-less views (no `@report`).** None ship today —
 `DERIVED_REPORT_CLASSES` is `{}` — but the path is live. Their classes would

@@ -233,7 +233,7 @@ Both SQLMesh models and schema DDL use the same pattern: `/* description */` blo
 
 ## DuckDB vs. PostgreSQL
 
-Claude defaults to PostgreSQL syntax. Use DuckDB equivalents:
+Use DuckDB syntax, not the PostgreSQL forms:
 
 | Task | DuckDB (correct) | PostgreSQL (wrong) |
 |------|-------------------|--------------------|

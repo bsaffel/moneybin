@@ -172,7 +172,7 @@ When adding a new CLI command:
 1. Add a `--help` entry to `_HELP_COMMANDS` in `test_e2e_help.py` (if it's a new command group)
 2. Add a test to the appropriate tier file based on whether the command reads or writes
 3. If the command is a stub, add it to the `TestStubCommands` parametrize list
-4. Mutating tests must use `tmp_path` + `make_workflow_env()` for isolation — never share DB state
+4. Mutating tests must use `tmp_path` + `make_workflow_env_fast()` for isolation, or `make_workflow_env()` in the cases listed under "Performance Patterns" — never share DB state
 
 ## Best Practices
 
