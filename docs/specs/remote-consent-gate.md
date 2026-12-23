@@ -4,9 +4,6 @@
 
 draft
 
-One product choice is still open and is marked **Open** below. The rest of the
-document follows the recommended answer.
-
 ## Goal
 
 An AI app that reaches MoneyBin over a network receives no Medium- or
@@ -34,7 +31,7 @@ status and log surfaces already ship. No tool's output depends on an
 
 1. The gate applies to every call that arrives over a network transport
    (`streamable-http`, `sse`), and to any call whose transport is unknown.
-2. **Open: local apps.** Recommended: `stdio` calls are not gated. Installing
+2. `stdio` calls are not gated. Installing
    MoneyBin into a local AI app is the person's sharing decision. The docs state
    that a local app receives Medium and High data with no consent step.
 3. A network call with no authenticated caller can never satisfy the gate, so
@@ -147,7 +144,7 @@ an argument, rather than gaining a second copy.
 | Decision | Chosen | Alternative and why not |
 |---|---|---|
 | Ungranted response | Refuse | Totals: they are High data, every tool needs a second form, and free-form SQL still has to refuse |
-| Local apps | Not gated (**Open**) | Gate them too: stops every existing local setup until its owner grants consent |
+| Local apps | Not gated | Gate them too: stops every existing local setup until its owner grants consent |
 | Placement | Decorator | Per tool: one missed tool is a leak |
 | SQL tier | Every column read | Output columns: a filter can answer questions about hidden values |
 
