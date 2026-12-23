@@ -223,7 +223,6 @@ def test_explicit_source_choice_matches_core_and_preflight_ledger(
     membership.reconcile(actor="test")
     AccountSettingsRepo(db).set(
         account_id="account",
-        display_name=None,
         official_name=None,
         last_four=None,
         account_subtype=None,

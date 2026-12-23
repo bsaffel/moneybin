@@ -580,28 +580,6 @@ class TestAccountsSetBehavioralFlags:
     @pytest.mark.unit
     @patch("moneybin.cli.commands.accounts.get_database")
     @patch("moneybin.cli.commands.accounts.update_account_settings")
-    def test_set_clear_display_name(
-        self,
-        mock_svc_cls: MagicMock,
-        mock_get_db: MagicMock,
-        runner: CliRunner,
-    ) -> None:
-        mock_get_db.return_value = MagicMock()
-        mock_service = mock_svc_cls
-        mock_service.return_value = (
-            MagicMock(display_name=None),
-            [],
-        )
-        result = runner.invoke(
-            app, ["accounts", "set", "acct_a", "--clear-display-name"]
-        )
-        assert result.exit_code == 0
-        kwargs = mock_service.call_args.kwargs
-        assert kwargs["display_name"] is CLEAR
-
-    @pytest.mark.unit
-    @patch("moneybin.cli.commands.accounts.get_database")
-    @patch("moneybin.cli.commands.accounts.update_account_settings")
     def test_set_include_writes_true(
         self,
         mock_svc_cls: MagicMock,

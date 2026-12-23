@@ -434,12 +434,26 @@ class TransformService:
                 investment_match=investment_match,
             )
         result = self._apply_sqlmesh()
+        if result.applied:
+            self._name_accounts(actor)
         return ApplyResult(
             applied=result.applied,
             duration_seconds=result.duration_seconds,
             error=result.error,
             investment_match=investment_match,
         )
+
+    def _name_accounts(self, actor: str) -> None:
+        """Name accounts that still have none; a failure waits for the next apply."""
+        from moneybin.services.account_naming_service import name_unnamed_accounts
+
+        try:
+            name_unnamed_accounts(self._db, actor=actor)
+        except Exception as e:  # the transforms are already committed
+            logger.warning(
+                f"Could not name new accounts: {type(e).__name__} at "
+                f"{exception_origin(e.__cause__ or e)}"
+            )
 
     def _apply_sqlmesh(self) -> ApplyResult:
         """Apply pending SQLMesh changes.

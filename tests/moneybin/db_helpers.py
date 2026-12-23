@@ -74,6 +74,7 @@ CORE_DIM_ACCOUNTS_DDL = """\
 CREATE TABLE IF NOT EXISTS core.dim_accounts (
     account_id VARCHAR PRIMARY KEY,
     display_name VARCHAR,
+    handle VARCHAR,
     official_name VARCHAR,
     account_type VARCHAR,
     account_type_override VARCHAR,
@@ -90,7 +91,6 @@ CREATE TABLE IF NOT EXISTS core.dim_accounts (
     investment_source_type VARCHAR,
     currency_code VARCHAR,
     credit_limit DECIMAL(18, 2),
-    display_name_is_user_set BOOLEAN,
     archived BOOLEAN DEFAULT FALSE,
     include_in_net_worth BOOLEAN DEFAULT TRUE,
     archived_at DATE,
@@ -718,6 +718,16 @@ CORE_COLUMN_COMMENTS: dict[str, dict[str, str]] = {
         "institution_name": "Display name of the issuing institution",
     },
 }
+
+
+def name_account(db: Database, account_id: str, name: str) -> None:
+    """Store an account's current name, numbered when another account has it."""
+    from moneybin.extractors.account_identity import FirstName
+    from moneybin.repositories.account_names_repo import AccountNamesRepo
+
+    AccountNamesRepo(db).assign_first(
+        account_id, FirstName(name, "source_label", ask=False), actor="test"
+    )
 
 
 def seed_categories_view(db: Database) -> None:

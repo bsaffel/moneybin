@@ -27,6 +27,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from moneybin.database import Database, sqlmesh_context
+from moneybin.services.account_naming_service import name_unnamed_accounts
 
 pytestmark = pytest.mark.integration
 
@@ -290,6 +291,7 @@ def account_type_cases_template(
 
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
+    name_unnamed_accounts(db, actor="test")
     db.close()
     return db.path
 
@@ -371,16 +373,10 @@ def test_unmapped_account_type_is_null_not_guessed(
 
 
 @pytest.mark.slow
-def test_typeless_accounts_stay_distinguishable_by_last_four(
+def test_typeless_accounts_at_one_institution_get_different_names(
     account_type_cases: Database,
 ) -> None:
-    """Two typeless accounts at one institution must not share a display_name.
-
-    The COALESCE chain assumed account_type was always present: with it NULL,
-    both the type+last4 branch and the type-only branch go NULL and the chain
-    falls through to the bare institution name, so every card at one bank
-    renders identically. last_four is what distinguishes them.
-    """
+    """With no type to add, both names start from the institution alone."""
     rows = account_type_cases.execute(
         "SELECT account_id, display_name FROM core.dim_accounts "
         "WHERE account_id IN (?, ?) "
@@ -392,9 +388,9 @@ def test_typeless_accounts_stay_distinguishable_by_last_four(
     assert len(set(names)) == 2, (
         f"typeless accounts collided on display_name: {names!r}"
     )
-    assert "4242" in names[0], names[0]
-    assert "7080" in names[1], names[1]
-    # And no double space where the absent type used to be interpolated.
+    assert "4242" not in names[0], names[0]
+    assert "7080" not in names[1], names[1]
+    # And no double space where the absent type would go.
     assert all("  " not in n for n in names), names
 
 
@@ -414,7 +410,7 @@ def test_opaque_ofx_org_code_resolves_to_a_readable_institution_name(
     ).fetchone()
     assert row is not None
     assert row[0] == "Chase", f"expected the FID to resolve a name, got {row[0]!r}"
-    assert row[1] == "Chase credit card …4242", row[1]
+    assert row[1] == "Chase Credit Card", row[1]
 
 
 @pytest.mark.slow
@@ -488,22 +484,17 @@ def test_mapped_alias_without_a_finer_subtype_stays_null(
 
 
 @pytest.mark.slow
-def test_display_name_honors_a_user_subtype_override(
+def test_a_suggested_name_honors_a_user_subtype_override(
     account_type_cases: Database,
 ) -> None:
-    """display_name must render the same subtype the subtype column reports.
-
-    The output column is COALESCE(s.account_subtype, w.account_subtype), but the
-    display chain read only the pre-override merged value — so overriding the
-    subtype without also setting a display_name made the two disagree.
-    """
+    """The suggestion uses the subtype the user set, not the source's."""
     row = account_type_cases.execute(
         "SELECT account_subtype, display_name FROM core.dim_accounts WHERE account_id = ?",
         [_case_id("subtype_override")],
     ).fetchone()
     assert row is not None
     assert row[0] == "money market"
-    assert "money market" in row[1], (
+    assert "Money Market" in row[1], (
         f"display_name {row[1]!r} ignores the user's subtype override"
     )
 

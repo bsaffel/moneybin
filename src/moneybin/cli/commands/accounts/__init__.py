@@ -327,7 +327,7 @@ def accounts_set(
     display_name: str | None = typer.Option(
         None,
         "--display-name",
-        help="Custom display name override (use --clear-display-name to clear)",
+        help="Rename the account; its old name still finds it",
     ),
     default_cost_basis_method: str | None = typer.Option(
         None,
@@ -359,7 +359,6 @@ def accounts_set(
     clear_holder_category: bool = typer.Option(False, "--clear-holder-category"),
     clear_currency: bool = typer.Option(False, "--clear-currency"),
     clear_credit_limit: bool = typer.Option(False, "--clear-credit-limit"),
-    clear_display_name: bool = typer.Option(False, "--clear-display-name"),
     clear_default_cost_basis_method: bool = typer.Option(
         False, "--clear-default-cost-basis-method"
     ),
@@ -406,7 +405,7 @@ def accounts_set(
     _add("account_type", account_type, clear_type)
     _add("holder_category", holder_category, clear_holder_category)
     _add("currency_code", currency, clear_currency)
-    _add("display_name", display_name, clear_display_name)
+    _add("display_name", display_name, False)
     _add(
         "default_cost_basis_method",
         default_cost_basis_method,

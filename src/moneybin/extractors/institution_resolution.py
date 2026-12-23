@@ -172,6 +172,25 @@ def slug_for_institution_name(name: str | None) -> str | None:
     return _alias_to_slug().get(_institution_alias(name))
 
 
+@lru_cache(maxsize=1)
+def _slug_to_display_name() -> dict[str, str]:
+    raw = resources.files("moneybin").joinpath(_REGISTRY_RESOURCE).read_text()
+    return {
+        row["slug"]: row["display_name"]
+        for row in csv.DictReader(io.StringIO(raw))
+        if row["slug"] and row["display_name"]
+    }
+
+
+def institution_display_name(name: str | None) -> str | None:
+    """How an institution writes its own name, given any spelling of it or its slug.
+
+    An unregistered name comes back as it is.
+    """
+    slug = slug_for_institution_name(name)
+    return _slug_to_display_name().get(slug, name) if slug else name
+
+
 def resolve_institution(
     parsed_ofx: Any,
     *,
