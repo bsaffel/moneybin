@@ -126,7 +126,7 @@ contract. Update this table when a listed spec's status changes.
 
 | Spec | Type | Status | Summary |
 |---|---|---|---|
-| [Overview](sync-overview.md) | Umbrella | in-progress | Provider-agnostic sync framework: interaction model, SyncClient, CLI/MCP surface, and provider contract. Phase 1 shipped via `sync-plaid.md`; ADR-017 governs custody and recovery principles, while the older Phases 3-4 encryption sketches remain historical. Supersedes archived `sync-client-integration` spec. |
+| [Overview](sync-overview.md) | Umbrella | in-progress | Provider-agnostic sync framework: interaction model, SyncClient, CLI/MCP surface, and provider contract. Phase 1 shipped via `sync-plaid.md`; Phase 2 desktop-session scheduling is implemented in this PR, with native lifecycle acceptance pending (MB-291). ADR-017 governs custody and recovery principles, while the older Phases 3-4 encryption sketches remain historical. Supersedes archived `sync-client-integration` spec. |
 | [Client-owned sync encryption](sync-client-encryption.md) | Feature | in-progress | Encrypted delivery contracts and synthetic fixtures under ADR-017. Client import and cutover remain pending. |
 | [SimpleFIN Provider](sync-simplefin.md) | Feature | in-progress | M1G.5: mediated cash/credit sync through moneybin-sync, pinned provider batches, durable acknowledgement, stable native identity, account review, and visible partial/history coverage; deployment and non-author live acceptance remain open. |
 | [Plaid Provider](sync-plaid.md) | Feature | implemented | Canonical Plaid Transactions record: moneybin-sync Link-session API, raw schemas, staging views, core integration, and error codes. Reconciles the superseded 2026-05-13 design record. M1G Phase 1 shipped. |
