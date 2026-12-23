@@ -331,7 +331,7 @@ Accept or reject one security-link proposal.
 
 ### import_confirm
 
-Atomically consume an unchanged preview and import its file. Sign changes require human approval. Omit both approval fields for a native prompt. Without form support, show approval_request to the person. Only on explicit approval repeat the same call with confirmation_token and the matching approved_sign_convention. Never decide for them. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; name a new account with new_account, pick an existing one with account (name, handle or id), or answer any number with account_bindings={ref: account or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name an account it mints.
+Atomically consume an unchanged preview and import its file. Sign changes require human approval. Omit both approval fields for a native prompt. Without form support, show approval_request to the person. Only on explicit approval repeat the same call with confirmation_token and the matching approved_sign_convention. Never decide for them. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; name a new account with new_account, pick an existing one with account (name, handle or id), or answer any number with account_bindings={ref: account or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name a new account; offer the person its suggested_name.
 
 Access: write, not idempotent. Sensitivity: up to `critical`.
 
@@ -349,7 +349,7 @@ Access: write, not idempotent. Sensitivity: up to `critical`.
 
 ### import_files
 
-Import one or more files. When a file's account identity is unresolved it imports nothing and returns account proposals whose source_account_key is masked; answer with account_bindings={ref: account or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). A completed import runs the refresh cascade, whose match step can reverse a transfer the user already accepted: `transfers_retired` counts those, and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.
+Import one or more files. When a file's account identity is unresolved it imports nothing and returns account proposals whose source_account_key is masked; answer with account_bindings={ref: account or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account), and name a new one with account_metadata={ref: {"account_name": ...}}. A completed import runs the refresh cascade, whose match step can reverse a transfer the user already accepted: `transfers_retired` counts those, and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.
 
 Access: write, not idempotent. Sensitivity: at least `critical`.
 
@@ -359,6 +359,7 @@ Access: write, not idempotent. Sensitivity: at least `critical`.
 | `refresh` | boolean | `true` |  |
 | `force` | boolean | `false` |  |
 | `account_bindings` | object of string |  |  |
+| `account_metadata` | object of object of string |  |  |
 | `confirmation_token` | string |  |  |
 
 ### import_inbox_sync
@@ -551,13 +552,13 @@ Access: read-only, idempotent. Sensitivity: up to `critical`.
 
 ### reviews
 
-Return exact review counts or one normalized pending/history queue with deterministic cursor pagination. kind='rule_conflicts' holds categorization rules refused because an active rule already matches the same transactions under a different category; each row names the rule deciding today and the category the refused rule wanted. kind='source_categories' holds category terms imported files carry: pending terms have no mapping yet, history holds mapped and ignored terms; resolve either with taxonomy_set kind='source_category'.
+Return exact review counts or one normalized pending/history queue with deterministic cursor pagination. kind='rule_conflicts' holds categorization rules refused because an active rule already matches the same transactions under a different category; each row names the rule deciding today and the category the refused rule wanted. kind='source_categories' holds category terms imported files carry: pending terms have no mapping yet, history holds mapped and ignored terms; resolve either with taxonomy_set kind='source_category'. kind='account_names' holds accounts MoneyBin named itself; settle one with accounts_set account_name, new or unchanged.
 
 Access: read-only, idempotent. Sensitivity: up to `critical`.
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
-| `kind` | one of `summary`, `categorization`, `auto_rules`, `matches`, `investment_matches`, `rule_conflicts`, `account_links`, `merchant_links`, `security_links`, `source_categories` | `summary` |  |
+| `kind` | one of `summary`, `categorization`, `auto_rules`, `matches`, `investment_matches`, `rule_conflicts`, `account_links`, `merchant_links`, `security_links`, `source_categories`, `account_names` | `summary` |  |
 | `status` | one of `pending`, `history` | `pending` |  |
 | `limit` | integer | `100` | ≥ 1 |
 | `cursor` | string |  |  |

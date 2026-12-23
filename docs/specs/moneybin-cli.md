@@ -142,7 +142,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |     [--new-account NAME]       Optional; omitting all account identifiers elicits account_confirmation (resolve via --account-binding/--new-account/--account)
 |   |     [--account ACCOUNT]        Existing account: name, handle or id
 |   |     [--account-binding REF=ACCOUNT|new]  Ratify an account_confirmation (repeatable); REF is the proposal_ref (@0) or its source_account_key
-|   |     [--account-meta K:field=value]  Metadata for a 'new' account (repeatable)
+|   |     [--account-meta K:field=value]  Metadata for a 'new' account (repeatable); account_name settles its name
 |   |     [--output text|json]       JSON emits the standard ResponseEnvelope
 |   +-- history                    -- Show recent import batches
 |   +-- preview                    -- Inspect a file without writing: tabular -> format
@@ -212,7 +212,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |         [--output json] [-q]
 |
 +-- review                         -- What needs my attention? Pending counts across all review queues.
-|     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links]   Default all
+|     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links|account-names]   Default all
 |     [--status]                        Counts — the default; the flag states it explicitly
 |     [--interactive]                   Review pending items with explicit decisions, skip, or quit
 |     [--confirm <id>]                  Non-interactive: confirm one review item by ID
@@ -222,9 +222,10 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |     [--limit N]                       Cap items per session (applies to --interactive)
 |     [--output text|json] [-q]
 |   Aggregates matches_pending + investment_matches_pending + categorize_pending +
-|   account_links_pending + merchant_links_pending + security_links_pending in one sweep.
+|   account_links_pending + merchant_links_pending + security_links_pending +
+|   account_names_pending in one sweep.
 |   The shipped interactive loop covers matches, categorize, account-links,
-|   merchant-links, and security-links only. Investment-match decisions and
+|   merchant-links, security-links, and account-names only. Investment-match decisions and
 |   --field-choice in this target-state tree remain planned.
 |   Shipped noninteractive review accepts --reject for matches or categorize;
 |   categorization assignments use transactions categorize commit. Pending
@@ -236,6 +237,8 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   `accounts links pending`, `merchants links pending`, `investments securities links pending`,
 |   `investments matches pending`, `transactions matches pending`, or
 |   `transactions categorize pending` for queue contents.
+|   `--type account-names` lists the accounts to name; `accounts set <account>
+|   --account-name <name>` settles one without a prompt (the current name keeps it).
 |   At most one explicit primary action among `--status`, `--interactive`, `--confirm`,
 |   `--reject`, and `--confirm-all` may be supplied; passing two is a usage error (exit 2),
 |   while omitting all of them selects the default status/counts read. `--field-choice` is a
@@ -387,8 +390,8 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- create                     -- Create a manual transaction
 |   +-- audit                      -- Audit one transaction's curation history (notes, tags, splits)
 |   +-- review                     -- DEPRECATED: use `moneybin review` (removed after one minor release)
-|   |                                  Unified review queue (matches + investment-matches + categorize + account-links + merchant-links + security-links)
-|   |     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links]   Default all
+|   |                                  Unified review queue (matches + investment-matches + categorize + account-links + merchant-links + security-links + account-names)
+|   |     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links|account-names]   Default all
 |   |     [--status]                        Counts — the default; the flag states it explicitly
 |   |     [--interactive]                   Review pending items with explicit decisions, skip, or quit
 |   |     [--confirm <id>]                  Non-interactive: confirm one review item by ID

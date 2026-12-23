@@ -3569,14 +3569,18 @@ async def test_import_confirm_coarse_answers_the_pdf_account_gate(
     [masked_key] = [p["source_account_key"] for p in gated.data.account_proposals]
     assert masked_key.startswith("****")
     assert [p["proposal_ref"] for p in gated.data.account_proposals] == ["@0"]
+    [suggested] = [p["suggested_name"] for p in gated.data.account_proposals]
+    assert suggested
+    assert any("suggested_name" in a and suggested not in a for a in gated.actions)
 
     # 2. Re-approve with the answer in hand. The sign grant is bound to the
     #    canonical arguments, so adding a binding to the old token is a
     #    mismatch by design — the caller re-runs the gate with the binding
     #    supplied, and that token covers it.
     bindings = {"@0": "new"}
+    metadata = {"@0": {"account_name": "Road Trips"}}
     resign = await import_confirm_coarse(
-        preview_id=preview_id, account_bindings=bindings
+        preview_id=preview_id, account_bindings=bindings, account_metadata=metadata
     )
     assert resign.error is not None and resign.error.details is not None
     answered = await import_confirm_coarse(
@@ -3584,9 +3588,11 @@ async def test_import_confirm_coarse_answers_the_pdf_account_gate(
         confirmation_token=str(resign.error.details["confirmation_token"]),
         approved_sign_convention="negative_is_income",
         account_bindings=bindings,
+        account_metadata=metadata,
     )
     assert answered.error is None, answered.error
     assert answered.data.kind == "pdf_sign_applied"
+    assert [a["account_name"] for a in answered.data.accounts_created] == ["Road Trips"]
     # Rows, not just a clean envelope: the binding has to survive all the way
     # into the load, which is the hop that silently dropped it.
     assert answered.data.rows_loaded > 0
@@ -3635,35 +3641,22 @@ async def test_import_confirm_coarse_forwards_bindings_to_the_bridge_apply(
         preview_id=preview_id,
         bridge_response={"recipe": {"version": 1}, "rows": [{}]},
         account_bindings={"chase_1234": "new"},
+        account_metadata={"@0": {"account_name": "Road Trips"}},
     )
 
     assert confirmed.error is None, confirmed.error
     assert apply.call_args.kwargs["account_bindings"] == {"chase_1234": "new"}
+    assert apply.call_args.kwargs["account_metadata"] == {
+        "@0": {"account_name": "Road Trips"}
+    }
 
 
-@pytest.mark.parametrize(
-    "signal",
-    [
-        {"new_account": "Checking"},
-        {"account_metadata": {"stmt-key": {"institution": "Chase"}}},
-    ],
-    ids=["new_account", "account_metadata"],
-)
-async def test_import_confirm_coarse_rejects_every_tabular_account_signal_for_pdf(
+async def test_import_confirm_coarse_rejects_new_account_for_pdf(
     mcp_db: object,
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
-    signal: dict[str, Any],
 ) -> None:
-    """A PDF preview refuses the tabular account signals no PDF path can honor.
-
-    ``new_account`` and ``account_metadata`` still bottom out in tabular-only
-    service arguments. ``account_bindings`` used to sit here too and no longer
-    does — the PDF account gate made it the answer, covered above. Each arm
-    needs its own case: a guard narrowed to the one signal under test would
-    silently drop the other, binding the statement to whichever account the
-    extractor inferred with no error.
-    """
+    """``new_account`` still bottoms out in a tabular-only service argument."""
     pdf = tmp_path / "statement.pdf"
     pdf.write_bytes(b"%PDF fixture")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -3677,7 +3670,9 @@ async def test_import_confirm_coarse_rejects_every_tabular_account_signal_for_pd
         },
     )
 
-    response = await import_confirm_coarse(preview_id=preview_id, **signal)
+    response = await import_confirm_coarse(
+        preview_id=preview_id, new_account="Checking"
+    )
 
     assert response.error is not None
     assert response.error.code == "import_account_signal_unsupported"
@@ -5128,11 +5123,16 @@ class TestImportFilesConfirmationRequired:
             return_value=mock_service,
         ):
             await import_files_coarse(
-                paths=[str(csv_file)], account_bindings={"checking": "new"}
+                paths=[str(csv_file)],
+                account_bindings={"checking": "new"},
+                account_metadata={"checking": {"account_name": "Road Trips"}},
             )
 
         assert mock_service.import_file.call_args.kwargs["account_bindings"] == {
             "checking": "new"
+        }
+        assert mock_service.import_file.call_args.kwargs["account_metadata"] == {
+            "checking": {"account_name": "Road Trips"}
         }
 
     async def test_import_files_coarse_names_the_account_it_created(

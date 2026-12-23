@@ -17,6 +17,7 @@ from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.account_identity import SourceAccount
 from moneybin.repositories.account_names_repo import AccountNamesRepo
+from moneybin.services.account_resolution_types import AccountProposalDict
 from moneybin.services.import_confirmation import ImportConfirmationRequiredError
 from moneybin.services.import_service import (
     CallerKeyRefusalError,
@@ -237,6 +238,144 @@ def test_account_metadata_takes_the_ref_the_confirmation_showed(
     )
 
     assert [a.account_name for a in result.accounts_created] == ["Joint Checking"]
+
+
+def _name_reviews(db: Database) -> list[tuple[Any, ...]]:
+    return db.execute(
+        "SELECT account_id, status FROM app.account_name_reviews"
+    ).fetchall()
+
+
+def _gate(db: Database, path: Path, **kwargs: Any) -> list[AccountProposalDict]:
+    with pytest.raises(ImportConfirmationRequiredError) as exc:
+        ImportService(db).import_file(path, refresh=False, confirm=True, **kwargs)
+    return exc.value.outcome.account_proposals
+
+
+@pytest.mark.parametrize(
+    ("make_file", "seed"),
+    [("ofx", _seed_ofx_twin), ("pdf", None), ("csv", None)],
+    ids=["ofx", "pdf", "csv"],
+)
+@pytest.mark.parametrize("typed", [None, "Road Trips"], ids=["accepted", "changed"])
+def test_a_name_confirmed_with_the_account_is_settled(
+    db: Database,
+    tmp_path: Path,
+    make_file: str,
+    seed: Callable[[Database], None] | None,
+    typed: str | None,
+) -> None:
+    """Accepting the suggestion or changing it asks nothing later."""
+    if make_file == "ofx":
+        path = _MINIMAL_OFX
+    elif make_file == "pdf":
+        path, seed = _pdf_fixture(tmp_path), _seed_pdf_twin
+    else:
+        path = tmp_path / "txns.csv"
+        path.write_text("Date,Description,Amount\n2024-01-15,Coffee,-4.50\n")
+    if seed is not None:
+        seed(db)
+
+    [proposal] = _gate(db, path)
+    assert proposal["suggested_name"]
+    name = typed or proposal["suggested_name"]
+    result = ImportService(db).import_file(
+        path,
+        refresh=False,
+        confirm=True,
+        account_bindings={"@0": "new"},
+        account_metadata={"@0": {"account_name": name, "account_subtype": "checking"}},
+    )
+
+    [created] = result.accounts_created
+    assert created.account_name == name
+    assert _name_reviews(db) == []
+    assert db.execute(
+        "SELECT account_subtype FROM app.account_settings WHERE account_id = ?",
+        [created.account_id],
+    ).fetchall() == [("checking",)]
+
+
+def test_a_new_account_answered_without_a_name_is_asked_about_later(
+    db: Database,
+) -> None:
+    """The suggestion is what the account is called when nobody confirms a name."""
+    _seed_ofx_twin(db)
+    [proposal] = _gate(db, _MINIMAL_OFX)
+    result = ImportService(db).import_file(
+        _MINIMAL_OFX, refresh=False, confirm=True, account_bindings={"@0": "new"}
+    )
+
+    [created] = result.accounts_created
+    assert created.account_name == proposal["suggested_name"]
+    assert _name_reviews(db) == [(created.account_id, "pending")]
+
+
+def test_suggested_names_are_free_and_distinct_within_a_file(
+    db: Database, tmp_path: Path
+) -> None:
+    """Accepting every suggestion as shown must work."""
+    _seed_both_multi_bank_twins(db)
+    ofx = _multi_account_ofx(tmp_path)
+    # Same type, so both accounts would be suggested the same name.
+    ofx.write_text(ofx.read_text().replace("<ACCTTYPE>SAVINGS", "<ACCTTYPE>CHECKING"))
+    first = _gate(db, ofx)
+    names = [p["suggested_name"] for p in first]
+    assert names[1] == f"{names[0]} 2"
+
+    name_account(db, "acct_first01", names[0])
+    names = [p["suggested_name"] for p in _gate(db, ofx)]
+    assert len(set(names)) == 2
+    assert first[0]["suggested_name"] not in names
+
+    result = ImportService(db).import_file(
+        ofx,
+        refresh=False,
+        confirm=True,
+        account_bindings={"@0": "new", "@1": "new"},
+        account_metadata={
+            f"@{i}": {"account_name": name} for i, name in enumerate(names)
+        },
+    )
+    assert sorted(a.account_name for a in result.accounts_created) == sorted(names)
+    assert _name_reviews(db) == []
+
+
+def test_a_typed_name_wins_over_a_siblings_written_one(
+    db: Database, tmp_path: Path
+) -> None:
+    """The name a person typed is stored even when an earlier account wants it."""
+    _seed_both_multi_bank_twins(db)
+    ofx = _multi_account_ofx(tmp_path)
+    wanted = _gate(db, ofx)[0]["suggested_name"]
+
+    result = ImportService(db).import_file(
+        ofx,
+        refresh=False,
+        confirm=True,
+        account_bindings={"@0": "new", "@1": "new"},
+        account_metadata={"@1": {"account_name": wanted}},
+    )
+    names = [a.account_name for a in result.accounts_created]
+    assert sorted(names) == [wanted, f"{wanted} 2"]
+    assert len(_name_reviews(db)) == 1
+
+
+@pytest.mark.parametrize("make_file", ["ofx", "pdf"])
+def test_metadata_for_no_account_in_the_file_is_refused(
+    db: Database, tmp_path: Path, make_file: str
+) -> None:
+    """A mistyped ref must not load the file under a name nobody chose."""
+    create_core_tables(db)
+    path = _MINIMAL_OFX if make_file == "ofx" else _pdf_fixture(tmp_path)
+    with pytest.raises(UserError, match="account_metadata references unknown"):
+        ImportService(db).import_file(
+            path,
+            refresh=False,
+            confirm=True,
+            account_metadata={"@7": {"account_name": "Road Trips"}},
+        )
+    assert db.execute("SELECT COUNT(*) FROM app.account_links").fetchone() == (0,)
 
 
 def test_agent_import_gates_on_weak_account_candidate(
@@ -1363,14 +1502,14 @@ def test_rekey_bare_proposals_repoints_to_moved_path(tmp_path: Path) -> None:
             is_new=True,
             candidates=(),
             adopted_via=None,
-        ).to_dict(proposal_ref="@0"),
+        ).to_dict(proposal_ref="@0", suggested_name="Example Checking"),
         AccountProposal(
             source_account_key="wf-checking",  # a real data-derived key
             proposed_account_id=None,
             is_new=True,
             candidates=(),
             adopted_via=None,
-        ).to_dict(proposal_ref="@1"),
+        ).to_dict(proposal_ref="@1", suggested_name="Example Checking"),
     ]
     rekey_bare_proposals_for_path(proposals, moved)
 
@@ -2068,9 +2207,7 @@ def test_a_reimport_reports_no_new_account(db: Database) -> None:
 _UNHONORED_SIGNALS = [
     ("ofx", _minimal_ofx, {"account": "acct_existing1"}),
     ("ofx", _minimal_ofx, {"new_account": "Checking"}),
-    ("ofx", _minimal_ofx, {"account_metadata": {"k": {"account_name": "X"}}}),
     ("pdf", _pdf_fixture, {"new_account": "Checking"}),
-    ("pdf", _pdf_fixture, {"account_metadata": {"k": {"account_name": "X"}}}),
 ]
 
 

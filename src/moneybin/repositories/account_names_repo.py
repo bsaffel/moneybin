@@ -9,7 +9,7 @@ See ``docs/specs/account-names.md``.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple
 
 from moneybin import error_codes
@@ -169,11 +169,27 @@ class AccountNamesRepo(BaseRepo):
         ).fetchone()
         return row is not None
 
-    def _free_name(self, base: str, account_id: str) -> str:
+    def _free_name(
+        self, base: str, account_id: str, *, reserved: Collection[str] = ()
+    ) -> str:
         name, number = base, 1
-        while self._taken(account_handle(name), account_id):
+        while account_handle(name) in reserved or self._taken(
+            account_handle(name), account_id
+        ):
             number += 1
             name = numbered_name(base, number)
+        return name
+
+    def suggest(self, first: FirstName, *, reserved: set[str]) -> str:
+        """The name an account not yet created would get; writes nothing.
+
+        ``reserved`` holds the handles already suggested for the same file, and
+        gains this one.
+        """
+        name = first.name
+        if first.origin != "confirmed":
+            name = self._free_name(name, "", reserved=reserved)
+        reserved.add(account_handle(name))
         return name
 
     def validate(self, name: str, *, account_id: str = "") -> str:

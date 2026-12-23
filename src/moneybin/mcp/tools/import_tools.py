@@ -197,23 +197,27 @@ def _validate_file_path(file_path: str) -> Path:
 def _reject_unsupported_pdf_account_signals(
     *,
     new_account: str | None,
-    account_metadata: dict[str, dict[str, str]] | None,
 ) -> None:
     """Refuse account-selection signals the PDF channel cannot honor.
 
     Delegates to the service's channel table, which is the same one
     ``import_file`` enforces, so this surface and that one cannot disagree about
     what a PDF accepts. The check lives here as well because the bridge branch
-    never forwards these two arguments to a service call at all — there is no
+    never forwards this argument to a service call at all — there is no
     later point at which the service could see them.
     """
     from moneybin.services.import_service import (
         reject_unhonored_account_signals,
     )
 
-    reject_unhonored_account_signals(
-        "pdf", new_account=new_account, account_metadata=account_metadata
-    )
+    reject_unhonored_account_signals("pdf", new_account=new_account)
+
+
+# Points at the field, never quotes the name: actions[] ships unclassified.
+_NAME_NEW_ACCOUNT_HINT = (
+    "For 'new', show the person that entry's suggested_name and pass the name "
+    "they want as account_metadata={'@0': {'account_name': ...}}."
+)
 
 
 def _bridge_confirm_action(*, payload_ref: str) -> str:
@@ -380,6 +384,7 @@ def import_files(
     refresh: bool = True,
     force: bool = False,
     account_bindings: dict[str, str] | None = None,
+    account_metadata: dict[str, dict[str, str]] | None = None,
 ) -> ResponseEnvelope[ImportFilesPayload]:
     """Import one or more financial data files into MoneyBin.
 
@@ -412,6 +417,11 @@ def import_files(
             mapping is already settled and which therefore stopped only on the
             account gate. Use import_confirm when the same file also needs a
             column mapping ratified.
+        account_metadata: Name and settings for accounts this file creates,
+            keyed like account_bindings: {"@0": {"account_name": "..."}}. A
+            name given here is settled; without one the account takes the
+            proposal's suggested_name and is asked about later. Single-path
+            only.
 
     Returns:
         Envelope with data containing imported/failed/total counts,
@@ -446,10 +456,10 @@ def import_files(
     # path can't route bindings per-file. Refuse rather than drop them: an agent
     # whose answer is silently ignored gets the same account_confirmation back
     # and loops.
-    if account_bindings and len(validated) != 1:
+    if (account_bindings or account_metadata) and len(validated) != 1:
         raise UserError(
-            "account_bindings answers one file's account confirmation; call "
-            "import_files with a single path.",
+            "account_bindings and account_metadata answer one file's account "
+            "confirmation; call import_files with a single path.",
             code=error_codes.INFRA_INVALID_INPUT,
         )
 
@@ -482,6 +492,7 @@ def import_files(
                     force=force,
                     actor_kind="agent",
                     account_bindings=account_bindings,
+                    account_metadata=account_metadata,
                 )
                 loaded_import_id = one.import_id
                 # Gate rationale: see ImportResult.needs_refresh.
@@ -2137,6 +2148,7 @@ def _run_import_confirm_attempt(
                         save_format=save_format,
                         account=account,
                         account_bindings=account_bindings,
+                        account_metadata=account_metadata,
                         actor_kind="agent",
                         confirm=confirm_sign,
                         refresh=False,
@@ -2152,6 +2164,7 @@ def _run_import_confirm_attempt(
                         save_format=save_format,
                         account=account,
                         account_bindings=account_bindings,
+                        account_metadata=account_metadata,
                         source_bytes=source_bytes,
                         in_outer_txn=True,
                         emit_metrics=False,
@@ -2345,7 +2358,7 @@ def _import_confirm_coarse_confirmation_actions(
             "data.account_proposals[] describes them with identifiers masked. "
             "Key each binding by that entry's proposal_ref and give an existing "
             "account (name, handle or id) or the literal 'new' — e.g. account_bindings={'@0': "
-            "'new'}."
+            "'new'}. " + _NAME_NEW_ACCOUNT_HINT
         )
         if outcome.channel == "tabular":
             # Only tabular honors it. `_reject_unsupported_pdf_account_signals`
@@ -2461,10 +2474,7 @@ async def import_confirm_coarse(
         )
     pdf_sign = channel == "pdf" and snapshot_data.get("reason") == "sign_convention"
     if channel == "pdf":
-        _reject_unsupported_pdf_account_signals(
-            new_account=new_account,
-            account_metadata=account_metadata,
-        )
+        _reject_unsupported_pdf_account_signals(new_account=new_account)
         if pdf_sign:
             if bridge_response is not None:
                 raise UserError(
@@ -2829,6 +2839,7 @@ async def import_files_coarse(
     refresh: bool = True,
     force: bool = False,
     account_bindings: dict[str, str] | None = None,
+    account_metadata: dict[str, dict[str, str]] | None = None,
     confirmation_token: str | None = None,
 ) -> ResponseEnvelope[ImportFilesPayload]:
     """Import files while keeping actions inside the staged-import cohort."""
@@ -2845,6 +2856,7 @@ async def import_files_coarse(
         refresh=refresh,
         force=force,
         account_bindings=account_bindings,
+        account_metadata=account_metadata,
     )
     response, disclosure_actions = await _with_disclosure_consent(
         response,
@@ -2891,7 +2903,7 @@ async def import_files_coarse(
                     "per call. Key each binding by a proposal_ref from "
                     "data.files[].confirmation_payload.account_proposals[] "
                     f"({refs or 'none'}) and give an existing account (name, handle or "
-                    "id) or the literal 'new'."
+                    f"id) or the literal 'new'. {_NAME_NEW_ACCOUNT_HINT}"
                 )
             else:
                 actions.append(
@@ -3021,7 +3033,8 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
             "unresolved it imports nothing and returns account proposals whose "
             "source_account_key is masked; answer with account_bindings="
             '{ref: account or "new"}, where ref is a proposal\'s '
-            "proposal_ref (@0 is the file's first source account). A completed "
+            "proposal_ref (@0 is the file's first source account), and name a "
+            'new one with account_metadata={ref: {"account_name": ...}}. A completed '
             "import runs the refresh cascade, whose match step can reverse a "
             "transfer the user already accepted: `transfers_retired` counts "
             "those, and system_audit_undo(operation_id=...) restores them. "
@@ -3063,7 +3076,8 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
             "(name, handle or id), or answer any number with "
             'account_bindings={ref: account or "new"}, where ref is a '
             "proposal's proposal_ref (@0 is the file's first source account). "
-            "account_metadata takes the same refs to name an account it mints.",
+            "account_metadata takes the same refs to name a new account; offer "
+            "the person its suggested_name.",
         ),
         (
             import_status_coarse,

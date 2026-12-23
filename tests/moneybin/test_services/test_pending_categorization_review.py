@@ -22,6 +22,7 @@ from moneybin.repositories.categorization_decisions_repo import (
 )
 from moneybin.repositories.transaction_categories_repo import TransactionCategoriesRepo
 from moneybin.services.account_links_service import AccountLinksService
+from moneybin.services.account_name_reviews_service import AccountNameReviewsService
 from moneybin.services.categorization import CategorizationService
 from moneybin.services.investment_matching_service import InvestmentMatchingService
 from moneybin.services.matching_service import MatchingService
@@ -90,6 +91,7 @@ def test_status_counts_pending_attempts_instead_of_rejected_inventory(
         MerchantLinksService(db),
         SecurityLinksService(db),
         InvestmentMatchingService(db),
+        AccountNameReviewsService(db),
     ).status()
     assert service.count_uncategorized() == 2
     assert status.categorize_pending == 1

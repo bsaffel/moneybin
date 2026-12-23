@@ -170,7 +170,9 @@ _CANONICAL_CARRYING_WEIGHT_BYTES = {
     # Plus 220 for the source_categories queue: one more `kind` enum member and
     # the sentence routing its terms to taxonomy_set, without which an agent
     # cannot tell that queue resolves through a write tool, not a decide tool.
-    "reviews": (1_207, 8_698),
+    # Plus 136 for the account_names queue, which also resolves through a write
+    # tool rather than a decide tool.
+    "reviews": (1_343, 8_698),
     "taxonomy": (689, 622),
     "import_status": (667, 1_239),
     "gsheet": (459, 1_018),

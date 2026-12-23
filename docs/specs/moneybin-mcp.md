@@ -89,12 +89,12 @@ safety family without duplicating FastMCP's drifting JSON schema.
 | `transactions_categorize_run` | `methods`, `operation` | Run categorization engines | Audited workflow / at least low |
 | `transactions_categorize_rules` | `view` | Current categorization rules | Read / at least high |
 | `transactions_categorize_rules_set` | `confirmation_token`, `rules` | Rule target state; fails the whole batch with `taxonomy_rule_conflict` when a target claims an active rule's matcher under a different category | Confirmed write / at least low |
-| `reviews` | `cursor`, `kind`, `limit`, `status` | Pending/history queues, including current blast-radius evidence for pending `kind='auto_rules'` rows, both sides of each `kind='rule_conflicts'` row, and `kind='source_categories'` (unmapped imported category terms pending; mapped and ignored terms in history) | Read / dynamic / up to critical / queue-derived |
+| `reviews` | `cursor`, `kind`, `limit`, `status` | Pending/history queues, including current blast-radius evidence for pending `kind='auto_rules'` rows, both sides of each `kind='rule_conflicts'` row, and `kind='source_categories'` (unmapped imported category terms pending; mapped and ignored terms in history), and `kind='account_names'` (accounts whose name MoneyBin wrote, held back while a merge is undecided; `accounts_set` with a new or the current `account_name` settles one) | Read / dynamic / up to critical / queue-derived |
 | `reviews_decide` | `decisions` | Resolve ordinary, investment-match, auto-rule, or rule-conflict review items; investment rejections require human Elicitation and accepts remain unavailable; `kind='auto_rule'` carries proposal-scoped `allow_broad` (an accept refused by the broad or short-pattern guard stays `pending`, `changed: false`, with a result `reason` naming the guard; a batch that applied nothing returns `status: "error"` with code `mutation_constraint_violation` and `details.refused_broad` / `refused_unselective`, still carrying `data.results[]`, while a partial batch stays `ok`), `kind='rule_conflict'` takes `replace` / `reprioritize` / `cancel` | Confirmed write / at least high |
 | `identity_links_decide` | `confirmation_token`, `decisions` | Resolve identity links | Confirmed write / at least medium (prompt-disclosed) |
 | `taxonomy` | `cursor`, `include_inactive`, `limit`, `query`, `view` | Read taxonomy projections | Read / dynamic / up to medium / view-derived |
 | `taxonomy_set` | `confirmation_token`, `items` | Taxonomy target state: `category`, `merchant`, and `source_category` items; a `source_category` item maps an imported term to a category (by id, or by name including one the same batch creates), ignores it, or removes its mapping, and its result reports `categorized` / `recategorized` | Audited write / at least low |
-| `import_files` | `account_bindings`, `confirmation_token`, `force`, `paths`, `refresh` | Import files | Audited workflow / at least critical / file-derived |
+| `import_files` | `account_bindings`, `account_metadata`, `confirmation_token`, `force`, `paths`, `refresh` | Import files | Audited workflow / at least critical / file-derived |
 | `import_preview` | `confirmation_token`, `file_path`, `mapping`, `omit_fields` | Stage and inspect an import proposal | Staged write (`readOnlyHint=false`, `idempotentHint=false`) / dynamic / up to critical / file-derived |
 | `import_confirm` | `account`, `account_bindings`, `account_metadata`, `approved_sign_convention`, `bridge_response`, `confirmation_token`, `new_account`, `preview_id`, `save_format` | Ratify an import proposal | Confirmed write / dynamic / up to critical / preview-derived |
 | `import_status` | `cursor`, `import_id`, `limit`, `sections` | Import lifecycle status | Read / dynamic / up to medium / import-derived |
@@ -264,6 +264,10 @@ recovery, and confirmation contracts.
   and a merge re-keys a whole account's transaction history, the case
   `design-principles.md` places at the top of the confirmation bar. Merchant-
   and security-link accepts keep the token path: neither re-keys a transaction.
+- An account confirmation carries a `suggested_name` for each account the file
+  could create. `account_metadata={"@0": {"account_name": ...}}` with the binding
+  `new` settles the name; without it the account is named as usual, and joins
+  `reviews(kind='account_names')` when MoneyBin had to make the name up.
 - `import_confirm` requires human approval for a proposed sign change on
   tabular files, deterministic PDFs and PDF bridge responses. When the request
   supports a native form, MoneyBin uses either server-to-client elicitation

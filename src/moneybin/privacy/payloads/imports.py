@@ -199,6 +199,8 @@ class ImportConfirmationAccountProposal(TypedDict, total=False):
     adopted_via: Annotated[str | None, DataClass.TXN_TYPE]
     requires_confirm: Annotated[bool, DataClass.TXN_TYPE]
     candidates: list[ImportConfirmationAccountCandidate]
+    # What the account is called if it is created and nobody names it.
+    suggested_name: Annotated[str, DataClass.USER_NOTE]
 
 
 class ImportConfirmationPayload(TypedDict, total=False):
