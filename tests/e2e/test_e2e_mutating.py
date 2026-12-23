@@ -1089,11 +1089,28 @@ class TestBalanceAssertions:
         assert json.loads(result.stdout)["data"]["assertions"] == []
 
     def test_balance_delete_nonexistent_is_noop(
+        self, _accounts_with_data_template: Path, tmp_path: Path
+    ) -> None:
+        """Deleting an assertion that was never made exits 0 (no-op per spec)."""
+        env = make_workflow_env_fast(
+            tmp_path, "bal-del-noop", _accounts_with_data_template
+        )
+        result = run_cli(
+            "accounts",
+            "balance",
+            "assertion-delete",
+            _resolve_account_id(env),
+            "2000-01-01",
+            env=env,
+        )
+        result.assert_success()
+
+    def test_balance_delete_for_an_unknown_account_is_refused(
         self, _mutating_profile_template: Path, tmp_path: Path
     ) -> None:
-        """Balance delete for a nonexistent row exits 0 (silent no-op per spec)."""
+        """A mistyped account is an error, not a delete that found nothing."""
         env = make_workflow_env_fast(
-            tmp_path, "bal-del-noop", _mutating_profile_template
+            tmp_path, "bal-del-unknown", _mutating_profile_template
         )
         result = run_cli(
             "accounts",
@@ -1103,7 +1120,8 @@ class TestBalanceAssertions:
             "2000-01-01",
             env=env,
         )
-        result.assert_success()
+        assert result.exit_code == 1, result.output
+        assert "No account matches" in result.stderr
 
     def test_balance_list_empty_is_success(
         self, _mutating_profile_template: Path, tmp_path: Path

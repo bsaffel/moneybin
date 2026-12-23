@@ -294,6 +294,11 @@ class AccountSettings:
     currency_code_changed_at: datetime | None = None
     default_cost_basis_method_changed_at: datetime | None = None
 
+    @property
+    def handle(self) -> str | None:
+        """The typeable form of the account's name."""
+        return account_handle(self.account_name) if self.account_name else None
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a plain dict for JSON / envelope transport."""
         return {

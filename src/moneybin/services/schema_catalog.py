@@ -345,7 +345,7 @@ EXAMPLES: dict[str, list[Example]] = {
         Example(
             question="User-customized account settings (display names, subtypes, etc.)",
             sql="""
-                SELECT account_id, account_name, account_subtype, holder_category,
+                SELECT account_id, display_name, account_subtype, holder_category,
                        archived, include_in_net_worth
                 FROM app.account_settings
                 ORDER BY account_id

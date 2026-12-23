@@ -52,7 +52,7 @@ def _card_statement_pdf(tmp_path: Path) -> Path:
 
 
 _CHANNELS: list[tuple[str, Callable[[Path], Path], dict[str, Any]]] = [
-    ("tabular", _standard_csv, {"account_name": "WF Checking"}),
+    ("tabular", _standard_csv, {"new_account": "WF Checking"}),
     ("ofx", _minimal_ofx, {}),
     ("pdf", _card_statement_pdf, {}),
 ]

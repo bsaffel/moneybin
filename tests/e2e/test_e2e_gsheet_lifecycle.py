@@ -183,8 +183,6 @@ def test_gsheet_full_lifecycle(
                 _SHEET_URL,
                 "--adapter",
                 "transactions",
-                "--new-account",
-                "Checking",
                 "--account",
                 "acct_checking",
                 "--yes",

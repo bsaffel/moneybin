@@ -58,7 +58,7 @@ def test_manual_entry_dedup() -> None:
         TransactionService(db).create_manual_batch(
             [
                 {
-                    "account_id": "curation-checking",
+                    "account": "curation-checking",
                     "transaction_date": "2024-06-15",
                     "amount": Decimal("-4.50"),
                     "description": "COFFEE SHOP",

@@ -192,7 +192,7 @@ def test_csv_twin_gates_on_the_last4_bridge_for_every_actor(actor_kind: str) -> 
         proposal = _gated_proposal(
             svc,
             _FIXTURES / "wells_fargo_checking.csv",
-            account_name="WF Checking (...1111)",
+            new_account="WF Checking (...1111)",
             confirm=True,
             actor_kind=actor_kind,
             refresh=False,
@@ -236,7 +236,7 @@ def test_shared_last4_collision_surfaces_both_candidates_never_merges() -> None:
         proposal = _gated_proposal(
             svc,
             _FIXTURES / "wells_fargo_checking.csv",
-            account_name="WF (...1212)",
+            new_account="WF (...1212)",
             confirm=True,
             actor_kind="agent",
             refresh=False,
@@ -284,7 +284,7 @@ def test_csv_twin_matches_accepts_and_collapses_end_to_end() -> None:
         # 2) CSV twin, NO account_bindings -> the bridge fires and the import
         #    stops, naming the ofx account as its institution_last4 candidate.
         csv_kwargs = {
-            "account_name": "WF Checking (...1111)",
+            "new_account": "WF Checking (...1111)",
             "confirm": True,
             "actor_kind": "agent",
             "refresh": False,
@@ -432,7 +432,7 @@ def test_reissued_card_surfaces_a_reissue_candidate_through_real_import() -> Non
         proposal = _gated_proposal(
             svc,
             _FIXTURES / "wells_fargo_checking.csv",
-            account_name="Replacement Card (...9876)",
+            new_account="Replacement Card (...9876)",
             confirm=True,
             actor_kind="agent",
             refresh=False,
@@ -588,7 +588,7 @@ def test_accepting_a_link_rematches_without_a_second_manual_step() -> None:
         # 2) The CSV twin arrives. The gate fires and names the ofx account —
         #    asserted so that answering it below is an answer, not a shortcut.
         csv_kwargs = {
-            "account_name": "WF Checking (...1111)",
+            "new_account": "WF Checking (...1111)",
             "confirm": True,
             "actor_kind": "agent",
             "refresh": False,

@@ -68,6 +68,10 @@ def _seed_uncategorized_transactions(db: Database, count: int = 3) -> None:
             """,
             [f"txn_assist_{i:03d}", f"MERCHANT STORE {i}"],
         )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS core.dim_accounts AS "
+        "SELECT 'acct_test' AS account_id"
+    )
 
 
 def _wire_db_to_assist(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:

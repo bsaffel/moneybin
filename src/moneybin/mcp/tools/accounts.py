@@ -47,7 +47,6 @@ from moneybin.adapters.rematch_report import (
 from moneybin.config import get_settings
 from moneybin.database import get_database
 from moneybin.errors import RecoveryAction, UserError
-from moneybin.extractors.account_identity import account_handle
 from moneybin.mcp._registration import register
 from moneybin.mcp.confirmation import (
     ConfirmationBinding,
@@ -403,7 +402,6 @@ async def accounts_set(
     require_no_pending_input()
     settings, warnings, confirmation = await asyncio.to_thread(apply_settings)
     d = settings.to_dict()
-    name = settings.account_name
     payload = AccountSettingsPayload(
         account_id=str(d["account_id"]),
         account_name=d.get("account_name"),  # type: ignore[arg-type]
@@ -419,7 +417,7 @@ async def accounts_set(
         include_in_net_worth=bool(d["include_in_net_worth"]),
         archived=bool(d["archived"]),
         archived_at=d.get("archived_at"),  # type: ignore[arg-type]
-        handle=account_handle(name) if name else None,
+        handle=settings.handle,
         warnings=[w.get("message", str(w)) for w in warnings] if warnings else [],
     )
     return build_envelope(

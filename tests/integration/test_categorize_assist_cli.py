@@ -67,6 +67,12 @@ def _make_db_with_uncategorized(tmp_path: Path) -> tuple[Database, MagicMock]:
         ('txn-assist-2', 'acct_b', '2026-02-01', 'CHASE DEPOSIT', 100.00, 'csv', false)
         """
     )
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS core.dim_accounts AS
+        SELECT * FROM (VALUES ('acct_a'), ('acct_b')) AS t(account_id)
+        """
+    )
     return db, store
 
 

@@ -166,7 +166,7 @@ def _manual_transaction(db: Database) -> None:
     TransactionService(db).create_manual_batch(
         [
             {
-                "account_id": _account(db),
+                "account": _account(db),
                 "transaction_date": "2025-06-15",
                 "amount": Decimal("-12.34"),
                 "description": "Freshness manual entry",
