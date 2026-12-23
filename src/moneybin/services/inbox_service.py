@@ -737,6 +737,11 @@ class InboxService:
                 "No action needed for the balances. If you expected "
                 "transactions, export a period that has some."
             )
+        elif import_result.details.get("transactions_extracted", 0) > 0:
+            # A PDF statement read fine, and every row was already there.
+            error_code = "duplicate_file"
+            message = "Every transaction in this file was already imported."
+            suggestion = "No action needed. 'moneybin import history' lists it."
         else:
             error_code = "no_transactions_imported"
             message = "No transactions were imported from this file."

@@ -156,3 +156,21 @@ def test_balances_only_ofx_is_failed_names_what_loaded_and_refreshes(
     row = db.execute(f"SELECT COUNT(*) FROM {OFX_BALANCES.full_name}").fetchone()  # noqa: S608  # TableRef constant
     assert row is not None and row[0] > 0
     assert len(calls) == 1
+
+
+@pytest.mark.integration
+def test_a_pdf_statement_dropped_again_is_reported_as_a_duplicate(
+    db: Database, tmp_path: Path
+) -> None:
+    svc = InboxService(db=db, settings=make_inbox_settings(tmp_path))
+    svc.ensure_layout()
+    source = write_checking_statement_pdf(tmp_path)
+    shutil.copy(source, svc.inbox_dir / "checking.pdf")
+    svc.sync(year_month="2026-05", refresh=False)
+    shutil.copy(source, svc.inbox_dir / "checking.pdf")
+
+    [entry] = svc.sync(year_month="2026-05", refresh=False).failed
+
+    assert entry["error_code"] == "duplicate_file"
+    assert entry["outcome"] == "needs_help"
+    assert "already imported" in str(entry["message"])

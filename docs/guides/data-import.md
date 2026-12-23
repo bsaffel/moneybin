@@ -605,7 +605,7 @@ moneybin import inbox list                         # dry-run: show what would be
 moneybin import inbox                              # drain it
 ```
 
-The inbox lives at `~/Documents/MoneyBin/<profile>/inbox/`. Successes move to `processed/YYYY-MM/`; failures move to `failed/YYYY-MM/` with a YAML error sidecar describing what went wrong. A file that imports no transactions counts as a failure, including an OFX file that loads only accounts and balances. Each JSON entry carries `outcome`, `row_count` and `row_kind`. A per-profile lockfile at `~/Documents/MoneyBin/<profile>/.inbox.lock` (advisory `flock`) prevents concurrent drains; a crashed drain releases the lock on process exit, so the next invocation proceeds normally.
+The inbox lives at `~/Documents/MoneyBin/<profile>/inbox/`. Successes move to `processed/YYYY-MM/`; failures move to `failed/YYYY-MM/` with a YAML error sidecar describing what went wrong. A statement that adds no transactions counts as a failure, including an OFX file that loads only accounts and balances, and an OFX or PDF statement you already imported. A PDF that is not a statement is kept as tables and moves to `processed/`. Each JSON entry carries `outcome`, `row_count` and `row_kind`. A per-profile lockfile at `~/Documents/MoneyBin/<profile>/.inbox.lock` (advisory `flock`) prevents concurrent drains; a crashed drain releases the lock on process exit, so the next invocation proceeds normally.
 
 There is no built-in `--watch` mode today — cron or `launchd`/`systemd` against `moneybin import inbox` is the supported pattern.
 
