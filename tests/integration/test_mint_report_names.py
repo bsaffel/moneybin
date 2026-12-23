@@ -6,8 +6,8 @@ spelling, never written anywhere. It disagreed with
 ``core.dim_accounts.display_name`` — the name ``accounts`` returns — and, having
 no per-account discriminator, two distinct accounts collided on one string.
 
-Real refresh, real ``core.dim_accounts``: agreement between a Python-side
-derivation and a SQL-side one can only be pinned by building both.
+Real refresh, real ``core.dim_accounts``, so the stored name is read the way a
+user reads it.
 """
 
 from __future__ import annotations
@@ -101,12 +101,12 @@ def test_the_mint_report_names_the_account_the_way_dim_accounts_does(
 def test_two_accounts_of_one_type_at_one_institution_get_distinct_labels(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The label must carry a per-account discriminator, not just org + type.
+    """The name must tell the accounts apart, not just state org and type.
 
     The reported defect: two cards at one issuer each collapsed onto one string,
     so the label could not even distinguish the accounts it described.
-    Institution and account type are shared by construction; the last four is
-    what tells two siblings apart.
+    Institution and account type are shared by construction, so the second
+    account's name takes a number.
     """
     db = _build_db(tmp_path, monkeypatch)
     template = (_FIXTURES / "ofx" / "sample_minimal.ofx").read_text()
@@ -164,14 +164,14 @@ def test_the_files_own_account_label_becomes_the_stored_name(
     columns beside it, so naming the row ``Test Bank …9876`` spends the display
     on facts already on screen and discards the one that is not.
 
-    The last four stays: it is the discriminator, not the name.
+    The last four stays out of it: it changes when a card is reissued.
     """
     db = _build_db(tmp_path, monkeypatch)
     result = _import(db, _FIXTURES / "tabular" / "tiller.csv")
 
     [created] = result.accounts_created
-    assert created.display_name == "Personal Checking …9876"
-    assert _stored(db)[created.account_id] == "Personal Checking …9876"
+    assert created.display_name == "Personal Checking"
+    assert _stored(db)[created.account_id] == "Personal Checking"
 
 
 @pytest.mark.integration
@@ -182,9 +182,8 @@ def test_a_label_holding_only_an_account_number_is_not_used_as_the_name(
     """A number is an identifier, not a name, so the bank fields still win.
 
     An Account column mapped straight from the account-number field is ordinary
-    in hand-rolled exports. Masking makes it safe to show but not meaningful:
-    ``****1098`` names the account strictly worse than ``Test Bank …1098``, so
-    the label arm stands down when the label carries no letter.
+    in hand-rolled exports. Nothing of it may reach the name, so the name is
+    suggested instead.
     """
     csv = tmp_path / "numeric_label.csv"
     csv.write_text(
@@ -195,7 +194,8 @@ def test_a_label_holding_only_an_account_number_is_not_used_as_the_name(
     result = _import(db, csv)
 
     [created] = result.accounts_created
-    assert "Test Bank" in created.display_name, created.display_name
+    assert created.display_name.startswith("Test Bank"), created.display_name
+    assert not any(c.isdigit() for c in created.display_name)
     assert _stored(db)[created.account_id] == created.display_name
 
 

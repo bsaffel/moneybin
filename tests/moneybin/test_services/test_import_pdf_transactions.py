@@ -2824,11 +2824,8 @@ def test_pdf_account_metadata_populates_the_raw_account(
         "SELECT account_name, account_label, account_type, currency "
         "FROM raw.tabular_accounts WHERE source_type = 'pdf'"
     ).fetchone()
-    # account_label distinct from account_name: dim_accounts.sql's
-    # tabular_accounts CTE reads account_label (never account_name) to decide
-    # display_name_is_user_set, so a captured "Account Name:" line must land
-    # there too -- not just on account_name -- or the next import/backfill
-    # would read this genuinely person-named account as unnamed.
+    # account_label is what the account is first named from, so a captured
+    # "Account Name:" line has to land there and not only on account_name.
     assert row == (
         "Household Checking",
         "Household Checking",

@@ -2,7 +2,12 @@
 
 ## Status
 
-`draft`
+`in-progress` — built in phases:
+
+1. **Stored names** (Requirements 1–9, 16, 18, 21–23): done.
+2. One resolver and the `account` parameter (Requirements 10–15): next.
+3. The surfaces that ask for a name (Requirements 17, 19, 20).
+4. A migration that drops `app.account_settings.display_name`.
 
 ## Goal
 
@@ -65,17 +70,21 @@ A stored reference to an account (a rule, a saved filter, an audit row) holds
    derive it.
 2. **The first name comes from the first of these that is available:**
    1. the name given at the import confirmation;
-   2. the source's own label, when `usable_source_label` accepts it;
+   2. the source's own label, when `written_label` leaves something of it;
    3. a suggestion built from institution and subtype (`Northbank Checking`),
-      falling back to whichever of the two is known, then to `Account`.
+      falling back to whichever of the two is known, then to `Account`. The bare
+      types `depository` and `other` say nothing to a person and are left out.
 3. **A name MoneyBin writes never carries four digits together.** For rungs 2
-   and 3, masked fragments are removed, and so is every stretch of text that has
-   no letter in it and holds four or more decimal digits (`\p{Nd}`). Separators
-   do not hide a number: `Acct 12-34-56` and `Savings 123 456` become `Acct` and
-   `Savings`, while `401k Plan` is untouched. A label left without a letter is
-   not usable. The rule also drops a year (`CD 2024`); the user can put it back,
-   because a name a person types is stored as typed. Up to three digits together
-   can remain, which is less than the last four that MoneyBin already shows.
+   and 3, masked fragments are removed, and so is anything that holds four or more
+   decimal digits (`\p{Nd}`) in one word, in one stretch of text with no letter
+   in it, or in a run of words that each hold a digit. Words without a digit
+   join such a run only where no space separates them (`AB12-CD-34`). Neither
+   separators nor letters hide a number: `Acct 12-34-56`, `Savings 123 456`,
+   `Brokerage 12AB34CD56` and `Checking AB123-CD456` become `Acct`, `Savings`,
+   `Brokerage` and `Checking`, while `401k Plan` is untouched. A label left without a letter is not usable. The
+   rule also drops a year (`CD 2024`); the user can put it back, because a name
+   a person types is stored as typed. Up to three digits together can remain,
+   which is less than the last four that MoneyBin already shows.
 4. **Only a person's action changes a name.** A later import, sync, reissue or
    upstream rename does not. "A person's action" includes an agent acting for
    the user through `accounts_set`. Every change is audited and can be undone.
@@ -186,16 +195,16 @@ A stored reference to an account (a rule, a saved filter, an audit row) holds
     merge on their own, so a coincidence cannot combine two accounts.
 22. **A merge keeps both sets of names.** The confirmation shows both current
     names, with the surviving account's selected, and lets the user pick the
-    other. All of the absorbed account's names move to the survivor, so
+    other (`--keep-name`, or `keep_name` on the merge tools). All of the absorbed
+    account's names move to the survivor, so
     references to either account keep working. The name not picked becomes a
     former name, so the survivor still has exactly one current name and the
     absorbed account has none. An open name review on the absorbed account
     closes as `merged`.
 23. **Undoing a merge restores both accounts' names.** The merge audits every
-    name row it moves or changes, and the undo puts those rows back. A name
-    added to the survivor after the merge stays with the survivor as a former
-    name. If the survivor was using one of the returned names, it goes back to
-    its name from before the merge.
+    name row it moves or changes, and the undo puts those rows back. If one
+    of those names was changed again after the merge, the undo is refused until
+    the later change is undone, like every other undo in MoneyBin.
 
 ## Data Model
 
@@ -207,7 +216,8 @@ CREATE TABLE app.account_names (
     display_name VARCHAR NOT NULL,      -- the name as shown, 1-80 characters
     is_current   BOOLEAN NOT NULL,      -- exactly one TRUE per account
     created_at   TIMESTAMPTZ NOT NULL,
-    replaced_at  TIMESTAMPTZ            -- NULL while current
+    replaced_at  TIMESTAMPTZ,           -- NULL while current
+    updated_at   TIMESTAMPTZ NOT NULL   -- last change of any kind
 );
 
 -- One row per account whose name MoneyBin asked about.
@@ -244,13 +254,14 @@ equivalent are removed.
 
 ### Existing profiles
 
-1. **V083 (or the next free number), in Python.** Create both tables and copy
-   each `app.account_settings.display_name` into `app.account_names`. The step
-   is Python because the handle function is. It reads only `app.*`, so it does
-   not depend on a built warehouse.
-2. **A naming step at the end of refresh.** Every `core.dim_accounts` row with
-   no name gets one under Requirement 2, oldest account first, and a name review
-   under Requirement 18. On a profile with every account named it writes
+1. **V084, in Python.** Copy each `app.account_settings.display_name` into
+   `app.account_names`, with an audit row for each. The schema files create the
+   tables. The step is Python because the handle function is. It reads only
+   `app.*`, so it does not depend on a built warehouse.
+2. **A naming step after each successful transform.** Every account in
+   `prep.int_accounts__merged` (which keeps the source label) with no name gets
+   one under Requirement 2, oldest account first, and a name review under
+   Requirement 18. On a profile with every account named it writes
    nothing.
 3. **A later migration drops `app.account_settings.display_name`.** Dropping it
    in step 1 would break the already-built `dim_accounts` view, which selects
@@ -262,11 +273,10 @@ falls back to the suggestion at step 2. Both open a name review. No override is
 discarded silently.
 
 **Undo across the change.** Audit images of `account_settings` from before the
-migration carry a `display_name` key. `AccountSettingsRepo._restore_row` and
-`_insert_row` remove that key before writing, so undoing an old change to
-another field still works. Undoing an old event that changed the name is
-refused, with the `accounts set --display-name` command that restores the
-earlier name.
+migration carry a `display_name` key. `AccountSettingsRepo.undo_event` removes
+that key before restoring, so undoing an old change to another field still
+works. Undoing an old event that changed the name is refused, with the
+`accounts set --display-name` command that restores the earlier name.
 
 ## Privacy
 
@@ -292,7 +302,7 @@ Labels are closed enums. None carries a name, handle or id.
 
 | Metric | Type | Labels |
 |---|---|---|
-| `moneybin_account_names_written_total` | Counter | `origin` (`confirmed`, `source_label`, `suggested`, `renamed`, `migrated`) |
+| `moneybin_account_names_written_total` | Counter | `origin` (`confirmed`, `source_label`, `suggested`, `renamed`) |
 | `moneybin_account_references_total` | Counter | `outcome` (`id`, `current_name`, `former_name`, `missing`), `surface` (`cli`, `mcp`) |
 | `moneybin_account_name_reviews_pending` | Gauge | none |
 
@@ -374,8 +384,7 @@ moneybin transactions list --account "Household Checking"
 - **Matching:** a source label matches another source's label and a user's name;
   a source without a label proposes nothing by name.
 - **Merge and undo:** both names resolve after a merge; undo restores each
-  account's names, including when the survivor took the absorbed name and when
-  it was renamed after the merge.
+  account's names, including when the survivor took the absorbed name.
 - **Upgrade:** a profile with overrides, colliding overrides and unnamed accounts
   ends with every account named; a second refresh writes nothing; undo of
   pre-migration settings events follows the rule above.

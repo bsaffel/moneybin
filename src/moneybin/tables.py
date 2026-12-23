@@ -128,6 +128,8 @@ SEED_SOURCE_PRIORITY = TableRef("app", "seed_source_priority")
 # -- App account-identity tables (M1S) --
 ACCOUNT_LINKS = TableRef("app", "account_links")
 ACCOUNT_LINK_DECISIONS = TableRef("app", "account_link_decisions")
+ACCOUNT_NAMES = TableRef("app", "account_names")
+ACCOUNT_NAME_REVIEWS = TableRef("app", "account_name_reviews")
 TRANSACTION_ID_ALIASES = TableRef("app", "transaction_id_aliases")
 
 # -- App merchant-identity tables (M1T) --

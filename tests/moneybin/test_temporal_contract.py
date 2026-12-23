@@ -19,6 +19,8 @@ from moneybin.services.transform_service import TransformService
 _PERSISTED_INSTANTS = {
     "app.account_link_decisions": "decided_at reversed_at",
     "app.account_links": "decided_at reversed_at",
+    "app.account_names": "created_at replaced_at updated_at",
+    "app.account_name_reviews": "opened_at decided_at",
     "app.account_settings": "updated_at investment_source_type_changed_at archived_changed_at currency_code_changed_at default_cost_basis_method_changed_at account_type_changed_at account_subtype_changed_at",
     "app.ai_consent_grants": "granted_at revoked_at",
     "app.audit_log": "occurred_at",

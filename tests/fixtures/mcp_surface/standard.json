@@ -1,5 +1,5 @@
 {
-  "sha256": "6e8698f6ca028e88e58aa94c79df6db00063e52223a1372c6f458b6b284c33bb",
+  "sha256": "c1f6f9e2c964090db16b732e167511ff80819cbe62c28702e0a77485f7a18f20",
   "tool_count": 50,
   "tools": [
     {
@@ -1338,6 +1338,14 @@
                         "minLength": 1,
                         "type": "string"
                       },
+                      "keep_name": {
+                        "default": "survivor",
+                        "enum": [
+                          "survivor",
+                          "absorbed"
+                        ],
+                        "type": "string"
+                      },
                       "kind": {
                         "const": "account_link",
                         "type": "string"
@@ -1557,11 +1565,11 @@
         "title": "Identity Links Decide"
       },
       "description_bytes": 857,
-      "input_schema_bytes": 2438,
+      "input_schema_bytes": 2520,
       "name": "identity_links_decide",
       "other_bytes": 96,
       "output_schema_bytes": 0,
-      "total_bytes": 3530
+      "total_bytes": 3612
     },
     {
       "annotation_bytes": 91,
@@ -5771,5 +5779,5 @@
       "total_bytes": 599
     }
   ],
-  "total_bytes": 70727
+  "total_bytes": 70809
 }

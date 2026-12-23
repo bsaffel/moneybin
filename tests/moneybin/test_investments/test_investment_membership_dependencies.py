@@ -31,7 +31,6 @@ def settings(
 ) -> None:
     AccountSettingsRepo(db).set(
         account_id="account",
-        display_name=None,
         official_name=None,
         last_four=None,
         account_subtype=None,
