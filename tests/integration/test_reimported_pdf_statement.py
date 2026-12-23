@@ -175,7 +175,7 @@ def test_a_pin_that_borrows_an_older_key_counts_once(
         refresh=False,
         confirm=True,
         actor_kind="human",
-        account_id=account_id,
+        account=account_id,
     )
     keys = db.execute(
         "SELECT COUNT(DISTINCT account_id) FROM raw.tabular_transactions"

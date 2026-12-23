@@ -37,7 +37,7 @@ Three steps each miss the repeat:
 3. `prep.int_transactions__matched` hashes `source_account_key` into the core
    `transaction_id`, giving the two copies different ids.
 
-An `--account-id` pin avoids this only when the key it borrows, the account's
+An `--account` pin avoids this only when the key it borrows, the account's
 oldest, is the key the first copy was stored under.
 
 ### Reproduced
