@@ -1,0 +1,1 @@
+The inbox drain no longer reports a file that imported no transactions as processed: it moves to `failed/`, including an OFX file that loads only accounts and balances. Every inbox entry now carries `outcome`, `row_count` and `row_kind`.

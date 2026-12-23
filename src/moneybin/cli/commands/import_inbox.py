@@ -62,6 +62,32 @@ def _minted_any(processed: list[dict[str, object]]) -> bool:
     return False
 
 
+def _created_account_blocks(item: dict[str, object]) -> list[object]:
+    """One receipt block per account the drain minted for this file."""
+    raw_created: Any = item.get("accounts_created")
+    created: list[dict[str, str]] = (
+        cast("list[dict[str, str]]", raw_created)
+        if isinstance(raw_created, list)
+        else []
+    )
+    return [
+        build_summary(
+            [
+                ("Account", str(account.get("display_name", "-"))),
+                ("Account ID", str(account.get("account_id", "-"))),
+                (
+                    "Recovery",
+                    "Rename with moneybin accounts set <account_id> "
+                    "--display-name <name>; inspect identity merges with "
+                    "moneybin accounts links run.",
+                ),
+            ],
+            title="Account created",
+        )
+        for account in created
+    ]
+
+
 def _drain_needs_attention(result: InboxSyncResult) -> bool:
     """Whether requested drain work remains failed, pending, or blocked."""
     return bool(
@@ -158,45 +184,34 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
     )
 
     for item in processed:
+        count = item.get("row_count", item.get("transactions", 0))
         parts.append(
             build_summary(
                 [
                     ("File", str(item["filename"])),
-                    ("Outcome", f"Imported {item.get('transactions', 0)} transactions"),
+                    (
+                        "Outcome",
+                        f"Kept {count} table rows"
+                        if item.get("row_kind") == "table_rows"
+                        else f"Imported {count} transactions",
+                    ),
                 ],
                 title="Imported file",
             )
         )
-        raw_created: Any = item.get("accounts_created")
-        created: list[dict[str, str]] = (
-            cast("list[dict[str, str]]", raw_created)
-            if isinstance(raw_created, list)
-            else []
-        )
-        for account in created:
-            parts.append(
-                build_summary(
-                    [
-                        ("Account", str(account.get("display_name", "-"))),
-                        ("Account ID", str(account.get("account_id", "-"))),
-                        (
-                            "Recovery",
-                            "Rename with moneybin accounts set <account_id> "
-                            "--display-name <name>; inspect identity merges with "
-                            "moneybin accounts links run.",
-                        ),
-                    ],
-                    title="Account created",
-                )
-            )
+        parts.extend(_created_account_blocks(item))
     for item in failed:
         pairs = [
             ("File", str(item["filename"])),
             ("Outcome", f"Failed ({item['error_code']})"),
         ]
+        # A balances-only file did load something; say what.
+        if item["error_code"] == "no_transactions_balances_loaded":
+            pairs.append(("Detail", str(item.get("message", ""))))
         if "sidecar" in item:
             pairs.append(("Recovery", f"Inspect {item['sidecar']}"))
         parts.append(build_summary(pairs, title="Failed file"))
+        parts.extend(_created_account_blocks(item))
     for item in pending:
         moved_to = item.get("moved_to", item["filename"])
         tier = item.get("tier", "unknown")
@@ -314,8 +329,10 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
             build_summary(
                 [
                     (
-                        "Imported files",
-                        "were saved before the derived-data refresh failed.",
+                        "Imported files" if processed else "Loaded data",
+                        "were saved before the derived-data refresh failed."
+                        if processed
+                        else "was saved before the derived-data refresh failed.",
                     ),
                     (
                         "Remaining work",
@@ -419,7 +436,9 @@ def inbox_default(
         # fallback would stand in the privacy audit record. Every other
         # processed, failed, skipped, and ignored key is a path or a count.
         sensitivity = (
-            "medium" if result.pending or _minted_any(result.processed) else "low"
+            "medium"
+            if result.pending or _minted_any([*result.processed, *result.failed])
+            else "low"
         )
         # An account gate outranks that: account_proposals[].source_account_key
         # is ACCOUNT_IDENTIFIER — on OFX the <ACCTID> the institution issued —
