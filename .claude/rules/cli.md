@@ -72,7 +72,7 @@ still surfaces as a failure. `typer.Exit` passes through untouched.
   families off their modules and fails when one drifts out of coverage.
 - Use `raise typer.Exit(code) from e` for early exits the classifier should not
   see (mutually exclusive flags, a declined prompt).
-- Exit codes: 0 = success, 1 = general error, 2+ = command-specific.
+- Exit codes: 0 = success, 1 = runtime error, 2 = usage error. See "Exit Codes & stderr" below.
 
 ## Secrets in Error Output
 

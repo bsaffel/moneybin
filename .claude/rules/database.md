@@ -65,8 +65,8 @@ See [`database-writer-coordination.md`](../../docs/specs/database-writer-coordin
 Use `Database.ingest_dataframe()` for loading Polars DataFrames into DuckDB. This method converts the DataFrame to Arrow (`df.to_arrow()` — zero-copy) and writes via the encrypted connection. All loaders should use this method rather than constructing INSERT statements manually.
 
 ```python
-db = get_database()
-db.ingest_dataframe("raw.tabular_transactions", df, on_conflict="replace")
+with get_database(read_only=False) as db:
+    db.ingest_dataframe("raw.tabular_transactions", df, on_conflict="replace")
 ```
 
 See [`smart-import-tabular.md`](../../docs/specs/smart-import-tabular.md) for the full design.
@@ -79,7 +79,7 @@ A column name — especially identifiers — must contain the same logical value
 
 ## Model Naming Conventions
 
-`stg_`, `int_`, `dim_`, `fct_`, `bridge_`, `agg_`, `seed_` — see CLAUDE.md "Architecture: Data Layers" for the full prefix/schema/purpose table.
+`stg_`, `int_`, `dim_`, `fct_`, `bridge_` — see [`architecture-shared-primitives.md`](../../docs/specs/architecture-shared-primitives.md) "Prefix semantics" for the full prefix/schema/role table.
 
 `stg_` models use double-underscore to separate source system from entity: `stg_ofx__transactions`. `int_` models use it to separate domain from transformation: `int_transactions__merged`.
 

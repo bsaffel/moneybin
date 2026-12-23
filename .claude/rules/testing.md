@@ -68,10 +68,15 @@ When a function delegates to an external system (SQLMesh, DuckDB CLI, keyring, s
 
 ```python
 # CORRECT — fast test database
-Database(tmp_path / "test.duckdb", secret_store=mock_store, no_auto_upgrade=True)
+Database(
+    tmp_path / "test.duckdb",
+    read_only=False,
+    secret_store=mock_store,
+    no_auto_upgrade=True,
+)
 
 # WRONG — spawns sqlmesh subprocess, runs migrations on every test
-Database(tmp_path / "test.duckdb", secret_store=mock_store)
+Database(tmp_path / "test.duckdb", read_only=False, secret_store=mock_store)
 ```
 
 ## Performance Patterns

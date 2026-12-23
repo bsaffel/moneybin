@@ -25,7 +25,7 @@ has already produced bugs that leak one while intending the other.
 | | `source_account_key` | `account_id`, `proposed_account_id` | `proposal_ref` (`@0`, `@1`) |
 |---|---|---|---|
 | **What it holds** | The source-native key — often the institution's, sometimes MoneyBin-synthesized or a copied pin (below) | MoneyBin's canonical id, or a throwaway preview id on the mint path (below). In `raw.*` the column of the same name is the source-native key | A position in this file's full detected source-account list — always MoneyBin's (below) |
-| **Privacy class** | `ACCOUNT_IDENTIFIER` → CRITICAL (`imports.py:115`) | `RECORD_ID` (`imports.py:86`, `:108`, `:122`) | `RECORD_ID` (`imports.py:121`) |
+| **Privacy class** (declared in `privacy/payloads/imports.py`) | `ACCOUNT_IDENTIFIER` → CRITICAL | `RECORD_ID` | `RECORD_ID` |
 | **In any surface** | Masked (`****6789`) | Printed readably | Printed readably |
 | **Unconditionally safe to show?** | **No** | **Yes** from `prep`, `core` and `app`; **no** from `raw` | **Yes** |
 
@@ -57,7 +57,7 @@ outside. Three rules follow:
   It is not, however, universally *bindable*: on OFX the source key is untrusted
   file content, so a key spelled `@0` is simultaneously one account's key and
   another's ref. `_resolve_binding_targets` refuses that rather than guess
-  (`import_service.py:1110-1118`) and sends the caller to the file itself — the
+  (`services/import_service.py`) and sends the caller to the file itself — the
   one place the raw key stays legible once the confirmation has masked it.
 - **Echoing a caller's own input back is not automatically safe.** A refusal
   that quotes the unknown key the caller passed still writes the institution's
