@@ -28,6 +28,7 @@ from moneybin.secrets import (
 _AGE_MAGIC = b"age-encryption.org/v1\n"
 _IDENTITY_LENGTH = 74
 _RECIPIENT_LENGTH = 62
+_MAX_ORIGIN_LENGTH = 2048
 _RECOVERY_HEADER = b"MBKR\x01"
 _RECOVERY_KEY_BYTES = 32
 _RECOVERY_NONCE_BYTES = 12
@@ -73,7 +74,7 @@ def canonical_server_origin(value: str) -> str:
     try:
         if (
             type(value) is not str
-            or not 1 <= len(value) <= 2048
+            or not 1 <= len(value) <= _MAX_ORIGIN_LENGTH
             or not value.isascii()
             or any(ord(c) <= 32 for c in value)
             # HTTPX normalizes away empty userinfo and dot segments.
@@ -85,6 +86,7 @@ def canonical_server_origin(value: str) -> str:
         if (
             url.scheme not in {"http", "https"}
             or not url.host
+            or b"%" in url.raw_host
             or url.userinfo
             or url.raw_path != b"/"
             or value.endswith(("/", ":"))
@@ -97,7 +99,10 @@ def canonical_server_origin(value: str) -> str:
         port = url.port if url.port is not None else default
         if not 1 <= port <= 65535:
             raise ValueError
-        return f"{url.scheme}://{host}" + (f":{port}" if port != default else "")
+        origin = f"{url.scheme}://{host}" + (f":{port}" if port != default else "")
+        if len(origin) > _MAX_ORIGIN_LENGTH:
+            raise ValueError
+        return origin
     except (ValueError, httpx.InvalidURL, UnicodeError):
         raise SyncCryptoError("Invalid configured server origin") from None
 

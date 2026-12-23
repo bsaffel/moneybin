@@ -735,6 +735,12 @@ def test_authenticated_deep_recovery_json_refuses_uniformly() -> None:
     assert caught.value.__suppress_context__
 
 
+@pytest.mark.parametrize("host_length", [1, 2040])
+def test_origin_refuses_hosts_escaped_by_transport(host_length: int) -> None:
+    with pytest.raises(crypto.SyncCryptoError):
+        crypto.canonical_server_origin("https://" + "^" * host_length)
+
+
 def test_origin_binding_maximum_recovers_and_oversize_refuses() -> None:
     origin = "https://" + "a." * 1012 + "example.invalidx"
     assert len(origin) == 2048
