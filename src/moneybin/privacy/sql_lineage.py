@@ -1936,9 +1936,16 @@ def is_metadata_query(tree: exp.Expr) -> bool:
     positive test callers need so an unrecognized tree fails closed.
 
     The membership rule is one line: **a statement is admissible only if the
-    schema gate can resolve every table it names.** ``exp.Describe`` holds a
-    real ``exp.Table``; ``exp.Show`` names no table at all, so there is nothing
-    to resolve.
+    schema gate can resolve every table it names, and its answer is schema
+    text.** A ``DESCRIBE`` of a plain table qualifies; ``exp.Show`` names no
+    table, or one schema, so there is nothing else to resolve.
+
+    ``exp.Describe`` alone is not that test. DuckDB also describes a query, a
+    subquery, a bare ``PIVOT`` or a ``SUMMARIZE`` by binding it, and a pivot
+    names its output columns after the stored values of the pivoted column —
+    so the "schema" of ``DESCRIBE (PIVOT t ON routing_number ...)`` was every
+    routing number, unmasked at LOW and ahead of the consent gate. Only the
+    target shape separates the two, so only a plain table is admitted.
 
     ``exp.Pragma`` and ``exp.Command`` (which is what a DuckDB ``EXPLAIN``
     becomes — sqlglot has no EXPLAIN node — and also what every statement
@@ -1957,7 +1964,30 @@ def is_metadata_query(tree: exp.Expr) -> bool:
     row counts. No allowlist of pragma or command names fixes either: the
     defect is that the target is invisible, not that the verb is unrecognized.
     """
-    return isinstance(tree, (exp.Describe, exp.Show))
+    if isinstance(tree, exp.Describe):
+        return _is_plain_table(tree.this) and not _has_args(tree, {"this", "kind"})
+    if isinstance(tree, exp.Show):
+        source = tree.args.get("from_")
+        return source is None or _is_plain_table(source)
+    return False
+
+
+def _has_args(node: exp.Expr, allowed: set[str]) -> bool:
+    """True when ``node`` sets any argument outside ``allowed``."""
+    return any(value for key, value in node.args.items() if key not in allowed)
+
+
+def _is_plain_table(node: object) -> bool:
+    """True for a bare, optionally qualified table name and nothing more.
+
+    An allowlist of arguments, not a list of known decorations: a pivot, an
+    alias, a sample or whatever sqlglot attaches next must fail closed.
+    """
+    return (
+        isinstance(node, exp.Table)
+        and isinstance(node.this, exp.Identifier)
+        and not _has_args(node, {"this", "db", "catalog"})
+    )
 
 
 def is_multi_statement(tree: exp.Expr) -> bool:

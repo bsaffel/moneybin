@@ -445,14 +445,13 @@ def test_metadata_path_cannot_reach_a_schema_the_data_path_refuses(
         execute_sql_query(populated_db, "SELECT ssn FROM meta.leaky", max_rows=100)
     assert ei.value.code == error_codes.SQL_SCHEMA_NOT_ALLOWED
 
-    # Every spelling that names the table, not just the bare-table one. A
-    # DESCRIBE can wrap a whole SELECT, and SHOW takes a FROM-schema form; both
-    # reach the same table by a route the bare-table case would not have
-    # exercised.
+    # Every spelling that names the table, not just the bare-table one. SHOW
+    # takes a FROM-schema form, which reaches the same table by a route the
+    # bare-table case would not have exercised. A DESCRIBE wrapping a SELECT
+    # is refused for its shape: test_describe_takes_a_table_not_a_query.
     for sql in (
         "DESCRIBE meta.leaky",
         "describe META.leaky",
-        "DESCRIBE SELECT * FROM meta.leaky",
         "SHOW TABLES FROM meta",
         "SHOW TABLES FROM META",
     ):
@@ -622,6 +621,75 @@ def test_metadata_path_still_answers_schema_questions(populated_db: Database) ->
 
     listed = execute_sql_query(populated_db, "SHOW ALL TABLES", max_rows=200)
     assert len(listed.records) > 0
+
+
+# A DESCRIBE whose target is not a plain catalog table. DuckDB answers each by
+# binding the wrapped query, and a pivot's output column NAMES are the pivoted
+# column's stored values.
+_DESCRIBE_OVER_A_QUERY = [
+    "DESCRIBE SELECT * FROM (PIVOT core.dim_accounts ON {column} USING count(*))",
+    "DESCRIBE (PIVOT core.dim_accounts ON {column} USING count(*))",
+    "DESCRIBE PIVOT core.dim_accounts ON {column} USING count(*)",
+    "DESCRIBE FROM (PIVOT core.dim_accounts ON {column} USING count(*))",
+    "DESCRIBE WITH p AS (PIVOT core.dim_accounts ON {column} USING count(*)) "
+    "SELECT * FROM p",
+    "DESCRIBE SELECT {column} FROM core.dim_accounts",
+    "DESCRIBE (SELECT {column} FROM core.dim_accounts)",
+    "DESCRIBE SELECT {column} FROM core.dim_accounts "
+    "UNION ALL SELECT {column} FROM core.dim_accounts",
+    "DESCRIBE SUMMARIZE core.dim_accounts",
+    "DESCRIBE SELECT * FROM (SUMMARIZE core.dim_accounts)",
+    "DESCRIBE VALUES (1)",
+]
+
+
+@pytest.mark.parametrize("column", ["routing_number", "account_type"])
+@pytest.mark.parametrize("template", _DESCRIBE_OVER_A_QUERY)
+def test_describe_takes_a_table_not_a_query(
+    populated_db: Database, template: str, column: str
+) -> None:
+    """DESCRIBE of anything but a plain table is refused before it runs.
+
+    The metadata branch executes its statement unclassified at LOW, on the
+    premise that the answer is schema text. That holds for a table. A wrapped
+    query is bound by DuckDB, and a pivot names its output columns after the
+    stored values of the pivoted column, so the "schema" was the data: a
+    routing number, unmasked, with no lineage and no consent gate.
+
+    ``routing_number`` is CRITICAL and ``account_type`` is not, so the refusal
+    is shown to come from the statement's shape and not from what it reads.
+    """
+    _seed_account(populated_db)
+    sql = template.format(column=column)
+
+    with pytest.raises(UserError) as ei:
+        execute_sql_query(populated_db, sql, max_rows=100)
+
+    assert ei.value.code == error_codes.SQL_INVALID_QUERY, sql
+    assert "021000021" not in repr(ei.value.__dict__)
+    assert "checking" not in repr(ei.value.__dict__)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DESCRIBE core.dim_accounts",
+        "describe core.dim_accounts",
+        "DESCRIBE TABLE core.dim_accounts",
+        'DESCRIBE "core"."dim_accounts"',
+    ],
+)
+def test_describe_of_a_plain_table_still_lists_its_columns(
+    populated_db: Database, sql: str
+) -> None:
+    _seed_account(populated_db)
+
+    described = execute_sql_query(populated_db, sql, max_rows=100)
+
+    assert described.is_metadata is True
+    assert described.tier == Tier.LOW
+    assert "routing_number" in [r["column_name"] for r in described.records]
+    assert "021000021" not in repr(described.records)
 
 
 def test_disallowed_schema_raises(populated_db: Database) -> None:
@@ -1764,7 +1832,6 @@ _PDF_ROW_QUERIES = [
     "SELECT description FROM core.fct_transactions "
     "UNION ALL SELECT note FROM raw.pdf_budget",
     "DESCRIBE raw.pdf_budget",
-    "DESCRIBE SELECT * FROM raw.pdf_budget",
 ]
 
 
@@ -2700,50 +2767,15 @@ def test_execution_error_log_names_the_error_type_not_the_query(
     )
 
 
-def test_metadata_unknown_column_log_names_the_error_type_not_the_query(
+def test_metadata_unknown_table_log_names_the_error_type_not_the_query(
     populated_db: Database, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The DESCRIBE/SHOW branch has its own handler, so it needs its own guard.
 
-    DESCRIBE only binds the inner query, never executes it, so an unknown
-    column there raises DuckDB's BinderException — the same exception the data
-    path routes to SQL_UNKNOWN_COLUMN. This fixture used to land in the
-    metadata path's generic bucket (SQL_QUERY_ERROR, no detail); it now gets
-    the same named-identifier treatment as the data path.
-    """
-    with caplog.at_level(logging.WARNING, logger="moneybin.privacy.sql_query"):
-        with pytest.raises(UserError) as ei:
-            execute_sql_query(
-                populated_db,
-                "DESCRIBE SELECT nope FROM core.dim_accounts "  # noqa: S608  # `_MERCHANT` is a test constant; the query is meant to fail
-                f"WHERE display_name = '{_MERCHANT}'",
-                max_rows=10,
-            )
-    assert ei.value.code == error_codes.SQL_UNKNOWN_COLUMN
-    # The hint is the point of the clause, not a side effect: without these two
-    # a regression passing hint=None from _fetch_metadata still passes.
-    assert "nope" in (ei.value.hint or "")
-    # Only the LINE split keeps _MERCHANT out, which is what this pins.
-    assert _MERCHANT not in (ei.value.hint or "")
-    cause = ei.value.__cause__
-    assert cause is not None
-    _assert_log_names_the_failure_without_quoting_it(
-        caplog, cause, "sql_query metadata unknown table/column"
-    )
-
-
-def test_metadata_unknown_table_log_names_the_error_type_not_the_query(
-    populated_db: Database, caplog: pytest.LogCaptureFixture
-) -> None:
-    """The metadata path's ``except`` clause also covers CatalogException.
-
-    ``test_metadata_unknown_column_log_names_the_error_type_not_the_query``
-    above exercises the BinderException half of
-    ``except (duckdb.CatalogException, duckdb.BinderException)`` in
-    ``_fetch_metadata`` — an unknown COLUMN inside a wrapped ``DESCRIBE
-    SELECT``. This is the other half: ``DESCRIBE`` on a TABLE that doesn't
-    exist raises CatalogException directly (no wrapped SELECT needed), and
-    must classify, log, and mask identically.
+    ``DESCRIBE`` on a table that doesn't exist raises CatalogException, and must
+    classify, log, and mask the way the data path does. The handler's
+    BinderException half has no fixture: it took an unknown column inside a
+    wrapped ``DESCRIBE SELECT``, which is now refused before it runs.
     """
     with caplog.at_level(logging.WARNING, logger="moneybin.privacy.sql_query"):
         with pytest.raises(UserError) as ei:
