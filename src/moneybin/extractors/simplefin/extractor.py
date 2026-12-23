@@ -28,7 +28,6 @@ from moneybin.connectors.sync_models import (
 )
 from moneybin.database import Database
 from moneybin.extractors.account_identity import (
-    UNNAMED_ACCOUNT_LABEL,
     AccountNameFacts,
     SourceAccount,
 )
@@ -192,20 +191,15 @@ class SimpleFINExtractor:
         for origin, native_id, name, native_json, payload_json, source_file in rows:
             native = json.loads(native_json)
             institution = _institution_label(native, json.loads(payload_json))
-            label = name.strip() if name else None
             accounts.append(
                 SourceAccount(
                     source_type="simplefin",
                     source_origin=origin,
                     source_account_key=native_id,
-                    account_name=label or UNNAMED_ACCOUNT_LABEL,
-                    account_name_is_user_set=bool(label),
+                    source_label=name,
                     institution=institution,
                     source_file=source_file,
-                    name_facts=AccountNameFacts(
-                        source_label=label,
-                        institution_name=institution,
-                    ),
+                    name_facts=AccountNameFacts(institution_name=institution),
                 )
             )
         return accounts

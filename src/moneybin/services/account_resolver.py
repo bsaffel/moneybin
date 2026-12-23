@@ -13,15 +13,15 @@ import logging
 import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any
 
 import duckdb
 
 from moneybin.database import Database
 from moneybin.extractors.account_identity import (
-    UNNAMED_ACCOUNT_LABEL,
     SourceAccount,
+    first_account_name,
     normalize_account_identifier,
+    written_label,
 )
 from moneybin.extractors.institution_resolution import slug_for_institution_name
 from moneybin.extractors.pdf.identity import legacy_pdf_identifier_key
@@ -33,47 +33,26 @@ from moneybin.metrics.registry import (
 )
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
+from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
+from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.services.account_resolution_types import (
     AccountCandidate,
     AccountProposal,
     ResolvedAccount,
-    is_a_name,
 )
 from moneybin.services.ledger_overlap import fetch_ledger_spans, probe_ledger_overlap
 from moneybin.tables import (
     ACCOUNT_LINK_DECISIONS,
     ACCOUNT_LINKS,
+    ACCOUNT_NAMES,
     DIM_ACCOUNTS,
+    INT_ACCOUNTS_MERGED,
     TABULAR_ACCOUNTS,
     TABULAR_TRANSACTIONS,
 )
 from moneybin.utils import slugify
 
 logger = logging.getLogger(__name__)
-
-#: Any Unicode letter, the test that keeps the label rung for names rather than
-#: for masked account numbers. Named rather than inlined because the query below
-#: is an f-string, where the literal would have to be spelled ``\\p{{L}}`` —
-#: two escapes deep, in a pattern that must stay identical to the one in
-#: dim_accounts.sql and to ``account_identity._has_letter``.
-_SQL_HAS_LETTER = r"\p{L}"
-
-#: A four-digit run in any script, the test that stops a label already stating
-#: an identifier from taking a second one. ``\p{Nd}`` rather than ``[0-9]``
-#: because the importer's masker keeps whatever digits it matched: a non-Latin
-#: account number reaches this column masked to four non-ASCII digits, which
-#: ``[0-9]{4}`` read as none at all, and the raw last four was appended on top
-#: of the mask. Named for the same reason ``_SQL_HAS_LETTER`` is -- the
-#: f-string below would spell it two escapes deep -- and it must stay identical
-#: to dim_accounts.sql, which cannot spell it ``\d{4}`` either: DuckDB's RE2
-#: reads that as ASCII, so only the mirror in ``account_identity`` may.
-_SQL_HAS_FOUR_DIGIT_RUN = r"\p{Nd}{4}"
-
-#: The unnamed sentinel as a SQL literal, interpolated for the same reason
-#: ``_SQL_HAS_LETTER`` is: the label arms below must refuse exactly what
-#: dim_accounts.sql and ``account_identity.usable_source_label`` refuse,
-#: and binding it to the constant is what keeps a rename from splitting them.
-_SQL_UNNAMED_LABEL = f"'{UNNAMED_ACCOUNT_LABEL}'"
 
 
 def refresh_account_link_pending_gauge(db: Database) -> None:
@@ -113,241 +92,20 @@ def refresh_account_link_pending_gauge(db: Database) -> None:
 
 
 def fetch_display_name(db: Database, account_id: str) -> str:
-    """Return one account's display name, or ``""`` when nothing names it.
-
-    Convenience wrapper over :func:`fetch_display_names`, which holds the
-    implementation. Kept as a distinct entry point because most callers hold one
-    id and a dict result would only be unpacked again.
-    """
+    """Return one account's current name, or ``""`` when it has none."""
     return fetch_display_names(db, [account_id]).get(account_id, "")
 
 
-def fetch_core_display_names(
-    db: Database, account_ids: Iterable[str]
-) -> dict[str, str]:
-    """Display names from ``core.dim_accounts`` only — the constructed ones.
-
-    Split out from :func:`fetch_display_names` because only this half is safe to
-    *persist*. ``dim_accounts.display_name`` is a constructed label — institution
-    + subtype + masked last four — which is why the taxonomy classes it
-    ``USER_NOTE``, the same class the frozen decision columns declare.
-
-    The model used to contradict that declaration: its label ended in a terminal
-    ``'Account ' || w.account_id`` branch, and that id was the source-native key
-    for any account carrying no accepted link -- for OFX, the institution's own
-    ``<ACCTID>``, classed ``INSTITUTION_ACCOUNT_NUMBER``. The model now ends in
-    the literal ``'Unnamed account'`` instead, so the ``USER_NOTE`` declaration
-    is true of every branch and the query below refuses a label the model can no
-    longer produce. It is kept as a second line of defence: the model is one
-    edit away from reintroducing an id-bearing label, and this reader is the
-    only thing standing between that and a frozen decision column.
-
-    The raw fallback derives its label from ``account_number`` /
-    ``account_number_masked``, both classed ``INSTITUTION_ACCOUNT_NUMBER``
-    (CRITICAL). The string it emits is already at that class's mask floor
-    (PARTIAL leaves ``"****" + last four``), so *showing* it discloses nothing
-    the masker would have hidden. Persisting it is a different question: the
-    frozen column would then hold a CRITICAL-derived value under a MEDIUM
-    declaration, and "this particular derived string happens to be safe" is
-    exactly the per-value inference the declaration exists to replace.
-
-    So: display it live if you must, never freeze it. A decision whose
-    provisional was named only by raw freezes ``""`` rather than a class it
-    cannot declare.
-    """
-    ids = sorted({account_id for account_id in account_ids if account_id})
-    if not ids:
-        return {}
-    placeholders = ", ".join("?" * len(ids))
-    try:
-        rows = db.execute(
-            # Second line of defence. `dim_accounts` no longer ends its
-            # display-name chain in `'Account ' || w.account_id` -- the terminal
-            # arm is now the literal 'Unnamed account', so this CASE matches
-            # nothing the current model can produce. It is kept deliberately:
-            # the model is one edit away from reintroducing an id-bearing label,
-            # and a profile not refreshed since staging began requiring a link
-            # can still hold an OFX <ACCTID> as that id.
-            # Equality against that exact expression is a structural test, not a
-            # guess at what an account number looks like: such a label carries
-            # nothing the id does not, so the masked last four answers instead
-            # and an account without one drops out.
-            "SELECT account_id, CASE "
-            "WHEN display_name = 'Account ' || account_id "
-            "THEN '…' || NULLIF(TRIM(last_four), '') "
-            f"ELSE display_name END FROM {DIM_ACCOUNTS.full_name} "  # TableRef constant + parameterized values
-            f"WHERE account_id IN ({placeholders})",
-            ids,
-        ).fetchall()
-    except duckdb.CatalogException:
-        return {}
-    return {str(r[0]): str(r[1]) for r in rows if r[1] is not None}
-
-
 def fetch_display_names(db: Database, account_ids: Iterable[str]) -> dict[str, str]:
-    """Resolve display names for many accounts: ``core`` first, then unrefreshed raw.
+    """Current names by account id, read from where they are stored.
 
-    One implementation, deliberately. Two readers of "what is this account
-    called" is how the review queue named an imported account that the decision
-    log rendered as a bare id — the queue carried the raw fallback and the log
-    queried ``core`` alone. Batched because the decision log asks about every
-    account it has ever seen, which a per-id lookup turns into an unbounded N+1
-    on a read an agent runs just to browse.
-
-    The raw half never answers with ``account_name``. That is the file's own
-    free-text label, classed ``ACCOUNT_IDENTIFIER`` because it can be a bare
-    account number, and nothing downstream can tell a name from a number -- so
-    returning it put a potentially unmasked account number into surfaces that
-    declare far less. It answers with ``account_label`` instead: the same text
-    after the importer stripped the trailing last four and masked any embedded
-    number, which is the rung ``core.dim_accounts`` names by, so this answer and
-    the one on the far side of a refresh agree. Failing that it *constructs*
-    one, the same shape the model builds below its top rung: institution name,
-    then the last four digits of ``account_number`` (or
-    ``account_number_masked``) behind a ``****``. Either half may be missing; an
-    account with neither stays absent rather than being named by its file, so an
-    account whose only name lived in an unmasked label still reads as
-    "Example Bank ****4521".
-
-    Both queries guard ``CatalogException`` so callers work before the core
-    layer is materialized (a profile has decisions before its first SQLMesh
-    run). Ids that resolve to nothing are absent from the result rather than
-    mapped to ``""``, so a caller can tell an unnamed account from one it never
-    asked about.
+    Not from ``core.dim_accounts``, which lacks an account until the refresh
+    after its import. An account with no name is absent from the result.
     """
-    # Materialize before the first read: the parameter is an Iterable, and this
-    # body reads it twice. A one-shot generator would be drained by the core
-    # lookup, leaving `missing` empty and skipping the raw fallback for every
-    # id -- a partial answer with no error, which is the exact failure this
-    # resolver exists to prevent.
-    ids = sorted({account_id for account_id in account_ids if account_id})
-    names = fetch_core_display_names(db, ids)
-    missing = [account_id for account_id in ids if account_id not in names]
-    if not missing:
-        return names
-    placeholders = ", ".join("?" * len(missing))
     try:
-        # Reads raw.tabular_accounts by license (Layer Rule 2, account-identity
-        # resolver exception): this is the fallback for accounts core cannot
-        # name yet, so core has nothing to read.
-        #
-        # ROW_NUMBER rather than ARG_MAX: ARG_MAX skips a row whose
-        # extracted_at is NULL and silently answers from an older import.
-        # Newest *nameable* row wins -- the label can now be NULL (an import
-        # carrying neither an institution nor four digits), and ordering on
-        # recency alone would let such a row hide an older one that does name
-        # the account, which is the bare-id rendering this resolver exists to
-        # prevent.
-        #
-        # `resolved_label`, not `account_label`: DuckDB binds a window ORDER BY
-        # to a base COLUMN in preference to a same-named SELECT-list alias, so
-        # once raw.tabular_accounts gained a real account_label the first sort
-        # key silently became that column instead of the expression below --
-        # ranking every row equal and letting the nameless newest one win.
-        # Verified against DuckDB, and pinned by
-        # test_an_unnameable_raw_row_does_not_hide_an_older_nameable_one.
-        raw_rows = db.execute(
-            f"""
-            SELECT account_id, resolved_label FROM (
-                SELECT
-                    link.account_id AS account_id,
-                    COALESCE(
-                      -- The name a person wrote, already display-safe: the
-                      -- importer masks and strips it before writing. Top rung
-                      -- in core.dim_accounts too, letter test and last-four
-                      -- append included, so the pre-refresh answer and the
-                      -- post-refresh one agree.
-                      -- Two arms, exactly as dim_accounts has them: a label
-                      -- with no four-digit run of its own carries the last
-                      -- four, because a chosen name is not a unique one and
-                      -- two accounts sharing a product name would otherwise
-                      -- collide back onto one string. A label that already
-                      -- holds four digits takes nothing more -- joining
-                      -- "Checking ****5678" with "…9012" would publish eight
-                      -- digits of a twelve-digit number.
-                      -- Neither arm takes the unnamed sentinel. It holds
-                      -- letters, so the letter test alone reads it as a name,
-                      -- but it is this ladder's own terminal arm: a label equal
-                      -- to it says the source could not name the account
-                      -- either. A re-imported MoneyBin export carries it
-                      -- literally, and accepting it would answer
-                      -- "Unnamed account …1234" here while the refreshed
-                      -- dimension falls through to its institution rung.
-                      -- Falling through costs nothing even when nothing else
-                      -- names the account: the row drops out, and every caller
-                      -- substitutes the same sentinel for an absent id.
-                      CASE
-                        WHEN REGEXP_MATCHES(raw.account_label, '{_SQL_HAS_LETTER}')
-                        AND NOT REGEXP_MATCHES(raw.account_label, '{_SQL_HAS_FOUR_DIGIT_RUN}')
-                        AND raw.account_label <> {_SQL_UNNAMED_LABEL}
-                        AND LENGTH(
-                          REGEXP_REPLACE(
-                            COALESCE(raw.account_number, raw.account_number_masked),
-                            '[^0-9]', '', 'g'
-                          )
-                        ) >= 4
-                        THEN raw.account_label || ' …' || RIGHT(
-                          REGEXP_REPLACE(
-                            COALESCE(raw.account_number, raw.account_number_masked),
-                            '[^0-9]', '', 'g'
-                          ),
-                          4
-                        )
-                      END,
-                      -- The label with no last four to add, and the label that
-                      -- already states one. dim_accounts' bare arm covers the
-                      -- same two cases by falling through its own NULL.
-                      CASE
-                        WHEN REGEXP_MATCHES(raw.account_label, '{_SQL_HAS_LETTER}')
-                        AND raw.account_label <> {_SQL_UNNAMED_LABEL}
-                        THEN raw.account_label
-                      END,
-                      -- Same derivation core.dim_accounts uses for
-                      -- last_four_raw: strip to digits, and only speak if four
-                      -- survive. That is what keeps an alphanumeric PDF
-                      -- identifier ("ACCT-9Z", one digit) from ever reaching a
-                      -- caller -- the column is named "masked" but the PDF path
-                      -- stores a whole identifier in it.
-                      NULLIF(TRIM(
-                        COALESCE(raw.institution_name, '') ||
-                        CASE
-                          WHEN LENGTH(
-                            REGEXP_REPLACE(
-                              COALESCE(raw.account_number, raw.account_number_masked),
-                              '[^0-9]', '', 'g'
-                            )
-                          ) >= 4
-                          THEN ' ****' || RIGHT(
-                            REGEXP_REPLACE(
-                              COALESCE(raw.account_number, raw.account_number_masked),
-                              '[^0-9]', '', 'g'
-                            ),
-                            4
-                          )
-                          ELSE ''
-                        END
-                      ), '')
-                    ) AS resolved_label,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY link.account_id
-                        ORDER BY resolved_label IS NOT NULL DESC,
-                                 raw.extracted_at DESC
-                    ) AS rn
-                FROM {TABULAR_ACCOUNTS.full_name} AS raw
-                JOIN {ACCOUNT_LINKS.full_name} AS link
-                  ON link.status = 'accepted' AND link.ref_kind = 'source_native'
-                 AND link.source_type = raw.source_type
-                 AND link.source_origin = raw.source_origin
-                 AND link.ref_value = raw.account_id
-                WHERE link.account_id IN ({placeholders})
-            ) WHERE rn = 1
-            """,  # TableRef constants + parameterized values
-            missing,
-        ).fetchall()
-    except duckdb.CatalogException:
-        return names
-    names.update({str(r[0]): str(r[1]) for r in raw_rows if r[1] is not None})
-    return names
+        return AccountNamesRepo(db).current_names(account_ids)
+    except duckdb.CatalogException:  # opened read-only before the table existed
+        return {}
 
 
 def _institution_key(institution: str | None) -> str | None:
@@ -403,6 +161,16 @@ _REISSUE_MAX_CONCURRENT_DAYS = 30
 
 
 @dataclass(frozen=True)
+class _KnownName:
+    """One thing an existing account is called, beside what can veto a match on it."""
+
+    account_id: str
+    name: str
+    last_four: str | None
+    institution: str | None
+
+
+@dataclass(frozen=True)
 class _Candidate:
     """A weak-signal candidate for a pending merge proposal.
 
@@ -432,7 +200,7 @@ def _dedupe_candidates(*groups: list[_Candidate]) -> list[_Candidate]:
 
 
 def _retyped_reissue_candidates(
-    src: SourceAccount, name_rows: Sequence[Any]
+    src: SourceAccount, label: str, known_names: Sequence[_KnownName]
 ) -> list[_Candidate]:
     """Name matches the last-four veto discarded, relabelled as what they are.
 
@@ -457,30 +225,20 @@ def _retyped_reissue_candidates(
     last fours is a common word, not a reissued card, and retyping that would
     reintroduce the evidence-free merge proposal the veto exists to prevent.
 
-    Also requires ``display_name_is_user_set`` on the vetoed row and
-    ``account_name_is_user_set`` on ``src``, for the same reason the name rung
-    above does: a generated descriptor colliding with the source's name is not
-    evidence a person named either account that way, on either side.
+    ``label`` is the source's own, already cleaned by ``written_label``.
     """
     target_inst = _institution_key(src.institution) if src.institution else None
-    if (
-        not target_inst
-        or not is_a_name(src.account_name)
-        or not src.account_name_is_user_set
-    ):
+    if not target_inst:
         return []
     vetoed = [
-        {"account_id": str(row[0]), "account_name": str(row[1] or "")}
-        for row in name_rows
-        if _last_fours_disagree(src.last_four, row[2])
-        and row[3]
-        and _institution_key(str(row[3])) == target_inst
-        and is_a_name(row[1])
-        and row[4]
+        {"account_id": known.account_id, "account_name": known.name}
+        for known in known_names
+        if _last_fours_disagree(src.last_four, known.last_four)
+        and _institution_key(known.institution) == target_inst
     ]
     if not vetoed:
         return []
-    result = match_account(src.account_name, existing_accounts=vetoed)
+    result = match_account(label, existing_accounts=vetoed)
     # match_account returns an exact slug hit via .account_id and fuzzy hits via
     # .candidates — the same split the name rung above reads, for the same reason.
     matched = (
@@ -519,6 +277,10 @@ class AccountResolver:
         self._observations = observations
         self._links = AccountLinksRepo(db)
         self._decisions = AccountLinkDecisionsRepo(db)
+        self._names = AccountNamesRepo(
+            db, emit_metrics=emit_metrics, observations=observations
+        )
+        self._name_reviews = AccountNameReviewsRepo(db)
 
     def resolve(
         self, src: SourceAccount, *, in_outer_txn: bool = False
@@ -545,6 +307,28 @@ class AccountResolver:
             raise
         self._db.commit()
         return result
+
+    def _name_new_account(self, src: SourceAccount, account_id: str) -> str:
+        """Store the account's first name, in the transaction that mints it."""
+        facts = src.name_facts
+        name, ask = self._names.assign_first(
+            account_id,
+            first_account_name(
+                given_name=src.given_name,
+                source_label=src.source_label,
+                institution_name=facts.institution_name if facts else None,
+                category=facts.category if facts else None,
+            ),
+            actor=self._actor,
+            in_outer_txn=True,
+        )
+        if ask:
+            self._name_reviews.open(account_id, actor=self._actor, in_outer_txn=True)
+            if self._observations is not None:
+                self._observations.callback(self._name_reviews.refresh_pending_gauge)
+            elif self._emit_metrics:
+                self._name_reviews.refresh_pending_gauge()
+        return name
 
     def _run_ladder(self, src: SourceAccount) -> ResolvedAccount:
         """Resolution-ladder body; runs inside ``resolve()``'s transaction."""
@@ -582,7 +366,10 @@ class AccountResolver:
             self._write_native_mapping(src, account_id=account_id, decided_by="user")
             self._write_strong_ref(src, account_id=account_id, decided_by="user")
             return ResolvedAccount(
-                account_id=account_id, is_new=True, outcome="minted_new"
+                account_id=account_id,
+                is_new=True,
+                display_name=self._name_new_account(src, account_id),
+                outcome="minted_new",
             )
         # Step 2 - candidate pass. Mint first (never orphaned), then propose.
         account_id = uuid.uuid4().hex[:12]
@@ -606,9 +393,13 @@ class AccountResolver:
             fallback=src.last_four is None,
             reissue=True,
         )
+        display_name = self._name_new_account(src, account_id)
         if not candidates:
             return ResolvedAccount(
-                account_id=account_id, is_new=True, outcome="minted_new"
+                account_id=account_id,
+                is_new=True,
+                display_name=display_name,
+                outcome="minted_new",
             )
 
         pending_ids: list[str] = []
@@ -642,6 +433,7 @@ class AccountResolver:
         return ResolvedAccount(
             account_id=account_id,
             is_new=True,
+            display_name=display_name,
             pending_decision_ids=tuple(pending_ids),
             outcome="pending_review",
         )
@@ -755,10 +547,11 @@ class AccountResolver:
     def propose_existing(self, account_id: str) -> AccountProposal | None:
         """Backfill verdict for an account already in core.dim_accounts.
 
-        Looks up the account's institution_slug, last_four, and display_name,
-        builds a synthetic SourceAccount (source_type/source_origin="backfill";
-        the candidate pass only uses last_four, institution, account_name), then
-        delegates to _find_candidates excluding the account itself.
+        Looks up the account's institution_slug, last_four and source label, and
+        builds a synthetic SourceAccount from them (source_type/source_origin=
+        "backfill"), then delegates to _find_candidates excluding the account
+        itself. Its label and not its name: the sweep asks about every account,
+        so a name matches when the account it resembles has its turn.
 
         Returns None when the account is absent from dim_accounts, when
         core.dim_accounts is not yet materialized, or when no candidates are
@@ -766,59 +559,23 @@ class AccountResolver:
         """
         try:
             row = self._db.execute(
-                f"SELECT institution_slug, last_four, display_name, "  # TableRef + parameterized value
-                f"display_name_is_user_set FROM {DIM_ACCOUNTS.full_name} "
-                "WHERE account_id = ? LIMIT 1",
+                f"SELECT institution_slug, last_four "  # TableRef + parameterized value
+                f"FROM {DIM_ACCOUNTS.full_name} WHERE account_id = ? LIMIT 1",
                 [account_id],
             ).fetchone()
         except duckdb.CatalogException:
             logger.debug("core.dim_accounts unavailable in propose_existing")
             return None
-        except duckdb.BinderException:
-            # dim_accounts exists but predates display_name_is_user_set (a
-            # profile that hasn't run `moneybin transform apply` since that
-            # migration landed). Degrade like _find_candidates does rather
-            # than disable the whole backfill sweep: keep the last-four/
-            # institution signals, which don't depend on the new column, and
-            # treat this account's own name as unstated. Returning None here
-            # unconditionally meant every account produced zero proposals for
-            # the whole transitional window, including a genuine last-four
-            # duplicate -- `moneybin accounts links run` would silently stop
-            # surfacing any backfill candidates until the migration reapplied.
-            logger.debug(
-                "core.dim_accounts missing display_name_is_user_set; "
-                "propose_existing degrading to last-four/institution signals only"
-            )
-            fallback_row = self._db.execute(
-                f"SELECT institution_slug, last_four "  # TableRef + parameterized value
-                f"FROM {DIM_ACCOUNTS.full_name} WHERE account_id = ? LIMIT 1",
-                [account_id],
-            ).fetchone()
-            if fallback_row is None:
-                return None
-            institution_slug, last_four = fallback_row
-            display_name, display_name_is_user_set = None, False
-        else:
-            if row is None:
-                return None
-            # institution_slug, not institution_name: _find_candidates
-            # compares against the slug column, so feeding a display name
-            # back in here would re-create the very mismatch this reads
-            # around.
-            institution_slug, last_four, display_name, display_name_is_user_set = row
+        if row is None:
+            return None
+        # institution_slug, not institution_name: _find_candidates compares
+        # against the slug column.
+        institution_slug, last_four = row
         src = SourceAccount(
             source_type="backfill",
             source_origin="backfill",
             source_account_key="",
-            account_name=str(display_name or ""),
-            # A generated display_name (display_name_is_user_set False) is not
-            # evidence this account was ever named. account_name_is_user_set
-            # is what _find_candidates and _retyped_reissue_candidates now
-            # gate the name/reissue rungs on for every source, so mirroring
-            # the candidate row's own flag here keeps this synthetic source
-            # from smuggling generated-name evidence in from the account
-            # side of a backfill pair.
-            account_name_is_user_set=display_name_is_user_set,
+            source_label=self._source_labels().get(account_id),
             last_four=str(last_four) if last_four is not None else None,
             institution=str(institution_slug) if institution_slug is not None else None,
         )
@@ -842,8 +599,60 @@ class AccountResolver:
         )
 
     def _fetch_display_name(self, account_id: str) -> str:
-        """Return display_name from core.dim_accounts for a candidate account_id."""
+        """Return a candidate account's current name."""
         return fetch_display_name(self._db, account_id)
+
+    def _source_labels(self) -> dict[str, str]:
+        """Each materialized account's own source label, by account id.
+
+        Reads ``prep`` by license (Layer Rule 2, account-identity resolver
+        exception): core publishes the account's name, not what a source called
+        it, and matching compares the latter too.
+        """
+        try:
+            rows = self._db.execute(
+                f"SELECT account_id, account_label "  # TableRef constant
+                f"FROM {INT_ACCOUNTS_MERGED.full_name} WHERE account_label IS NOT NULL"
+            ).fetchall()
+        except duckdb.CatalogException:
+            return {}
+        return {str(row[0]): str(row[1]) for row in rows}
+
+    def _known_names(self, exclude_account_id: str) -> list[_KnownName]:
+        """Everything other materialized accounts are, or were, called.
+
+        Their current and former names, and what their source calls them, so a
+        rename does not hide a duplicate.
+        """
+        accounts = {
+            str(row[0]): row
+            for row in self._db.execute(
+                f"SELECT account_id, last_four, institution_slug "  # TableRef + parameterized value
+                f"FROM {DIM_ACCOUNTS.full_name} WHERE account_id != ?",
+                [exclude_account_id],
+            ).fetchall()
+        }
+        names = {
+            (str(row[0]), str(row[1]))
+            for row in self._db.execute(
+                f"SELECT account_id, display_name FROM {ACCOUNT_NAMES.full_name}"  # TableRef only
+            ).fetchall()
+        }
+        names |= {
+            (account_id, cleaned)
+            for account_id, label in self._source_labels().items()
+            if (cleaned := written_label(label)) is not None
+        }
+        return [
+            _KnownName(
+                account_id=account_id,
+                name=name,
+                last_four=accounts[account_id][1],
+                institution=accounts[account_id][2],
+            )
+            for account_id, name in sorted(names)
+            if account_id in accounts
+        ]
 
     def accepted_native_account_id(self, src: SourceAccount) -> str | None:
         """The canonical account this source's native key is already accepted onto.
@@ -1202,12 +1011,9 @@ class AccountResolver:
         Each is a review proposal, never an auto-merge. Batch callers also include
         PDF accounts loaded earlier in the batch but not materialized in core yet.
 
-        The name rung requires ``display_name_is_user_set`` on the candidate row
-        AND ``account_name_is_user_set`` on ``src`` — a display_name (or source
-        account_name) assembled from generated fallback rungs (institution +
-        subtype, a bare filename, etc.) is not name evidence, only a
-        coincidence of attributes already compared separately. It also skips
-        any account whose last four
+        The name rung compares the source's own label with every name and source
+        label an existing account has (``_known_names``). A source with no label
+        contributes no name evidence. It skips any account whose last four
         positively contradicts the source's (``_last_fours_disagree``). A name
         match across a stated disagreement is not weaker evidence than the
         last-four signal — it is evidence of a *different* account, and
@@ -1256,36 +1062,16 @@ class AccountResolver:
                 c.signal == "institution_last4" for c in last_four_candidates
             ):
                 return _dedupe_candidates(out, legacy_candidates)
-            try:
-                name_rows = self._db.execute(
-                    f"SELECT account_id, display_name, last_four, institution_slug, "  # TableRef + parameterized values
-                    f"display_name_is_user_set FROM {DIM_ACCOUNTS.full_name} "
-                    "WHERE account_id != ? ORDER BY account_id",
-                    [exclude_account_id],
-                ).fetchall()
-            except duckdb.BinderException:
-                # dim_accounts exists but predates display_name_is_user_set on
-                # a profile that hasn't run `moneybin transform apply` since
-                # this migration landed. Scoped to just this query: `out`
-                # already holds last_four_candidates gathered above, and it
-                # must survive into the reissue/fallback/dedupe logic below
-                # rather than being discarded along with the name/reissue
-                # signals this query alone feeds.
-                logger.debug(
-                    "core.dim_accounts missing display_name_is_user_set; "
-                    "skipping name/reissue signals"
-                )
-                name_rows = []
+            label = written_label(src.source_label)
+            known_names = self._known_names(exclude_account_id) if label else []
             existing = [
-                {"account_id": str(r[0]), "account_name": str(r[1] or "")}
-                for r in name_rows
-                if not _last_fours_disagree(src.last_four, r[2])
-                and is_a_name(r[1])
-                and r[4]
+                {"account_id": known.account_id, "account_name": known.name}
+                for known in known_names
+                if not _last_fours_disagree(src.last_four, known.last_four)
             ]
             result = (
-                match_account(src.account_name, existing_accounts=existing)
-                if is_a_name(src.account_name) and src.account_name_is_user_set
+                match_account(label, existing_accounts=existing)
+                if label
                 else AccountMatch(matched=False)
             )
             if result.matched and result.account_id:
@@ -1296,7 +1082,7 @@ class AccountResolver:
                     _Candidate(
                         account_id=result.account_id,
                         signal="name",
-                        value=src.account_name,
+                        value=label or "",
                         confidence=0.4,
                     )
                 )
@@ -1305,19 +1091,20 @@ class AccountResolver:
                     _Candidate(
                         account_id=c["account_id"],
                         signal="name",
-                        value=src.account_name,
+                        value=label or "",
                         confidence=0.4,
                     )
                     for c in result.candidates
                     if c["account_id"]
                 )
             # Beside the name pass, not after it. The two read disjoint halves of
-            # name_rows — the veto keeps agreeing/absent last fours, this keeps
+            # known_names — the veto keeps agreeing/absent last fours, this keeps
             # the disagreeing ones — so a coincidental namesake with no last four
             # would otherwise populate `out` and suppress the reissue it has
             # nothing to do with. Both are weak signals headed for the same
             # review queue; picking between them is the human's call.
-            out.extend(_retyped_reissue_candidates(src, name_rows))
+            if label:
+                out.extend(_retyped_reissue_candidates(src, label, known_names))
             out = self._drop_concurrent_reissues(out, account_id=exclude_account_id)
             # A bare `last_four` hit is not a signal that cleared: it matches
             # on four digits alone, while this sweep matches same-institution
@@ -1343,11 +1130,6 @@ class AccountResolver:
                 return _dedupe_candidates(legacy_candidates, out)
             return _dedupe_candidates(out, legacy_candidates)
         except duckdb.CatalogException:
-            # core.dim_accounts doesn't exist yet. The other query in this
-            # method that could raise duckdb.BinderException (a stale
-            # migration missing display_name_is_user_set) is caught locally
-            # above, scoped to just that query, so it never reaches here and
-            # never discards candidates already gathered in `out`.
             logger.debug("core.dim_accounts unavailable; using raw candidates only")
             return _dedupe_candidates(pending_candidates, legacy_candidates)
 
@@ -1674,9 +1456,8 @@ class AccountResolver:
         """Same-institution accounts whose last-four differs — the reissue signal.
 
         A reissued card changes its last four by definition, so the
-        institution+last4 signal cannot fire; and on the PDF path
-        ``account_name`` is a per-file filename alias, so the name signal misses
-        too. Both signals silent meant the replacement card minted a fresh
+        institution+last4 signal cannot fire; and a PDF
+        states no account label, so the name signal misses too. Both signals silent meant the replacement card minted a fresh
         account with no confirm and no review entry — a statement silently
         fragmenting into a second account.
 

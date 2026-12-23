@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import MagicMock
 
 import pytest
@@ -23,12 +23,16 @@ from moneybin.errors import UserError
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
+from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
+from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.services.account_links_service import (
     AccountLinkAcceptImpact,
     AccountLinksService,
 )
+from moneybin.services.mutation_context import operation
 from moneybin.services.refresh_outcome import StageOutcome
-from tests.moneybin.db_helpers import create_core_tables
+from moneybin.services.undo_service import UndoService
+from tests.moneybin.db_helpers import create_core_tables, name_account
 
 # ---------------------------------------------------------------------------
 # Test-data constants — opaque IDs (no account numbers or PII)
@@ -58,6 +62,7 @@ def _insert_dim_account(db: Database, account_id: str, display_name: str) -> Non
         "VALUES (?, ?, ?)",
         [account_id, display_name, "csv"],
     )
+    name_account(db, account_id, display_name)
 
 
 def _set_account_traits(
@@ -1913,45 +1918,13 @@ def test_the_rematch_attributes_its_decisions_to_the_accepting_surface(
 # ---------------------------------------------------------------------------
 
 
-def _seed_raw_only_account(
-    db: Database,
-    *,
-    account_id: str,
-    account_name: str,
-    source_account_key: str,
-    account_number_masked: str | None = None,
-) -> None:
-    """Seed an accepted account whose only name lives in raw, not core."""
-    AccountLinksRepo(db).insert(
-        link_id=f"link_{account_id}",
-        account_id=account_id,
-        ref_kind="source_native",
-        ref_value=source_account_key,
-        source_type="pdf",
-        source_origin="document",
-        decided_by="auto",
-        actor="system",
-    )
-    db.execute(
-        "INSERT INTO raw.tabular_accounts "
-        "(account_id, account_name, account_number_masked, institution_name, "
-        "source_file, source_type, source_origin, import_id) "
-        "VALUES (?, ?, ?, 'Example Bank', '/statement.pdf', 'pdf', "
-        "'document', 'import_0')",
-        [source_account_key, account_name, account_number_masked],
-    )
-
-
 def test_history_names_an_accepted_merge_after_the_provisional_leaves_core(
     seeded: AccountLinksService, db: Database
 ) -> None:
     """An accepted merge stays readable once its provisional leaves ``dim_accounts``.
 
-    Accepting repoints *every* accepted link off the provisional, so the next
-    transform drops it from the ``dim_accounts`` grain — and the raw fallback
-    keys on an accepted link too, so it goes dark in the same moment. Both live
-    lookups fail for the one decision class that cannot be undone by re-running
-    anything, which is why the names are frozen when the decision is made.
+    Its names move to the survivor in the same transaction, so nothing live can
+    answer for it afterwards. The names are frozen when the decision is made.
     """
     seeded.set(_DEC1, target_account_id=_CAND_A)
     # What the next transform does: with no accepted link left pointing at it,
@@ -1962,123 +1935,6 @@ def test_history_names_an_accepted_merge_after_the_provisional_leaves_core(
 
     assert row["status"] == "accepted"
     assert row["provisional_display_name"] == "Provisional One"
-    assert row["candidate_display_name"] == "Candidate Alpha"
-
-
-def test_history_resolves_a_pending_name_that_only_raw_holds(
-    svc: AccountLinksService, db: Database
-) -> None:
-    """A pending row reads the same resolver ``pending()`` does, raw fallback included.
-
-    ``pending`` resolved through ``fetch_display_name`` (core, then raw) while
-    ``history`` queried core alone, so one imported-but-untransformed account
-    was named on one surface and a truncated id on the other.
-
-    The name both surfaces agree on is built, not copied: institution plus the
-    masked last four. ``account_name`` is the file's own free-text label, classed
-    ``ACCOUNT_IDENTIFIER`` because it can be a bare account number, so the raw
-    fallback never returns it — see ``fetch_display_names``. This asserts the
-    agreement *and* the safe shape; a regression that reinstated the free-text
-    label would keep the two surfaces agreeing and still be the bug.
-    """
-    _seed_raw_only_account(
-        db,
-        account_id=_PROV1,
-        account_name="Household Checking",
-        source_account_key="pdf_doc_prov1",
-        account_number_masked="...4521",
-    )
-    _insert_dim_account(db, _CAND_A, "Candidate Alpha")
-    _insert_decision(
-        db,
-        decision_id=_DEC1,
-        provisional_account_id=_PROV1,
-        candidate_account_id=_CAND_A,
-    )
-
-    pending_name = svc.pending()[0].provisional_display_name
-    history_name = svc.history()[0]["provisional_display_name"]
-
-    assert pending_name == "Example Bank ****4521"
-    assert history_name == pending_name
-
-
-def test_a_decision_never_freezes_a_name_that_only_raw_holds(
-    svc: AccountLinksService, db: Database
-) -> None:
-    """The frozen pair is stored under a MEDIUM class, so it reads core alone.
-
-    The raw fallback builds its label from ``account_number`` /
-    ``account_number_masked``, both classed ``INSTITUTION_ACCOUNT_NUMBER``
-    (CRITICAL). Showing that label is safe — it is already at the class's mask
-    floor — but freezing it would put a CRITICAL-derived value in a MEDIUM
-    column and copy it into the audit log for good, on the strength of a
-    per-value judgement rather than a declaration. The provisional keeps
-    resolving live instead — the exposure the review queue already has, and no
-    new stored one.
-
-    Probed on the *reject* path on purpose. Accepting re-points the provisional's
-    link before the freeze runs, so the raw fallback's ``status = 'accepted'``
-    join already finds nothing and the accept path cannot show the difference.
-    Rejecting leaves the link intact, so it is the one path where a resolver that
-    reached into raw would actually write the value down.
-    """
-    _seed_raw_only_account(
-        db,
-        account_id=_PROV1,
-        account_name="Household Checking",
-        source_account_key="pdf_doc_prov1",
-    )
-    _insert_dim_account(db, _CAND_A, "Candidate Alpha")
-    _insert_decision(
-        db,
-        decision_id=_DEC1,
-        provisional_account_id=_PROV1,
-        candidate_account_id=_CAND_A,
-    )
-
-    svc.set(_DEC1, target_account_id=None)  # reject: no repoint precedes the freeze
-
-    stored = db.execute(
-        "SELECT status, provisional_display_name, candidate_display_name "
-        "FROM app.account_link_decisions WHERE decision_id = ?",
-        [_DEC1],
-    ).fetchone()
-
-    assert stored == ("rejected", "", "Candidate Alpha")
-
-
-def test_a_deliberately_empty_frozen_name_is_not_recovered_from_raw(
-    svc: AccountLinksService, db: Database
-) -> None:
-    """``""`` is a decision, not a gap, so history must not reopen the raw lookup.
-
-    ``_frozen_names`` stores ``""`` rather than the raw file-supplied label on
-    purpose. Reading it back with a falsy test made it indistinguishable from a
-    pre-V051 row that was never frozen at all, so a decided row fell through to
-    the raw-including resolver and recovered the exact CRITICAL-classed value
-    the freeze had just declined to record. A NULL still resolves live: that row
-    never reached a freezing point, so there is no decision to contradict.
-    """
-    _seed_raw_only_account(
-        db,
-        account_id=_PROV1,
-        account_name="Household Checking",
-        source_account_key="pdf_doc_prov1",
-    )
-    _insert_dim_account(db, _CAND_A, "Candidate Alpha")
-    _insert_decision(
-        db,
-        decision_id=_DEC1,
-        provisional_account_id=_PROV1,
-        candidate_account_id=_CAND_A,
-    )
-
-    svc.set(_DEC1, target_account_id=None)  # reject: freezes "" for the provisional
-
-    row = svc.history()[0]
-
-    assert row["provisional_display_name"] == ""
     assert row["candidate_display_name"] == "Candidate Alpha"
 
 
@@ -2312,3 +2168,28 @@ def test_propose_pair_re_proposes_a_pair_that_was_rejected_before(
 
     assert decision_id != _DEC1
     assert _decision_status(db, decision_id) == "pending"
+
+
+@pytest.mark.parametrize(
+    ("keep_name", "current"),
+    [("survivor", "Candidate Alpha"), ("absorbed", "Provisional One")],
+)
+def test_a_merge_keeps_the_chosen_name_and_settles_the_review(
+    seeded: AccountLinksService,
+    db: Database,
+    keep_name: Literal["survivor", "absorbed"],
+    current: str,
+) -> None:
+    """Both names move with the merge, and undoing it gives them back."""
+    AccountNameReviewsRepo(db).open(_PROV1, actor="system")
+    with operation() as op:
+        seeded.set(_DEC1, target_account_id=_CAND_A, keep_name=keep_name)
+    names = AccountNamesRepo(db)
+    assert names.current_name(_CAND_A) == current
+    assert names.current_name(_PROV1) is None
+    assert AccountNameReviewsRepo(db).status(_PROV1) == "merged"
+
+    UndoService(db).undo(op, actor="cli")
+    assert names.current_name(_CAND_A) == "Candidate Alpha"
+    assert names.current_name(_PROV1) == "Provisional One"
+    assert AccountNameReviewsRepo(db).status(_PROV1) == "pending"

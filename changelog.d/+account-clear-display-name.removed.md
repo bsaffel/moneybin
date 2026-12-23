@@ -1,0 +1,1 @@
+Removed `accounts set --clear-display-name`, clearing `display_name` through the MCP `accounts_set` tool, and the `core.dim_accounts.display_name_is_user_set` column, because an account always has a name.

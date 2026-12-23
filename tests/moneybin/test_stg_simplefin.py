@@ -9,6 +9,7 @@ import pytest
 
 from moneybin.database import Database, sqlmesh_context
 from moneybin.extractors.simplefin.extractor import SimpleFINExtractor
+from moneybin.services.account_naming_service import name_unnamed_accounts
 from tests.moneybin.db_helpers import link_raw_accounts
 from tests.moneybin.test_extractors.test_simplefin_extractor import load, source
 
@@ -37,6 +38,7 @@ def materialize(db: Database) -> None:
     link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
+    name_unnamed_accounts(db, actor="test")
 
 
 def test_v2_institution_uses_selected_account_batch_connection_name(
@@ -81,7 +83,7 @@ def test_v2_institution_keeps_embedded_number_as_raw(
     ).fetchone() == (
         "Bank 123456789012",
         "Bank 123456789012",
-        "Bank 123456789012 checking",
+        "Bank Checking",
     )
 
 
@@ -451,7 +453,7 @@ def test_v1_institution_keeps_embedded_number_as_raw(
     materialize(db)
     assert db.execute(
         "SELECT institution_name, institution_slug, display_name FROM core.dim_accounts WHERE account_id='canonical'"
-    ).fetchone() == (expected, expected, f"{expected} checking")
+    ).fetchone() == (expected, expected, "Bank Checking")
 
 
 @pytest.mark.parametrize("name", ["", " ", "\t\n"])

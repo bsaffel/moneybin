@@ -88,10 +88,11 @@ def match_account(
 
     if candidates:
         candidates.sort(key=lambda x: x[0], reverse=True)
-        return AccountMatch(
-            matched=False,
-            candidates=[c[1] for c in candidates[:5]],
-        )
+        # An account listed under several names counts once, under its closest.
+        best: dict[str, dict[str, str]] = {}
+        for _, candidate in candidates:
+            best.setdefault(candidate["account_id"], candidate)
+        return AccountMatch(matched=False, candidates=list(best.values())[:5])
 
     # No match — caller should create new account
     return AccountMatch(matched=False, account_id=None)

@@ -9,18 +9,21 @@ from unittest.mock import patch
 import pytest
 
 from moneybin.database import Database
-from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL, SourceAccount
+from moneybin.extractors.account_identity import (
+    UNNAMED_ACCOUNT_LABEL,
+    AccountNameFacts,
+    SourceAccount,
+)
 from moneybin.repositories.account_links_repo import AccountLinksRepo
+from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.services.account_resolution_types import AccountProposal
 from moneybin.services.account_resolver import (
     _FALLBACK_CANDIDATE_CAP,  # pyright: ignore[reportPrivateUsage]
     AccountResolver,
-    _retyped_reissue_candidates,  # pyright: ignore[reportPrivateUsage]
-    fetch_core_display_names,
     fetch_display_name,
     fetch_display_names,
 )
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, name_account
 
 
 def _src(**overrides: Any) -> SourceAccount:
@@ -28,12 +31,7 @@ def _src(**overrides: Any) -> SourceAccount:
         "source_type": "csv",
         "source_origin": "wells_fargo",
         "source_account_key": "wf-checking",
-        "account_name": "WF Checking 1212",
-        # This factory's default account_name reads as a caller-authored
-        # label (e.g. tabular --account-name), so it counts as name evidence
-        # by default. Tests exercising the generated-name path override this
-        # explicitly to False.
-        "account_name_is_user_set": True,
+        "source_label": "WF Checking",
         "account_number": None,
         "last_four": "1212",
         "institution": "wells_fargo",
@@ -227,7 +225,7 @@ def test_same_issuer_same_last_four_merges_silently_today(db: Database) -> None:
             source_type="pdf",
             source_origin="chase",
             source_account_key="chase_xxxx1234",
-            account_name="sapphire-reserve-june-statement",
+            source_label="sapphire-reserve-june-statement",
             last_four="1234",
             institution="chase",
         )
@@ -237,7 +235,7 @@ def test_same_issuer_same_last_four_merges_silently_today(db: Database) -> None:
             source_type="pdf",
             source_origin="chase",
             source_account_key="chase_xxxx1234",  # collides: different card, same last4
-            account_name="freedom-unlimited-june-statement",
+            source_label="freedom-unlimited-june-statement",
             last_four="1234",
             institution="chase",
         )
@@ -377,7 +375,6 @@ def _seed_dim_account(
     institution_name: str | None = None,
     display_name: str | None = None,
     institution_slug: str | None = None,
-    display_name_is_user_set: bool = True,
 ) -> None:
     """Insert a minimal core.dim_accounts row (simulates a prior transform run).
 
@@ -385,24 +382,31 @@ def _seed_dim_account(
     seed a value that is already slug-shaped. Pass both explicitly to model the
     real dim, where the name is for display and the slug is for matching.
 
-    ``display_name_is_user_set`` defaults ``True``: most fixture names here
-    stand in for an account a person actually named (``"Chase Checking"``),
-    which is what the resolver's name signal requires post-fix. Pass
-    ``False`` only to model a *generated* descriptor -- the case the signal
-    must now ignore.
+    ``display_name`` is stored in ``app.account_names`` too, which is where the
+    resolver reads names from.
     """
     db.conn.execute(
         "INSERT INTO core.dim_accounts (account_id, last_four, institution_name, "
-        "institution_slug, display_name, display_name_is_user_set) "
-        "VALUES (?, ?, ?, ?, ?, ?)",  # test fixture insert
+        "institution_slug, display_name) VALUES (?, ?, ?, ?, ?)",  # test fixture insert
         [
             account_id,
             last_four,
             institution_name,
             institution_slug if institution_slug is not None else institution_name,
             display_name or f"acct {account_id}",
-            display_name_is_user_set,
         ],
+    )
+    if AccountNamesRepo(db).current_name(account_id) is None:
+        name_account(db, account_id, display_name or f"acct {account_id}")
+    # What its source calls it, which a backfill proposal matches on.
+    db.conn.execute("CREATE SCHEMA IF NOT EXISTS prep")
+    db.conn.execute(
+        "CREATE TABLE IF NOT EXISTS prep.int_accounts__merged "
+        "(account_id VARCHAR, account_label VARCHAR)"
+    )
+    db.conn.execute(
+        "INSERT INTO prep.int_accounts__merged VALUES (?, ?)",
+        [account_id, display_name],
     )
 
 
@@ -459,7 +463,6 @@ def _alphanumeric_pdf_source(**overrides: Any) -> SourceAccount:
         "source_type": "pdf",
         "source_origin": "document",
         "source_account_key": "pdf_doc_current0000",
-        "account_name": "Current PDF account",
         "last_four": None,
         "institution": "Chase",
         "legacy_source_account_key": "chase_acct-9z",
@@ -467,6 +470,17 @@ def _alphanumeric_pdf_source(**overrides: Any) -> SourceAccount:
     }
     values.update(overrides)
     return SourceAccount(**values)
+
+
+def test_display_names_come_from_the_stored_names(db: Database) -> None:
+    """One and many answer alike, and an id with no stored name is absent."""
+    create_core_tables(db)
+    name_account(db, "acct_a", "Everyday Spending")
+
+    assert fetch_display_name(db, "acct_a") == "Everyday Spending"
+    assert fetch_display_names(db, (i for i in ["acct_a", "acct_unknown"])) == {
+        "acct_a": "Everyday Spending"
+    }
 
 
 def test_pending_pdf_matches_same_alphanumeric_identifier_for_review(
@@ -489,6 +503,7 @@ def test_alphanumeric_pdf_proposal_is_review_only_and_does_not_surface_identifie
 ) -> None:
     create_core_tables(db)
     _seed_raw_pdf_account(db)
+    name_account(db, "acct_pending_pdf", "Chase Checking")
     src = _alphanumeric_pdf_source()
 
     proposal = AccountResolver(
@@ -502,9 +517,7 @@ def test_alphanumeric_pdf_proposal_is_review_only_and_does_not_surface_identifie
     assert payload["candidates"] == [
         {
             "account_id": "acct_pending_pdf",
-            # Institution alone: the identifier carries no four digits to mask,
-            # and the file's own account_name is no longer eligible to name it.
-            "display_name": "Chase",
+            "display_name": "Chase Checking",
             "signal": "legacy_pdf_identity",
         }
     ]
@@ -549,249 +562,6 @@ def test_pending_pdf_excludes_account_already_materialized_in_core(
     assert candidates == []
 
 
-def test_fetch_display_name_joins_unmaterialized_raw_pdf_account(
-    db: Database,
-) -> None:
-    """Names an account still absent from core -- from the institution, not the file's label.
-
-    This asserted ``"Prior PDF account"`` until the file's own ``account_name``
-    was ruled out as a display name: it is classed ``ACCOUNT_IDENTIFIER``
-    because it can be a bare account number, and no reader can tell the two
-    apart. What is left is built the way ``dim_accounts`` builds its own label
-    -- institution plus a masked last four -- so this seed, whose identifier
-    ("ACCT-9Z") holds no four digits, names the institution alone.
-    """
-    _seed_raw_pdf_account(db)
-
-    assert fetch_display_name(db, "acct_pending_pdf") == "Chase"
-
-
-def test_fetch_display_names_batches_without_losing_the_raw_fallback(
-    db: Database,
-) -> None:
-    """The batched resolver answers exactly as the single-id one, raw included.
-
-    The one-at-a-time lookup falls back to ``raw.tabular_accounts`` for accounts
-    that have not reached ``core`` yet. A batched reader that queried only
-    ``core`` was a second, weaker answer to the same question, so the review
-    queue named an imported account that the decision log rendered as an id.
-    """
-    _seed_raw_pdf_account(db)
-
-    batched = fetch_display_names(db, ["acct_pending_pdf", "acct_unknown"])
-
-    assert batched == {"acct_pending_pdf": fetch_display_name(db, "acct_pending_pdf")}
-
-
-def test_the_raw_fallback_names_an_account_by_its_own_label(db: Database) -> None:
-    """The pre-refresh answer uses the same top rung ``dim_accounts`` does.
-
-    This resolver exists so one question has one answer, and ``dim_accounts``
-    now names an account by the label its file carried ahead of anything it
-    assembles -- and appends the last four to it, because a chosen name is not
-    a unique one. Answering a bare "Everyday Spending" here while the dim says
-    "Everyday Spending …7777" reopens the two-readers split on the far side of
-    a refresh, which is the defect this resolver exists to close.
-    Seeded with an institution and a last four as well, so the assembled label
-    is available and losing to the authored one is the thing being observed.
-    """
-    AccountLinksRepo(db).insert(
-        link_id="link_acct_labelled",
-        account_id="acct_labelled",
-        ref_kind="source_native",
-        ref_value="everyday-spending",
-        source_type="csv",
-        source_origin="tiller",
-        decided_by="auto",
-        actor="system",
-    )
-    db.execute(
-        "INSERT INTO raw.tabular_accounts "
-        "(account_id, account_name, account_label, account_number_masked, "
-        "institution_name, source_file, source_type, source_origin, import_id) "
-        "VALUES ('everyday-spending', 'Everyday Spending (...7777)', 'Everyday Spending', "
-        "'****7777', 'Test Bank', '/sheet.csv', 'csv', 'tiller', 'imp')"
-    )
-
-    assert fetch_display_name(db, "acct_labelled") == "Everyday Spending …7777"
-
-
-def test_the_raw_fallback_leaves_a_label_that_already_states_four_digits(
-    db: Database,
-) -> None:
-    """A label already carrying four digits takes nothing more.
-
-    Isolates the second arm on its own: the last four *is* available here, so
-    only the four-digit run in the label can be what suppresses the append.
-    Joining "Checking ****5678" with "…7777" would publish eight digits of one
-    number in a field the mask deliberately narrowed.
-    """
-    AccountLinksRepo(db).insert(
-        link_id="link_acct_digits",
-        account_id="acct_digits",
-        ref_kind="source_native",
-        ref_value="masked-label",
-        source_type="csv",
-        source_origin="tiller",
-        decided_by="auto",
-        actor="system",
-    )
-    db.execute(
-        "INSERT INTO raw.tabular_accounts "
-        "(account_id, account_name, account_label, account_number_masked, "
-        "institution_name, source_file, source_type, source_origin, import_id) "
-        "VALUES ('masked-label', 'Checking ****5678', 'Checking ****5678', "
-        "'****7777', 'Test Bank', '/sheet.csv', 'csv', 'tiller', 'imp')"
-    )
-
-    assert fetch_display_name(db, "acct_digits") == "Checking ****5678"
-
-
-def test_the_raw_fallback_leaves_a_label_whose_four_digits_are_not_latin(
-    db: Database,
-) -> None:
-    r"""The pre-refresh answer reads a four-digit run in any script too.
-
-    Third encoding of the one ladder, and the last to learn this: the model
-    guards with ``\p{Nd}{4}`` and the Python mirror with ``\d{4}``, while this
-    query still asked ``[0-9]{4}`` -- so a label the importer had already
-    masked to non-Latin digits read as carrying none of its own, and the raw
-    last four was appended on top of it. That is eight digits standing where
-    the mask had narrowed the field to four, the exact join the ASCII sibling
-    above exists to prevent. It surfaced only before the first SQLMesh run:
-    refreshing the dimension answers with the label alone, so the two
-    encodings disagreed about the same account as well.
-    """
-    AccountLinksRepo(db).insert(
-        link_id="link_acct_nd",
-        account_id="acct_nd",
-        ref_kind="source_native",
-        ref_value="unicode-digit-label",
-        source_type="csv",
-        source_origin="tiller",
-        decided_by="auto",
-        actor="system",
-    )
-    db.execute(
-        "INSERT INTO raw.tabular_accounts "
-        "(account_id, account_name, account_label, account_number_masked, "
-        "institution_name, source_file, source_type, source_origin, import_id) "
-        "VALUES ('unicode-digit-label', 'Primary ****٦٧٨٩ account', "
-        "'Primary ****٦٧٨٩ account', '****7777', 'Test Bank', "
-        "'/sheet.csv', 'csv', 'tiller', 'imp')"
-    )
-
-    assert fetch_display_name(db, "acct_nd") == "Primary ****٦٧٨٩ account"
-
-
-def test_the_raw_fallback_returns_a_bare_label_when_no_last_four_survives(
-    db: Database,
-) -> None:
-    """No four digits to add, so the label stands alone.
-
-    Isolates the fall-through: the label carries no digit run of its own, so
-    the append is suppressed only by the account number failing the same
-    four-surviving-digits test the assembled rung below applies.
-    """
-    AccountLinksRepo(db).insert(
-        link_id="link_acct_nodigits",
-        account_id="acct_nodigits",
-        ref_kind="source_native",
-        ref_value="no-digits",
-        source_type="csv",
-        source_origin="tiller",
-        decided_by="auto",
-        actor="system",
-    )
-    db.execute(
-        "INSERT INTO raw.tabular_accounts "
-        "(account_id, account_name, account_label, account_number_masked, "
-        "institution_name, source_file, source_type, source_origin, import_id) "
-        "VALUES ('no-digits', 'Everyday Spending', 'Everyday Spending', "
-        "'ACCT-9Z', 'Test Bank', '/sheet.csv', 'csv', 'tiller', 'imp')"
-    )
-
-    assert fetch_display_name(db, "acct_nodigits") == "Everyday Spending"
-
-
-def test_the_raw_fallback_never_names_an_account_by_the_unnamed_sentinel(
-    db: Database,
-) -> None:
-    """The one string that means "no name" is not a name on this side either.
-
-    ``UNNAMED_ACCOUNT_LABEL`` is the display ladder's terminal arm, and the
-    ladder's other two encodings both refuse it as a *source* label:
-    ``usable_source_label`` and ``dim_accounts.sql``'s two label arms. It
-    reaches ``raw.account_label`` by an ordinary route -- ``reports.*`` publish
-    the sentinel as ``account_name``, so re-importing a MoneyBin export writes
-    the literal back as an authored label. This function is the third encoding
-    of that same rung, and it answers the review queue and the decision log
-    before the first refresh: accepting the sentinel here renders
-    "Unnamed account …7777" while ``core.dim_accounts`` falls through to its
-    institution rung on the far side of the same refresh -- the two-readers
-    split this resolver exists to close.
-
-    Falling through costs nothing even when nothing else can name the account:
-    the row then drops out, and every caller substitutes the same sentinel one
-    branch later, so the string a person sees is unchanged.
-
-    Discriminating on both arms at once: drop the guard from the appending arm
-    and the answer is "Unnamed account …7777"; drop it from the bare arm alone
-    and the answer is "Unnamed account".
-    """
-    AccountLinksRepo(db).insert(
-        link_id="link_acct_sentinel",
-        account_id="acct_sentinel",
-        ref_kind="source_native",
-        ref_value="sentinel-label",
-        source_type="csv",
-        source_origin="tiller",
-        decided_by="auto",
-        actor="system",
-    )
-    db.execute(
-        "INSERT INTO raw.tabular_accounts "
-        "(account_id, account_name, account_label, account_number_masked, "
-        "institution_name, source_file, source_type, source_origin, import_id) "
-        "VALUES ('sentinel-label', ?, ?, "
-        "'****7777', 'Test Bank', '/sheet.csv', 'csv', 'tiller', 'imp')",
-        [UNNAMED_ACCOUNT_LABEL, UNNAMED_ACCOUNT_LABEL],
-    )
-
-    assert fetch_display_name(db, "acct_sentinel") == "Test Bank ****7777"
-
-
-def test_the_raw_fallback_keeps_a_real_name_that_resembles_the_sentinel(
-    db: Database,
-) -> None:
-    """Exact equality, not a prefix: "Unnamed account 2" is a name someone chose.
-
-    The rule is that the sentinel says nothing could name the account, and only
-    the sentinel itself says that. A ``LIKE 'Unnamed account%'`` guard would
-    discard a real authored label instead, and nothing else in this suite would
-    fail on it.
-    """
-    AccountLinksRepo(db).insert(
-        link_id="link_acct_near_sentinel",
-        account_id="acct_near_sentinel",
-        ref_kind="source_native",
-        ref_value="near-sentinel-label",
-        source_type="csv",
-        source_origin="tiller",
-        decided_by="auto",
-        actor="system",
-    )
-    db.execute(
-        "INSERT INTO raw.tabular_accounts "
-        "(account_id, account_name, account_label, account_number_masked, "
-        "institution_name, source_file, source_type, source_origin, import_id) "
-        "VALUES ('near-sentinel-label', 'Unnamed account 2', 'Unnamed account 2', "
-        "'****7777', 'Test Bank', '/sheet.csv', 'csv', 'tiller', 'imp')"
-    )
-
-    assert fetch_display_name(db, "acct_near_sentinel") == "Unnamed account 2 …7777"
-
-
 def test_no_candidate_mints_standalone(db: Database) -> None:
     """Empty (but present) core.dim_accounts -> a brand-new standalone account."""
     create_core_tables(db)  # dim exists but is empty: exercises the real query path
@@ -826,7 +596,7 @@ def test_null_last_four_mint_is_quarantined_into_the_review_queue(
     )
     resolver = AccountResolver(db, actor="system")
     resolved = resolver.resolve(
-        _src(account_name="Imported Statement", last_four=None, institution=None)
+        _src(source_label="Imported Statement", last_four=None, institution=None)
     )
     assert resolved.outcome == "pending_review"
     assert len(resolved.pending_decision_ids) == 1
@@ -843,7 +613,7 @@ def test_null_last_four_mints_cleanly_on_an_empty_book(db: Database) -> None:
     create_core_tables(db)
     resolver = AccountResolver(db, actor="system")
     resolved = resolver.resolve(
-        _src(account_name="Imported Statement", last_four=None, institution=None)
+        _src(source_label="Imported Statement", last_four=None, institution=None)
     )
     assert resolved.outcome == "minted_new"
     assert resolved.pending_decision_ids == ()
@@ -869,7 +639,7 @@ def test_a_blank_last_four_is_quarantined_like_a_missing_one(db: Database) -> No
     )
     resolver = AccountResolver(db, actor="system")
     resolved = resolver.resolve(
-        _src(account_name="Imported Statement", last_four="", institution=None)
+        _src(source_label="Imported Statement", last_four="", institution=None)
     )
     assert resolved.outcome == "pending_review"
     assert len(resolved.pending_decision_ids) == 1
@@ -895,7 +665,7 @@ def test_a_forced_quarantine_offers_every_account_however_many_exist(
         _seed_dim_account(db, account_id=f"acct_{i:03d}", display_name=f"Account {i}")
     resolver = AccountResolver(db, actor="system")
     resolved = resolver.resolve(
-        _src(account_name="Imported Statement", last_four=None, institution=None)
+        _src(source_label="Imported Statement", last_four=None, institution=None)
     )
 
     assert resolved.outcome == "pending_review"
@@ -928,7 +698,7 @@ def test_a_forced_quarantine_reaches_past_a_matching_institution(
     resolver = AccountResolver(db, actor="system")
 
     resolved = resolver.resolve(
-        _src(account_name="Imported Statement", last_four=None, institution="chase")
+        _src(source_label="Imported Statement", last_four=None, institution="chase")
     )
 
     assert resolved.outcome == "pending_review"
@@ -979,7 +749,7 @@ def test_known_last_four_with_no_signal_still_mints_silently(db: Database) -> No
     )
     resolver = AccountResolver(db, actor="system")
     resolved = resolver.resolve(
-        _src(account_name="Imported Statement", last_four="9911", institution=None)
+        _src(source_label="Imported Statement", last_four="9911", institution=None)
     )
     assert resolved.outcome == "minted_new"
     assert resolved.pending_decision_ids == ()
@@ -1001,7 +771,7 @@ def test_propose_quarantines_null_last_four_without_opting_into_fallback(
     )
     resolver = AccountResolver(db, actor="system")
     proposal = resolver.propose(
-        _src(account_name="Imported Statement", last_four=None, institution=None)
+        _src(source_label="Imported Statement", last_four=None, institution=None)
     )
     assert {c.account_id for c in proposal.candidates} == {"acct_a"}
 
@@ -1021,7 +791,7 @@ def test_propose_quarantines_a_blank_last_four_without_opting_into_fallback(
     )
     resolver = AccountResolver(db, actor="system")
     proposal = resolver.propose(
-        _src(account_name="Imported Statement", last_four="", institution=None)
+        _src(source_label="Imported Statement", last_four="", institution=None)
     )
     assert {c.account_id for c in proposal.candidates} == {"acct_a"}
 
@@ -1033,7 +803,7 @@ def test_fuzzy_name_writes_pending(db: Database) -> None:
     first = resolver.resolve(
         _src(
             source_account_key="chase-a",
-            account_name="Chase Checking",
+            source_label="Chase Checking",
             last_four=None,
             institution=None,
         )
@@ -1043,7 +813,7 @@ def test_fuzzy_name_writes_pending(db: Database) -> None:
         _src(
             source_type="ofx",
             source_account_key="chase-ofx",
-            account_name="Chase Checkng",  # typo -> fuzzy match, not exact
+            source_label="Chase Checkng",  # typo -> fuzzy match, not exact
             last_four=None,
             institution=None,
         )
@@ -1065,7 +835,7 @@ def test_exact_name_match_writes_pending(db: Database) -> None:
     first = resolver.resolve(
         _src(
             source_account_key="sav-a",
-            account_name="Savings Account",
+            source_label="Savings Account",
             last_four=None,
             institution=None,
         )
@@ -1075,7 +845,7 @@ def test_exact_name_match_writes_pending(db: Database) -> None:
         _src(
             source_type="ofx",
             source_account_key="sav-ofx",
-            account_name="Savings Account",  # exact -> match_account.matched=True
+            source_label="Savings Account",  # exact -> match_account.matched=True
             last_four=None,
             institution=None,
         )
@@ -1086,63 +856,41 @@ def test_exact_name_match_writes_pending(db: Database) -> None:
     assert len(second.pending_decision_ids) == 1
 
 
-def test_generated_descriptor_collision_is_not_a_name_match(db: Database) -> None:
-    """Two accounts whose *generated* descriptor coincides mint silently.
-
-    ``display_name_is_user_set=False`` models an account whose display_name
-    came from an institution/subtype/last-four fallback arm, not
-    ``app.account_settings``. A second source resolving to literally the same
-    descriptor text is not evidence of a shared identity -- the resolver
-    already compares institution and last-four separately, and here they
-    disagree (existing has none stated) -- so no "name" candidate should
-    surface. ``last_four`` is stated but distinct from the existing row's
-    (unstated) value so neither the last4 nor reissue rungs can fire and mask
-    the result; ``institution`` is left unstated for the same reason.
-    """
+def test_a_source_without_a_label_proposes_nothing_by_name(db: Database) -> None:
+    """The name it is given is MoneyBin's suggestion, which is no evidence."""
     create_core_tables(db)
-    _seed_dim_account(
-        db,
-        account_id="acct_generated",
-        display_name="Chase checking",
-        display_name_is_user_set=False,
-    )
-    resolver = AccountResolver(db, actor="system")
-    resolved = resolver.resolve(
+    _seed_dim_account(db, account_id="acct_real_name", display_name="Checking")
+    resolved = AccountResolver(db, actor="system").resolve(
         _src(
-            account_name="Chase checking",  # collides on generated-descriptor text
+            source_label=None,
+            name_facts=AccountNameFacts(category="checking"),
             last_four="1234",
             institution=None,
         )
     )
     assert resolved.outcome == "minted_new"
-    assert resolved.pending_decision_ids == ()
+    assert resolved.display_name == "Checking 2"
 
 
-def test_a_generated_source_name_is_not_a_name_match(db: Database) -> None:
-    """The live-import gap: a generated SOURCE name is not name evidence.
-
-    Not even against a real, person-set candidate name. Mirrors ``test_generated_descriptor_collision_is_not_a_name_match`` from
-    the candidate side to the source side. ``display_name_is_user_set`` is
-    left at its default True here -- a real account someone named "Chase
-    checking" -- so this isolates ``account_name_is_user_set`` specifically:
-    OFX's ``ofx_source_accounts`` synthesizes ``account_name`` from
-    institution+type text and sets this flag False, and before the flag
-    existed that generated string still drove ``match_account`` and produced
-    a "name" candidate whenever it happened to collide.
-    """
+def test_a_label_matches_a_name_the_account_used_to_have(db: Database) -> None:
+    """A rename must not hide a duplicate: the source still says the old name."""
     create_core_tables(db)
-    _seed_dim_account(db, account_id="acct_real_name", display_name="Chase checking")
-    resolver = AccountResolver(db, actor="system")
-    resolved = resolver.resolve(
-        _src(
-            account_name="Chase checking",  # collides with a REAL authored name
-            account_name_is_user_set=False,  # ...but this source never named it
-            last_four="1234",
-            institution=None,
-        )
+    _seed_dim_account(db, account_id="acct_old", display_name="Everyday Spending")
+    AccountNamesRepo(db).rename("acct_old", "Household", actor="cli")
+    resolved = AccountResolver(db, actor="system").resolve(
+        _src(source_label="Everyday Spending", last_four=None, institution=None)
     )
-    assert resolved.outcome == "minted_new"
-    assert resolved.pending_decision_ids == ()
+    assert resolved.outcome == "pending_review"
+
+
+def test_a_second_import_leaves_the_name_alone(db: Database) -> None:
+    """Only a person's action changes a name, whatever the source now says."""
+    create_core_tables(db)
+    resolver = AccountResolver(db, actor="system")
+    first = resolver.resolve(_src(source_label="Everyday Spending"))
+    again = resolver.resolve(_src(source_label="Renamed By The Bank"))
+    assert again.account_id == first.account_id
+    assert fetch_display_name(db, first.account_id) == "Everyday Spending"
 
 
 def test_institution_last4_writes_pending_never_merges(db: Database) -> None:
@@ -1221,7 +969,7 @@ def test_renamed_csv_label_reassociates_via_last4_not_duplicate(db: Database) ->
         _src(
             source_origin="monarch",
             source_account_key="everyday-spending-7777",
-            account_name="Everyday Spending (...7777)",
+            source_label="Everyday Spending (...7777)",
             last_four="7777",
             institution="wells_fargo",
         )
@@ -1238,7 +986,7 @@ def test_renamed_csv_label_reassociates_via_last4_not_duplicate(db: Database) ->
         _src(
             source_origin="monarch",
             source_account_key="fun-money-7777",
-            account_name="Fun Money (...7777)",
+            source_label="Fun Money (...7777)",
             last_four="7777",
             institution="wells_fargo",
         )
@@ -1268,7 +1016,7 @@ def test_reissued_card_matching_name_still_surfaces_for_review(db: Database) -> 
         _src(
             source_origin="chase",
             source_account_key="chase_xxxx1234",
-            account_name="Chase Sapphire",
+            source_label="Chase Sapphire",
             last_four="1234",
             institution="chase",
         )
@@ -1284,7 +1032,7 @@ def test_reissued_card_matching_name_still_surfaces_for_review(db: Database) -> 
         _src(
             source_origin="chase",
             source_account_key="chase_xxxx5678",
-            account_name="Chase Sapphire",  # name survives the reissue
+            source_label="Chase Sapphire",  # name survives the reissue
             last_four="5678",  # ...but the card number does not
             institution="chase",
         )
@@ -1309,7 +1057,7 @@ def test_reissued_card_dissimilar_alias_surfaces_for_review(db: Database) -> Non
             source_type="pdf",
             source_origin="chase",
             source_account_key="chase_xxxx1234",
-            account_name="chase-june-2026-statement",
+            source_label="chase-june-2026-statement",
             last_four="1234",
             institution="chase",
         )
@@ -1326,7 +1074,7 @@ def test_reissued_card_dissimilar_alias_surfaces_for_review(db: Database) -> Non
             source_type="pdf",
             source_origin="chase",
             source_account_key="chase_xxxx5678",
-            account_name="replacement card ending 5678",
+            source_label="replacement card ending 5678",
             last_four="5678",
             institution="chase",
         )
@@ -1399,7 +1147,7 @@ def test_find_candidates_prefers_institution_last4_over_name(db: Database) -> No
         _src(
             institution="Wells Fargo",
             last_four="1212",
-            account_name="WF Checking 1212",
+            source_label="WF Checking 1212",
         ),
         exclude_account_id="prov_new",
     )
@@ -1429,7 +1177,7 @@ def test_find_candidates_fallback_surfaces_accounts_when_no_signal(
         db, account_id="acct_b", display_name="Citi Savings", institution_name="CITI"
     )
     resolver = AccountResolver(db, actor="system")
-    src = _src(account_name="Imported Statement", last_four=None, institution=None)
+    src = _src(source_label="Imported Statement", last_four=None, institution=None)
     candidates = resolver._find_candidates(  # type: ignore[reportPrivateUsage]  # exercise fallback directly
         src, exclude_account_id="prov", fallback=True
     )
@@ -1446,7 +1194,7 @@ def test_find_candidates_no_fallback_by_default_keeps_backfill_quiet(
         db, account_id="acct_a", display_name="Chase Checking", institution_name="CHASE"
     )
     resolver = AccountResolver(db, actor="system")
-    src = _src(account_name="Imported Statement", last_four=None, institution=None)
+    src = _src(source_label="Imported Statement", last_four=None, institution=None)
     assert (
         resolver._find_candidates(src, exclude_account_id="prov") == []  # type: ignore[reportPrivateUsage]  # default no-fallback
     )
@@ -1473,7 +1221,7 @@ def test_find_candidates_fallback_scopes_to_institution_when_known(
         db, account_id="acct_citi", display_name="Citi Savings", institution_name="CITI"
     )
     resolver = AccountResolver(db, actor="system")
-    src = _src(account_name="Imported Statement", last_four="0000", institution="chase")
+    src = _src(source_label="Imported Statement", last_four="0000", institution="chase")
     candidates = resolver._find_candidates(  # type: ignore[reportPrivateUsage]  # exercise fallback scoping
         src, exclude_account_id="prov", fallback=True
     )
@@ -1506,7 +1254,7 @@ def test_find_candidates_fallback_lists_all_when_institution_scope_empty(
     # institution resolves to a slug that matches no dim account (WF vs the
     # polluted "wf_checking_3030").
     src = _src(
-        account_name="Imported Statement",
+        source_label="Imported Statement",
         last_four="0000",
         institution="wf_checking_3030",
     )
@@ -1525,7 +1273,7 @@ def test_propose_surfaces_fallback_pick_list_at_gate(db: Database) -> None:
     )
     resolver = AccountResolver(db, actor="system")
     proposal = resolver.propose(
-        _src(account_name="Imported Statement", last_four=None, institution=None),
+        _src(source_label="Imported Statement", last_four=None, institution=None),
         fallback=True,
     )
     assert proposal.is_new is True
@@ -1556,7 +1304,7 @@ def test_reissue_signal_outranks_the_fallback_pick_list(db: Database) -> None:
     resolver = AccountResolver(db, actor="system")
     proposal = resolver.propose(
         _src(
-            account_name="replacement card ending 5678",
+            source_label="replacement card ending 5678",
             last_four="5678",
             institution="chase",
         ),
@@ -1586,7 +1334,7 @@ def test_propose_no_fallback_by_default_keeps_multi_account_mint_silent(
     )
     resolver = AccountResolver(db, actor="system")
     proposal = resolver.propose(
-        _src(account_name="Imported Statement", last_four="9911", institution=None)
+        _src(source_label="Imported Statement", last_four="9911", institution=None)
     )
     assert proposal.is_new is True
     assert proposal.candidates == ()
@@ -1632,84 +1380,6 @@ def test_two_unnameable_accounts_do_not_propose_against_each_other(
     resolver = AccountResolver(db, actor="system")
 
     assert resolver.propose_existing("nameless_a") is None
-
-
-def test_the_reissue_rung_also_refuses_to_match_on_the_sentinel() -> None:
-    """The second call site of the same predicate, exercised directly.
-
-    ``_retyped_reissue_candidates`` feeds ``display_name`` to ``match_account``
-    just as the name rung does, so it inherits the same defect: two sentinels
-    slug-match, and it would relabel that non-evidence as an
-    ``institution_reissue`` pair.
-
-    Reached here by constructing the row shape rather than through the model.
-    It needs an institution to get past its first guard, and an account only
-    reaches the sentinel with ``institution_name`` NULL -- but the dim resolves
-    ``institution_slug`` from sources ``institution_name`` does not have (see
-    its own "not interchangeable" comment), and ``propose_existing`` reads the
-    slug. Whether the real model can produce that pair is unproven either way;
-    the guard costs one boolean and this pins it against a future reader who
-    removes it as dead.
-    """
-    src = _src(
-        account_name=UNNAMED_ACCOUNT_LABEL,
-        last_four="1234",
-        institution="chase",
-    )
-    # (account_id, display_name, last_four, institution_slug,
-    # display_name_is_user_set): same institution and a contradicting last
-    # four, which is exactly what this rung collects. True (user-set) here so
-    # this fixture isolates the sentinel guard, not the provenance guard below.
-    name_rows = [("other_nameless", UNNAMED_ACCOUNT_LABEL, "5678", "chase", True)]
-
-    assert _retyped_reissue_candidates(src, name_rows) == []
-
-
-def test_the_reissue_rung_ignores_a_generated_descriptor_collision() -> None:
-    """A same-institution descriptor collision is not user-chosen evidence.
-
-    Mirrors the sentinel guard above at the same seam: ``name_rows`` carries
-    ``display_name_is_user_set=False``, modeling an existing account whose
-    display name is a generated institution/subtype descriptor rather than
-    something a person typed. Two same-institution accounts whose *generated*
-    descriptors happen to collide (e.g. two typeless checking accounts at the
-    same bank) is a coincidence of attributes the resolver already compares
-    separately -- not evidence of a shared identity -- so retyping it into an
-    ``institution_reissue`` candidate would relabel non-evidence.
-    """
-    src = _src(
-        account_name="Chase checking",
-        last_four="1234",
-        institution="chase",
-    )
-    name_rows = [("other_acct", "Chase checking", "5678", "chase", False)]
-
-    assert _retyped_reissue_candidates(src, name_rows) == []
-
-
-def test_the_reissue_rung_ignores_a_generated_source_name() -> None:
-    """The source-side twin of the guard above.
-
-    A real candidate name is not enough when the SOURCE'S OWN name is
-    generated, not authored. Isolates ``account_name_is_user_set`` specifically -- ``name_rows`` here
-    carries ``display_name_is_user_set=True`` (a real, person-set candidate
-    name), so the guard above already proved that half is not what refuses
-    this pair. This is the live-import gap Codex flagged on PR #493: OFX
-    synthesizes ``account_name`` from institution+type
-    (``ofx_source_accounts``, ``account_name_is_user_set=False``), and
-    before this field existed that generated string could still retype a
-    last-four-disagreeing pair as an ``institution_reissue`` candidate just
-    because it happened to collide with a real display_name.
-    """
-    src = _src(
-        account_name="Chase checking",
-        account_name_is_user_set=False,
-        last_four="1234",
-        institution="chase",
-    )
-    name_rows = [("other_acct", "Chase checking", "5678", "chase", True)]
-
-    assert _retyped_reissue_candidates(src, name_rows) == []
 
 
 def test_propose_existing_does_not_emit_reissue_candidates(db: Database) -> None:
@@ -2054,7 +1724,7 @@ def test_a_bare_last_four_does_not_suppress_the_reissue_sweep(db: Database) -> N
 
     proposal = resolver.propose(
         _src(
-            account_name="replacement card ending 5678",
+            source_label="replacement card ending 5678",
             last_four="5678",
             institution="chase",
         )
@@ -2275,7 +1945,7 @@ def test_partial_pdf_legacy_link_is_only_a_candidate(db: Database) -> None:
         source_type="pdf",
         source_origin="document",
         source_account_key="pdf_doc_0123456789abcdef",
-        account_name="statement",
+        source_label=None,
         last_four="1234",
         institution="Chase",
         legacy_source_account_key="chase_1234",
@@ -2322,7 +1992,7 @@ def test_legacy_pdf_candidate_survives_issuer_detector_change(db: Database) -> N
         source_type="pdf",
         source_origin="document",
         source_account_key="pdf_doc_0123456789abcdef",
-        account_name="statement",
+        source_label=None,
         last_four="1234",
         institution="Chase",
         legacy_source_account_key="chase_1234",
@@ -2360,7 +2030,7 @@ def test_legacy_pdf_candidate_excludes_another_institution_with_same_last_four(
         source_type="pdf",
         source_origin="document",
         source_account_key="pdf_doc_0123456789abcdef",
-        account_name="statement",
+        source_label=None,
         last_four="1234",
         institution="Chase",
         legacy_source_account_key="chase_1234",
@@ -2398,7 +2068,7 @@ def test_legacy_pdf_candidate_rejects_filename_year_as_account_suffix(
         source_type="pdf",
         source_origin="document",
         source_account_key="pdf_doc_0123456789abcdef",
-        account_name="statement",
+        source_label=None,
         last_four="2024",
         institution="Chase",
         legacy_source_account_key="chase_2024",
@@ -2437,7 +2107,7 @@ def test_current_pdf_signal_replaces_legacy_signal_for_same_account(
         source_type="pdf",
         source_origin="document",
         source_account_key="pdf_doc_fedcba9876543210",
-        account_name="statement",
+        source_label=None,
         last_four="1234",
         institution="Chase",
         legacy_source_account_key="chase_1234",
@@ -2543,124 +2213,6 @@ def test_propose_existing_guards_catalog_exception(db: Database) -> None:
     assert resolver.propose_existing("any_id") is None
 
 
-def test_a_stale_migration_missing_display_name_is_user_set_keeps_last_four_candidates(
-    db: Database,
-) -> None:
-    """A pre-migration dim_accounts must not lose already-gathered candidates.
-
-    Regression test for a review finding: the name-rung query raises
-    ``duckdb.BinderException`` when ``display_name_is_user_set`` doesn't exist
-    yet on a profile that hasn't re-run ``moneybin transform apply`` since this
-    column's migration landed. That exception must be caught locally around
-    just that query -- catching it at the outer ``except`` instead would
-    discard ``out``, including the bare last-four candidate already gathered
-    earlier in the same call, and silently drop merge-candidate evidence a
-    reviewer should have seen.
-
-    Calls ``_find_candidates`` directly rather than through
-    ``propose_existing``, to isolate this specific scoping fix from
-    ``propose_existing``'s own separate degradation path (covered by
-    ``test_propose_existing_degrades_gracefully_on_a_stale_migration``
-    below) -- both methods independently select ``display_name_is_user_set``
-    and both had to learn to survive its absence.
-    """
-    create_core_tables(db)
-    db.conn.execute(
-        "ALTER TABLE core.dim_accounts DROP COLUMN display_name_is_user_set"
-    )
-    db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, last_four, institution_name, "
-        "institution_slug, display_name) VALUES (?, ?, ?, ?, ?)",  # test fixture insert
-        ["source_acct", "7777", None, None, "Everyday Spending"],
-    )
-    db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, last_four, institution_name, "
-        "institution_slug, display_name) VALUES (?, ?, ?, ?, ?)",  # test fixture insert
-        ["twin_acct", "7777", "CHASE", "chase", "Vacation Fund"],
-    )
-    resolver = AccountResolver(db, actor="system")
-    src = _src(institution=None, last_four="7777", account_name="Everyday Spending")
-
-    candidates = resolver._find_candidates(  # pyright: ignore[reportPrivateUsage]
-        src, exclude_account_id="source_acct"
-    )
-
-    assert candidates, "the bare last-four candidate should not be dropped"
-    surfaced = {(c.account_id, c.signal) for c in candidates}
-    assert surfaced == {("twin_acct", "last_four")}, surfaced
-
-
-def test_propose_existing_degrades_gracefully_on_a_stale_migration(
-    db: Database,
-) -> None:
-    """propose_existing must not return None for every account on a stale DB.
-
-    Regression test for a review finding: propose_existing's own upfront
-    lookup also selects display_name_is_user_set, and its first fix returned
-    None unconditionally on BinderException -- meaning `moneybin accounts
-    links run` would report zero backfill proposals for every account on a
-    profile that hasn't re-run `moneybin transform apply` since the column's
-    migration landed, even for a genuine last-four duplicate. It must instead
-    fall back to the older columns and still surface that duplicate.
-    """
-    create_core_tables(db)
-    db.conn.execute(
-        "ALTER TABLE core.dim_accounts DROP COLUMN display_name_is_user_set"
-    )
-    db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, last_four, institution_name, "
-        "institution_slug, display_name) VALUES (?, ?, ?, ?, ?)",  # test fixture insert
-        ["source_acct", "7777", None, None, "Everyday Spending"],
-    )
-    db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, last_four, institution_name, "
-        "institution_slug, display_name) VALUES (?, ?, ?, ?, ?)",  # test fixture insert
-        ["twin_acct", "7777", "CHASE", "chase", "Vacation Fund"],
-    )
-    resolver = AccountResolver(db, actor="system")
-
-    proposal = resolver.propose_existing("source_acct")
-
-    assert proposal is not None, (
-        "a genuine last-four duplicate should still surface on a stale-migration DB"
-    )
-    surfaced = {(c.account_id, c.signal) for c in proposal.candidates}
-    assert surfaced == {("twin_acct", "last_four")}, surfaced
-
-
-def test_propose_existing_does_not_pass_a_generated_name_as_source_evidence(
-    db: Database,
-) -> None:
-    """A provisional account's own generated display_name must not drive the name rung.
-
-    Regression test for a review finding: ``_find_candidates`` gates the
-    *candidate* row's ``display_name_is_user_set``, but ``propose_existing``
-    fed the provisional account's own (possibly generated) ``display_name``
-    straight through as ``SourceAccount.account_name`` -- so a generated
-    descriptor ("checking") coinciding with a real user-named account's name
-    still produced a name-signal candidate, just from the other side of the
-    match. Neither account states a last four or institution, so a
-    surfaced proposal here can only be explained by the name pass firing on
-    the generated source name.
-    """
-    create_core_tables(db)
-    _seed_dim_account(
-        db,
-        account_id="generated_source",
-        display_name="checking",
-        display_name_is_user_set=False,
-    )
-    _seed_dim_account(
-        db,
-        account_id="coincidental_twin",
-        display_name="checking",
-        display_name_is_user_set=True,
-    )
-    resolver = AccountResolver(db, actor="system")
-
-    assert resolver.propose_existing("generated_source") is None
-
-
 def test_resolve_rolls_back_partial_writes_on_failure(db: Database) -> None:
     """resolve() is atomic per account: a mid-resolve failure rolls everything back.
 
@@ -2717,7 +2269,7 @@ def test_institution_matching_compares_slugs_not_display_names(db: Database) -> 
             source_account_key="9876",
             institution="us_bank",
             last_four="9876",
-            account_name="replacement card",
+            source_label="replacement card",
         )
     )
     assert [c.signal for c in proposal.candidates] == ["institution_reissue"], (
@@ -2758,7 +2310,7 @@ def test_institution_matching_canonicalizes_a_hand_written_name(db: Database) ->
             last_four="1111",
             # Deliberately unlike the dim's display_name: the name signal would
             # otherwise answer for the institution signal under test.
-            account_name="statement import",
+            source_label="statement import",
         )
     )
     assert [c.signal for c in proposal.candidates] == ["institution_last4"], (
@@ -2795,7 +2347,7 @@ def test_name_signal_is_vetoed_when_both_last_fours_are_known_and_differ(
     resolver = AccountResolver(db, actor="system")
 
     candidates = resolver._find_candidates(  # type: ignore[reportPrivateUsage]  # pin the veto on the candidate pass
-        _src(last_four="1212", account_name="WF Checking 1212"),
+        _src(last_four="1212", source_label="WF Checking 1212"),
         exclude_account_id="prov_new",
     )
 
@@ -2824,7 +2376,7 @@ def test_name_signal_survives_when_the_candidate_states_no_last_four(
     resolver = AccountResolver(db, actor="system")
 
     candidates = resolver._find_candidates(  # type: ignore[reportPrivateUsage]  # pin the veto's own boundary
-        _src(last_four="1212", account_name="WF Checking 1212"),
+        _src(last_four="1212", source_label="WF Checking 1212"),
         exclude_account_id="prov_new",
     )
 
@@ -2847,7 +2399,7 @@ def test_name_signal_survives_when_the_source_states_no_last_four(
     resolver = AccountResolver(db, actor="system")
 
     candidates = resolver._find_candidates(  # type: ignore[reportPrivateUsage]  # pin the veto's own boundary
-        _src(last_four=None, account_name="WF Checking 1212"),
+        _src(last_four=None, source_label="WF Checking 1212"),
         exclude_account_id="prov_new",
     )
 
@@ -2874,7 +2426,7 @@ def test_a_vetoed_name_match_resurfaces_as_the_reissue_signal(db: Database) -> N
     resolver = AccountResolver(db, actor="system")
 
     candidates = resolver._find_candidates(  # type: ignore[reportPrivateUsage]  # pin the retype, not just the veto
-        _src(last_four="1212", account_name="WF Checking 1212"),
+        _src(last_four="1212", source_label="WF Checking 1212"),
         exclude_account_id="prov_new",
         reissue=True,
     )
@@ -2882,176 +2434,6 @@ def test_a_vetoed_name_match_resurfaces_as_the_reissue_signal(db: Database) -> N
     assert [(c.signal, c.account_id) for c in candidates] == [
         ("institution_reissue", "acct_other")
     ], candidates
-
-
-def test_fetch_display_names_accepts_a_one_shot_iterator(db: Database) -> None:
-    """A generator argument must not silently lose the raw fallback.
-
-    The signature promises ``Iterable`` and the body read it twice: the core
-    lookup consumed it, then the raw-fallback pass saw an exhausted iterator,
-    found nothing missing, and returned a partial answer with no error — the
-    same "two surfaces disagree about what an account is called" failure this
-    resolver exists to prevent.
-    """
-    _seed_raw_pdf_account(db)
-
-    batched = fetch_display_names(
-        db, (account_id for account_id in ["acct_pending_pdf"])
-    )
-
-    assert batched == {"acct_pending_pdf": fetch_display_name(db, "acct_pending_pdf")}
-
-
-def test_the_raw_fallback_never_surfaces_the_files_own_account_label(
-    db: Database,
-) -> None:
-    """A file-supplied ``account_name`` is CRITICAL free text, not a display name.
-
-    ``raw.tabular_accounts.account_name`` is whatever the source file happened to
-    call the account, classed ``ACCOUNT_IDENTIFIER`` because it can be a bare
-    account number — and nothing downstream can tell a name from a number, which
-    is why a content masker was never the answer. Surfacing it as a display name
-    put a potentially unmasked account number into a merge prompt declared
-    ``Tier.MEDIUM``. ``account_number_masked`` stands in: the raw schema already
-    designates that column "for display", and a masked identity is the form
-    AGENTS.md permits in user-facing text.
-    """
-    _seed_raw_pdf_account(db, identifier="****4521")
-
-    resolved = fetch_display_names(db, ["acct_pending_pdf"])
-
-    assert resolved == {"acct_pending_pdf": "Chase ****4521"}
-    assert "Prior PDF account" not in repr(resolved)
-
-
-def test_a_newer_unnameable_import_does_not_hide_an_older_nameable_one(
-    db: Database,
-) -> None:
-    """Newest *nameable* raw row wins, not simply the newest row.
-
-    The label is constructed now, so it can come out NULL — a re-import whose
-    parser found neither an institution nor four digits produces one. Ordering
-    on recency alone let that row win and the account rendered as a bare id,
-    even though the earlier import of the same account still named it. That is
-    the exact degradation this resolver exists to prevent, so the ordering puts
-    a non-NULL label ahead of a newer NULL one.
-    """
-    AccountLinksRepo(db).insert(
-        link_id="link_acct_reimport",
-        account_id="acct_reimport",
-        ref_kind="source_native",
-        ref_value="pdf_doc_reimport000",
-        source_type="pdf",
-        source_origin="document",
-        decided_by="auto",
-        actor="system",
-    )
-    db.execute(
-        "INSERT INTO raw.tabular_accounts "
-        "(account_id, account_name, account_number_masked, institution_name, "
-        "source_file, source_type, source_origin, import_id, extracted_at) "
-        "VALUES ('pdf_doc_reimport000', 'Prior PDF account', '...4521', "
-        "'Chase', '/older.pdf', 'pdf', 'document', 'import_old', "
-        "TIMESTAMP '2024-01-01 00:00:00')"
-    )
-    db.execute(
-        "INSERT INTO raw.tabular_accounts "
-        "(account_id, account_name, account_number_masked, institution_name, "
-        "source_file, source_type, source_origin, import_id, extracted_at) "
-        "VALUES ('pdf_doc_reimport000', 'Prior PDF account', NULL, "
-        "NULL, '/newer.pdf', 'pdf', 'document', 'import_new', "
-        "TIMESTAMP '2025-01-01 00:00:00')"
-    )
-
-    resolved = fetch_display_names(db, ["acct_reimport"])
-
-    assert resolved == {"acct_reimport": "Chase ****4521"}
-
-
-def test_core_never_answers_with_the_bare_id_terminal_label(db: Database) -> None:
-    """``'Account ' || account_id`` is refused, because that id can be a real one.
-
-    ``dim_accounts.display_name`` used to end in a terminal COALESCE branch,
-    ``'Account ' || w.account_id``. For an account that has never been
-    re-imported through ``AccountResolver`` there is no accepted link, so
-    ``grain_key`` falls back to ``source_account_key`` -- for OFX, the
-    institution's own ``<ACCTID>``, which the taxonomy classes
-    ``INSTITUTION_ACCOUNT_NUMBER`` (CRITICAL). The label was then a full account
-    number wearing the word "Account", read out of a column declared
-    ``USER_NOTE`` and frozen into decision columns that declare the same.
-
-    The model's terminal arm is now the literal ``'Unnamed account'``, so it can
-    no longer produce such a label and this test seeds one directly. It is a
-    characterization test of a second line of defence, not of live model
-    behaviour: the guard has to keep working for the model to stay free to
-    change. ``test_dim_accounts_merge.py`` covers the model end of it.
-
-    The equality test is against the model's own terminal expression, not a
-    guess at what an account number looks like: a label equal to
-    ``'Account ' || account_id`` carries nothing the id does not, so nothing of
-    value is lost by refusing it. The masked last four answers instead, and an
-    account without even that stays absent.
-    """
-    create_core_tables(db)
-    _seed_dim_account(
-        db,
-        account_id="4738291056473829",
-        last_four="3829",
-        display_name="Account 4738291056473829",
-    )
-
-    resolved = fetch_core_display_names(db, ["4738291056473829"])
-
-    assert resolved == {"4738291056473829": "…3829"}
-
-
-def test_core_omits_an_account_the_terminal_label_cannot_name(db: Database) -> None:
-    """No institution, no last four: absent rather than named by its own number.
-
-    Callers distinguish absent from ``""``, and every one of them substitutes
-    ``UNNAMED_ACCOUNT_LABEL``. That is a worse label than the id and a great
-    deal safer than one that spells the account number out.
-    """
-    create_core_tables(db)
-    _seed_dim_account(
-        db,
-        account_id="4738291056473829",
-        display_name="Account 4738291056473829",
-    )
-
-    resolved = fetch_core_display_names(db, ["4738291056473829"])
-
-    assert resolved == {}
-
-
-def test_core_passes_the_unnamed_terminal_label_through_untouched(
-    db: Database,
-) -> None:
-    """The new terminal arm is answered with, not refused. Deliberate.
-
-    ``fetch_core_display_names`` refuses ``'Account ' || account_id`` because
-    that label *embeds an identifier* — for an account with no accepted link,
-    the institution's own account number under a ``USER_NOTE`` declaration.
-    ``UNNAMED_ACCOUNT_LABEL`` embeds nothing, so the same refusal would be
-    miscalibrated: it would drop the row, and the caller would render the very
-    same phrase from its own fallback one branch later.
-
-    Letting it through is also what makes the freeze honest. A decision row
-    records the name the user saw when they decided; if they saw "Unnamed
-    account", that is the true answer and ``""`` is not. Pinned because the
-    refusal above sits four lines away, and widening it to match this literal
-    is the obvious wrong fix for a reader who sees only that one CASE.
-    """
-    create_core_tables(db)
-    _seed_dim_account(
-        db,
-        account_id="acct_nameless",
-        display_name=UNNAMED_ACCOUNT_LABEL,
-    )
-
-    resolved = fetch_core_display_names(db, ["acct_nameless"])
-
-    assert resolved == {"acct_nameless": UNNAMED_ACCOUNT_LABEL}
 
 
 # ---------------------------------------------------------------------------

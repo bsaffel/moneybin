@@ -444,6 +444,8 @@ class AccountLinkDecisionRequest(_IdentityDecisionRequest):
     """Accept or reject one account-link proposal."""
 
     kind: Literal["account_link"]
+    keep_name: Literal["survivor", "absorbed"] = "survivor"
+    """Whose current name the merged account goes by; the other still finds it."""
 
 
 class MerchantLinkDecisionRequest(_IdentityDecisionRequest):

@@ -108,7 +108,6 @@ def _set_account_default_method(db: Database, method: str) -> None:
     """Elect ``method`` as the account-level cost-basis default via the real repo."""
     AccountSettingsRepo(db).set(
         account_id="acct_brokerage",
-        display_name=None,
         official_name=None,
         last_four=None,
         account_subtype=None,

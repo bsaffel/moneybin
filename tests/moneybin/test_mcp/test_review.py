@@ -47,6 +47,7 @@ from moneybin.protocol.write_contracts import (
     RuleConflictDecisionRequest,
     SecurityLinkDecisionRequest,
 )
+from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.categorization_decisions_repo import (
     categorization_decision_id,
 )
@@ -78,6 +79,7 @@ from moneybin.services.undo_service import UndoService
 from tests.moneybin.db_helpers import (
     CORE_FCT_INVESTMENT_LOTS_DDL,
     CORE_FCT_INVESTMENT_TRANSACTIONS_DDL,
+    name_account,
     simulate_pre_refresh_fct_transactions,
 )
 
@@ -3715,6 +3717,51 @@ async def test_identity_preview_describes_every_account_merge_in_the_batch(
     ]
     assert [merge.absorbed.transactions for merge in preview.merges] == [2, 3]
     assert [merge.survivor.transactions for merge in preview.merges] == [4, 5]
+
+
+async def test_identity_preview_names_a_shared_survivor_as_each_merge_leaves_it(
+    mcp_db: object,
+) -> None:
+    """The last merge's promised name is the one the batch commits."""
+    first = _identity_account_setup("shared-one")
+    second = _identity_account_setup("shared-two")
+    with get_database(read_only=False) as db:
+        db.execute(
+            "UPDATE app.account_link_decisions SET candidate_account_id = ? "
+            "WHERE decision_id = ?",
+            [first["candidate"], second["decision_id"]],
+        )
+        name_account(db, first["candidate"], "Everyday Checking")
+        name_account(db, first["provisional"], "Joint Checking")
+        name_account(db, second["provisional"], "Imported Checking")
+    decisions: list[Any] = [
+        AccountLinkDecisionRequest(
+            kind="account_link",
+            decision_id=first["decision_id"],
+            decision="accept",
+            target_id=first["candidate"],
+            keep_name="absorbed",
+        ),
+        AccountLinkDecisionRequest(
+            kind="account_link",
+            decision_id=second["decision_id"],
+            decision="accept",
+            target_id=first["candidate"],
+        ),
+    ]
+
+    preview = _preview_identity_decisions(decisions)
+
+    assert [merge.names for merge in preview.merges] == [
+        ("Joint Checking", "Everyday Checking"),
+        ("Joint Checking", "Imported Checking"),
+    ]
+    with get_database(read_only=False) as db:
+        ReviewDecisionsService(db, actor="mcp").apply_identity(
+            decisions, verify=lambda plan: None
+        )
+        committed = AccountNamesRepo(db).current_name(first["candidate"])
+    assert committed == preview.merges[-1].names[0]
 
 
 async def test_identity_preview_describes_no_merge_for_a_reject(

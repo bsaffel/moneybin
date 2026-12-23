@@ -59,7 +59,11 @@ outside. Three rules follow:
   another's ref. `_resolve_binding_targets` refuses that rather than guess
   (`import_service.py:1110-1118`) and sends the caller to the file itself — the
   one place the raw key stays legible once the confirmation has masked it.
-- **Mask by declaration, never by pattern.** Only fields declared with an identifier data class are masked, so an account id belongs in a declared field (`account_ids`, `source_account_key`), never in prose; labels, names, messages and local CLI output are free text, and no code scans them for digit runs. Logs are not local CLI output: never interpolate a caller's key or an `account_id` into a `logger` call; echo it to stderr instead.
+- **Mask by declaration, never by pattern.** Only fields declared with an identifier data class are masked, so an account id belongs in a declared field (`account_ids`, `source_account_key`), never in prose; labels, names, messages and local CLI output are free text, and nothing masks them on the way out. Logs are not local CLI output: never interpolate a caller's key or an `account_id` into a `logger` call; echo it to stderr instead.
+- **Names MoneyBin writes are not masks.** A name taken from a source's label
+  passes through `written_label`, which drops every word, and every run of
+  words, holding four or more digits (`account-names.md`). That is a naming
+  rule, not an egress guarantee. A name a person types is stored as typed.
 - **Never narrow the mask by arguing a particular key is synthetic.** "This
   channel derives its key from the filename, so it is not PII" is true of the
   value and wrong about the field: the same column carries a real `<ACCTID>`

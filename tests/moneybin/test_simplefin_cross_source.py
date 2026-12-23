@@ -114,8 +114,7 @@ def test_retained_account_builder_uses_broker_freshness(
     delayed = source()
     load(db, delayed)
     account = SimpleFINExtractor(db).source_accounts(delayed)[0]
-    assert account.account_name == "Checking 123456789"
-    assert account.account_name_is_user_set
+    assert account.source_label == "Checking 123456789"
     assert account.last_four is None
 
 
@@ -207,8 +206,8 @@ def test_weak_v1_institution_and_native_id_collision_need_account_review(
 
     create_core_tables(db)
     db.execute("""INSERT INTO core.dim_accounts
-        (account_id, display_name, display_name_is_user_set, institution_name, institution_slug)
-        VALUES ('existing', 'Synthetic', TRUE, 'Synthetic', 'synthetic')""")
+        (account_id, display_name, institution_name, institution_slug)
+        VALUES ('existing', 'Synthetic', 'Synthetic', 'synthetic')""")
     resolved_ids: list[str] = []
     for number in (1, 2):
         data = source(batch=number)

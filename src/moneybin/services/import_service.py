@@ -11,7 +11,7 @@ import json
 import logging
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -32,11 +32,10 @@ from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError, classify_user_error, exception_origin
 from moneybin.extractors.account_identity import (
-    UNNAMED_ACCOUNT_LABEL,
     AccountNameFacts,
     IncomingTransaction,
     SourceAccount,
-    derived_last_four,
+    account_handle,
 )
 from moneybin.extractors.confidence import Confidence
 from moneybin.extractors.institution_resolution import resolve_institution_tabular
@@ -80,6 +79,10 @@ from moneybin.metrics.registry import (
 )
 from moneybin.orchestration.refresh import refresh as _refresh
 from moneybin.orchestration.refresh import step_outcome as _step_outcome
+from moneybin.repositories.account_names_repo import (
+    AccountNamesRepo,
+    check_account_name,
+)
 from moneybin.repositories.import_log_repo import (
     REVERT_TABLES,
     ImportHistoryPage,
@@ -92,7 +95,6 @@ from moneybin.services._validators import validate_slug
 from moneybin.services.account_resolution_types import (
     AccountProposalDict,
     ResolvedAccount,
-    is_reserved_account_name,
 )
 from moneybin.services.account_resolver import AccountResolver
 from moneybin.services.audit_service import AuditService
@@ -215,50 +217,16 @@ class CallerKeyRefusalError(UserError, ValueError):
         )
 
 
-def _created_account(
-    src: SourceAccount,
-    resolved: ResolvedAccount,
-    *,
-    settings: dict[str, str] | None = None,
-) -> CreatedAccount | None:
+def _created_account(resolved: ResolvedAccount) -> CreatedAccount | None:
     """The account this resolve minted, or None when it adopted an existing one.
 
     One definition of "created" for all three channels, so a new channel cannot
     report a different set than the one it bound.
-
-    ``settings`` is the caller's ``account_metadata`` for this source account.
-    Its ``display_name`` wins outright: ``_capture_new_account_metadata`` writes
-    it to ``app.account_settings`` and ``dim_accounts`` COALESCEs that arm ahead
-    of everything derived. Its other fields refine the derivation below rather
-    than replacing it, in the same order the model reads them.
-
-    Everything else is derived from ``src.name_facts`` — the same facts, from
-    the same seed registries, that ``core.dim_accounts`` will name the account
-    by. It is *not* read back from ``core``: nothing has refreshed yet at this
-    point, and ``import_confirm`` never refreshes at all.
     """
-    if resolved.outcome != "minted_new":
+    if resolved.outcome != "minted_new" or resolved.display_name is None:
         return None
-    settings = settings or {}
-    if display_name := (settings.get("display_name") or "").strip():
-        # The caller's own chosen name, which `_capture_new_account_metadata`
-        # also writes to `app.account_settings` — masking the announcement of a
-        # name they typed and will see everywhere else would only make the two
-        # disagree. Stripped for that same reason: AccountSettings normalizes
-        # before the write, so announcing the raw string would announce padding
-        # the stored name does not carry.
-        return CreatedAccount(account_id=resolved.account_id, display_name=display_name)
-    if src.name_facts is not None:
-        return CreatedAccount(
-            account_id=resolved.account_id,
-            display_name=src.name_facts.with_settings(settings).display_name(),
-        )
-    # No channel reaches here — all three state their facts. Kept so a future
-    # source that mints before it can state them announces the id under the
-    # file's own label rather than raising mid-import.
     return CreatedAccount(
-        account_id=resolved.account_id,
-        display_name=src.account_name,
+        account_id=resolved.account_id, display_name=resolved.display_name
     )
 
 
@@ -1410,24 +1378,13 @@ def _validate_account_metadata(metadata: dict[str, dict[str, str]] | None) -> No
                 f"Unknown account_metadata field(s): {sorted(unknown)}. "
                 f"Valid: {sorted(_NEW_ACCOUNT_META_KEYS)}."
             )
-        # The same reservation `AccountService.settings_update` enforces. This
-        # path does not go through it -- `_capture_new_account_metadata` writes
-        # the minted account's settings straight through `AccountSettingsRepo`,
-        # whose only validation is `AccountSettings.__post_init__` (lengths and
-        # shapes, not vocabulary) -- so without this an `--account-metadata`
-        # display_name folding onto the reserved label is stored, and the next
-        # import of the same file re-creates it after any rename.
-        if is_reserved_account_name(meta.get("display_name")):
-            raise ValueError(
-                f"{UNNAMED_ACCOUNT_LABEL!r} is reserved: MoneyBin shows it for "
-                "an account it could not name, so it cannot also be one. "
-                "Pick a different display name."
-            )
+        # Whether the name is free is checked once the accounts are known.
+        if meta.get("display_name") is not None:
+            check_account_name(meta["display_name"])
         # Construct AccountSettings to trigger its __post_init__ field
-        # validation (last_four 4-digits, display_name length, currency code).
+        # validation (last_four 4-digits, currency code).
         AccountSettings(
             account_id="_validate_",
-            display_name=meta.get("display_name"),
             last_four=meta.get("last_four"),
             account_subtype=meta.get("account_subtype"),
             currency_code=meta.get("currency_code"),
@@ -2302,7 +2259,7 @@ class ImportService:
                 ACCOUNT_LINK_OUTCOMES_TOTAL.labels(
                     result=resolved_account.outcome
                 ).inc()
-                if minted := _created_account(src, resolved_account):
+                if minted := _created_account(resolved_account):
                     created.append(minted)
             result.accounts_created = tuple(created)
         except Exception:
@@ -2377,22 +2334,21 @@ class ImportService:
         lands in ``app.account_settings`` (audited, Invariant 10) for the minted
         id even before the account materializes in ``core.dim_accounts`` — the
         next transform's LEFT JOIN folds the values in (``dim_accounts.sql``).
+        The display name is not among them: the mint itself stores it.
         """
         from moneybin.repositories.account_settings_repo import AccountSettingsRepo
         from moneybin.services.account_service import AccountSettings
 
         # Construct AccountSettings first so its __post_init__ validation runs
-        # (display_name length, last_four 4-digits, currency 3-letter, etc.).
+        # (last_four 4-digits, currency 3-letter, etc.).
         settings = AccountSettings(
             account_id=account_id,
-            display_name=meta.get("display_name"),
             last_four=meta.get("last_four"),
             account_subtype=meta.get("account_subtype"),
             currency_code=meta.get("currency_code"),
         )
         AccountSettingsRepo(self._db, audit=self._audit).set(
             account_id=settings.account_id,
-            display_name=settings.display_name,
             official_name=settings.official_name,
             last_four=settings.last_four,
             account_subtype=settings.account_subtype,
@@ -2411,6 +2367,37 @@ class ImportService:
             actor="import",
             in_outer_txn=in_outer_txn,
         )
+
+    def _with_given_names(
+        self,
+        resolver: AccountResolver,
+        source_accounts: list[SourceAccount],
+        metadata: dict[str, dict[str, str]],
+    ) -> list[SourceAccount]:
+        """Attach the names given for accounts this import creates, or refuse one.
+
+        Runs before the first resolve, so a name that is taken stops the import
+        with nothing written. A name given for an account that already exists is
+        ignored, which keeps a re-import with the same metadata working.
+        """
+        names = AccountNamesRepo(self._db)
+        given: dict[str, str] = {}
+        named: list[SourceAccount] = []
+        for src in source_accounts:
+            name = metadata.get(src.source_account_key, {}).get("display_name")
+            if name is None or not resolver.propose(src).is_new:
+                named.append(src)
+                continue
+            name = names.validate(name)
+            if account_handle(name) in given:
+                raise UserError(
+                    "Two accounts in this file were given the same name.",
+                    code=error_codes.MUTATION_INVALID_INPUT,
+                    hint="Give each account its own display_name.",
+                )
+            given[account_handle(name)] = src.source_account_key
+            named.append(replace(src, given_name=name))
+        return named
 
     def _gate_account_proposals(
         self,
@@ -3928,31 +3915,15 @@ class ImportService:
                 else shared_institution_name
             )
 
-        # The display-safe label Stage 5 stamps on raw.tabular_accounts, and so
-        # the top rung core.dim_accounts names each account by. Keyed by native
-        # key, and populated ONLY where a human authored the name — the file's
+        # The display-safe label Stage 5 stamps on raw.tabular_accounts. Keyed by
+        # native key, and populated ONLY where a human authored the name — the file's
         # account column or --account-name. The bare branch below synthesizes
-        # one from the filename, which names the upload rather than the account;
-        # promoting that would let renaming a file rename the account.
+        # one from the filename, which names the upload rather than the account.
         source_label_by_key: dict[str, str] = {}
 
-        def tabular_name_facts(
-            native_key: str, last_four: str | None
-        ) -> AccountNameFacts:
-            """Facts for the mint report; call after `multi_acct_inst` is filled.
-
-            No category: the tabular account_df writes account_type=None on every
-            row, so the model has neither a subtype nor a type to name this
-            account by. The last four comes from the same parse Stage 5 masks
-            into account_number_masked, re-derived here through the digit rule
-            the model applies to that column.
-            """
-            return AccountNameFacts(
-                source_label=source_label_by_key.get(native_key),
-                institution_name=raw_institution_name(native_key),
-                category=None,
-                last_four=derived_last_four(last_four),
-            )
+        def tabular_name_facts(native_key: str) -> AccountNameFacts:
+            """Call after `multi_acct_inst` is filled. A table states no account type."""
+            return AccountNameFacts(institution_name=raw_institution_name(native_key))
 
         # Phase 1 — enumerate the source accounts this file presents (one per
         # native key) WITHOUT resolving, so the account-binding gate can run
@@ -4005,14 +3976,10 @@ class ImportService:
                     source_type=source_type,
                     source_origin=source_origin,
                     source_account_key=native_key,
-                    account_name=clean_name,
-                    # True only when --account-name supplied clean_name; the
-                    # unnamed arm falls back to the filename stem or the
-                    # native key, neither of which a person typed.
-                    account_name_is_user_set=bool(account_name),
+                    source_label=account_name,
                     institution=institution,
                     last_four=label_last4,
-                    name_facts=tabular_name_facts(native_key, label_last4),
+                    name_facts=tabular_name_facts(native_key),
                     explicit_account_id=account_id,
                     # Deliberately does NOT teach this file's own content key the
                     # way the PDF channel teaches a borrowed document's digest.
@@ -4049,15 +4016,10 @@ class ImportService:
                     source_type=source_type,
                     source_origin=source_origin,
                     source_account_key=native_key,
-                    account_name=clean_name,
-                    # This branch is reached only when --account-name was
-                    # supplied; clean_name always comes from it.
-                    account_name_is_user_set=True,
+                    source_label=account_name,
                     institution=institution,
                     last_four=label_last4 or number_last4_by_key.get(native_key),
-                    name_facts=tabular_name_facts(
-                        native_key, label_last4 or number_last4_by_key.get(native_key)
-                    ),
+                    name_facts=tabular_name_facts(native_key),
                 )
             )
         elif (
@@ -4113,21 +4075,17 @@ class ImportService:
                     source_type=source_type,
                     source_origin=source_origin,
                     source_account_key=native_key,
-                    account_name=label_parsed_by_key[native_key][0],
-                    # authored_keys excludes the "unknown" filler used for a
-                    # blank account-name cell -- same rung source_label_by_key
-                    # above already gates on.
-                    account_name_is_user_set=native_key in authored_keys,
+                    source_label=(
+                        acct_id_to_name[native_key]
+                        if native_key in authored_keys
+                        else None
+                    ),
                     institution=multi_acct_inst.get(native_key),
                     last_four=(
                         label_parsed_by_key[native_key][1]
                         or number_last4_by_key.get(native_key)
                     ),
-                    name_facts=tabular_name_facts(
-                        native_key,
-                        label_parsed_by_key[native_key][1]
-                        or number_last4_by_key.get(native_key),
-                    ),
+                    name_facts=tabular_name_facts(native_key),
                 )
                 for native_key in acct_id_to_name
             )
@@ -4154,15 +4112,9 @@ class ImportService:
                 source_type=source_type,
                 source_origin=source_origin,
                 source_account_key=native_key,
-                account_name=placeholder_name,
-                # placeholder_name is always the filename stem or the native
-                # key -- no caller-supplied identity exists on this branch.
-                account_name_is_user_set=False,
                 institution=institution,
                 last_four=number_last4_by_key.get(native_key),
-                name_facts=tabular_name_facts(
-                    native_key, number_last4_by_key.get(native_key)
-                ),
+                name_facts=tabular_name_facts(native_key),
             )
             source_accounts.append(bare_src)
             # This source has no identity signal at all, so its gate offers a
@@ -4236,6 +4188,7 @@ class ImportService:
         # Phase 3 — resolve (writes native->canonical mapping + pending decisions),
         # then capture any caller-supplied metadata for accounts minted this import.
         metadata = account_metadata or {}
+        source_accounts = self._with_given_names(resolver, source_accounts, metadata)
         created: list[CreatedAccount] = []
         for src in source_accounts:
             resolved_account = resolver.resolve(src, in_outer_txn=in_outer_txn)
@@ -4245,8 +4198,12 @@ class ImportService:
                 emit_metrics=emit_metrics,
                 observations=observations,
             )
-            meta = metadata.get(src.source_account_key)
-            if minted := _created_account(src, resolved_account, settings=meta):
+            meta = {
+                key: value
+                for key, value in metadata.get(src.source_account_key, {}).items()
+                if key != "display_name"  # stored with the mint
+            }
+            if minted := _created_account(resolved_account):
                 created.append(minted)
             if not meta:
                 continue
@@ -5951,7 +5908,7 @@ class ImportService:
             emit_metrics=emit_metrics,
             observations=observations,
         )
-        if minted := _created_account(source_account, resolved_account):
+        if minted := _created_account(resolved_account):
             result.accounts_created = (minted,)
 
         # Accepted links preserve every historical PDF source tuple now owned by
@@ -6235,20 +6192,14 @@ class ImportService:
             account_type = pdf_account_type(decision)
             account_df = pl.DataFrame({
                 "account_id": [account_id],
-                "account_name": [source_account.account_name],
-                # Distinct from account_name above: dim_accounts.sql's
-                # tabular_accounts CTE reads account_label specifically (never
-                # account_name) to decide display_name_is_user_set. Without
-                # this, a PDF's captured "Account Name:"/"Account Nickname:"
-                # line lived only on this live SourceAccount -- once
-                # materialized, the very next import or accounts_links_run
-                # backfill would read display_name_is_user_set=False for an
-                # account a person genuinely named. account_name_is_user_set
-                # is exactly that same provenance test, already computed.
+                "account_name": [
+                    source_account.source_label
+                    or decision.metadata.product_name
+                    or pdf_alias(canonical)
+                ],
+                # Only what the statement calls the account, never the filename.
                 "account_label": [
-                    source_account.account_name
-                    if source_account.account_name_is_user_set
-                    else None
+                    source_account.source_label if source_account.source_label else None
                 ],
                 "account_number": [None],
                 "account_number_masked": [to_account_number_mask(raw_account_id)],

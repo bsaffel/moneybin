@@ -896,8 +896,7 @@ def test_run_all_returns_expected_invariants(
     # lot_selections + user_categories uniqueness + user_merchants orphans +
     # proposed_rules->rule FK + transaction_categories->fct FK +
     # transaction_splits->fct FK +
-    # account_settings->dim_accounts FK + account_settings reserved-label fold
-    # (a stored display_name that normalizes onto UNNAMED_ACCOUNT_LABEL) +
+    # account_settings->dim_accounts FK +
     # balance_assertions->dim_accounts FK +
     # budgets->dim_categories FK + match_decisions->dim_accounts FK +
     # pdf_formats recipe-validity / bounds / fingerprint-shape) +
@@ -919,15 +918,15 @@ def test_run_all_returns_expected_invariants(
     # stops applying and dedup_reconciliation never applied)
     # + rule_conflicts audit coverage (MB-124: the rule-conflict queue is a
     # protected app.* table, so its writes carry the same coverage check)
-    # + dim_accounts_reserved_label (the same fold reached through a source's
-    # own account_label, which never touches app.*).
+    # + dim_accounts_current_name (every account has exactly one current name)
+    # + account_names / account_name_reviews audit coverage.
     # + investment_match_decisions audit coverage for durable review Proposals.
     # + account_archive_intent_ambiguous (M2B.2: cascade-written exclusions
     # V063 could not tell from a chosen one).
     # + sync_completeness + sync_health + net_worth_stale_balance (MB-86).
     # + net_worth_unanchored_accounts (M2B.3).
     # + investment_event_members / investment_match_field_resolutions audit coverage.
-    assert len(report.invariants) == 71
+    assert len(report.invariants) == 72
     names = [r.name for r in report.invariants]
     for name in (
         "sync_completeness",
@@ -964,8 +963,9 @@ def test_run_all_returns_expected_invariants(
     assert "app_audit_coverage_user_reports" in names
     assert "app_user_categories_uniqueness" in names
     assert "app_account_settings_account_fk" in names
-    assert "app_account_settings_reserved_display_name" in names
-    assert "dim_accounts_reserved_display_name" in names
+    assert "app_audit_coverage_account_names" in names
+    assert "app_audit_coverage_account_name_reviews" in names
+    assert "dim_accounts_current_name" in names
     assert "app_balance_assertions_account_fk" in names
     assert "app_budgets_category_fk" in names
     assert "app_match_decisions_account_fk" in names

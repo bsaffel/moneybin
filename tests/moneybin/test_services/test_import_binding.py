@@ -16,13 +16,14 @@ import pytest
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.account_identity import SourceAccount
+from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.services.import_confirmation import ImportConfirmationRequiredError
 from moneybin.services.import_service import (
     CallerKeyRefusalError,
     ImportService,
 )
 from tests.import_helpers import import_answering_gate
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, name_account
 
 _STANDARD_CSV = Path(__file__).parents[2] / "fixtures" / "tabular" / "standard.csv"
 _MINIMAL_OFX = Path(__file__).parents[2] / "fixtures" / "ofx" / "sample_minimal.ofx"
@@ -32,18 +33,14 @@ _MULTI_ACCOUNT_OFX = (
 
 
 def _seed_existing_account(db: Database, *, account_id: str, display_name: str) -> None:
-    """Materialize core.dim_accounts with one account the name pass can match.
-
-    ``display_name_is_user_set=TRUE``: the resolver's name signal now requires
-    a user-chosen name (not a generated descriptor), and every fixture here
-    stands in for one.
-    """
+    """Materialize core.dim_accounts with one account the name pass can match."""
     create_core_tables(db)
     db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, "  # test fixture
-        "display_name_is_user_set) VALUES (?, ?, TRUE)",
+        "INSERT INTO core.dim_accounts (account_id, display_name) "  # test fixture
+        "VALUES (?, ?)",
         [account_id, display_name],
     )
+    name_account(db, account_id, display_name)
 
 
 # One existing account per fixture that the file's own institution + last four
@@ -67,10 +64,11 @@ def _seed_twin(
     create_core_tables(db)
     db.conn.execute(
         "INSERT INTO core.dim_accounts "  # test fixture
-        "(account_id, display_name, institution_slug, last_four, "
-        "display_name_is_user_set) VALUES (?, ?, ?, ?, TRUE)",
+        "(account_id, display_name, institution_slug, last_four) "
+        "VALUES (?, ?, ?, ?)",
         [account_id, display_name, twin["institution_slug"], twin["last_four"]],
     )
+    name_account(db, account_id, display_name)
     return account_id
 
 
@@ -149,8 +147,8 @@ def _seed_both_multi_bank_twins(db: Database) -> None:
     create_core_tables(db)
     db.conn.execute(
         "INSERT INTO core.dim_accounts "  # test fixture
-        "(account_id, display_name, institution_slug, last_four, "
-        "display_name_is_user_set) VALUES (?, ?, ?, ?, TRUE), (?, ?, ?, ?, TRUE)",
+        "(account_id, display_name, institution_slug, last_four) "
+        "VALUES (?, ?, ?, ?), (?, ?, ?, ?)",
         [
             "acct_first01",
             "First Twin",
@@ -162,6 +160,8 @@ def _seed_both_multi_bank_twins(db: Database) -> None:
             _SECOND_ACCTID[-4:],
         ],
     )
+    name_account(db, "acct_first01", "First Twin")
+    name_account(db, "acct_second01", "Second Twin")
 
 
 def test_an_answered_account_leaves_its_ref_behind_not_its_number(
@@ -469,11 +469,12 @@ def test_new_binding_captures_account_metadata(
     )
     minted = _minted_account_id(db, "wf-checking")
     row = db.execute(
-        "SELECT display_name, last_four, account_subtype, currency_code "
+        "SELECT last_four, account_subtype, currency_code "
         "FROM app.account_settings WHERE account_id=?",
         [minted],
     ).fetchone()
-    assert row == ("WF Checking", "1212", "checking", "USD")
+    assert row == ("1212", "checking", "USD")
+    assert AccountNamesRepo(db).current_name(minted) == "WF Checking"
 
 
 def test_mint_is_announced_under_the_name_it_will_actually_carry(
@@ -481,12 +482,8 @@ def test_mint_is_announced_under_the_name_it_will_actually_carry(
 ) -> None:
     """The reported name must be the one the user can find afterwards.
 
-    ``_capture_new_account_metadata`` writes ``display_name`` to
-    ``app.account_settings``, and ``dim_accounts`` COALESCEs that arm first — so
-    announcing the source label instead named a row that does not exist under
-    that name anywhere the user looks. This is the visible half of "gate the
-    merge, not the mint": a mint is reported rather than confirmed precisely
-    because the report is enough to notice and correct it.
+    A mint is reported rather than confirmed because the report is enough to
+    notice and correct it, so it has to name what the user can look up.
     """
     result = ImportService(db).import_file(
         _STANDARD_CSV,
@@ -500,11 +497,7 @@ def test_mint_is_announced_under_the_name_it_will_actually_carry(
 
     assert [a.display_name for a in result.accounts_created] == ["Joint Checking"]
     minted = _minted_account_id(db, "wf-checking")
-    settings = db.execute(
-        "SELECT display_name FROM app.account_settings WHERE account_id=?",
-        [minted],
-    ).fetchone()
-    assert settings == ("Joint Checking",)
+    assert AccountNamesRepo(db).current_name(minted) == "Joint Checking"
 
 
 def test_padded_metadata_is_normalized_before_it_is_announced_or_stored(
@@ -512,14 +505,7 @@ def test_padded_metadata_is_normalized_before_it_is_announced_or_stored(
 ) -> None:
     """A caller's stray space reaches the name unless something trims it.
 
-    ``account_metadata`` arrives as a raw dict — the MCP parameter hands it to
-    the service verbatim, with no CLI-side strip in between — and its two
-    fields failed differently. ``display_name`` was padded on both sides at
-    once, so nothing *disagreed* and the account was simply named with the
-    padding. ``account_subtype`` was the worse half: the mint report's mirror
-    trims it (``account_identity._stated``) while ``dim_accounts``
-    COALESCEs the stored column with no ``TRIM``, so the two readers split.
-    Normalizing once at the settings boundary closes both.
+    ``account_metadata`` arrives as a raw dict, with no CLI-side strip before it.
     """
     result = ImportService(db).import_file(
         _STANDARD_CSV,
@@ -539,38 +525,34 @@ def test_padded_metadata_is_normalized_before_it_is_announced_or_stored(
     assert [a.display_name for a in result.accounts_created] == ["Joint Checking"]
     minted = _minted_account_id(db, "wf-checking")
     settings = db.execute(
-        "SELECT display_name, account_subtype FROM app.account_settings"
-        " WHERE account_id=?",
+        "SELECT account_subtype FROM app.account_settings WHERE account_id=?",
         [minted],
     ).fetchone()
-    assert settings == ("Joint Checking", "savings")
+    assert settings == ("savings",)
+    assert AccountNamesRepo(db).current_name(minted) == "Joint Checking"
 
 
-def test_account_metadata_rejects_the_reserved_label_before_any_write(
-    db: Database,
+@pytest.mark.parametrize(
+    "given", ["unnamed  account", "new", "1234", "0123456789ab", "Taken Name"]
+)
+def test_an_unusable_given_name_is_refused_before_any_write(
+    db: Database, given: str
 ) -> None:
-    """The import path enforces the same reservation `accounts set` does.
-
-    `_capture_new_account_metadata` writes straight through
-    `AccountSettingsRepo`, whose only validation is
-    `AccountSettings.__post_init__` -- lengths and shapes, not vocabulary. Left
-    unguarded this path stores the fold `AccountService.settings_update`
-    refuses, and re-running the same import re-creates it after any rename.
-    Case-folded here so the guard cannot narrow to a byte comparison.
-    """
-    svc = ImportService(db)
-    with pytest.raises(ValueError, match="reserved"):
-        svc.import_file(
+    """A name typed at the gate meets the same rules as a rename, up front."""
+    _seed_existing_account(db, account_id="acct_other", display_name="Taken Name")
+    with pytest.raises(UserError):
+        ImportService(db).import_file(
             _STANDARD_CSV,
             account_name="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="human",
             account_bindings={"wf-checking": "new"},
-            account_metadata={"wf-checking": {"display_name": "unnamed  account"}},
+            account_metadata={"wf-checking": {"display_name": given}},
         )
-    n = db.execute("SELECT COUNT(*) FROM app.account_settings").fetchone()
-    assert n is not None and n[0] == 0
+    for table in ("app.account_links", "raw.tabular_transactions"):
+        n = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()  # noqa: S608  # constant table name
+        assert n is not None and n[0] == 0, table
 
 
 def test_account_metadata_rejects_unknown_field_before_any_write(
@@ -796,8 +778,7 @@ def test_resolve_emits_account_link_metrics(
             source_type="plaid",
             source_origin="wells_fargo",
             source_account_key="plaid-token-1",
-            account_name="WF Checking",
-            account_name_is_user_set=True,
+            source_label="WF Checking",
         )
     )
     assert resolved.outcome == "pending_review"
@@ -2249,7 +2230,7 @@ def test_a_source_key_shaped_like_another_accounts_ref_is_refused() -> None:
             source_type="ofx",
             source_origin="sample-bank",
             source_account_key=key,
-            account_name=f"sample-bank {key}",
+            source_label=None,
         )
 
     with pytest.raises(ValueError, match="ambiguous"):
@@ -2315,13 +2296,13 @@ def test_the_ambiguous_ref_refusal_says_where_to_read_the_masked_key() -> None:
             source_type="ofx",
             source_origin="bank",
             source_account_key="@1",
-            account_name="Checking",
+            source_label=None,
         ),
         SourceAccount(
             source_type="ofx",
             source_origin="bank",
             source_account_key="9876543210",
-            account_name="Savings",
+            source_label=None,
         ),
     ]
 

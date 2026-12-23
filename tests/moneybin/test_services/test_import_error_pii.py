@@ -117,6 +117,54 @@ def test_empty_binding_value_does_not_echo_the_files_account_number(
     assert "@0" in message
 
 
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("Checking 987654321098", "Checking"),
+        ("Checking 1234-5678-9012", "Checking"),
+        ("Checking 4111 1111 1111 1111", "Checking"),
+        ("Checking 1234.5678.9012", "Checking"),
+        ("Checking 1234/5678/9012", "Checking"),
+        ("Checking 1234_5678_9012", "Checking"),
+        ("Checking 1234 - 5678 - 9012", "Checking"),
+        # A letter inside the number does not hide it.
+        ("Brokerage 12AB34CD56", "Brokerage"),
+        ("IRA 12X3456789", "IRA"),
+        ("Brokerage 12ABCD34EFGH56", "Brokerage"),
+        ("Acct 1234WXYZ5678 IRA", "Acct IRA"),
+        ("Brokerage X12345678", "Brokerage"),
+        ("Checking 12345XY", "Checking"),
+        ("Checking 1234 Savings 5678", "Checking Savings"),
+        # Years go too; the user can type one back.
+        ("Retirement Plan 2024 Rewards", "Retirement Plan Rewards"),
+        ("CC00 BANK 1234 5678 9012", "CC00 BANK"),
+        # Nothing readable is left, so the name is suggested instead.
+        ("CC00BANK123456789012", "Account"),
+        (
+            "Primary 123456789 Secondary 987654321 account",
+            "Primary Secondary account",
+        ),
+        ("Checking 7777", "Checking"),
+    ],
+)
+def test_a_minted_accounts_name_drops_every_account_number_shape(
+    db: Any, tmp_path: Path, label: str, expected: str
+) -> None:
+    """A name MoneyBin writes keeps no word or stretch with four or more digits."""
+    csv = tmp_path / "txns.csv"
+    csv.write_text(
+        f"Date,Description,Amount,Account\n2024-01-15,Coffee,-4.50,{label}\n"
+    )
+
+    result = import_answering_gate(
+        ImportService(db), csv, refresh=False, confirm=True, auto_accept=True
+    )
+
+    created = result.accounts_created
+    assert len(created) == 1, created
+    assert created[0].display_name == expected
+
+
 def test_unknown_account_metadata_key_does_not_list_the_real_keys(
     db: Any, tmp_path: Path
 ) -> None:
