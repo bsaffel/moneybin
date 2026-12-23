@@ -1,12 +1,14 @@
 """Bounded key transport never exposes remote bodies or follows redirects."""
 
 from collections.abc import Iterator
+from pathlib import Path
 
 import httpx
 import pytest
 
 from moneybin.connectors.sync_client import SyncClient
-from moneybin.connectors.sync_errors import SyncAPIError
+from moneybin.connectors.sync_errors import SyncAPIError, SyncAuthError
+from moneybin.metrics.registry import SYNC_AUTH_REFRESH_OUTCOMES
 from tests.moneybin.test_services.test_sync_key_service import MemoryStore
 
 pytestmark = pytest.mark.unit
@@ -50,6 +52,113 @@ def test_remote_http_refused_before_key_transport() -> None:
     client = SyncClient("http://broker.example/api", secret_store=MemoryStore())
     with pytest.raises(SyncAPIError, match="HTTPS"):
         client.key_readiness()
+
+
+@pytest.mark.parametrize("new_login", [False, True])
+def test_rejected_key_refresh_clears_only_stale_credentials(
+    new_login: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = MemoryStore()
+    store.values["key_lifecycle:v1"] = "retained-operation"
+    requests: list[str] = []
+    failed = SYNC_AUTH_REFRESH_OUTCOMES.labels(outcome="failed")
+    before = failed._value.get()  # type: ignore[reportPrivateUsage]
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        if request.url.path.endswith("/refresh") and new_login:
+            store.values.update({
+                "jwt": "other-access",
+                "refresh_token": "other-refresh",
+            })
+        return httpx.Response(401, text="private-response")
+
+    client = SyncClient("https://broker.example/api", secret_store=store)
+    client._client = httpx.Client(transport=httpx.MockTransport(handle))  # type: ignore[reportPrivateUsage]
+    with pytest.raises(SyncAuthError) as raised:
+        client.key_readiness()
+    assert failed._value.get() == before + 1  # type: ignore[reportPrivateUsage]
+    assert "moneybin sync login" in str(raised.value)
+    assert raised.value.__cause__ is None
+    for marker in ("opaque-access", "opaque-refresh", "private-response"):
+        assert marker not in str(raised.value) and marker not in caplog.text
+    if new_login:
+        assert store.values == {
+            "jwt": "other-access",
+            "refresh_token": "other-refresh",
+            "server": "https://broker.example/api",
+            "key_lifecycle:v1": "retained-operation",
+        }
+    else:
+        assert store.values == {"key_lifecycle:v1": "retained-operation"}
+        with pytest.raises(SyncAuthError, match="moneybin sync login"):
+            client.key_readiness()
+    assert requests == ["/api/sync/keys/readiness", "/api/auth/refresh"]
+
+
+@pytest.mark.parametrize("changed_during", ["readiness", "refresh"])
+def test_key_refresh_does_not_use_or_replace_concurrent_login(
+    changed_during: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.moneybin.test_services.test_sync_key_service import Broker
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store, broker = MemoryStore(), Broker()
+    new_pair = {"jwt": "other-access", "refresh_token": "other-refresh"}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/" + changed_during):
+            store.values.update(new_pair)
+        if request.url.path.endswith("/readiness"):
+            return httpx.Response(401)
+        assert changed_during == "refresh", "attempted refresh for another login"
+        return broker.handle(request)
+
+    client = SyncClient("https://broker.example/api", secret_store=store)
+    client._client = httpx.Client(transport=httpx.MockTransport(handle))  # type: ignore[reportPrivateUsage]
+    with pytest.raises(SyncAuthError):
+        client.key_readiness()
+    assert store.values == {**new_pair, "server": "https://broker.example/api"}
+
+
+@pytest.mark.parametrize("kind", ["unavailable", "timeout"])
+def test_transient_key_refresh_failure_keeps_credentials_for_retry(
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.moneybin.test_services.test_sync_key_service import Broker
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store, broker = MemoryStore(), Broker()
+    original = dict(store.values)
+    failed = SYNC_AUTH_REFRESH_OUTCOMES.labels(outcome="failed")
+    before = failed._value.get()  # type: ignore[reportPrivateUsage]
+    refresh_calls = 0
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal refresh_calls
+        if request.url.path.endswith("/refresh"):
+            refresh_calls += 1
+            if refresh_calls == 1:
+                if kind == "timeout":
+                    raise httpx.ReadTimeout("private-response")
+                return httpx.Response(503, text="private-response")
+        elif request.headers["Authorization"] == "Bearer opaque-access":
+            return httpx.Response(401)
+        return broker.handle(request)
+
+    client = SyncClient("https://broker.example/api", secret_store=store)
+    client._client = httpx.Client(transport=httpx.MockTransport(handle))  # type: ignore[reportPrivateUsage]
+    with pytest.raises(SyncAPIError) as raised:
+        client.key_readiness()
+    assert "private-response" not in str(raised.value)
+    assert store.values == original
+    assert failed._value.get() == before  # type: ignore[reportPrivateUsage]
+    assert client.key_readiness().subject.subject == "synthetic-owner"
+    assert refresh_calls == 2
 
 
 def test_key_mutation_cannot_bypass_expected_owner_check() -> None:

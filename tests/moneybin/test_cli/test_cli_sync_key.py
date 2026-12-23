@@ -17,6 +17,17 @@ class TestSyncKeySubgroup:
     """Verify the sync key sub-group structure."""
 
     @pytest.mark.unit
+    def test_restart_help_distinguishes_approval_from_key_replacement(
+        self, runner: CliRunner
+    ) -> None:
+        result = runner.invoke(sync_app, ["key", "setup", "--help"])
+        assert result.exit_code == 0
+        assert "--restart" in result.stdout
+        assert "approval" in result.stdout
+        assert "expired" in result.stdout and "canceled" in result.stdout
+        assert "backup" in result.stdout
+
+    @pytest.mark.unit
     def test_sync_key_rotate_is_hidden_but_still_invocable(
         self, runner: CliRunner
     ) -> None:

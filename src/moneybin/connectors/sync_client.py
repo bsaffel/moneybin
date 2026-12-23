@@ -425,19 +425,32 @@ class SyncClient:
 
     def _refresh(self, *, key_transport: bool = False) -> None:
         """Exchange refresh token for a new access token (rotating refresh tokens)."""
-        refresh = self._read_refresh_token()
-        if refresh is None:
-            self._clear_tokens()
+        pair = self._read_pair()
+        if pair is None:
+            if not key_transport:
+                self._clear_tokens()
             raise SyncAuthError("no refresh token stored — run `moneybin sync login`")
+        refresh = pair[1]
         if key_transport:
-            body = self._bounded_key_http(
-                "POST",
-                "/auth/refresh",
-                token=None,
-                content=json.dumps({"refresh_token": refresh}).encode(),
-                maximum=16384,
-            )
+            try:
+                body = self._bounded_key_http(
+                    "POST",
+                    "/auth/refresh",
+                    token=None,
+                    content=json.dumps({"refresh_token": refresh}).encode(),
+                    maximum=16384,
+                )
+            except SyncAuthError:
+                SYNC_AUTH_REFRESH_OUTCOMES.labels(outcome="failed").inc()
+                # A login may have replaced the rejected pair during the request.
+                if self._read_pair() == pair:
+                    self._clear_tokens()
+                raise SyncAuthError(
+                    "session expired — run `moneybin sync login`"
+                ) from None
             token = self._key_model(AuthToken, body)
+            if self._read_pair() != pair:
+                raise SyncAuthError("Sync login changed. Retry the retained operation.")
             self._store_tokens(
                 access_token=token.access_token, refresh_token=token.refresh_token
             )
@@ -609,6 +622,10 @@ class SyncClient:
                     octets=octets,
                 )
             except SyncAuthError:
+                if self._read_token() != token:
+                    raise SyncAuthError(
+                        "Sync login changed. Retry the retained operation."
+                    ) from None
                 if attempt == 1:
                     self._clear_tokens()
                     SYNC_AUTH_REFRESH_OUTCOMES.labels(outcome="second_401").inc()

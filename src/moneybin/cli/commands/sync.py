@@ -1438,7 +1438,14 @@ def _emit_key_readiness(result: "LocalKeyReadiness") -> None:
 
 @key_app.command("setup")
 def sync_key_setup(
-    restart: bool = typer.Option(False, "--restart"),
+    restart: bool = typer.Option(
+        False,
+        "--restart",
+        help=(
+            "Renew expired or canceled approval for a pending setup. "
+            "Keep the staged key and recovery backup."
+        ),
+    ),
     output: OutputFormat = output_option,
 ) -> None:
     """Create or resume local sync recipient custody."""
