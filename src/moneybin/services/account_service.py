@@ -12,7 +12,7 @@ import dataclasses
 import io
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -1257,16 +1257,23 @@ class AccountService:
         """Return a new name for this account, trimmed, or refuse it."""
         return self._names.validate(name, account_id=account_id)
 
-    def check_new_account_name(self, name: str) -> str:
+    def check_new_account_name(self, name: str, *, siblings: Iterable[str] = ()) -> str:
         """Return a name for an account that does not exist yet, trimmed.
 
         Refuses one that already means an account, so a caller never makes a
-        second account by naming the first as new.
+        second account by naming the first as new. ``siblings`` are the names
+        already given to other accounts in the same file.
         """
         from moneybin.repositories.account_names_repo import check_account_name
         from moneybin.services.account_resolver import AccountResolver
 
         name = check_account_name(name)
+        if account_handle(name) in {account_handle(sibling) for sibling in siblings}:
+            raise UserError(
+                "Another account in this file was given that name.",
+                code=error_codes.MUTATION_INVALID_INPUT,
+                hint="Give each account its own name.",
+            )
         if AccountResolver(self._db).knows_account_id(name) or self._names.find(
             account_handle(name)
         ):

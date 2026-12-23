@@ -5249,7 +5249,7 @@ class TestImportConfirmCommand:
         mocker.patch(f"{module}._choose_account_bindings", return_value={"@0": "new"})
         mocker.patch(
             "moneybin.services.account_service.AccountService.check_new_account_name",
-            side_effect=str.strip,
+            side_effect=lambda name, **_: name.strip(),  # pyright: ignore[reportUnknownLambdaType, reportUnknownMemberType]
         )
 
         result = runner.invoke(app, ["confirm", str(ofx_file), "--accept"], input="\n")
@@ -5259,6 +5259,64 @@ class TestImportConfirmCommand:
         assert retried["account_bindings"] == {"@0": "new"}
         assert retried["account_metadata"] == {
             "@0": {"account_name": "Example Checking"}
+        }
+
+    def test_a_name_given_twice_in_one_file_is_asked_again(
+        self, mock_db: MagicMock, mocker: Any, tmp_path: Path
+    ) -> None:
+        """A duplicate is caught at the prompt, not after the import restarts."""
+        ofx_file = tmp_path / "statement.ofx"
+        ofx_file.write_text("synthetic")
+        outcome = ConfirmationRequired(
+            channel="ofx",
+            confidence=Confidence(
+                score=1.0, tier="high", flagged=(), missing_required=()
+            ),
+            proposed=ProposedMapping(
+                field_mapping={}, sample_values={}, unmapped_columns=()
+            ),
+            reason="account_confirmation",
+            account_proposals=[
+                _account_proposal_dict("example-one", "@0"),
+                _account_proposal_dict("example-two", "@1"),
+            ],
+        )
+        service = mocker.patch(
+            "moneybin.services.import_service.ImportService.import_file",
+            side_effect=[
+                ImportConfirmationRequiredError(outcome),
+                ImportConfirmationRequiredError(outcome),
+            ],
+        )
+        module = "moneybin.cli.commands.import_cmd"
+        mocker.patch(
+            f"{module}.get_terminal_policy",
+            return_value=replace(get_terminal_policy(), interactive=True),
+        )
+        mocker.patch(
+            f"{module}._choose_account_bindings",
+            return_value={"@0": "new", "@1": "new"},
+        )
+        # The stored-name lookups find nothing, so only the sibling check refuses.
+        mocker.patch(
+            "moneybin.services.account_resolver.AccountResolver.knows_account_id",
+            return_value=False,
+        )
+        mocker.patch(
+            "moneybin.repositories.account_names_repo.AccountNamesRepo.find",
+            return_value=None,
+        )
+
+        result = runner.invoke(
+            app,
+            ["confirm", str(ofx_file), "--accept"],
+            input="\n\nExample Savings\n",
+        )
+
+        assert "Another account in this file was given that name" in result.output
+        assert service.call_args_list[1].kwargs["account_metadata"] == {
+            "@0": {"account_name": "Example Checking"},
+            "@1": {"account_name": "Example Savings"},
         }
 
     def test_bridge_response_still_refuses_the_tabular_account_flags(

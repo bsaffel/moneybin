@@ -1566,6 +1566,11 @@ def _ask_new_account_names(
         if bindings.get(proposal["proposal_ref"]) != "new":
             continue
         fields = named.setdefault(_metadata_key(proposal, named), {})
+        siblings = [
+            other["account_name"]
+            for other in named.values()
+            if other is not fields and "account_name" in other
+        ]
         while "account_name" not in fields:
             answer = typer.prompt(
                 "Name for the new account", default=proposal["suggested_name"]
@@ -1573,7 +1578,7 @@ def _ask_new_account_names(
             try:
                 with get_database(read_only=True) as db:
                     fields["account_name"] = AccountService(db).check_new_account_name(
-                        answer
+                        answer, siblings=siblings
                     )
             except UserError as exc:
                 typer.echo(format_cli_attention(exc.message), err=True)
