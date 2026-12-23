@@ -117,7 +117,7 @@ Best for: Tiller, Tiller-style hand-maintained ledgers, anything with date / amo
 
 - Rows land in `raw.tabular_transactions` and participate in **all** downstream machinery: cross-source dedup, transfer detection, categorization rules, LLM-assist, reports.
 - The pinned column mapping is detected once at connect time and reused on every pull — no re-detection unless the sheet's structure drifts (see below).
-- `--account-name` (or `--account-id`) names the destination account; required if the sheet doesn't carry an account column.
+- `--account-name` (or `--account-id`) names the destination account; required if the sheet doesn't carry an account column. `--account-id` accepts only an existing account's id.
 - `--sign` sets the amount sign convention (`negative_is_expense`, `negative_is_income`, `split_debit_credit`) when MoneyBin can't derive it from the selected columns — for example, when a column mapping replaces the amount source MoneyBin auto-detected. An inferred whole-ledger inversion (`negative_is_income`) always requires an explicit `--sign` to confirm before it's saved.
 
 ### `seed` — catch-all

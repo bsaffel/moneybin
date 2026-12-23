@@ -48,7 +48,9 @@ def sql_query(query: str) -> ResponseEnvelope[Any]:
     deployed column; ``raw``/``prep`` declare the columns built to hold an
     account identifier. Everything else is returned as stored. ``raw.pdf_*``
     tables hold rows stored from a PDF and are refused until this AI app has a
-    remembered consent to receive PDF content.
+    remembered consent to receive PDF content. Without it,
+    ``app.pdf_formats.extraction_recipe`` and ``layout_fingerprint`` (statement
+    text) come back as ``*****``.
 
     Results are capped; when truncated, summary.has_more is true and total_count
     exceeds returned_count. For schema, columns, and example queries, read
@@ -310,7 +312,8 @@ def register_sql_tools(mcp: FastMCP) -> None:
         "core/app/reports declare a class for every column; raw and prep declare the "
         "account-identifier columns. Every other column is returned as stored, "
         "including raw.gsheet_* rows from a connected sheet. raw.pdf_* rows are "
-        "refused until the person consents to share PDF content with this AI app. "
+        "refused until the person consents to share PDF content with this AI app; "
+        "app.pdf_formats layout text reads ***** until then. "
         "Amounts use the accounting convention (negative=expense, positive=income); "
         "currency is in summary.display_currency. "
         "Call sql_schema (or read resource moneybin://schema) for tables, "

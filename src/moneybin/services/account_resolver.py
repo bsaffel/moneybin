@@ -549,6 +549,8 @@ class AccountResolver:
     def _run_ladder(self, src: SourceAccount) -> ResolvedAccount:
         """Resolution-ladder body; runs inside ``resolve()``'s transaction."""
         # Step 0 - explicit binding: caller pinned identity, adopt above detection.
+        # The id is adopted as given, so a caller passing user input checks
+        # knows_account_id first.
         if src.explicit_account_id:
             self._write_native_mapping(
                 src, account_id=src.explicit_account_id, decided_by="user"
@@ -1009,8 +1011,8 @@ class AccountResolver:
         merge primitive — reverses the old row *in place*, leaving its
         ``account_id`` intact, so an unpredicated match would keep answering
         "yes" for an account the user already merged away. The caller
-        (``_refuse_unknown_binding_targets``) would then let that stale id
-        through as a binding target and step 0 would write a fresh accepted
+        (``_refuse_unknown_account_ids``) would then let that stale id
+        through as a pin or binding target and step 0 would write a fresh accepted
         link onto it, resurrecting the merged-away account as a second,
         disconnected transaction stream.
 

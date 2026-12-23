@@ -275,6 +275,17 @@ class GSheetConnectionService:
         except ValueError as exc:
             raise GSheetError(f"Invalid Google Sheets URL: {exc}") from exc
         self._repo.assert_not_export_destination(spreadsheet_id)
+        from moneybin.services.account_resolver import AccountResolver
+
+        if req.account_id and not AccountResolver(self._db).knows_account_id(
+            req.account_id
+        ):
+            # Not echoed: nothing has vouched for what was typed into it.
+            raise GSheetError(
+                "account_id is not an account in this database. It selects an "
+                "existing account and never creates one. List ids with "
+                "`moneybin accounts list`, or pass account_name instead."
+            )
         if not self._oauth.is_authorized(require_write=False):
             self._oauth.authorize(require_write=False)
         meta = self._sheets.get_workbook_metadata(spreadsheet_id, require_write=False)

@@ -332,8 +332,8 @@ def test_import_preview_snapshot_masked(
 
 
 @pytest.mark.integration
-def test_import_rejection_details_masked(mcp_db: object) -> None:
-    """A rejection reason quotes the unparseable cell, which can be an account key."""
+def test_import_rejection_details_returned_as_stored(mcp_db: object) -> None:
+    """A rejection reason quotes a cell of the imported file: free text."""
     result = transform_dataframe(
         df=pl.DataFrame({
             "Date": ["2026-01-02", _SOURCE_KEY],
@@ -371,7 +371,10 @@ def test_import_rejection_details_masked(mcp_db: object) -> None:
             [details],
         )
 
-    _assert_whole_masked("SELECT rejection_details FROM app.import_log")
+    env = _run("SELECT rejection_details FROM app.import_log")
+
+    assert env.error is None
+    assert env.data == [{"rejection_details": details}]
 
 
 @pytest.mark.integration

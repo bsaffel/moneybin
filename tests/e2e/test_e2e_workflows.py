@@ -74,8 +74,8 @@ class TestCSVImportPipeline:
             "import",
             "files",
             str(fixture),
-            "--account-id",
-            "e2e-test-acct",
+            "--account-name",
+            "Csv Pipeline",
             "--no-refresh",
             "--confirm",
             env=env,
@@ -449,8 +449,8 @@ class TestCategorizationPipeline:
             "import",
             "files",
             str(fixture),
-            "--account-id",
-            "e2e-cat-acct",
+            "--account-name",
+            "Categorize Pipeline",
             "--no-refresh",
             "--confirm",
             env=env,
@@ -584,15 +584,12 @@ class TestAutoRulePipeline:
             "import",
             "files",
             str(fixture),
-            "--account-id",
-            "wf-autorule-acct-a",
-            # The two imports share one fixture but stand for two different
-            # accounts, so each must state its own account name: the native key
-            # is derived from the file, and a pin no longer replaces it. Without
-            # distinct names both imports derive the same key and the second is
-            # correctly refused as a contradicted binding.
             "--account-name",
             "Autorule A",
+            # The two imports share one fixture but stand for two different
+            # accounts, so each states its own account name: the native key is
+            # derived from it. Without distinct names both imports derive the
+            # same key and file under one account.
             "--no-refresh",
             "--confirm",
             env=env,
@@ -610,7 +607,7 @@ class TestAutoRulePipeline:
             "db",
             "query",
             "SELECT transaction_id FROM core.fct_transactions "
-            "WHERE description ILIKE '%COFFEE SHOP%' AND account_id = 'wf-autorule-acct-a' "
+            "WHERE description ILIKE '%COFFEE SHOP%' "
             "LIMIT 1",
             "--output",
             "csv",
@@ -658,10 +655,11 @@ class TestAutoRulePipeline:
             "import",
             "files",
             str(fixture),
-            "--account-id",
-            "wf-autorule-acct-b",
             "--account-name",
             "Autorule B",
+            # Looks like account A (same file, similar name), so say it is not.
+            "--account-binding",
+            "@0=new",
             "--no-refresh",
             "--confirm",
             env=env,

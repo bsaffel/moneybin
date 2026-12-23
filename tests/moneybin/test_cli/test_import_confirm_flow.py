@@ -1215,8 +1215,14 @@ class TestImportFilesConfirmFlow:
         ).fetchall()
         assert len(rows) == 1
         assert rows[0][1] == ("WA" if restored else None)
+        linked = db.conn.execute(
+            "SELECT account_id FROM app.account_links WHERE status = 'accepted' "
+            "AND ref_kind = 'source_native' AND ref_value = ?",
+            [rows[0][0]],
+        ).fetchone()
+        assert linked is not None
         replay = ImportService(db).import_file(
-            path, format_name=fmt.name, account_id=rows[0][0], refresh=False, force=True
+            path, format_name=fmt.name, account_id=linked[0], refresh=False, force=True
         )
         assert replay.field_mapping is not None
         assert ("status" in replay.field_mapping) is restored

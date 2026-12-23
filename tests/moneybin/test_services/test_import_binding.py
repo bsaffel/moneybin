@@ -667,6 +667,27 @@ def test_a_binding_to_an_unknown_account_id_loads_nothing(db: Database) -> None:
     assert n is not None and n[0] == 0
 
 
+def test_a_pin_naming_no_account_loads_nothing(db: Database) -> None:
+    """``account_id`` selects an account; it never creates one.
+
+    Account ids are shown unmasked because MoneyBin mints them opaque. Adopting
+    an unknown pin made any caller text an id, including an account number.
+    """
+    with pytest.raises(ValueError, match="never creates one") as refused:
+        ImportService(db).import_file(
+            _STANDARD_CSV,
+            refresh=False,
+            confirm=True,
+            actor_kind="human",
+            account_id="999900001111",
+        )
+
+    assert "999900001111" not in str(refused.value)
+    for table in ("app.account_links", "app.import_log"):
+        count = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()  # noqa: S608  # test-owned table names
+        assert count is not None and count[0] == 0
+
+
 @pytest.mark.parametrize("near_miss", ["New", "NEW", "new ", " new"])
 def test_a_binding_that_misspells_new_is_refused(db: Database, near_miss: str) -> None:
     """The mint keyword is exact; a near miss is named rather than guessed at.

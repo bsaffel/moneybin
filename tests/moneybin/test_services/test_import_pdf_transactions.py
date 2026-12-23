@@ -1600,6 +1600,7 @@ def test_account_id_override_pins_identity_through_the_resolver(
     previously short-circuited before any resolver contact existed, so nothing
     covered it once the resolver call went in.
     """
+    _seed_chase_twin(db, account_id="my_pinned_account")
     doc = _make_doc(text_lines=_standard_text_lines(), tables=[_standard_table()])
     svc = ImportService(db)
     pdf = tmp_path / "statement.pdf"
@@ -1637,6 +1638,25 @@ def test_account_id_override_pins_identity_through_the_resolver(
     # The explicit binding is honoured rather than minting a fresh canonical id
     # beside it -- one link, from the document's key to the pinned account.
     assert str(link[0]) == "my_pinned_account"
+
+
+@pytest.mark.integration
+def test_a_pdf_pin_naming_no_account_loads_nothing(
+    db: Database, tmp_path: Path
+) -> None:
+    svc, pdf = _service_with_fake_pdf(db, _standard_doc(), tmp_path)
+
+    with (
+        patch(
+            "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
+            return_value=_standard_doc(),
+        ),
+        pytest.raises(ValueError, match="never creates one"),
+    ):
+        svc.import_file(pdf, refresh=False, account_id="999900001111")
+
+    assert _count(db, "SELECT COUNT(*) FROM app.account_links") == 0
+    assert _count(db, "SELECT COUNT(*) FROM app.import_log") == 0
 
 
 # ---------------------------------------------------------------------------

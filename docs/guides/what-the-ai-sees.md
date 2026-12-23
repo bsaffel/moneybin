@@ -240,6 +240,9 @@ The provider sees the *results of the queries the agent ran*, not your database:
   to receive PDF content. After that they go out with nothing masked, account
   numbers included. `moneybin privacy revoke smart-import-parsing --recipient
   <host>` closes them again.
+- **Saved PDF layouts follow the same consent.** `app.pdf_formats` keeps
+  statement headers and lines in `layout_fingerprint` and `extraction_recipe`;
+  `sql_query` returns `*****` for them until that consent exists.
 - Typed reads return the rows matching the filter the agent chose, capped and
   paginated.
 

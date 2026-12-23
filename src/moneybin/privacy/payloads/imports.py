@@ -777,8 +777,8 @@ class ImportPdfFormatDetail:
     times_used: Annotated[int, DataClass.AGGREGATE]
     last_used_at: Annotated[str | None, DataClass.TIMESTAMP_OBSERVABILITY]
     source: Annotated[str | None, DataClass.TXN_TYPE]
-    # Anchors are verbatim statement lines and can carry an account number.
-    extraction_recipe: Annotated[dict[str, Any] | None, DataClass.COMPOSITE_IDENTIFIER]
+    # Anchors are verbatim statement lines.
+    extraction_recipe: Annotated[dict[str, Any] | None, DataClass.PDF_STATEMENT_TEXT]
     type: Annotated[Literal["pdf"], DataClass.TXN_TYPE] = "pdf"
 
 
