@@ -523,8 +523,8 @@ class TestAccountsGet:
         assert data["status"] == "ok"
         # account_id is RECORD_ID (spec D6) — passes through unmasked.
         assert data["data"]["account_id"] == "acct_a"
-        # routing_number is ROUTING_NUMBER (CRITICAL) — still masked.
-        assert data["data"]["routing_number"] == "*****"
+        # Local CLI JSON is unredacted; the sensitivity stamp stays.
+        assert data["data"]["routing_number"] == "021000021"
 
     @pytest.mark.unit
     @patch("moneybin.cli.commands.accounts.get_database")

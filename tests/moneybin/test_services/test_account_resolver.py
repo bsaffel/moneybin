@@ -2820,3 +2820,20 @@ def test_a_reissue_survives_while_the_provisional_has_no_ledger_yet(
         [resolved.pending_decision_ids[0]],
     ).fetchone()
     assert row == ("reissued_old", "institution_reissue")
+
+
+def test_untaught_key_warning_does_not_log_either_account_id(
+    db: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A legacy account id can be a source-native key, and the log persists."""
+    resolver = AccountResolver(db, actor="system")
+    src = _src(source_account_key="pinned-key", unpinned_account_key="native-key")
+    with (
+        patch.object(resolver, "accepted_native_owner", return_value="1234567"),
+        caplog.at_level("WARNING"),
+    ):
+        resolver._teach_unpinned_key(src, account_id="7654321")  # pyright: ignore[reportPrivateUsage]
+
+    assert "not teaching source_native key" in caplog.text
+    assert "1234567" not in caplog.text
+    assert "7654321" not in caplog.text

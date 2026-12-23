@@ -11,6 +11,7 @@ import pytest
 from pydantic import BaseModel
 
 from moneybin.privacy.payloads.reviews import InvestmentMatchDetails
+from moneybin.privacy.payloads.system import InvariantResultPayload
 from moneybin.privacy.redaction import (
     ConsentSet,
     MaskStrength,
@@ -855,3 +856,20 @@ def test_declared_type_redacts_a_typeddict_no_parent_declares() -> None:
     masked = redact_typed(row, consent=None, declared_type=_SecretUnionArm)
     assert masked["account_id"] == "****6789"
     assert masked["kind"] == "secret"
+
+
+def test_doctor_account_ids_are_masked_per_element() -> None:
+    """The list survives redaction; each id is masked on its own."""
+    for ids in (["999900001111", "999900002222"], []):
+        payload = InvariantResultPayload(
+            name="check",
+            status="fail",
+            detail=None,
+            affected_ids=[],
+            account_ids=ids,
+            recovery_actions=[],
+        )
+
+        redacted = redact_typed(payload, None)
+
+        assert redacted.account_ids == [f"****{i[-4:]}" for i in ids]

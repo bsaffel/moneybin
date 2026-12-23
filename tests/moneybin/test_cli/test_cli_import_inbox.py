@@ -388,8 +388,8 @@ def test_inbox_drain_json_pending_is_medium_sensitivity(
     Reading this row for its display names alone under-declares it by two
     tiers: ``account_proposals[].source_account_key`` is ACCOUNT_IDENTIFIER
     (on OFX, the ``<ACCTID>`` the institution issued), which is CRITICAL, not
-    the DESCRIPTION-tier candidate labels beside it. ``_masked_pending`` masks
-    the value, but ``dataclasses.asdict`` leaves a bare dict, so
+    the DESCRIPTION-tier candidate labels beside it. ``dataclasses.asdict``
+    leaves a bare dict, so
     ``render_or_json`` can derive neither the tier nor ``classes_returned``
     from it — whatever this branch declares is what the JSON summary and the
     privacy-audit row say. MCP's typed ``ImportInboxSyncPayload`` calls the
@@ -493,19 +493,10 @@ def test_inbox_drain_names_accounts_it_minted(
     assert "accounts links run" in combined, combined
 
 
-def test_inbox_drain_json_masks_the_institutions_account_number(
+def test_inbox_drain_json_carries_the_account_key_unmasked(
     runner: CliRunner, patch_inbox: MagicMock
 ) -> None:
-    """The JSON envelope masks the account key the text renderer already masks.
-
-    ``render_or_json`` starts its redaction walk only when
-    ``type(envelope.data)`` declares a transform, and this branch hands it
-    ``dataclasses.asdict(result)`` — a bare dict that declares nothing — so the
-    walk never reaches the nested proposals. On the OFX channel
-    ``source_account_key`` is the ``<ACCTID>`` the institution issued, so the
-    machine-readable surface was shipping a real account number while the
-    terminal beside it printed ``****6789``.
-    """
+    """Local CLI JSON is unmasked; only MCP masks ``source_account_key``."""
     acctid = "000123456789"
     patch_inbox.sync.return_value = InboxSyncResult(
         processed=[],
@@ -534,9 +525,8 @@ def test_inbox_drain_json_masks_the_institutions_account_number(
     result = runner.invoke(app, ["import", "inbox", "--output", "json"])
 
     assert result.exit_code == 1, result.stderr
-    assert acctid not in result.stdout, result.stdout
     proposal = json.loads(result.stdout)["data"]["pending"][0]["account_proposals"][0]
-    assert proposal["source_account_key"] == "****6789"
+    assert proposal["source_account_key"] == acctid
     # Ours, not the institution's — RECORD_ID, and the half the caller types.
     assert proposal["proposal_ref"] == "@0"
     assert proposal["proposed_account_id"] == "prov12345678"
@@ -818,13 +808,8 @@ def test_inbox_drain_names_each_proposal_by_its_ref(
 
     assert result.exit_code == 1, result.stderr
     assert "@0" in result.stdout, result.stdout
-    # Masked, not raw: `source_account_key` is ACCOUNT_IDENTIFIER on every
-    # channel, and on OFX — which this fixture is — it carries the <ACCTID> the
-    # institution issued. stderr is not exempt from the redaction contract, so
-    # the ref above is the half the user types and this is only the
-    # disambiguator that tells two proposals apart.
-    assert "chase-1234" not in result.stdout, result.stdout
-    assert "****1234" in result.stdout, result.stdout
+    # Local CLI output is unmasked: the key prints as written beside the ref.
+    assert "chase-1234" in result.stdout, result.stdout
 
 
 def test_inbox_drain_renders_candidate_ledger_overlap(

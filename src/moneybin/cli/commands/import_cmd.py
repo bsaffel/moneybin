@@ -128,20 +128,12 @@ def _parse_kv(
     if not values:
         return None
     result: dict[str, str] = {}
-    # Echoed, never logged: --account-binding and --account-meta accept a raw
-    # source key, which on OFX is the institution's <ACCTID>. The key is masked
-    # as well, to the same depth as the service-layer refusals.
-    from moneybin.extractors.account_identity import (
-        mask_embedded_account_number,
-    )
-
     for raw in values:
+        # Stderr, not logger: the value can be a raw source key (an OFX
+        # <ACCTID>), and the log handler persists to a file.
         if "=" not in raw:
-            masked = mask_embedded_account_number(raw)
             typer.echo(
-                format_cli_failure(
-                    f"Invalid {flag} format (expected {fmt}): {masked!r}"
-                ),
+                format_cli_failure(f"Invalid {flag} format (expected {fmt}): {raw!r}"),
                 err=True,
             )
             raise typer.Exit(1)
@@ -150,7 +142,7 @@ def _parse_kv(
         if key in result and result[key] != value:
             typer.echo(
                 format_cli_failure(
-                    f"{flag} {mask_embedded_account_number(key)!r} was given twice "
+                    f"{flag} {key!r} was given twice "
                     f"with different values ({result[key]!r} and {value!r}). Send one."
                 ),
                 err=True,
@@ -179,6 +171,7 @@ def _parse_account_metadata(
     result: dict[str, dict[str, str]] = {}
     for raw in meta:
         if ":" not in raw or "=" not in raw.split(":", 1)[1]:
+            # Stderr, not logger: the key can be a raw source key.
             typer.echo(
                 format_cli_failure(
                     "Invalid --account-meta format "
@@ -969,11 +962,9 @@ def import_files_command(
 
     # An account gate outranks all of the above: `source_account_key` is
     # ACCOUNT_IDENTIFIER, and on OFX it is the <ACCTID> the institution issued.
-    # Masking it (above) is only half the contract — a bare dict lets
-    # `render_or_json` derive neither the tier nor `classes_returned`, so the
-    # same bytes MCP's typed payload calls critical would ship as medium here
-    # and the privacy-audit row would inherit the under-declaration (cli.md:
-    # the redaction contract is the same on both surfaces). Both values come
+    # A bare dict lets `render_or_json` derive neither the tier nor
+    # `classes_returned`, so the stamp and the privacy-audit row would
+    # under-declare what MCP's typed payload calls critical. Both values come
     # from `ImportConfirmationPayload` itself, so a change to its declarations
     # moves this surface with it rather than leaving a literal behind.
     def _gates_an_account(row: dict[str, Any]) -> bool:
@@ -1084,19 +1075,8 @@ def _batch_payload(
     The rows stay a bare dict rather than becoming the typed payload MCP uses,
     because the omitted keys below are themselves the contract: a dataclass
     emits every field, so `error`, `hint`, `accounts_created`, and
-    `confirmation_payload` would start arriving as `null` on every row. That is
-    why the one field carrying a real account number is masked explicitly.
+    `confirmation_payload` would start arriving as `null` on every row.
     """
-    # defer import to keep CLI cold-start light
-    from moneybin.privacy.payloads.imports import (
-        ImportConfirmationPayload,
-    )
-
-    # defer import to keep CLI cold-start light
-    from moneybin.privacy.redaction import (
-        redact_typed,
-    )
-
     files_list = [
         {
             "path": r.path,
@@ -1138,23 +1118,8 @@ def _batch_payload(
             # protected_root). `hint` says it in prose; this is what a script
             # branches on without matching that prose.
             **({"details": r.details} if r.details else {}),
-            # Masked here rather than by the envelope walk, which never reaches
-            # it: `render_or_json` starts that walk only when
-            # `type(envelope.data)` declares a transform, and this payload is a
-            # bare dict that declares nothing. On the OFX channel
-            # `account_proposals[].source_account_key` is the <ACCTID> the
-            # institution issued, so skipping the walk shipped a real account
-            # number. Masking by the shared `ImportConfirmationPayload`
-            # declarations — the same ones MCP's typed row uses — rather than by
-            # a field list here, so one declaration still governs both surfaces.
             **(
-                {
-                    "confirmation_payload": redact_typed(
-                        r.confirmation_payload,
-                        consent=None,
-                        declared_type=ImportConfirmationPayload,
-                    )
-                }
+                {"confirmation_payload": r.confirmation_payload}
                 if r.confirmation_payload
                 else {}
             ),
@@ -1461,13 +1426,9 @@ def _confirmation_envelope_data(
     per-command ``actions[]`` hints differ (files-level vs confirm-subcommand
     context) and stay in the callers.
 
-    Typed, not the bare dict it used to be: ``render_or_json`` derives both the
-    redaction walk and the audit log's ``classes_returned`` from
-    ``type(envelope.data)``, and a bare dict declares nothing. That shipped the
-    institution's own account number — the OFX ``<ACCTID>`` behind
-    ``account_proposals[].source_account_key`` — unmasked, and recorded no
-    classes for it. MoneyBin's own minted account ids stay readable through the
-    same walk: they are RECORD_ID, and they are what an answer names.
+    Typed, not a bare dict: ``render_or_json`` derives the envelope's
+    sensitivity and the audit log's ``classes_returned`` from
+    ``type(envelope.data)``, and a bare dict declares nothing.
     """
     # defer import to keep CLI cold-start light
     from moneybin.privacy.payloads.imports import (
@@ -1520,38 +1481,18 @@ def _echo_account_proposals(outcome: ConfirmationRequired, *, err: bool) -> None
     confirm` error path (stderr) so the binding info a user must reference never
     diverges between the two surfaces.
 
-    The terminal gets the same masking the JSON envelope gets. It does not reach
-    ``render_or_json``, so no redaction walk runs here on its own — and on the
-    OFX channel ``source_account_key`` is the ``<ACCTID>`` the institution
-    issued, which this gate is what first routes through this function.
-    `.claude/rules/cli.md` allows no CLI exemption: "never assume CLI users are
-    'trusted enough to skip redaction'".
-
-    The masked key is printed as context, never as an answer — it is a
+    The key is printed as context, never as an answer — it is a
     disambiguator when one file proposes several accounts, and it is not
     typeable. ``proposal_ref`` is the answer, on every channel.
     """
-    # defer import to keep CLI cold-start light
-    from moneybin.privacy.payloads.imports import (
-        ImportConfirmationAccountProposal,
-    )
-
-    # defer import to keep CLI cold-start light
-    from moneybin.privacy.redaction import (
-        redact_typed,
-    )
-
     if not outcome.account_proposals:
         return
     typer.echo("\n   Account binding required:", err=err)
     for p in outcome.account_proposals:
-        masked = redact_typed(
-            p, consent=None, declared_type=ImportConfirmationAccountProposal
-        )
         # Lead with the ref: it is what --account-binding takes on both
         # surfaces, and the only half of this line an MCP caller can read.
         typer.echo(
-            f"     {p['proposal_ref']}  account: {masked['source_account_key']}",
+            f"     {p['proposal_ref']}  account: {p['source_account_key']}",
             err=err,
         )
         for c in p["candidates"]:
@@ -1812,12 +1753,9 @@ def _account_recovery_command(
     ``archive_confirmed_file``, so a pending inbox file answered through
     ``import files`` stayed in ``pending/`` and was offered again on every sync.
     """
-    # Every key this command names is a proposal_ref, never a source key.
-    # `actions[]` sits outside the envelope's redaction walk — render_or_json
-    # applies redact_typed to `data` alone — so a source key here hands an OFX
-    # <ACCTID> to whatever reads the JSON, and the CLI carries MCP's redaction
-    # contract unchanged (cli.md). A ref names the same account and discloses
-    # nothing, which is what it exists for.
+    # Every key this command names is a proposal_ref, never a source key: a
+    # ref names the same account and discloses nothing, and `actions[]` reaches
+    # MCP responses too.
     #
     # The caller's own `account_bindings` is deliberately NOT read here. The
     # replay exists for the two-account file answered one at a time, and an

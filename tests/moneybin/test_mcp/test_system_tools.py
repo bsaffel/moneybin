@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from moneybin.mcp.tools.system import (
     system_status,
     system_status_coarse,
 )
+from moneybin.services.doctor_service import DoctorReport, InvariantResult
 from tests.moneybin.test_mcp.schema_assertions import (
     assert_recovery_actions_executable,
 )
@@ -170,7 +172,7 @@ async def test_system_status_coarse_defaults_to_fixed_section_order() -> None:
         "categorization",
         "exports",
     ]
-    assert response.summary.sensitivity == "medium"
+    assert response.summary.sensitivity == "critical"
 
 
 async def test_system_status_exports_uses_typed_privacy_safe_readiness(
@@ -810,6 +812,32 @@ async def test_register_system_tools() -> None:
 
 
 # ── system_doctor ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.unit
+async def test_doctor_account_ids_are_masked_on_the_mcp_wire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The declared class is the only egress guard for these ids."""
+    result = InvariantResult(
+        name="account_archive_intent_ambiguous",
+        status="warn",
+        detail="1 account",
+        affected_ids=["transaction:t1"],
+        account_ids=["999900001111"],
+    )
+    report = DoctorReport(invariants=[result], transaction_count=0)
+    monkeypatch.setattr(
+        "moneybin.services.doctor_service.DoctorService.run_all",
+        MagicMock(return_value=report),
+    )
+
+    response = await system_status_coarse(sections=["doctor"])
+
+    wire = json.dumps(response.to_dict(), default=str)
+    assert "999900001111" not in wire
+    assert "****1111" in wire
+    assert "transaction:t1" in wire
 
 
 @pytest.mark.unit
