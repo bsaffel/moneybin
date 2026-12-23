@@ -624,6 +624,13 @@ class SecretStore:
         store._allow_env_fallback = False
         return store
 
+    def require_sync_scope(self) -> None:
+        """Refuse private sync keys outside the no-fallback sync namespace."""
+        if self._service != "moneybin-sync" or self._allow_env_fallback:
+            raise SecretStorageUnavailableError(
+                "Sync identity requires sync secure storage."
+            )
+
     def env_var_name(self, name: str) -> str:
         """Name the environment fallback for this captured profile."""
         if self._profile:

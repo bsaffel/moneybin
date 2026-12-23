@@ -29,14 +29,6 @@ _MASKED_AT_PROJECTION = {
     ("SystemAuditEventPayload", "after_value"),
 }
 
-# Whole-masked in the registry; the typed payload declares its own class.
-_READABLE_ON_TYPED_SURFACE = {
-    ("GsheetDetection", "column_mapping"),
-    ("ImportFormatRow", "header_signature"),
-    ("ImportFormatDetail", "header_signature"),
-    ("ImportFormatDetail", "field_mapping"),
-}
-
 
 def _all_payload_classes() -> list[type]:
     """Discover every dataclass exported from ``moneybin.privacy.payloads.*``."""
@@ -112,9 +104,7 @@ def test_payload_fields_match_registry(payload_cls: type) -> None:
             # Container field with no top-level Annotated (e.g. list[Row]) —
             # the nested Row class is tested in its own parametrize iteration.
             continue
-        if (payload_cls.__name__, f.name) in (
-            _MASKED_AT_PROJECTION | _READABLE_ON_TYPED_SURFACE
-        ):
+        if (payload_cls.__name__, f.name) in _MASKED_AT_PROJECTION:
             continue
         if f.name not in registry:
             # No registry column for this field name — aggregate / shaped.

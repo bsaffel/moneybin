@@ -15,7 +15,7 @@ caller that already holds a spec and wants neither — today only tests.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from types import MappingProxyType
@@ -27,7 +27,6 @@ from pydantic import JsonValue
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import NextStep, RecoveryAction, UserError, next_step_text
-from moneybin.log_sanitizer import sql_digest
 from moneybin.privacy.payloads.sync_completeness import SyncCompleteness
 from moneybin.privacy.redaction import MaskStrength, mask_strength, redact_records
 from moneybin.privacy.sensitivity import tier_to_sensitivity
@@ -51,6 +50,7 @@ from moneybin.reports._framework.contract import (
 )
 from moneybin.reports._framework.convert import convert_records, rates_pricing
 from moneybin.services.currency_service import CurrencyService, ResolvedRate
+from moneybin.sql_digest import sql_digest
 
 logger = logging.getLogger(__name__)
 
@@ -582,7 +582,7 @@ def masked_columns(output_classes: Mapping[str, DataClass]) -> tuple[str, ...]:
 
     Measured from the class's own transform rather than from a tier comparison:
     all five CRITICAL classes share a tier but two of them mask only partially,
-    and below CRITICAL every transform is passthrough except FLOORED. The
+    and below CRITICAL every transform is passthrough. The
     transform is what the reader actually sees.
     """
     return tuple(
@@ -713,12 +713,19 @@ def execute_catalog_report(
     *,
     max_rows: int | None,
     defer_truncation: bool = False,
+    read_gate: Callable[[Database, str], None] | None = None,
     **params: Any,
 ) -> CatalogReportExecution:
-    """Execute a catalog runner once; do not apply terminal redaction."""
+    """Execute a catalog runner once; do not apply terminal redaction.
+
+    ``read_gate`` raises to refuse the report's SQL before it runs, from what it
+    reads (remote-consent-gate.md).
+    """
     from moneybin.investments.freshness import require_current_query
 
     rq = spec.runner(db, **params)
+    if read_gate is not None:
+        read_gate(db, rq.sql)
     require_current_query(db, rq.sql)
     # `list()` on a Mapping yields its KEYS, which would bind parameter names as
     # values. A named-binding runner's params must reach DuckDB as the mapping.

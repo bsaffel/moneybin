@@ -286,8 +286,6 @@ class LoggingConfig(BaseModel):
     format: Literal["human", "json"] = Field(
         default="human", description="Log output format: human-readable or JSON"
     )
-    # PII sanitization (SanitizedLogFormatter) is always on and cannot be
-    # disabled — it's a security invariant, not a tunable preference.
 
     @field_validator("level", mode="before")
     @classmethod
@@ -407,8 +405,8 @@ class AIConfig(BaseModel):
     assumed consumer recorded on consent grants (the MCP/CLI surfaces
     cannot reliably introspect which AI host consumes their output —
     see privacy-and-ai-trust.md). ``consent_policy`` is recorded and
-    surfaced today; its enforcement (re-prompt on every call) lands with
-    the deferred consent-enforcement gate. (Distinct from a grant's
+    surfaced today; nothing enforces ``strict`` (re-prompt on every call).
+    (Distinct from a grant's
     per-grant ``consent_mode`` of persistent/one-time.) The per-provider
     API-key tree (Anthropic/OpenAI/Ollama configs) is deferred until an AI
     backend client exists.
@@ -421,15 +419,12 @@ class AIConfig(BaseModel):
         description="Default AI backend (e.g. anthropic, openai, ollama). "
         "None = no assumed backend; consent grants must name --backend explicitly.",
     )
-    # Default is "standard" (non-disruptive). The field is inert until the
-    # enforcement gate ships, so the default only takes effect then — at which
-    # point the enforcement PR MUST make the secure-vs-ergonomic posture an
-    # explicit decision rather than silently inheriting "standard". Tracked
-    # with the deferred consent-enforcement gate (privacy-and-ai-trust.md).
+    # "standard" is the decided posture: a grant lasts until revoked
+    # (remote-consent-gate.md, Requirement 19). "strict" is out of its scope.
     consent_policy: Literal["standard", "strict"] = Field(
         default="standard",
         description="standard: persistent consent grants persist. strict: "
-        "(future) all AI calls re-prompt; recorded now, enforced with the consent gate.",
+        "recorded only; no surface re-prompts on every AI call.",
     )
 
 

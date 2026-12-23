@@ -344,7 +344,13 @@ INVESTMENT_SOURCE_EXCLUDED = "investment_source_excluded"
 
 PRIVACY_CURSOR_INVALID = "privacy_cursor_invalid"
 PRIVACY_PAGINATION_NOT_ALLOWED = "privacy_pagination_not_allowed"
+# The query reads rows stored from a PDF and this AI app has no remembered consent.
+PRIVACY_PDF_CONSENT_REQUIRED = "privacy_pdf_consent_required"
 PRIVACY_CONSENT_RECIPIENT_UNSUPPORTED = "privacy_consent_recipient_unsupported"
+# Only the person can grant or restore an AI app's consent, never an agent.
+PRIVACY_CONSENT_GRANT_NOT_ALLOWED = "privacy_consent_grant_not_allowed"
+# A network AI app asked for Medium or High data without an mcp-data-sharing grant.
+PRIVACY_SHARING_CONSENT_REQUIRED = "privacy_sharing_consent_required"
 
 
 # ---------------------------------------------------------------------------

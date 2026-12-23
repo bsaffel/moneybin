@@ -576,9 +576,9 @@ Pure prompt content; no schema work. These two prompts wrap the curation-specifi
   `transactions_annotate` is `low`; only its destructive-confirmation decision
   varies by request, and destructive branches require payload-bound confirmation.
 - `system_audit` classifies dynamically up to `high`.
-- Critical fields are masked in responses and sanitized from logs. Global
-  consent enforcement is deferred, so this spec does not promise an automatic
-  aggregate-only response when consent is absent.
+- Critical fields are masked in responses and left out of logs. Consent for AI
+  apps connected over a network is
+  [`remote-consent-gate.md`](remote-consent-gate.md)'s contract.
 
 ## Audit Emission Contract
 
@@ -752,7 +752,7 @@ response, and declarative-set diff correctness for the `tags_set` variant of
 - DuckDB native types: `LIST`, `STRUCT`, `STRUCT_PACK`, `UNNEST` (existing capability)
 - SQLMesh: existing model infrastructure; no new SQLMesh primitives needed
 - Existing services: `TransactionService`, `ImportService`, `CategorizationService`, `AutoRuleService`, matching engine
-- Existing infrastructure: `Database`, `TableRef`, `MoneyBinSettings`, `SanitizedLogFormatter`, `@mcp_tool` decorator + privacy middleware, manually-recorded `prometheus_client` metrics (`src/moneybin/metrics/registry.py`)
+- Existing infrastructure: `Database`, `TableRef`, `MoneyBinSettings`,  `@mcp_tool` decorator + privacy middleware, manually-recorded `prometheus_client` metrics (`src/moneybin/metrics/registry.py`)
 - Cross-spec dependencies: `matching-same-record-dedup.md` (gold-key contract), `categorization-overview.md` (priority hierarchy contract), `smart-import-tabular.md` (raw column shape, `Database.ingest_dataframe`), `moneybin-cli.md` v2 (CLI/MCP taxonomy), `mcp-architecture.md` (sensitivity tiers, response envelopes), `moneybin-mcp.md` v2 (in-progress; this spec contributes the declarative-set pattern)
 
 ## Out of Scope

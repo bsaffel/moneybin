@@ -15,19 +15,20 @@ import logging
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import duckdb
 
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.extractors.account_identity import mask_embedded_account_number
 from moneybin.investments.identity import manual_identity_sql
 from moneybin.matching.reconciliation import record_account_merge_retirements
 from moneybin.progress import ProgressEvent
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
+from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
+from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.account_settings_repo import AccountSettingsRepo
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.services.account_resolution_types import (
@@ -87,12 +88,14 @@ class AccountLinkAcceptImpact:
     #: while the moved/kept names stay identical, and every settings write
     #: restamps ``updated_at``, so this catches the edit the names cannot.
     settings_revision: tuple[tuple[str, str | None], ...] = ()
+    #: Current names of the absorbed account and the survivor. Bound so the name
+    #: the reviewer agreed to keep is the one the merge keeps.
+    names: tuple[str | None, str | None] = (None, None)
 
 
 #: Settings the surviving account inherits from the absorbed one when it has
 #: none of its own. The survivor wins a conflict; the duplicate only fills gaps.
 MERGED_SETTING_FIELDS = (
-    "display_name",
     "official_name",
     "last_four",
     "account_subtype",
@@ -173,39 +176,24 @@ def plan_settings_reconciliation(
 
 
 def _resolve_display_name(db: Database, account_id: str) -> str:
-    """Return ``display_name`` from ``core.dim_accounts``; empty string when absent.
+    """Return the account's current name; empty string when it has none.
 
     Thin alias that localizes the sole ``account_resolver`` seam to one place
-    rather than scattering the import across both call sites.
+    rather than scattering the import across call sites.
     """
     # Function-local for the same reason as run() below: a module-level import
     # of account_resolver cycles (AccountResolver <- AccountLinkDecisionsRepo
     # <- AccountLinksService).
-    from moneybin.services.account_resolver import (
-        fetch_display_name,
-    )
+    from moneybin.services.account_resolver import fetch_display_name
 
     return fetch_display_name(db, account_id)
 
 
 def _resolve_display_names(db: Database, account_ids: Iterable[str]) -> dict[str, str]:
-    """Batched twin of ``_resolve_display_name`` — same resolver, same fallbacks."""
-    from moneybin.services.account_resolver import (
-        fetch_display_names,
-    )
+    """Batched twin of ``_resolve_display_name``."""
+    from moneybin.services.account_resolver import fetch_display_names
 
     return fetch_display_names(db, account_ids)
-
-
-def _resolve_core_display_names(
-    db: Database, account_ids: Iterable[str]
-) -> dict[str, str]:
-    """Constructed names only — the half that is safe to write down."""
-    from moneybin.services.account_resolver import (
-        fetch_core_display_names,
-    )
-
-    return fetch_core_display_names(db, account_ids)
 
 
 class AccountLinksService:
@@ -225,6 +213,8 @@ class AccountLinksService:
         self._links = AccountLinksRepo(db)
         self._decisions = AccountLinkDecisionsRepo(db)
         self._settings = AccountSettingsRepo(db)
+        self._names = AccountNamesRepo(db)
+        self._name_reviews = AccountNameReviewsRepo(db)
         # Accepted transfers the account collapse retired inside set()'s
         # transaction, waiting for rematch_after_merge to disclose them. The
         # retirement has to happen before the commit (the FK invariant), the
@@ -410,7 +400,11 @@ class AccountLinksService:
         )
 
     def merge_facts(
-        self, *, absorbed_account_id: str, survivor_account_id: str
+        self,
+        *,
+        absorbed_account_id: str,
+        survivor_account_id: str,
+        keep_name: Literal["survivor", "absorbed"] = "survivor",
     ) -> AccountMergeFacts:
         """Everything the merge prompt renders: both sides plus the ledger evidence.
 
@@ -430,6 +424,7 @@ class AccountLinksService:
             ),
             settings_moved=settings.moved,
             settings_kept=settings.kept,
+            keep_name=keep_name,
         )
 
     def settings_revision(
@@ -472,23 +467,10 @@ class AccountLinksService:
         """Read both account names for each ``(decision, provisional, candidate)``.
 
         Called while deciding, because that is the last moment the provisional
-        still resolves: accepting re-points its links onto the candidate, and
-        the next transform then drops it from every name lookup MoneyBin has.
-
-        Core only, and not even all of core: :func:`fetch_core_display_names`
-        also refuses an ``'Account ' || account_id`` label, which embeds the
-        source-native key of an unlinked account -- defence in depth now that
-        the dim's terminal arm is the literal ``'Unnamed account'``. This value
-        is persisted under a MEDIUM column
-        and copied into the audit log, and the raw fallback builds its label
-        from ``account_number`` / ``account_number_masked``, both classed
-        CRITICAL. What it emits is already masked to the last four, so showing
-        it is safe; storing it would put a CRITICAL-derived value under a MEDIUM
-        declaration on the strength of a per-value judgement. An account whose
-        name lives only in raw freezes as ``""`` and keeps resolving live, which
-        is the same exposure the review queue already has and no new stored one.
+        has a name of its own: accepting moves its names to the survivor. An
+        account with no name freezes as ``""``.
         """
-        names = _resolve_core_display_names(
+        names = _resolve_display_names(
             self._db,
             [
                 account_id
@@ -509,24 +491,14 @@ class AccountLinksService:
 
         Each row carries both accounts' display names. A decided row reads the
         pair frozen onto it when the decision was made — the only names that
-        survive an accepted merge, which removes the provisional account from
-        ``core.dim_accounts`` and from the raw fallback's join in the same
-        stroke. Rows that were never frozen resolve live -- a pending decision
-        has not reached its freezing point, and rows written before the columns
-        existed have nothing stored -- through the same resolver ``pending()``
-        uses, so the two surfaces cannot disagree about what one account is
-        called. A row frozen as ``""`` is not one of those: the freeze looked
-        and deliberately declined to record a raw-only name, so it renders
-        unnamed rather than reaching back into raw to undo its own decision.
+        survive an accepted merge, which moves the provisional account's names to
+        the survivor. Rows that were never frozen resolve live, through the same
+        resolver ``pending()`` uses.
         """
         rows = self._decisions.history(limit=limit)
         # NULL and "" are different answers, and only NULL may be re-resolved.
         # NULL means the row never reached a freezing point (pending, or written
-        # before V051), so the live resolver is the only thing that can name it.
-        # "" is a decision: `_frozen_names` looked, found the name only in raw,
-        # and declined to record a CRITICAL-classed value. Treating both as
-        # falsy sent the second one back through the raw-including resolver and
-        # recovered precisely the value the freeze had just refused.
+        # before V051). "" means the account had no name when it was decided.
         unfrozen = [
             row[f"{key}_account_id"]
             for row in rows
@@ -643,6 +615,10 @@ class AccountLinksService:
             settings_moved=settings.moved,
             settings_kept=settings.kept,
             settings_revision=self.settings_revision(provisional_id, target_account_id),
+            names=(
+                self._names.current_name(provisional_id),
+                self._names.current_name(target_account_id),
+            ),
         )
 
     # ------------------------------------------------------------------
@@ -821,14 +797,12 @@ class AccountLinksService:
         resolver = AccountResolver(self._db, actor=self._actor)
         missing = [a for a in pair if not resolver.knows_account_id(a)]
         if missing:
-            # Masked because an unresolved ``account_id`` is the source-native
-            # key, which on OFX is the institution's ``<ACCTID>``. This refusal
-            # reaches the CLI log and the MCP envelope, both of which outlive
-            # the call that named it.
+            # The ids ride the hint: the CLI logs ``message`` to a file, and an
+            # unresolved id can be an institution's account number.
             raise UserError(
-                "No account in this database for "
-                f"{', '.join(repr(mask_embedded_account_number(m)) for m in missing)}.",
+                f"No account in this database for {len(missing)} of the ids given.",
                 code=error_codes.MUTATION_NOT_FOUND,
+                hint=f"Not found: {', '.join(repr(m) for m in missing)}.",
             )
 
         # A rejected or reversed decision does not block: those are past answers.
@@ -902,6 +876,7 @@ class AccountLinksService:
         *,
         target_account_id: str | None,
         decided_by: str = "user",
+        keep_name: Literal["survivor", "absorbed"] = "survivor",
         verify_accept: Callable[[AccountLinkAcceptImpact], None] | None = None,
         in_outer_txn: bool = False,
     ) -> RefreshResult | None:
@@ -919,6 +894,8 @@ class AccountLinksService:
           3. Marks the named decision ``accepted``.
           4. Auto-rejects every other pending, non-reversed decision for the
              same provisional account.
+          5. Moves the provisional account's names to the survivor, which keeps
+             its own current name unless ``keep_name`` is ``"absorbed"``.
 
         ``target_account_id`` is None (standalone):
           Rejects every pending, non-reversed decision for the provisional
@@ -1107,6 +1084,20 @@ class AccountLinksService:
                             candidate_display_name=sibling_names[sid][1],
                             in_outer_txn=True,
                         )
+                    # After every decision above has recorded the names it had.
+                    self._names.merge(
+                        absorbed_account_id=provisional_id,
+                        survivor_account_id=target_account_id,
+                        keep=keep_name,
+                        actor=self._actor,
+                        in_outer_txn=True,
+                    )
+                    self._name_reviews.close(
+                        provisional_id,
+                        status="merged",
+                        actor=self._actor,
+                        in_outer_txn=True,
+                    )
                 else:
                     # Standalone path: reject every pending decision for this provisional.
                     pending_rows = self._db.execute(
@@ -1153,6 +1144,7 @@ class AccountLinksService:
         refresh_account_link_pending_gauge(self._db)
         if target_account_id is None:
             return None
+        self._name_reviews.refresh_pending_gauge()
         return self.rematch_after_merge()
 
     def _reconcile_settings(
@@ -1178,7 +1170,6 @@ class AccountLinksService:
                 row[stamp] = now
         self._settings.set(
             account_id=survivor_account_id,
-            display_name=row.get("display_name"),
             official_name=row.get("official_name"),
             last_four=row.get("last_four"),
             account_subtype=row.get("account_subtype"),

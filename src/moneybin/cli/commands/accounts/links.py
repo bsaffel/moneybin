@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import typer
 
@@ -194,6 +194,11 @@ def links_set(
         "--standalone",
         help="Standalone-reject: keep the provisional account as its own canonical entity",
     ),
+    keep_name: Literal["survivor", "absorbed"] = typer.Option(
+        "survivor",
+        "--keep-name",
+        help="Whose name the merged account goes by (--into only)",
+    ),
     yes: bool = typer.Option(
         False,
         "--yes",
@@ -209,7 +214,8 @@ def links_set(
       --standalone                    reject all candidates; provisional stays standalone
 
     A merge shows what it moves and asks before committing; pass --yes to answer
-    it in advance. Rejecting is never gated — the provisional account stays where
+    it in advance. The merged account keeps the candidate's name; --keep-name absorbed
+    keeps the provisional account's instead. Rejecting is never gated — the provisional account stays where
     it is.
 
     Examples:
@@ -234,12 +240,15 @@ def links_set(
     with handle_cli_errors():
         approved: _ApprovedMerge | None = None
         if target_account_id is not None and not yes:
-            approved = confirm_merge(decision_id, target_account_id)
+            approved = confirm_merge(
+                decision_id, target_account_id, keep_name=keep_name
+            )
         with get_database(read_only=False) as db:
             rematch = AccountLinksService(db, actor="cli").set(
                 decision_id,
                 target_account_id=target_account_id,
                 decided_by="user",
+                keep_name=keep_name,
                 verify_accept=merge_drift_check(db, decision_id, approved),
             )
 
@@ -486,10 +495,13 @@ class _ApprovedMerge:
     settings_moved: tuple[str, ...] = ()
     settings_kept: tuple[str, ...] = ()
     settings_revision: tuple[tuple[str, str | None], ...] = ()
+    names: tuple[str | None, str | None] = (None, None)
 
 
 def _merge_preview(
-    decision_id: str, target_account_id: str
+    decision_id: str,
+    target_account_id: str,
+    keep_name: Literal["survivor", "absorbed"],
 ) -> tuple[_ApprovedMerge, str] | None:
     """Resolve both radii and the prompt text read-only, the way MCP previews it.
 
@@ -507,6 +519,7 @@ def _merge_preview(
         facts = service.merge_facts(
             absorbed_account_id=impact.provisional_account_id,
             survivor_account_id=target_account_id,
+            keep_name=keep_name,
         )
     approved = _ApprovedMerge(
         sentence=plan.blast_radius,
@@ -518,6 +531,7 @@ def _merge_preview(
         settings_moved=impact.settings_moved,
         settings_kept=impact.settings_kept,
         settings_revision=impact.settings_revision,
+        names=impact.names,
     )
     return approved, identity_confirm_message(
         plan.blast_radius, surface="cli", merges=[facts], kinds=["account_link"]
@@ -560,6 +574,7 @@ def merge_drift_check(
             or impact.settings_moved != approved.settings_moved
             or impact.settings_kept != approved.settings_kept
             or impact.settings_revision != approved.settings_revision
+            or impact.names != approved.names
         ):
             raise UserError(
                 "This merge changed while the confirmation was open, so nothing "
@@ -612,7 +627,12 @@ def _preflight_reason(exc: UserError) -> UserError:
     )
 
 
-def confirm_merge(decision_id: str, target_account_id: str) -> _ApprovedMerge | None:
+def confirm_merge(
+    decision_id: str,
+    target_account_id: str,
+    *,
+    keep_name: Literal["survivor", "absorbed"] = "survivor",
+) -> _ApprovedMerge | None:
     """Show what the merge moves, require a yes, and return what was approved.
 
     Renders the same sentence the MCP elicitation shows, from the same preflight,
@@ -631,7 +651,7 @@ def confirm_merge(decision_id: str, target_account_id: str) -> _ApprovedMerge | 
             err=True,
         )
         raise typer.Exit(1)
-    preview = _merge_preview(decision_id, target_account_id)
+    preview = _merge_preview(decision_id, target_account_id, keep_name)
     if preview is None:
         return None
     approved, message = preview

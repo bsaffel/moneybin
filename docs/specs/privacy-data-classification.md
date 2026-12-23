@@ -14,8 +14,7 @@ completeness in CI.
 ## Background
 - `privacy-and-ai-trust.md` — framework spec describing tiers, consent,
   and the redaction engine (revision pending parallel MCP rename work).
-- `privacy-data-protection.md` — implemented: encryption at rest, log
-  sanitizer.
+- `privacy-data-protection.md` — implemented: encryption at rest, log content rules.
 - `architecture-shared-primitives.md` — names the `core.*` / `app.*`
   layer split this spec classifies.
 - `.claude/rules/identifiers.md` — distinguishes content-hash and
@@ -153,7 +152,7 @@ compares `duckdb_columns()` against `CLASSIFICATION` in both directions.
 | (app, account_settings) | last_four | INSTITUTION_ACCOUNT_NUMBER | last four digits of the account number; protecting the visible portion of the account number under the account-number class is the conservative read. Same on `core.dim_accounts`. |
 | (app, account_settings) | official_name | INSTITUTION | mirrors Plaid `official_name` (e.g. "Adv Plus Banking") — institution-side branding for the account, not a number; not actionable as an account-lookup key. |
 | (app, audit_log) | before_value, after_value | COMPOSITE_IDENTIFIER | JSON snapshots of mutated rows, including `account_links.ref_value`; `sql_query` sees JSON text, so it masks them whole. Audit surfaces mask per column instead and declare what survives as TXN_AMOUNT (see `privacy-data-protection.md` → Audit Log Output). |
-| (app, audit_log) | context_json | DESCRIPTION | JSON operational extras from audited repos and services: export targets and counts, import disclosure decisions, decision and transaction ids, change reasons. Treated as MEDIUM free-text. |
+| (app, audit_log) | context_json | DESCRIPTION | freeform JSON for AI-call provenance and operational extras; treated as MEDIUM free-text. |
 | (app, audit_log) | target_schema | RECORD_ID | catalog identifier (`'app'`, `'core'`), not a transaction type. |
 | (app, audit_log) | target_table | RECORD_ID | catalog identifier (e.g., `'fct_transactions'`), not a transaction type. |
 | (app, balance_assertions) | notes | USER_NOTE | optional free-text note attached to a balance assertion. |
@@ -163,17 +162,15 @@ compares `duckdb_columns()` against `CLASSIFICATION` in both directions.
 | (app, export_destinations) | name, managed_tab_prefix | USER_NOTE | user-authored labels can reveal the export's purpose; mask them by default. |
 | (app, export_destinations) | destination_id, local_path, spreadsheet_id | RECORD_ID | opaque generated ID and storage/provider references; local paths follow `import_previews.file_path`. |
 | (app, import_log) | account_names | COMPOSITE_IDENTIFIER | JSON array of account names/numbers the batch touched (MB-255 moved this table `raw` → `app`, where an undeclared column fails closed to UNRESOLVED and whole-masks — this makes the prior `raw`-floor override an explicit declaration). A DuckDB JSON column reaches the redaction transform as `str`, so ACCOUNT_IDENTIFIER's partial `"****" + value[-4:]` mask would publish the tail of the *serialized array*, not of any value inside it — same reasoning as `account_link_decisions.match_signals` above. |
-| (app, import_log) | rejection_details | COMPOSITE_IDENTIFIER | JSON `[{row_number, reason}]`; `reason` quotes the unparseable date or amount cell verbatim (`transforms.py`), and a misaligned or footer row can put an account number in that cell. |
+| (app, import_log) | rejection_details | DESCRIPTION | JSON `[{row_number, reason}]`; `reason` quotes a cell of a tabular file the person imported (`transforms.py`). Free text, outside the guarantee. PDF imports never write it. |
 | (app, imports) | labels | USER_NOTE | LIST of user-applied slug labels; user-authored, treat as USER_NOTE for parity with `transaction_tags.tag`. |
 | (app, import_previews) | file_path | RECORD_ID | Local source provenance, matching the existing `source_file` classification; never exposed as account identity. |
 | (app, import_previews) | snapshot_json | COMPOSITE_IDENTIFIER | Complete preview payload nests source account keys beside sample amounts and descriptions. `sql_query` sees JSON as text and cannot mask inside it, so it masks whole. Confirmation reads the stored value directly and is unaffected. |
 | (app, match_decisions) | match_reason | USER_NOTE | human-readable explanation; may contain merchant or description hints. |
 | (app, metrics) | * | AGGREGATE / TXN_TYPE / TIMESTAMP_OBSERVABILITY | operational telemetry — Prometheus snapshots; numeric/label fields are AGGREGATE, type discriminator is TXN_TYPE, recorded_at is observability. |
-| (app, gsheet_connections) | column_mapping, header_signature | COMPOSITE_IDENTIFIER | Raw sheet header cells, which can carry an account key; `sql_query` sees JSON as text and cannot mask inside it. |
-| (app, tabular_formats) | field_mapping, header_signature | COMPOSITE_IDENTIFIER | Raw file header cells, which can carry an account key. |
-| (app, tabular_formats) | skip_trailing_patterns | DESCRIPTION | JSON parse-configuration text; MEDIUM tier is conservative. |
-| (app, pdf_formats) | layout_fingerprint, extraction_recipe | COMPOSITE_IDENTIFIER | Fingerprint `headers` are raw table cells and a recipe's `start_anchor` is a verbatim statement line, so either can carry an account number. `import formats show --output json` masks the recipe for the same reason; its text output still prints it. |
-| (app, pdf_formats) | field_mapping | COMPOSITE_IDENTIFIER | A mapping to source header names, which are raw statement text. No current writer sets it. |
+| (app, tabular_formats) | field_mapping, header_signature, skip_trailing_patterns | DESCRIPTION | JSON parse-configuration text; not transaction descriptions but free-text-shaped — MEDIUM tier is conservative. |
+| (app, pdf_formats) | layout_fingerprint, extraction_recipe | PDF_STATEMENT_TEXT | Fingerprint `headers` are raw table cells and a recipe's `start_anchor` is a verbatim statement line, so they follow the PDF consent rule (`pdf-disclosure-consent.md`). `sql_query` returns `*****` to an AI app without a remembered PDF consent and the stored value with one; `moneybin sql query` returns it. A value that also draws on another CRITICAL column stays masked. Saved reports, audit images and redacted exports always mask. |
+| (app, pdf_formats) | field_mapping | DESCRIPTION | maps destination fields to extracted field names; no statement text. |
 | (app, transaction_notes) | text | USER_NOTE | by definition the user's free-form note. |
 | (app, transaction_splits) | amount | TXN_AMOUNT | per-split signed amount; rule 3 (`*_amount` on transaction tables). |
 | (app, transaction_splits) | note | USER_NOTE | optional per-split free-text note. |
@@ -349,8 +346,8 @@ Shipped alongside PR 2 middleware as a separate PR. Adds:
 
 `redact_typed`, the `ConsentSet` enrichment path, the `@mcp_tool` decorator,
 and all per-class HIGH/MEDIUM transforms are **unchanged**. The enforcement
-gate (degraded/aggregate responses when consent is absent) is **deferred** —
-PR 3 records and reports consent but does not yet gate MCP data. The
+gate came later, for AI apps connected over a network
+([`remote-consent-gate.md`](remote-consent-gate.md)). The
 verified-local detection and CRITICAL-unmask path remain deferred.
 
 ## Out of Scope
@@ -518,12 +515,12 @@ Report a reconstruction path as a documented limit, not as a masking bug. Reopen
 
 **This PR is redaction-only.** Specifically:
 
-- CRITICAL-tier columns (`ACCOUNT_IDENTIFIER`, `INSTITUTION_ACCOUNT_NUMBER`, `ROUTING_NUMBER`, `UNRESOLVED`, `COMPOSITE_IDENTIFIER`) are **always masked** in `sql_query` results, exactly as the typed tools mask them (account number → `****<last4>`, routing/unresolved/composite → `*****`).
+- CRITICAL-tier columns (`ACCOUNT_IDENTIFIER`, `INSTITUTION_ACCOUNT_NUMBER`, `ROUTING_NUMBER`, `UNRESOLVED`, `COMPOSITE_IDENTIFIER`) are **always masked** in `sql_query` results (`PDF_STATEMENT_TEXT` is masked until PDF consent), exactly as the typed tools mask them (account number → `****<last4>`, routing/unresolved/composite → `*****`).
 - HIGH/MEDIUM/LOW columns (amounts, descriptions, dates, categories) **pass through in the clear**, matching the current behavior of `transactions(account=..., start=..., end=..., merchant=..., category=..., min_amount=..., max_amount=..., text=..., limit=..., cursor=...)` and other typed tools.
-- There is **no consent gate** on `sql_query`. The consent enforcement gate is deferred project-wide. When the gate un-defers, `sql_query` will inherit it automatically because it routes column → class → `_TRANSFORMS`, the same path the typed surface uses.
-- There are **no degraded/refusal responses**. Those were explicitly dropped from the PR 4 scope.
+- Two consent gates cover `sql_query`: PDF content (`pdf-disclosure-consent.md`), and Medium or High data for an AI app connected over a network (`remote-consent-gate.md`). The second judges every column the query reads, filters included, not only its output.
+- There are **no degraded responses**: a gated query is answered or refused.
 
-Coverage boundary: lineage resolution covers all five schemas `sql_query` admits. `core.*` and `app.*` resolve through `CLASSIFICATION`, `reports.*` through each report's declared `@report` map, and `raw.*`/`prep.*` through `INTERNAL_CRITICAL` over a `FLOORED` fallback (M2O.2) — the schema snapshot reads the same five, because a schema admitted at the gate but missing from the snapshot resolves no columns and floors at `AGGREGATE` (LOW, passthrough) rather than failing closed. A query reading no classified table at all — a projection over a `VALUES` list — still falls back to `AGGREGATE`.
+Coverage boundary: lineage resolution covers all five schemas `sql_query` admits. `core.*` and `app.*` resolve through `CLASSIFICATION`, `reports.*` through each report's declared `@report` map, and `raw.*`/`prep.*` through `INTERNAL_CRITICAL` over an `INTERNAL` (passthrough) fallback (M2O.2) — the schema snapshot reads the same five, because a schema admitted at the gate but missing from the snapshot resolves no columns and floors at `AGGREGATE` (LOW, passthrough) rather than failing closed. A query reading no classified table at all — a projection over a `VALUES` list — still falls back to `AGGREGATE`.
 
 ### `reports.*` classification via the report framework
 

@@ -21,10 +21,12 @@ from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.metrics.registry import ACCOUNT_LINK_REVIEW_PENDING
+from moneybin.privacy.consent import ConsentMode
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.account_settings_repo import AccountSettingsRepo
 from moneybin.repositories.base import BaseRepo
+from moneybin.repositories.consent_repo import ConsentRepo
 from moneybin.repositories.exchange_rate_repo import ExchangeRateOverridesRepo
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
@@ -212,7 +214,6 @@ class TestUndo:
         with operation() as op:
             AccountSettingsRepo(db).set(
                 account_id="acct-fx",
-                display_name=None,
                 official_name=None,
                 last_four=None,
                 account_subtype=None,
@@ -253,10 +254,10 @@ class TestUndo:
         self, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Only restating columns count; a rename's images differ in none."""
-        _settings_set(db, display_name="Brokerage")
+        _settings_set(db, official_name="Brokerage")
         restated = _record_restatements(monkeypatch)
         with operation() as op:
-            _settings_set(db, display_name="Renamed", last_four="1234")
+            _settings_set(db, official_name="Renamed", last_four="1234")
 
         UndoService(db).undo(op, actor="test")
 
@@ -265,12 +266,12 @@ class TestUndo:
     def test_undo_of_an_archive_restates_account_settings(
         self, db: Database, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _settings_set(db, display_name="Brokerage")
+        _settings_set(db, official_name="Brokerage")
         restated = _record_restatements(monkeypatch)
         with operation() as op:
             _settings_set(
                 db,
-                display_name="Brokerage",
+                official_name="Brokerage",
                 archived=True,
                 archived_at=date(2026, 1, 2),
             )
@@ -673,7 +674,6 @@ def _settings_set(db: Database, **overrides: Any) -> None:
     """One audited settings write for ``acc_choice`` with neutral defaults."""
     kwargs: dict[str, Any] = {
         "account_id": "acc_choice",
-        "display_name": None,
         "official_name": None,
         "last_four": None,
         "account_subtype": None,
@@ -712,11 +712,11 @@ class TestUndoOfInvestmentSourceChoice:
         monkeypatch.setattr(
             "moneybin.services.restate.restate_after_write", MagicMock()
         )
-        _settings_set(db, display_name="Brokerage")
+        _settings_set(db, official_name="Brokerage")
         with operation() as op:
             _settings_set(
                 db,
-                display_name="Brokerage",
+                official_name="Brokerage",
                 investment_source_type="manual",
                 investment_source_type_changed_at=_SOURCE_SET_AT,
             )
@@ -740,11 +740,11 @@ class TestUndoOfInvestmentSourceChoice:
     ) -> None:
         restate = MagicMock()
         monkeypatch.setattr("moneybin.services.restate.restate_after_write", restate)
-        _settings_set(db, display_name="Brokerage")
+        _settings_set(db, official_name="Brokerage")
         with operation() as op:
             _settings_set(
                 db,
-                display_name="Brokerage",
+                official_name="Brokerage",
                 investment_source_type="manual",
                 account_type=account_type,
                 investment_source_type_changed_at=_SOURCE_SET_AT,
@@ -761,14 +761,14 @@ class TestUndoOfInvestmentSourceChoice:
         monkeypatch.setattr("moneybin.services.restate.restate_after_write", restate)
         _settings_set(
             db,
-            display_name="Brokerage",
+            official_name="Brokerage",
             investment_source_type="manual",
             investment_source_type_changed_at=_SOURCE_SET_AT,
         )
         with operation() as op:
             _settings_set(
                 db,
-                display_name="Renamed",
+                official_name="Renamed",
                 investment_source_type="manual",
                 investment_source_type_changed_at=_SOURCE_SET_AT,
             )
@@ -786,7 +786,7 @@ class TestUndoOfInvestmentSourceChoice:
         with operation() as op:
             _settings_set(
                 db,
-                display_name="Brokerage",
+                official_name="Brokerage",
                 archived=True,
                 archived_at=date(2026, 1, 2),
                 include_in_net_worth=False,
@@ -800,7 +800,7 @@ class TestUndoOfInvestmentSourceChoice:
         assert source is None
         assert stamped is not None and stamped > _SOURCE_SET_AT
         row = db.execute(
-            "SELECT display_name, archived, archived_at, include_in_net_worth "
+            "SELECT official_name, archived, archived_at, include_in_net_worth "
             "FROM app.account_settings WHERE account_id = 'acc_choice'"
         ).fetchone()
         assert row == (None, False, None, True)
@@ -816,7 +816,7 @@ class TestUndoOfInvestmentSourceChoice:
         with operation() as op:
             _settings_set(
                 db,
-                display_name="Brokerage",
+                official_name="Brokerage",
                 investment_source_type="manual",
                 investment_source_type_changed_at=_SOURCE_SET_AT,
             )
@@ -830,7 +830,7 @@ class TestUndoOfInvestmentSourceChoice:
         assert audit is not None
         after = json.loads(audit[0]) if isinstance(audit[0], str) else audit[0]
         assert after is not None
-        assert after["display_name"] is None
+        assert after["official_name"] is None
         assert after["investment_source_type"] is None
 
         UndoService(db).undo(undo.undo_operation_id, actor="test")
@@ -840,7 +840,7 @@ class TestUndoOfInvestmentSourceChoice:
         assert stamped is not None and reset_stamp is not None
         assert stamped > reset_stamp
         name = db.execute(
-            "SELECT display_name FROM app.account_settings "
+            "SELECT official_name FROM app.account_settings "
             "WHERE account_id = 'acc_choice'"
         ).fetchone()
         assert name == ("Brokerage",)
@@ -852,11 +852,11 @@ class TestUndoOfInvestmentSourceChoice:
             "moneybin.services.restate.restate_after_write", MagicMock()
         )
         with operation() as op_a:
-            _settings_set(db, display_name="Brokerage")
+            _settings_set(db, official_name="Brokerage")
         with operation() as op_b:
             _settings_set(
                 db,
-                display_name="Brokerage",
+                official_name="Brokerage",
                 investment_source_type="plaid",
                 investment_source_type_changed_at=_SOURCE_SET_AT,
             )
@@ -877,11 +877,11 @@ class TestUndoOfInvestmentSourceChoice:
             "moneybin.services.restate.restate_after_write", MagicMock()
         )
         with operation() as op_a:
-            _settings_set(db, display_name="Brokerage")
+            _settings_set(db, official_name="Brokerage")
         with operation() as op_b:
             _settings_set(
                 db,
-                display_name="Brokerage",
+                official_name="Brokerage",
                 investment_source_type="plaid",
                 investment_source_type_changed_at=_SOURCE_SET_AT,
             )
@@ -903,14 +903,14 @@ class TestUndoOfInvestmentSourceChoice:
         )
         _settings_set(
             db,
-            display_name="Brokerage",
+            official_name="Brokerage",
             investment_source_type="manual",
             investment_source_type_changed_at=_SOURCE_SET_AT,
         )
         with operation() as op:
             _settings_set(
                 db,
-                display_name="Renamed",
+                official_name="Renamed",
                 investment_source_type="manual",
                 investment_source_type_changed_at=_SOURCE_SET_AT,
             )
@@ -929,7 +929,7 @@ class TestUndoOfInvestmentSourceChoice:
         self, db: Database
     ) -> None:
         with operation() as op:
-            _settings_set(db, display_name="Brokerage")
+            _settings_set(db, official_name="Brokerage")
 
         UndoService(db).undo(op, actor="test")
 
@@ -952,11 +952,11 @@ class TestUndoOfArchive:
     """
 
     def test_undo_of_an_archive_advances_the_change_time(self, db: Database) -> None:
-        _settings_set(db, display_name="Checking")
+        _settings_set(db, official_name="Checking")
         with operation() as op:
             _settings_set(
                 db,
-                display_name="Checking",
+                official_name="Checking",
                 archived=True,
                 archived_at=date(2026, 1, 1),
                 archived_changed_at=_SOURCE_SET_AT,
@@ -973,7 +973,7 @@ class TestUndoOfArchive:
     ) -> None:
         _settings_set(
             db,
-            display_name="Checking",
+            official_name="Checking",
             archived=True,
             archived_at=date(2026, 1, 1),
             archived_changed_at=_SOURCE_SET_AT,
@@ -981,7 +981,7 @@ class TestUndoOfArchive:
         with operation() as op:
             _settings_set(
                 db,
-                display_name="Renamed",
+                official_name="Renamed",
                 archived=True,
                 archived_at=date(2026, 1, 1),
                 archived_changed_at=_SOURCE_SET_AT,
@@ -998,7 +998,7 @@ class TestUndoOfArchive:
         with operation() as op:
             _settings_set(
                 db,
-                display_name="Checking",
+                official_name="Checking",
                 archived=True,
                 archived_at=date(2026, 1, 1),
                 archived_changed_at=_SOURCE_SET_AT,
@@ -1322,11 +1322,11 @@ def test_account_settings_rejects_naive_change_stamps_before_mutation(
     db: Database,
     column: str,
 ) -> None:
-    _settings_set(db, display_name="Original")
+    _settings_set(db, official_name="Original")
     before = db.execute("SELECT * FROM app.account_settings").fetchall()
     audit_before = db.execute("SELECT COUNT(*) FROM app.audit_log").fetchone()
     with pytest.raises(ValueError, match="explicit UTC offset"):
-        _settings_set(db, display_name="Changed", **{column: datetime(2024, 7, 1, 12)})
+        _settings_set(db, official_name="Changed", **{column: datetime(2024, 7, 1, 12)})
     assert db.execute("SELECT * FROM app.account_settings").fetchall() == before
     assert db.execute("SELECT COUNT(*) FROM app.audit_log").fetchone() == audit_before
 
@@ -1367,3 +1367,49 @@ def test_undo_history_emits_canonical_utc_and_pages_offset_ties(db: Database) ->
     assert rows[0].occurred_at == "2026-10-01T13:00:00.000000Z"
     assert service.history_count(snapshot=("2026-10-01T13:00:00Z", op)) == 1
     assert service.history(after=("2026-10-01T13:00:00Z", op)) == []
+
+
+class TestAppConsentIsNeverRestored:
+    """Undo is open to agents, so it must not give an AI app its consent back."""
+
+    @staticmethod
+    def _revoked(db: Database, recipient_kind: str) -> str:
+        repo = ConsentRepo(db)
+        grant: dict[str, Any] = {
+            "feature_category": "mcp-data-sharing",
+            "backend": "remote:claude-ai",
+            "actor": "test",
+            "recipient_kind": recipient_kind,
+        }
+        repo.grant(consent_mode=ConsentMode.PERSISTENT, grant_prompt="p", **grant)
+        with operation() as op:
+            repo.revoke(**grant)
+        return op
+
+    def test_undoing_an_app_revocation_is_refused(self, db: Database) -> None:
+        op = self._revoked(db, "ai_host")
+
+        summary = UndoService(db).get(op)
+        with pytest.raises(UserError):
+            UndoService(db).undo(op, actor="mcp")
+
+        assert summary.can_undo is False
+        assert ConsentRepo(db).list_active() == []
+
+    def test_the_repo_refuses_on_its_own(self, db: Database) -> None:
+        """The service refusal is a preview; this is the guard every caller meets."""
+        op = self._revoked(db, "ai_host")
+        event = AuditService(db).events_for_operation(op)[0]
+
+        with pytest.raises(UserError) as refused:
+            ConsentRepo(db).undo_event(event, actor="mcp")
+
+        assert refused.value.code == error_codes.PRIVACY_CONSENT_GRANT_NOT_ALLOWED
+        assert ConsentRepo(db).list_active() == []
+
+    def test_a_backend_revocation_can_still_be_undone(self, db: Database) -> None:
+        op = self._revoked(db, "ai_backend")
+
+        UndoService(db).undo(op, actor="cli")
+
+        assert len(ConsentRepo(db).list_active()) == 1

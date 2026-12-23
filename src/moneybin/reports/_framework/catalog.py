@@ -6,7 +6,7 @@ import logging
 import types
 import typing
 from collections import defaultdict
-from collections.abc import Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -385,6 +385,7 @@ class ReportCatalog:
         limit: int | None,
         display_currency: str | None = None,
         home_currency: str | None = None,
+        read_gate: Callable[[Database, str], None] | None = None,
     ) -> CatalogReportResult:
         """Validate parameters, then dispatch through the selected report kind.
 
@@ -423,6 +424,7 @@ class ReportCatalog:
             # share a unit) — so the cap has to describe what that repair
             # produced, not what fed it.
             defer_truncation=target is not None,
+            read_gate=read_gate,
         )
         disclosed = execution.degraded_reason
         if target is not None:
@@ -472,6 +474,7 @@ class ReportCatalog:
         parameters: Mapping[str, JsonValue],
         limit: int | None,
         defer_truncation: bool = False,
+        read_gate: Callable[[Database, str], None] | None = None,
     ) -> tuple[ReportSpec, CatalogReportExecution]:
         """Validate and execute one report without terminal redaction.
 
@@ -491,6 +494,7 @@ class ReportCatalog:
                 db,
                 max_rows=limit,
                 defer_truncation=defer_truncation,
+                read_gate=read_gate,
                 **validated,
             )
         except Exception:

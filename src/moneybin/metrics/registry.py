@@ -160,6 +160,13 @@ PDF_DISCLOSURE_CONSENT_TOTAL = Counter(
     ["outcome", "approved_via"],
 )
 
+# Remote consent gate decisions (remote-consent-gate.md), one per gated MCP call.
+MCP_SHARING_CONSENT_TOTAL = Counter(
+    "moneybin_mcp_sharing_consent_total",
+    "Consent decisions for MCP calls that arrive over a network.",
+    ["decision"],  # values: "not_required", "allowed", "refused"
+)
+
 # Sign-convention gate outcomes (ImportService._gate_pdf_sign_convention). A
 # false-positive card detection would silently invert a real ledger, so this
 # safety-critical gate needs the same visibility as the bridge egress above.
@@ -183,16 +190,15 @@ TABULAR_SIGN_GATE_TOTAL = Counter(
 
 # ── MCP elicitation ──────────────────────────────────────────────────────────
 
-# Every confirm prompt gives the human a bounded window and degrades when it
-# closes unanswered — to an opaque token, a structured refusal, or a setup
-# envelope depending on the site. Both outcomes are counted because a timeout
-# count alone has no denominator: one miss means something different against
-# three prompts than against three thousand, and the configured window is a
-# guess until that ratio is observable.
+# "requested" records an SDK attempt, not delivery or display. Keep "answered"
+# and "timeout" separate from malformed replies and transport failures.
 MCP_ELICITATIONS_TOTAL = Counter(
     "moneybin_mcp_elicitations_total",
-    "Bounded MCP elicitation waits by call site and outcome.",
-    ("site", "outcome"),  # outcome: "answered" | "timeout"
+    "MCP form availability, requests and outcomes by call site.",
+    (
+        "site",
+        "outcome",
+    ),  # no_session, unsupported, requested, answered, timeout, invalid_response, error
 )
 
 # ── Smart import confirmation ────────────────────────────────────────────────
@@ -380,6 +386,11 @@ TRANSFER_RETIREMENTS_TOTAL = Counter(
     "moneybin_transfer_retirements_total",
     "Accepted transfers reversed because a dedup collapse invalidated them",
     ["cause"],
+)
+
+PENDING_MATCHES_RETIRED_TOTAL = Counter(
+    "moneybin_pending_matches_retired_total",
+    "Undecided match proposals retired because Plaid removed a transaction they name",
 )
 
 # ── Transfer detection ───────────────────────────────────────────────────────
@@ -689,6 +700,19 @@ ACCOUNT_LINK_OUTCOMES_TOTAL = Counter(
     "moneybin_account_link_outcomes_total",
     "Outcomes of cross-source account identity resolution (AccountResolver)",
     ["result"],
+)
+
+ACCOUNT_NAMES_WRITTEN_TOTAL = Counter(
+    "moneybin_account_names_written_total",
+    "Account names written, by where the name came from (confirmed, "
+    "source_label, suggested, renamed).",
+    ["origin"],
+)
+
+ACCOUNT_NAME_REVIEWS_PENDING = Gauge(
+    "moneybin_account_name_reviews_pending",
+    "Accounts whose name MoneyBin made up or changed and has not settled with "
+    "the user.",
 )
 
 ACCOUNT_LINK_REVIEW_PENDING = Gauge(
@@ -1321,6 +1345,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_tabular_sign_gate": "Tabular import",
     # MCP elicitation
     "moneybin_mcp_elicitations": "MCP elicitation",
+    "moneybin_mcp_sharing_consent": "MCP server",
     # Smart import confirmation
     "moneybin_import_confirmations": "Smart import confirmation",
     "moneybin_import_detection_score": "Smart import confirmation",
@@ -1343,6 +1368,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_transaction_id_aliases_written": "Deduplication",
     "moneybin_transaction_curation_forwarded": "Deduplication",
     "moneybin_transaction_curation_restored": "Deduplication",
+    "moneybin_pending_matches_retired": "Deduplication",
     "moneybin_transfer_retirements": "Deduplication",
     # Transfer detection
     "moneybin_transfer_pairs_scored": "Transfer detection",
@@ -1390,6 +1416,8 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_account_link_outcomes": "Account identity resolution",
     "moneybin_account_link_review_pending": "Account identity resolution",
     "moneybin_account_link_confidence": "Account identity resolution",
+    "moneybin_account_names_written": "Account identity resolution",
+    "moneybin_account_name_reviews_pending": "Account identity resolution",
     "moneybin_account_link_overlap_ratio": "Account identity resolution",
     "moneybin_account_link_overlap_probes": "Account identity resolution",
     "moneybin_duplicate_account_pairs": "Account identity resolution",

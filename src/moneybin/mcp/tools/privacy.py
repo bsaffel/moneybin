@@ -6,8 +6,9 @@ Tools:
     - privacy_status         — active grants + configured backend
     - privacy_log            — recent privacy log events
 
-The consent enforcement gate (degrading responses without consent) is
-deferred — these tools record and report consent only.
+These tools record and report consent. Enforcement lives in
+``moneybin.mcp.sharing_consent`` (apps connected over a network) and
+``moneybin.mcp.pdf_disclosure`` (PDF content).
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.sharing_consent import refuse_grant_from_network_caller
 from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.consent import ConsentMode
 from moneybin.privacy.log import (
@@ -444,6 +446,8 @@ async def privacy_consent_set_coarse(
     confirmation_token: str | None = None,
 ) -> ResponseEnvelope[ConsentSetPayload]:
     """Atomically declare consent granted or revoked for feature categories."""
+    if state == "granted":
+        refuse_grant_from_network_caller()
     if state == "revoked" and mode != "persistent":
         raise UserError(
             "mode is only valid when granting consent.",

@@ -39,6 +39,7 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.accounts import LinkHistoryRow, LinkPendingGroup
 from moneybin.privacy.payloads.categorize import (
@@ -1662,21 +1663,28 @@ def _preview_identity_decisions(
             if item.changed and item.request.decision == "accept"
         ]
         links = AccountLinksService(db, actor="mcp")
-        merges = tuple(
-            # The plan, not a fresh read: it sequenced settings across the batch.
-            replace(
+        merges: list[AccountMergeFacts] = []
+        # Two merges can share a survivor, so each starts from the name the one
+        # before it leaves behind.
+        names: dict[str, str] = {}
+        for item in accepts:
+            if item.request.kind != "account_link":
+                continue
+            merge = replace(
                 links.merge_facts(
                     absorbed_account_id=item.source_id,
                     survivor_account_id=item.target_id,
+                    keep_name=item.request.keep_name,
                 ),
+                # The plan, not a fresh read: it sequenced settings already.
                 settings_moved=item.settings_moved,
                 settings_kept=item.settings_kept,
+                survivor_name=names.get(item.target_id),
             )
-            for item in accepts
-            if item.request.kind == "account_link"
-        )
+            names[item.target_id] = merge.names[0]
+            merges.append(merge)
         kinds = tuple(sorted({item.request.kind for item in accepts}))
-    return _IdentityPreview(plan=plan, merges=merges, kinds=kinds)
+    return _IdentityPreview(plan=plan, merges=tuple(merges), kinds=kinds)
 
 
 def _identity_remainder_note(plan: IdentityDecisionPlan) -> str | None:
@@ -1817,6 +1825,7 @@ async def identity_links_decide_coarse(
             cli_equivalent="moneybin accounts links set",
             cli_note=_identity_remainder_note(preview.plan),
         )
+    require_no_pending_input()
     live = await asyncio.to_thread(
         _apply_identity_decisions,
         decisions,

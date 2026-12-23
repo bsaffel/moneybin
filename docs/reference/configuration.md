@@ -78,7 +78,7 @@ AI backend and consent configuration.
 | Variable | Type | Default | Description |
 |---|---|---|---|
 | `MONEYBIN_AI__DEFAULT_BACKEND` | text (optional) | unset | Default AI backend (e.g. anthropic, openai, ollama). None = no assumed backend; consent grants must name --backend explicitly. |
-| `MONEYBIN_AI__CONSENT_POLICY` | one of `standard`, `strict` | `standard` | standard: persistent consent grants persist. strict: (future) all AI calls re-prompt; recorded now, enforced with the consent gate. |
+| `MONEYBIN_AI__CONSENT_POLICY` | one of `standard`, `strict` | `standard` | standard: persistent consent grants persist. strict: recorded only; no surface re-prompts on every AI call. |
 
 ## sync
 

@@ -19,7 +19,7 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 | [`gsheet_disconnect`](#gsheet_disconnect) | Soft-disconnect or exactly confirm a permanent purge. | write, destructive, not idempotent, open world | up to `medium` |
 | [`gsheet_pull`](#gsheet_pull) | Pull one or all connections. | write, not idempotent, open world | at least `medium` |
 | [`identity_links_decide`](#identity_links_decide) | Atomically accept or reject account, merchant, and security identity link decisions. | write, destructive, idempotent | at least `medium` |
-| [`import_confirm`](#import_confirm) | Atomically consume an unchanged preview and import its file, eliciting human approval before any sign inversion. | write, not idempotent | up to `critical` |
+| [`import_confirm`](#import_confirm) | Atomically consume an unchanged preview and import its file. | write, not idempotent | up to `critical` |
 | [`import_files`](#import_files) | Import one or more files. | write, not idempotent | at least `critical` |
 | [`import_inbox_sync`](#import_inbox_sync) | Synchronize the import inbox. | write, not idempotent | at least `critical` |
 | [`import_labels_set`](#import_labels_set) | Set labels on one import. | write, idempotent | at least `medium` |
@@ -46,7 +46,7 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 | [`sync_status`](#sync_status) | Read global health, one link session, or advance one device-login session. | write, idempotent, open world | up to `medium` |
 | [`system_audit`](#system_audit) | List recent audit events or operation history, or inspect one operation or parent audit event in detail. | read-only, idempotent | up to `high` |
 | [`system_audit_undo`](#system_audit_undo) | Undo one complete audited operation by operation_id. | write, idempotent | at least `low` |
-| [`system_status`](#system_status) | Return selected operator status sections. | write, idempotent | up to `medium` |
+| [`system_status`](#system_status) | Return selected operator status sections. | write, idempotent | up to `critical` |
 | [`taxonomy`](#taxonomy) | Read categories or merchant mappings with deterministic filtering and exact cursor pagination. | read-only, idempotent | up to `medium` |
 | [`taxonomy_set`](#taxonomy_set) | Atomically declare category, merchant, and imported category-term target states. | write, destructive, idempotent | at least `low` |
 | [`transactions`](#transactions) | Query operational transactions with exact cursor pagination. | read-only, idempotent | at least `high` |
@@ -305,6 +305,7 @@ Accept or reject one account-link proposal.
 | `decision` | one of `accept`, `reject` |  | required |
 | `target_id` | string |  | min length 1; max length 64; required when `decision` is `accept`; forbidden when `decision` is `reject` |
 | `kind` | `account_link` |  | required |
+| `keep_name` | one of `survivor`, `absorbed` | `survivor` |  |
 
 ##### `merchant_link`
 
@@ -330,7 +331,7 @@ Accept or reject one security-link proposal.
 
 ### import_confirm
 
-Atomically consume an unchanged preview and import its file, eliciting human approval before any sign inversion. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; bind a single account with account_name, or any number with account_bindings={ref: account_id or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name an account it mints.
+Atomically consume an unchanged preview and import its file. Sign changes require human approval. Omit both approval fields for a native prompt. Without form support, show approval_request to the person. Only on explicit approval repeat the same call with confirmation_token and the matching approved_sign_convention. Never decide for them. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; bind a single account with account_name, or any number with account_bindings={ref: account_id or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name an account it mints.
 
 Access: write, not idempotent. Sensitivity: up to `critical`.
 
@@ -344,6 +345,7 @@ Access: write, not idempotent. Sensitivity: up to `critical`.
 | `account_bindings` | object of string |  |  |
 | `account_metadata` | object of object of string |  |  |
 | `confirmation_token` | string |  |  |
+| `approved_sign_convention` | one of `negative_is_expense`, `negative_is_income`, `split_debit_credit` |  |  |
 
 ### import_files
 
@@ -635,7 +637,7 @@ explicit priority, ``cancel`` leaves live state alone.
 
 ### sql_query
 
-Execute a read-only SQL query against the database. Supports SELECT, WITH, DESCRIBE, SHOW (not PRAGMA or EXPLAIN). Reaches core, app, reports, raw, and prep; meta and seeds are refused. Each output column is classified via SQL lineage; CRITICAL columns (account/routing numbers) are ALWAYS masked (****\<last4>). core/app/reports declare a class for every column. raw and prep declare 58 and scan every other text or integer value, masking only SSN and 8-or-more-digit shapes — a 4-to-7 digit account number passes through, and a DECIMAL or FLOAT is never scanned at all, so treat those two schemas as less protected, not equally protected. Amounts use the accounting convention (negative=expense, positive=income); currency is in summary.display_currency. Call sql_schema (or read resource moneybin://schema) for tables, columns, and example queries.
+Execute a read-only SQL query against the database. Supports SELECT, WITH, DESCRIBE, SHOW (not PRAGMA or EXPLAIN). Reaches core, app, reports, raw, and prep; meta and seeds are refused. Each output column is classified via SQL lineage; CRITICAL columns (account/routing numbers) are ALWAYS masked (****\<last4>). core/app/reports declare a class for every column; raw and prep declare the account-identifier columns. Every other column is returned as stored, including raw.gsheet_* rows from a connected sheet. raw.pdf_* rows are refused until the person consents to share PDF content with this AI app; app.pdf_formats layout text reads ***** until then. Amounts use the accounting convention (negative=expense, positive=income); currency is in summary.display_currency. Call sql_schema (or read resource moneybin://schema) for tables, columns, and example queries.
 
 Access: read-only, idempotent. Sensitivity: up to `critical`.
 
@@ -738,7 +740,7 @@ Access: write, idempotent. Sensitivity: at least `low`.
 
 Return selected operator status sections. Sections cover overview inventory, integrity doctor checks, categorization coverage, and export readiness. detail='full' deepens the doctor scan and includes auto-categorization health. overview.build names the version and commit this server is running; cite it before concluding that live behavior contradicts the code, because a long-lived process can predate the checkout.
 
-Access: write, idempotent. Sensitivity: up to `medium`.
+Access: write, idempotent. Sensitivity: up to `critical`.
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|

@@ -118,6 +118,8 @@ dependencies = [
     "SecretStorage>=3.5.0; sys_platform == 'linux'",
     "jeepney>=0.9.0; sys_platform == 'linux'",
     "argon2-cffi>=25.1.0",
+    # Native age binding for the reviewed X25519 sync delivery profile.
+    "pyrage==1.4.0",
     "python-multipart>=0.0.32",  # CVE-2026-42561/53538/53539/53540 — fixed in 0.0.31
     "lxml>=6.1.3",
     "openpyxl>=3.1.5",
@@ -250,6 +252,8 @@ dev = [
     # leaving pyright strict with no types at all. Drop once pyarrow ships its
     # own annotations (apache/arrow GH-48970).
     "pyarrow-stubs>=20.0.0.20260819",
+    # jsonschema skips date-time validation when this checker is absent.
+    "rfc3339-validator>=0.1.4",
 ]
 
 [tool.ruff]

@@ -128,34 +128,24 @@ def _parse_kv(
     if not values:
         return None
     result: dict[str, str] = {}
-    # Masked before logging, on both refusals: --account-binding and
-    # --account-meta accept a raw source key, which on OFX is the institution's
-    # <ACCTID>, and logger.error persists it to a file that outlives the session
-    # (.claude/rules/security.md). SanitizedLogFormatter masks recognized shapes,
-    # not every issuer's numbering. Harmless for --override, whose keys are field
-    # names with no digit run to find. Same mask the service-layer refusals use,
-    # so a key is never disclosed to two different depths.
-    from moneybin.extractors.account_identity import (
-        mask_embedded_account_number,
-    )
-
     for raw in values:
+        # Stderr, not logger: the value can be a raw source key (an OFX
+        # <ACCTID>), and the log handler persists to a file.
         if "=" not in raw:
-            masked = mask_embedded_account_number(raw)
-            logger.error(
-                format_cli_failure(
-                    f"Invalid {flag} format (expected {fmt}): {masked!r}"
-                )
+            typer.echo(
+                format_cli_failure(f"Invalid {flag} format (expected {fmt}): {raw!r}"),
+                err=True,
             )
             raise typer.Exit(1)
         key, _, value = raw.partition("=")
         key, value = key.strip(), value.strip()
         if key in result and result[key] != value:
-            logger.error(
+            typer.echo(
                 format_cli_failure(
-                    f"{flag} {mask_embedded_account_number(key)!r} was given twice "
+                    f"{flag} {key!r} was given twice "
                     f"with different values ({result[key]!r} and {value!r}). Send one."
-                )
+                ),
+                err=True,
             )
             raise typer.Exit(1)
         result[key] = value
@@ -181,11 +171,13 @@ def _parse_account_metadata(
     result: dict[str, dict[str, str]] = {}
     for raw in meta:
         if ":" not in raw or "=" not in raw.split(":", 1)[1]:
-            logger.error(
+            # Stderr, not logger: the key can be a raw source key.
+            typer.echo(
                 format_cli_failure(
                     "Invalid --account-meta format "
                     f"(expected source_key:field=value): {raw!r}"
-                )
+                ),
+                err=True,
             )
             raise typer.Exit(1)
         key, _, field_value = raw.partition(":")
@@ -269,7 +261,8 @@ def import_files_command(
         "--account-id",
         "-a",
         help=(
-            "Account identifier (bypasses name matching). Single-file mode only. "
+            "Id of an existing account (bypasses name matching); never creates one. "
+            "Single-file mode only. "
             "Not honored for OFX/QFX/QBO, which name their own accounts and can "
             "carry several — use --account-binding there; supplying it is "
             "refused rather than ignored."
@@ -969,11 +962,9 @@ def import_files_command(
 
     # An account gate outranks all of the above: `source_account_key` is
     # ACCOUNT_IDENTIFIER, and on OFX it is the <ACCTID> the institution issued.
-    # Masking it (above) is only half the contract — a bare dict lets
-    # `render_or_json` derive neither the tier nor `classes_returned`, so the
-    # same bytes MCP's typed payload calls critical would ship as medium here
-    # and the privacy-audit row would inherit the under-declaration (cli.md:
-    # the redaction contract is the same on both surfaces). Both values come
+    # A bare dict lets `render_or_json` derive neither the tier nor
+    # `classes_returned`, so the stamp and the privacy-audit row would
+    # under-declare what MCP's typed payload calls critical. Both values come
     # from `ImportConfirmationPayload` itself, so a change to its declarations
     # moves this surface with it rather than leaving a literal behind.
     def _gates_an_account(row: dict[str, Any]) -> bool:
@@ -1084,19 +1075,8 @@ def _batch_payload(
     The rows stay a bare dict rather than becoming the typed payload MCP uses,
     because the omitted keys below are themselves the contract: a dataclass
     emits every field, so `error`, `hint`, `accounts_created`, and
-    `confirmation_payload` would start arriving as `null` on every row. That is
-    why the one field carrying a real account number is masked explicitly.
+    `confirmation_payload` would start arriving as `null` on every row.
     """
-    # defer import to keep CLI cold-start light
-    from moneybin.privacy.payloads.imports import (
-        ImportConfirmationPayload,
-    )
-
-    # defer import to keep CLI cold-start light
-    from moneybin.privacy.redaction import (
-        redact_typed,
-    )
-
     files_list = [
         {
             "path": r.path,
@@ -1138,23 +1118,8 @@ def _batch_payload(
             # protected_root). `hint` says it in prose; this is what a script
             # branches on without matching that prose.
             **({"details": r.details} if r.details else {}),
-            # Masked here rather than by the envelope walk, which never reaches
-            # it: `render_or_json` starts that walk only when
-            # `type(envelope.data)` declares a transform, and this payload is a
-            # bare dict that declares nothing. On the OFX channel
-            # `account_proposals[].source_account_key` is the <ACCTID> the
-            # institution issued, so skipping the walk shipped a real account
-            # number. Masking by the shared `ImportConfirmationPayload`
-            # declarations — the same ones MCP's typed row uses — rather than by
-            # a field list here, so one declaration still governs both surfaces.
             **(
-                {
-                    "confirmation_payload": redact_typed(
-                        r.confirmation_payload,
-                        consent=None,
-                        declared_type=ImportConfirmationPayload,
-                    )
-                }
+                {"confirmation_payload": r.confirmation_payload}
                 if r.confirmation_payload
                 else {}
             ),
@@ -1461,13 +1426,9 @@ def _confirmation_envelope_data(
     per-command ``actions[]`` hints differ (files-level vs confirm-subcommand
     context) and stay in the callers.
 
-    Typed, not the bare dict it used to be: ``render_or_json`` derives both the
-    redaction walk and the audit log's ``classes_returned`` from
-    ``type(envelope.data)``, and a bare dict declares nothing. That shipped the
-    institution's own account number — the OFX ``<ACCTID>`` behind
-    ``account_proposals[].source_account_key`` — unmasked, and recorded no
-    classes for it. MoneyBin's own minted account ids stay readable through the
-    same walk: they are RECORD_ID, and they are what an answer names.
+    Typed, not a bare dict: ``render_or_json`` derives the envelope's
+    sensitivity and the audit log's ``classes_returned`` from
+    ``type(envelope.data)``, and a bare dict declares nothing.
     """
     # defer import to keep CLI cold-start light
     from moneybin.privacy.payloads.imports import (
@@ -1520,38 +1481,18 @@ def _echo_account_proposals(outcome: ConfirmationRequired, *, err: bool) -> None
     confirm` error path (stderr) so the binding info a user must reference never
     diverges between the two surfaces.
 
-    The terminal gets the same masking the JSON envelope gets. It does not reach
-    ``render_or_json``, so no redaction walk runs here on its own — and on the
-    OFX channel ``source_account_key`` is the ``<ACCTID>`` the institution
-    issued, which this gate is what first routes through this function.
-    `.claude/rules/cli.md` allows no CLI exemption: "never assume CLI users are
-    'trusted enough to skip redaction'".
-
-    The masked key is printed as context, never as an answer — it is a
+    The key is printed as context, never as an answer — it is a
     disambiguator when one file proposes several accounts, and it is not
     typeable. ``proposal_ref`` is the answer, on every channel.
     """
-    # defer import to keep CLI cold-start light
-    from moneybin.privacy.payloads.imports import (
-        ImportConfirmationAccountProposal,
-    )
-
-    # defer import to keep CLI cold-start light
-    from moneybin.privacy.redaction import (
-        redact_typed,
-    )
-
     if not outcome.account_proposals:
         return
     typer.echo("\n   Account binding required:", err=err)
     for p in outcome.account_proposals:
-        masked = redact_typed(
-            p, consent=None, declared_type=ImportConfirmationAccountProposal
-        )
         # Lead with the ref: it is what --account-binding takes on both
         # surfaces, and the only half of this line an MCP caller can read.
         typer.echo(
-            f"     {p['proposal_ref']}  account: {masked['source_account_key']}",
+            f"     {p['proposal_ref']}  account: {p['source_account_key']}",
             err=err,
         )
         for c in p["candidates"]:
@@ -1812,12 +1753,9 @@ def _account_recovery_command(
     ``archive_confirmed_file``, so a pending inbox file answered through
     ``import files`` stayed in ``pending/`` and was offered again on every sync.
     """
-    # Every key this command names is a proposal_ref, never a source key.
-    # `actions[]` sits outside the envelope's redaction walk — render_or_json
-    # applies redact_typed to `data` alone — so a source key here hands an OFX
-    # <ACCTID> to whatever reads the JSON, and the CLI carries MCP's redaction
-    # contract unchanged (cli.md). A ref names the same account and discloses
-    # nothing, which is what it exists for.
+    # Every key this command names is a proposal_ref, never a source key: a
+    # ref names the same account and discloses nothing, and `actions[]` reaches
+    # MCP responses too.
     #
     # The caller's own `account_bindings` is deliberately NOT read here. The
     # replay exists for the two-account file answered one at a time, and an
@@ -2582,7 +2520,7 @@ def import_confirm_command(
         None,
         "--account-id",
         help=(
-            "Account ID to associate with imported transactions. Not honored "
+            "Id of an existing account to file the transactions under. Not honored "
             "for OFX/QFX/QBO, which name their own accounts and can carry "
             "several — use --account-binding there; supplying it is refused "
             "rather than ignored."
@@ -3236,8 +3174,7 @@ def _complete_import_confirmation(
             # options and two of those are arbitrary user text: a --sheet is a
             # worksheet name out of the user's own workbook, a --format is a
             # name they authored, and either can carry an account label. The
-            # log allowlist admits neither, and SanitizedLogFormatter does not
-            # catch them — it matches digit shapes, and these are words. The
+            # log allowlist admits neither. The
             # diagnostic above stays logged; only the parameterized command
             # leaves. Same reason _echo_account_proposals is already err=True.
             typer.echo(
@@ -3273,8 +3210,7 @@ def _complete_import_confirmation(
             # stderr, not the logger: this text now carries the read options the
             # retry needs, and two of those are arbitrary user text — a --sheet
             # is a worksheet name out of the user's own workbook and a --format
-            # is a name they authored. The log allowlist admits neither, and
-            # SanitizedLogFormatter matches digit shapes, not words.
+            # is a name they authored. The log allowlist admits neither.
             typer.echo(
                 f"{get_terminal_policy().symbols.action} "
                 + header_row_consumed_recovery(
@@ -3321,7 +3257,9 @@ def _complete_import_confirmation(
             msg = format_cli_failure(f"Confirmation failed: {outcome.reason}") + (
                 f" — {outcome.error_message}" if outcome.error_message else ""
             )
-            logger.error(msg)
+            # Echoed: the error text can quote the file.
+            logger.info(f"Import confirmation failed: {outcome.reason}")
+            typer.echo(msg, err=True)
             if _can_preview(outcome):
                 preview_args_str = (
                     read_options.cli_fragment()
@@ -3900,7 +3838,7 @@ def _preview_pdf(
                 )
                 return
             # The shared renderer, never the logger: sample rows carry
-            # descriptions and bare amounts that SanitizedLogFormatter misses.
+            # descriptions and bare amounts.
             _render_sign_convention_prompt(proposed, str(source), channel="pdf")
         return
 
@@ -4251,8 +4189,7 @@ def import_preview(
             # file, same split as header_position_ambiguous just below: it
             # repeats the caller's read options, and a --sheet (a worksheet
             # name from the user's own workbook) or --format (a name they
-            # authored) is neither log-allowlisted nor caught by
-            # SanitizedLogFormatter (it matches digit shapes, not words).
+            # authored) is not log-allowlisted.
             # Reuses header_row_consumed_recovery — the one shared text for
             # "a real row was consumed as the header" — instead of hand-
             # writing a fourth copy that names "a corrected --format" as the
@@ -4304,8 +4241,7 @@ def import_preview(
             # options and two of those are arbitrary user text — a --sheet is
             # a worksheet name out of the user's own workbook and a --format
             # is a name they authored, either of which can carry an account
-            # label. The log allowlist admits neither, and no formatter
-            # catches them: they are not digit-shaped. The disputed row's own
+            # label. The log allowlist admits neither. The disputed row's own
             # content is stderr-only for the same reason, through
             # echo_disputed_rows further down, once the mapping resolves —
             # it needs a field_mapping to resolve column identity, and

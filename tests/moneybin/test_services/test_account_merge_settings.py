@@ -100,7 +100,6 @@ def svc(db: Database) -> AccountLinksService:
 def _put(db: Database, account_id: str, **fields: Any) -> None:
     """Write a settings row through the repo (defaults: nothing set, active)."""
     values: dict[str, Any] = {
-        "display_name": None,
         "official_name": None,
         "last_four": None,
         "account_subtype": None,
@@ -136,7 +135,6 @@ def _settings_audit_rows(db: Database, account_id: str) -> int:
 
 
 _ABSORBED_VALUES: dict[str, Any] = {
-    "display_name": "Vacation Fund",
     "official_name": "Synthetic Savings Plus",
     "last_four": "1111",
     "account_subtype": "savings",
@@ -148,7 +146,7 @@ _ABSORBED_VALUES: dict[str, Any] = {
 }
 
 
-def test_a_survivor_with_no_settings_row_receives_all_nine_fields(
+def test_a_survivor_with_no_settings_row_receives_every_mergeable_field(
     svc: AccountLinksService, db: Database
 ) -> None:
     _put(db, _ABSORBED, **_ABSORBED_VALUES)
@@ -170,14 +168,14 @@ def test_a_survivor_with_no_settings_row_receives_all_nine_fields(
 def test_a_value_only_the_survivor_has_is_kept(
     svc: AccountLinksService, db: Database
 ) -> None:
-    _put(db, _SURVIVOR, display_name="Household Checking", credit_limit=Decimal("900"))
+    _put(db, _SURVIVOR, official_name="Household Checking", credit_limit=Decimal("900"))
     _put(db, _ABSORBED, last_four="2222")
 
     svc.set(_DECISION, target_account_id=_SURVIVOR)
 
     row = _row(db, _SURVIVOR)
     assert row is not None
-    assert row["display_name"] == "Household Checking"
+    assert row["official_name"] == "Household Checking"
     assert row["credit_limit"] == Decimal("900.00")
     assert row["last_four"] == "2222"
 
@@ -185,11 +183,11 @@ def test_a_value_only_the_survivor_has_is_kept(
 def test_on_a_conflict_the_survivor_keeps_its_own_and_other_gaps_still_fill(
     svc: AccountLinksService, db: Database
 ) -> None:
-    _put(db, _SURVIVOR, display_name="Household Checking", currency_code="USD")
+    _put(db, _SURVIVOR, official_name="Household Checking", currency_code="USD")
     _put(
         db,
         _ABSORBED,
-        display_name="Vacation Fund",
+        official_name="Vacation Fund",
         currency_code="EUR",
         holder_category="business",
     )
@@ -198,18 +196,18 @@ def test_on_a_conflict_the_survivor_keeps_its_own_and_other_gaps_still_fill(
 
     row = _row(db, _SURVIVOR)
     assert row is not None
-    assert (row["display_name"], row["currency_code"]) == ("Household Checking", "USD")
+    assert (row["official_name"], row["currency_code"]) == ("Household Checking", "USD")
     assert row["holder_category"] == "business"
 
 
 def test_archived_and_excluded_flags_stay_behind(
     svc: AccountLinksService, db: Database
 ) -> None:
-    _put(db, _SURVIVOR, display_name="Household Checking")
+    _put(db, _SURVIVOR, official_name="Household Checking")
     _put(
         db,
         _ABSORBED,
-        official_name="Synthetic Checking",
+        account_subtype="checking",
         archived=True,
         archived_at=date(2026, 3, 1),
         include_in_net_worth=False,
@@ -219,7 +217,7 @@ def test_archived_and_excluded_flags_stay_behind(
 
     row = _row(db, _SURVIVOR)
     assert row is not None
-    assert row["official_name"] == "Synthetic Checking"
+    assert row["account_subtype"] == "checking"
     assert (row["archived"], row["archived_at"], row["include_in_net_worth"]) == (
         False,
         None,
@@ -303,7 +301,7 @@ def test_a_moved_ledger_setting_is_stamped_and_rebuilt_by_the_rematch(
 def test_a_label_only_move_stamps_nothing(
     svc: AccountLinksService, db: Database, rematch: MagicMock, restate: MagicMock
 ) -> None:
-    _put(db, _ABSORBED, display_name="Vacation Fund")
+    _put(db, _ABSORBED, official_name="Vacation Fund")
 
     svc.set(_DECISION, target_account_id=_SURVIVOR)
 
@@ -348,8 +346,8 @@ def test_a_rolled_back_merge_moves_nothing_and_rebuilds_nothing(
 def test_nothing_to_move_writes_no_settings_audit_row(
     svc: AccountLinksService, db: Database
 ) -> None:
-    _put(db, _SURVIVOR, display_name="Household Checking")
-    _put(db, _ABSORBED, display_name="Household Checking", archived=True)
+    _put(db, _SURVIVOR, official_name="Household Checking")
+    _put(db, _ABSORBED, official_name="Household Checking", archived=True)
     survivor_before = _settings_audit_rows(db, _SURVIVOR)
 
     svc.set(_DECISION, target_account_id=_SURVIVOR)
@@ -371,11 +369,11 @@ def test_an_absorbed_account_with_no_settings_creates_no_survivor_row(
 def test_accept_impact_reports_what_moves_and_what_the_survivor_keeps(
     svc: AccountLinksService, db: Database
 ) -> None:
-    _put(db, _SURVIVOR, display_name="Household Checking", currency_code="USD")
+    _put(db, _SURVIVOR, official_name="Household Checking", currency_code="USD")
     _put(
         db,
         _ABSORBED,
-        display_name="Vacation Fund",
+        official_name="Vacation Fund",
         currency_code="EUR",
         credit_limit=Decimal("500"),
         holder_category="joint",
@@ -385,17 +383,17 @@ def test_accept_impact_reports_what_moves_and_what_the_survivor_keeps(
     impact = svc.accept_impact(_DECISION, target_account_id=_SURVIVOR)
 
     assert impact.settings_moved == ("credit_limit", "holder_category")
-    assert impact.settings_kept == ("currency_code", "display_name")
+    assert impact.settings_kept == ("currency_code", "official_name")
 
 
 def test_the_prompt_names_fields_and_never_values(
     svc: AccountLinksService, db: Database
 ) -> None:
-    _put(db, _SURVIVOR, display_name="Household Checking")
+    _put(db, _SURVIVOR, official_name="Household Checking")
     _put(
         db,
         _ABSORBED,
-        display_name="Vacation Fund",
+        official_name="Vacation Fund",
         currency_code="EUR",
         credit_limit=Decimal("500"),
     )
@@ -412,7 +410,7 @@ def test_the_prompt_names_fields_and_never_values(
 
     expected = (
         "The surviving account takes the absorbed account's credit limit and "
-        "currency, which it has not set. It keeps its own display name where the "
+        "currency, which it has not set. It keeps its own official name where the "
         "two differ. Archived and net-worth settings are never moved."
     )
     assert expected in cli
@@ -438,41 +436,54 @@ def test_the_prompt_is_silent_when_no_settings_are_in_play(
 def test_the_mcp_grant_binds_the_planned_settings_moves(
     svc: AccountLinksService, db: Database
 ) -> None:
-    _put(db, _ABSORBED, display_name="Vacation Fund")
+    _put(db, _ABSORBED, official_name="Vacation Fund")
     before = svc.accept_impact(_DECISION, target_account_id=_SURVIVOR)
     binding_before = mcp_accounts._account_link_binding(  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
-        decision_id=_DECISION, target_account_id=_SURVIVOR, impact=before
+        decision_id=_DECISION,
+        target_account_id=_SURVIVOR,
+        keep_name="survivor",
+        impact=before,
     )
 
-    _put(db, _ABSORBED, display_name="Vacation Fund", credit_limit=Decimal("500"))
+    _put(db, _ABSORBED, official_name="Vacation Fund", credit_limit=Decimal("500"))
     after = svc.accept_impact(_DECISION, target_account_id=_SURVIVOR)
     binding_after = mcp_accounts._account_link_binding(  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
-        decision_id=_DECISION, target_account_id=_SURVIVOR, impact=after
+        decision_id=_DECISION,
+        target_account_id=_SURVIVOR,
+        keep_name="survivor",
+        impact=after,
     )
 
-    assert binding_before.arguments["settings_moved"] == ["display_name"]
-    assert binding_after.arguments["settings_moved"] == ["credit_limit", "display_name"]
+    assert binding_before.arguments["settings_moved"] == ["official_name"]
+    assert binding_after.arguments["settings_moved"] == [
+        "credit_limit",
+        "official_name",
+    ]
     assert binding_before != binding_after
 
 
 def test_the_plan_is_deterministic_and_ignores_blank_text() -> None:
     plan = plan_settings_reconciliation(
-        {"display_name": "Vacation Fund", "official_name": "  ", "last_four": "1111"},
-        {"display_name": "", "last_four": "2222"},
+        {
+            "official_name": "Vacation Fund",
+            "account_subtype": "  ",
+            "last_four": "1111",
+        },
+        {"official_name": "", "last_four": "2222"},
     )
 
-    assert plan.moved == ("display_name",)
+    assert plan.moved == ("official_name",)
     assert plan.kept == ("last_four",)
 
 
 def test_undo_restores_both_rows_without_moving_updated_at_back(
     svc: AccountLinksService, db: Database
 ) -> None:
-    _put(db, _SURVIVOR, display_name="Household Checking")
+    _put(db, _SURVIVOR, official_name="Household Checking")
     _put(
         db,
         _ABSORBED,
-        display_name="Vacation Fund",
+        official_name="Vacation Fund",
         investment_source_type="manual",
         currency_code="EUR",
     )
@@ -512,7 +523,7 @@ def test_undo_of_a_merge_that_created_a_survivor_row_holding_a_source_resets_it(
     svc: AccountLinksService, db: Database
 ) -> None:
     """The row carries a change time, so undo resets it to defaults, not deletes."""
-    _put(db, _ABSORBED, investment_source_type="manual", display_name="Vacation Fund")
+    _put(db, _ABSORBED, investment_source_type="manual", official_name="Vacation Fund")
     absorbed_before = _row(db, _ABSORBED)
     with operation() as op:
         svc.set(_DECISION, target_account_id=_SURVIVOR)
@@ -524,7 +535,7 @@ def test_undo_of_a_merge_that_created_a_survivor_row_holding_a_source_resets_it(
     survivor = _row(db, _SURVIVOR)
     assert survivor is not None
     assert survivor["investment_source_type"] is None
-    assert survivor["display_name"] is None
+    assert survivor["official_name"] is None
     assert (survivor["archived"], survivor["include_in_net_worth"]) == (False, True)
     assert (
         survivor["investment_source_type_changed_at"]
@@ -537,7 +548,7 @@ def test_undo_of_a_merge_that_created_a_survivor_row_holding_a_source_resets_it(
 def test_undo_of_a_merge_that_created_a_survivor_row_without_a_source_deletes_it(
     svc: AccountLinksService, db: Database
 ) -> None:
-    _put(db, _ABSORBED, display_name="Vacation Fund")
+    _put(db, _ABSORBED, official_name="Vacation Fund")
     with operation() as op:
         svc.set(_DECISION, target_account_id=_SURVIVOR)
     assert _row(db, _SURVIVOR) is not None
@@ -587,8 +598,8 @@ def test_a_batch_plans_each_merge_against_the_survivor_the_earlier_ones_leave(
         actor="system",
         status="pending",
     )
-    _put(db, _ABSORBED, display_name="First Name", holder_category="joint")
-    _put(db, second, display_name="Second Name", credit_limit=Decimal("700"))
+    _put(db, _ABSORBED, official_name="First Name", holder_category="joint")
+    _put(db, second, official_name="Second Name", credit_limit=Decimal("700"))
     requests: list[IdentityDecisionRequest] = [
         AccountLinkDecisionRequest(
             kind="account_link",
@@ -604,19 +615,19 @@ def test_a_batch_plans_each_merge_against_the_survivor_the_earlier_ones_leave(
 
     first, later = plan.items
     assert (first.settings_moved, first.settings_kept) == (
-        ("display_name", "holder_category"),
+        ("holder_category", "official_name"),
         (),
     )
     assert (later.settings_moved, later.settings_kept) == (
         ("credit_limit",),
-        ("display_name",),
+        ("official_name",),
     )
 
     reviews.apply_identity(requests, verify=lambda _plan: None)
 
     survivor = _row(db, _SURVIVOR)
     assert survivor is not None
-    assert survivor["display_name"] == "First Name"
+    assert survivor["official_name"] == "First Name"
     assert survivor["holder_category"] == "joint"
     assert survivor["credit_limit"] == Decimal("700.00")
 
@@ -664,7 +675,10 @@ def test_the_mcp_grant_refuses_a_moved_value_edited_after_approval(
     now = datetime.now()
     token = broker.issue(
         mcp_accounts._account_link_binding(  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
-            decision_id=_DECISION, target_account_id=_SURVIVOR, impact=previewed
+            decision_id=_DECISION,
+            target_account_id=_SURVIVOR,
+            keep_name="survivor",
+            impact=previewed,
         ),
         now=now,
     )
@@ -674,7 +688,10 @@ def test_the_mcp_grant_refuses_a_moved_value_edited_after_approval(
     def verify(impact: Any) -> None:
         grant.verify(
             mcp_accounts._account_link_binding(  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
-                decision_id=_DECISION, target_account_id=_SURVIVOR, impact=impact
+                decision_id=_DECISION,
+                target_account_id=_SURVIVOR,
+                keep_name="survivor",
+                impact=impact,
             )
         )
 
@@ -765,7 +782,7 @@ def test_the_identity_batch_binding_refuses_a_moved_value_edited_after_approval(
 def test_merge_reconciles_canonical_type_override(
     svc: AccountLinksService, db: Database, survivor_type: str | None
 ) -> None:
-    _put(db, _ABSORBED, account_type="depository", display_name="Moved name")
+    _put(db, _ABSORBED, account_type="depository", official_name="Moved name")
     _put(db, _SURVIVOR, account_type=survivor_type)
     plan = svc.plan_settings(_ABSORBED, _SURVIVOR)
     assert "account_type" in (plan.kept if survivor_type else plan.moved)
@@ -775,13 +792,13 @@ def test_merge_reconciles_canonical_type_override(
     row = _row(db, _SURVIVOR)
     assert row is not None
     assert row["account_type"] == (survivor_type or "depository")
-    assert row["display_name"] == "Moved name"
+    assert row["official_name"] == "Moved name"
 
 
 def test_label_merge_preserves_existing_canonical_type_override(
     svc: AccountLinksService, db: Database
 ) -> None:
-    _put(db, _ABSORBED, display_name="Moved name")
+    _put(db, _ABSORBED, official_name="Moved name")
     _put(db, _SURVIVOR, account_type="credit")
     svc.set(_DECISION, target_account_id=_SURVIVOR)
     row = _row(db, _SURVIVOR)

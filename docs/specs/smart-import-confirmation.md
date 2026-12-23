@@ -122,7 +122,7 @@ first, implementing this shared shape rather than a PDF-only one.
 7. **`import_confirm` is the confirm step.** It consumes an unchanged
    `preview_id` and accepts only the staged-preview inputs: `account_bindings`,
    `account_id`, `account_metadata`, `account_name`, `bridge_response`,
-   `confirmation_token`, and `save_format`. It validates, saves the format when
+   `confirmation_token`, `approved_sign_convention`, and `save_format`. It validates, saves the format when
    requested, and loads. The CLI additionally accepts an explicit human-owned
    tabular `--sign` override. `--confirm-sign` approves the inferred
    `negative_is_income` inversion; `--sign negative_is_expense` rejects that
@@ -304,7 +304,7 @@ shapes or verbs.** The confirm flow uses the existing import tools plus
 |---|---|---|
 | `import_files(paths=[...], ...)` | Shape 3 (discrete event) | Entry + fast-path. Known layout → load. Unknown → `confirmation_required` (no data loaded) with `actions[]` → `import_confirm`. |
 | `import_preview(file_path=..., mapping=...)` | Shape 3 (staged preview) | Persists encrypted preview state while returning the proposed mapping, `Confidence`, samples, and unmapped columns. `mapping` is an optional tabular-only partial-merge override (Requirement 8); a validated override reports `confidence="high"` only when the plan is actually confirmable, and otherwise keeps the detector's own tier — a structural red flag pins it to `low`, and an unparseable date column leaves it wherever the score bands it, because neither is a question the override answers. Its live annotation is `readOnlyHint=false` and `idempotentHint=false`. For PDF, it also emits the bridge payload (IR / page image + extraction request). |
-| `import_confirm(preview_id=..., ...)` | Shape 3, `_confirm` | Atomically consume an unchanged staged preview and import its file. Optional keyword fields include account bindings and metadata, bridge response, confirmation token, and format retention. Sign inversion remains human-owned through elicitation. |
+| `import_confirm(preview_id=..., ...)` | Shape 3, `_confirm` | Atomically consume an unchanged staged preview and import its file. A person approves a proposed sign change through a native form or, when forms are unavailable, through an agent relaying the decision. |
 | `import_status(sections=["formats"])` | Shape 5 | List learned formats (tabular + pdf). |
 | `gsheet_connect` | `_connect` lifecycle | Its `connection_id` mode re-detects and reconnects a binding; its `url` mode creates one. Both retain inline `confirm_mapping` / `column_mapping` and share the confidence bands + `resolve_or_confirm` primitive underneath. |
 
@@ -393,6 +393,22 @@ selected convention in the existing `app.gsheet_connections` row. Every later
 reconnect re-detects and re-gates a newly inferred inversion before replacing
 that pinned mapping. No rejected or timed-out confirmation writes a connection
 or runs an initial pull.
+
+### Sign approval for a staged import
+
+The [MCP confirmation rules](moneybin-mcp.md) select the prompt or the relay.
+Both describe the proposed convention, its effect on amounts, any prior
+convention and whether MoneyBin will try to save the layout. Only the native
+prompt includes evidence and sample rows from the file. Consent to disclose a
+PDF for extraction is independent of approval to change signs.
+
+The relay requires both `confirmation_token` and `approved_sign_convention`.
+The latter must match the pending proposal and cannot override it. The grant
+binds the profile, actor, authorization context, preview, source bytes, proposal,
+bridge response, account arguments and `save_format`. A redeemed token is spent
+even on a mismatch or rollback. If an account still needs confirmation, the
+preview stays pending. Retry with the account decision and obtain fresh sign
+approval. A successful import consumes the preview once.
 
 `import_confirm` also uses `timeout_seconds=180.0`, matching the existing
 human-elicitation tools. The default 30-second tool timeout is shorter than a

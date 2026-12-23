@@ -280,31 +280,17 @@ reversed_by            TEXT
   the display name doesn't slugify back to the registry value (`U.S. Bank` →
   `u-s-bank`, not `us_bank`), and an OFX `<ORG>` is a routing code at some
   issuers (Chase publishes `B1`), so a name-side comparison drops candidates
-  on both ends. The `account_name` signal additionally requires
-  `display_name_is_user_set` on the candidate row being resolved and
-  `SourceAccount.account_name_is_user_set` on the presented source: both
-  `display_name` and a source's `account_name` are fallback ladders that can
-  land on a *generated* descriptor (institution + subtype + last four, a bare
-  filename, subtype alone) when no person or source ever named the account,
-  and two such descriptors coinciding is a coincidence of already-compared
-  attributes, not name evidence. Every channel sets its own source-side flag:
-  OFX has no account-name field at all and always sets it False; PDF sets it
-  only from a captured "Account Name:"/"Account Nickname:" line, never from
-  the product marketing name or the filename alias; tabular sets it only when
-  the caller supplied `--account-name` or the file's own account-name column
-  held a real (non-blank) value; Plaid sets it only from the holder's own
-  `name`, never the `official_name` product label; gsheet sets it only when
-  the sheet's own Account column named the row (the same `authored_keys` test
-  `raw.tabular_accounts.account_label` already gates on for that channel),
-  never from the "unknown" filler standing in for a blank cell. Only the live
-  `SourceAccount` needs this flag; it is not persisted as its own column.
-  `display_name_is_user_set` is recomputed downstream from `raw.*.account_label`
-  once an account materializes into `core.dim_accounts`, so a channel must also
-  persist the authored text into that raw column — not just carry it in memory
-  for the current import — or the account reads as unnamed again on the very
-  next import or backfill sweep. The PDF channel persists its captured
-  "Account Name:"/"Account Nickname:" line into
-  `raw.tabular_accounts.account_label` for exactly this reason.
+  on both ends. The `account_name` signal
+  compares the source's own label with each existing account's source label and
+  its current and former names ([`account-names.md`](account-names.md)
+  Requirement 21). `SourceAccount.source_label` is empty when the source has no
+  label, and a source without one contributes no name evidence: OFX has no
+  account-name field; PDF states one only from a captured "Account Name:" or
+  "Account Nickname:" line, never the product name or filename alias; tabular
+  only from `--account-name` or a non-blank account-name cell; Plaid only from
+  the holder's own `name`, never `official_name`; gsheet only when the sheet's
+  Account column named the row. A channel must also persist the label into
+  `raw.*.account_label`, which is where a later sweep reads it from.
   A match produces a `pending` decision row recording which signal fired. Weak
   signals are never an accepted `ref_kind` and never auto-merge. **⚠ Reconciled
   (Decision 8):** "durably present, captured at mint" was the gap — last4 was
@@ -592,12 +578,10 @@ COALESCE-across-group** that preserves the best non-null value:
 
 This is the same "golden-record merge across sources" rule
 [`matching-same-record-dedup.md`](matching-same-record-dedup.md) applies to
-transactions, lifted to the account grain. `display_name`'s
-`RIGHT(account_id, 4)` fallback is dropped (the id is now opaque); the default
-becomes `institution_name || ' ' || account_subtype || ' …' || last_four`, where
+transactions, lifted to the account grain. `display_name` is stored, not
+derived ([`account-names.md`](account-names.md)), and carries no last four.
 `last_four` is `COALESCE(`user-set `app.account_settings.last_four`, per-source
-**derived** last4`)` — **not user-set only** (corrected in Decision 8; the
-user-set-only reading is the live display + bridge bug).
+**derived** last4`)`, not user-set only (Decision 8).
 
 ### Settings follow an accepted merge
 
@@ -606,8 +590,8 @@ absorbed account onto the survivor, in the same transaction that repoints the
 links. One rule applies per field: **the surviving account wins, the duplicate
 fills gaps**. A value only the absorbed account holds moves to the survivor; a
 value only the survivor holds stays; where both hold different values the
-survivor keeps its own. Nine fields follow that rule: `display_name`,
-`official_name`, `last_four`, `account_subtype`, `holder_category`,
+survivor keeps its own. Eight fields follow that rule: `official_name`,
+ `last_four`, `account_subtype`, `holder_category`,
 `currency_code`, `credit_limit`, `default_cost_basis_method`, and
 `investment_source_type`. `archived`, `archived_at`, and `include_in_net_worth`
 never move, because users archive or exclude a duplicate before merging it and
@@ -1231,52 +1215,12 @@ the recoveries. The rows carry `{account_id, display_name}` and never the
 because `actions[]` is prose the redaction pass does not classify. The agent's
 obligation is to tell the user an account came into existence.
 
-**`display_name` is the stored name, derived, not read back.** The label is the
-one `core.dim_accounts.display_name` will carry — the source's own account
-label, then institution, then subtype-or-type, then last four, in the model's
-own COALESCE order — built at mint time by
-`extractors/account_identity.py` from the same `seeds.institutions` and
-`seeds.account_type_map` CSVs the model joins. Derived rather than queried
-because nothing has refreshed when the report is built, and `import_confirm`
-never refreshes at all; agreement between the two derivations is pinned by an
-integration test that imports on all three channels with a real refresh. Four
-consequences follow, and each replaces an earlier design that shipped (#446):
-
-- **Not the source's raw identity fields.** `<ORG>` is a routing code for
-  issuers that publish one (`B1` = Chase), and the file's account-type spelling
-  is the raw vocabulary the type map normalizes. A label built from those named
-  an account the user could not then find, and — carrying no per-account
-  discriminator — two distinct accounts returned one identical string.
-- **The file's own account name is the top derived rung.** A sheet's Account
-  column, `--account-name`, and Plaid's per-account `name` are the only names a
-  person authored, and `moneybin accounts` already prints institution and type
-  in their own columns beside the name — so they outrank the institution and
-  type an assembled label would spend itself on. A label with no digits of its
-  own still appends the last four, exactly as every arm below it does: a chosen
-  name is not a unique one, Plaid sends the institution's own per-account name,
-  and a household's two checking accounts routinely carry the same product name
-  from their bank. Naming both of them that would reinstate the collision above,
-  and `AccountService.resolve_strict` then raises `AmbiguousAccountError` for a
-  name reference that resolved before. A label already holding a four-digit run
-  takes nothing more: four digits is the last-four unit, so such a label either
-  states the account's own or is what the masker left of a longer number, and
-  `Checking ****5678` joined with `…9012` publishes eight digits of a
-  twelve-digit one. A year inside a name cannot be told from a number's tail,
-  so neither is joined.
-  The importer writes the display-safe form to `raw.tabular_accounts.
-  account_label` (trailing last-four token stripped, embedded account numbers
-  masked) and the model reads that column; nothing masks in SQL. A label
-  carrying no letter is the account number under the name column's heading, and
-  the rung stands down for it.
-- **A synthesized name never earns that rung.** An import with no authored name
-  still needs a key and builds a placeholder from the filename. That names the
-  upload, so `account_label` stays NULL and the account is named from its bank
-  fields — otherwise renaming a file would rename the account.
-- **A caller's `account_metadata` refines the rest.** `last_four` and
-  `account_subtype` reach `app.account_settings`, which the model COALESCEs
-  ahead of everything derived, so the report folds them in rather than
-  announcing the pre-override label. `display_name` there is the explicit user
-  override and outranks even the source's label.
+**`display_name` is the stored name.** The first name is written to
+`app.account_names` in the same transaction that mints the account, so the
+report and `core.dim_accounts` read one value. Where that name comes from, what
+is removed from a source's label, and how a collision is avoided are in
+[`account-names.md`](account-names.md) (Requirements 1–3 and 8). An integration
+test imports on all three channels with a real refresh and compares the two.
 
 **`proposal_ref` — the referent that survives the mask.** `source_account_key`
 is an `ACCOUNT_IDENTIFIER` (CRITICAL), so the MCP envelope masks it: the caller
@@ -1321,7 +1265,7 @@ Four properties are load-bearing:
 
 **The value side is closed, and checked before anything loads.** A binding
 value is either the exact token `new` or an account id this database already
-has. The ladder verifies neither — Step 0 adopts an `explicit_account_id`
+has. The `account_id` pin takes existing ids only. The ladder verifies neither — Step 0 adopts an `explicit_account_id`
 verbatim and reports `is_new=false`, so an unrecognized id would become a
 canonical account with no mint announced and no `accounts_created` row naming
 it, and the statement would land under an account the caller created by typo.
@@ -1332,11 +1276,12 @@ sibling file to. A near miss on the keyword (`New`, `new `) is named rather
 than folded in — an account id is opaque, so case and whitespace cannot be
 normalized away without guessing which of the two the caller meant.
 
-The check is scoped to `account_bindings` and deliberately does not extend to
-the `account_id` parameter, which is a different contract: a binding answers a
-confirmation that just enumerated the ids worth naming, so one matching none of
-them is a typo by construction, while `account_id` *names* the account the file
-becomes and mints under that id when it is unknown.
+Both parameters select; neither creates. Canonical account ids are shown
+unmasked because MoneyBin mints them opaque, so an unknown pin would let caller
+text, an account number included, become an id. Google Sheets `connect` refuses
+an unknown `account_id` for the same reason. A new account is created by leaving
+the pin out: `account_name` names it on tabular files, and `new` answers the
+account question.
 
 **Fallback candidates at the gate (decision support, not auto-merge).** The
 auto-resolve ladder above is unchanged: a bare single-account source with no
@@ -1470,8 +1415,7 @@ collapse onto, by construction.
 
 The full number / `full_number` `ref_value` is CRITICAL/PII: derive `RIGHT(·,4)`
 inside the model and expose only the last 4; never surface the full number in
-`dim`. `display_name`'s last4 fragment reads the same derived value (fixes the
-bare-"TESTBANK CHECKING" display regression).
+`dim`. `display_name` never includes it.
 
 ### The account-label parser (Tier B)
 

@@ -663,7 +663,7 @@ class TestImportFilesConfirmFlow:
         self,
         mocker: Any,
         tmp_path: Path,
-        caplog: Any,
+        caplog: pytest.LogCaptureFixture,
         scenario: str,
     ) -> None:
         suffix = (
@@ -692,15 +692,15 @@ class TestImportFilesConfirmFlow:
         if scenario == "ofx_dat":
             assert "requires a tabular file" in result.output
         elif scenario == "unsupported":
-            assert "Unsupported file type" in caplog.text
+            assert "Unsupported file type" in result.output
         elif scenario == "missing":
             assert "File not found" in caplog.text
         else:
-            assert "denied" in caplog.text or "Permission" in caplog.text
+            assert "denied" in result.output or "Permission" in result.output
 
     @pytest.mark.parametrize("suffix", [".tab", ".pq", ".arrow", ".ipc", ".dat"])
     def test_tabular_alias_snapshot_binds_mapping_review(
-        self, db: Database, mocker: Any, tmp_path: Path, caplog: Any, suffix: str
+        self, db: Database, mocker: Any, tmp_path: Path, suffix: str
     ) -> None:
         from collections.abc import Generator
         from contextlib import contextmanager
@@ -776,7 +776,7 @@ class TestImportFilesConfirmFlow:
         )
         assert "mapping confirmation" in observed, result.output
         assert result.exit_code == 1, result.output
-        assert "file changed after review" in caplog.text
+        assert "file changed after review" in result.output
         for query in (
             "SELECT count(*) FROM raw.tabular_transactions",
             "SELECT count(*) FROM app.import_log",
@@ -872,7 +872,7 @@ class TestImportFilesConfirmFlow:
         ],
     )
     def test_complete_interactive_review_keeps_one_exact_prepared_decision(
-        self, db: Database, mocker: Any, tmp_path: Path, decision: str, caplog: Any
+        self, db: Database, mocker: Any, tmp_path: Path, decision: str
     ) -> None:
         from collections.abc import Generator
         from contextlib import contextmanager
@@ -971,9 +971,9 @@ class TestImportFilesConfirmFlow:
         assert required_stage in observed, result.output
         assert result.exit_code == (0 if decision == "confirm" else 1), result.output
         if decision in {"source_changed", "mapping_changed"}:
-            assert "file changed after review" in caplog.text
+            assert "file changed after review" in result.output
         if decision == "account_changed":
-            assert "not an account in this database" in caplog.text
+            assert "not an account in this database" in result.output
         rows = db.conn.execute("SELECT status FROM raw.tabular_transactions").fetchall()
         formats = load_formats_from_db(db)
         if decision == "confirm":
@@ -1215,8 +1215,14 @@ class TestImportFilesConfirmFlow:
         ).fetchall()
         assert len(rows) == 1
         assert rows[0][1] == ("WA" if restored else None)
+        linked = db.conn.execute(
+            "SELECT account_id FROM app.account_links WHERE status = 'accepted' "
+            "AND ref_kind = 'source_native' AND ref_value = ?",
+            [rows[0][0]],
+        ).fetchone()
+        assert linked is not None
         replay = ImportService(db).import_file(
-            path, format_name=fmt.name, account_id=rows[0][0], refresh=False, force=True
+            path, format_name=fmt.name, account_id=linked[0], refresh=False, force=True
         )
         assert replay.field_mapping is not None
         assert ("status" in replay.field_mapping) is restored
@@ -2515,7 +2521,6 @@ class TestImportFilesConfirmFlow:
         self,
         mock_db: MagicMock,
         tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """The per-channel account-signal refusal, reached unmocked from the CLI.
 
@@ -2533,11 +2538,9 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(ofx_file), "--account-name", "Chase"])
 
         assert result.exit_code != 0
-        # The refusal reaches the user through handle_cli_errors' logger, not
-        # stdout, so assert on the record rather than on result.output.
         # OFX names its own accounts, so its honored set is empty.
-        assert "account_name is not supported for a ofx import" in caplog.text
-        assert "account_bindings" in caplog.text
+        assert "account_name is not supported for a ofx import" in result.output
+        assert "account_bindings" in result.output
 
     def test_mapping_flag_passed_as_overrides(
         self,
@@ -2640,13 +2643,8 @@ class TestImportFilesConfirmFlow:
         data = payload["data"]
         assert data["status"] == "confirmation_required"
         assert data["reason"] == "account_confirmation"
-        # Masked even though a tabular source key is MoneyBin's own
-        # slugify(account_name), not the institution's account number. The field
-        # is declared ACCOUNT_IDENTIFIER for every channel because on OFX it is
-        # the <ACCTID> the bank issued, and one declaration cannot vary by
-        # channel. Over-masking our own slug is the fail-closed direction; the
-        # readable answer vocabulary is proposal_ref.
-        assert data["account_proposals"][0]["source_account_key"] == "****king"
+        # Local CLI JSON is unredacted; the sensitivity stamp stays.
+        assert data["account_proposals"][0]["source_account_key"] == "checking"
         assert data["account_proposals"][0]["proposal_ref"] == "@0"
         assert any("--account-binding" in a for a in payload["actions"])
         # Mapping/accept hints are gated out for account_confirmation (noise —
@@ -2874,8 +2872,10 @@ class TestImportFilesConfirmFlow:
         )
 
         assert result.exit_code != 0
-        assert "@0" in caplog.text
-        assert "--account-binding" in caplog.text
+        # Stderr, not the log: a binding value can be a raw source key.
+        assert "@0" in result.stderr
+        assert "--account-binding" in result.stderr
+        assert "acct_a" not in caplog.text
 
     @pytest.mark.parametrize(
         ("argv_tail", "marker"),
@@ -2893,7 +2893,7 @@ class TestImportFilesConfirmFlow:
         ],
         ids=["duplicate-key", "malformed-arg"],
     )
-    def test_a_rejected_flag_never_logs_the_raw_source_key(
+    def test_a_rejected_flag_quotes_the_key_it_rejected(
         self,
         mock_db: MagicMock,
         tmp_path: Path,
@@ -2904,11 +2904,10 @@ class TestImportFilesConfirmFlow:
         """``--account-binding`` accepts a raw source key, so its refusals hold one.
 
         On OFX that key is the institution's ``<ACCTID>``. Both of ``_parse_kv``'s
-        refusals wrote it through ``logger.error`` — the duplicate-value one
+        refusals once wrote it through ``logger.error`` — the duplicate-value one
         quoting ``key``, the malformed-argument one quoting the whole ``raw``
         token — and a log file is the "artifact that outlives the session"
-        `.claude/rules/security.md` names as a boundary. ``SanitizedLogFormatter``
-        masks recognized shapes, not every issuer's numbering.
+        `.claude/rules/security.md` names as a boundary.
 
         The service-layer siblings were fixed earlier in this PR; this is the CLI
         entry point ahead of them, which the caller reaches *first*.
@@ -2920,9 +2919,8 @@ class TestImportFilesConfirmFlow:
 
         assert result.exit_code != 0
         emitted = result.output + caplog.text
-        assert "987654321098" not in emitted, emitted
-        # Still identifiable, and still the refusal it was.
-        assert "****1098" in emitted, emitted
+        # Labels, keys and messages are not pattern-masked; the refusal quotes it.
+        assert "987654321098" in emitted, emitted
         assert marker in emitted, emitted
 
     def test_repeating_one_ref_with_the_same_answer_is_agreement(
@@ -3184,7 +3182,7 @@ class TestImportFilesConfirmFlow:
         recovery = next(a for a in payload["actions"] if "--account-binding" in a)
         assert "@0=<account_id|new>" in recovery
 
-    def test_the_confirmation_data_never_carries_the_account_number(
+    def test_the_confirmation_data_carries_the_account_number_unredacted(
         self,
         mock_db: MagicMock,
         mocker: Any,
@@ -3231,10 +3229,9 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(ofx_file), "--output", "json"])
 
         payload = json.loads(result.output)
-        assert acctid not in json.dumps(payload["data"])
         proposal = payload["data"]["account_proposals"][0]
-        # The institution's number: masked.
-        assert proposal["source_account_key"] == "****6789"
+        # Local CLI JSON is unredacted.
+        assert proposal["source_account_key"] == acctid
         # MoneyBin's own ids and the positional referent: readable, because
         # these are what an answer names.
         assert proposal["proposal_ref"] == "@0"
@@ -3457,11 +3454,8 @@ class TestImportFilesConfirmFlow:
         assert "Account binding required" in result.output
         assert "cand87654321" in result.output  # the candidate account id
         assert "--account-binding" in result.output
-        # Masked, for the reason the OFX twin below spells out: one
-        # ACCOUNT_IDENTIFIER declaration covers every channel, and the terminal
-        # is not exempt from it. @0 is what the user types.
         assert "@0" in result.output
-        assert "****king" in result.output
+        assert "account: checking" in result.output
 
     def test_account_confirmation_tty_renders_ledger_overlap(
         self,
@@ -3547,7 +3541,7 @@ class TestImportFilesConfirmFlow:
         assert "ledger overlap: no comparable transactions" in result.output
         assert "0/0 matched" not in result.output
 
-    def test_the_tty_prompt_never_prints_the_institutions_account_number(
+    def test_the_tty_prompt_prints_the_institutions_account_number(
         self,
         mock_db: MagicMock,
         mocker: Any,
@@ -3591,10 +3585,8 @@ class TestImportFilesConfirmFlow:
 
         result = runner.invoke(app, ["files", str(ofx_file)])
 
-        assert acctid not in result.output
-        assert "****6789" in result.output
-        # The referent survives — masking the key would be pointless if it also
-        # removed the only thing the user can answer with.
+        # Local terminal output is unredacted; the referent is what is typed.
+        assert acctid in result.output
         assert "@0" in result.output
 
     def test_sign_convention_tty_shows_evidence_and_sign_recovery(
@@ -5529,10 +5521,7 @@ class TestImportConfirmCommand:
         data = payload["data"]
         assert data["status"] == "confirmation_required"
         assert data["reason"] == "account_confirmation"
-        # Masked for the same reason as the files-level twin above: one
-        # ACCOUNT_IDENTIFIER declaration covers every channel, and on OFX this
-        # field carries the institution's own account number.
-        assert data["account_proposals"][0]["source_account_key"] == "****king"
+        assert data["account_proposals"][0]["source_account_key"] == "wf-checking"
         assert any("--account-binding" in a for a in payload["actions"])
         # Mapping/accept hints gated out for account_confirmation.
         assert not any("--mapping" in a for a in payload["actions"])
@@ -5718,11 +5707,7 @@ class TestImportConfirmCommand:
         # what to bind. The --account-binding hint itself is a logger.info line
         # (real stderr, not captured here under the sys mock).
         assert "Account binding required" in result.output
-        # Masked for the same reason as the files-level twin: this echo shares
-        # _echo_account_proposals with it, and one ACCOUNT_IDENTIFIER
-        # declaration covers every channel — on OFX the key is the <ACCTID> the
-        # institution issued. The ref below is the typeable half.
-        assert "****king" in result.output
+        assert "wf-checking" in result.output
         assert "cand87654321" in result.output
         # The ref is what --account-binding's help tells the user to type, so
         # the gate that demands a binding has to be where they read it.

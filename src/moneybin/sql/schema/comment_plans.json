@@ -1496,6 +1496,72 @@
    }
   ]
  },
+ "sql/schema/app_account_name_reviews.sql": {
+  "sha256": "c662d2e75c7b0ad8d1e97611d2f24f50e9faa85fbac2f1b5e246b5644d42493e",
+  "plan": [
+   {
+    "schema_name": "app",
+    "table_name": "account_name_reviews",
+    "table_sql": "app.account_name_reviews",
+    "table_comment": "One row per account whose name MoneyBin had to make up or change, so the user can be\n   asked about it once. Never blocks the account. Written only through\n   AccountNameReviewsRepo. See docs/specs/account-names.md.",
+    "column_comments": [
+     [
+      "account_id",
+      "Canonical account whose name is in question"
+     ],
+     [
+      "opened_at",
+      "When MoneyBin wrote the name it is unsure of"
+     ],
+     [
+      "decided_at",
+      "When the question was settled; NULL while pending"
+     ],
+     [
+      "decided_by",
+      "Audit actor that settled it; NULL while pending"
+     ]
+    ]
+   }
+  ]
+ },
+ "sql/schema/app_account_names.sql": {
+  "sha256": "b4ec6a5ecb50a7fb7451cc25ba2bd79c20ef1ef212018f9daf7ba058ca0684c5",
+  "plan": [
+   {
+    "schema_name": "app",
+    "table_name": "account_names",
+    "table_sql": "app.account_names",
+    "table_comment": "Every name an account has had. The current row is the account's display_name; former\n   rows keep resolving to the same account and are never given to another one.\n   Written only through AccountNamesRepo, which computes the handle and keeps exactly one\n   current row per account (DuckDB has no partial unique index). See docs/specs/account-names.md.",
+    "column_comments": [
+     [
+      "handle",
+      "Typeable form of display_name, computed by account_handle(); unique across current and former names"
+     ],
+     [
+      "account_id",
+      "Canonical account the name belongs to; foreign key to core.dim_accounts.account_id"
+     ],
+     [
+      "display_name",
+      "The name as shown, 1-80 characters; free text once a person has set it"
+     ],
+     [
+      "is_current",
+      "TRUE for the one name the account shows now; FALSE for a former name"
+     ],
+     [
+      "created_at",
+      "When the account first took this name"
+     ],
+     [
+      "replaced_at",
+      "When the name stopped being current; NULL while current"
+     ]
+    ]
+   }
+  ]
+ },
  "sql/schema/app_account_settings.sql": {
   "sha256": "131009a20bf291a0e596ef7683d606336868b75d0bbbfba81ffb751539c561c9",
   "plan": [
@@ -1594,13 +1660,13 @@
   ]
  },
  "sql/schema/app_ai_consent_grants.sql": {
-  "sha256": "79b791a553de3878d05d732ee0ecfcdb2ca59abac9980c5e672137c6ca582619",
+  "sha256": "377ff2fd412370de0369fb4ab40d4a5cedba4ee3236b44a36711254cd9ca7e25",
   "plan": [
    {
     "schema_name": "app",
     "table_name": "ai_consent_grants",
     "table_sql": "app.ai_consent_grants",
-    "table_comment": "Consent ledger: one row per granted (feature_category, backend, recipient_kind) authorization for sending real financial data to an AI backend or, for ai_host rows, to the AI app that reads MoneyBin output. Persisted record + user control surface. smart-import-parsing is enforced: the PDF disclosure gate sends PDF content to an AI host only under an active ai_host grant (see pdf-disclosure-consent.md); every other category remains record-only (ledger-first, enforcement gate deferred, see privacy-and-ai-trust.md). All mutations route through ConsentRepo to emit paired app.audit_log rows per app-integrity-invariant.md. Revoked grants are retained (revoked_at set) for audit history.",
+    "table_comment": "Consent ledger: one row per granted (feature_category, backend, recipient_kind) authorization for sending real financial data to an AI backend or, for ai_host rows, to the AI app that reads MoneyBin output. Persisted record + user control surface. Two categories are enforced through active ai_host grants: smart-import-parsing for PDF content (see pdf-disclosure-consent.md) and mcp-data-sharing for Medium and High data sent to an AI app over a network (see remote-consent-gate.md); the others are record-only. All mutations route through ConsentRepo to emit paired app.audit_log rows per app-integrity-invariant.md. Revoked grants are retained (revoked_at set) for audit history.",
     "column_comments": [
      [
       "grant_id",
@@ -2245,7 +2311,7 @@
   ]
  },
  "sql/schema/app_import_log.sql": {
-  "sha256": "1cdc71c151dd8edeefbe2ff534b100396a134584e74f2c5a31a052cbe0d65f74",
+  "sha256": "59793985706b6b7d326ebef6c3afd8bbb9abd23eea019f2fa04da5d75c39458a",
   "plan": [
    {
     "schema_name": "app",

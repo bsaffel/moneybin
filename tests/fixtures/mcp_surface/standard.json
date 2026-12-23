@@ -1,5 +1,5 @@
 {
-  "sha256": "4be991803bdcb94349474a4b1c11a3c730ac85ae909662c2a2f569553166a4ed",
+  "sha256": "c1f6f9e2c964090db16b732e167511ff80819cbe62c28702e0a77485f7a18f20",
   "tool_count": 50,
   "tools": [
     {
@@ -1338,6 +1338,14 @@
                         "minLength": 1,
                         "type": "string"
                       },
+                      "keep_name": {
+                        "default": "survivor",
+                        "enum": [
+                          "survivor",
+                          "absorbed"
+                        ],
+                        "type": "string"
+                      },
                       "kind": {
                         "const": "account_link",
                         "type": "string"
@@ -1557,11 +1565,11 @@
         "title": "Identity Links Decide"
       },
       "description_bytes": 857,
-      "input_schema_bytes": 2438,
+      "input_schema_bytes": 2520,
       "name": "identity_links_decide",
       "other_bytes": 96,
       "output_schema_bytes": 0,
-      "total_bytes": 3530
+      "total_bytes": 3612
     },
     {
       "annotation_bytes": 91,
@@ -1577,7 +1585,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Atomically consume an unchanged preview and import its file, eliciting human approval before any sign inversion. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; bind a single account with account_name, or any number with account_bindings={ref: account_id or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name an account it mints.",
+        "description": "Atomically consume an unchanged preview and import its file. Sign changes require human approval. Omit both approval fields for a native prompt. Without form support, show approval_request to the person. Only on explicit approval repeat the same call with confirmation_token and the matching approved_sign_convention. Never decide for them. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; bind a single account with account_name, or any number with account_bindings={ref: account_id or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name an account it mints.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -1634,6 +1642,22 @@
               ],
               "default": null
             },
+            "approved_sign_convention": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "negative_is_expense",
+                    "negative_is_income",
+                    "split_debit_credit"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "bridge_response": {
               "anyOf": [
                 {
@@ -1673,12 +1697,12 @@
         "name": "import_confirm",
         "title": "Import Confirm"
       },
-      "description_bytes": 488,
-      "input_schema_bytes": 788,
+      "description_bytes": 716,
+      "input_schema_bytes": 949,
       "name": "import_confirm",
       "other_bytes": 82,
       "output_schema_bytes": 0,
-      "total_bytes": 1498
+      "total_bytes": 1887
     },
     {
       "annotation_bytes": 91,
@@ -3446,7 +3470,7 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "Execute a read-only SQL query against the database. Supports SELECT, WITH, DESCRIBE, SHOW (not PRAGMA or EXPLAIN). Reaches core, app, reports, raw, and prep; meta and seeds are refused. Each output column is classified via SQL lineage; CRITICAL columns (account/routing numbers) are ALWAYS masked (****<last4>). core/app/reports declare a class for every column. raw and prep declare 58 and scan every other text or integer value, masking only SSN and 8-or-more-digit shapes \u2014 a 4-to-7 digit account number passes through, and a DECIMAL or FLOAT is never scanned at all, so treat those two schemas as less protected, not equally protected. Amounts use the accounting convention (negative=expense, positive=income); currency is in summary.display_currency. Call sql_schema (or read resource moneybin://schema) for tables, columns, and example queries.",
+        "description": "Execute a read-only SQL query against the database. Supports SELECT, WITH, DESCRIBE, SHOW (not PRAGMA or EXPLAIN). Reaches core, app, reports, raw, and prep; meta and seeds are refused. Each output column is classified via SQL lineage; CRITICAL columns (account/routing numbers) are ALWAYS masked (****<last4>). core/app/reports declare a class for every column; raw and prep declare the account-identifier columns. Every other column is returned as stored, including raw.gsheet_* rows from a connected sheet. raw.pdf_* rows are refused until the person consents to share PDF content with this AI app; app.pdf_formats layout text reads ***** until then. Amounts use the accounting convention (negative=expense, positive=income); currency is in summary.display_currency. Call sql_schema (or read resource moneybin://schema) for tables, columns, and example queries.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -3463,12 +3487,12 @@
         "name": "sql_query",
         "title": "Sql Query"
       },
-      "description_bytes": 852,
+      "description_bytes": 864,
       "input_schema_bytes": 150,
       "name": "sql_query",
       "other_bytes": 72,
       "output_schema_bytes": 0,
-      "total_bytes": 1213
+      "total_bytes": 1222
     },
     {
       "annotation_bytes": 89,
@@ -5755,5 +5779,5 @@
       "total_bytes": 599
     }
   ],
-  "total_bytes": 70329
+  "total_bytes": 70809
 }

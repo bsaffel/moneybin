@@ -14,8 +14,12 @@ from typing import TYPE_CHECKING
 from moneybin.database import Database
 from moneybin.matching.assignment import connected_components
 from moneybin.matching.persistence import get_active_dedup_edges
-from moneybin.metrics.registry import TRANSFER_RETIREMENTS_TOTAL
-from moneybin.tables import MATCH_DECISIONS
+from moneybin.metrics.registry import (
+    PENDING_MATCHES_RETIRED_TOTAL,
+    TRANSFER_RETIREMENTS_TOTAL,
+)
+from moneybin.services.mutation_context import operation
+from moneybin.tables import MATCH_DECISIONS, PLAID_TRANSACTIONS
 
 if TYPE_CHECKING:
     from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
@@ -171,6 +175,67 @@ def retire_transfers_invalidated_by_dedup(
     return retired
 
 
+def retire_pending_matches_removed_by_plaid(
+    db: Database,
+    *,
+    decisions: MatchDecisionsRepo,
+    actor: str = "system",
+) -> int:
+    """Retire undecided matches naming a Plaid row that no longer exists.
+
+    Plaid removes a transaction outright, and also when a pending charge posts
+    under a new id. The match is retired rather than re-pointed at the posted
+    row: that row may differ in amount, date or description, so the next
+    matcher run scores it afresh and queues, merges or drops the pair on its
+    own evidence. A dead transfer proposal would otherwise also keep its live
+    side out of Tier 4 for good.
+
+    Reads ``raw``, not the prep view: a row missing from prep may only have lost
+    its account link, and a reverted file import can be loaded again under the
+    same ids. Neither is a removal, so those stay pending, outside the queue.
+
+    Runs in the caller's transaction. The caller owes
+    :func:`record_pending_retirements` once it commits.
+    """
+    removed = " OR ".join(
+        f"""(d.source_type_{side} = 'plaid' AND NOT EXISTS (
+            SELECT 1 FROM {PLAID_TRANSACTIONS.full_name} AS p
+            WHERE p.transaction_id = d.source_transaction_id_{side}
+        ))"""  # noqa: S608  # TableRef constant and literal side names
+        for side in ("a", "b")
+    )
+    rows = db.execute(
+        f"""
+        SELECT d.match_id FROM {MATCH_DECISIONS.full_name} AS d
+        WHERE d.match_status = 'pending' AND d.reversed_at IS NULL
+          AND ({removed})
+        ORDER BY d.match_id
+        """  # noqa: S608  # TableRef constant and the clause built above
+    ).fetchall()
+    with operation():
+        for (match_id,) in rows:
+            decisions.retire_pending(
+                match_id,
+                reason="Retired: Plaid removed a transaction this match names",
+                actor=actor,
+                in_outer_txn=True,
+            )
+    return len(rows)
+
+
+def record_pending_retirements(count: int) -> None:
+    """Log and count retirements once the transaction that wrote them commits."""
+    if not count:
+        return
+    logger.info(f"Retired {count} pending match(es) whose Plaid transaction is gone")
+    try:
+        PENDING_MATCHES_RETIRED_TOTAL.inc(count)
+    except Exception as exc:  # telemetry must not fail committed work
+        logger.warning(
+            f"Could not count {count} retired pending match(es): {type(exc).__name__}"
+        )
+
+
 def _count_retirements(count: int, *, cause: str) -> None:
     """Emit the retirement counter without letting it abort its caller.
 
@@ -191,8 +256,7 @@ def _count_retirements(count: int, *, cause: str) -> None:
         TRANSFER_RETIREMENTS_TOTAL.labels(cause=cause).inc(count)
     except Exception as exc:  # telemetry must not abort a committed reversal
         # Type, not message: a metrics-client or DuckDB failure can name the
-        # profile database, and SanitizedLogFormatter masks known PII patterns,
-        # not arbitrary paths. The type is what a reader acts on anyway.
+        # profile database. The type is what a reader acts on anyway.
         logger.warning(
             f"Could not count {count} transfer retirement(s) ({cause}): "
             f"{type(exc).__name__}"

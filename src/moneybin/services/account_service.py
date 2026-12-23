@@ -42,7 +42,6 @@ from moneybin.privacy.payloads.accounts import (
 from moneybin.services._validators import validate_currency_code
 from moneybin.services.account_resolution_types import (
     is_a_name,
-    is_reserved_account_name,
 )
 from moneybin.services.audit_service import AuditService
 from moneybin.services.profile_settings_service import ProfileSettingsService
@@ -367,7 +366,7 @@ class AccountNotFoundError(UserError):
         """Store the failed query and the (capped) candidate list."""
         shown = candidates[:_RESOLVE_STRICT_CANDIDATE_CAP]
         # Name the placeholder rather than the id for an account that has no
-        # name. This message reaches the durable CLI log, and in a profile
+        # name. This message reaches the AI host over MCP, and in a profile
         # not refreshed since staging began requiring a link, an unlinked account
         # still carries its source-native key as its id -- on OFX a real <ACCTID>. The listing this error's hint points at prints the id, which
         # is where a caller who needs one should get it.
@@ -474,6 +473,10 @@ class AccountService:
         # account_service → repo, still mid-init), a module-level import here fails
         # with "partially initialized module". budget_service can import its repo
         # at module level only because it is NOT re-exported by services/__init__.
+        from moneybin.repositories.account_name_reviews_repo import (
+            AccountNameReviewsRepo,
+        )
+        from moneybin.repositories.account_names_repo import AccountNamesRepo
         from moneybin.repositories.account_settings_repo import (
             AccountSettingsRepo,
         )
@@ -481,6 +484,8 @@ class AccountService:
         self._db = db
         self._audit = audit if audit is not None else AuditService(db)
         self._settings_repo = AccountSettingsRepo(db, audit=self._audit)
+        self._names = AccountNamesRepo(db, audit=self._audit)
+        self._name_reviews = AccountNameReviewsRepo(db, audit=self._audit)
 
     def _assert_account_exists(self, account_id: str) -> None:
         """Raise UserError if account_id is not in core.dim_accounts."""
@@ -518,7 +523,6 @@ class AccountService:
         ]
         fields = [
             "account_id",
-            "display_name",
             "official_name",
             "last_four",
             "account_subtype",
@@ -546,7 +550,7 @@ class AccountService:
         r = dict(zip(fields, row, strict=True))
         return AccountSettings(
             account_id=r["account_id"],
-            display_name=_stored_text(r["display_name"]),  # type: ignore[arg-type]
+            display_name=self._names.current_name(account_id),
             official_name=_stored_text(r["official_name"]),  # type: ignore[arg-type]
             last_four=r["last_four"],  # type: ignore[arg-type]
             account_subtype=_stored_text(r["account_subtype"]),  # type: ignore[arg-type]
@@ -823,23 +827,22 @@ class AccountService:
 
     def _load_or_default(self, account_id: str) -> AccountSettings:
         """Load existing settings or construct a default for the given account."""
-        return self._load_settings(account_id) or AccountSettings(account_id=account_id)
+        return self._load_settings(account_id) or AccountSettings(
+            account_id=account_id, display_name=self._names.current_name(account_id)
+        )
 
     def rename(
         self, account_id: str, display_name: str, *, actor: str = "system"
     ) -> AccountSettings:
-        """Set or clear display_name. Empty string clears the override.
+        """Give the account a new current name.
 
         Deprecated: prefer ``settings_update(display_name=...)``. Kept as a
         thin delegate for internal callers that haven't migrated; ``actor``
         defaults to ``"system"`` (the programmatic-caller convention from
         ``MatchApplier.add_merchant``) since no surface drives this path.
         """
-        # Empty-string-clears semantics live in this delegate; settings_update
-        # uses the CLEAR sentinel for nullable text fields.
-        new_value: str | object = display_name if display_name else CLEAR
         settings, _ = self.settings_update(
-            account_id, display_name=new_value, actor=actor
+            account_id, display_name=display_name, actor=actor
         )
         return settings
 
@@ -885,7 +888,7 @@ class AccountService:
         holder_category: str | None | object = None,
         currency_code: str | None | object = None,
         credit_limit: Decimal | None | object = None,
-        display_name: str | None | object = None,
+        display_name: str | None = None,
         default_cost_basis_method: str | None | object = None,
         investment_source_type: str | None | object = None,
         verify_source_choice: Callable[[SourceChoicePreview], None] | None = None,
@@ -898,6 +901,10 @@ class AccountService:
         for nullable text fields), any other value writes that value. Returns
         the updated settings and a list of soft-validation warnings (empty if
         all values are canonical).
+
+        ``display_name`` renames the account. The old name keeps finding it, and
+        there is no clearing one: an account always has a name. Repeating the
+        current name keeps it, which settles an open question about it.
 
         ``archived`` and ``include_in_net_worth`` are independent fields —
         archiving no longer forces ``include_in_net_worth=False``. Instead,
@@ -968,7 +975,6 @@ class AccountService:
         _resolve("holder_category", holder_category)
         _resolve("currency_code", currency_code)
         _resolve("credit_limit", credit_limit)
-        _resolve("display_name", display_name)
         _resolve("default_cost_basis_method", default_cost_basis_method)
         _resolve("investment_source_type", investment_source_type)
         # Non-null booleans: pass-through when set, no CLEAR semantics.
@@ -1056,7 +1062,7 @@ class AccountService:
                 ).fetchone()[0]  # type: ignore[index]  # NOW() always returns a row
 
         # The materialized ledgers fold these change times instead of the row's
-        # updated_at, which a rename also advances. Repeating the current value
+        # updated_at, which any setting advances. Repeating the current value
         # is a no-op for the field, so it neither stamps nor restates.
         for field_name, stamp in _LEDGER_CHANGE_STAMPS:
             if field_name not in diff:
@@ -1070,25 +1076,20 @@ class AccountService:
                     self._db.execute("SELECT NOW()::TIMESTAMPTZ").fetchone(),
                 )[0]
 
-        # Reserved vocabulary: core shows this exact label for an account it
-        # could not name, and `is_a_name` reads it that way everywhere. Taking
-        # it as a user's name would drop that account out of fuzzy resolution,
-        # `resolve_strict` and merge-name matching with nothing said. The fold
-        # this rejects on lives in `is_reserved_account_name`, shared with the
-        # import metadata path and `system doctor`.
-        if is_reserved_account_name(diff.get("display_name")):
-            raise UserError(
-                f"{UNNAMED_ACCOUNT_LABEL!r} is reserved: MoneyBin shows it for "
-                "an account it could not name, so it cannot also be one.",
-                code=error_codes.MUTATION_INVALID_INPUT,
-                hint="Pick a different display name.",
-            )
+        # Refused before the transaction, so a bad name leaves every other field
+        # as it was.
+        if display_name is not None:
+            display_name = self._names.validate(display_name, account_id=account_id)
+        naming = display_name is not None and (
+            display_name != current.display_name
+            or self._name_reviews.status(account_id) == "pending"
+        )
 
         # No fields to change → no write. Under Invariant 10 a repo call would
         # bump updated_at and emit an `account_settings.set` audit row for a
         # mutation that changed nothing — misleading forensic evidence. Return
         # the current state untouched (warnings are empty when diff is empty).
-        if not diff:
+        if not diff and not naming:
             return current, warnings
 
         target = dataclasses.replace(current, **cast(dict[str, Any], diff))
@@ -1111,45 +1112,59 @@ class AccountService:
                         )
                 if verify_source_choice is not None:
                     verify_source_choice(preview)
-            self._settings_repo.set(
-                account_id=target.account_id,
-                display_name=target.display_name,
-                official_name=target.official_name,
-                last_four=target.last_four,
-                account_subtype=target.account_subtype,
-                account_type=target.account_type,
-                holder_category=target.holder_category,
-                currency_code=target.currency_code,
-                credit_limit=target.credit_limit,
-                archived=target.archived,
-                archived_at=target.archived_at,
-                include_in_net_worth=target.include_in_net_worth,
-                default_cost_basis_method=target.default_cost_basis_method,
-                investment_source_type=target.investment_source_type,
-                investment_source_type_changed_at=target.investment_source_type_changed_at,
-                archived_changed_at=target.archived_changed_at,
-                account_type_changed_at=target.account_type_changed_at,
-                account_subtype_changed_at=target.account_subtype_changed_at,
-                currency_code_changed_at=target.currency_code_changed_at,
-                default_cost_basis_method_changed_at=(
-                    target.default_cost_basis_method_changed_at
-                ),
-                in_outer_txn=True,
-                actor=actor,
-                context=(
-                    {INCLUDE_DECISION_MARKER: True}
-                    if include_in_net_worth is not None
-                    else None
-                ),
-            )
+            if diff:
+                self._settings_repo.set(
+                    account_id=target.account_id,
+                    official_name=target.official_name,
+                    last_four=target.last_four,
+                    account_subtype=target.account_subtype,
+                    account_type=target.account_type,
+                    holder_category=target.holder_category,
+                    currency_code=target.currency_code,
+                    credit_limit=target.credit_limit,
+                    archived=target.archived,
+                    archived_at=target.archived_at,
+                    include_in_net_worth=target.include_in_net_worth,
+                    default_cost_basis_method=target.default_cost_basis_method,
+                    investment_source_type=target.investment_source_type,
+                    investment_source_type_changed_at=target.investment_source_type_changed_at,
+                    archived_changed_at=target.archived_changed_at,
+                    account_type_changed_at=target.account_type_changed_at,
+                    account_subtype_changed_at=target.account_subtype_changed_at,
+                    currency_code_changed_at=target.currency_code_changed_at,
+                    default_cost_basis_method_changed_at=(
+                        target.default_cost_basis_method_changed_at
+                    ),
+                    in_outer_txn=True,
+                    actor=actor,
+                    context=(
+                        {INCLUDE_DECISION_MARKER: True}
+                        if include_in_net_worth is not None
+                        else None
+                    ),
+                )
+            if naming and display_name is not None:
+                self._names.rename(
+                    account_id, display_name, actor=actor, in_outer_txn=True
+                )
+                self._name_reviews.close(
+                    account_id,
+                    status="kept"
+                    if display_name == current.display_name
+                    else "renamed",
+                    actor=actor,
+                    in_outer_txn=True,
+                )
             self._db.commit()
         except BaseException:
             self._db.rollback()
             raise
-        logger.info(
-            f"Updated settings for account {account_id}: fields={sorted(diff.keys())}"
-        )
-        # A display-only edit (a rename, a last four) is read by the
+        # No account id: a legacy one can be the bank's own account number.
+        fields = sorted([*diff, *(["display_name"] if naming else [])])
+        logger.info(f"Updated account settings: fields={fields}")
+        if naming:
+            self._name_reviews.refresh_pending_gauge()
+        # A display-only edit (a last four) is read by the
         # core.dim_accounts view alone and needs no rebuild.
         if restating_columns(ACCOUNT_SETTINGS, diff):
             from moneybin.services.restate import restate_after_write

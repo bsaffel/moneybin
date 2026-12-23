@@ -14,7 +14,7 @@ The same real-world account routinely shows up in MoneyBin under more than one s
 
 Consumers (CLI, MCP, `reports.*` views, ad-hoc SQL) need a single canonical join key so queries like "show me everything for my Chase checking" do not have to enumerate cases. That key is `account_id`, and it is the foreign key on every fact table (`fct_transactions`, `fct_balances`, `fct_balances_daily`) and every app-state table (`account_settings`, `balance_assertions`, `transaction_notes`, ...).
 
-`display_name` is the user-editable label on `app.account_settings`, resolved into `core.dim_accounts.display_name` for presentation. **It is never a join key** — it is user-mutable, not unique by construction, and falls back to a derived string. Every join uses `account_id`.
+`display_name` is the account's one name, such as `Joint Checking`, and `handle` is its typeable form, `joint-checking`. Both are unique across accounts, and neither carries account digits unless a person typed them in. **Neither is a join key**, because a person can rename the account. Every join uses `account_id`. See [Names and handles](#names-and-handles).
 
 ## At a glance
 
@@ -58,7 +58,7 @@ The truncated-UUID4 strategy from `.claude/rules/identifiers.md` applies to *oth
 
 Notes:
 
-- **OFX values are PII-shaped, not opaque.** `<ACCTID>` is commonly the real bank account number. The `SanitizedLogFormatter` (`src/moneybin/log_sanitizer.py`) masks unbroken runs of 8 or more digits in log records as a runtime safety net, but the stored value is the raw upstream value. Never use it as a display string.
+- **OFX values are PII-shaped, not opaque.** `<ACCTID>` is commonly the real bank account number. The stored value is the raw upstream value. Never use it as a display string or log it.
 - **Plaid values change on re-link.** When a user reconnects an institution, Plaid issues a new `account_id`; see [Identifier stability](#identifier-stability).
 - **Tabular slugs are user-controlled.** `--account-name` is passed through to the loader as-is. Conventional usage is a lowercase-with-hyphens slug (`chase-checking`); see the data-import guide for per-format specifics.
 - **`account_id` is never empty in `core.dim_accounts`** — it is the table's grain. Empty/whitespace-only values would fail upstream loader validation before reaching the core layer; `assert_account_exists()` rejects any value that is not present.
@@ -82,7 +82,7 @@ Recommended consumer pattern for the confidence value the service returns:
 
 These are recommendations for *consumers*, not enforced by the service. Agent loops should typically request `limit=3` or more and pick from the candidates rather than auto-accepting the highest score.
 
-Last-four-digit matching is not in the resolver today even though `last_four` exists on `dim_accounts`. Queries like `"...4521"` match only through whatever ratio they earn against `display_name`, which by default embeds the last four (`institution_name + account_type + …<last4>`).
+Last-four-digit matching is not in the resolver today even though `last_four` exists on `dim_accounts`. Queries like `"...4521"` match only through whatever ratio they earn against `display_name`, which carries no last four.
 
 The result envelope (`AccountResolution.to_dict()`) is intentionally narrow — `account_id`, `display_name`, `account_subtype`, `institution_name`, and `confidence` rounded to three decimals. PII-adjacent fields (`last_four`, `credit_limit`, `routing_number`) are not returned here; callers that need them follow up with `accounts(view="detail", reference=account_id)`.
 
@@ -115,9 +115,18 @@ Same real-world account, loaded twice:
 
 ## Account-settings overlay
 
-User-controlled fields (`display_name`, `archived`, `include_in_net_worth`, `last_four`, `account_subtype`, `holder_category`, `currency_code`, `credit_limit`, `official_name`) live in `app.account_settings`, keyed by `account_id`. `core.dim_accounts` `LEFT JOIN`s this table at refresh time so consumers see one resolved view. No consumer joins `app.account_settings` directly — the dim is the single source of truth. See [`docs/reference/data-model.md`](../reference/data-model.md#coredim_accounts) for the column list.
+User-controlled fields (`archived`, `include_in_net_worth`, `last_four`, `account_subtype`, `holder_category`, `currency_code`, `credit_limit`, `official_name`) live in `app.account_settings`, keyed by `account_id`. `core.dim_accounts` `LEFT JOIN`s this table at refresh time so consumers see one resolved view. No consumer joins `app.account_settings` directly — the dim is the single source of truth. See [`docs/reference/data-model.md`](../reference/data-model.md#coredim_accounts) for the column list.
 
-`display_name` resolution falls back in order: user override → derived default (`institution_name + ' ' + account_subtype + ' …' + last_four`) → progressively shorter combinations of institution, subtype and last four → the literal `Unnamed account`. The last four comes from `app.account_settings.last_four` or the per-source derivation, never from the `account_id`, and the terminal is the literal rather than the id: for an account with no accepted link the id is the institution's own account number. Renaming an account through `moneybin accounts set --display-name "..."` only writes to `app.account_settings`; `account_id` does not change.
+## Names and handles
+
+Every account has exactly one current name, stored in `app.account_names` when the account is created. It is the name given at the import confirmation, else the source's own label, else a suggestion built from institution and subtype (`Northbank Checking`). A name MoneyBin writes drops anything that holds four or more digits, even split by a hyphen or letters, and takes a number when the name is taken (`Northbank Checking 2`).
+
+- **The name changes only when a person changes it**, with `moneybin accounts set <account_id> --display-name "..."` or `accounts_set`. A later import, sync or card reissue leaves it alone. It can be changed but not cleared.
+- **The handle is computed from the name.** `Joint Checking`, `joint  checking` and `Joint-Checking` have one handle, so they count as one name.
+- **A former name stays with its account.** Another account cannot take it, and renaming back to it makes it current again.
+- **A merge keeps both accounts' names.** The surviving account's name stays current unless you pick the other with `--keep-name absorbed`.
+
+`last_four` is a separate column on `core.dim_accounts` and is never part of a name.
 
 ## Identifier stability
 
@@ -129,7 +138,7 @@ Stability guarantees depend on the source's own behavior:
 - **Plaid steady state** — Plaid's documented contract is that `account_id` is stable for the life of an Item. As long as the Item is not deleted and re-linked, repeated syncs preserve `account_id`.
 - **Plaid re-link** — when a user re-links the same institution (Item revoked then reconnected, or institution-side account number change), Plaid issues a new `account_id`. MoneyBin loads it as a new row. There is **no auto-merge with the prior `account_id`** (verified — no merge code path exists in `src/moneybin/loaders/plaid_loader.py` or `src/moneybin/sqlmesh/models/core/dim_accounts.sql`). Prior settings, assertions, and curation stay on the old `account_id`.
 - **OFX `<ACCTID>` change** — same outcome: new `account_id`, new `core` row, prior state stranded.
-- **Display rename** — `account_id` is immutable across renames. Only `app.account_settings.display_name` changes.
+- **Display rename** — `account_id` is immutable across renames. Only `app.account_names` changes.
 
 `account_id` cannot change in place because every fact and app-state table holds it as a foreign key. Renaming would require coordinated updates across every dependent row plus persisted match decisions and audit-log entries — which is why merge is its own deferred spec, not a one-line settings update.
 
@@ -171,9 +180,9 @@ uses for superseded FITIDs, and both are their own piece of work.
 
 ## Common pitfalls
 
-- **Do not use `display_name` as a join key.** It is user-mutable, not unique by construction, and falls back to a derived string. Always join on `account_id`.
+- **Do not use `display_name` as a join key.** It is unique, but a person can change it. Always join on `account_id`.
 - **Do not aggregate by `(account_id, source_type)` if you want one row per real-world account.** The dedup in `core.dim_accounts` already collapses on `account_id`, but if your query targets `prep.stg_*` or unions raw layers directly you will see one row per source.
-- **Do not assume `account_id` is opaque for log or display purposes.** OFX-sourced values are often the raw bank account number. Use `display_name` in human-facing surfaces. The `SanitizedLogFormatter` is a safety net, not a license to log `account_id` freely.
+- **Do not assume `account_id` is opaque for log or display purposes.** OFX-sourced values are often the raw bank account number. Use `display_name` in human-facing surfaces. Nothing masks a log line after it is written.
 - **Do not assume `account_id` survives a Plaid re-link.** It usually does not. If a user reports "all my Chase data disappeared after reconnecting," check `core.dim_accounts` for a second row with a different `account_id`.
 - **Do not rely on `accounts(view="resolve", ...)` for high-precision matching.** Confidence is a single `difflib` ratio against three free-text fields. Disambiguate with the user when confidence is close.
 - **Watch timezones on `extracted_at` / `loaded_at`.** Both are stored UTC. If you reconcile monthly against another system that reports in a local timezone, convert at the report boundary, not on the join.

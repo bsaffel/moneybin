@@ -777,8 +777,8 @@ class ImportPdfFormatDetail:
     times_used: Annotated[int, DataClass.AGGREGATE]
     last_used_at: Annotated[str | None, DataClass.TIMESTAMP_OBSERVABILITY]
     source: Annotated[str | None, DataClass.TXN_TYPE]
-    # Anchors are verbatim statement lines and can carry an account number.
-    extraction_recipe: Annotated[dict[str, Any] | None, DataClass.COMPOSITE_IDENTIFIER]
+    # Anchors are verbatim statement lines.
+    extraction_recipe: Annotated[dict[str, Any] | None, DataClass.PDF_STATEMENT_TEXT]
     type: Annotated[Literal["pdf"], DataClass.TXN_TYPE] = "pdf"
 
 
@@ -806,6 +806,28 @@ class ImportInboxProcessedEntry(TypedDict, total=False):
     sign_correction_suggested: Annotated[bool, DataClass.TXN_TYPE]
     sign_override_replayed: Annotated[bool, DataClass.TXN_TYPE]
     accounts_created: list[ImportCreatedAccount]
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    row_count: Annotated[int, DataClass.AGGREGATE]
+    row_kind: Annotated[str, DataClass.TXN_TYPE]
+
+
+class ImportInboxFailedEntry(TypedDict, total=False):
+    """One file the inbox drain could not import; keys are omitted, never null."""
+
+    filename: Annotated[str, DataClass.RECORD_ID]
+    error_code: Annotated[str, DataClass.TXN_TYPE]
+    stage: Annotated[str, DataClass.TXN_TYPE]
+    error_class: Annotated[str, DataClass.TXN_TYPE]
+    message: Annotated[str, DataClass.DESCRIPTION]
+    suggestion: Annotated[str, DataClass.DESCRIPTION]
+    route_reason: Annotated[str, DataClass.TXN_TYPE]
+    moved_to: Annotated[str, DataClass.RECORD_ID]
+    sidecar: Annotated[str, DataClass.RECORD_ID]
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    row_count: Annotated[int, DataClass.AGGREGATE]
+    row_kind: Annotated[str, DataClass.TXN_TYPE]
+    # A balances-only file mints accounts without importing a transaction.
+    accounts_created: list[ImportCreatedAccount]
 
 
 class ImportInboxPendingEntry(TypedDict, total=False):
@@ -831,6 +853,9 @@ class ImportInboxPendingEntry(TypedDict, total=False):
     moved_to: Annotated[str, DataClass.RECORD_ID]
     sidecar: Annotated[str, DataClass.RECORD_ID]
     account_proposals: list[ImportConfirmationAccountProposal]
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    row_count: Annotated[int, DataClass.AGGREGATE]
+    row_kind: Annotated[str, DataClass.TXN_TYPE]
     # Present only for reason='header_position_ambiguous'; already allowlisted
     # (disputed_row_fields) where the entry is built, same as
     # ImportConfirmationPayload's field of the same name. This is the live
@@ -850,8 +875,8 @@ class ImportInboxSyncPayload:
 
     ``skipped`` and ``ignored`` are opaque per-file metadata dicts with no PII
     fields; annotated as AGGREGATE (LOW).
-    ``failed`` may contain error strings (DESCRIPTION, MEDIUM) — pushed by
-    the service layer and user-visible in the tool's action hints.
+    ``failed`` carries error strings and any accounts a balances-only file
+    minted, so it is typed per-entry; see ``ImportInboxFailedEntry``.
     ``processed`` names the accounts a drain minted, so it is typed per-entry
     rather than opaque; see ``ImportInboxProcessedEntry``.
     ``pending`` carries the account-confirmation gate's proposals, so it is
@@ -860,7 +885,7 @@ class ImportInboxSyncPayload:
     """
 
     processed: list[ImportInboxProcessedEntry]
-    failed: Annotated[list[dict[str, object]], DataClass.DESCRIPTION]
+    failed: list[ImportInboxFailedEntry]
     pending: list[ImportInboxPendingEntry]
     skipped: Annotated[list[dict[str, object]], DataClass.AGGREGATE]
     ignored: Annotated[list[dict[str, object]], DataClass.AGGREGATE]

@@ -255,7 +255,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |   [--display-name NAME] [--include/--exclude] [--archive/--unarchive]
 |   |   [--clear-official-name] [--clear-last-four] [--clear-subtype]
 |   |   [--clear-holder-category] [--clear-currency] [--clear-credit-limit]
-|   |   [--clear-display-name] [--yes]
+|   |   [--yes]
 |   +-- resolve <query> [--limit N] -- Fuzzy resolve free-text reference to ranked candidates
 |   +-- balance                    -- Per-account balance workflow (reports-net-worth.md)
 |   |   +-- show [--account ID] [--as-of DATE]
@@ -269,9 +269,11 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |       |         List provisional accounts + candidate merge proposals; each group states
 |       |         how many transactions the merge would move, and each candidate shows
 |       |         decision_id, candidate_account_id, display name, ledger overlap, signal.
-|       +-- set <decision_id> --into <account_id> | --standalone [--yes]
+|       +-- set <decision_id> --into <account_id> | --standalone
+|       |         [--keep-name survivor|absorbed] [--yes]
 |       |         Merge the provisional into the candidate (--into) or keep as standalone
 |       |         (--standalone). The two flags are mutually exclusive; omitting both exits 2.
+|       |         --keep-name picks which account's name stays current (default survivor).
 |       |         A merge prints what it moves and asks before committing; --yes answers
 |       |         in advance. Standalone is never gated.
 |       +-- history [--limit N] [--output json] [--quiet]
@@ -572,8 +574,9 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- redact                     -- Test the project redaction pipeline on a value
 |   +-- grant <category>           -- Grant consent for an AI feature category
 |   |     [--backend NAME]           Override the configured backend for this grant
-|   |     [--recipient HOST]         Grant smart-import-parsing to an AI host (claude-ai,
-|   |                                 claude-code, cursor); exclusive with --backend;
+|   |     [--recipient HOST]         Grant smart-import-parsing, or mcp-data-sharing over a
+|   |                                 network, to an AI host (claude-ai, claude-code,
+|   |                                 cursor); exclusive with --backend;
 |   |                                 interactive only, refused inside an identified agent shell
 |   |     [--mode persistent|one-time]  Consent duration (default: persistent)
 |   |     [--output json]
@@ -658,7 +661,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 +-- sql                            -- Privacy-safe ad-hoc SQL (CLI↔MCP parity: sql_query)
 |   +-- query <sql>                -- Read-only SQL over core/app/reports/raw/prep;
 |         [--output text|json]        CRITICAL columns masked via sqlglot lineage
-|                                     (****<last4>); raw/prep ride a value-shape net.
+|                                     (****<last4>); raw/prep declare few columns.
 |         [--json-fields a,b]         The privacy-safe counterpart to `db query`.
 |
 +-- db

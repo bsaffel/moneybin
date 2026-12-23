@@ -1,7 +1,7 @@
 # Sync — Overview
 
-> Last updated: 2026-10-30 — reconcile Phase 2 scheduling implementation with ADR-017 custody and recovery principles
-> Status: In-progress — umbrella doc for the sync initiative. Phase 1 shipped in [`sync-plaid.md`](sync-plaid.md) (PR #151 added the post-pull refresh umbrella; PR #160 made `MONEYBIN_PROFILE` honored from non-CLI SQLMesh entry points). Phase 2 desktop-session scheduling is implemented in this PR, with native lifecycle acceptance pending (MB-291). ADR-017 governs encryption custody and recovery; older encryption sketches are historical, not selected contracts.
+> Last updated: 2026-12-22 — reconcile Phase 2 scheduling implementation with ADR-017 and the in-progress [Client-owned sync encryption](sync-client-encryption.md) delivery protocol
+> Status: In-progress — umbrella doc for the sync initiative. Phase 1 shipped in [`sync-plaid.md`](sync-plaid.md) (PR #151 added the post-pull refresh umbrella; PR #160 made `MONEYBIN_PROFILE` honored from non-CLI SQLMesh entry points). Phase 2 desktop-session scheduling is implemented in this PR, with native lifecycle acceptance pending (MB-291). Phases 3-4 require protocol design under ADR-017. All older encryption mechanism sketches in this document are historical, not selected contracts.
 > Companions: [`privacy-and-ai-trust.md`](privacy-and-ai-trust.md) (AI data flow governance, consent model), [`matching-overview.md`](matching-overview.md) (peer initiative, dedup of synced data), [`moneybin-mcp.md`](moneybin-mcp.md) (MCP tool conventions), `CLAUDE.md` "Architecture: Data Layers"
 > Server contract: the moneybin-sync HTTP API is the authoritative integration surface. Endpoint shapes are restated inline where this spec depends on them; cross-repo paths intentionally omitted to keep this doc self-contained.
 > Replaces: `plaid-integration.md` (removed in #28) and `sync-client-integration.md` (moved to `archived/`)

@@ -74,8 +74,8 @@ class TestCSVImportPipeline:
             "import",
             "files",
             str(fixture),
-            "--account-id",
-            "e2e-test-acct",
+            "--account-name",
+            "Csv Pipeline",
             "--no-refresh",
             "--confirm",
             env=env,
@@ -449,8 +449,8 @@ class TestCategorizationPipeline:
             "import",
             "files",
             str(fixture),
-            "--account-id",
-            "e2e-cat-acct",
+            "--account-name",
+            "Categorize Pipeline",
             "--no-refresh",
             "--confirm",
             env=env,
@@ -515,15 +515,9 @@ class TestSingleAccountConfirmPipeline:
         assert len(proposals) >= 1, (
             f"Expected at least one account proposal, got {proposals!r}"
         )
-        # The gate reports the source key masked ("****" + last 4, from
-        # _mask_account_identifier): the confirmation payload is one declaration
-        # across every channel, and on OFX that key is the <ACCTID> the
-        # institution issued. It is deliberately not typeable, so proposal_ref is
-        # the referent a caller echoes back.
-        source_key = proposals[0]["source_account_key"]
-        assert source_key.startswith("****"), (
-            f"source_account_key must reach the caller masked, got {source_key!r}"
-        )
+        # Local CLI JSON is unredacted; proposal_ref is the referent a caller
+        # echoes back.
+        assert proposals[0]["source_account_key"]
         ref = proposals[0]["proposal_ref"]
         assert ref == "@0", f"the first proposal's ref must be @0, got {ref!r}"
         assert any("moneybin import confirm" in action for action in payload["actions"])
@@ -590,15 +584,12 @@ class TestAutoRulePipeline:
             "import",
             "files",
             str(fixture),
-            "--account-id",
-            "wf-autorule-acct-a",
-            # The two imports share one fixture but stand for two different
-            # accounts, so each must state its own account name: the native key
-            # is derived from the file, and a pin no longer replaces it. Without
-            # distinct names both imports derive the same key and the second is
-            # correctly refused as a contradicted binding.
             "--account-name",
             "Autorule A",
+            # The two imports share one fixture but stand for two different
+            # accounts, so each states its own account name: the native key is
+            # derived from it. Without distinct names both imports derive the
+            # same key and file under one account.
             "--no-refresh",
             "--confirm",
             env=env,
@@ -616,7 +607,7 @@ class TestAutoRulePipeline:
             "db",
             "query",
             "SELECT transaction_id FROM core.fct_transactions "
-            "WHERE description ILIKE '%COFFEE SHOP%' AND account_id = 'wf-autorule-acct-a' "
+            "WHERE description ILIKE '%COFFEE SHOP%' "
             "LIMIT 1",
             "--output",
             "csv",
@@ -664,10 +655,11 @@ class TestAutoRulePipeline:
             "import",
             "files",
             str(fixture),
-            "--account-id",
-            "wf-autorule-acct-b",
             "--account-name",
             "Autorule B",
+            # Looks like account A (same file, similar name), so say it is not.
+            "--account-binding",
+            "@0=new",
             "--no-refresh",
             "--confirm",
             env=env,

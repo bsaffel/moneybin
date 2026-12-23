@@ -27,6 +27,15 @@
     decided_at: TIMESTAMPTZ
     reversed_at: TIMESTAMPTZ
     reversed_by: TEXT
+- name: '"moneybin"."app"."account_names"'
+  columns:
+    handle: TEXT
+    account_id: TEXT
+    display_name: TEXT
+    is_current: BOOLEAN
+    created_at: TIMESTAMPTZ
+    replaced_at: TIMESTAMPTZ
+    updated_at: TIMESTAMPTZ
 - name: '"moneybin"."app"."account_settings"'
   columns:
     account_id: TEXT

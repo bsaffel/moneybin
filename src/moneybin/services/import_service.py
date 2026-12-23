@@ -9,10 +9,9 @@ import dataclasses
 import hashlib
 import json
 import logging
-import re
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -33,12 +32,10 @@ from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError, classify_user_error, exception_origin
 from moneybin.extractors.account_identity import (
-    UNNAMED_ACCOUNT_LABEL,
     AccountNameFacts,
     IncomingTransaction,
     SourceAccount,
-    derived_last_four,
-    mask_embedded_account_number,
+    account_handle,
 )
 from moneybin.extractors.confidence import Confidence
 from moneybin.extractors.institution_resolution import resolve_institution_tabular
@@ -82,10 +79,15 @@ from moneybin.metrics.registry import (
 )
 from moneybin.orchestration.refresh import refresh as _refresh
 from moneybin.orchestration.refresh import step_outcome as _step_outcome
+from moneybin.repositories.account_names_repo import (
+    AccountNamesRepo,
+    check_account_name,
+)
 from moneybin.repositories.import_log_repo import (
     REVERT_TABLES,
     ImportHistoryPage,
     ImportLogRepo,
+    ImportOutcome,
 )
 from moneybin.repositories.imports_repo import ImportsRepo
 from moneybin.repositories.pdf_formats_repo import PdfFormatsRepo
@@ -93,7 +95,6 @@ from moneybin.services._validators import validate_slug
 from moneybin.services.account_resolution_types import (
     AccountProposalDict,
     ResolvedAccount,
-    is_reserved_account_name,
 )
 from moneybin.services.account_resolver import AccountResolver
 from moneybin.services.audit_service import AuditService
@@ -174,123 +175,58 @@ class CreatedAccount:
     display_name: str
 
 
-#: What ``mask_embedded_account_number`` leaves behind, so a residue can be
-#: examined without counting the mask's own digits as surviving ones.
-_MASK_TOKEN = re.compile(r"\*{4}\d{4}")
-
-
 def authored_label_parts(label: str) -> tuple[str, str, str | None]:
     """Return ``(display_label, clean_name, last_four)`` for an authored label.
 
-    Masks *before* parsing, which is the whole point of the helper. Lifting the
-    last-four token out first leaves a truncated number whose new tail is not
-    the account's: "Checking 1234 5678 9012 3456" loses 3456, and masking what
-    remains states "****9012" -- the middle of the number, in the position
-    every other surface fills with the last four. It also blocks the real one,
-    since a label already carrying four digits takes no append. Masking first
-    collapses the run to its true tail for the parser to lift.
-
-    Every authored-label site goes through here so the ordering cannot drift
-    back apart: one path derives the key, one takes --account-name, one reads
-    a tabular file's Account column, one reads a connected Google Sheet's, and
+    Every authored-label site goes through here so the parse cannot drift
+    apart: one path derives the key, one takes --account-name, one reads a
+    tabular file's Account column, one reads a connected Google Sheet's, and
     all four feed the same two consumers. Public for that last caller — the
     gsheet transactions adapter imports it rather than re-deriving a label,
     which is what keeps one account exported through both channels named once.
 
-    Refuses the remainder when the mask fired and a digit survived outside it,
-    because that digit says the remainder is still the identifier. A formatted
-    account number puts a *word* between its digit groups -- a bank code is
-    letters -- so "CC00 BANK 1234 5678 9012" masks only from the first group
-    onward and leaves "CC00 BANK". Nothing downstream can tell that from a name:
-    it carries letters, which is exactly the test `dim_accounts` uses to decide
-    a label names the account, so it became the account's name with the last
-    four appended. Widening the mask across the word is the other repair and it
-    is the wrong one -- the word boundary is what keeps "Checking 1234 Savings
-    5678" and "Retirement Plan 2024 Rewards" intact, and no rule can tell a bank
-    code from a real word. Collapsing to the mask is also what the same number
-    unspaced already did, so the two spellings stop disclosing to different
-    depths.
-
-    Refuses it again when the mask fired more than once, because a label naming
-    two identifiers discloses both of their tails and no digit has to survive
-    outside a token for that to happen: "Primary 123456789 Secondary 987654321
-    account" masks to two clean tokens and ends in an ordinary word, so the
-    residue test above finds nothing wrong with eight digits drawn from two
-    distinct numbers. Both halves ask the one question -- is what is left still
-    an identifier -- and a label that had to mask two of them is not a name
-    under either.
+    The label is free text and is not masked; only the last-four token the
+    parser recognizes is lifted out of the name.
     """
-    masked = mask_embedded_account_number(label)
-    if masked != label:
-        tokens = _MASK_TOKEN.findall(masked)
-        if len(tokens) > 1 or any(ch.isdigit() for ch in _MASK_TOKEN.sub(" ", masked)):
-            masked = tokens[-1]
-    clean_name, last_four = parse_account_label(masked)
-    return (mask_embedded_account_number(clean_name), clean_name, last_four)
+    clean_name, last_four = parse_account_label(label)
+    return (clean_name, clean_name, last_four)
 
 
-def _mask_caller_keys(keys: Iterable[str]) -> str:
-    """Render caller-supplied binding/metadata keys for a refusal message.
+def _quote_caller_keys(keys: Iterable[str]) -> str:
+    """Render caller-supplied binding/metadata keys for a refusal hint."""
+    return ", ".join(repr(key) for key in sorted(keys))
 
-    A refusal quoting the caller's own key reads as safe — they typed it — but
-    the CLI writes these through ``logger.error``, and a log file is exactly the
-    "artifact that outlives the session" ``.claude/rules/security.md`` names as a
-    boundary. On OFX a key is the institution's ``<ACCTID>``, and the log
-    sanitizer masks recognized shapes, not every issuer's numbering.
 
-    Masked rather than omitted: the caller still has to learn *which* of their
-    keys was wrong, and the valid-ref list alone cannot tell that to someone who
-    bound by source key. Same mask as the mint report, so a key and the label
-    derived from it are never disclosed to different depths.
+class CallerKeyRefusalError(UserError, ValueError):
+    """A refusal naming keys the caller sent; the keys ride ``hint``, never ``message``.
+
+    A key can be an institution's account number, so ``message`` stays free of
+    it and reusable. ``report_user_error`` logs neither field. Still a
+    ``ValueError`` for the callers that catch one.
     """
-    return ", ".join(repr(mask_embedded_account_number(key)) for key in sorted(keys))
+
+    def __init__(
+        self, message: str, *, keys: Iterable[str], remedy: str | None = None
+    ) -> None:
+        """Build the refusal with ``keys``, then ``remedy``, in the hint."""
+        hint = f"Refused: {_quote_caller_keys(keys)}."
+        super().__init__(
+            message,
+            code=error_codes.INFRA_INVALID_INPUT,
+            hint=f"{hint} {remedy}" if remedy else hint,
+        )
 
 
-def _created_account(
-    src: SourceAccount,
-    resolved: ResolvedAccount,
-    *,
-    settings: dict[str, str] | None = None,
-) -> CreatedAccount | None:
+def _created_account(resolved: ResolvedAccount) -> CreatedAccount | None:
     """The account this resolve minted, or None when it adopted an existing one.
 
     One definition of "created" for all three channels, so a new channel cannot
     report a different set than the one it bound.
-
-    ``settings`` is the caller's ``account_metadata`` for this source account.
-    Its ``display_name`` wins outright: ``_capture_new_account_metadata`` writes
-    it to ``app.account_settings`` and ``dim_accounts`` COALESCEs that arm ahead
-    of everything derived. Its other fields refine the derivation below rather
-    than replacing it, in the same order the model reads them.
-
-    Everything else is derived from ``src.name_facts`` — the same facts, from
-    the same seed registries, that ``core.dim_accounts`` will name the account
-    by. It is *not* read back from ``core``: nothing has refreshed yet at this
-    point, and ``import_confirm`` never refreshes at all.
     """
-    if resolved.outcome != "minted_new":
+    if resolved.outcome != "minted_new" or resolved.display_name is None:
         return None
-    settings = settings or {}
-    if display_name := (settings.get("display_name") or "").strip():
-        # The caller's own chosen name, which `_capture_new_account_metadata`
-        # also writes to `app.account_settings` — masking the announcement of a
-        # name they typed and will see everywhere else would only make the two
-        # disagree. Stripped for that same reason: AccountSettings normalizes
-        # before the write, so announcing the raw string would announce padding
-        # the stored name does not carry.
-        return CreatedAccount(account_id=resolved.account_id, display_name=display_name)
-    if src.name_facts is not None:
-        return CreatedAccount(
-            account_id=resolved.account_id,
-            display_name=src.name_facts.with_settings(settings).display_name(),
-        )
-    # No channel reaches here — all three state their facts. Kept so a future
-    # source that mints before it can state them announces the id under the
-    # file's own label rather than raising mid-import; masked, because that
-    # label can be a bare account number.
     return CreatedAccount(
-        account_id=resolved.account_id,
-        display_name=mask_embedded_account_number(src.account_name),
+        account_id=resolved.account_id, display_name=resolved.display_name
     )
 
 
@@ -331,6 +267,12 @@ class ImportResult:
     replay is surfaced rather than applied silently."""
     import_id: str | None = None
     """UUID of the app.import_log row this import created."""
+    outcome: ImportOutcome | None = None
+    """What the import came to; the same value written to ``app.import_log.outcome``."""
+    row_kind: Literal["transactions", "table_rows"] | None = None
+    """What ``row_count`` counts: transactions, or seeded PDF table rows."""
+    row_count: int = 0
+    """Rows written to ``app.import_log.rows_imported``; ``row_kind`` says what they are."""
     accounts_created: tuple[CreatedAccount, ...] = ()
     """Canonical accounts this import minted; empty when every account was adopted.
 
@@ -1436,24 +1378,13 @@ def _validate_account_metadata(metadata: dict[str, dict[str, str]] | None) -> No
                 f"Unknown account_metadata field(s): {sorted(unknown)}. "
                 f"Valid: {sorted(_NEW_ACCOUNT_META_KEYS)}."
             )
-        # The same reservation `AccountService.settings_update` enforces. This
-        # path does not go through it -- `_capture_new_account_metadata` writes
-        # the minted account's settings straight through `AccountSettingsRepo`,
-        # whose only validation is `AccountSettings.__post_init__` (lengths and
-        # shapes, not vocabulary) -- so without this an `--account-metadata`
-        # display_name folding onto the reserved label is stored, and the next
-        # import of the same file re-creates it after any rename.
-        if is_reserved_account_name(meta.get("display_name")):
-            raise ValueError(
-                f"{UNNAMED_ACCOUNT_LABEL!r} is reserved: MoneyBin shows it for "
-                "an account it could not name, so it cannot also be one. "
-                "Pick a different display name."
-            )
+        # Whether the name is free is checked once the accounts are known.
+        if meta.get("display_name") is not None:
+            check_account_name(meta["display_name"])
         # Construct AccountSettings to trigger its __post_init__ field
-        # validation (last_four 4-digits, display_name length, currency code).
+        # validation (last_four 4-digits, currency code).
         AccountSettings(
             account_id="_validate_",
-            display_name=meta.get("display_name"),
             last_four=meta.get("last_four"),
             account_subtype=meta.get("account_subtype"),
             currency_code=meta.get("currency_code"),
@@ -1547,12 +1478,12 @@ def _resolve_binding_targets(
                 "confirmation masks it."
             )
     if unknown := sorted((refs - valid) | (set(bindings) - refs - known)):
-        raise ValueError(
-            f"account_bindings references unknown source key(s): "
-            f"{_mask_caller_keys(unknown)}. "
+        raise CallerKeyRefusalError(
+            f"account_bindings references unknown source key(s). "
             f"This file has {len(source_accounts)} account(s) — bind by "
             f"proposal_ref ({', '.join(sorted(valid)) or 'none'}), or by a "
-            "source key exactly as the confirmation reported it."
+            "source key exactly as the confirmation reported it.",
+            keys=unknown,
         )
     targets: list[str | None] = []
     for index, src in enumerate(source_accounts):
@@ -1601,10 +1532,10 @@ def _resolve_metadata_keys(
             # answer-twice problem the binding half refuses: picking a winner
             # would apply one of two metadata sets the caller asked for and
             # never say which.
-            raise ValueError(
-                f"account_metadata names the same account twice — "
-                f"{_mask_caller_keys([key])} and its other referent both "
-                "resolve to one account. Send one."
+            raise CallerKeyRefusalError(
+                "account_metadata names the same account twice — a key and its "
+                "other referent both resolve to one account. Send one.",
+                keys=[key],
             )
         resolved[target] = fields
     return resolved
@@ -1679,7 +1610,7 @@ def _apply_account_bindings(
             )
         if target.strip().lower() == "new" and target != "new":
             # "New", "NEW", "new " all fall through to the adopt branch below
-            # and become an explicit_account_id. The unknown-target refusal
+            # and become an explicit_account_id. The unknown-id refusal
             # catches them, but in the vocabulary of ids rather than of the
             # keyword the caller plainly meant. Folding case and surrounding
             # space into the keyword instead would be a guess: an account_id is
@@ -1713,48 +1644,43 @@ def _apply_account_bindings(
     return bound, targets
 
 
-def _refuse_unknown_binding_targets(
+def _refuse_unknown_account_ids(
     resolver: AccountResolver,
     source_accounts: list[SourceAccount],
-    bindings: dict[str, str],
+    binding_targets: list[str | None],
 ) -> None:
-    """Reject a binding onto an account id this database does not have.
+    """Reject a pin or binding onto an account id this database does not have.
 
-    Step 0 of the ladder adopts ``explicit_account_id`` verbatim and reports
-    ``outcome="adopted_strong"``, ``is_new=False`` — so an id naming nothing
-    became a canonical account with no mint announced and no ``accounts_created``
-    entry carrying it. The statement's rows then landed under an account the
-    caller invented by typo, under a name no surface would ever show them. That
-    is what the shared reference-resolution contract exists to prevent: a write
-    never invents its own target (``.claude/rules/services.md``, "Entity resolution").
+    Step 0 of the ladder adopts ``explicit_account_id`` verbatim, so an unknown
+    value became a canonical account id made of caller text: a typo, or an
+    account number in a field every surface prints unmasked. A caller selects an
+    account; only the resolver mints one, as an opaque id.
 
-    Scoped to values that arrived through ``account_bindings``, which is why it
-    reads them rather than every ``explicit_account_id``. A binding answers a
-    confirmation that *just enumerated* the ids worth naming, so one that
-    matches none of them is a typo by construction. The ``account_id``
-    parameter is a different contract: it names the account this file becomes,
-    minting under that id when it is unknown, and validating it would delete
-    that capability rather than protect it.
+    Runs before the contradiction refusal: when an id is both unknown and
+    contradicting, "no such account" is the more useful answer.
 
-    Runs before the contradiction refusal below: when a binding is both unknown
-    and contradicting, "no such account" is the more useful answer.
+    ``binding_targets`` says which parameter supplied each id, as in
+    :func:`_refuse_contradicted_bindings`.
     """
-    bound_ids = {value for value in bindings.values() if value != "new"}
-    if not bound_ids:
-        return
     for index, src in enumerate(source_accounts):
         account_id = src.explicit_account_id
-        if not account_id or account_id not in bound_ids:
-            continue
-        if resolver.knows_account_id(account_id):
+        if not account_id or resolver.knows_account_id(account_id):
             continue
         # Names the positional ref, never source_account_key, for the reason
         # _apply_account_bindings documents: this reaches an MCP caller intact.
-        # The id itself is echoed back because the caller is the one who sent it.
+        if binding_targets[index] is not None:
+            raise ValueError(
+                f"account_bindings binds {proposal_ref(index)} to {account_id!r}, "
+                "which is not an account in this database. Use an id the "
+                'confirmation offered as a candidate, or "new" to mint one.'
+            )
+        # The pin is not echoed: nothing has vouched for what was typed into it.
         raise ValueError(
-            f"account_bindings binds {proposal_ref(index)} to {account_id!r}, "
-            "which is not an account in this database. Use an id the "
-            'confirmation offered as a candidate, or "new" to mint one.'
+            f"account_id pins {proposal_ref(index)} to an account that is not in "
+            "this database. It selects an existing account and never creates "
+            "one. List ids with `moneybin accounts list`, or leave it out: for "
+            "a new account, name it with account_name (CSV and Excel) or answer "
+            'the account question with "new".'
         )
 
 
@@ -1797,18 +1723,12 @@ def _refuse_contradicted_bindings(
             if binding_targets[index] is not None
             else f"account_id pins {proposal_ref(index)}"
         )
-        # Masked for the reason _pinned_native_key's refusal is, and one more:
-        # `existing` is not even caller input. The caller never typed it, so
-        # echoing it verbatim discloses an id they had not seen — and neither id
-        # is guaranteed to be a minted surrogate: a link written before staging
-        # required one can still point at a source-native key. Masked, not dropped: the caller still has to learn
-        # which account to bind to instead.
-        masked_existing = _mask_caller_keys([existing])
-        raise ValueError(
-            f"{supplied_by} to {_mask_caller_keys([src.explicit_account_id])}, "
-            f"but this file's account is already accepted onto "
-            f"{masked_existing}. Bind it to {masked_existing}, or re-point the "
-            "existing link first."
+        raise CallerKeyRefusalError(
+            f"{supplied_by} to a different account, but this file's account is "
+            "already accepted onto another one.",
+            keys=[src.explicit_account_id],
+            remedy=f"Already accepted onto {existing!r}. Bind to it, or re-point "
+            "the existing link first.",
         )
 
 
@@ -2301,11 +2221,15 @@ class ImportService:
             # touches the database — would be counted as a write failure.
             write_failed = isinstance(e, OFXLoadError)
             partial_total = e.rows_loaded.total_rows if write_failed else 0
+            partial_transactions = (
+                e.rows_loaded.transactions_loaded if write_failed else 0
+            )
             self._import_log.finalize_import(
                 import_id,
                 status="failed",
                 rows_total=partial_total,
-                rows_imported=partial_total,
+                rows_imported=partial_transactions,
+                outcome="needs_help",
             )
             OFX_IMPORT_BATCHES.labels(status="failed").inc()
             IMPORT_ERRORS_TOTAL.labels(
@@ -2335,7 +2259,7 @@ class ImportService:
                 ACCOUNT_LINK_OUTCOMES_TOTAL.labels(
                     result=resolved_account.outcome
                 ).inc()
-                if minted := _created_account(src, resolved_account):
+                if minted := _created_account(resolved_account):
                     created.append(minted)
             result.accounts_created = tuple(created)
         except Exception:
@@ -2343,7 +2267,8 @@ class ImportService:
                 import_id,
                 status="failed",
                 rows_total=sum(rows_loaded.values()),
-                rows_imported=sum(rows_loaded.values()),
+                rows_imported=rows_loaded["transactions"],
+                outcome="needs_help",
             )
             OFX_IMPORT_BATCHES.labels(status="failed").inc()
             IMPORT_ERRORS_TOTAL.labels(source_type="ofx", error_type="resolve").inc()
@@ -2361,12 +2286,22 @@ class ImportService:
         # comparability with tabular/Plaid metrics.
         transactions_imported = rows_loaded["transactions"]
 
+        # rows_imported counts transactions, matching ImportResult.row_count;
+        # rows_total keeps the all-table count. Outcome keys on transactions like
+        # tabular and PDF: a file with accounts or balances but none needs help.
+        outcome: ImportOutcome = (
+            "imported" if transactions_imported > 0 else "needs_help"
+        )
         self._import_log.finalize_import(
             import_id,
             status=finalize_status,
             rows_total=total_rows,
-            rows_imported=total_rows,
+            rows_imported=transactions_imported,
+            outcome=outcome,
         )
+        result.outcome = outcome
+        result.row_kind = "transactions"
+        result.row_count = transactions_imported
         OFX_IMPORT_BATCHES.labels(status=finalize_status).inc()
         IMPORT_RECORDS_TOTAL.labels(source_type="ofx").inc(transactions_imported)
         IMPORT_DURATION_SECONDS.labels(source_type="ofx").observe(
@@ -2399,22 +2334,21 @@ class ImportService:
         lands in ``app.account_settings`` (audited, Invariant 10) for the minted
         id even before the account materializes in ``core.dim_accounts`` — the
         next transform's LEFT JOIN folds the values in (``dim_accounts.sql``).
+        The display name is not among them: the mint itself stores it.
         """
         from moneybin.repositories.account_settings_repo import AccountSettingsRepo
         from moneybin.services.account_service import AccountSettings
 
         # Construct AccountSettings first so its __post_init__ validation runs
-        # (display_name length, last_four 4-digits, currency 3-letter, etc.).
+        # (last_four 4-digits, currency 3-letter, etc.).
         settings = AccountSettings(
             account_id=account_id,
-            display_name=meta.get("display_name"),
             last_four=meta.get("last_four"),
             account_subtype=meta.get("account_subtype"),
             currency_code=meta.get("currency_code"),
         )
         AccountSettingsRepo(self._db, audit=self._audit).set(
             account_id=settings.account_id,
-            display_name=settings.display_name,
             official_name=settings.official_name,
             last_four=settings.last_four,
             account_subtype=settings.account_subtype,
@@ -2433,6 +2367,37 @@ class ImportService:
             actor="import",
             in_outer_txn=in_outer_txn,
         )
+
+    def _with_given_names(
+        self,
+        resolver: AccountResolver,
+        source_accounts: list[SourceAccount],
+        metadata: dict[str, dict[str, str]],
+    ) -> list[SourceAccount]:
+        """Attach the names given for accounts this import creates, or refuse one.
+
+        Runs before the first resolve, so a name that is taken stops the import
+        with nothing written. A name given for an account that already exists is
+        ignored, which keeps a re-import with the same metadata working.
+        """
+        names = AccountNamesRepo(self._db)
+        given: dict[str, str] = {}
+        named: list[SourceAccount] = []
+        for src in source_accounts:
+            name = metadata.get(src.source_account_key, {}).get("display_name")
+            if name is None or not resolver.propose(src).is_new:
+                named.append(src)
+                continue
+            name = names.validate(name)
+            if account_handle(name) in given:
+                raise UserError(
+                    "Two accounts in this file were given the same name.",
+                    code=error_codes.MUTATION_INVALID_INPUT,
+                    hint="Give each account its own display_name.",
+                )
+            given[account_handle(name)] = src.source_account_key
+            named.append(replace(src, given_name=name))
+        return named
 
     def _gate_account_proposals(
         self,
@@ -2511,7 +2476,7 @@ class ImportService:
             source_accounts, bindings or {}
         )
         ratified = _ratified_binding_refs(binding_targets)
-        _refuse_unknown_binding_targets(resolver, source_accounts, bindings or {})
+        _refuse_unknown_account_ids(resolver, source_accounts, binding_targets)
         _refuse_contradicted_bindings(resolver, source_accounts, binding_targets)
         wanted_fallback = set(fallback_keys)
         proposals: list[AccountProposalDict] = []
@@ -2689,10 +2654,11 @@ class ImportService:
             # institution's own. source_origin is left out rather than masked; on
             # this branch it is a registered format name, and naming the file's own
             # coordinates tells the caller nothing they did not just type.
-            raise ValueError(
-                f"--account-id {_mask_caller_keys([account_id])} already has "
-                f"{len(keys)} source keys for this {source_type} source; pass "
-                "--account-name to say which account in this file the pin refers to"
+            raise CallerKeyRefusalError(
+                f"--account-id already has {len(keys)} source keys for this "
+                f"{source_type} source; pass --account-name to say which account "
+                "in this file the pin refers to",
+                keys=[account_id],
             )
         return own_key
 
@@ -2713,8 +2679,10 @@ class ImportService:
         emit_metrics: bool = True,
         observations: MetricObservations | None = None,
         metric_disposition: ObservationDisposition = "commit",
-    ) -> None:
+    ) -> ImportOutcome:
         """Finalize a tabular import batch and record the TABULAR_IMPORT_BATCHES metric.
+
+        Returns the outcome written to the log row (needs_help when nothing landed).
 
         Moved here from ``TabularExtractor.finalize_import_batch`` (MB-248):
         deciding and recording the batch's terminal status is import-batch
@@ -2738,11 +2706,13 @@ class ImportService:
             observations=observations,
             disposition=metric_disposition,
         )
+        outcome: ImportOutcome = "imported" if rows_imported > 0 else "needs_help"
         self._import_log.finalize_import(
             import_id,
             status=status,
             rows_total=rows_total,
             rows_imported=rows_imported,
+            outcome=outcome,
             rows_rejected=rows_rejected,
             rows_skipped_trailing=rows_skipped_trailing,
             rejection_details=rejection_details,
@@ -2752,6 +2722,7 @@ class ImportService:
             sign_convention=sign_convention,
             balance_validated=balance_validated,
         )
+        return outcome
 
     def prepare_tabular_import(
         self,
@@ -2812,7 +2783,7 @@ class ImportService:
             source_bytes: Immutable source object to parse instead of reopening path.
             reviewed_plan: Persisted parse and mapping decisions to replay exactly.
             account_name: Account name for single-account files.
-            account_id: Explicit account ID (bypass matching).
+            account_id: Id of an existing account (bypasses matching).
             format_name: Explicit format name (bypass detection).
             overrides: Field→column overrides.
             sign: Sign convention override.
@@ -3944,31 +3915,15 @@ class ImportService:
                 else shared_institution_name
             )
 
-        # The display-safe label Stage 5 stamps on raw.tabular_accounts, and so
-        # the top rung core.dim_accounts names each account by. Keyed by native
-        # key, and populated ONLY where a human authored the name — the file's
+        # The display-safe label Stage 5 stamps on raw.tabular_accounts. Keyed by
+        # native key, and populated ONLY where a human authored the name — the file's
         # account column or --account-name. The bare branch below synthesizes
-        # one from the filename, which names the upload rather than the account;
-        # promoting that would let renaming a file rename the account.
+        # one from the filename, which names the upload rather than the account.
         source_label_by_key: dict[str, str] = {}
 
-        def tabular_name_facts(
-            native_key: str, last_four: str | None
-        ) -> AccountNameFacts:
-            """Facts for the mint report; call after `multi_acct_inst` is filled.
-
-            No category: the tabular account_df writes account_type=None on every
-            row, so the model has neither a subtype nor a type to name this
-            account by. The last four comes from the same parse Stage 5 masks
-            into account_number_masked, re-derived here through the digit rule
-            the model applies to that column.
-            """
-            return AccountNameFacts(
-                source_label=source_label_by_key.get(native_key),
-                institution_name=raw_institution_name(native_key),
-                category=None,
-                last_four=derived_last_four(last_four),
-            )
+        def tabular_name_facts(native_key: str) -> AccountNameFacts:
+            """Call after `multi_acct_inst` is filled. A table states no account type."""
+            return AccountNameFacts(institution_name=raw_institution_name(native_key))
 
         # Phase 1 — enumerate the source accounts this file presents (one per
         # native key) WITHOUT resolving, so the account-binding gate can run
@@ -4021,14 +3976,10 @@ class ImportService:
                     source_type=source_type,
                     source_origin=source_origin,
                     source_account_key=native_key,
-                    account_name=clean_name,
-                    # True only when --account-name supplied clean_name; the
-                    # unnamed arm falls back to the filename stem or the
-                    # native key, neither of which a person typed.
-                    account_name_is_user_set=bool(account_name),
+                    source_label=account_name,
                     institution=institution,
                     last_four=label_last4,
-                    name_facts=tabular_name_facts(native_key, label_last4),
+                    name_facts=tabular_name_facts(native_key),
                     explicit_account_id=account_id,
                     # Deliberately does NOT teach this file's own content key the
                     # way the PDF channel teaches a borrowed document's digest.
@@ -4065,15 +4016,10 @@ class ImportService:
                     source_type=source_type,
                     source_origin=source_origin,
                     source_account_key=native_key,
-                    account_name=clean_name,
-                    # This branch is reached only when --account-name was
-                    # supplied; clean_name always comes from it.
-                    account_name_is_user_set=True,
+                    source_label=account_name,
                     institution=institution,
                     last_four=label_last4 or number_last4_by_key.get(native_key),
-                    name_facts=tabular_name_facts(
-                        native_key, label_last4 or number_last4_by_key.get(native_key)
-                    ),
+                    name_facts=tabular_name_facts(native_key),
                 )
             )
         elif (
@@ -4129,21 +4075,17 @@ class ImportService:
                     source_type=source_type,
                     source_origin=source_origin,
                     source_account_key=native_key,
-                    account_name=label_parsed_by_key[native_key][0],
-                    # authored_keys excludes the "unknown" filler used for a
-                    # blank account-name cell -- same rung source_label_by_key
-                    # above already gates on.
-                    account_name_is_user_set=native_key in authored_keys,
+                    source_label=(
+                        acct_id_to_name[native_key]
+                        if native_key in authored_keys
+                        else None
+                    ),
                     institution=multi_acct_inst.get(native_key),
                     last_four=(
                         label_parsed_by_key[native_key][1]
                         or number_last4_by_key.get(native_key)
                     ),
-                    name_facts=tabular_name_facts(
-                        native_key,
-                        label_parsed_by_key[native_key][1]
-                        or number_last4_by_key.get(native_key),
-                    ),
+                    name_facts=tabular_name_facts(native_key),
                 )
                 for native_key in acct_id_to_name
             )
@@ -4170,15 +4112,9 @@ class ImportService:
                 source_type=source_type,
                 source_origin=source_origin,
                 source_account_key=native_key,
-                account_name=placeholder_name,
-                # placeholder_name is always the filename stem or the native
-                # key -- no caller-supplied identity exists on this branch.
-                account_name_is_user_set=False,
                 institution=institution,
                 last_four=number_last4_by_key.get(native_key),
-                name_facts=tabular_name_facts(
-                    native_key, number_last4_by_key.get(native_key)
-                ),
+                name_facts=tabular_name_facts(native_key),
             )
             source_accounts.append(bare_src)
             # This source has no identity signal at all, so its gate offers a
@@ -4208,12 +4144,12 @@ class ImportService:
         )
         known_keys = {s.source_account_key for s in source_accounts}
         if unknown_keys := set(account_metadata or {}) - known_keys:
-            raise ValueError(
-                f"account_metadata references unknown source key(s): "
-                f"{_mask_caller_keys(unknown_keys)}. "
+            raise CallerKeyRefusalError(
+                f"account_metadata references unknown source key(s). "
                 f"This file has {len(source_accounts)} "
                 "account(s) — key each entry by its proposal_ref (@0, @1, …) as "
-                "the confirmation reported it, or by a source key."
+                "the confirmation reported it, or by a source key.",
+                keys=unknown_keys,
             )
 
         # Phase 2 — gate on any account identity the caller hasn't ratified.
@@ -4252,6 +4188,7 @@ class ImportService:
         # Phase 3 — resolve (writes native->canonical mapping + pending decisions),
         # then capture any caller-supplied metadata for accounts minted this import.
         metadata = account_metadata or {}
+        source_accounts = self._with_given_names(resolver, source_accounts, metadata)
         created: list[CreatedAccount] = []
         for src in source_accounts:
             resolved_account = resolver.resolve(src, in_outer_txn=in_outer_txn)
@@ -4261,8 +4198,12 @@ class ImportService:
                 emit_metrics=emit_metrics,
                 observations=observations,
             )
-            meta = metadata.get(src.source_account_key)
-            if minted := _created_account(src, resolved_account, settings=meta):
+            meta = {
+                key: value
+                for key, value in metadata.get(src.source_account_key, {}).items()
+                if key != "display_name"  # stored with the mint
+            }
+            if minted := _created_account(resolved_account):
                 created.append(minted)
             if not meta:
                 continue
@@ -4367,7 +4308,7 @@ class ImportService:
         rows_imported = extractor.load_transactions(transform_result.transactions)
         extractor.load_accounts(account_df)
 
-        self._finalize_tabular_batch(
+        result.outcome = self._finalize_tabular_batch(
             import_id,
             rows_total=len(df),
             rows_imported=rows_imported,
@@ -4406,6 +4347,8 @@ class ImportService:
 
         result.accounts = len(acct_id_to_name)
         result.transactions = rows_imported
+        result.row_kind = "transactions"
+        result.row_count = rows_imported
         result.details = {
             "transactions": rows_imported,
             "accounts": len(acct_id_to_name),
@@ -5478,8 +5421,14 @@ class ImportService:
             account_names=[alias],
             file_sha256=file_sha256,
         )
+        # A text layer exists but no table could be read: help can still resolve it.
+        # A scanned PDF (no text layer) raises before any log row, so none lands here.
         self._import_log.finalize_import(
-            import_id, status="failed", rows_total=0, rows_imported=0
+            import_id,
+            status="failed",
+            rows_total=0,
+            rows_imported=0,
+            outcome="needs_help",
         )
         record_counter(
             PDF_IMPORT_TOTAL,
@@ -5767,7 +5716,7 @@ class ImportService:
                 # unsupported error; reaching here means the document HAS a text
                 # layer but no table structure the seed extractor could parse.
                 raise PDFNoTablesError()
-        except Exception:
+        except Exception as seed_exc:
             try:
                 self._db.execute(
                     f"DELETE FROM {PDF_SEEDS.full_name} WHERE import_id = ?",
@@ -5779,11 +5728,17 @@ class ImportService:
                     f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
             try:
+                # Not a statement and nothing tabular to keep: no help can read it.
                 self._import_log.finalize_import(
                     import_id,
                     status="failed",
                     rows_total=0,
                     rows_imported=0,
+                    outcome=(
+                        "unsupported"
+                        if isinstance(seed_exc, PDFNoTablesError)
+                        else "needs_help"
+                    ),
                 )
             except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
@@ -5804,7 +5759,11 @@ class ImportService:
             status="complete",
             rows_total=extracted,
             rows_imported=inserted,
+            outcome="kept_as_tables",
         )
+        result.outcome = "kept_as_tables"
+        result.row_kind = "table_rows"
+        result.row_count = inserted
         record_counter(
             PDF_IMPORT_TOTAL,
             labels={"outcome": "seed", "rung": "deterministic"},
@@ -5922,7 +5881,11 @@ class ImportService:
         except Exception:
             try:
                 self._import_log.finalize_import(
-                    import_id, status="failed", rows_total=0, rows_imported=0
+                    import_id,
+                    status="failed",
+                    rows_total=0,
+                    rows_imported=0,
+                    outcome="needs_help",
                 )
             except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
@@ -5945,7 +5908,7 @@ class ImportService:
             emit_metrics=emit_metrics,
             observations=observations,
         )
-        if minted := _created_account(source_account, resolved_account):
+        if minted := _created_account(resolved_account):
             result.accounts_created = (minted,)
 
         # Accepted links preserve every historical PDF source tuple now owned by
@@ -6229,20 +6192,14 @@ class ImportService:
             account_type = pdf_account_type(decision)
             account_df = pl.DataFrame({
                 "account_id": [account_id],
-                "account_name": [source_account.account_name],
-                # Distinct from account_name above: dim_accounts.sql's
-                # tabular_accounts CTE reads account_label specifically (never
-                # account_name) to decide display_name_is_user_set. Without
-                # this, a PDF's captured "Account Name:"/"Account Nickname:"
-                # line lived only on this live SourceAccount -- once
-                # materialized, the very next import or accounts_links_run
-                # backfill would read display_name_is_user_set=False for an
-                # account a person genuinely named. account_name_is_user_set
-                # is exactly that same provenance test, already computed.
+                "account_name": [
+                    source_account.source_label
+                    or decision.metadata.product_name
+                    or pdf_alias(canonical)
+                ],
+                # Only what the statement calls the account, never the filename.
                 "account_label": [
-                    mask_embedded_account_number(source_account.account_name)
-                    if source_account.account_name_is_user_set
-                    else None
+                    source_account.source_label if source_account.source_label else None
                 ],
                 "account_number": [None],
                 "account_number_masked": [to_account_number_mask(raw_account_id)],
@@ -6285,7 +6242,11 @@ class ImportService:
                     )
             try:
                 self._import_log.finalize_import(
-                    import_id, status="failed", rows_total=0, rows_imported=0
+                    import_id,
+                    status="failed",
+                    rows_total=0,
+                    rows_imported=0,
+                    outcome="needs_help",
                 )
             except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
@@ -6469,11 +6430,13 @@ class ImportService:
                     f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
                 )
 
+        pdf_outcome: ImportOutcome = "imported" if rows_inserted > 0 else "needs_help"
         self._import_log.finalize_import(
             import_id,
             status="complete",
             rows_total=transactions_extracted,
             rows_imported=rows_inserted,
+            outcome=pdf_outcome,
         )
         record_counter(
             PDF_IMPORT_TOTAL,
@@ -6482,6 +6445,9 @@ class ImportService:
             observations=observations,
         )
 
+        result.outcome = pdf_outcome
+        result.row_kind = "transactions"
+        result.row_count = rows_inserted
         result.transactions = rows_inserted
         result.accounts = 1
         result.details = {

@@ -1,12 +1,10 @@
-"""Scenario: a seed sheet in ``raw`` reads through ``sql_query``, floor and all.
+"""Scenario: a seed sheet in ``raw`` reads through ``sql_query`` as stored.
 
-M2O.2 made ``raw`` and ``prep`` readable through the privacy-gated ``sql_query``
-surface behind a content floor: 33 hand-declared CRITICAL columns, and a
-value-shape scan for every other column. This scenario is the whole-pipeline
-check on that floor over a table nothing declares — a ``raw.gsheet_<alias>``
-seed view, minted at connect time by the same code path a real pull uses
-(``connectors/gsheet/adapters/raw_seed.py`` calls ``generate_seed_view_sql`` on
-every load).
+The person connected the sheet, and nothing declares its columns, so no value is
+masked for what it looks like. This is the whole-pipeline check over a
+``raw.gsheet_<alias>`` seed view, minted at connect time by the same code path a
+real pull uses (``connectors/gsheet/adapters/raw_seed.py`` calls
+``generate_seed_view_sql`` on every load).
 
 A standalone scenario test, not driven through the YAML scenario runner, for the
 reason ``gsheet/test_scenario_gsheet.py`` gives: gsheet is a step
@@ -14,8 +12,8 @@ reason ``gsheet/test_scenario_gsheet.py`` gives: gsheet is a step
 ``GSheetConnectionService.connect`` against the in-memory sheets client, so the
 view under test is minted rather than hand-written.
 
-Every expected value is hand-derived from ``gsheet/seed_sheet_content_floor.yaml``
-against the two rules that file quotes, before the pipeline runs — see
+Every expected value is hand-derived from ``gsheet/seed_sheet_rows.yaml``
+against the type rule that file quotes, before the pipeline runs — see
 ``.claude/rules/testing.md`` "Scenario Expectations Must Be Independently
 Derived". The fixture is a second file rather than a row added to
 ``synthetic_workbook.yaml``, whose counts back the cross-source matching
@@ -49,7 +47,7 @@ from tests.scenarios._runner import Scenario, scenario_env
 
 pytestmark = [pytest.mark.scenarios, pytest.mark.slow]
 
-_FIXTURE_PATH = Path(__file__).parent / "gsheet" / "seed_sheet_content_floor.yaml"
+_FIXTURE_PATH = Path(__file__).parent / "gsheet" / "seed_sheet_rows.yaml"
 
 _COLUMNS = (
     "date",
@@ -129,15 +127,8 @@ def _connect_seed_sheet(db: Database, fixture: dict[str, Any]) -> None:
     assert result.initial_pull is not None, "seed connect did not pull the sheet"
 
 
-def test_seed_view_reads_through_sql_query_under_the_content_floor() -> None:
-    """One row of a minted ``raw`` seed view, seven columns, seven derived cells.
-
-    Two columns must come back masked and five must come back intact, each for a
-    reason the fixture names. Both directions are load-bearing: a floor that
-    masked everything would satisfy the masked half while making the schema
-    useless, and a floor that masked nothing would satisfy the passthrough half
-    while publishing an account number.
-    """
+def test_seed_view_reads_through_sql_query_as_stored() -> None:
+    """One row of a minted ``raw`` seed view, seven columns, all unmasked."""
     fixture = _load_fixture()
     expected = fixture["expectations"]
 
@@ -149,10 +140,6 @@ def test_seed_view_reads_through_sql_query_under_the_content_floor() -> None:
         assert rows is not None
         assert rows[0] == expected["rows_in_view"]
 
-        # The view's own inferred types, checked before the masking assertions:
-        # the DECIMAL passthrough below is a fixture property, and reading it as
-        # a masking result would be the exact confusion this fixture is built to
-        # prevent.
         types = {
             name: str(sql_type)
             for name, sql_type in db.execute(
@@ -168,32 +155,13 @@ def test_seed_view_reads_through_sql_query_under_the_content_floor() -> None:
             f"SELECT {projection} FROM raw.gsheet_budget "  # noqa: S608  # own constant
             "WHERE _row_number = 1"
         )
-        # The same query without the middleware. Proves the masking below is the
-        # surface's doing rather than something the fixture or the view already
-        # did — an assertion that a masked value came back is otherwise
-        # indistinguishable from a fixture that never held the real one.
-        stored = db.execute(query).fetchone()
-        assert stored is not None
-        assert (
-            stored[_COLUMNS.index("account_ref")]
-            == fixture["gsheet"]["rows"][0]["account_ref"]
-        )
-
         result = execute_sql_query(db, query, max_rows=10)
 
-    # Nothing declares this view, so every column must resolve to the floor. An
-    # AGGREGATE here would mean the lineage snapshot never saw the view — the
-    # failure `get_current_schema_snapshot` warns about, where a gate-admitted
-    # schema returns LOW passthrough for columns nobody classified.
-    assert set(result.output_classes.values()) == {DataClass.FLOORED}
+    # INTERNAL, not AGGREGATE: AGGREGATE would mean the lineage snapshot never saw
+    # the view (see `get_current_schema_snapshot`).
+    assert set(result.output_classes.values()) == {DataClass.INTERNAL}
 
-    (row,) = result.records
-    masked = expected["masked"]
-    passthrough = expected["passthrough"]
-    assert row["account_ref"] == masked["account_ref"]
-    assert row["member_id"] == masked["member_id"]
-    assert row["category"] == passthrough["category"]
-    assert row["ledger_code"] == passthrough["ledger_code"]
-    assert row["card_ref"] == passthrough["card_ref"]
-    assert row["balance"] == Decimal(passthrough["balance"])
-    assert row["date"] == date.fromisoformat(passthrough["date"])
+    row_one = dict(expected["row_one"])
+    row_one["date"] = date.fromisoformat(row_one["date"])
+    row_one["balance"] = Decimal(row_one["balance"])
+    assert result.records == [row_one]

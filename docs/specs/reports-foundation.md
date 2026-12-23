@@ -171,11 +171,8 @@ but `ROUTING_NUMBER`/`UNRESOLVED`/`COMPOSITE_IDENTIFIER` mask wholly while
 (`"****" + value[-4:]`), and runtime masking keys off the **declared** class —
 so declaring `ACCOUNT_IDENTIFIER` where derivation says `ROUTING_NUMBER` sits
 at the same tier yet publishes the real routing number's last four digits.
-Below CRITICAL every transform is passthrough except `FLOORED`, so strength is
-otherwise constant there and the ordering reduces to the tier comparison;
-over-declaring across tiers stays safe and stays silent. A passthrough
-declaration over a `FLOORED` derivation is the one below-CRITICAL exception —
-unsafe, same reasoning as at CRITICAL. Strength is measured from `redaction.py`'s
+Below CRITICAL every transform is passthrough, so strength is constant there and the ordering reduces to the tier comparison;
+over-declaring across tiers stays safe and stays silent. Strength is measured from `redaction.py`'s
 `_TRANSFORMS` (`redaction.mask_strength`) rather than from a second
 hand-maintained list, so adding a `DataClass` cannot weaken the guard without
 failing a test.
@@ -216,8 +213,7 @@ Per D3, membership in `reports.*` *is* the definition of "is a report."
 `ALLOWED_QUERY_SCHEMAS` and moving there would have silently removed a view
 users can query today. M2O.2 has since admitted `prep`, but the decision stands
 on its second reason: `core` keeps the view's coverage in the `CLASSIFICATION`
-registry, where every column is declared and CI verifies it, rather than on the
-`FLOORED` value-shape net `prep` columns ride.
+registry, where every column is declared and CI verifies it, rather than in `prep`, where few columns are declared.
 `account_id` is declared `RECORD_ID` there, matching all 15 other `account_id`
 columns in `CLASSIFICATION` (spec D6): it is a deliberately opaque minted
 surrogate, not PII, so it is correct for it to pass through unmasked — the

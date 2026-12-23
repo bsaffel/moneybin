@@ -117,7 +117,7 @@ Best for: Tiller, Tiller-style hand-maintained ledgers, anything with date / amo
 
 - Rows land in `raw.tabular_transactions` and participate in **all** downstream machinery: cross-source dedup, transfer detection, categorization rules, LLM-assist, reports.
 - The pinned column mapping is detected once at connect time and reused on every pull — no re-detection unless the sheet's structure drifts (see below).
-- `--account-name` (or `--account-id`) names the destination account; required if the sheet doesn't carry an account column.
+- `--account-name` (or `--account-id`) names the destination account; required if the sheet doesn't carry an account column. `--account-id` accepts only an existing account's id.
 - `--sign` sets the amount sign convention (`negative_is_expense`, `negative_is_income`, `split_debit_credit`) when MoneyBin can't derive it from the selected columns — for example, when a column mapping replaces the amount source MoneyBin auto-detected. An inferred whole-ledger inversion (`negative_is_income`) always requires an explicit `--sign` to confirm before it's saved.
 
 ### `seed` — catch-all
@@ -125,7 +125,7 @@ Best for: Tiller, Tiller-style hand-maintained ledgers, anything with date / amo
 Best for: anything else. Asset valuations, a subscription tracker, a budget tab, scratch data you want SQL access to.
 
 - Rows land in `raw.gsheet_seeds` as JSON, one row per sheet row.
-- An **auto-generated typed view** at `raw.gsheet_<alias>` exposes the rows with inferred column types (string, number, date), visible in `moneybin://schema`. Read it with `moneybin db query`, `db shell`, `moneybin sql query`, or the `sql_query` MCP tool. The last two reach `raw`, and mask this view by value shape rather than by column class — your sheet's headers are minted at connect time, so no declaration can cover them. An SSN-shaped value comes back `***-**-****`; an unbroken run of 8 or more digits keeps only its last four (`12345678` → `****...5678`). A 4-to-7 digit account number, or one written `1234-5678`, passes through — so does one carrying a decimal point, which the view types `DECIMAL` and the scan skips. A whole number types `BIGINT` and is scanned like text. That scan is the only masking this view gets — disconnect the sheet with `moneybin gsheet disconnect <connection-id> --purge` if its cells should not reach a model. See [`sql_query` rules](sql-access.md#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli).
+- An **auto-generated typed view** at `raw.gsheet_<alias>` exposes the rows with inferred column types (string, number, date), visible in `moneybin://schema`. Read it with `moneybin db query`, `db shell`, `moneybin sql query`, or the `sql_query` MCP tool. **Nothing in this view is masked.** You chose the sheet, so its cells come back as you typed them, an account number included, and through `sql_query` they reach your AI provider. Disconnect the sheet with `moneybin gsheet disconnect <connection-id> --purge` if its cells should not reach a model. See [`sql_query` rules](sql-access.md#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli).
 - Does **not** participate in matching, categorization, or reports — there's no schema contract beyond "rectangular tabular data."
 - `--alias=<slug>` names the generated view (required for the seed adapter; derived from sheet name if omitted).
 

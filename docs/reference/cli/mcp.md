@@ -151,7 +151,7 @@ Usage: `moneybin mcp serve [OPTIONS]`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--transport, -t` | text | `stdio` | MCP transport. Default: stdio (local stdin/stdout — the supported path for AI clients). The network transports (sse, streamable-http) are UNAUTHENTICATED and require --insecure. |
-| `--insecure` | flag |  | Allow an UNAUTHENTICATED network transport (sse/streamable-http). Opens a port with no authentication — anyone who can reach it can read and write your financial data. Localhost-only, trusted networks only. Ignored for stdio. |
+| `--insecure` | flag |  | Allow an UNAUTHENTICATED network transport (sse/streamable-http). Opens a port with no authentication — anyone who can reach it can change your financial data; amounts, descriptions and dates are withheld. Localhost-only, trusted networks only. Ignored for stdio. |
 
 ## moneybin mcp config
 

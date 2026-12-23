@@ -250,7 +250,6 @@ def test_split_invalid_amount_preserves_text_guidance() -> None:
 
 @pytest.mark.unit
 def test_logs_invalid_regex_preserves_text_guidance(
-    caplog: pytest.LogCaptureFixture,
     tmp_path: Path,
 ) -> None:
     """Log filtering keeps its command-specific regex failure prefix."""
@@ -261,7 +260,7 @@ def test_logs_invalid_regex_preserves_text_guidance(
         result = runner.invoke(logs_command_app, ["cli", "--grep", "[invalid"])
 
     assert result.exit_code == 2, result.output
-    assert "Invalid regex pattern: " in caplog.text
+    assert "Invalid regex pattern: " in result.output
 
 
 @pytest.mark.unit

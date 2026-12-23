@@ -35,6 +35,7 @@ from moneybin.services.import_confirmation import (
     confirmation_payload_dict,
 )
 from moneybin.services.import_service import (
+    CallerKeyRefusalError,
     ImportResult,
     ImportService,
     PDFNeedsExtractionError,
@@ -1599,6 +1600,7 @@ def test_account_id_override_pins_identity_through_the_resolver(
     previously short-circuited before any resolver contact existed, so nothing
     covered it once the resolver call went in.
     """
+    _seed_chase_twin(db, account_id="my_pinned_account")
     doc = _make_doc(text_lines=_standard_text_lines(), tables=[_standard_table()])
     svc = ImportService(db)
     pdf = tmp_path / "statement.pdf"
@@ -1636,6 +1638,25 @@ def test_account_id_override_pins_identity_through_the_resolver(
     # The explicit binding is honoured rather than minting a fresh canonical id
     # beside it -- one link, from the document's key to the pinned account.
     assert str(link[0]) == "my_pinned_account"
+
+
+@pytest.mark.integration
+def test_a_pdf_pin_naming_no_account_loads_nothing(
+    db: Database, tmp_path: Path
+) -> None:
+    svc, pdf = _service_with_fake_pdf(db, _standard_doc(), tmp_path)
+
+    with (
+        patch(
+            "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
+            return_value=_standard_doc(),
+        ),
+        pytest.raises(ValueError, match="never creates one"),
+    ):
+        svc.import_file(pdf, refresh=False, account_id="999900001111")
+
+    assert _count(db, "SELECT COUNT(*) FROM app.account_links") == 0
+    assert _count(db, "SELECT COUNT(*) FROM app.import_log") == 0
 
 
 # ---------------------------------------------------------------------------
@@ -1889,7 +1910,9 @@ def test_sign_preview_shows_both_polarities_when_credits_print_first(
     assert any(row["description"] == "PAYMENT THANK YOU" for row in rows)
     assert payload["sign_positive_row_count"] == 2
     assert payload["sign_negative_row_count"] == 4
-    message = _sign_confirmation_message(payload, source="PDF statement")
+    message = _sign_confirmation_message(
+        payload, source="PDF statement", save_format=True
+    )
     assert "2 printed positive, 4 printed negative" in message
     proposed = outcome.proposed
     assert isinstance(proposed, SignConventionProposal)
@@ -2802,11 +2825,8 @@ def test_pdf_account_metadata_populates_the_raw_account(
         "SELECT account_name, account_label, account_type, currency "
         "FROM raw.tabular_accounts WHERE source_type = 'pdf'"
     ).fetchone()
-    # account_label distinct from account_name: dim_accounts.sql's
-    # tabular_accounts CTE reads account_label (never account_name) to decide
-    # display_name_is_user_set, so a captured "Account Name:" line must land
-    # there too -- not just on account_name -- or the next import/backfill
-    # would read this genuinely person-named account as unnamed.
+    # account_label is what the account is first named from, so a captured
+    # "Account Name:" line has to land there and not only on account_name.
     assert row == (
         "Household Checking",
         "Household Checking",
@@ -3173,7 +3193,7 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
         patch(
             "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
         ),
-        pytest.raises(ValueError, match="already accepted onto 'acct_other01'"),
+        pytest.raises(CallerKeyRefusalError) as excinfo,
     ):
         svc.import_file(
             other_pdf,
@@ -3182,6 +3202,9 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
             actor_kind="human",
             account_id="acct_pinned01",
         )
+
+    assert "Already accepted onto 'acct_other01'" in (excinfo.value.hint or "")
+    assert "acct_other01" not in excinfo.value.message
 
     # Refused before load: no second copy of the statement, under either account.
     assert _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions") == rows_before
@@ -3389,7 +3412,7 @@ def test_account_id_pin_refuses_a_bound_document_even_when_the_target_has_a_key(
         patch(
             "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
         ),
-        pytest.raises(ValueError, match="already accepted onto 'acct_other01'"),
+        pytest.raises(CallerKeyRefusalError) as excinfo,
     ):
         svc.import_file(
             other_pdf,
@@ -3398,6 +3421,9 @@ def test_account_id_pin_refuses_a_bound_document_even_when_the_target_has_a_key(
             actor_kind="human",
             account_id="acct_pinned01",
         )
+
+    assert "Already accepted onto 'acct_other01'" in (excinfo.value.hint or "")
+    assert "acct_other01" not in excinfo.value.message
 
     assert _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions") == rows_before
 
