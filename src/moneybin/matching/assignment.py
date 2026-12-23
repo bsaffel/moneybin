@@ -249,8 +249,18 @@ def assign_components(
             c.source_transaction_id_b,
         ),
     )
+    # A node paired with itself is one source row stored under several account
+    # keys. Union-find reads that as already connected, but the prep fold only
+    # collapses copies a decision names, so record one edge per node.
+    recorded_repeats = {a for a, b in seed_edges if a == b}
     added: list[CandidatePair] = []
     for pair in ordered:
+        node = _node_a(pair)
+        if node == _node_b(pair):
+            if node not in recorded_repeats:
+                recorded_repeats.add(node)
+                added.append(pair)
+            continue
         root_a, root_b = uf.find(_node_a(pair)), uf.find(_node_b(pair))
         if root_a in frozen_roots or root_b in frozen_roots:
             continue

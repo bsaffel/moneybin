@@ -2,7 +2,7 @@
 
 ## Status
 
-`draft` (M1B, MB-147). The approach is proposed, not yet approved.
+`implemented` (M1B, MB-147)
 
 ## Goal
 
@@ -85,19 +85,14 @@ meaning.
 
 - `src/moneybin/matching/scoring.py`: Tier 2b also pairs rows whose source
   identity is equal and whose `source_account_key` differs, whatever file each
-  came from. Such a pair agrees by definition, because the description is part
-  of the id.
+  came from. The amount, date and description must also be equal, because an
+  institution can reuse an id for a different transaction.
 - `src/moneybin/matching/assignment.py`: keep one edge from a node to itself
-  when no active decision already records it. Today that edge is dropped as
-  redundant.
+  when no active decision already records it. Every other edge inside a
+  connected component is still dropped as redundant.
 
 `prep.int_transactions__matched`, alias forwarding and `moneybin doctor` need no
 change: they already fold, forward and count by match decision.
-
-A prototype of these two edits ran through the real transforms. One refresh took
-a doubled statement from 200.00 back to 100.00, kept the original ids, and moved
-a note off the retired id. A third copy added no second decision, and
-`dedup_reconciliation` passed.
 
 ### Key Decisions
 
@@ -117,9 +112,16 @@ When a statement prints no period, two different statements that each list the
 same date, amount and description on one account share a source id. They would
 merge into one transaction. The merge is visible in the match history.
 
-Undoing one of these merges does not last: in the prototype the next refresh
-matched the pair again. The build must check whether other automatic matches
-behave the same way before deciding whether to change that here.
+Undoing one of these merges does not last: the next refresh matches the pair
+again. Every automatic dedup match behaves this way, because the matcher skips
+only `rejected` pairs. This spec does not change that.
+
+The first refresh of a new profile skips matching, because the views it reads do
+not exist yet. Copies imported before it are merged by the second refresh. That
+also applies to every other dedup match.
+
+If the two imports read opposite sign conventions, their amounts differ and
+they are not paired.
 
 ## CLI Interface
 
@@ -131,16 +133,15 @@ No change.
 
 ## Testing Strategy
 
-Through the real transforms, with synthetic statements:
-
-- Each row of the table above, asserting core row count, total and ids.
-- A statement already stored twice, with a note on each copy: one refresh leaves
-  one row carrying both notes.
-- Revert of the first import, then of the second.
-- Two identical purchases inside one statement stay two rows.
-- A repeat where one copy is also matched to an OFX row.
-- A third copy adds no further decision, and a second refresh adds none.
-- `doctor` passes after a repeat.
+- `tests/integration/test_reimported_pdf_statement.py`, through the real
+  transforms: a statement already stored twice, with a note on each copy, is
+  corrected in one refresh, passes `dedup_reconciliation`, and survives
+  reverting the first import; a pin that borrows an older key counts once.
+- `tests/moneybin/matching/test_engine.py`: further copies share one decision;
+  identical purchases in one statement stay separate; a repeat still matches an
+  OFX row.
+- `tests/moneybin/matching/test_scoring.py`: blank descriptions agree; a reused
+  id with a different account, amount, date or description is not a repeat.
 
 ## Dependencies
 

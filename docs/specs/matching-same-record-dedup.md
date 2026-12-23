@@ -204,6 +204,7 @@ SQL query against prep views. Returns pairs where:
 - `amount` matches exactly (to the penny, same-currency only)
 - `transaction_date` within `±date_window_days` (default 5 — weekend and holiday
   card posting lag; see [`matching-exact-key-dedup.md`](matching-exact-key-dedup.md))
+- **Tier 2b, repeated source row:** the same `source_transaction_id` under two source account keys, whatever file each came from. See [`matching-repeated-source-rows.md`](matching-repeated-source-rows.md).
 - **Tier 2b:** same `source_origin` and `source_type`, different `source_file`, no `source_transaction_id` on at least one row (rows with source-native IDs are already handled by Tier 2a)
 - **Tier 3:** different `source_type` OR different `source_origin` (cross-source matching)
 
