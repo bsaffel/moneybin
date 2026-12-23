@@ -490,6 +490,20 @@ class ImportLogRepo:
             has_more=len(rows) > limit,
         )
 
+    def get_source_outcomes(
+        self, source_files: tuple[str, str]
+    ) -> dict[str, tuple[ImportOutcome | None, int]]:
+        """Map each import_id logged for either path spelling to (outcome, rows)."""
+        rows = self._db.execute(
+            f"""
+            SELECT import_id, outcome, rows_imported
+            FROM {IMPORT_LOG.full_name}
+            WHERE source_file IN (?, ?)
+            """,
+            list(source_files),
+        ).fetchall()
+        return {row[0]: (row[1], row[2] or 0) for row in rows}
+
     def find_existing_import(
         self,
         source_file: str,

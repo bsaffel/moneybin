@@ -433,9 +433,12 @@ governs.
 
 ## What is not built yet
 
-- **Consent gating.** The consent ledger records grants and revocations; no
-  tool's output changes with consent state. To see what a session actually
-  pulled, read `moneybin privacy log`.
+- **Consent for local AI apps.** An app on your own computer gets Medium and
+  High data with no consent step; installing MoneyBin into it is the decision.
+  To see what a session actually pulled, read `moneybin privacy log`.
+- **Sign-in for apps connected over a network.** MoneyBin cannot yet verify which
+  app is calling over a network, so those apps get Low data only, even after
+  `moneybin privacy grant mcp-data-sharing --recipient <app>`.
 - **One-time grant expiry.** A grant taken as one-time persists until you revoke
   it. Revoke it yourself with `moneybin privacy revoke <category>`.
 - **Verified-local mode.** CRITICAL fields stay masked whatever model the client

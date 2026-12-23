@@ -38,11 +38,16 @@ from moneybin.matching.engine import MatchRunError, TransactionMatcher
 from moneybin.matching.persistence import (
     VALID_MATCH_TYPES,
     count_pending_matches,
+    count_unavailable_pending_matches,
     get_active_dedup_edges,
     get_match_log,
     get_pending_matches,
 )
 from moneybin.matching.priority import seed_source_priority
+from moneybin.matching.reconciliation import (
+    record_pending_retirements,
+    retire_pending_matches_removed_by_plaid,
+)
 from moneybin.tables import DIM_ACCOUNTS, INT_TRANSACTIONS_UNIONED, MATCH_DECISIONS
 
 if TYPE_CHECKING:
@@ -209,6 +214,16 @@ class MatchingService:
         """
         return count_pending_matches(self._db, match_type=match_type)
 
+    def count_unavailable(self) -> int:
+        """Pending decisions left out of the queue because a source row is gone."""
+        return count_unavailable_pending_matches(self._db)
+
+    def retire_removed(self, *, actor: str = "system") -> int:
+        """Retire matches naming a removed Plaid row, inside the caller's transaction."""
+        return retire_pending_matches_removed_by_plaid(
+            self._db, decisions=self._match_repo(), actor=actor
+        )
+
     def run(
         self,
         *,
@@ -227,6 +242,16 @@ class MatchingService:
         the decisions; only a caller that runs a full transform next passes it.
         """
         seed_source_priority(self._db, self._settings)
+        # Before matching: a dead proposal holds its live side out of the
+        # transfer tier. Sync retires its own; this repairs older ones.
+        self._db.begin()
+        try:
+            retired = self.retire_removed(actor=actor)
+            self._db.commit()
+        except BaseException:
+            self._db.rollback()
+            raise
+        record_pending_retirements(retired)
         matcher = TransactionMatcher(self._db, self._settings, actor=actor)
         from moneybin.services.restate import restate_after_match_run
 

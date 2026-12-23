@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 # "2": a remembered consent also opens rows already stored from PDFs, unredacted.
@@ -178,6 +178,12 @@ def host_for_recipient_name(name: str) -> AIHost | None:
     )
 
 
+def remote_host_for_recipient_name(name: str) -> AIHost | None:
+    """The same known host reached over a network, whose consent is separate."""
+    host = host_for_recipient_name(name)
+    return replace(host, transport="http") if host is not None else None
+
+
 def known_host_names() -> tuple[str, ...]:
     """Normalized ids of the hosts in the release table."""
     return tuple(_HOSTS)
@@ -188,26 +194,43 @@ def terms_version_for(host: AIHost) -> str:
     return host.terms.terms_version if host.terms else "none"
 
 
+def _terms_text(host: AIHost, label: str) -> str:
+    if host.terms is None:
+        return (
+            f"MoneyBin has no summary of {label}'s data terms; "
+            "check its privacy policy before continuing."
+        )
+    if host.terms.vendor == "varies by model":
+        return (
+            f"What happens to it depends on the model selected in {label}. "
+            f"Policy: {host.terms.policy_url}. {host.terms.plan_caveat}"
+        )
+    t = host.terms
+    return (
+        f"{t.vendor} terms: {t.retention}. {t.training_use}. "
+        f"Policy: {t.policy_url}. {t.plan_caveat}"
+    )
+
+
+def sharing_statement(host: AIHost) -> str:
+    """What consenting to share financial data with a remote app means."""
+    label = host.display_name or host.name or "your AI app"
+    return (
+        f"When {label} connects to MoneyBin over a network, it will be able to "
+        "read your amounts, balances, dates, merchants, descriptions and notes. "
+        "Account and routing numbers stay masked, and content from your PDFs "
+        "needs its own consent. "
+        f"{_terms_text(host, label)} "
+        "Once sent, MoneyBin cannot pull it back. This lasts until you run "
+        f"`moneybin privacy revoke mcp-data-sharing --recipient {host.name}`."
+    )
+
+
 def risk_statement(host: AIHost, *, file_names: Sequence[str]) -> str:
     """The one consent text shared by every surface (spec section 10)."""
     files = ", ".join(file_names) or "your PDF statements"
     label = host.display_name or host.name or "your AI app"
-    if host.terms is None:
-        terms = (
-            f"MoneyBin has no summary of {label}'s data terms; "
-            "check its privacy policy before continuing."
-        )
-    elif host.terms.vendor == "varies by model":
-        terms = (
-            f"What happens to it depends on the model selected in {label}. "
-            f"Policy: {host.terms.policy_url}. {host.terms.plan_caveat}"
-        )
-    else:
-        t = host.terms
-        terms = (
-            f"{t.vendor} terms: {t.retention}. {t.training_use}. "
-            f"Policy: {t.policy_url}. {t.plan_caveat}"
-        )
+    terms = _terms_text(host, label)
     return (
         f"To read {files}, MoneyBin will send its statement text and table rows "
         f"to {label} (as reported by your AI app). Only the account numbers, "

@@ -296,7 +296,8 @@ Guide: [MCP server](guides/mcp-server.md). Every tool's definition, generated fr
 - **Action hints** — `actions[]` suggests next-step tool calls. After a successful import, for example, a hint points at `refresh_run`.
 - **Tool annotations** — Protocol-standard `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`, so clients can render confirmation UI for destructive operations.
 - **Sensitivity tiers** — Every response is classified `low` / `medium` / `high` / `critical`. -> [What the AI provider sees](guides/what-the-ai-sees.md)
-    - Critical fields are masked today; global consent-based response gating remains deferred.
+    - Critical fields are always masked.
+    - An AI app connected over a network gets no Medium or High data without your consent; a local app is not gated.
 - **Curated schema resource** — `moneybin://schema` (and its `sql_schema` tool mirror) exposes core and select app interface tables. Each comes with column comments and example queries. -> [Data model reference](reference/data-model.md)
     - `sql_schema(table='<schema>.*')` lists one schema's live relations, curated or not, across the same five schemas `sql_query` reads.
 - **Pre-v1 contract** — Tool and envelope changes are recorded in the CHANGELOG. No deprecated MCP aliases are advertised.

@@ -76,7 +76,7 @@ sentence sounds; page shape and length limits are in
   ("fewer than ten supported clients").
 - **No global hedges.** Never "pre-v1, expect roughness" disclaimers. A
   limitation is a scoped fact plus the next action ("Windows is untested";
-  "consent gating is designed but not yet enforced"). One qualifier per
+  "one-time grants persist until you revoke them"). One qualifier per
   paragraph, maximum.
 - **Ban the negation-restatement tic.** "X is planned; it is not available
   today" — "planned" already says that. Grep before shipping:
