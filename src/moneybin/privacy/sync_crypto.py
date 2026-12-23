@@ -394,7 +394,11 @@ def load_identity(store: SecretStore, binding: SyncKeyBinding) -> SecretStr:
 def store_identity(
     store: SecretStore, binding: SyncKeyBinding, identity: SecretStr
 ) -> None:
-    """Preserve existing identities and require exact keychain readback."""
+    """Preserve existing identities and require exact keychain readback.
+
+    Callers must hold the shared profile lock throughout this call to ensure
+    a single writer. Readback cannot prevent concurrent overwrites.
+    """
     store.require_sync_scope()
     recipient_for(identity)
     name = _identity_name(binding)
