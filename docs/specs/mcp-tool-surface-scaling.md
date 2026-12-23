@@ -455,12 +455,12 @@ If either gate fails, MoneyBin spends the additional tool slot deliberately.
 
 The deterministic current
 [`standard.json`](../../tests/fixtures/mcp_surface/standard.json) snapshot
-contains 50 tools, 70,603 bytes of serialized metadata, zero advertised output schemas,
+contains 50 tools, 70,992 bytes of serialized metadata, zero advertised output schemas,
 and registry SHA-256
-`4240ceb13a237b577f45d90ae2c65eedf5164342974e6127ea163d298e1c9aa4`.
+`bded87e12bc6f76e9a012bc07e10f1e47461841d07f70564024826890486bc0e`.
 The frozen baseline is 90,839 bytes with SHA-256
 `b789459f13f3e7e5caa476ca7d4d1e2fa4f19f9b107bc93f2edbceeeb2abe7a7`.
-The delta is -20,236 bytes (-22.3%). The deterministic estimate is 17,651
+The delta is -19,847 bytes (-21.8%). The deterministic estimate is 17,748
 metadata tokens; a percentage of context is
 recorded only with observed host/model evidence because this contract does not
 invent a context-window size.

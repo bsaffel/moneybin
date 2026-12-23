@@ -15,6 +15,7 @@ from moneybin.adapters.refresh_adapters import (
 from moneybin.adapters.rematch_report import retired_transfers_action
 from moneybin.database import get_database
 from moneybin.privacy.payloads.imports import (
+    ImportInboxFailedEntry,
     ImportInboxPendingEntry,
     ImportInboxPendingPayload,
     ImportInboxProcessedEntry,
@@ -85,7 +86,12 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
 
     # `transactions`, not `transactions.search` — the latter is not a registered
     # tool and never was, so an agent following it called nothing.
-    actions: list[str] = ["Use transactions to view newly imported transactions"]
+    actions: list[str] = []
+    if any(
+        entry.get("row_kind") == "transactions" and entry.get("row_count")
+        for entry in sync_result.processed
+    ):
+        actions.append("Use transactions to view newly imported transactions")
     # The drain mints accounts under exactly the conditions import_files does,
     # and the same "gate the merge, not the mint" bargain applies: no confirm, so
     # the surface has to name what it created. Same helper as import_files —
@@ -93,7 +99,9 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
     # noticed, not where a weaker hint is acceptable.
     from moneybin.mcp.tools.import_tools import accounts_created_action
 
-    if minted_action := accounts_created_action(_minted_count(sync_result.processed)):
+    if minted_action := accounts_created_action(
+        _minted_count([*sync_result.processed, *sync_result.failed])
+    ):
         actions.insert(0, minted_action)
     # Same reasoning as the minted-accounts hint above, one step stronger: the
     # drain's closing refresh can reverse a transfer the user accepted, and an
@@ -187,7 +195,7 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
                 "list[ImportInboxProcessedEntry]",
                 sync_result.processed,
             ),
-            failed=sync_result.failed,
+            failed=cast("list[ImportInboxFailedEntry]", sync_result.failed),
             pending=cast("list[ImportInboxPendingEntry]", sync_result.pending),
             skipped=sync_result.skipped,
             ignored=sync_result.ignored,

@@ -308,6 +308,14 @@ def test_implemented_interactive_review_is_not_counted_as_a_stub(
     monkeypatch.setattr(
         "moneybin.cli.commands.interactive_review.load_items", empty_queue
     )
+
+    def no_unavailable_matches(type_: str) -> int:
+        return 0
+
+    monkeypatch.setattr(
+        "moneybin.cli.commands.interactive_review._count_unavailable_matches",
+        no_unavailable_matches,
+    )
     from moneybin.cli.main import app
 
     def total() -> float:

@@ -204,12 +204,12 @@ by **preserving** the account-number property, not trading it:
   when a `prep` model projects one undeclared.
 - Pre-launch posture: iterate freely on the exact declarations; lock at the launch trigger.
 
-### Tier reporting, and the consent gate that will read it
+### Tier reporting, and the consent gate
 
 `sql_lineage._combined_class` reports `Tier.LOW` for an undeclared `raw`/`prep`
-column, because nothing states what it holds. No general consent gate reads that
-tier today. Whoever implements one must decide what an undeclared column's tier
-means to it rather than inherit this by default.
+column, because nothing states what it holds. The remote consent gate does not
+inherit that: it counts an undeclared `raw`/`prep` column as High
+([`remote-consent-gate.md`](remote-consent-gate.md), Requirement 15).
 
 ## Amendments to existing specs
 - **`privacy-data-classification.md`** — its scope note ("the registry

@@ -127,6 +127,7 @@ from moneybin.protocol.pagination import (
     validate_keyset_shape,
 )
 from moneybin.services.import_confirmation import (
+    SignConventionType,
     sign_convention_effect,
 )
 from moneybin.services.refresh_outcome import RefreshStepOutcome
@@ -323,7 +324,7 @@ def _sign_confirm_actions(
     Ratifying an inferred convention inverts every amount, and a wrong flip
     corrupts the ledger on this import and on every future replay of the format.
     An agent cannot ratify it — every channel routes the decision to a human, in
-    place via elicitation, with the terminal as the fallback.
+    place via elicitation or by relaying the person's explicit decision.
 
     ``prior_sign`` switches the framing for the same reason it does in the CLI's
     ``_sign_recovery_commands`` (which this mirrors): a first-contact inference
@@ -346,8 +347,8 @@ def _sign_confirm_actions(
         error_message,
         (
             "Stage a preview with import_preview(file_path=...), then "
-            "import_confirm(preview_id=...) so MoneyBin can show the human the "
-            "sign-inversion approval. Do not answer it yourself — show them "
+            "import_confirm(preview_id=...) for a prompt or a request to relay "
+            "the person's approval. Do not answer it yourself — show them "
             f"{evidence_pointer} so THEY decide."
         ),
     ]
@@ -1368,7 +1369,7 @@ def _stage_preview_coarse(
         )
         actions = [
             "Use import_confirm(preview_id=...) before the preview expires; "
-            "MoneyBin will ask the human to approve the sign inversion.",
+            "MoneyBin prompts the person or asks you to relay their decision.",
         ]
     else:
         payload = ImportPdfDirectPreviewPayload(
@@ -1414,7 +1415,7 @@ def _stage_preview_coarse(
     elif isinstance(final_payload, ImportPdfSignPreviewPayload):
         actions = [
             f"Use import_confirm(preview_id='{preview_id}') before the preview "
-            "expires; MoneyBin will ask the human to approve the sign inversion.",
+            "expires. MoneyBin prompts the person or asks you to relay their decision.",
         ]
     return cast(
         ResponseEnvelope[ImportPreviewCoarsePayload],
@@ -1920,7 +1921,9 @@ def import_status_coarse(
     )
 
 
-def _sign_confirmation_message(payload: dict[str, Any], *, source: str) -> str:
+def _sign_confirmation_message(
+    payload: dict[str, Any], *, source: str, save_format: bool, relay: bool = False
+) -> str:
     """Describe the exact ledger-wide change a human must ratify.
 
     `source` is named by the caller rather than derived from `payload["channel"]`:
@@ -1936,20 +1939,6 @@ def _sign_confirmation_message(payload: dict[str, Any], *, source: str) -> str:
     self-healed recipe (Req 9a) can re-derive to the *opposite* polarity, and
     the card wording would then describe the reverse of what approving does.
     """
-    evidence = ", ".join(str(item) for item in payload["sign_evidence"])
-    sample_rows = payload["sign_sample_rows"][:3]
-    samples = (
-        f"Sample rows (printed amount → MoneyBin amount): {sample_rows}\n\n"
-        if sample_rows
-        else "\n"
-    )
-    positive = payload.get("sign_positive_row_count")
-    if positive is not None:
-        negative = payload.get("sign_negative_row_count")
-        samples = (
-            f"Statement rows: {positive} printed positive, "
-            f"{negative} printed negative.\n{samples}"
-        )
     prior = payload.get("sign_prior_convention")
     proposed = payload.get("sign_convention")
     if prior:
@@ -1964,12 +1953,37 @@ def _sign_confirmation_message(payload: dict[str, Any], *, source: str) -> str:
         question = f"Approve this change from {prior!r} to {proposed!r}?"
     else:
         lead = (
-            f"This {source} identifies the file as a credit card and will "
-            "reverse every amount: charges become negative expenses and "
-            "payments become positive income.\n\n"
+            f"This {source} looks like a credit card export. The proposed "
+            f"convention {proposed!r} reverses every amount. Positive charges "
+            "become negative expenses and negative payments become credits.\n\n"
         )
         question = "Approve this sign inversion?"
-    return f"{lead}Evidence from the file: {evidence}.\n{samples}{question}"
+    retention = (
+        "MoneyBin will try to save this format. Future files recognized as "
+        "the same layout can reuse the convention without asking again."
+        if save_format
+        else "This approval covers one import. MoneyBin will not save the format."
+    )
+    # Error details bypass data masking. Only the native prompt may show rows.
+    if relay:
+        return f"{lead}{retention}\n\n{question}"
+    evidence = ", ".join(str(item) for item in payload["sign_evidence"])
+    sample_rows = payload["sign_sample_rows"][:3]
+    samples = (
+        f"Sample rows (printed amount → MoneyBin amount): {sample_rows}\n\n"
+        if sample_rows
+        else "\n"
+    )
+    positive = payload.get("sign_positive_row_count")
+    if positive is not None:
+        negative = payload.get("sign_negative_row_count")
+        samples = (
+            f"Statement rows: {positive} printed positive, "
+            f"{negative} printed negative.\n{samples}"
+        )
+    return (
+        f"{lead}Evidence from the file: {evidence}.\n{samples}{retention}\n\n{question}"
+    )
 
 
 def _load_import_confirm_preview(
@@ -2406,14 +2420,22 @@ async def import_confirm_coarse(
     account_bindings: dict[str, str] | None = None,
     account_metadata: dict[str, dict[str, str]] | None = None,
     confirmation_token: str | None = None,
+    approved_sign_convention: SignConventionType | None = None,
 ) -> ResponseEnvelope[ImportConfirmCoarsePayload]:
-    """Consume one unchanged preview, eliciting human approval for sign inversion."""
+    """Consume one unchanged preview with human approval for sign changes."""
     from moneybin.services.import_confirmation import (
         ConfirmationRequired,
         ImportConfirmationRequiredError,
         confirmation_payload_dict,
     )
 
+    if (confirmation_token is None) != (approved_sign_convention is None):
+        raise UserError(
+            "Relaying a sign decision requires both confirmation_token and "
+            "approved_sign_convention.",
+            code=error_codes.MUTATION_INVALID_INPUT,
+            hint="Omit both to request a new decision. Never infer approval.",
+        )
     confirmation_grant: ConfirmationGrant | None = None
     if confirmation_token is not None:
         confirmation_grant = await grant_confirmation_or_raise(
@@ -2546,6 +2568,15 @@ async def import_confirm_coarse(
             else "tabular import"
         )
         approved_sign_proposal = confirmation_payload_dict(outcome)
+        if (
+            approved_sign_convention is not None
+            and approved_sign_convention != approved_sign_proposal["sign_convention"]
+        ):
+            raise UserError(
+                "The approved sign convention differs from the current proposal.",
+                code=error_codes.MUTATION_CONFIRMATION_MISMATCH,
+                hint="Request a fresh decision before importing.",
+            )
         binding = _import_sign_confirmation_binding(
             preview_id=preview_id,
             path=path,
@@ -2560,14 +2591,46 @@ async def import_confirm_coarse(
             account_metadata=account_metadata,
         )
         if confirmation_grant is None:
-            confirmation_grant = await grant_confirmation_or_raise(
-                binding=binding,
-                message=_sign_confirmation_message(
-                    approved_sign_proposal,
-                    source=source,
-                ),
-                confirmation_token=None,
-            )
+            try:
+                confirmation_grant = await grant_confirmation_or_raise(
+                    binding=binding,
+                    message=_sign_confirmation_message(
+                        approved_sign_proposal, source=source, save_format=save_format
+                    ),
+                    confirmation_token=None,
+                )
+            except UserError as exc:
+                if (
+                    exc.code != error_codes.MUTATION_CONFIRMATION_REQUIRED
+                    or not exc.details
+                ):
+                    raise
+                raise UserError(
+                    "No confirmation form is available. A person must approve "
+                    "this sign convention before import.",
+                    code=exc.code,
+                    hint=(
+                        "Show approval_request to the person. Only after an explicit "
+                        "yes, repeat the unchanged call with confirmation_token and "
+                        "approved_sign_convention set to sign_convention. Never "
+                        "infer consent or retry automatically."
+                    ),
+                    details={
+                        **exc.details,
+                        "preview_id": preview_id,
+                        "sign_convention": approved_sign_proposal["sign_convention"],
+                        "sign_prior_convention": approved_sign_proposal[
+                            "sign_prior_convention"
+                        ],
+                        "save_format": save_format,
+                        "approval_request": _sign_confirmation_message(
+                            approved_sign_proposal,
+                            source=source,
+                            save_format=save_format,
+                            relay=True,
+                        ),
+                    },
+                ) from exc
         started = time.monotonic()
 
     if bridge_result is None and result is None:
@@ -2987,8 +3050,12 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
         (
             import_confirm_coarse,
             "import_confirm",
-            "Atomically consume an unchanged preview and import its file, "
-            "eliciting human approval before any sign inversion. When the "
+            "Atomically consume an unchanged preview and import its file. "
+            "Sign changes require human approval. Omit both approval fields for "
+            "a native prompt. Without form support, show approval_request to the "
+            "person. Only on explicit approval repeat the same call with "
+            "confirmation_token and the matching approved_sign_convention. "
+            "Never decide for them. When the "
             "file's accounts are unresolved it imports nothing and returns "
             "account proposals whose source_account_key is masked; name a "
             "new account with new_account, pick an existing one with account "

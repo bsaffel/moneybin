@@ -274,7 +274,10 @@ class TestSyncHappyPath:
             def import_file(self, path: str, **kwargs: object) -> ImportResult:
                 captured.append({"path": path, **kwargs})
                 return ImportResult(
-                    file_path=path, file_type="tabular", transactions=42
+                    file_path=path,
+                    outcome="imported",
+                    file_type="tabular",
+                    transactions=42,
                 )
 
         refresh_calls = 0
@@ -328,7 +331,12 @@ class TestSyncHappyPath:
                 pass
 
             def import_file(self, path: str, **kwargs: object) -> ImportResult:
-                return ImportResult(file_path=path, file_type="tabular", transactions=1)
+                return ImportResult(
+                    file_path=path,
+                    outcome="imported",
+                    file_type="tabular",
+                    transactions=1,
+                )
 
         def fake_refresh(db: object) -> RefreshResult:
             return RefreshResult(
@@ -371,6 +379,7 @@ class TestSyncHappyPath:
                 return ImportResult(
                     file_path=path,
                     file_type="pdf",
+                    outcome="imported",
                     transactions=2,
                     sign_override_replayed=True,
                 )
@@ -415,6 +424,7 @@ class TestSyncHappyPath:
                 return ImportResult(
                     file_path=path,
                     file_type="ofx",
+                    outcome="imported",
                     transactions=3,
                     accounts_created=(
                         CreatedAccount(
@@ -464,7 +474,9 @@ class TestSyncHappyPath:
 
             def import_file(self, path: str, **_kwargs: object) -> ImportResult:
                 # Adopted an account that already existed: nothing minted.
-                return ImportResult(file_path=path, file_type="ofx", transactions=3)
+                return ImportResult(
+                    file_path=path, outcome="imported", file_type="ofx", transactions=3
+                )
 
         def fake_refresh(db: object) -> RefreshResult:
             return RefreshResult(applied=True, duration_seconds=0.01)
@@ -499,7 +511,9 @@ class TestSyncHappyPath:
 
             def import_file(self, path: str, **kwargs: object) -> ImportResult:
                 captured_kwargs.update(kwargs)
-                return ImportResult(file_path=path, file_type="tabular")
+                return ImportResult(
+                    file_path=path, outcome="imported", file_type="tabular"
+                )
 
         monkeypatch.setattr(mod, "ImportService", FakeImportService)
         monkeypatch.setattr(
@@ -540,7 +554,9 @@ class TestSyncHappyPath:
                 pass
 
             def import_file(self, path: str, **_kwargs: object) -> ImportResult:
-                return ImportResult(file_path=path, file_type="ofx", transactions=1)
+                return ImportResult(
+                    file_path=path, outcome="imported", file_type="ofx", transactions=1
+                )
 
         monkeypatch.setattr(mod, "ImportService", FakeImportService)
         monkeypatch.setattr(
@@ -611,7 +627,9 @@ class TestSyncHappyPath:
                     account=kwargs.get("account"),  # type: ignore[arg-type]
                     new_account=kwargs.get("new_account"),  # type: ignore[arg-type]
                 )
-                return ImportResult(file_path=path, file_type=file_type)
+                return ImportResult(
+                    file_path=path, outcome="imported", file_type=file_type
+                )
 
         monkeypatch.setattr(mod, "ImportService", GuardedImportService)
         monkeypatch.setattr(
@@ -657,7 +675,10 @@ class TestSyncRefreshOnce:
             def import_file(self, path: str, **kwargs: object) -> ImportResult:
                 per_file_kwargs.append(kwargs)
                 return ImportResult(
-                    file_path=path, file_type="tabular", transactions=10
+                    file_path=path,
+                    outcome="imported",
+                    file_type="tabular",
+                    transactions=10,
                 )
 
         def fake_refresh(db: object) -> RefreshResult:
@@ -741,7 +762,12 @@ class TestSyncRefreshOnce:
                 pass
 
             def import_file(self, path: str, **kwargs: object) -> ImportResult:
-                return ImportResult(file_path=path, file_type="tabular", transactions=3)
+                return ImportResult(
+                    file_path=path,
+                    outcome="imported",
+                    file_type="tabular",
+                    transactions=3,
+                )
 
         def fake_refresh(db: object) -> RefreshResult:
             nonlocal refresh_calls
@@ -1334,7 +1360,9 @@ class TestSyncBusy:
                 pass
 
             def import_file(self, path: str, **kwargs: object) -> ImportResult:
-                return ImportResult(file_path=path, file_type="tabular")
+                return ImportResult(
+                    file_path=path, outcome="imported", file_type="tabular"
+                )
 
         monkeypatch.setattr(mod, "ImportService", FakeImportService)
 
@@ -1371,7 +1399,9 @@ class TestRecovery:
                 pass
 
             def import_file(self, path: str, **kwargs: object) -> ImportResult:
-                return ImportResult(file_path=path, file_type="tabular")
+                return ImportResult(
+                    file_path=path, outcome="imported", file_type="tabular"
+                )
 
         monkeypatch.setattr(mod, "ImportService", FakeImportService)
         monkeypatch.setattr(
@@ -1493,7 +1523,12 @@ class TestSyncMoveRace:
             def import_file(self, path: str, **kwargs: object) -> ImportResult:
                 # Import succeeds but external process removes file before move.
                 Path(path).unlink()
-                return ImportResult(file_path=path, file_type="tabular", transactions=5)
+                return ImportResult(
+                    file_path=path,
+                    outcome="imported",
+                    file_type="tabular",
+                    transactions=5,
+                )
 
         monkeypatch.setattr(mod, "ImportService", FakeImportService)
         monkeypatch.setattr(

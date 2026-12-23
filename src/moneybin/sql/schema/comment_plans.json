@@ -1660,13 +1660,13 @@
   ]
  },
  "sql/schema/app_ai_consent_grants.sql": {
-  "sha256": "79b791a553de3878d05d732ee0ecfcdb2ca59abac9980c5e672137c6ca582619",
+  "sha256": "377ff2fd412370de0369fb4ab40d4a5cedba4ee3236b44a36711254cd9ca7e25",
   "plan": [
    {
     "schema_name": "app",
     "table_name": "ai_consent_grants",
     "table_sql": "app.ai_consent_grants",
-    "table_comment": "Consent ledger: one row per granted (feature_category, backend, recipient_kind) authorization for sending real financial data to an AI backend or, for ai_host rows, to the AI app that reads MoneyBin output. Persisted record + user control surface. smart-import-parsing is enforced: the PDF disclosure gate sends PDF content to an AI host only under an active ai_host grant (see pdf-disclosure-consent.md); every other category remains record-only (ledger-first, enforcement gate deferred, see privacy-and-ai-trust.md). All mutations route through ConsentRepo to emit paired app.audit_log rows per app-integrity-invariant.md. Revoked grants are retained (revoked_at set) for audit history.",
+    "table_comment": "Consent ledger: one row per granted (feature_category, backend, recipient_kind) authorization for sending real financial data to an AI backend or, for ai_host rows, to the AI app that reads MoneyBin output. Persisted record + user control surface. Two categories are enforced through active ai_host grants: smart-import-parsing for PDF content (see pdf-disclosure-consent.md) and mcp-data-sharing for Medium and High data sent to an AI app over a network (see remote-consent-gate.md); the others are record-only. All mutations route through ConsentRepo to emit paired app.audit_log rows per app-integrity-invariant.md. Revoked grants are retained (revoked_at set) for audit history.",
     "column_comments": [
      [
       "grant_id",

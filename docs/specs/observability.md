@@ -160,6 +160,7 @@ Metric definitions live in `src/moneybin/metrics/registry.py` (single source of 
 | `moneybin_materialized_restate_total` | Counter | `input`, `outcome` |
 | `moneybin_dedup_matches_total` | Counter | `match_tier`, `decided_by` |
 | `moneybin_transfer_retirements_total` | Counter | `cause` |
+| `moneybin_pending_matches_retired_total` | Counter | — |
 | `moneybin_categorization_auto_rate` | Gauge | — |
 | `moneybin_categorization_rules_fired_total` | Counter | `rule_id` |
 | `moneybin_profile_currencies` | Gauge | — |
@@ -270,8 +271,9 @@ The MCP server calls `setup_observability(stream="mcp")` at startup.
   registered tool — that case is coalesced to a fixed `unknown` sentinel so a
   client cannot mint unbounded label cardinality by spraying garbage names.
 - Privacy instrumentation records the classified tier and masking outcome.
-  Consent-based degradation is deferred and therefore emits no runtime decision
-  log today.
+  A call from an AI app connected over a network also records its consent
+  decision in the privacy log and in
+  `moneybin_mcp_sharing_consent_total{decision}`.
 
 ### What the AI Host Sees on stderr
 

@@ -1,10 +1,8 @@
 """Consent ledger primitives: the grant mode enum and the grant record.
 
 This module is the consent-ledger counterpart to ``redaction.py``'s
-``ConsentSet`` placeholder. The enforcement gate that resolves a
-``ConsentSet`` per call and withholds data is deferred (see
-``docs/specs/privacy-and-ai-trust.md`` — ledger-first, gate deferred).
-This module defines only the persisted record shape; ``ConsentRepo``
+``ConsentSet`` placeholder. Enforcement lives in ``mcp/sharing_consent.py`` and
+``mcp/pdf_disclosure.py``. This module defines only the persisted record shape; ``ConsentRepo``
 and ``ConsentService`` build on it.
 """
 

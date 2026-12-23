@@ -96,11 +96,7 @@ def load_items(
                             account_id=str(account_id or row["account_id"]),
                         )
                         if observation is None:
-                            raise UserError(
-                                "This match cannot be decided because its source evidence is unavailable.",
-                                code=error_codes.MUTATION_CONSTRAINT_VIOLATION,
-                                hint="Run 'moneybin refresh' before reviewing matches.",
-                            )
+                            break
                         evidence.extend(
                             (
                                 f"Transaction {side.upper()} {key.replace('_', ' ')}",
@@ -110,9 +106,10 @@ def load_items(
                             )
                             for key, value in observation.items()
                         )
-                    pending.append(
-                        ReviewItem(queue, str(row["match_id"]), tuple(evidence))
-                    )
+                    else:
+                        pending.append(
+                            ReviewItem(queue, str(row["match_id"]), tuple(evidence))
+                        )
             elif queue == "categorize":
                 svc = CategorizationService(db)
                 rows = (
@@ -289,12 +286,23 @@ def _show(pairs: list[tuple[str, str]], title: str, policy: TerminalPolicy) -> N
     )
 
 
+def _count_unavailable_matches(type_: str) -> int:
+    """Pending matches the session cannot offer because a source row is gone."""
+    if type_ not in {"all", "matches"}:
+        return 0
+    from moneybin.services.matching_service import MatchingService
+
+    with get_database(read_only=True) as db:
+        return MatchingService(db).count_unavailable()
+
+
 def run_review(type_: str, limit: int, policy: TerminalPolicy) -> None:
     """Count displayed items, including skips, and retain partial receipts."""
-    shown = saved = skipped = stale = 0
+    shown = saved = skipped = stale = unavailable = 0
     outcome = "complete"
     try:
         with handle_cli_errors(cli_actor="review"):
+            unavailable = _count_unavailable_matches(type_)
             selection = load_items(type_, limit)[:limit]
             for item in selection:
                 shown += 1
@@ -380,10 +388,19 @@ def run_review(type_: str, limit: int, policy: TerminalPolicy) -> None:
                 ("Decisions saved", str(saved)),
                 ("Skipped", str(skipped)),
                 ("Stale items", str(stale)),
+                *([("Unavailable matches", str(unavailable))] if unavailable else []),
             ],
             "Review session",
             policy,
         )
+        if unavailable:
+            typer.echo(
+                f"{unavailable} pending match(es) skipped: a transaction they compare "
+                "is no longer loaded. Run 'moneybin refresh' to clear the ones your "
+                "bank connection removed; the others return when you import that "
+                "file again.",
+                err=True,
+            )
 
 
 def apply_decision(item: ReviewItem, action: str, policy: TerminalPolicy) -> bool:

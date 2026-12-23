@@ -319,9 +319,10 @@ enumerate the *exposed* set.
   explain` already withholds above-LOW parameter values — at the cost of an agent
   no longer being able to confirm which window it queried. Lean toward A. That
   `explain` withholds while `run` echoes is a separate disagreement that outlives
-  whichever remedy wins. **Resolve before consent enforcement makes the label
-  load-bearing**: while enforcement is deferred this is an audit-label accuracy
-  gap, not a live access-control bypass.
+  whichever remedy wins. This is an audit-label accuracy gap, not an
+  access-control bypass: the remote consent gate judges a report by every column
+  its SQL reads, so the filtered column counts even though the label omits it
+  ([`remote-consent-gate.md`](remote-consent-gate.md)).
 - ~~**Dynamic reports over undeclared columns**~~ — **scoped out in B, decided in
   M2O.2: yes, with graduation withheld.** `SAVE_SCHEMAS` tracks `sql_query`'s
   gate at `{core, app, reports, raw, prep}`, so a durable report may read undeclared columns;

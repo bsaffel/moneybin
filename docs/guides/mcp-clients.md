@@ -257,7 +257,7 @@ moneybin mcp install --client chatgpt-desktop -y
 
 > **ChatGPT on the web cannot see this.** "ChatGPT web doesn't read local Codex configuration files" — it reaches MCP only through *remote* connectors over HTTPS, and MoneyBin's server is local.
 >
-> **Do not** reach for `moneybin mcp serve --transport streamable-http --insecure` to bridge that gap. It has no authentication at all — anyone who can reach the port can read and write your finances — and ChatGPT's cloud can't reach a port on your laptop anyway. See [Transport](#transport).
+> **Do not** reach for `moneybin mcp serve --transport streamable-http --insecure` to bridge that gap. It has no authentication at all — anyone who can reach the port can change your data, MoneyBin withholds amounts, descriptions, and dates — and ChatGPT's cloud can't reach a port on your laptop anyway. See [Transport](#transport).
 
 ## Concurrency: which clients share a server
 
@@ -452,7 +452,7 @@ clients and routes remain unverified.
 
 Today MoneyBin's MCP server speaks **stdio only** for the install paths above — the client launches MoneyBin as a child process and communicates over stdin/stdout. One server process per client session; the server's lifetime is bound to the client's.
 
-The network transports (`sse`, `streamable-http`) exist in the underlying FastMCP runtime, but MoneyBin ships **no HTTP authentication** — an HTTP listener would let anyone who can reach the port read and write your financial data. So `moneybin mcp serve` refuses to start any non-stdio transport unless you pass `--insecure`, and even then only as a localhost-only escape hatch (e.g. ChatGPT Desktop builds that accept no stdio connector), printing a loud startup warning. A fully-supported HTTP transport — with real authentication, tunneling, and a remote-client story — is planned alongside the web UI. Never expose the `--insecure` listener to an untrusted network.
+The network transports (`sse`, `streamable-http`) exist in the underlying FastMCP runtime, but MoneyBin ships **no HTTP authentication** — an HTTP listener lets anyone who can reach the port change your data, and MoneyBin answers it with Low-sensitivity data only. So `moneybin mcp serve` refuses to start any non-stdio transport unless you pass `--insecure`, and even then only as a localhost-only escape hatch (e.g. ChatGPT Desktop builds that accept no stdio connector), printing a loud startup warning. A fully-supported HTTP transport — with real authentication, tunneling, and a remote-client story — is planned alongside the web UI. Never expose the `--insecure` listener to an untrusted network.
 
 ### Headless and daemon use
 
@@ -489,5 +489,9 @@ Stability of the MCP surface (tool names, parameter shapes, envelope fields) is 
 - **No `.mcpb` bundle.** Claude Desktop's one-click extension install does not list MoneyBin. Run `moneybin mcp install --client claude-desktop -y` and restart the app.
 - **No `moneybin mcp uninstall`.** <!-- cli-invocation-ok: names a command that deliberately does not exist --> Removal is a hand edit; [Uninstall and reset](#uninstall-and-reset) gives the file and the key per client.
 - **Remote Cowork sessions cannot reach a local server.** A session running in Anthropic's cloud sees no MoneyBin tools. Use a local Claude Desktop session.
-- **Consent gating is not enforced.** Critical fields are masked; nothing else is withheld on the basis of a consent grant. Treat every answer as sent to the client's model provider, and read [`what-the-ai-sees.md`](what-the-ai-sees.md) before connecting real data.
+- **Local AI apps are not consent-gated.** A client on your computer gets
+  amounts, balances, descriptions, and dates with no consent step; only account
+  and routing numbers are masked, and PDF content needs consent. Treat every
+  answer as sent to that client's model provider, and read
+  [What the AI Provider Sees](what-the-ai-sees.md) before you connect real data.
 - **No local-model client is supported.** Ollama exposes no MCP interface and LM Studio's is experimental, so neither appears in the `--client` list above. Run a hosted client, or drive the CLI directly.

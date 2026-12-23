@@ -160,6 +160,13 @@ PDF_DISCLOSURE_CONSENT_TOTAL = Counter(
     ["outcome", "approved_via"],
 )
 
+# Remote consent gate decisions (remote-consent-gate.md), one per gated MCP call.
+MCP_SHARING_CONSENT_TOTAL = Counter(
+    "moneybin_mcp_sharing_consent_total",
+    "Consent decisions for MCP calls that arrive over a network.",
+    ["decision"],  # values: "not_required", "allowed", "refused"
+)
+
 # Sign-convention gate outcomes (ImportService._gate_pdf_sign_convention). A
 # false-positive card detection would silently invert a real ledger, so this
 # safety-critical gate needs the same visibility as the bridge egress above.
@@ -379,6 +386,11 @@ TRANSFER_RETIREMENTS_TOTAL = Counter(
     "moneybin_transfer_retirements_total",
     "Accepted transfers reversed because a dedup collapse invalidated them",
     ["cause"],
+)
+
+PENDING_MATCHES_RETIRED_TOTAL = Counter(
+    "moneybin_pending_matches_retired_total",
+    "Undecided match proposals retired because Plaid removed a transaction they name",
 )
 
 # ── Transfer detection ───────────────────────────────────────────────────────
@@ -1328,6 +1340,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_tabular_sign_gate": "Tabular import",
     # MCP elicitation
     "moneybin_mcp_elicitations": "MCP elicitation",
+    "moneybin_mcp_sharing_consent": "MCP server",
     # Smart import confirmation
     "moneybin_import_confirmations": "Smart import confirmation",
     "moneybin_import_detection_score": "Smart import confirmation",
@@ -1350,6 +1363,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_transaction_id_aliases_written": "Deduplication",
     "moneybin_transaction_curation_forwarded": "Deduplication",
     "moneybin_transaction_curation_restored": "Deduplication",
+    "moneybin_pending_matches_retired": "Deduplication",
     "moneybin_transfer_retirements": "Deduplication",
     # Transfer detection
     "moneybin_transfer_pairs_scored": "Transfer detection",

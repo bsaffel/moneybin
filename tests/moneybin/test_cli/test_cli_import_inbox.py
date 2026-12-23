@@ -812,6 +812,91 @@ def test_inbox_drain_names_each_proposal_by_its_ref(
     assert "chase-1234" in result.stdout, result.stdout
 
 
+def _outcome_drain() -> InboxSyncResult:
+    return InboxSyncResult(
+        processed=[
+            {
+                "filename": "holdings.pdf",
+                "transactions": 0,
+                "outcome": "kept_as_tables",
+                "row_count": 4,
+                "row_kind": "table_rows",
+            }
+        ],
+        failed=[
+            {
+                "filename": "balances.ofx",
+                "error_code": "no_transactions_balances_loaded",
+                "message": "The accounts and balances in this file were loaded.",
+                "outcome": "needs_help",
+                "row_count": 0,
+                "row_kind": "transactions",
+                "accounts_created": [
+                    {"account_id": "9f8e7d6c5b4a", "account_name": "Checking"}
+                ],
+            }
+        ],
+        pending=[
+            {
+                "filename": "mystery.csv",
+                "reason": "unknown_layout",
+                "outcome": "needs_decision",
+                "row_count": 0,
+                "row_kind": "transactions",
+            }
+        ],
+    )
+
+
+def test_cli_json_and_mcp_report_the_same_outcomes(
+    runner: CliRunner, patch_inbox: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from moneybin.mcp.tools import import_inbox as mcp_tool
+
+    patch_inbox.sync.return_value = _outcome_drain()
+    monkeypatch.setattr(mcp_tool, "InboxService", MagicMock(return_value=patch_inbox))
+    monkeypatch.setattr(mcp_tool, "get_database", _fake_get_database)
+    settings = MagicMock()
+    settings.categorization.assist_offer_threshold = 10
+    monkeypatch.setattr("moneybin.config.get_settings", lambda: settings)
+
+    cli = json.loads(runner.invoke(app, ["import", "inbox", "--output", "json"]).stdout)
+    mcp = json.loads(mcp_tool.import_inbox_sync().to_json())
+
+    for bucket in ("processed", "failed", "pending"):
+        assert cli["data"][bucket] == mcp["data"][bucket], bucket
+        assert {"outcome", "row_count", "row_kind"} <= set(mcp["data"][bucket][0])
+    assert cli["summary"]["sensitivity"] == "medium"
+    assert any("account" in a.lower() and "created" in a for a in mcp["actions"])
+    assert not any("newly imported transactions" in a for a in mcp["actions"])
+
+
+def test_a_failures_only_drain_declares_the_same_sensitivity_as_mcp(
+    runner: CliRunner, patch_inbox: MagicMock
+) -> None:
+    """A failed entry's ``message`` and ``suggestion`` are declared descriptions."""
+    patch_inbox.sync.return_value = InboxSyncResult(
+        failed=[{"filename": "x.csv", "error_code": "empty_file", "message": "m"}]
+    )
+
+    out = runner.invoke(app, ["import", "inbox", "--output", "json"]).stdout
+
+    assert json.loads(out)["summary"]["sensitivity"] == "medium"
+
+
+def test_inbox_drain_words_each_outcome(
+    runner: CliRunner, patch_inbox: MagicMock
+) -> None:
+    patch_inbox.sync.return_value = _outcome_drain()
+
+    out = " ".join(runner.invoke(app, ["import", "inbox"]).stdout.split())
+
+    assert "Kept 4 table rows" in out
+    assert "Imported 0 transactions" not in out
+    assert "balances in this file were loaded" in out
+    assert "Account created" in out
+
+
 def test_inbox_drain_renders_candidate_ledger_overlap(
     runner: CliRunner, patch_inbox: MagicMock
 ) -> None:

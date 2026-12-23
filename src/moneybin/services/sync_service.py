@@ -62,6 +62,7 @@ from moneybin.extractors.simplefin.extractor import (
 )
 from moneybin.extractors.simplefin.identity import source_origin
 from moneybin.investments.source_overlap import investment_source_overlap
+from moneybin.matching.reconciliation import record_pending_retirements
 from moneybin.metrics.observations import MetricObservations
 from moneybin.metrics.registry import (
     ACCOUNT_LINK_OUTCOMES_TOTAL,
@@ -89,6 +90,7 @@ from moneybin.services.account_resolver import (
     fetch_account_name,
     fetch_account_names,
 )
+from moneybin.services.matching_service import MatchingService
 from moneybin.services.security_resolver import SecurityResolver
 from moneybin.tables import (
     ACCOUNT_LINK_DECISIONS,
@@ -643,6 +645,7 @@ class SyncService:
         previous_observations = self.loader.observations
         self.loader.observations = observations
         references: list[SyncJobSource] = []
+        matches_retired = 0
         self.db.begin()
         try:
             for source_index, (source, source_result) in enumerate(
@@ -790,6 +793,8 @@ class SyncService:
                         else {},
                     )
                 )
+            if result.transactions_removed:
+                matches_retired = MatchingService(self.db).retire_removed()
             # Unchanged Plaid content still advances raw metadata read by models.
             if (
                 not receipt_writes
@@ -817,6 +822,7 @@ class SyncService:
             raise
         finally:
             self.loader.observations = previous_observations
+        record_pending_retirements(matches_retired)
         if new_job:
             for name in counts:
                 SYNC_INGESTION_OUTCOMES_TOTAL.labels(

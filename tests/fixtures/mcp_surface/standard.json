@@ -1,5 +1,5 @@
 {
-  "sha256": "4240ceb13a237b577f45d90ae2c65eedf5164342974e6127ea163d298e1c9aa4",
+  "sha256": "bded87e12bc6f76e9a012bc07e10f1e47461841d07f70564024826890486bc0e",
   "tool_count": 50,
   "tools": [
     {
@@ -1585,7 +1585,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Atomically consume an unchanged preview and import its file, eliciting human approval before any sign inversion. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; name a new account with new_account, pick an existing one with account (name, handle or id), or answer any number with account_bindings={ref: account or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name an account it mints.",
+        "description": "Atomically consume an unchanged preview and import its file. Sign changes require human approval. Omit both approval fields for a native prompt. Without form support, show approval_request to the person. Only on explicit approval repeat the same call with confirmation_token and the matching approved_sign_convention. Never decide for them. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; name a new account with new_account, pick an existing one with account (name, handle or id), or answer any number with account_bindings={ref: account or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name an account it mints.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -1624,6 +1624,22 @@
                     "type": "object"
                   },
                   "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "approved_sign_convention": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "negative_is_expense",
+                    "negative_is_income",
+                    "split_debit_credit"
+                  ],
+                  "type": "string"
                 },
                 {
                   "type": "null"
@@ -1681,12 +1697,12 @@
         "name": "import_confirm",
         "title": "Import Confirm"
       },
-      "description_bytes": 544,
-      "input_schema_bytes": 784,
+      "description_bytes": 772,
+      "input_schema_bytes": 945,
       "name": "import_confirm",
       "other_bytes": 82,
       "output_schema_bytes": 0,
-      "total_bytes": 1550
+      "total_bytes": 1939
     },
     {
       "annotation_bytes": 91,
@@ -5763,5 +5779,5 @@
       "total_bytes": 599
     }
   ],
-  "total_bytes": 70603
+  "total_bytes": 70992
 }

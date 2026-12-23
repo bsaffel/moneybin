@@ -2284,6 +2284,105 @@ def read_column_classes(
     return tuple(sorted(read))
 
 
+# Constructs that read columns without naming them, so no column walk can bound them.
+_UNNAMED_READS = (
+    exp.Columns,
+    exp.Pivot,
+    exp.PositionalColumn,
+    exp.Summarize,
+)
+
+
+def _reads_unnamed_columns(tree: exp.Expr) -> bool:
+    if any(tree.find_all(*_UNNAMED_READS)):
+        return True
+    if any(
+        join.args.get("method") in ("NATURAL", "POSITIONAL")
+        for join in tree.find_all(exp.Join)
+    ):
+        return True
+    if any(
+        not isinstance(table.this, exp.Identifier) or _renames_columns(table)
+        for table in tree.find_all(exp.Table)
+    ):
+        return True
+    # COUNT(*) counts rows; any other star left after expansion is unresolved.
+    return any(
+        not isinstance(star.parent, exp.Count)
+        or any(value for value in star.args.values())
+        for star in tree.find_all(exp.Star)
+    )
+
+
+def input_tier(tree: exp.Expr, expanded: exp.Expr, snapshot: SchemaSnapshot) -> Tier:
+    """The highest tier among every column a query reads, filters included.
+
+    For deciding whether a caller may ask the question at all, so it errs high:
+    a name resolves to every same-named column of every table in the query, and
+    anything that resolves to none is CRITICAL. ``tree`` is the query as written
+    and ``expanded`` its ``expand_star`` form; ``qualify`` drops ``NATURAL`` and
+    ``USING``, and only it names the columns behind ``*``.
+    """
+    # Star expansion is what `expanded` is for, so only its leftovers count.
+    written = tree.copy()
+    for star in list(written.find_all(exp.Star)):
+        projection = star.parent if isinstance(star.parent, exp.Column) else star
+        if isinstance(projection.parent, exp.Select):
+            projection.replace(exp.Literal.number(1))
+    if _reads_unnamed_columns(written) or _reads_unnamed_columns(expanded):
+        return Tier.CRITICAL
+
+    columns: dict[str, list[tuple[str, str, str]]] = {}
+    tables = _tables_in_scope(tree, snapshot)
+    for key in snapshot.columns:
+        if key[:2] in tables:
+            columns.setdefault(key[2].lower(), []).append(key)
+    binders = {
+        name.lower()
+        for table in tree.find_all(exp.Table)
+        for name in (table.name, table.alias)
+        if name
+    }
+    # Names the query itself defines. Whatever they were built from is walked too.
+    derived_binders = {
+        node.alias_or_name.lower()
+        for source in (tree, expanded)
+        for node in source.find_all(exp.DerivedTable)
+    }
+    derived = {alias.alias.lower() for alias in tree.find_all(exp.Alias)} | {
+        column.name.lower()
+        for alias in tree.find_all(exp.TableAlias)
+        for column in alias.columns
+    }
+
+    names: set[str] = set()
+    qualifiers: set[str] = set()
+    for column in (*written.find_all(exp.Column), *expanded.find_all(exp.Column)):
+        names.add(column.name.lower())
+        if column.table:
+            qualifiers.add(column.table.lower())
+    for join in tree.find_all(exp.Join):
+        names.update(item.name.lower() for item in join.args.get("using") or ())
+
+    # `t` alone is the whole row, and `x.y` may be a field of a column named `x`.
+    if names & binders or qualifiers - binders - derived_binders:
+        return Tier.CRITICAL
+    if names - columns.keys() - derived - derived_binders:
+        return Tier.CRITICAL
+    read = {key for name in names | qualifiers for key in columns.get(name, ())}
+    return max((_input_column_tier(key) for key in read), default=Tier.LOW)
+
+
+def _input_column_tier(key: tuple[str, str, str]) -> Tier:
+    """A column's tier as a question's subject; undeclared raw/prep counts High."""
+    schema, table, column = key
+    if schema in _INTERNAL_SCHEMAS:
+        declared = INTERNAL_CRITICAL.get((schema, table), {}).get(column)
+        return declared.tier if declared is not None else Tier.HIGH
+    data_class = _class_of_key(key)
+    return data_class.tier if data_class is not None else Tier.CRITICAL
+
+
 def derive_query_tier(output_classes: dict[str, DataClass]) -> Tier:
     """Max tier across all output columns; LOW for an empty projection."""
     if not output_classes:

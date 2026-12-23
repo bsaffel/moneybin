@@ -20,8 +20,8 @@ from moneybin.extractors.confidence import Confidence, Tier
 from moneybin.extractors.tabular.formats import (
     DATE_TYPED_TABULAR_FIELDS,
     NumberFormatType,
-    SignConventionType,
 )
+from moneybin.extractors.tabular.formats import SignConventionType as SignConventionType
 from moneybin.privacy.disclosure import AIHost
 from moneybin.services.account_resolution_types import AccountProposalDict
 
