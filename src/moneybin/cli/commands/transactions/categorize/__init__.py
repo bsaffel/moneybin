@@ -185,9 +185,8 @@ def categorize_pending(
         else "Next: moneybin transactions categorize stats"
     )
 
-    # Wrap raw rows in the typed CatPendingPayload so the JSON path sees the
-    # account_id's active transform and redact_typed masks it — a bare list[dict]
-    # short-circuits _has_active_transform(list) → False and would emit account_id raw.
+    # Wrap raw rows in the typed CatPendingPayload so the JSON path derives the
+    # envelope's sensitivity and audit classes; a bare list[dict] declares none.
     payload = CatPendingPayload(
         transactions=[
             PendingTxnRow(

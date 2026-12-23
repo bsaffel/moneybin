@@ -290,7 +290,8 @@ class TestStandardCoarseAccountReads:
 
         assert response.error is not None
         assert response.error.code == "account_not_found"
-        assert "No account matches 'Vacation'" in response.error.message
+        assert response.error.hint is not None
+        assert "'Vacation'" in response.error.hint
 
     @pytest.mark.unit
     async def test_account_list_paginates_with_exact_counts(self, mcp_db: Path) -> None:

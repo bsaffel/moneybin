@@ -358,7 +358,11 @@ _LISTED_HANDLES_CAP = 25
 
 
 class AccountNotFoundError(UserError):
-    """No account has the given id, name or handle; lists handles that exist."""
+    """No account has the given id, name or handle; lists handles that exist.
+
+    The reference can be an account number, so it rides ``hint``, which is never
+    logged, and ``message`` stays free of it.
+    """
 
     def __init__(self, query: str, handles: list[str]) -> None:
         """Store the failed query and up to :data:`_LISTED_HANDLES_CAP` handles."""
@@ -368,9 +372,9 @@ class AccountNotFoundError(UserError):
         suffix = " (and others, see hint)" if len(handles) > len(self.handles) else ""
         known = ", ".join(self.handles) or "none yet"
         super().__init__(
-            f"No account matches {query!r}. Known accounts: {known}{suffix}",
+            f"No account matches that name, handle or id. Known accounts: {known}{suffix}",
             code=error_codes.ACCOUNT_NOT_FOUND,
-            hint="Run 'moneybin accounts list' to see every account.",
+            hint=f"You gave {query!r}. Run 'moneybin accounts list' to see every account.",
         )
 
 
@@ -1237,7 +1241,7 @@ class AccountService:
             )
         if not allow_archived and self._is_archived(account_id):
             raise UserError(
-                f"{reference!r} is an archived account.",
+                "That account is archived.",
                 code=error_codes.ACCOUNT_ARCHIVED,
                 hint="Unarchive it first with "
                 "'moneybin accounts set <account> --unarchive'.",
@@ -1258,9 +1262,9 @@ class AccountService:
             account_handle(name)
         ):
             raise UserError(
-                f"{name!r} is already an account, so it cannot name a new one.",
+                "That name is already an account, so it cannot name a new one.",
                 code=error_codes.MUTATION_INVALID_INPUT,
-                hint="Pass it as the account instead: --account on the command "
+                hint=f"Pass {name!r} as the account instead: --account on the command "
                 "line, account in a tool call.",
             )
         return name

@@ -2081,8 +2081,9 @@ def test_propose_pair_refuses_an_account_this_database_has_never_seen(
     """A typo'd id is named back to the caller rather than queued as a proposal."""
     _seed_unrelated_pair(db)
 
-    with pytest.raises(UserError, match="no_such_acct"):
+    with pytest.raises(UserError) as excinfo:
         svc.propose_pair(_PROV1, "no_such_acct")
+    assert "no_such_acct" in (excinfo.value.hint or "") + str(excinfo.value)
 
 
 def test_propose_pair_accepts_an_account_the_dim_has_not_materialized_yet(
@@ -2115,23 +2116,18 @@ def test_propose_pair_accepts_an_account_the_dim_has_not_materialized_yet(
     assert row == (_PROV1, fresh, "pending")
 
 
-def test_propose_pair_does_not_echo_a_source_native_account_number(
+def test_propose_pair_refuses_an_unknown_account_id(
     svc: AccountLinksService, db: Database
 ) -> None:
-    """An unresolved ``account_id`` can be the institution's own key.
-
-    Staging projects ``COALESCE(links.account_id, a.account_id)``, so an account
-    that never resolved carries its source-native key here — on OFX that is
-    ``<ACCTID>``, a real account number. This refusal reaches the durable
-    ``cli_*.log`` and the MCP envelope, both of which outlive the call.
-    """
+    """An id with no account is refused, naming it in the hint, never the message."""
     _seed_unrelated_pair(db)
 
     with pytest.raises(UserError) as excinfo:
         svc.propose_pair(_PROV1, "987654321098")
 
-    assert "987654321098" not in str(excinfo.value)
-    assert "****1098" in str(excinfo.value)
+    assert "No account in this database for" in str(excinfo.value)
+    assert "987654321098" not in excinfo.value.message
+    assert "987654321098" in (excinfo.value.hint or "")
 
 
 def test_propose_pair_refuses_a_pair_already_queued_in_the_other_direction(

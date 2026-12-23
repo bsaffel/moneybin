@@ -61,7 +61,7 @@ def test_v2_institution_uses_selected_account_batch_connection_name(
     ).fetchone() == ("Chase", "chase")
 
 
-def test_v2_institution_masks_embedded_number_without_changing_raw(
+def test_v2_institution_keeps_embedded_number_as_raw(
     db: Database,
 ) -> None:
     data = source(account_changes={"name": ""})
@@ -73,16 +73,16 @@ def test_v2_institution_masks_embedded_number_without_changing_raw(
         "SELECT original_payload ->> '$.connections[0].name' FROM raw.simplefin_responses"
     ).fetchone() == ("Bank 123456789012",)
     resolver_account = SimpleFINExtractor(db).source_accounts(data)[0]
-    assert resolver_account.institution == "Bank ****9012"
+    assert resolver_account.institution == "Bank 123456789012"
     assert resolver_account.name_facts is not None
-    assert resolver_account.name_facts.institution_name == "Bank ****9012"
+    assert resolver_account.name_facts.institution_name == "Bank 123456789012"
     bind_account(db)
     materialize(db)
     assert db.execute(
         "SELECT institution_name, institution_slug, account_name FROM core.dim_accounts WHERE account_id='canonical'"
     ).fetchone() == (
-        "Bank ****9012",
-        "Bank ****9012",
+        "Bank 123456789012",
+        "Bank 123456789012",
         "Bank Checking",
     )
 
@@ -424,9 +424,9 @@ def test_shared_timestamps_keep_utc_aware_contract_in_non_utc_session(
 
 @pytest.mark.parametrize(
     ("institution", "expected"),
-    [("Bank 12345", "Bank ****2345"), ("Bank 123456789012", "Bank ****9012")],
+    [("Bank 12345", "Bank 12345"), ("Bank 123456789012", "Bank 123456789012")],
 )
-def test_v1_institution_masks_embedded_number_without_changing_raw(
+def test_v1_institution_keeps_embedded_number_as_raw(
     db: Database, institution: str, expected: str
 ) -> None:
     data = source(

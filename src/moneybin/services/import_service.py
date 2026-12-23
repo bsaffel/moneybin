@@ -9,7 +9,6 @@ import dataclasses
 import hashlib
 import json
 import logging
-import re
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -37,7 +36,6 @@ from moneybin.extractors.account_identity import (
     IncomingTransaction,
     SourceAccount,
     account_handle,
-    mask_embedded_account_number,
 )
 from moneybin.extractors.confidence import Confidence
 from moneybin.extractors.institution_resolution import resolve_institution_tabular
@@ -178,74 +176,46 @@ class CreatedAccount:
     account_name: str
 
 
-#: What ``mask_embedded_account_number`` leaves behind, so a residue can be
-#: examined without counting the mask's own digits as surviving ones.
-_MASK_TOKEN = re.compile(r"\*{4}\d{4}")
-
-
 def authored_label_parts(label: str) -> tuple[str, str, str | None]:
     """Return ``(display_label, clean_name, last_four)`` for an authored label.
 
-    Masks *before* parsing, which is the whole point of the helper. Lifting the
-    last-four token out first leaves a truncated number whose new tail is not
-    the account's: "Checking 1234 5678 9012 3456" loses 3456, and masking what
-    remains states "****9012" -- the middle of the number, in the position
-    every other surface fills with the last four. It also blocks the real one,
-    since a label already carrying four digits takes no append. Masking first
-    collapses the run to its true tail for the parser to lift.
-
-    Every authored-label site goes through here so the ordering cannot drift
-    back apart: one path derives the key, one takes --new-account, one reads
-    a tabular file's Account column, one reads a connected Google Sheet's, and
+    Every authored-label site goes through here so the parse cannot drift
+    apart: one path derives the key, one takes --new-account, one reads a
+    tabular file's Account column, one reads a connected Google Sheet's, and
     all four feed the same two consumers. Public for that last caller — the
     gsheet transactions adapter imports it rather than re-deriving a label,
     which is what keeps one account exported through both channels named once.
 
-    Refuses the remainder when the mask fired and a digit survived outside it,
-    because that digit says the remainder is still the identifier. A formatted
-    account number puts a *word* between its digit groups -- a bank code is
-    letters -- so "CC00 BANK 1234 5678 9012" masks only from the first group
-    onward and leaves "CC00 BANK". Nothing downstream can tell that from a name:
-    it carries letters, which is exactly the test `dim_accounts` uses to decide
-    a label names the account, so it became the account's name with the last
-    four appended. Widening the mask across the word is the other repair and it
-    is the wrong one -- the word boundary is what keeps "Checking 1234 Savings
-    5678" and "Retirement Plan 2024 Rewards" intact, and no rule can tell a bank
-    code from a real word. Collapsing to the mask is also what the same number
-    unspaced already did, so the two spellings stop disclosing to different
-    depths.
-
-    Refuses it again when the mask fired more than once, because a label naming
-    two identifiers discloses both of their tails and no digit has to survive
-    outside a token for that to happen: "Primary 123456789 Secondary 987654321
-    account" masks to two clean tokens and ends in an ordinary word, so the
-    residue test above finds nothing wrong with eight digits drawn from two
-    distinct numbers. Both halves ask the one question -- is what is left still
-    an identifier -- and a label that had to mask two of them is not a name
-    under either.
+    The label is free text and is not masked; only the last-four token the
+    parser recognizes is lifted out of the name.
     """
-    masked = mask_embedded_account_number(label)
-    if masked != label:
-        tokens = _MASK_TOKEN.findall(masked)
-        if len(tokens) > 1 or any(ch.isdigit() for ch in _MASK_TOKEN.sub(" ", masked)):
-            masked = tokens[-1]
-    clean_name, last_four = parse_account_label(masked)
-    return (mask_embedded_account_number(clean_name), clean_name, last_four)
+    clean_name, last_four = parse_account_label(label)
+    return (clean_name, clean_name, last_four)
 
 
-def _mask_caller_keys(keys: Iterable[str]) -> str:
-    """Render caller-supplied binding/metadata keys for a refusal message.
+def _quote_caller_keys(keys: Iterable[str]) -> str:
+    """Render caller-supplied binding/metadata keys for a refusal hint."""
+    return ", ".join(repr(key) for key in sorted(keys))
 
-    A refusal quoting the caller's own key reads as safe — they typed it — but
-    the same refusal reaches the AI host over MCP. On OFX a key is the
-    institution's ``<ACCTID>``.
 
-    Masked rather than omitted: the caller still has to learn *which* of their
-    keys was wrong, and the valid-ref list alone cannot tell that to someone who
-    bound by source key. Same mask as the mint report, so a key and the label
-    derived from it are never disclosed to different depths.
+class CallerKeyRefusalError(UserError, ValueError):
+    """A refusal naming keys the caller sent; the keys ride ``hint``, never ``message``.
+
+    A key can be an institution's account number, so ``message`` stays free of
+    it and reusable. ``report_user_error`` logs neither field. Still a
+    ``ValueError`` for the callers that catch one.
     """
-    return ", ".join(repr(mask_embedded_account_number(key)) for key in sorted(keys))
+
+    def __init__(
+        self, message: str, *, keys: Iterable[str], remedy: str | None = None
+    ) -> None:
+        """Build the refusal with ``keys``, then ``remedy``, in the hint."""
+        hint = f"Refused: {_quote_caller_keys(keys)}."
+        super().__init__(
+            message,
+            code=error_codes.INFRA_INVALID_INPUT,
+            hint=f"{hint} {remedy}" if remedy else hint,
+        )
 
 
 def _created_account(resolved: ResolvedAccount) -> CreatedAccount | None:
@@ -1509,12 +1479,12 @@ def _resolve_binding_targets(
                 "confirmation masks it."
             )
     if unknown := sorted((refs - valid) | (set(bindings) - refs - known)):
-        raise ValueError(
-            f"account_bindings references unknown source key(s): "
-            f"{_mask_caller_keys(unknown)}. "
+        raise CallerKeyRefusalError(
+            f"account_bindings references unknown source key(s). "
             f"This file has {len(source_accounts)} account(s) — bind by "
             f"proposal_ref ({', '.join(sorted(valid)) or 'none'}), or by a "
-            "source key exactly as the confirmation reported it."
+            "source key exactly as the confirmation reported it.",
+            keys=unknown,
         )
     targets: list[str | None] = []
     for index, src in enumerate(source_accounts):
@@ -1563,10 +1533,10 @@ def _resolve_metadata_keys(
             # answer-twice problem the binding half refuses: picking a winner
             # would apply one of two metadata sets the caller asked for and
             # never say which.
-            raise ValueError(
-                f"account_metadata names the same account twice — "
-                f"{_mask_caller_keys([key])} and its other referent both "
-                "resolve to one account. Send one."
+            raise CallerKeyRefusalError(
+                "account_metadata names the same account twice — a key and its "
+                "other referent both resolve to one account. Send one.",
+                keys=[key],
             )
         resolved[target] = fields
     return resolved
@@ -1714,18 +1684,12 @@ def _refuse_contradicted_bindings(
             if binding_targets[index] is not None
             else f"account binds {proposal_ref(index)}"
         )
-        # Masked for the reason _pinned_native_key's refusal is, and one more:
-        # `existing` is not even caller input. The caller never typed it, so
-        # echoing it verbatim discloses an id they had not seen — and neither id
-        # is guaranteed to be a minted surrogate: a link written before staging
-        # required one can still point at a source-native key. Masked, not dropped: the caller still has to learn
-        # which account to bind to instead.
-        masked_existing = _mask_caller_keys([existing])
-        raise ValueError(
-            f"{supplied_by} to {_mask_caller_keys([src.explicit_account_id])}, "
-            f"but this file's account is already accepted onto "
-            f"{masked_existing}. Bind it to {masked_existing}, or re-point the "
-            "existing link first."
+        raise CallerKeyRefusalError(
+            f"{supplied_by} to a different account, but this file's account is "
+            "already accepted onto another one.",
+            keys=[src.explicit_account_id],
+            remedy=f"Already accepted onto {existing!r}. Bind to it, or re-point "
+            "the existing link first.",
         )
 
 
@@ -2661,12 +2625,12 @@ class ImportService:
         if len(keys) == 1:
             return keys[0]
         if len(keys) > 1:
-            raise UserError(
+            raise CallerKeyRefusalError(
                 f"This account already has {len(keys)} source keys for this "
                 f"{source_type} source, so MoneyBin cannot tell which one this "
                 "file continues.",
-                code=error_codes.MUTATION_INVALID_INPUT,
-                hint="Leave the account out and answer the account question "
+                keys=[account_id],
+                remedy="Leave the account out and answer the account question "
                 "with a binding instead (--account-binding @0=<account> on the "
                 "command line, account_bindings in a tool call).",
             )
@@ -4149,12 +4113,12 @@ class ImportService:
         )
         known_keys = {s.source_account_key for s in source_accounts}
         if unknown_keys := set(account_metadata or {}) - known_keys:
-            raise ValueError(
-                f"account_metadata references unknown source key(s): "
-                f"{_mask_caller_keys(unknown_keys)}. "
+            raise CallerKeyRefusalError(
+                f"account_metadata references unknown source key(s). "
                 f"This file has {len(source_accounts)} "
                 "account(s) — key each entry by its proposal_ref (@0, @1, …) as "
-                "the confirmation reported it, or by a source key."
+                "the confirmation reported it, or by a source key.",
+                keys=unknown_keys,
             )
 
         # Phase 2 — gate on any account identity the caller hasn't ratified.
@@ -6204,9 +6168,7 @@ class ImportService:
                 ],
                 # Only what the statement calls the account, never the filename.
                 "account_label": [
-                    mask_embedded_account_number(source_account.source_label)
-                    if source_account.source_label
-                    else None
+                    source_account.source_label if source_account.source_label else None
                 ],
                 "account_number": [None],
                 "account_number_masked": [to_account_number_mask(raw_account_id)],

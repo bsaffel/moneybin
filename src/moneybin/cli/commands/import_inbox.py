@@ -17,35 +17,12 @@ from moneybin.cli.output import (
     quiet_option,
 )
 from moneybin.cli.render import build_rows, build_summary, compose_human_result
-from moneybin.privacy.payloads.imports import ImportInboxPendingEntry
-from moneybin.privacy.redaction import redact_typed
 from moneybin.services.inbox_service import InboxService, InboxSyncResult
 
 app = typer.Typer(
     help="Drop files into the inbox and drain them into MoneyBin.",
     no_args_is_help=False,
 )
-
-
-def _masked_pending(entries: list[dict[str, object]]) -> list[dict[str, Any]]:
-    """Mask each pending entry by the declaration MCP's payload uses.
-
-    The one masking point for this module, shared by the text renderer and the
-    JSON envelope. Neither gets it for free: text never reaches
-    ``render_or_json`` at all, and the JSON branch hands it
-    ``dataclasses.asdict(result)`` — a bare dict, so the walk's
-    ``type(envelope.data)`` gate finds nothing to descend. On the OFX channel
-    ``account_proposals[].source_account_key`` is the ``<ACCTID>`` the
-    institution issued, and `.claude/rules/cli.md` allows no CLI exemption:
-    "never assume CLI users are 'trusted enough to skip redaction'".
-
-    Masking by ``ImportInboxPendingEntry`` rather than a field list here keeps
-    one declaration governing this surface and MCP's ``import_inbox_sync``.
-    """
-    return [
-        redact_typed(entry, consent=None, declared_type=ImportInboxPendingEntry)
-        for entry in entries
-    ]
 
 
 def _minted_any(processed: list[dict[str, object]]) -> bool:
@@ -119,7 +96,7 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
     """Build one complete, unpaged receipt for an inbox drain."""
     processed = result.processed
     failed = result.failed
-    pending = _masked_pending(result.pending)
+    pending = result.pending
     skipped = result.skipped
 
     busy = any(item.get("reason") == "inbox_busy" for item in skipped)
@@ -424,10 +401,9 @@ def inbox_default(
         # An account gate outranks that: account_proposals[].source_account_key
         # is ACCOUNT_IDENTIFIER — on OFX the <ACCTID> the institution issued —
         # so reading this row for its display names alone under-declares it by
-        # two tiers. _masked_pending masks the value, but the asdict payload is
-        # a bare dict, so nothing downstream can re-derive either the tier or
-        # the audited classes; MCP's typed ImportInboxSyncPayload calls the same
-        # bytes critical, and the surfaces must agree (cli.md). Derived from the
+        # two tiers. The asdict payload is a bare dict, so nothing downstream
+        # can re-derive either the tier or the audited classes; MCP's typed
+        # ImportInboxSyncPayload calls the same bytes critical, and the surfaces must agree (cli.md). Derived from the
         # declarations rather than restated, so they move together.
         classes_returned: list[str] | None = None
         if any(p.get("account_proposals") for p in result.pending):
@@ -440,7 +416,6 @@ def inbox_default(
             sensitivity = classification.sensitivity
             classes_returned = classification.classes_returned
         payload = dataclasses.asdict(result)
-        payload["pending"] = _masked_pending(result.pending)
         # Flattened out of the nested field `asdict` produced, so these read
         # exactly as every other surface spells them. The carrier is internal
         # transport; the envelope is the public contract.

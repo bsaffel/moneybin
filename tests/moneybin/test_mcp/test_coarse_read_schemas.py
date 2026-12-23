@@ -587,7 +587,7 @@ async def test_accounts_coarse_raw_missing_account_is_canonical(
         "account_not_found",
     )
 
-    assert "Vacation Fund" in missing["error"]["message"]
+    assert "Vacation Fund" not in missing["error"]["message"]
 
 
 async def test_accounts_coarse_raw_cursors_reject_cross_filter_reuse(
@@ -979,7 +979,7 @@ async def test_investment_and_transaction_raw_errors_are_sanitized(
         "entity_reference_not_found",
     )
 
-    assert "Vacation Fund" in investments_error["error"]["message"]
+    assert "Vacation Fund" not in investments_error["error"]["message"]
     assert transactions_error["error"]["details"]["candidate_ids"] == []
     assert missing_merchant not in transactions_error["error"]["message"]
 

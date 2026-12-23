@@ -833,7 +833,8 @@ def test_dim_accounts_current_name_flags_an_account_without_one(db: Database) ->
     name_account(db, "acct_a", "Joint Checking")
     result = DoctorService(db)._run_dim_accounts_current_name()
     assert result.status == "fail"
-    assert result.affected_ids == ["acct_b"]
+    assert result.affected_ids == []
+    assert result.account_ids == ["acct_b"]
     name_account(db, "acct_b", "Joint Checking")
     assert DoctorService(db)._run_dim_accounts_current_name().status == "pass"
 

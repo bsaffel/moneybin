@@ -26,7 +26,7 @@ from moneybin.reports.definitions._shared import (
 from moneybin.reports.definitions.net_worth import net_worth
 from moneybin.reports.definitions.net_worth_accounts import net_worth_accounts
 from moneybin.tables import REPORTS_NET_WORTH, REPORTS_NET_WORTH_ACCOUNTS
-from tests.moneybin.db_helpers import CORE_FCT_INVESTMENT_TRANSACTIONS_DDL
+from tests.moneybin.db_helpers import CORE_FCT_INVESTMENT_TRANSACTIONS_DDL, name_account
 
 # These sibling test modules deliberately name their fixture builders private
 # (leading underscore) as an internal-to-the-file convention, not to fence
@@ -720,6 +720,7 @@ def test_balance_drift_without_sync_evidence_preserves_existing_contract(
     model_db: Database,
 ) -> None:
     _install_balance_drift(model_db)
+    name_account(model_db, "A2", "Beta")
 
     result = get_report_catalog().execute(
         model_db,
@@ -861,6 +862,7 @@ def test_balance_drift_resolved_filter_excludes_unrelated_held_scope(
     _bind(model_db, "held", "unrelated")
     model_db.execute("""UPDATE core.dim_accounts SET account_name = 'Selected account'
         WHERE account_id = 'selected'""")
+    name_account(model_db, "selected", "Selected account")
     model_db.execute("""INSERT INTO app.balance_assertions
         (account_id, assertion_date, balance)
         VALUES ('selected', DATE '2026-09-20', 100.25)""")

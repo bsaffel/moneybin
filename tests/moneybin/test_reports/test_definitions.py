@@ -33,6 +33,7 @@ from moneybin.reports.definitions.merchant_activity import merchant_activity
 from moneybin.reports.definitions.realized_fx import realized_fx
 from moneybin.reports.definitions.recurring_subscriptions import recurring_subscriptions
 from moneybin.reports.definitions.spending_trend import spending_trend
+from tests.moneybin.db_helpers import name_account
 
 pytestmark = pytest.mark.unit
 
@@ -531,6 +532,7 @@ def test_balance_drift_resolves_account_id(db: Database) -> None:
 
 def test_balance_drift_resolves_account_name(db: Database) -> None:
     _install_balance_drift(db)
+    name_account(db, "A2", "Beta")
     rows = _rows(db, balance_drift, account="Beta")
     assert {r["account_id"] for r in rows} == {"A2"}
 
@@ -626,7 +628,7 @@ def test_every_binding_a_shipped_runner_returns_declares_its_class(
     expected: tuple[str, ...],
 ) -> None:
     """A bare value would fail closed at render time; none should reach there."""
-    _install_balance_drift(db)  # supplies core.dim_accounts for resolve_strict
+    _install_balance_drift(db)  # supplies core.dim_accounts for the account lookup
 
     rq = runner(db, **kwargs)
 

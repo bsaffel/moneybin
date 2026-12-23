@@ -46,7 +46,7 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 | [`sync_status`](#sync_status) | Read global health, one link session, or advance one device-login session. | write, idempotent, open world | up to `medium` |
 | [`system_audit`](#system_audit) | List recent audit events or operation history, or inspect one operation or parent audit event in detail. | read-only, idempotent | up to `high` |
 | [`system_audit_undo`](#system_audit_undo) | Undo one complete audited operation by operation_id. | write, idempotent | at least `low` |
-| [`system_status`](#system_status) | Return selected operator status sections. | write, idempotent | up to `medium` |
+| [`system_status`](#system_status) | Return selected operator status sections. | write, idempotent | up to `critical` |
 | [`taxonomy`](#taxonomy) | Read categories or merchant mappings with deterministic filtering and exact cursor pagination. | read-only, idempotent | up to `medium` |
 | [`taxonomy_set`](#taxonomy_set) | Atomically declare category, merchant, and imported category-term target states. | write, destructive, idempotent | at least `low` |
 | [`transactions`](#transactions) | Query operational transactions with exact cursor pagination. | read-only, idempotent | at least `high` |
@@ -739,7 +739,7 @@ Access: write, idempotent. Sensitivity: at least `low`.
 
 Return selected operator status sections. Sections cover overview inventory, integrity doctor checks, categorization coverage, and export readiness. detail='full' deepens the doctor scan and includes auto-categorization health. overview.build names the version and commit this server is running; cite it before concluding that live behavior contradicts the code, because a long-lived process can predate the checkout.
 
-Access: write, idempotent. Sensitivity: up to `medium`.
+Access: write, idempotent. Sensitivity: up to `critical`.
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|

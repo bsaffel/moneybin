@@ -20,7 +20,6 @@ from moneybin.database import Database
 from moneybin.extractors.account_identity import (
     SourceAccount,
     first_account_name,
-    mask_embedded_account_number,
     normalize_account_identifier,
     written_label,
 )
@@ -713,14 +712,12 @@ class AccountResolver:
         )
         if existing is not None:
             if existing != account_id:
-                # Masked for the reason the contradicted-binding refusal is: an
-                # account id is not always a minted surrogate, and this one
-                # reaches a log file, which outlives the session.
+                # No ids: a legacy account id can be a source-native key, and
+                # the log persists to a file.
                 logger.warning(
                     f"account_links: not teaching source_native key for "
                     f"{src.source_type}/{src.source_origin} — already accepted "
-                    f"onto account {mask_embedded_account_number(existing)}, pin "
-                    f"targeted {mask_embedded_account_number(account_id)}. "
+                    "onto a different account than the pin targeted. "
                     "Re-point explicitly if that is intended."
                 )
             return
@@ -1004,10 +1001,8 @@ class AccountResolver:
             if existing is not None:
                 if existing[0] != account_id:
                     logger.warning(
-                        f"Strong ref {ref_kind} already bound to account "
-                        f"{mask_embedded_account_number(existing[0])}; adopted "
-                        f"{mask_embedded_account_number(account_id)} via source_native "
-                        "and did not re-point it."
+                        f"Strong ref {ref_kind} already bound to another account; "
+                        "adopted by source_native and did not re-point it."
                     )
                 continue
             self._links.insert(

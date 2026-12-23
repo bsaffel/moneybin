@@ -86,7 +86,7 @@ def test_batch_rejects_group_before_resolving_or_writing(db: Database) -> None:
         "description": None,
     }
     with patch(
-        "moneybin.services.account_service.AccountService.resolve_strict",
+        "moneybin.services.account_service.AccountService.resolve_account",
         side_effect=AssertionError("caller group reached account resolution"),
     ):
         with pytest.raises(UserError, match="group"):
