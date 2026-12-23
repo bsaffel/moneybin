@@ -171,7 +171,7 @@ it whenever you touch `src/moneybin/sqlmesh/models/**/*.sql`. Never the bare
 `moneybin.database` (which sets that for all runtime) and so falls back to a
 forked worker pool — disallowed by the encrypted-DB design (orphan FDs vs the
 single-writer lock) and blocked by the macOS sandbox's denied semaphore
-syscall. AGENTS.md → Critical Rules and `.claude/rules/sandboxing.md` name the
+syscall. AGENTS.md → Critical Rules and `.claude/references/sandbox-known-cases.md` name the
 same prohibition, more briefly.
 
 ## File Types
