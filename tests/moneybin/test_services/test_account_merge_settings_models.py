@@ -204,7 +204,6 @@ def test_the_survivors_dim_accounts_row_shows_every_moved_value(db: Database) ->
     AccountService(db).settings_update(
         _ABSORBED,
         actor="test",
-        display_name="Vacation Fund",
         official_name="Synthetic Brokerage Plus",
         last_four="9999",
         account_subtype="brokerage",
@@ -222,7 +221,7 @@ def test_the_survivors_dim_accounts_row_shows_every_moved_value(db: Database) ->
 
     row = db.execute(
         """
-        SELECT display_name, official_name, last_four, account_subtype,
+        SELECT official_name, last_four, account_subtype,
                holder_category, currency_code, credit_limit,
                investment_source_type, archived, include_in_net_worth
         FROM core.dim_accounts WHERE account_id = ?
@@ -230,7 +229,6 @@ def test_the_survivors_dim_accounts_row_shows_every_moved_value(db: Database) ->
         [_SURVIVOR],
     ).fetchone()
     assert row == (
-        "Vacation Fund",
         "Synthetic Brokerage Plus",
         "9999",
         "brokerage",

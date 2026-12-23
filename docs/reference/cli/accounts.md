@@ -109,7 +109,7 @@ Usage: `moneybin accounts set [OPTIONS] {account_id}`
 | `--holder-category` | text |  | Account holder type (personal/business/joint) |
 | `--currency` | text |  | ISO-4217 currency code (e.g., USD) |
 | `--credit-limit` | text |  | Credit limit (for credit cards / lines) |
-| `--display-name` | text |  | Custom display name override (use --clear-display-name to clear) |
+| `--display-name` | text |  | Rename the account; its old name still finds it |
 | `--default-cost-basis-method` | text |  | Per-account cost-basis default: fifo, hifo, specific, or average (NULL falls back to the global FIFO default) |
 | `--investment-source-type` | text |  | Which investment history feeds this account's ledger: manual (recorded trades) or plaid (synced). Nothing is deleted; --clear-investment-source-type uses both again |
 | `--include / --exclude` | flag |  | Include or exclude this account from net worth |
@@ -121,7 +121,6 @@ Usage: `moneybin accounts set [OPTIONS] {account_id}`
 | `--clear-holder-category` | flag |  |  |
 | `--clear-currency` | flag |  |  |
 | `--clear-credit-limit` | flag |  |  |
-| `--clear-display-name` | flag |  |  |
 | `--clear-default-cost-basis-method` | flag |  |  |
 | `--clear-investment-source-type` | flag |  |  |
 | `--yes, -y` | flag |  | Approve the displayed source-switch impact and skip soft-validation prompts |
@@ -318,7 +317,8 @@ Pass exactly one of:
 ```
 
 A merge shows what it moves and asks before committing; pass --yes to answer
-it in advance. Rejecting is never gated — the provisional account stays where
+it in advance. The merged account keeps the candidate's name; --keep-name absorbed
+keeps the provisional account's instead. Rejecting is never gated — the provisional account stays where
 it is.
 
 Examples:
@@ -343,6 +343,7 @@ Usage: `moneybin accounts links set [OPTIONS] {decision_id}`
 |---|---|---|---|
 | `--into` | text |  | Merge: the candidate account_id to adopt (from the pending group) |
 | `--standalone` | flag |  | Standalone-reject: keep the provisional account as its own canonical entity |
+| `--keep-name` | one of `survivor`, `absorbed` | `survivor` | Whose name the merged account goes by (--into only) |
 | `--yes, -y` | flag |  | Skip the merge confirmation prompt (--into only; --standalone never asks) |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 

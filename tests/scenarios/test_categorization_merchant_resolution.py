@@ -101,7 +101,7 @@ def test_same_entity_id_collapses_to_one_merchant() -> None:
                     source_type="plaid",
                     source_origin=item_by_account[acc.account_id],
                     source_account_key=acc.account_id,
-                    account_name=acc.official_name or acc.account_id,
+                    source_label=None,
                     account_number=None,
                     last_four=acc.mask,
                     institution=acc.institution_name,

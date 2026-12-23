@@ -229,7 +229,6 @@ _CLEARABLE_FIELDS: frozenset[str] = frozenset({
     "holder_category",
     "currency_code",
     "credit_limit",
-    "display_name",
     "default_cost_basis_method",
     "investment_source_type",
 })
@@ -266,7 +265,10 @@ async def accounts_set(
       source evidence; clear it to restore that evidence.
 
     Behavioral fields:
-      ``display_name`` — text override for the account's resolved name.
+      ``display_name`` — the account's name, 1-80 characters. The old name
+        still finds the account, and no other account can take either. A name
+        that is taken or reserved raises ``mutation_invalid_input`` with one
+        that is free. It cannot be cleared.
       ``default_cost_basis_method`` — per-account cost-basis default for
         investment disposals: one of ``"fifo"``, ``"hifo"``, ``"specific"``,
         ``"average"``. ``None`` falls back to the global FIFO default. An
@@ -285,7 +287,7 @@ async def accounts_set(
     back to NULL, include its name in ``clear_fields``. Valid clearable names:
     ``"official_name"``, ``"last_four"``, ``"account_subtype"``, ``"account_type"``,
     ``"holder_category"``, ``"currency_code"``, ``"credit_limit"``,
-    ``"display_name"``, ``"default_cost_basis_method"``,
+    ``"default_cost_basis_method"``,
     ``"investment_source_type"``. Booleans
     (``include_in_net_worth``, ``is_archived``) are not clearable — pass the
     explicit value.
@@ -667,7 +669,9 @@ class _AccountMergeProposal:
     facts: AccountMergeFacts
 
 
-def _load_pending_account_proposal(decision_id: str) -> _AccountMergeProposal:
+def _load_pending_account_proposal(
+    decision_id: str, keep_name: Literal["survivor", "absorbed"]
+) -> _AccountMergeProposal:
     """Read the decision out of the live review queue, or raise if it isn't there."""
     with get_database(read_only=True) as db:
         service = AccountLinksService(db, actor="mcp")
@@ -688,6 +692,7 @@ def _load_pending_account_proposal(decision_id: str) -> _AccountMergeProposal:
                         facts=service.merge_facts(
                             absorbed_account_id=group.provisional_account_id,
                             survivor_account_id=candidate.candidate_account_id,
+                            keep_name=keep_name,
                         ),
                     )
     raise UserError(
@@ -701,6 +706,7 @@ def _account_link_binding(
     *,
     decision_id: str,
     target_account_id: str,
+    keep_name: Literal["survivor", "absorbed"],
     impact: AccountLinkAcceptImpact,
 ) -> ConfirmationBinding:
     """Bind approval to one exact live account merge.
@@ -756,6 +762,8 @@ def _account_link_binding(
             "settings_moved": list(impact.settings_moved),
             "settings_kept": list(impact.settings_kept),
             "settings_revision": [list(row) for row in impact.settings_revision],
+            "keep_name": keep_name,
+            "names": list(impact.names),
         },
         resolved_ids=(
             impact.provisional_account_id,
@@ -803,6 +811,7 @@ def _account_confirm_message(p: _AccountMergeProposal) -> str:
 def _apply_account_accept(
     decision_id: str,
     target_account_id: str,
+    keep_name: Literal["survivor", "absorbed"],
     grant: ConfirmationGrant,
 ) -> RefreshResult | None:
     # decided_by="user" is truthful only on this path: a human just ratified the
@@ -812,6 +821,7 @@ def _apply_account_accept(
             _account_link_binding(
                 decision_id=decision_id,
                 target_account_id=target_account_id,
+                keep_name=keep_name,
                 impact=impact,
             )
         )
@@ -821,6 +831,7 @@ def _apply_account_accept(
             decision_id,
             target_account_id=target_account_id,
             decided_by="user",
+            keep_name=keep_name,
             verify_accept=verify,
         )
 
@@ -840,6 +851,7 @@ async def accounts_links_set(
     decision_id: str,
     action: Literal["accept", "reject"],
     target_account_id: str | None = None,
+    keep_name: Literal["survivor", "absorbed"] = "survivor",
     confirmation_token: str | None = None,
 ) -> ResponseEnvelope[AccountLinksSetPayload]:
     """Accept (merge) or standalone-reject one pending account-link decision.
@@ -894,6 +906,9 @@ async def accounts_links_set(
         target_account_id: With action="accept", the candidate account_id to
             merge into — must equal the decision's own candidate_account_id.
             Invalid with action="reject".
+        keep_name: Whose current name the merged account goes by: "survivor"
+            (the target, default) or "absorbed". Every other name of either
+            account still finds the merged one. Ignored on a reject.
         confirmation_token: Not accepted here. A merge is confirmed only by a
             prompt a person answers, so passing this is refused rather than
             honored; it stays on the signature to make that refusal explicit.
@@ -938,7 +953,9 @@ async def accounts_links_set(
                 hint="Retry without confirmation_token, or run `moneybin "
                 "accounts links set`, which prompts on the terminal.",
             )
-        proposal = await asyncio.to_thread(_load_pending_account_proposal, decision_id)
+        proposal = await asyncio.to_thread(
+            _load_pending_account_proposal, decision_id, keep_name
+        )
         if target_account_id != proposal.candidate_account_id:
             # Refuse BEFORE prompting: a doomed merge must not cost the user a
             # confirmation. The service re-checks this; this is the boundary copy.
@@ -952,6 +969,7 @@ async def accounts_links_set(
             binding=_account_link_binding(
                 decision_id=decision_id,
                 target_account_id=target_account_id,
+                keep_name=keep_name,
                 impact=proposal.impact,
             ),
             message=_account_confirm_message(proposal),
@@ -963,6 +981,7 @@ async def accounts_links_set(
             _apply_account_accept,
             decision_id,
             target_account_id,
+            keep_name,
             grant,
         )
         status = "accepted"

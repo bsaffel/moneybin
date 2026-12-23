@@ -31,7 +31,6 @@ from moneybin.extractors.account_identity import (
     IncomingTransaction,
     SourceAccount,
     account_category,
-    derived_last_four,
     normalize_account_identifier,
 )
 from moneybin.extractors.institution_resolution import (
@@ -412,12 +411,6 @@ def ofx_source_accounts(parsed_ofx: Any, source_origin: str) -> list[SourceAccou
                 source_type="ofx",
                 source_origin=source_origin,
                 source_account_key=acctid,
-                account_name=f"{source_origin} {ofx_account_type(account) or ''}".strip(),
-                # OFX has no account-name element at all (see account_label's
-                # NULL arm in dim_accounts.sql) -- this is always the
-                # generated institution+type fallback, never a person's own
-                # label, so it must never drive the resolver's name rung.
-                account_name_is_user_set=False,
                 # full_number is a strong ref ONLY when institution/routing-scoped
                 # (contains ':'); a bare number is demoted to a candidate signal.
                 account_number=(
@@ -434,21 +427,9 @@ def ofx_source_accounts(parsed_ofx: Any, source_origin: str) -> list[SourceAccou
                 # the FID and fall back to source_origin when the FID is
                 # unregistered.
                 institution=slug_for_fid(fid) or source_origin,
-                # What core.dim_accounts will name this account: the registry's
-                # display name for the FID, else the file's own <ORG> — the
-                # model's COALESCE(seeds.institutions.display_name,
-                # institution_org), and the extractor's `inst_org or
-                # source_origin` for the raw column it reads. Not
-                # `source_origin` on its own, which is a routing code ("B1" =
-                # Chase); not `<ACCTTYPE>` raw, which the type map normalizes;
-                # and last four by DIGITS, because the model strips non-digits
-                # before taking four.
-                # The <ORG> arm is deliberately not none_if_blank'd: the
-                # extractor stores `inst_org or source_origin` untrimmed, so a
-                # whitespace-only <ORG> is written, staging NULLIFs it, and the
-                # dim falls through to the type rung. Normalizing it here would
-                # reach source_origin instead and report a name the dim will
-                # not store. AccountNameFacts trims what it is given.
+                # The registry's name for the FID, else the file's own <ORG>, which
+                # is what staging stores. Never source_origin alone: it can be a
+                # routing code.
                 name_facts=AccountNameFacts(
                     institution_name=(
                         display_name_for_fid(fid)
@@ -456,7 +437,6 @@ def ofx_source_accounts(parsed_ofx: Any, source_origin: str) -> list[SourceAccou
                         or source_origin
                     ),
                     category=account_category(ofx_account_type(account)),
-                    last_four=derived_last_four(acctid),
                 ),
             )
         )

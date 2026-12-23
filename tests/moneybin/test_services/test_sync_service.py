@@ -1929,22 +1929,16 @@ class TestPullResolvesAccounts:
             service = SyncService(client=mock_client, db=db, loader=loader)
             service.pull(refresh=False)
 
-        names = [getattr(src, "account_name", None) for src in captured]
+        names = [getattr(src, "source_label", None) for src in captured]
         assert names == ["Freedom Unlimited", "Sapphire Preferred"]
 
-    def test_pull_sets_account_name_is_user_set_from_the_holders_nickname(
+    def test_pull_reads_the_source_label_from_the_holders_nickname(
         self,
         mock_client: MagicMock,
         db: Database,
         loader: PlaidExtractor,
     ) -> None:
-        """``account_name_is_user_set`` follows ``acc.name`` alone.
-
-        Direct-wiring proof for ``_resolve_accounts``: resolver-level tests
-        cover what the gate does with the flag, not that this call site
-        actually sets it. ``official_name`` (the product's marketing label)
-        must not read as authored even when it is all Plaid gives an account.
-        """
+        """Only ``acc.name`` is a label; a product name is not one."""
         captured: list[object] = []
 
         class _Capturing:
@@ -1964,13 +1958,11 @@ class TestPullResolvesAccounts:
             service = SyncService(client=mock_client, db=db, loader=loader)
             service.pull(refresh=False)
 
-        flags = {
-            getattr(src, "source_account_key", None): getattr(
-                src, "account_name_is_user_set", None
-            )
+        labels = {
+            getattr(src, "source_account_key", None): getattr(src, "source_label", "?")
             for src in captured
         }
-        assert flags == {"acc_named": True, "acc_unnamed": False}
+        assert labels == {"acc_named": "Everyday Checking", "acc_unnamed": None}
 
     def test_pull_resolver_failure_does_not_fail_the_pull(
         self,

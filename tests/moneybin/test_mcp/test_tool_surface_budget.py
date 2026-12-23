@@ -209,7 +209,7 @@ _CANONICAL_CARRYING_WEIGHT_BYTES = {
     # description is the only place the agent can learn it: one that omitted it
     # would have the agent retry a merge with a token, read the refusal as a
     # bug, and route around the confirmation this exists to enforce.
-    "identity_links_decide": (3_530, 5_765),
+    "identity_links_decide": (3_612, 5_765),
     # Grew 172 bytes advertising the rule its model validator already enforced:
     # a merchant subcategory requires a category. `SplitTarget` has carried the
     # same conditional in its JSON schema all along, so a client that validates
