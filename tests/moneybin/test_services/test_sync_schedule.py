@@ -749,6 +749,37 @@ def test_activation_failure_restores_previous_definition(
     assert service.show().state == "partial"
 
 
+def test_first_activation_failure_rolls_back_metadata_and_retry_installs(
+    schedule: ScheduleFixture,
+) -> None:
+    from moneybin.errors import UserError
+
+    service, adapter, _ = schedule
+    adapter.fail_install = True
+    with pytest.raises(UserError):
+        service.set("09:00")
+    assert not service.state_path.exists()
+    assert adapter.job is None
+    assert service.show().state == "absent"
+    adapter.fail_install = False
+    service.set("09:00")
+    assert adapter.job is not None
+    assert service.show().state == "installed"
+
+
+def test_first_activation_failure_with_failed_cleanup_retains_metadata(
+    schedule: ScheduleFixture,
+) -> None:
+    from moneybin.errors import UserError
+
+    service, adapter, _ = schedule
+    adapter.fail_install = True
+    adapter.fail_remove = True
+    with pytest.raises(UserError, match="retained metadata"):
+        service.set("09:00")
+    assert service.state_path.exists()
+
+
 @pytest.mark.parametrize("failure", ["os", "runtime", "user"])
 def test_replacement_inspection_failure_restores_previous_native_schedule(
     schedule: ScheduleFixture, monkeypatch: pytest.MonkeyPatch, failure: str

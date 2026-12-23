@@ -346,13 +346,15 @@ class SyncScheduleService:
                 if not status.active or not status.owned or status.partial:
                     raise schedule_error("The native schedule could not be verified.")
             except (OSError, RuntimeError, UserError) as exc:
-                # Retain metadata even when repair fails, so show/remove can explain
-                # the actual partial state and never adopt the leftover definition.
+                # Metadata survives a failed repair so show/remove can explain the
+                # partial state; a clean first-set rollback leaves nothing to explain.
                 try:
                     self.adapter.remove(cleanup_definition)
                     if previous is not None:
                         self._write(previous)
                         self.adapter.install(previous.definition)
+                    else:
+                        self.state_path.unlink(missing_ok=True)
                 except (OSError, RuntimeError, UserError):
                     logger.warning(
                         "Schedule restoration incomplete; inspect schedule state"
