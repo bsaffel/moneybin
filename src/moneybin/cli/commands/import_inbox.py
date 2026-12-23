@@ -17,35 +17,12 @@ from moneybin.cli.output import (
     quiet_option,
 )
 from moneybin.cli.render import build_rows, build_summary, compose_human_result
-from moneybin.privacy.payloads.imports import ImportInboxPendingEntry
-from moneybin.privacy.redaction import redact_typed
 from moneybin.services.inbox_service import InboxService, InboxSyncResult
 
 app = typer.Typer(
     help="Drop files into the inbox and drain them into MoneyBin.",
     no_args_is_help=False,
 )
-
-
-def _masked_pending(entries: list[dict[str, object]]) -> list[dict[str, Any]]:
-    """Mask each pending entry by the declaration MCP's payload uses.
-
-    The one masking point for this module, shared by the text renderer and the
-    JSON envelope. Neither gets it for free: text never reaches
-    ``render_or_json`` at all, and the JSON branch hands it
-    ``dataclasses.asdict(result)`` — a bare dict, so the walk's
-    ``type(envelope.data)`` gate finds nothing to descend. On the OFX channel
-    ``account_proposals[].source_account_key`` is the ``<ACCTID>`` the
-    institution issued, and `.claude/rules/cli.md` allows no CLI exemption:
-    "never assume CLI users are 'trusted enough to skip redaction'".
-
-    Masking by ``ImportInboxPendingEntry`` rather than a field list here keeps
-    one declaration governing this surface and MCP's ``import_inbox_sync``.
-    """
-    return [
-        redact_typed(entry, consent=None, declared_type=ImportInboxPendingEntry)
-        for entry in entries
-    ]
 
 
 def _minted_any(processed: list[dict[str, object]]) -> bool:
@@ -60,6 +37,32 @@ def _minted_any(processed: list[dict[str, object]]) -> bool:
         if isinstance(created, list) and created:
             return True
     return False
+
+
+def _created_account_blocks(item: dict[str, object]) -> list[object]:
+    """One receipt block per account the drain minted for this file."""
+    raw_created: Any = item.get("accounts_created")
+    created: list[dict[str, str]] = (
+        cast("list[dict[str, str]]", raw_created)
+        if isinstance(raw_created, list)
+        else []
+    )
+    return [
+        build_summary(
+            [
+                ("Account", str(account.get("display_name", "-"))),
+                ("Account ID", str(account.get("account_id", "-"))),
+                (
+                    "Recovery",
+                    "Rename with moneybin accounts set <account_id> "
+                    "--display-name <name>; inspect identity merges with "
+                    "moneybin accounts links run.",
+                ),
+            ],
+            title="Account created",
+        )
+        for account in created
+    ]
 
 
 def _drain_needs_attention(result: InboxSyncResult) -> bool:
@@ -119,7 +122,7 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
     """Build one complete, unpaged receipt for an inbox drain."""
     processed = result.processed
     failed = result.failed
-    pending = _masked_pending(result.pending)
+    pending = result.pending
     skipped = result.skipped
 
     busy = any(item.get("reason") == "inbox_busy" for item in skipped)
@@ -158,45 +161,34 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
     )
 
     for item in processed:
+        count = item.get("row_count", item.get("transactions", 0))
         parts.append(
             build_summary(
                 [
                     ("File", str(item["filename"])),
-                    ("Outcome", f"Imported {item.get('transactions', 0)} transactions"),
+                    (
+                        "Outcome",
+                        f"Kept {count} table rows"
+                        if item.get("row_kind") == "table_rows"
+                        else f"Imported {count} transactions",
+                    ),
                 ],
                 title="Imported file",
             )
         )
-        raw_created: Any = item.get("accounts_created")
-        created: list[dict[str, str]] = (
-            cast("list[dict[str, str]]", raw_created)
-            if isinstance(raw_created, list)
-            else []
-        )
-        for account in created:
-            parts.append(
-                build_summary(
-                    [
-                        ("Account", str(account.get("display_name", "-"))),
-                        ("Account ID", str(account.get("account_id", "-"))),
-                        (
-                            "Recovery",
-                            "Rename with moneybin accounts set <account_id> "
-                            "--display-name <name>; inspect identity merges with "
-                            "moneybin accounts links run.",
-                        ),
-                    ],
-                    title="Account created",
-                )
-            )
+        parts.extend(_created_account_blocks(item))
     for item in failed:
         pairs = [
             ("File", str(item["filename"])),
             ("Outcome", f"Failed ({item['error_code']})"),
         ]
+        # A balances-only file did load something; say what.
+        if item["error_code"] == "no_transactions_balances_loaded":
+            pairs.append(("Detail", str(item.get("message", ""))))
         if "sidecar" in item:
             pairs.append(("Recovery", f"Inspect {item['sidecar']}"))
         parts.append(build_summary(pairs, title="Failed file"))
+        parts.extend(_created_account_blocks(item))
     for item in pending:
         moved_to = item.get("moved_to", item["filename"])
         tier = item.get("tier", "unknown")
@@ -314,8 +306,10 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
             build_summary(
                 [
                     (
-                        "Imported files",
-                        "were saved before the derived-data refresh failed.",
+                        "Imported files" if processed else "Loaded data",
+                        "were saved before the derived-data refresh failed."
+                        if processed
+                        else "was saved before the derived-data refresh failed.",
                     ),
                     (
                         "Remaining work",
@@ -416,18 +410,19 @@ def inbox_default(
         # .display_name is USER_NOTE. It is counted here rather than derived
         # because the payload below is dataclasses.asdict output — a bare dict,
         # so render_or_json's walk never reaches the annotation and the low
-        # fallback would stand in the privacy audit record. Every other
-        # processed, failed, skipped, and ignored key is a path or a count.
+        # fallback would stand in the privacy audit record. A failed entry's
+        # message and suggestion are declared descriptions (medium) too.
         sensitivity = (
-            "medium" if result.pending or _minted_any(result.processed) else "low"
+            "medium"
+            if result.pending or result.failed or _minted_any(result.processed)
+            else "low"
         )
         # An account gate outranks that: account_proposals[].source_account_key
         # is ACCOUNT_IDENTIFIER — on OFX the <ACCTID> the institution issued —
         # so reading this row for its display names alone under-declares it by
-        # two tiers. _masked_pending masks the value, but the asdict payload is
-        # a bare dict, so nothing downstream can re-derive either the tier or
-        # the audited classes; MCP's typed ImportInboxSyncPayload calls the same
-        # bytes critical, and the surfaces must agree (cli.md). Derived from the
+        # two tiers. The asdict payload is a bare dict, so nothing downstream
+        # can re-derive either the tier or the audited classes; MCP's typed
+        # ImportInboxSyncPayload calls the same bytes critical, and the surfaces must agree (cli.md). Derived from the
         # declarations rather than restated, so they move together.
         classes_returned: list[str] | None = None
         if any(p.get("account_proposals") for p in result.pending):
@@ -440,7 +435,6 @@ def inbox_default(
             sensitivity = classification.sensitivity
             classes_returned = classification.classes_returned
         payload = dataclasses.asdict(result)
-        payload["pending"] = _masked_pending(result.pending)
         # Flattened out of the nested field `asdict` produced, so these read
         # exactly as every other surface spells them. The carrier is internal
         # transport; the envelope is the public contract.

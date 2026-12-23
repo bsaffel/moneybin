@@ -639,7 +639,11 @@ def _seed_revertable_import(*, rows: int = 2) -> str:
                 ],
             )
         ImportLogRepo(db).finalize_import(
-            import_id, status="complete", rows_total=rows, rows_imported=rows
+            import_id,
+            status="complete",
+            rows_total=rows,
+            rows_imported=rows,
+            outcome="imported",
         )
     return import_id
 
@@ -764,6 +768,7 @@ async def test_import_revert_confirms_inline_when_the_client_can_elicit(
 
     import_id = _seed_revertable_import(rows=1)
     ctx = SimpleNamespace(
+        request_context=SimpleNamespace(protocol_version="2025-11-25"),
         elicit=AsyncMock(return_value=AcceptedElicitation(data=True)),
     )
     monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: ctx)
@@ -792,6 +797,7 @@ async def test_import_revert_declined_elicitation_keeps_every_row(
 
     import_id = _seed_revertable_import(rows=2)
     ctx = SimpleNamespace(
+        request_context=SimpleNamespace(protocol_version="2025-11-25"),
         elicit=AsyncMock(return_value=AcceptedElicitation(data=False)),
     )
     monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: ctx)
@@ -1098,7 +1104,7 @@ async def test_import_preview_coarse_omits_unmapped_disputed_row_cells(
 
     Any shape-based masker has an irreducible hole -- a short or
     alphanumeric account key (``ACCT-XY9Z``, ``1234``) defeats
-    ``mask_pii_shaped``, and identifiers.md's "Account identifiers" section
+    it, and identifiers.md's "Account identifiers" section
     closes the list of surfaces allowed to leak such keys. The fix is a
     destination-field allowlist, not a stronger masker: a disputed row shows
     ONLY cells mapped to transaction_date/post_date/amount/debit_amount/
@@ -2332,12 +2338,14 @@ async def test_import_confirm_coarse_refuses_disappeared_pdf_sign_proposal(
 
 @pytest.mark.parametrize("channel", ["pdf", "tabular", "bridge"])
 @pytest.mark.parametrize("proposal_state", ["changed", "disappeared"])
+@pytest.mark.parametrize("direct", [True, False])
 async def test_import_confirm_sign_revalidation_rolls_back_all_raw_rows(
     mcp_db: object,
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
     channel: str,
     proposal_state: str,
+    direct: bool,
 ) -> None:
     from moneybin.repositories.import_log_repo import ImportLogRepo
     from moneybin.services.import_service import ImportResult, ImportService
@@ -2428,21 +2436,44 @@ async def test_import_confirm_sign_revalidation_rolls_back_all_raw_rows(
         f"moneybin.services.import_service.ImportService.{method}",
         apply,
     )
-    monkeypatch.setattr(
-        "moneybin.mcp.tools.import_tools.grant_confirmation_or_raise",
-        AsyncMock(return_value=MagicMock()),
-    )
+    args: dict[str, Any] = {
+        "preview_id": preview_id,
+        "bridge_response": {"recipe": {"version": 1}, "rows": [{}]}
+        if channel == "bridge"
+        else None,
+        "account_name": "Credit card" if channel == "tabular" else None,
+    }
+    if direct:
+        from fastmcp import Client
+        from mcp.types import ElicitResult, InputRequiredResult
 
-    response = await import_confirm_coarse(
-        preview_id=preview_id,
-        bridge_response=(
-            {"recipe": {"version": 1}, "rows": [{}]} if channel == "bridge" else None
-        ),
-        account_name="Credit card" if channel == "tabular" else None,
-    )
-
-    assert response.error is not None
-    assert response.error.code == "import_sign_proposal_changed"
+        app = isolated_server(import_tools_module.register_import_workflow_tools)
+        async with Client(app, elicitation_handler=AsyncMock()) as client:
+            call = client.session.call_tool
+            ask = await call("import_confirm", args, allow_input_required=True)
+            assert isinstance(ask, InputRequiredResult) and ask.input_requests
+            [key] = ask.input_requests
+            resumed = await call(
+                "import_confirm",
+                args,
+                request_state=ask.request_state,
+                input_responses={
+                    key: ElicitResult(action="accept", content={"value": True})
+                },
+            )
+            assert resumed.structured_content
+            assert (
+                resumed.structured_content["error"]["code"]
+                == "mutation_confirmation_mismatch"
+            )
+    else:
+        monkeypatch.setattr(
+            "moneybin.mcp.tools.import_tools.grant_confirmation_or_raise",
+            AsyncMock(return_value=MagicMock()),
+        )
+        response = await import_confirm_coarse(**args)
+        assert response.error is not None
+        assert response.error.code == "import_sign_proposal_changed"
     assert calls == 2
     from moneybin.database import get_database
     from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
@@ -2669,6 +2700,101 @@ def card_preview(mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch) -> st
     )
 
 
+def _assert_card_import(preview_id: str, *, committed: bool) -> None:
+    from moneybin.database import get_database
+    from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
+
+    with get_database(read_only=True) as db:
+        repo = ImportPreviewsRepo(db)
+        preview = repo.get(preview_id)
+        assert preview and (preview["consumed_at"] is not None) == committed
+        assert (repo.get_source_bytes(preview_id) is None) == committed
+        counts = db.execute("""
+            SELECT (SELECT count(*) FROM app.import_log),
+                   (SELECT count(*) FROM raw.tabular_transactions),
+                   (SELECT count(*) FROM app.pdf_formats)
+        """).fetchone()
+        assert counts == ((1, 2, 1) if committed else (0, 0, 0))
+
+
+@pytest.mark.parametrize(
+    ("scenario", "error_code"),
+    [
+        ("approve", None),
+        ("gate_disappeared", error_codes.MUTATION_CONFIRMATION_MISMATCH),
+        ("late_failure", error_codes.INFRA_UNCLASSIFIED_ERROR),
+    ],
+)
+async def test_direct_sign_reply_authorizes_one_unchanged_import(
+    card_preview: str, monkeypatch: MonkeyPatch, scenario: str, error_code: str | None
+) -> None:
+    from fastmcp import Client
+    from mcp.shared.exceptions import MCPError
+    from mcp.types import ElicitResult, InputRequiredResult
+
+    app = isolated_server(import_tools_module.register_import_workflow_tools)
+    async with Client(app, elicitation_handler=AsyncMock()) as client:
+        call = client.session.call_tool
+        args = {"preview_id": card_preview, "save_format": True}
+        ask = await call("import_confirm", args, allow_input_required=True)
+        assert isinstance(ask, InputRequiredResult) and ask.input_requests
+        assert ask.request_state
+        _assert_card_import(card_preview, committed=False)
+        [key] = ask.input_requests
+        reply = ElicitResult(action="accept", content={"value": True})
+
+        async def resume(*, save_format: bool = True) -> dict[str, Any]:
+            result = await call(
+                "import_confirm",
+                {**args, "save_format": save_format},
+                request_state=ask.request_state,
+                input_responses={key: reply},
+            )
+            assert result.structured_content
+            return result.structured_content
+
+        if scenario == "gate_disappeared":
+            # A recognized layout now loads without asking. The pending answer
+            # must roll back that load before the transaction commits.
+            def skip_gate(
+                _service: object, decision: object, **kwargs: object
+            ) -> object:
+                return decision
+
+            monkeypatch.setattr(
+                "moneybin.services.import_service.ImportService._gate_pdf_sign_convention",
+                skip_gate,
+            )
+        elif scenario == "late_failure":
+            monkeypatch.setattr(
+                "moneybin.repositories.import_previews_repo.ImportPreviewsRepo.record_result",
+                MagicMock(side_effect=RuntimeError("synthetic post-load failure")),
+            )
+        else:
+            with pytest.raises(MCPError, match="requestState"):
+                await resume(save_format=False)
+            _assert_card_import(card_preview, committed=False)
+
+        result = await resume()
+        if error_code:
+            assert result["error"]["code"] == error_code
+            assert "confirmation_token" not in str(result)
+        else:
+            assert result["status"] == "ok" and result["data"]["rows_loaded"] == 2
+        _assert_card_import(card_preview, committed=error_code is None)
+        replay = await resume()
+        assert replay["error"]["code"] == error_codes.MUTATION_CONFIRMATION_REPLAYED
+        _assert_card_import(card_preview, committed=error_code is None)
+
+
+def _foreground_context(capabilities: dict[str, Any]) -> MagicMock:
+    ctx = MagicMock(is_background_task=False)
+    ctx.request_context.protocol_version = "2025-11-25"
+    ctx.session.can_send_request = True
+    ctx.session.client_capabilities = ClientCapabilities.model_validate(capabilities)
+    return ctx
+
+
 async def test_sign_token_alone_cannot_approve_an_inversion(card_preview: str) -> None:
     required = await import_confirm_coarse(preview_id=card_preview)
     assert required.error and required.error.details
@@ -2683,8 +2809,7 @@ async def test_sign_token_alone_cannot_approve_an_inversion(card_preview: str) -
 async def test_sign_relay_names_the_proposal_and_retention(
     card_preview: str, monkeypatch: MonkeyPatch, capabilities: dict[str, Any]
 ) -> None:
-    ctx = MagicMock()
-    ctx.session.client_capabilities = ClientCapabilities.model_validate(capabilities)
+    ctx = _foreground_context(capabilities)
     ctx.elicit = AsyncMock(side_effect=AssertionError("no form support"))
     monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: ctx)
     required = await import_confirm_coarse(preview_id=card_preview, save_format=False)
@@ -2709,10 +2834,7 @@ async def test_sign_prompt_cannot_be_bypassed_with_a_relay_token(
 ) -> None:
     required = await import_confirm_coarse(preview_id=card_preview)
     assert required.error and required.error.details
-    ctx = MagicMock()
-    ctx.session.client_capabilities = ClientCapabilities.model_validate({
-        "elicitation": mode
-    })
+    ctx = _foreground_context({"elicitation": mode})
     ctx.elicit = AsyncMock(return_value=AcceptedElicitation(data=True))
     monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: ctx)
     refused = await import_confirm_coarse(
@@ -2744,10 +2866,7 @@ async def test_unapproved_sign_prompt_leaves_preview_pending_without_token(
     from moneybin.database import get_database
     from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
 
-    ctx = MagicMock()
-    ctx.session.client_capabilities = ClientCapabilities.model_validate({
-        "elicitation": {"form": {}}
-    })
+    ctx = _foreground_context({"elicitation": {"form": {}}})
     ctx.elicit = AsyncMock(side_effect=[answer])
     monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: ctx)
     refused = await import_confirm_coarse(preview_id=card_preview)

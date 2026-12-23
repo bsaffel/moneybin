@@ -64,7 +64,7 @@ envelope contains once it reaches the model.
 |---|---|---|---|
 | Transaction reads (`transactions`) | Descriptions, merchant names, amounts, dates, notes, tags, categories | Account/routing numbers | Per-call event |
 | Report views (`reports(report_id="core:net_worth")`, `reports(report_id="core:spending_trend")`, …) | Balances, totals, amounts, merchant names, dates | Account/routing numbers | Per-call event |
-| Ad-hoc SQL (`sql_query`) | Whatever your `SELECT` returns from `core`/`app`/`reports`/`raw`/`prep` (amounts, descriptions, merchants, dates, locations, untouched importer output) | Account/routing numbers — by column class in `core`/`app`/`reports`, by value shape in `raw`/`prep` | Per-call event |
+| Ad-hoc SQL (`sql_query`) | Whatever your `SELECT` returns from `core`/`app`/`reports`/`raw`/`prep` (amounts, descriptions, merchants, dates, locations, untouched importer output) | Account/routing numbers in declared columns; connected-sheet cells and consented PDF rows go out as stored | Per-call event |
 | Categorization assist (`transactions_categorize_assist`) | Scrubbed description (**merchant kept**, amount as a sign) + structural fields incl. `check_number` | Amount value, date, account ID, locations, embedded PII | Per-call event |
 | Mutations (categorize, note, tag, split, …) | The values you're writing + confirmation | Account/routing numbers | Per-call event **+ audit row** (app-state mutations are undoable; `import_revert` is not — see below) |
 | Exports (`export_run`, `exports_set`) | Export configuration and the receipt (destination, format, row counts, checksums, and export ID) — no row data | Nothing to mask in the receipt; the artifact itself masks account/routing numbers when `redacted` | Per-call event; destination changes also create an audit row |
@@ -95,7 +95,7 @@ not in the renderer:
 
 ```console
 $ uv run moneybin sql query "SELECT display_name, institution_name, last_four, routing_number FROM core.dim_accounts ORDER BY display_name LIMIT 3" --output json
-{"status": "ok", "summary": {"total_count": 3, "returned_count": 3, "has_more": false, "sensitivity": "critical", "display_currency": null}, "data": [{"display_name": "Ally Bank savings \u20260002", "institution_name": "Ally Bank", "last_four": "****0002", "routing_number": null}, {"display_name": "Chase Bank checking \u20260001", "institution_name": "Chase Bank", "last_four": "****0001", "routing_number": null}, {"display_name": "Chase Bank credit card", "institution_name": "Chase Bank", "last_four": null, "routing_number": null}], "actions": []}
+{"status": "ok", "summary": {"total_count": 3, "returned_count": 3, "has_more": false, "sensitivity": "critical", "display_currency": null}, "data": [{"display_name": "Ally Bank Savings", "institution_name": "Ally Bank", "last_four": "****0002", "routing_number": null}, {"display_name": "Chase Bank Checking", "institution_name": "Chase Bank", "last_four": "****0001", "routing_number": null}, {"display_name": "Chase Bank Credit Card", "institution_name": "Chase Bank", "last_four": null, "routing_number": null}], "actions": []}
 ```
 
 `institution_name` and `display_name` come back whole, `last_four` comes back
@@ -223,35 +223,26 @@ The provider sees the *results of the queries the agent ran*, not your database:
   the catalog, and DuckDB's listing carries a `column_names` and
   `column_types` array per table. An agent can therefore still learn the
   *shape* of `meta` and `seeds` — table names, column names, and types — but no
-  statement returns their values.
-- **`raw` and `prep` are readable, and masked differently.** An agent can read
-  what an importer produced — the point is answering "did my import land
-  correctly?" without an operator shell. 58 columns across 24 tables carry an
-  explicit CRITICAL declaration; every other value is scanned at read time and
-  masked when it looks like an SSN or an unbroken run of 8 or more digits. A
-  4-to-7 digit account number, one written `1234-5678`, or one stored as a
-  decimal passes through. For a `raw.gsheet_<alias>` or `raw.pdf_<alias>` view —
-  minted from your own spreadsheet headers or document fields — that scan is the
-  only masking there is. Disconnect the sheet with `moneybin gsheet disconnect
+  statement returns their values. PDF tables (`raw.pdf_<alias>`) are listed
+  without their columns until you have consented, because those names come from
+  the document.
+- **`raw` and `prep` are readable, and few of their columns are masked.** An
+  agent can read what an importer produced — the point is answering "did my
+  import land correctly?" without an operator shell. 71 columns across 34 tables
+  carry an explicit CRITICAL declaration and are masked; every other value is
+  returned as stored. MoneyBin never masks a value because of what it looks like.
+- **A sheet you connect is readable as you typed it.** `raw.gsheet_<alias>` views
+  hold your own cells with nothing masked, so an account number in a cell reaches
+  the model. Disconnect the sheet with `moneybin gsheet disconnect
   <connection-id> --purge` if its cells should not reach a model.
-
-  A read of the demo profile's OFX rows shows both halves of that floor at once:
-
-  ```console
-  $ uv run moneybin sql query "SELECT source_transaction_id, date_posted, payee, amount FROM raw.ofx_transactions ORDER BY date_posted DESC LIMIT 3"
-  ┏━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━┓
-  ┃ source_transaction_id ┃ date_posted         ┃ payee                           ┃ amount ┃
-  ┡━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━┩
-  │ SYN****...2886        │ 2025-12-31 00:00:00 │ CAR WASH #3180 BOISE ID         │ -18.43 │
-  │ SYN****...2883        │ 2025-12-30 00:00:00 │ TARGET #4058 SEATTLE WA         │ -55.82 │
-  │ SYN****...2882        │ 2025-12-29 00:00:00 │ TRADER JOE'S #9114 CHARLOTTE NC │ -42.85 │
-  └───────────────────────┴─────────────────────┴─────────────────────────────────┴────────┘
-  ```
-
-  The digit run inside `source_transaction_id` is masked in place by the value
-  scan; the four-digit store numbers in `payee` are below the eight-digit
-  threshold and pass through, as does every amount and date. A real account
-  number of four to seven digits would pass through the same way.
+- **Rows stored from a PDF need your consent.** `raw.pdf_<alias>` views, and saved
+  reports over them, are refused until you have remembered consent for that AI app
+  to receive PDF content. After that they go out with nothing masked, account
+  numbers included. `moneybin privacy revoke smart-import-parsing --recipient
+  <host>` closes them again.
+- **Saved PDF layouts follow the same consent.** `app.pdf_formats` keeps
+  statement headers and lines in `layout_fingerprint` and `extraction_recipe`;
+  `sql_query` returns `*****` for them until that consent exists.
 - Typed reads return the rows matching the filter the agent chose, capped and
   paginated.
 

@@ -22,6 +22,8 @@ from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL
 from moneybin.investments.source_overlap import SourceEvidence
 from moneybin.privacy.payloads.accounts import AccountListPayload
 from moneybin.protocol.envelope import build_envelope
+from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
+from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.account_settings_repo import AccountSettingsRepo
 from moneybin.services.account_service import (
     CLEAR,
@@ -36,7 +38,11 @@ from moneybin.services.account_service import (
 )
 from moneybin.services.profile_settings_service import ProfileSettingsService
 from moneybin.tables import ACCOUNT_SETTINGS
-from tests.moneybin.db_helpers import create_core_tables, create_core_tables_raw
+from tests.moneybin.db_helpers import (
+    create_core_tables,
+    create_core_tables_raw,
+    name_account,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -281,7 +287,6 @@ class TestPreV063SchemaToleranceOnAccountSettingsWrite:
         repo = AccountSettingsRepo(pre_v063_rw_db)
         repo.set(
             account_id="acct_a",
-            display_name="Checking",
             official_name=None,
             last_four=None,
             account_subtype=None,
@@ -470,10 +475,12 @@ class TestAccountSettingsLoad:
     @pytest.mark.unit
     def test_settings_update_then_load(self, test_db: Database) -> None:
         svc = AccountService(test_db)
-        svc.settings_update("acct_a", actor="cli", display_name="Checking")
+        svc.settings_update(
+            "acct_a", actor="cli", display_name="Checking", last_four="1234"
+        )
         loaded = svc._load_settings("acct_a")
         assert loaded is not None
-        assert loaded.display_name == "Checking"
+        assert loaded.last_four == "1234"
 
     @pytest.mark.unit
     def test_a_legacy_blank_value_loads_as_the_absence_it_meant(
@@ -490,7 +497,6 @@ class TestAccountSettingsLoad:
         _seed_blank_settings_row(test_db)
         loaded = AccountService(test_db)._load_settings("acct_a")
         assert loaded is not None
-        assert loaded.display_name is None
         assert loaded.official_name is None
         assert loaded.account_subtype is None
         assert loaded.holder_category is None
@@ -509,7 +515,6 @@ def _seed_blank_settings_row(db: Database) -> None:
     """Write the whitespace-only row a pre-trim MoneyBin accepted."""
     AccountSettingsRepo(db).set(
         account_id="acct_a",
-        display_name="   ",
         official_name="  ",
         last_four=None,
         account_subtype=" ",
@@ -555,11 +560,27 @@ class TestAccountServiceMutators:
         assert result.display_name == "Checking"
 
     @pytest.mark.unit
-    def test_rename_clears_with_empty_string(self, test_db: Database) -> None:
+    def test_a_name_cannot_be_cleared(self, test_db: Database) -> None:
         svc = AccountService(test_db)
         svc.rename("acct_a", "Checking")
-        result = svc.rename("acct_a", "")
-        assert result.display_name is None
+        with pytest.raises(UserError):
+            svc.rename("acct_a", "")
+        assert AccountNamesRepo(test_db).current_name("acct_a") == "Checking"
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("typed", "status"), [("Checking", "kept"), ("Household", "renamed")]
+    )
+    def test_naming_an_account_settles_its_review(
+        self, test_db: Database, typed: str, status: str
+    ) -> None:
+        name_account(test_db, "acct_a", "Checking")
+        AccountNameReviewsRepo(test_db).open("acct_a", actor="system")
+        AccountService(test_db).settings_update(
+            "acct_a", actor="cli", display_name=typed
+        )
+        assert AccountNameReviewsRepo(test_db).status("acct_a") == status
+        assert AccountNamesRepo(test_db).current_name("acct_a") == typed
 
     @pytest.mark.unit
     def test_include_idempotent(self, test_db: Database) -> None:
@@ -1037,13 +1058,6 @@ class TestSettingsUpdateExtended:
         assert result.include_in_net_worth is True
 
     @pytest.mark.unit
-    def test_clear_display_name_via_clear_sentinel(self, test_db: Database) -> None:
-        svc = AccountService(test_db)
-        svc.settings_update("acct_a", actor="cli", display_name="Temporary Name")
-        result, _ = svc.settings_update("acct_a", actor="cli", display_name=CLEAR)
-        assert result.display_name is None
-
-    @pytest.mark.unit
     def test_multi_field_partial_update(self, test_db: Database) -> None:
         svc = AccountService(test_db)
         result, _ = svc.settings_update(
@@ -1140,41 +1154,6 @@ class TestSettingsUpdateExtended:
         svc = AccountService(test_db)
         with pytest.raises(UserError, match="reserved"):
             svc.settings_update("acct_a", actor="cli", display_name=variant)
-
-    @pytest.mark.unit
-    def test_a_row_already_holding_the_label_stays_readable(
-        self, test_db: Database
-    ) -> None:
-        """Reserving the label must not strand a row that already carries it.
-
-        `_load_settings` builds an `AccountSettings`, so any rule enforced in
-        `__post_init__` runs on reads too and would make such a row raise
-        instead of load. The reservation belongs on the write path for that
-        reason; this pins it there.
-        """
-        AccountSettingsRepo(test_db).set(
-            account_id="acct_a",
-            display_name=UNNAMED_ACCOUNT_LABEL,
-            official_name=None,
-            last_four=None,
-            account_subtype=None,
-            holder_category=None,
-            currency_code=None,
-            credit_limit=None,
-            archived=False,
-            archived_at=None,
-            include_in_net_worth=True,
-            default_cost_basis_method=None,
-            investment_source_type=None,
-            investment_source_type_changed_at=None,
-            archived_changed_at=None,
-            currency_code_changed_at=None,
-            default_cost_basis_method_changed_at=None,
-            actor="test",
-        )
-        loaded = AccountService(test_db)._load_settings("acct_a")
-        assert loaded is not None
-        assert loaded.display_name == UNNAMED_ACCOUNT_LABEL
 
 
 # ---------------------------------------------------------------------------
@@ -2058,7 +2037,7 @@ def test_settings_update_leaves_no_marker_when_flag_untouched(
     account_db: Database,
 ) -> None:
     service = AccountService(account_db)
-    service.settings_update("ACC001", display_name="Renamed", actor="cli")
+    service.settings_update("ACC001", official_name="Renamed", actor="cli")
     service.settings_update("ACC001", archived=True, actor="cli")
     assert _settings_audit_contexts(account_db, "ACC001") == [None, None]
 

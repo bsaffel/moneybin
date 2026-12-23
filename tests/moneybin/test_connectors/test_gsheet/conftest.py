@@ -10,6 +10,7 @@ import pytest
 
 from moneybin.connectors.gsheet.adapters.base import GSheetConnection
 from moneybin.database import Database
+from tests.moneybin.db_helpers import create_core_tables
 
 
 @pytest.fixture()
@@ -20,6 +21,14 @@ def in_memory_db(
     db_path = tmp_path / "gsheet_test.duckdb"
     database = Database(
         db_path, secret_store=mock_secret_store, no_auto_upgrade=True, read_only=False
+    )
+    # A connection can only be bound to an account that exists. Dim rows alone,
+    # so no account_links state appears that a test did not write.
+    create_core_tables(database)
+    database.execute(
+        "INSERT INTO core.dim_accounts (account_id, display_name) "
+        "VALUES ('acct_chase', 'Chase Checking'), ('acct_card', 'Card'), "
+        "('acct_a', 'Account A'), ('acct_b', 'Account B'), ('acct_test', 'Test')"
     )
     yield database
     database.close()

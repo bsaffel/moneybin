@@ -54,10 +54,10 @@ def test_account_merge_confirmation_binds_exact_selections(
     mocker.patch.object(mcp_accounts, "get_database", return_value=nullcontext(db))
     service = AccountLinksService(db)
     impact = service.accept_impact("a_b_", target_account_id="b")
-    preview = cli_links._merge_preview("a_b_", "b")  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
+    preview = cli_links._merge_preview("a_b_", "b", "survivor")  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
     assert preview is not None
     binding = mcp_accounts._account_link_binding(  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
-        decision_id="a_b_", target_account_id="b", impact=impact
+        decision_id="a_b_", target_account_id="b", keep_name="survivor", impact=impact
     )
     broker = ConfirmationBroker()
     now = datetime.now(UTC)
@@ -100,7 +100,7 @@ def test_account_merge_confirmation_binds_exact_selections(
                 verify_accept=cli_links.merge_drift_check(db, "a_b_", preview[0]),  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
             )
         else:
-            mcp_accounts._apply_account_accept("a_b_", "b", grant)  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
+            mcp_accounts._apply_account_accept("a_b_", "b", "survivor", grant)  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
 
     if change == "unchanged":
         apply()

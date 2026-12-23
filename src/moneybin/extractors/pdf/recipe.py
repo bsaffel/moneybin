@@ -177,8 +177,8 @@ def _carve_region(text: str, anchors: RegionAnchors) -> str:
         # executor can still attempt extraction (usually reconciliation then fails
         # and the statement is not loaded). Surface the cause for operators.
         logger.warning(
-            f"row_region start_anchor {anchors.start_anchor!r} not found — "
-            f"falling back to full text; reconciliation may fail downstream"
+            "row_region start_anchor not found — "  # anchor is statement text
+            "falling back to full text; reconciliation may fail downstream"
         )
         return text
     # Search for end_anchor only AFTER start_anchor — a transaction description
@@ -200,8 +200,7 @@ def _carve_region(text: str, anchors: RegionAnchors) -> str:
         # benign trains operators to ignore the ones that aren't. The genuinely
         # misconfigured case — a missing START anchor — still warns above.
         logger.debug(
-            f"row_region end_anchor {anchors.end_anchor!r} not found after start — "
-            f"carving to end of document"
+            "row_region end_anchor not found after start — carving to end of document"
         )
         return text[after_start:]
     return text[after_start:end_idx]

@@ -6,8 +6,7 @@ extractor may not import from ``services/`` — see
 a layer both ``extractors/`` and ``services/`` can import. This module keeps
 only the resolver-verdict types (``AccountCandidate``, ``AccountProposal``,
 ``ResolvedAccount``, the pending-link types) and the free-text matching
-helpers (``is_a_name``, ``matchable_account_name``,
-``is_reserved_account_name``), which depend on ``services.ledger_overlap`` (a
+helpers (``is_a_name``, ``matchable_account_name``), which depend on ``services.ledger_overlap`` (a
 DB-touching module) or exist only to serve ``AccountResolver``'s own
 service-layer contract.
 """
@@ -22,33 +21,7 @@ from typing import NotRequired, TypedDict, TypeGuard
 # `extractors.account_identity` directly, which is a guarded package for
 # `test_adapter_layering.py`. This module already isn't guarded for adapters.
 from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL
-from moneybin.services.entity_reference import normalize_reference
 from moneybin.services.ledger_overlap import LedgerOverlap
-
-_RESERVED_ACCOUNT_NAME_FOLD = normalize_reference(UNNAMED_ACCOUNT_LABEL)
-
-
-def is_reserved_account_name(value: object) -> bool:
-    """Whether a proposed account name folds onto ``UNNAMED_ACCOUNT_LABEL``.
-
-    Folded with the resolver's own ``normalize_reference``, not a weaker
-    comparison. Its third rung matches on that fold, so anything it collapses
-    onto the label -- a case variant, padding, a doubled space, an
-    NFKC-equivalent character -- would otherwise be accepted as a name and then
-    answer a request for the label another account displays: with generated
-    placeholders filtered out of the candidate-name slot, such a row is the
-    unique hit. Reserving on a narrower fold than the matcher uses leaves
-    exactly that difference as a hole.
-
-    One predicate rather than the comparison spelled at each site, because
-    every write path that accepts an account name has to reject the same set,
-    and a second spelling is how one of them ends up narrower. ``system
-    doctor`` asks it too, of rows that were stored before a guard existed.
-    """
-    return (
-        isinstance(value, str)
-        and normalize_reference(value) == _RESERVED_ACCOUNT_NAME_FOLD
-    )
 
 
 def is_a_name(display_name: str | None) -> TypeGuard[str]:
@@ -258,6 +231,9 @@ class ResolvedAccount:
 
     is_new: bool
     """True when a fresh canonical account was minted this call."""
+
+    display_name: str | None = None
+    """The name a minted account was given; ``None`` for an existing one."""
 
     pending_decision_ids: tuple[str, ...] = ()
     """Decision rows for weak candidates (institution+last4, name, reissue)."""

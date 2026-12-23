@@ -111,7 +111,7 @@ class TestMCPServerBoot:
                 assert "summary" in envelope
                 assert "data" in envelope
                 assert "actions" in envelope
-                assert envelope["summary"]["sensitivity"] == "medium"
+                assert envelope["summary"]["sensitivity"] == "critical"
 
     async def test_accounts_v2_tools_registered(
         self, mcp_server_tools: tuple[str, set[str]]

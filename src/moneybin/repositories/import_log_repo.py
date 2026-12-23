@@ -37,7 +37,7 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
 
 from moneybin.database import Database
 from moneybin.tables import (
@@ -102,6 +102,18 @@ REVERT_TABLES: dict[str, list[TableRef]] = {
     # are never touched.
     "pdf": [PDF_SEEDS, TABULAR_TRANSACTIONS, TABULAR_ACCOUNTS],
 }
+
+
+ImportOutcome = Literal[
+    "imported", "needs_decision", "needs_help", "kept_as_tables", "unsupported"
+]
+IMPORT_OUTCOMES: tuple[str, ...] = get_args(ImportOutcome)
+
+
+def _validate_outcome(outcome: str) -> None:
+    """Reject a value the table's CHECK would, which upgraded databases lack."""
+    if outcome not in IMPORT_OUTCOMES:
+        raise ValueError(f"Invalid import outcome: {outcome!r}")
 
 
 @dataclass(frozen=True)
@@ -226,21 +238,24 @@ class ImportLogRepo:
         *,
         status: Literal["complete", "failed"],
         rows_imported: int,
+        outcome: ImportOutcome,
     ) -> None:
         """Finalize an import_log row opened via ``open_import``.
 
         Narrower than ``finalize_import``: gsheet pulls carry no
         rejection/format-detection metadata and never close 'partial'.
         """
+        _validate_outcome(outcome)
         self._db.execute(
             f"""
             UPDATE {IMPORT_LOG.full_name}
                SET status = ?,
                    rows_imported = ?,
+                   outcome = ?,
                    completed_at = CURRENT_TIMESTAMP
              WHERE import_id = ?
             """,
-            [status, rows_imported, import_id],
+            [status, rows_imported, outcome, import_id],
         )
 
     def mark_reverted(self, import_id: str) -> None:
@@ -292,6 +307,7 @@ class ImportLogRepo:
         status: Literal["complete", "partial", "failed"],
         rows_total: int,
         rows_imported: int,
+        outcome: ImportOutcome,
         rows_rejected: int = 0,
         rows_skipped_trailing: int = 0,
         rejection_details: list[dict[str, str]] | None = None,
@@ -305,11 +321,15 @@ class ImportLogRepo:
 
         The trailing arguments after rows_skipped_trailing are tabular-specific
         metadata. OFX callers leave them at their defaults (all None / not supplied).
+        ``rows_imported`` counts transactions for ``imported`` and table rows for
+        ``kept_as_tables``.
         """
+        _validate_outcome(outcome)
         self._db.execute(
             f"""
             UPDATE {IMPORT_LOG.full_name} SET
                 status = ?,
+                outcome = ?,
                 rows_total = ?,
                 rows_imported = ?,
                 rows_rejected = ?,
@@ -325,6 +345,7 @@ class ImportLogRepo:
             """,
             [
                 status,
+                outcome,
                 rows_total,
                 rows_imported,
                 rows_rejected,
@@ -468,6 +489,20 @@ class ImportLogRepo:
             snapshot_import_id=snapshot_import_id,
             has_more=len(rows) > limit,
         )
+
+    def get_source_outcomes(
+        self, source_files: tuple[str, str]
+    ) -> dict[str, tuple[ImportOutcome | None, int]]:
+        """Map each import_id logged for either path spelling to (outcome, rows)."""
+        rows = self._db.execute(
+            f"""
+            SELECT import_id, outcome, rows_imported
+            FROM {IMPORT_LOG.full_name}
+            WHERE source_file IN (?, ?)
+            """,
+            list(source_files),
+        ).fetchall()
+        return {row[0]: (row[1], row[2] or 0) for row in rows}
 
     def find_existing_import(
         self,

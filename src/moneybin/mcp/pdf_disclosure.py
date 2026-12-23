@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from fastmcp.server.dependencies import get_context
 from fastmcp.server.elicitation import AcceptedElicitation
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+from pydantic import BaseModel, Field, StrictBool
 
 from moneybin import error_codes
 from moneybin.adapters.pdf_disclosure_adapters import (
@@ -32,14 +33,25 @@ from moneybin.adapters.pdf_disclosure_adapters import (
     remembered_notice,
 )
 from moneybin.config import get_settings
-from moneybin.database import get_database
-from moneybin.errors import UserError
+from moneybin.database import Database, get_database
+from moneybin.errors import RecoveryAction, UserError
 from moneybin.mcp.confirmation import (
     ConfirmationBinding,
     ConfirmationBroker,
     confirmation_broker,
 )
-from moneybin.mcp.elicitation import elicit_bounded, supports_elicitation
+from moneybin.mcp.direct_input import (
+    pending_input_since,
+    require_no_pending_input,
+    supports_direct_input,
+)
+from moneybin.mcp.elicitation import (
+    FORM_CONFIG,
+    PromptFailure,
+    elicit_form,
+    record_unavailable,
+    supports_elicitation,
+)
 from moneybin.privacy.disclosure import (
     REDACTION_POLICY_VERSION,
     AIHost,
@@ -64,19 +76,19 @@ _HOST_CATEGORY = "smart-import-parsing"
 _MAX_ISSUED = 1024
 
 
-@dataclass
-class DisclosureAnswer:
-    """Elicited answer when the AI host is identified and remember is offered."""
-
-    accept: bool
-    remember: bool = False
-
-
-@dataclass
-class _OneTimeAnswer:
+class _OneTimeAnswer(BaseModel):
     """Elicited answer for an unidentified host: no remember option."""
 
-    accept: bool
+    model_config = FORM_CONFIG
+    accept: StrictBool = Field(title="Send this document content to the AI app")
+
+
+class DisclosureAnswer(_OneTimeAnswer):
+    """Elicited answer when the AI host is identified and remember is offered."""
+
+    remember: StrictBool = Field(
+        default=False, title="Remember consent for this AI app"
+    )
 
 
 @dataclass(frozen=True)
@@ -129,14 +141,14 @@ def _active_context() -> Context | None:
 
 
 def current_ai_host(ctx: Context | None) -> AIHost:
-    """The AI host as reported at initialize; only stdio can be identified."""
+    """The SDK's reported AI host. Only stdio can be identified."""
     if ctx is None:
         return host_from_client_info(None, None, transport="stdio")
     try:
         params = ctx.session.client_params
     except (RuntimeError, AttributeError):
         params = None
-    info = getattr(params, "clientInfo", None)
+    info = params.client_info if params is not None else None
     name = getattr(info, "name", None)
     version = getattr(info, "version", None)
     transport = getattr(ctx, "transport", None)
@@ -253,6 +265,58 @@ def _remembered_grant_id(host: AIHost) -> str | None:
     return grant.grant_id if grant is not None else None
 
 
+def has_pdf_row_consent(db: Database) -> bool:
+    """True when this AI host has a remembered consent to receive PDF content."""
+    from moneybin.services.consent_service import ConsentService
+
+    host = current_ai_host(_active_context())
+    return ConsentService(db).active_host_grant(host=host) is not None
+
+
+def require_pdf_row_consent(db: Database) -> None:
+    """Refuse rows stored from a PDF unless this AI host has a remembered consent.
+
+    The consent is the one ``import_preview`` honors. A one-time approval covers
+    one import request, so it never opens stored rows.
+    """
+    if has_pdf_row_consent(db):
+        return
+    host = current_ai_host(_active_context())
+    local = (
+        "The person can read these rows themselves with `moneybin sql query` in "
+        "their own terminal."
+    )
+    if host.recipient_key is None:
+        raise UserError(
+            "This reads rows stored from a PDF, and MoneyBin cannot identify "
+            "this AI app, so no consent can cover it.",
+            code=error_codes.PRIVACY_PDF_CONSENT_REQUIRED,
+            hint=local,
+        )
+    raise UserError(
+        f"This reads rows stored from a PDF, and {display_label(host)} has no "
+        "remembered consent to receive PDF content.",
+        code=error_codes.PRIVACY_PDF_CONSENT_REQUIRED,
+        hint=(
+            "To allow it, the person can run `moneybin privacy grant "
+            f"{_HOST_CATEGORY} --recipient {host.name}` in their own terminal; "
+            f"an agent cannot grant it. {local}"
+        ),
+        recovery_actions=[
+            RecoveryAction(
+                tool="privacy",
+                arguments={"view": "status"},
+                rationale=(
+                    "Shows whether the grant is active once the person has run "
+                    "the command in the hint; then repeat the query."
+                ),
+                confidence="suggested",
+                idempotent=True,
+            )
+        ],
+    )
+
+
 def _revoked_since(host: AIHost, since: datetime) -> bool:
     from moneybin.services.consent_service import ConsentService
 
@@ -332,6 +396,20 @@ def _token_on_eliciting_client() -> UserError:
     )
 
 
+def require_batch_consent() -> None:
+    """Do not start a mutating PDF batch that would need a second call."""
+    if _remembered_grant_id(current_ai_host(_active_context())) is None:
+        raise _use_preview()
+
+
+def _use_preview() -> UserError:
+    return UserError(
+        "A PDF needs separate approval before importing.",
+        code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
+        hint="Call import_preview for that PDF, then import_confirm. Do not replay the batch.",
+    )
+
+
 def _revoked_error() -> UserError:
     return UserError(
         "Consent for this AI app was revoked after this token was issued.",
@@ -373,6 +451,7 @@ async def obtain_disclosure_consent(
 
     grant_id = await asyncio.to_thread(_remembered_grant_id, host)
     if grant_id is not None:
+        require_no_pending_input()
         return ObtainedConsent(
             DisclosureConsent(
                 host=host,
@@ -390,12 +469,16 @@ async def obtain_disclosure_consent(
     binding_id = disclosure_request_id(
         file_sha256s=[p.file_sha256 for p in pending], host=host
     )
-    if ctx is not None and supports_elicitation(ctx):
+    if ctx is not None and (supports_elicitation(ctx) or supports_direct_input(ctx)):
         if confirmation_token is not None:
             # Refuse before consuming: the prompt is the stronger path.
             raise _token_on_eliciting_client()
+        if tool == "import_files" and supports_direct_input(ctx):
+            # Consent can expire between preflight and the release attempt.
+            raise _use_preview()
         return await _elicit(ctx, host, pending, statement, binding_id, tool)
 
+    record_unavailable(ctx, site=_SITE)
     if confirmation_token is not None:
         return await _redeem(
             host,
@@ -441,10 +524,34 @@ async def _elicit(
     response_type: type[DisclosureAnswer] | type[_OneTimeAnswer] = (
         DisclosureAnswer if host.identified else _OneTimeAnswer
     )
-    result = await elicit_bounded(
-        ctx.elicit(message, response_type=response_type),
+    binding = b""
+    if supports_direct_input(ctx):
+        issued_at = pending_input_since()
+        if issued_at and await asyncio.to_thread(_revoked_since, host, issued_at):
+            raise UserError(
+                "Consent for this AI app was revoked after the prompt was issued.",
+                code=error_codes.MUTATION_CONFIRMATION_EXPIRED,
+            )
+        binding = disclosure_binding(
+            file_sha256s=[p.file_sha256 for p in pending],
+            request_kind=_request_kind(pending),
+            host=host,
+            profile=get_settings().profile,
+            session_id=None,
+        ).canonical_bytes()
+    result = await elicit_form(
+        ctx,
+        message,
+        response_type=response_type,
+        binding=binding,
         site=_SITE,
     )
+    if isinstance(result, PromptFailure):
+        raise UserError(
+            "The PDF consent prompt returned no valid answer. Nothing was sent.",
+            code=error_codes.MUTATION_CONFIRMATION_DECLINED,
+            details={"reason": result.value},
+        )
     accepted = isinstance(result, AcceptedElicitation) and (
         getattr(result.data, "accept", False) is True
     )

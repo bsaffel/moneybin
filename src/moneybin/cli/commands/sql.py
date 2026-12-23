@@ -63,14 +63,10 @@ def sql_query_command(
     ``core``, ``app``, ``reports``, ``raw``, and ``prep`` schemas — DESCRIBE is
     held to that same schema limit, so a catalog statement cannot inspect a table
     the data path won't read. Each output column is classified via SQL lineage;
-    A column declared CRITICAL (account/routing numbers) is ALWAYS masked
+    a column declared CRITICAL (account/routing numbers) is ALWAYS masked
     (****<last4>), exactly like the typed tools and the ``sql_query`` MCP tool.
-    ``raw`` and ``prep`` carry 58 such declarations and no registry behind them,
-    so every other column there passes through unless the value is a text or
-    integer one shaped like an SSN or a run of eight or more digits — weaker
-    than a declaration. A 4-to-7 digit account number survives it, and a
-    ``DECIMAL`` or ``FLOAT`` one is never scanned at all. Other tiers (amounts,
-    descriptions, dates) pass through in the clear.
+    ``raw`` and ``prep`` declare the columns built to hold an account
+    identifier. Every other column, in every schema, is shown as stored.
 
     Amounts use the accounting convention: negative = expense, positive = income.
 
@@ -83,14 +79,16 @@ def sql_query_command(
         get_max_rows,
         tier_to_sensitivity,
     )
-    from moneybin.privacy.sql_query import execute_sql_query
+    from moneybin.privacy.sql_query import allow_pdf_rows, execute_sql_query
 
     # render_or_json stays inside handle_cli_errors so a rendering/serialization
     # failure (e.g. an unusual DuckDB column type) surfaces as a clean CLI error
     # envelope, not an unhandled traceback.
     with handle_cli_errors(cli_actor="sql_query"):
         with get_database(read_only=True) as db:
-            result = execute_sql_query(db, query, max_rows=get_max_rows())
+            result = execute_sql_query(
+                db, query, max_rows=get_max_rows(), pdf_row_gate=allow_pdf_rows
+            )
         envelope: ResponseEnvelope[Any] = build_envelope(
             data=result.records,
             sensitivity=tier_to_sensitivity(result.tier).value,

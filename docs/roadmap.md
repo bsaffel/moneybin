@@ -113,7 +113,7 @@ The engine room — the generic substrate every later milestone builds on. No do
 |---|---|---|---|
 | **M0A** | Encryption at rest (AES-256-GCM), secret store, multi-profile isolation | ✅ | Passphrase or OS keychain. [`privacy-data-protection.md`](specs/privacy-data-protection.md). |
 | **M0B** | Database engine: connection factory, migrations, writer coordination | ✅ | Short-lived per-call connections; writer coordination hardened (ADR-010 + 2026-Q2 hardening pass). |
-| **M0C** | Observability: metrics + sanitized logging | ✅ | No PII or financial data in logs. |
+| **M0C** | Observability: metrics + logging | ✅ | No PII or financial data in logs. |
 | **M0D** | Shared primitives + `core.updated_at` convention | ✅ | The internal contract later features inherit. [`architecture.md`](architecture.md). |
 | **M0D.1** | Materialization freshness contract | ✅ | Model kind as a freshness contract; the hybrid materialization of the transaction identity layers. [`materialization-freshness-contract.md`](specs/materialization-freshness-contract.md). |
 | **M0E** | MCP framework: scaffold, v2 taxonomy, schema discoverability, timeouts | ✅ | `moneybin://schema`, 30s dispatch cap, response envelope. v2 naming ongoing. |
@@ -179,7 +179,7 @@ Every essential analysis feature a serious user (and the PFM field) expects, bui
 | **M2K** | Asset tracking (real estate, vehicles, valuables) | 📐 | Periodic valuations, net-worth integration. [`asset-tracking.md`](specs/asset-tracking.md). |
 | **M2M** | Reference packages: `assets` + `us_tax` | 📐 | Ship at Platinum; `us_tax` builds on M1J investments. Worked examples for community packages. |
 | **M2N** | LLM prose summaries | 🗓️ | Deterministic numbers; AI writes prose only from cited refs. |
-| **M2O** | Queryable internal schemas | ✅ | Phase 1: `reports.*` readable through `sql_query`, each column's `DataClass` taken from its declared `@report(classes=…)` map (ADR-013), so masking matches the typed report tools. Phase 2: `raw` and `prep` readable too, behind 58 CRITICAL-column declarations plus a value-shape floor that masks SSN shapes and runs of eight or more digits in every other text or integer value. Saved reports read the same five schemas. [`queryable-internal-schemas.md`](specs/queryable-internal-schemas.md). |
+| **M2O** | Queryable internal schemas | ✅ | Phase 1: `reports.*` readable through `sql_query`, each column's `DataClass` taken from its declared `@report(classes=…)` map (ADR-013), so masking matches the typed report tools. Phase 2: `raw` and `prep` readable too, behind 71 CRITICAL-column declarations, with every other value returned as stored and rows stored from a PDF gated on consent. Saved reports read the same five schemas. [`queryable-internal-schemas.md`](specs/queryable-internal-schemas.md). |
 | **M2P** | Reports surface: one report contract, dynamic + materialized modes | 🚧 | M2P.1 foundation ✅ shipped; M2P.2 dynamic reports ✅ shipped (absorbed M2I); M2P.3 materialization & distribution 🗓️. [`reports-overview.md`](specs/reports-overview.md). |
 
 > **Analysis-Complete gate.** M2 closes when each major report has a correctness scenario checked against synthetic ground truth; categorization and transfer-detection accuracy hold their thresholds; budget/recurring/reimbursement scenarios pass; and every report number is explainable through lineage.

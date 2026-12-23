@@ -328,7 +328,10 @@ def derive_recipe(doc: PdfDocument, _metadata: StatementMetadata) -> Recipe | No
         # The catch preserves the documented Recipe | None contract for
         # Phase 2b when bridge-authored patterns enter the pipeline and
         # could conceivably trip the static bounds.
-        logger.warning(f"derive_recipe: Recipe validation failed — {exc}")
+        # Pydantic's message quotes the rejected input, which is statement text.
+        logger.warning(
+            f"derive_recipe: Recipe validation failed ({exc.error_count()} error(s))"
+        )
         return None
 
 

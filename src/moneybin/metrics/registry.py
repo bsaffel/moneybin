@@ -183,16 +183,15 @@ TABULAR_SIGN_GATE_TOTAL = Counter(
 
 # ── MCP elicitation ──────────────────────────────────────────────────────────
 
-# Every confirm prompt gives the human a bounded window and degrades when it
-# closes unanswered — to an opaque token, a structured refusal, or a setup
-# envelope depending on the site. Both outcomes are counted because a timeout
-# count alone has no denominator: one miss means something different against
-# three prompts than against three thousand, and the configured window is a
-# guess until that ratio is observable.
+# "requested" records an SDK attempt, not delivery or display. Keep "answered"
+# and "timeout" separate from malformed replies and transport failures.
 MCP_ELICITATIONS_TOTAL = Counter(
     "moneybin_mcp_elicitations_total",
-    "Bounded MCP elicitation waits by call site and outcome.",
-    ("site", "outcome"),  # outcome: "answered" | "timeout"
+    "MCP form availability, requests and outcomes by call site.",
+    (
+        "site",
+        "outcome",
+    ),  # no_session, unsupported, requested, answered, timeout, invalid_response, error
 )
 
 # ── Smart import confirmation ────────────────────────────────────────────────
@@ -689,6 +688,19 @@ ACCOUNT_LINK_OUTCOMES_TOTAL = Counter(
     "moneybin_account_link_outcomes_total",
     "Outcomes of cross-source account identity resolution (AccountResolver)",
     ["result"],
+)
+
+ACCOUNT_NAMES_WRITTEN_TOTAL = Counter(
+    "moneybin_account_names_written_total",
+    "Account names written, by where the name came from (confirmed, "
+    "source_label, suggested, renamed).",
+    ["origin"],
+)
+
+ACCOUNT_NAME_REVIEWS_PENDING = Gauge(
+    "moneybin_account_name_reviews_pending",
+    "Accounts whose name MoneyBin made up or changed and has not settled with "
+    "the user.",
 )
 
 ACCOUNT_LINK_REVIEW_PENDING = Gauge(
@@ -1378,6 +1390,8 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_account_link_outcomes": "Account identity resolution",
     "moneybin_account_link_review_pending": "Account identity resolution",
     "moneybin_account_link_confidence": "Account identity resolution",
+    "moneybin_account_names_written": "Account identity resolution",
+    "moneybin_account_name_reviews_pending": "Account identity resolution",
     "moneybin_account_link_overlap_ratio": "Account identity resolution",
     "moneybin_account_link_overlap_probes": "Account identity resolution",
     "moneybin_duplicate_account_pairs": "Account identity resolution",

@@ -1,0 +1,1 @@
+An `account_id` / `--account-id` naming no existing account is now refused instead of creating an account under that text, for file imports and Google Sheets connections. Create a new account by leaving the id out and naming it with `account_name`.

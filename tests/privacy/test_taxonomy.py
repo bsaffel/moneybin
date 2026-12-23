@@ -1,5 +1,7 @@
 """Tests for the DataClass taxonomy and tier mapping."""
 
+import pytest
+
 from moneybin.privacy.taxonomy import DataClass, Tier
 
 
@@ -26,14 +28,15 @@ def test_composite_identifier_is_critical() -> None:
     assert DataClass.COMPOSITE_IDENTIFIER.tier is Tier.CRITICAL
 
 
-def test_floored_is_low() -> None:
-    """Pinned: Task 6's query gate keys off this tier to consent-gate raw/prep.
+def test_internal_is_low() -> None:
+    assert DataClass.INTERNAL.tier is Tier.LOW
 
-    A silent flip to MEDIUM/HIGH would leave the whole privacy suite green —
-    every other FLOORED assertion holds at any tier — so only a direct pin
-    catches it.
-    """
-    assert DataClass.FLOORED.tier is Tier.LOW
+
+def test_a_stored_floored_class_loads_as_internal() -> None:
+    """Saved reports written before the value-shape scan was removed hold this name."""
+    assert DataClass("floored") is DataClass.INTERNAL
+    with pytest.raises(ValueError, match="no_such_class"):
+        DataClass("no_such_class")
 
 
 def test_dataclass_values_are_lowercase_snake() -> None:

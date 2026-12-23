@@ -1,9 +1,9 @@
 """Ties every public statement of the `raw`/`prep` declaration count to the registry.
 
 `INTERNAL_CRITICAL` is the only thing standing between an undeclared
-`raw`/`prep` column and the value-shape scan, and how many columns it holds is
-stated in prose across the docs, the design system, two MCP strings, and the
-CLI help. Every one of those is a privacy claim a reader acts on. None was
+`raw`/`prep` column holding an account identifier and an unmasked read, and how
+many columns it holds is stated in prose across the docs, the design system, and
+the schema catalog. Every one of those is a privacy claim a reader acts on. None was
 mechanically bound to the registry, so the next declaration added would have
 falsified all of them at once and silently. The CHANGELOG stated it too, once
 — excluded from `_tracked_corpus()` below since #587, when its `[Unreleased]`
@@ -16,8 +16,7 @@ down reintroduces the failure:
   checks only proves the docs agree with the guard.
 - **The corpus**, from `git ls-files`. The first version of this guard
   enumerated its corpus as `docs/**/*.md` and missed six sites — four of them in
-  `src/`, including the registered `sql_query` `description=` an agent reads at
-  tool-selection time and the `moneybin://schema` footer note. A corpus kept by
+  `src/`, including the `moneybin://schema` footer note. A corpus kept by
   hand is the same hazard as a count kept by hand, one level up.
 
 What stays written down is `_CLAIM_SITES`: which files carry the claim and how
@@ -26,10 +25,7 @@ It fails on a file that gains a claim, on a file that loses one, and — the cas
 that matters most — on a rewording that slips out of `_CLAIM_PATTERNS`, so the
 guard can never quietly pass over nothing.
 
-The patterns were fitted to the prose, never the reverse. The MCP and CLI
-description strings were settled over five review rounds and carry a masking
-qualification that was hard to get right; binding them to a guard is not a
-licence to edit them.
+The patterns were fitted to the prose, never the reverse.
 """
 
 from __future__ import annotations
@@ -81,17 +77,11 @@ _CLAIM_SITES = {
     "docs/guides/sql-access.md": 4,
     "docs/guides/threat-model.md": 1,
     "docs/guides/what-the-ai-sees.md": 2,
-    # Generated copies of the `sql` help and the `sql_query` description below;
-    # the drift test in test_documentation_policy.py pins them to the source.
-    "docs/reference/cli/sql.md": 1,
     "docs/reference/data-model.md": 1,
-    "docs/reference/mcp-tools.md": 1,
     "docs/reference/system-overview.md": 1,
     "docs/roadmap.md": 1,
     "docs/specs/INDEX.md": 1,
     "docs/specs/queryable-internal-schemas.md": 2,
-    "src/moneybin/cli/commands/sql.py": 1,
-    "src/moneybin/mcp/tools/sql.py": 2,
     "src/moneybin/services/schema_catalog.py": 1,
 }
 

@@ -640,7 +640,11 @@ async def test_utc_audit_import_rows_share_public_wire_contract(mcp_db: object) 
             account_names=[],
         )
         repo.finalize_import(
-            import_id, status="complete", rows_total=1, rows_imported=1
+            import_id,
+            status="complete",
+            rows_total=1,
+            rows_imported=1,
+            outcome="imported",
         )
         db.execute(
             "UPDATE app.import_log SET started_at = CAST(? AS TIMESTAMPTZ), "

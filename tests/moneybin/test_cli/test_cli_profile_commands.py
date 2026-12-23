@@ -499,9 +499,7 @@ class TestProfileShow:
         mock_svc.show.assert_called_once_with("bob")
 
     @patch("moneybin.cli.commands.profile.ProfileService")
-    def test_show_not_found_fails(
-        self, mock_cls: MagicMock, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_show_not_found_fails(self, mock_cls: MagicMock) -> None:
         """A missing profile exits cleanly instead of raising a traceback.
 
         `exit_code == 1` alone cannot assert this: CliRunner reports 1 for an
@@ -515,11 +513,10 @@ class TestProfileShow:
         mock_svc.has_database.return_value = False
         mock_svc.reporting_timezone.return_value = "UTC"
         mock_svc.show.side_effect = ProfileNotFoundError("not found")
-        with caplog.at_level(logging.ERROR, logger="moneybin.cli.utils"):
-            result = runner.invoke(app, ["show", "ghost"])
+        result = runner.invoke(app, ["show", "ghost"])
         assert result.exit_code == 1
         assert not isinstance(result.exception, ProfileNotFoundError)
-        assert "not found" in caplog.text
+        assert "not found" in result.output
 
     @patch("moneybin.cli.commands.profile.ProfileService")
     def test_show_displays_db_status(

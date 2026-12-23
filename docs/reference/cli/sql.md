@@ -22,14 +22,10 @@ DESCRIBE, and SHOW are allowed (PRAGMA and EXPLAIN are not), limited to the
 ``core``, ``app``, ``reports``, ``raw``, and ``prep`` schemas — DESCRIBE is
 held to that same schema limit, so a catalog statement cannot inspect a table
 the data path won't read. Each output column is classified via SQL lineage;
-A column declared CRITICAL (account/routing numbers) is ALWAYS masked
+a column declared CRITICAL (account/routing numbers) is ALWAYS masked
 (****\<last4>), exactly like the typed tools and the ``sql_query`` MCP tool.
-``raw`` and ``prep`` carry 58 such declarations and no registry behind them,
-so every other column there passes through unless the value is a text or
-integer one shaped like an SSN or a run of eight or more digits — weaker
-than a declaration. A 4-to-7 digit account number survives it, and a
-``DECIMAL`` or ``FLOAT`` one is never scanned at all. Other tiers (amounts,
-descriptions, dates) pass through in the clear.
+``raw`` and ``prep`` declare the columns built to hold an account
+identifier. Every other column, in every schema, is shown as stored.
 
 Amounts use the accounting convention: negative = expense, positive = income.
 

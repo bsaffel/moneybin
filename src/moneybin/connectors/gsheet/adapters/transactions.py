@@ -442,8 +442,7 @@ def _resolve_account_ids(
 def _link_sheet_accounts(
     connection: GSheetConnection,
     db: Database,
-    parsed: dict[str, tuple[str, str, str | None]],
-    authored_keys: set[str],
+    accounts: dict[str, tuple[str | None, str | None]],
 ) -> None:
     """Resolve each sheet account to a canonical id via the shared ladder.
 
@@ -454,30 +453,22 @@ def _link_sheet_accounts(
     like an existing account mints provisionally and files a pending decision
     for the account-link review queue. Accepting that decision later re-points
     the link, so rows already loaded follow rather than stranding.
+
+    ``accounts`` maps each key to what the sheet calls the account, None when its
+    cell was blank, and the last four that label states.
     """
-    from moneybin.extractors.account_identity import (
-        AccountNameFacts,
-        SourceAccount,
-    )
+    from moneybin.extractors.account_identity import SourceAccount
     from moneybin.services.account_resolver import AccountResolver
 
     resolver = AccountResolver(db)
-    for key, (display, clean_name, last_four) in parsed.items():
+    for key, (label, last_four) in accounts.items():
         resolver.resolve(
             SourceAccount(
                 source_type=GSHEET_SOURCE_TYPE,
                 source_origin=connection.connection_id,
                 source_account_key=key,
-                account_name=clean_name,
-                # authored_keys marks a key whose sheet row genuinely named
-                # the account (vs. a synthesized fallback) -- the same test
-                # name_facts.source_label already uses below.
-                account_name_is_user_set=key in authored_keys,
+                source_label=label,
                 last_four=last_four,
-                name_facts=AccountNameFacts(
-                    source_label=display if key in authored_keys else None,
-                    last_four=last_four,
-                ),
             )
         )
 
@@ -499,7 +490,6 @@ def _link_bound_account(
         source_type=GSHEET_SOURCE_TYPE,
         source_origin=connection.connection_id,
         source_account_key=bound_id,
-        account_name=connection.account_name or "Google Sheets account",
     )
     if resolver.accepted_native_account_id(source) is not None:
         return
@@ -591,7 +581,14 @@ def _register_sheet_accounts(
     # otherwise mint an account owning no transactions.
     keys = sorted(name_by_key.keys() & keys_in_ledger)
     parsed = {key: authored_label_parts(name_by_key[key]) for key in keys}
-    _link_sheet_accounts(connection, db, parsed, authored_keys)
+    _link_sheet_accounts(
+        connection,
+        db,
+        {
+            key: (name_by_key[key] if key in authored_keys else None, parsed[key][2])
+            for key in keys
+        },
+    )
     db.ingest_dataframe(
         TABULAR_ACCOUNTS.full_name,
         pl.DataFrame({

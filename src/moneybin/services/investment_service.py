@@ -1434,6 +1434,7 @@ class InvestmentService:
                 status="failed",
                 rows_total=0,
                 rows_imported=0,
+                outcome="needs_help",
             )
             raise
 
@@ -1446,6 +1447,7 @@ class InvestmentService:
             status="complete",
             rows_total=len(written),
             rows_imported=len(written),
+            outcome="imported",
         )
 
         for row in rows:
@@ -1507,6 +1509,7 @@ class InvestmentService:
                 status="failed",
                 rows_total=0,
                 rows_imported=0,
+                outcome="needs_help",
             )
             raise
 
@@ -1516,6 +1519,7 @@ class InvestmentService:
             status="complete",
             rows_total=len(written),
             rows_imported=len(written),
+            outcome="imported",
         )
 
         for _account_id, rows in groups:

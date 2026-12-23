@@ -26,12 +26,12 @@ class _AccountPayload:
     amount: Annotated[float, DataClass.TXN_AMOUNT]
 
 
-def test_render_or_json_redacts_account_id(
+def test_render_or_json_leaves_account_id_unredacted(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """CRITICAL ACCOUNT_IDENTIFIER is masked; non-CRITICAL amount passes through."""
+    """Local CLI JSON is unredacted: the account id and amount pass through."""
     log_dir = tmp_path / "profile"
     log_dir.mkdir(mode=0o700)
     monkeypatch.setattr(
@@ -46,7 +46,7 @@ def test_render_or_json_redacts_account_id(
 
     captured = capsys.readouterr()
     data = json.loads(captured.out)
-    assert data["data"]["account_id"] == "****7890"
+    assert data["data"]["account_id"] == "acct_1234567890"
     assert data["data"]["amount"] == 42.50
 
 

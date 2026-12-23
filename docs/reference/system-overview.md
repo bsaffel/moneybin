@@ -15,7 +15,7 @@ Five runtime components plus three cross-cutting concerns. The data they share i
 | **SQLMesh pipeline** | Runtime (on-demand) | Compiles and runs the `raw → prep → core → reports` transformations. SQLMesh owns every write to `prep.*`, `core.*`, `reports.*`, `meta.*`, and `seeds.*`. | [`data-pipeline.md`](../guides/data-pipeline.md) |
 | **Sync client** | Runtime (on-demand) | Talks to `moneybin-sync` to broker Plaid pulls. The server is opaque — the client only knows the API surface. | [`server-api-contract.md`](server-api-contract.md) |
 | **Privacy middleware** | Cross-cutting | Tool decorator (`@mcp_tool`) plus FastMCP middleware that classifies responses, masks critical fields, and enforces the read/write allowlist. Global consent-based response gating remains deferred. | [`docs/specs/mcp-architecture.md`](../specs/mcp-architecture.md) |
-| **Observability** | Cross-cutting | Structured logs through `SanitizedLogFormatter` (always on), Prometheus-style metrics persisted to `app.metrics`, daily-rotating log files per profile. | [`observability.md`](../guides/observability.md) |
+| **Observability** | Cross-cutting | Structured logs,  Prometheus-style metrics persisted to `app.metrics`, daily-rotating log files per profile. | [`observability.md`](../guides/observability.md) |
 | **Migrations** | Cross-cutting | Forward-only versioned migrations in `app.schema_migrations`; self-heal stuck rows when the migration body changes; `no_auto_upgrade` gate for explicit operator control. Runs at every `Database` open. | [`docs/specs/architecture-shared-primitives.md`](../specs/architecture-shared-primitives.md) |
 
 `moneybin-sync` is not listed here because it is not part of the client install — it runs separately, either self-hosted or as a hosted reference instance. The client reaches it only through the sync client.
@@ -143,7 +143,7 @@ under a declared maximum. → [`mcp-server.md`](../guides/mcp-server.md)
 
 ### SQL
 
-Read-only DuckDB query. `moneybin db shell` and any DuckDB-compatible client given the profile's encryption key reach every schema; the `sql_query` MCP tool and `moneybin sql query` admit five — `core`, `app`, `reports`, `raw`, and `prep` — refuse `meta` and `seeds`, and mask `raw`/`prep` through 58 hand-written CRITICAL declarations plus a value-shape scan over the string and integer values in every other column — a `DECIMAL` or `FLOAT` is not scanned. External clients (DBeaver, Datasette, the plain `duckdb` CLI, Python/R notebooks) need that key — `moneybin db key show` prints it for the current profile. → [`sql-access.md`](../guides/sql-access.md)
+Read-only DuckDB query. `moneybin db shell` and any DuckDB-compatible client given the profile's encryption key reach every schema; the `sql_query` MCP tool and `moneybin sql query` admit five — `core`, `app`, `reports`, `raw`, and `prep` — refuse `meta` and `seeds`, and mask `raw`/`prep` through 71 hand-written CRITICAL declarations, returning every other value as stored. External clients (DBeaver, Datasette, the plain `duckdb` CLI, Python/R notebooks) need that key — `moneybin db key show` prints it for the current profile. → [`sql-access.md`](../guides/sql-access.md)
 
 ## Lifecycle of an MCP tool call
 

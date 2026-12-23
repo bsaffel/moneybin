@@ -191,8 +191,7 @@ def _count_retirements(count: int, *, cause: str) -> None:
         TRANSFER_RETIREMENTS_TOTAL.labels(cause=cause).inc(count)
     except Exception as exc:  # telemetry must not abort a committed reversal
         # Type, not message: a metrics-client or DuckDB failure can name the
-        # profile database, and SanitizedLogFormatter masks known PII patterns,
-        # not arbitrary paths. The type is what a reader acts on anyway.
+        # profile database. The type is what a reader acts on anyway.
         logger.warning(
             f"Could not count {count} transfer retirement(s) ({cause}): "
             f"{type(exc).__name__}"

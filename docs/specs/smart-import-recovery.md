@@ -75,6 +75,10 @@ What is missing:
 3. **Counts agree.** The surface result and `app.import_log` report the same row
    count and say whether the rows are transactions or table rows.
    `needs_help` writes no raw rows and never records `complete`.
+   Two cases are `needs_help` yet record `complete`, and the inbox files both
+   under `failed/`: an OFX file with accounts or balances but no transactions,
+   which loads them; and a PDF statement whose transactions were all imported
+   before.
 
 ### Local reading
 
@@ -222,13 +226,34 @@ last:
 
 | Column | Type | Purpose |
 |---|---|---|
-| `outcome` | `VARCHAR` | One of the five outcomes |
-| `diagnosis` | `JSON` | The content-free fields of requirement 12 |
+| `outcome` | `VARCHAR` | One of the five outcomes (shipped in V083) |
+| `diagnosis` | `JSON` | The content-free fields of requirement 12 (not yet shipped) |
+
+`outcome` is orthogonal to `status`, which keeps its lifecycle
+(`importing`, `complete`, `partial`, `failed`, `reverted`). Every import writes
+it when it finishes: `imported`, `kept_as_tables`, `needs_help` or
+`unsupported`. `needs_decision` is reserved for the confirmation steps of
+requirement 24 and is not yet written. A fresh database enforces the five values
+with a `CHECK`. DuckDB cannot add a `CHECK` to an existing column, so an upgraded
+database holds the plain column and `ImportLogRepo` rejects any other value on
+write.
+
+V083 backfills old rows from `status` alone: `complete`, `partial` and
+`reverted` rows from non-PDF sources become `imported`, `failed` rows become
+`needs_help`, and PDF `complete` rows and in-flight rows stay `NULL` because
+status cannot say whether a PDF held transactions or seeded table rows.
+Backfilled counts are untouched. One historical change: OFX rows logged
+`rows_imported` as accounts plus transactions plus balances. New OFX imports log
+transactions only, so the log and the result agree (requirement 3).
+An OFX file that loads accounts or balances but no transactions logs
+`needs_help` with `rows_imported = 0`, like a CSV or PDF with no transactions;
+its `status` stays `complete` because those rows did land and stay revertable.
 
 `needs_help` writes a log row with `status = 'failed'`, replacing the drain's
 current behavior of writing none. The saved diagnosis lets someone build a report
-later without re-reading the file. `rows_imported`
-keeps its meaning; `outcome` says which kind of rows it counts.
+later without re-reading the file. `rows_imported` counts transactions for
+`imported` and table rows for `kept_as_tables`; the result's `row_kind`
+(`transactions` or `table_rows`) says which.
 
 ## CLI interface
 

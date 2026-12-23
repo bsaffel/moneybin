@@ -1,0 +1,129 @@
+[
+  {
+    "limit": "plaintext_fragment_bytes",
+    "accepted": 1048576,
+    "refused": 1048577,
+    "enforcement": "runtime admission/byte/deadline gate; schema limits only where representable"
+  },
+  {
+    "limit": "ciphertext_fragment_bytes",
+    "accepted": 2097152,
+    "refused": 2097153,
+    "enforcement": "runtime admission/byte/deadline gate; schema limits only where representable"
+  },
+  {
+    "limit": "provider_response_bytes",
+    "accepted": 16777216,
+    "refused": 16777217,
+    "enforcement": "runtime admission/byte/deadline gate; schema limits only where representable"
+  },
+  {
+    "limit": "fragments_per_job",
+    "accepted": 256,
+    "refused": 257,
+    "enforcement": "runtime admission/byte/deadline gate; schema limits only where representable"
+  },
+  {
+    "limit": "plaintext_job_bytes",
+    "accepted": 134217728,
+    "refused": 134217729,
+    "enforcement": "runtime admission/byte/deadline gate; schema limits only where representable"
+  },
+  {
+    "limit": "manifest_ciphertext_bytes",
+    "accepted": 1048576,
+    "refused": 1048577,
+    "enforcement": "runtime admission/byte/deadline gate; schema limits only where representable"
+  },
+  {
+    "limit": "recovery_backup_bytes",
+    "accepted": 65536,
+    "refused": 65537,
+    "enforcement": "runtime admission/byte/deadline gate; schema limits only where representable"
+  },
+  {
+    "limit": "job_deadline_seconds",
+    "accepted": 900,
+    "refused": 901,
+    "enforcement": "runtime admission/byte/deadline gate; schema limits only where representable"
+  },
+  {
+    "limit": "delivery_ttl_seconds",
+    "accepted": 3600,
+    "refused": 3601,
+    "enforcement": "runtime admission/byte/deadline gate; schema limits only where representable"
+  },
+  {
+    "limit": "sweep_interval_seconds",
+    "accepted": 300,
+    "refused": 301,
+    "enforcement": "runtime admission/byte/deadline gate; schema limits only where representable"
+  },
+  {
+    "limit": "active_jobs_per_user",
+    "accepted": 1,
+    "refused": 2,
+    "enforcement": "runtime admission/byte/deadline gate; schema limits only where representable"
+  },
+  {
+    "limit": "active_workers",
+    "accepted": 4,
+    "refused": 5,
+    "enforcement": "runtime admission/byte/deadline gate; schema limits only where representable"
+  },
+  {
+    "limit": "staged_registration_ttl_seconds",
+    "direction": "maximum",
+    "accepted": 900,
+    "refused": 901,
+    "enforcement": "runtime retention/expiry gate; fixture freezes shape-only limit"
+  },
+  {
+    "limit": "challenge_ttl_seconds",
+    "direction": "maximum",
+    "accepted": 300,
+    "refused": 301,
+    "enforcement": "runtime retention/expiry gate; fixture freezes shape-only limit"
+  },
+  {
+    "limit": "staged_registration_cleanup_seconds",
+    "direction": "maximum",
+    "accepted": 300,
+    "refused": 301,
+    "enforcement": "runtime retention/expiry gate; fixture freezes shape-only limit"
+  },
+  {
+    "limit": "ack_receipt_minimum_seconds",
+    "direction": "minimum",
+    "accepted": 86400,
+    "refused": 86399,
+    "enforcement": "runtime retention/expiry gate; fixture freezes shape-only limit"
+  },
+  {
+    "limit": "activation_receipt_minimum_seconds",
+    "direction": "minimum",
+    "accepted": 86400,
+    "refused": 86399,
+    "enforcement": "runtime retention/expiry gate; fixture freezes shape-only limit"
+  },
+  {
+    "limit": "recovery_plaintext_bytes",
+    "accepted": 65503,
+    "refused": 65504
+  },
+  {
+    "limit": "native_age_header_bytes",
+    "accepted": 4096,
+    "refused": 4097
+  },
+  {
+    "limit": "native_age_recipient_stanzas",
+    "accepted": 32,
+    "refused": 33
+  },
+  {
+    "limit": "native_age_x25519_stanzas",
+    "accepted": 1,
+    "refused": 2
+  }
+]

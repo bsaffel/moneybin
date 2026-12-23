@@ -796,8 +796,7 @@ def test_the_downgrade_warning_names_the_report_and_not_the_column(
     """The twin of the catalog's collision-warning guard, one call away from it.
 
     A saved report's output alias is user-authored text, so ``amazon_spend`` is as
-    plausible a column name as a merchant name — and ``SanitizedLogFormatter``
-    masks digit runs and dollar amounts, never free text. The catalog's collision
+    plausible a column name as a merchant name. The catalog's collision
     warning withholds a report name for exactly this reason and is guarded by
     ``test_the_collision_warning_names_the_reports_and_not_the_name``; this log
     line had no such guard, which is how it kept the column. ``app.audit_log``
@@ -1180,10 +1179,7 @@ def test_reclassify_allows_a_downgrade_beside_an_unmoved_parameter(
 def test_every_admitted_downgrade_drops_the_tier_and_never_masks_more_weakly() -> None:
     """The rule as a property over the whole enum, not one fixture pair.
 
-    A tier drop that *raises* mask strength — e.g. ``BALANCE`` → ``FLOORED`` —
-    is now constructible and correctly excluded from ``admitted`` below; before
-    ``FLOORED``, every below-CRITICAL transform was passthrough, so no fixture
-    pair could exercise that rejection. Sweeping every pair keeps the guard
+    Sweeping every pair keeps the guard
     honest as the enum grows, and asserting the admitted set is non-empty is
     what keeps the sweep itself from passing vacuously.
     """
@@ -2215,8 +2211,7 @@ def test_the_default_refusal_keeps_the_parameter_name_out_of_the_message(
 
     In text mode ``handle_cli_errors`` writes ``message`` and ``hint`` through
     ``logger.error``, which persists both: ``amazon_spend`` is as plausible a
-    merchant name as a filter one, and ``SanitizedLogFormatter`` cannot recognize
-    either. The name still reaches the caller and the JSON envelope through
+    merchant name as a filter one. The name still reaches the caller and the JSON envelope through
     ``details``, neither of which is a durable log — the same split the reclassify
     log makes for a report's column alias.
     """

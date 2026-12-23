@@ -104,7 +104,7 @@ def test_manual_revert_retires_standalone_without_reactivating_history(
     _manual_investment_txn(
         comparison_db, import_id=import_id, account_id="account", security_id="security"
     )
-    log.close_import(import_id, status="complete", rows_imported=1)
+    log.close_import(import_id, status="complete", rows_imported=1, outcome="imported")
     install_comparison_models(comparison_db)
     InvestmentMembershipService(comparison_db).reconcile(actor="test")
     before = InvestmentEventMembersRepo(comparison_db).active_members()
@@ -129,7 +129,9 @@ def test_reviewed_manual_revert_preserves_raw_and_match(db: Database) -> None:
         source_origin="cli",
         account_names=[],
     )
-    log.close_import("test_import", status="complete", rows_imported=1)
+    log.close_import(
+        "test_import", status="complete", rows_imported=1, outcome="imported"
+    )
     before = InvestmentEventMembersRepo(db).history()
     with pytest.raises(UserError, match="reviewed|Match|accepted"):
         ImportService(db).revert_confirmed(

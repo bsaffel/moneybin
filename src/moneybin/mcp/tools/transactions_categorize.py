@@ -25,6 +25,7 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.privacy.payloads.categorize import (
     AutoAcceptPayload,
     AutoReviewPayload,
@@ -227,6 +228,7 @@ async def transactions_categorize_rules_set_coarse(
         # Refuse the batch whole and record the conflicts for review. Dropping
         # only the conflicting member would report a target state that was
         # never applied, and this tool's contract is atomic.
+        require_no_pending_input()
         await asyncio.to_thread(_refuse_rule_conflicts, plan)
     expected_binding = _rule_targets_binding(rules, plan)
     if confirmation_token is not None and not plan.destructive:
@@ -245,6 +247,7 @@ async def transactions_categorize_rules_set_coarse(
             ),
             confirmation_token=confirmation_token,
         )
+    require_no_pending_input()
     results = await asyncio.to_thread(
         _apply_rule_targets,
         rules,

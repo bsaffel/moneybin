@@ -1,7 +1,8 @@
 """Verify core.dim_accounts.updated_at uses the per-row GREATEST formula.
 
 The column must reflect the latest of all per-row input timestamps contributing
-to a row's current values (raw loaded_at and app.account_settings.updated_at),
+to a row's current values (raw loaded_at and the updated_at of the account's
+settings and current name),
 not CURRENT_TIMESTAMP of the SQLMesh apply. See
 docs/specs/core-updated-at-convention.md.
 """
@@ -18,7 +19,7 @@ from tests.scenarios._runner.steps import run_step
 
 @pytest.mark.scenarios
 @pytest.mark.slow
-def test_updated_at_equals_loaded_at_when_no_settings() -> None:
+def test_updated_at_is_when_the_account_was_named_when_no_settings() -> None:
     scenario = load_shipped_scenario("idempotency-rerun")
     assert scenario is not None
 
@@ -28,17 +29,19 @@ def test_updated_at_equals_loaded_at_when_no_settings() -> None:
 
         rows = db.execute(
             """
-            SELECT a.account_id, a.updated_at, a.loaded_at
+            SELECT a.account_id, a.updated_at, GREATEST(a.loaded_at, n.updated_at)
             FROM core.dim_accounts AS a
-            LEFT JOIN app.account_settings AS s USING (account_id)
+            JOIN app.account_names AS n
+              ON n.account_id = a.account_id AND n.is_current
+            LEFT JOIN app.account_settings AS s ON s.account_id = a.account_id
             WHERE s.account_id IS NULL
             """
         ).fetchall()
 
     assert rows, "scenario must produce accounts with no settings row"
-    for account_id, updated_at, loaded_at in rows:
-        assert updated_at == loaded_at, (
-            f"{account_id}: updated_at={updated_at} should equal loaded_at={loaded_at}"
+    for account_id, updated_at, expected in rows:
+        assert updated_at == expected, (
+            f"{account_id}: updated_at={updated_at} should equal {expected}"
         )
 
 

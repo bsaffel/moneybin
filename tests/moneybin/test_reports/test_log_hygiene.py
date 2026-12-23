@@ -2,8 +2,7 @@
 
 A saved report's name, its output aliases, and its declared parameter names are
 all text the user typed. ``amazon_spend`` is as plausible a merchant name as a
-column one, and ``SanitizedLogFormatter`` recognizes neither — it masks SSNs,
-account numbers, and dollar amounts by pattern, not arbitrary labels. So
+column one. So
 ``.claude/rules/security.md``'s "never log merchant names or descriptions" has to
 be held at the call site, and the response is where the caller learns which
 column was affected.

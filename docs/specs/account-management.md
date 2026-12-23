@@ -41,14 +41,14 @@ Related specs and docs:
    - **CLI:** interactive `[y/N]` prompt in TTY mode; `--yes` skips. Suggestions for near-misses ("did you mean 'checking'?").
    - **MCP:** write always succeeds; the response payload carries a `list[str]` at `data.warnings`. The agent decides whether to retry.
 7. **`core.dim_accounts` is the single source of truth.** The dim model joins `app.account_settings` directly so `display_name`, `archived`, `include_in_net_worth`, and the metadata fields are always available to consumers without per-consumer join logic. This pattern is codified into [`.claude/rules/database.md`](#) by this spec — see [Files to Modify](#files-to-modify).
-8. **Display name resolution chain:** `app.account_settings.display_name` → `institution_name + account_subtype + …last_four` → `institution_name + …last_four` when the account has no type → `institution_name + account_subtype` when it has no last four → `institution_name` alone → `account_subtype + …last_four` when it has no institution → `account_subtype` alone → `…last_four` alone → the literal `Unnamed account`. First non-empty wins. A last four outranks the category beside it at every level: `checking` is shared by every checking account, while the last four is what tells two of them apart. Reaching the terminal therefore means the account has no institution, no subtype, no type **and** no last four. Materialized inside `core.dim_accounts.display_name`. The terminal is that literal and never the `account_id`: for an account carrying no accepted link the id *is* the institution's own account number, and the model cannot tell that case from a canonical one, so naming no account at all beats naming one with a number. The subtype is preferred over the canonical `account_type` because "checking" reads to a human where "depository" does not; a user override of `account_subtype` flows through to the rendered name. Because that literal names no account, it is refused wherever a name is used to *identify* one — fuzzy resolution, the strict `--account` resolver, and merge-name matching — since every unnameable account wears it and a string comparison would report a perfect match between two unrelated accounts. Such an account stays addressable by its `account_id`, which `accounts list` prints beside the literal: that listing is where a user meets the account, and `accounts set` accepts no other selector. The id is never substituted into a *name* slot to fill the gap — an account with no resolver link carries its source-native key there (on OFX a real `<ACCTID>`), and candidate names are rendered into the not-found error that the CLI persists to its log. Resolution by id is unaffected, because the resolver matches ids off the candidate's id field. That literal is also reserved at the write path: `accounts set --display-name` refuses it, folded through the same `normalize_reference` that `resolve_entity_reference`'s third rung matches on — so case variants, padding, doubled spaces and NFKC-equivalent characters are refused with it. An account wearing a user-set copy would drop out of those same lookups with no error; worse, because generated placeholders are filtered out of the candidate-name slot, it becomes the *unique* hit for a request carrying the label another account displays. Reserving on a narrower fold than the matcher compares would leave that difference as a hole. The check lives on the write path rather than in `AccountSettings.__post_init__`, which runs on reads too and would strand any row already holding the label.
+8. **Display name:** each account has one stored name in `app.account_names`; see [`account-names.md`](account-names.md), which replaced the resolution chain this spec first shipped. `app.account_settings.display_name` is no longer read or written.
 9. **CLI surface:** a single `accounts set` command is the partial-update entry point for every settings field. Structural metadata (`--official-name`, `--last-four`, `--subtype`, `--holder-category`, `--currency`, `--credit-limit`, `--default-cost-basis-method`, `--investment-source-type`, plus `--clear-FIELD` for each) sits alongside behavioral flags (`--display-name`, `--include/--exclude`, `--archive/--unarchive`). `--archive`/`--unarchive` and `--include`/`--exclude` are independent flags — see [CLI Interface](#cli-interface). The formerly-separate `accounts rename`, `accounts include`, `accounts archive`, `accounts unarchive` commands are folded into `accounts set` flags. (`--default-cost-basis-method` added by [`investments-data-model.md`](investments-data-model.md).)
 10. **MCP surface:** mirrors CLI — one write tool (`accounts_set`) and one typed read tool. Use `accounts(view="list")`, `accounts(view="detail", reference=...)`, `accounts(view="summary")`, or `accounts(view="resolve", query=...)`. Detail requires `reference`; resolve requires `query`; summary is aggregate-only. `include_closed` applies to list and detail reads, never mutates state, and response data emits `archived`.
 11. **Sensitivity tiers:** `accounts(view="summary")` is aggregate-only. `accounts` dynamically classifies its selected projection. `accounts_set` is statically classified with a sensitivity floor of `critical`; its mutations remain audited.
 12. **All commands support `--output json`** and the standard read-only flags (`-o`, `-q`) per `.claude/rules/cli.md`.
 13. **Idempotent settings writes.** `accounts set` always upserts into `app.account_settings`. Setting the same value twice is a no-op (no error).
 14. **PII handling for `last_four` and `credit_limit`.** `last_four` is a 4-digit string (validated `^[0-9]{4}$`). `credit_limit` is `DECIMAL(18,2)`. Neither flows through logger output (logger only records the `account_id` and the affected fields by name). The full account number never enters the system.
-15. **Settings follow an accepted account merge.** When an account link is accepted, the survivor inherits the absorbed account's settings under one rule: the surviving account wins, the duplicate fills gaps. `display_name`, `official_name`, `last_four`, `account_subtype`, `holder_category`, `currency_code`, `credit_limit`, `default_cost_basis_method`, and `investment_source_type` move when only the absorbed account has a value, stay when only the survivor has one, and stay with the survivor when both differ. `archived`, `archived_at`, and `include_in_net_worth` never move: a duplicate is usually archived or excluded before it is merged, and carrying that over would hide or uncount the real account. The absorbed row is untouched, the write is audited under the merge's operation so undo reverses it, and the merge confirmation lists what moves. See [`account-identity-resolution.md`](account-identity-resolution.md#settings-follow-an-accepted-merge).
+15. **Settings follow an accepted account merge.** When an account link is accepted, the survivor inherits the absorbed account's settings under one rule: the surviving account wins, the duplicate fills gaps. `official_name`, `last_four`, `account_subtype`, `holder_category`, `currency_code`, `credit_limit`, `default_cost_basis_method`, and `investment_source_type` move when only the absorbed account has a value, stay when only the survivor has one, and stay with the survivor when both differ. `archived`, `archived_at`, and `include_in_net_worth` never move: a duplicate is usually archived or excluded before it is merged, and carrying that over would hide or uncount the real account. The absorbed row is untouched, the write is audited under the merge's operation so undo reverses it, and the merge confirmation lists what moves. See [`account-identity-resolution.md`](account-identity-resolution.md#settings-follow-an-accepted-merge).
 
 ## Data Model
 
@@ -59,7 +59,7 @@ User-controlled per-account configuration. One row per account; absence means de
 ```sql
 CREATE TABLE IF NOT EXISTS app.account_settings (
     account_id           VARCHAR NOT NULL PRIMARY KEY,            -- Foreign key to core.dim_accounts.account_id
-    display_name         VARCHAR,                                  -- User-supplied label override; NULL falls back to derived default
+    display_name         VARCHAR,                                  -- Superseded by app.account_names; no longer read or written
     official_name        VARCHAR,                                  -- Institution's formal account name (mirrors Plaid official_name); free text
     last_four            VARCHAR,                                  -- Last 4 digits of account number (mirrors Plaid mask); validated ^[0-9]{4}$
     account_subtype      VARCHAR,                                  -- Plaid-style subtype (checking, savings, credit card, mortgage, ...); open vocabulary, soft-validated against canonical Plaid list
@@ -125,7 +125,8 @@ New columns (added to the final SELECT):
 
 | Column | Source | Notes |
 |---|---|---|
-| `display_name` | `COALESCE(s.display_name, institution_name \|\| ' ' \|\| account_subtype \|\| ' …' \|\| last_four, institution_name \|\| ' …' \|\| last_four, …)` | Materialized resolution chain |
+| `display_name` | `COALESCE(n.display_name, 'Unnamed account')` | The current `app.account_names` row ([`account-names.md`](account-names.md)) |
+| `handle` | `n.handle` | Typeable form of `display_name` |
 | `official_name` | `s.official_name` | Pass-through |
 | `last_four` | `s.last_four` | Pass-through |
 | `account_subtype` | `s.account_subtype` | Pass-through |
@@ -172,7 +173,6 @@ moneybin accounts set <account_id>
     [--credit-limit AMOUNT]
     [--default-cost-basis-method fifo|hifo|specific|average]
     [--investment-source-type manual|plaid]
-    [--clear-display-name]
     [--clear-official-name]
     [--clear-last-four]
     [--clear-subtype]
@@ -250,7 +250,7 @@ This spec ships a new doc explaining the project-wide identifier conventions, si
 - `account_number` — full bank account number. **Never stored in MoneyBin.** Loaders extract only `last_four` from raw inputs; the full number is dropped at the parser boundary.
 - `last_four` — last 4 digits, validated `^[0-9]{4}$`. Stored in `app.account_settings.last_four`. Logged only as `<account_id>.last_four` reference, never as a value.
 - `routing_number` — ABA routing number on `dim_accounts`. PII-adjacent but not secret (publicly listed). Logged only when essential for diagnostics.
-- Masking story: `SanitizedLogFormatter` (`src/moneybin/log_sanitizer.py`) detects and masks unbroken runs of 8 or more digits and patterns matching account/SSN shapes as a runtime safety net. See [`privacy-data-protection.md`](../specs/privacy-data-protection.md).
+- Logging: log statements leave these values out; nothing filters a line after it is written. See [`privacy-data-protection.md`](../specs/privacy-data-protection.md).
 
 ## Testing Strategy
 
@@ -258,7 +258,7 @@ This spec ships a new doc explaining the project-wide identifier conventions, si
 
 - Settings upsert idempotence: `settings_update(A, display_name="Foo")` twice produces one row with the latest `updated_at`.
 - Display name resolution chain: settings override → derived default → the literal `Unnamed account`. One test per branch.
-- Reserved display name: `settings_update(A, display_name="Unnamed account")` raises before the DB write, as does any variant that `normalize_reference` folds onto it (case, padding, doubled space, NFKC); a row already carrying the literal still loads through `_load_settings`.
+- Reserved display name: `settings_update(A, display_name="Unnamed account")` raises before the DB write, as does any spelling with the same handle.
 - Archive stamps and clears `archived_at`: `settings_update(A, archived=True)` stamps `archived_at` with today's date (idempotent — a later call while still archived leaves it untouched); `settings_update(A, archived=False)` clears it back to NULL.
 - Inclusion / archive orthogonality: `settings_update(A, include_in_net_worth=False)` does not touch `archived`; `settings_update(A, archived=True)` does not touch `include_in_net_worth`, and an explicit `include_in_net_worth` passed in the same call as `archived=True` wins.
 - Soft-validation classifier: `is_canonical_subtype("checking")` TRUE, `is_canonical_subtype("chequing")` FALSE, `suggest_subtype("chequing") == "checking"`.
@@ -272,7 +272,6 @@ This spec ships a new doc explaining the project-wide identifier conventions, si
 - `accounts set --unarchive` does not restore `include`, matching the original ergonomics; only `archived_at` clears.
 - `accounts set --subtype chequing` (TTY mock) triggers the prompt; `--yes` skips it; `--subtype checking` does not prompt.
 - `accounts set --subtype chequing` (non-TTY, no `--yes`) exits `2` with the warning text.
-- `accounts set --clear-display-name` clears the override.
 - `--output json` matches the text branch's data exactly.
 
 ### Tier 3 — E2E (`tests/e2e/`)

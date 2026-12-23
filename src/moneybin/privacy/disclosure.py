@@ -7,7 +7,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-REDACTION_POLICY_VERSION = "1"
+# "2": a remembered consent also opens rows already stored from PDFs, unredacted.
+# "3": it also opens the statement text kept in saved PDF layouts.
+# A grant made under an earlier version never said so, so it no longer matches.
+REDACTION_POLICY_VERSION = "3"
 
 Transport = Literal["stdio", "http", "cli"]
 

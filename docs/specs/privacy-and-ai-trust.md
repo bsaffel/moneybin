@@ -1,6 +1,6 @@
 # Privacy & AI Trust
 
-> Last updated: 2026-07-03 — prose-invariant enforcement design inputs (code-enforced grounding + approved-correction capture)
+> Last updated: 2026-12-21 — narrow AI-egress guarantee and its limits
 > Status: Ready — framework spec for MoneyBin's privacy model across all AI data flows.
 > Companions: [`privacy-security-roadmap.md`](privacy-security-roadmap.md) (data custody tiers), [`ADR-002: Privacy Tiers`](../decisions/002-privacy-tiers.md) (data custody architecture), [`smart-import-overview.md`](smart-import-overview.md) (pillar F depends on this), [`matching-overview.md`](matching-overview.md) (audit log shared), `CLAUDE.md` Security section, `.claude/rules/security.md`
 
@@ -28,6 +28,73 @@ Principle 5 is a contract; the planned `llm-prose-summaries.md` feature is where
 
 - **Grounding is a code check, not a prompt instruction.** Before an AI-written summary is returned, code verifies that every number (and every named entity) in the prose appears in the cited `result_ref` / retrieved rows. If any figure is not grounded, the summary is refused — not softened, not warned. A prompt that merely *asks* the model to stay grounded is insufficient; the check is mechanical and post-generation.
 - **Approved corrections become learned routing overrides.** When a user corrects or approves a generated diagnosis/summary, persist that decision as a routing override consulted *before* generation thereafter — so the same question does not re-earn the same correction. The override is mutable `app.*` user state (audited via a `*Repo`), not baked into a prompt.
+
+## What MoneyBin guarantees when data leaves the machine
+
+This section is the canonical statement of the guarantee. Masking work is
+judged against it.
+
+### The threat
+
+MoneyBin runs for one person on their own machine. Showing that person their
+own data is not a disclosure. The exposure is data that leaves the machine:
+every MCP response and `sql_query` result is read by the AI host and sent to
+its model provider, a third party that can keep it in logs and transcripts the
+person cannot recall. Logs, bug reports and data at rest are covered by
+[`privacy-data-protection.md`](privacy-data-protection.md); public text by
+`.claude/rules/branching.md`.
+
+### The guarantee
+
+A value in a field MoneyBin classifies as Critical (account identifiers,
+routing numbers, institution account numbers, and composite or unresolved
+fields that can carry one) never reaches the AI host in the clear. MCP
+responses and `sql_query` results mask it, whole or to its last four
+characters, with or without consent.
+
+This guarantee is deliberately narrow. A full account number, together with a
+routing number, is enough to attempt unauthorized debits and is slow to
+change, and a retained transcript cannot be withdrawn. A last four, an amount,
+a description or a date does not enable that, and those are the values AI
+features need.
+
+### What it does not cover
+
+- **Identifiers inside free text.** Descriptions, memos, sheet headers, column
+  names, file names, status messages and statement text can contain anything
+  a person or institution typed. MoneyBin does not promise to find an account
+  number written there. MoneyBin never masks a
+  value for looking like one, so this applies to every undeclared column.
+- **Rows of a Google Sheet the person connected** (`raw.gsheet_seeds` and
+  `raw.gsheet_<alias>`). The person chose the sheet, so `sql_query` and saved
+  reports return its cells as stored, whatever they hold.
+- **Statement content the person consented to disclose.** PDF text sent to the
+  AI host, and rows stored from a PDF (`raw.pdf_seeds` and `raw.pdf_<alias>`),
+  can carry an account number to the AI host because the person chose it. Those
+  rows are refused until the host has a remembered PDF consent, and are
+  returned as stored after it. The statement headers and lines saved with a PDF
+  layout (`app.pdf_formats`) follow the same consent, masked until it exists.
+- **Local output.** CLI output goes to the person running it. An agent with a
+  shell can also run the CLI, so CLI masking would not be a boundary anyway.
+- **Data the AI host already has**, such as a file the person shared with it
+  directly.
+- **A compromised machine.** See the honest limitations in
+  [`privacy-data-protection.md`](privacy-data-protection.md).
+
+### Applying it to a new field or surface
+
+1. **Does the value leave the machine?** If not, do not mask it.
+2. **Is the field built to hold an identifier, or whole source records?**
+   Classify it Critical and mask it. Examples: a column filled from a parsed
+   account-number slot such as OFX `<ACCTID>`, a column a mapping assigns to
+   the account number, or a snapshot of whole parsed rows. Judge the worst
+   case by what the field's writers can put there, not by whether one sample
+   value looks synthetic.
+3. **Is it free text, a label, a name, a header or a message?** Let it pass.
+   Do not mask a field because a person could have typed a number into it.
+4. **Does masking cost usefulness?** Write down the cost and who pays it. A
+   mask that protects only an edge case, and makes the surface worse for every
+   normal case, is not worth having.
 
 ## Data sensitivity taxonomy
 
@@ -78,7 +145,7 @@ Every path where data might leave the user's machine falls into one of four tier
 **Consent prompt example:**
 > MoneyBin MCP tools can share transaction details (descriptions, amounts, dates) with **Anthropic (Claude)** to answer your questions.
 >
-> **Privacy:** Anthropic does not train on API data. Columns classed as account or routing numbers are always masked. Spreadsheet and importer columns in `raw`/`prep` are scanned by value instead — that scan misses a short account number, one written with dashes, and any number stored as a decimal.
+> **Privacy:** Anthropic does not train on API data. Columns classed as account or routing numbers are always masked. Any other column, a connected spreadsheet's cells included, is shared as stored.
 >
 > Allow? This can be revoked anytime with `moneybin privacy revoke mcp-data-sharing`. [y/N]
 

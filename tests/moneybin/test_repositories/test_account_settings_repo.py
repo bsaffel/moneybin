@@ -17,7 +17,9 @@ from unittest.mock import MagicMock
 import duckdb
 import pytest
 
+from moneybin import error_codes
 from moneybin.database import Database
+from moneybin.errors import UserError
 from moneybin.repositories.account_settings_repo import AccountSettingsRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.services.profile_settings_service import ProfileSettingsService
@@ -57,8 +59,7 @@ def accepted_legacy_settings_provenance(db: Database) -> None:
 def _set(repo: AccountSettingsRepo, **overrides: Any) -> Any:
     kwargs: dict[str, Any] = {
         "account_id": "acct_a",
-        "display_name": "Checking",
-        "official_name": None,
+        "official_name": "Checking",
         "last_four": "1234",
         "account_subtype": "checking",
         "holder_category": "personal",
@@ -87,7 +88,7 @@ def test_set_inserts_row_and_audit(db: Database) -> None:
     assert event.target_id == "acct_a"
 
     row = db.conn.execute(
-        "SELECT display_name, last_four, archived FROM app.account_settings "
+        "SELECT official_name, last_four, archived FROM app.account_settings "
         "WHERE account_id = ?",
         ["acct_a"],
     ).fetchone()
@@ -99,7 +100,7 @@ def test_set_inserts_row_and_audit(db: Database) -> None:
     assert action == "account_settings.set"
     assert (schema, table, target_id) == ("app", "account_settings", "acct_a")
     assert before is None
-    assert json.loads(after)["display_name"] == "Checking"
+    assert json.loads(after)["official_name"] == "Checking"
     assert actor == "cli"
 
     assert _metric("account_settings.set") - before_metric == 1.0
@@ -107,11 +108,11 @@ def test_set_inserts_row_and_audit(db: Database) -> None:
 
 def test_set_update_captures_full_prior_row(db: Database) -> None:
     repo = AccountSettingsRepo(db)
-    _set(repo, display_name="Old", credit_limit=Decimal("500.00"))
-    _set(repo, display_name="New", credit_limit=Decimal("750.00"))
+    _set(repo, official_name="Old", credit_limit=Decimal("500.00"))
+    _set(repo, official_name="New", credit_limit=Decimal("750.00"))
 
     row = db.conn.execute(
-        "SELECT display_name FROM app.account_settings WHERE account_id = ?",
+        "SELECT official_name FROM app.account_settings WHERE account_id = ?",
         ["acct_a"],
     ).fetchone()
     assert row == ("New",)
@@ -120,9 +121,9 @@ def test_set_update_captures_full_prior_row(db: Database) -> None:
     update_audit = _audit_rows_for(db, "acct_a")[1]
     before = json.loads(update_audit[4])
     after = json.loads(update_audit[5])
-    assert before["display_name"] == "Old"
+    assert before["official_name"] == "Old"
     assert before["credit_limit"] == "500.00"  # Decimal serialized losslessly as str
-    assert after["display_name"] == "New"
+    assert after["official_name"] == "New"
     assert after["credit_limit"] == "750.00"
 
 
@@ -179,7 +180,7 @@ def test_set_invalid_default_cost_basis_method_raises_constraint_exception(
 
 def test_delete_captures_before_and_returns_event(db: Database) -> None:
     repo = AccountSettingsRepo(db)
-    _set(repo, display_name="ToDelete")
+    _set(repo, official_name="ToDelete")
 
     event = repo.delete("acct_a", actor="cli")
     assert event is not None
@@ -194,7 +195,7 @@ def test_delete_captures_before_and_returns_event(db: Database) -> None:
     delete_audit = next(
         r for r in _audit_rows_for(db, "acct_a") if r[0] == "account_settings.delete"
     )
-    assert json.loads(delete_audit[4])["display_name"] == "ToDelete"
+    assert json.loads(delete_audit[4])["official_name"] == "ToDelete"
     assert delete_audit[5] is None  # after is None for DELETE
 
 
@@ -210,7 +211,7 @@ def test_set_rolls_back_when_audit_raises(db: Database) -> None:
     repo = AccountSettingsRepo(db, audit=audit)
 
     with pytest.raises(RuntimeError):
-        _set(repo, account_id="ghost", display_name="Ghost")
+        _set(repo, account_id="ghost", official_name="Ghost")
 
     rows = db.conn.execute(
         "SELECT 1 FROM app.account_settings WHERE account_id = ?", ["ghost"]
@@ -222,8 +223,7 @@ def _legacy_row(*, account_id: str, archived: bool) -> dict[str, Any]:
     """A full-row capture shaped like a pre-V063 audit image (no archived_at key)."""
     return {
         "account_id": account_id,
-        "display_name": "Legacy Account",
-        "official_name": None,
+        "official_name": "Legacy Account",
         "last_four": None,
         "account_subtype": None,
         "holder_category": None,
@@ -418,7 +418,7 @@ def test_undo_of_legacy_row_with_unchanged_archived_leaves_archived_at_alone(
 ) -> None:
     """A legacy row whose `archived` didn't change must not touch archived_at.
 
-    The forward mutation this reverses changed `display_name` only --
+    The forward mutation this reverses changed `official_name` only --
     `archived=True` in both its before and after image -- so this is NOT an
     archive/unarchive transition. Undoing it must leave the live
     `archived_at` at its real historical value rather than deriving today's
@@ -433,7 +433,7 @@ def test_undo_of_legacy_row_with_unchanged_archived_leaves_archived_at_alone(
 
     before_image = _legacy_row(account_id="acct_legacy3", archived=True)
     after_image = dict(before_image)
-    after_image["display_name"] = "Legacy Account Renamed"
+    after_image["official_name"] = "Legacy Account Renamed"
     event = AuditEvent(
         audit_id="aud-legacy3",
         occurred_at="2025-06-01T00:00:00.000000Z",
@@ -478,7 +478,7 @@ def test_undo_of_legacy_row_with_unchanged_archived_captures_live_value_in_own_a
 
     before_image = _legacy_row(account_id="acct_legacy11", archived=True)
     after_image = dict(before_image)
-    after_image["display_name"] = "Legacy Account Renamed"
+    after_image["official_name"] = "Legacy Account Renamed"
     event = AuditEvent(
         audit_id="aud-legacy11",
         occurred_at="2025-06-01T00:00:00.000000Z",
@@ -738,6 +738,42 @@ def test_undo_of_undo_of_legacy_first_write_unarchive_leaves_archived_at_null(
     assert row == (False, None)
 
 
+def test_undo_refuses_an_old_event_that_changed_the_name(db: Database) -> None:
+    """The name is not stored here any more, so its old change cannot be undone."""
+    repo = AccountSettingsRepo(db)
+    event = _legacy_undo_event(
+        account_id="acct_a", before_archived=False, after_archived=False
+    )
+    assert event.before_value is not None and event.after_value is not None
+    renamed = replace(
+        event,
+        before_value={**event.before_value, "display_name": "Old"},
+        after_value={**event.after_value, "display_name": "New"},
+    )
+    with pytest.raises(UserError) as refused:
+        repo.undo_event(renamed, actor="cli")
+    assert refused.value.code == error_codes.RECOVERY_NO_PATH
+
+
+def test_undo_of_an_old_event_ignores_a_name_it_did_not_change(db: Database) -> None:
+    repo = AccountSettingsRepo(db)
+    _set(repo, archived=True, archived_at=date(2025, 6, 1))
+    event = _legacy_undo_event(
+        account_id="acct_a", before_archived=False, after_archived=True
+    )
+    assert event.before_value is not None and event.after_value is not None
+    undone = repo.undo_event(
+        replace(
+            event,
+            before_value={**event.before_value, "display_name": "Checking"},
+            after_value={**event.after_value, "display_name": "Checking"},
+        ),
+        actor="cli",
+    )
+    assert undone is not None and undone.after_value is not None
+    assert undone.after_value["archived"] is False
+
+
 class TestPreV063SchemaToleranceOnAccountSettingsWrite:
     """Repository operations tolerate a synthetic pre-V063 column shape.
 
@@ -769,7 +805,7 @@ class TestPreV063SchemaToleranceOnAccountSettingsWrite:
         assert event.target_id == "acct_pre_v063"
 
         row = pre_v063_rw_db.conn.execute(
-            "SELECT display_name, archived FROM app.account_settings "
+            "SELECT official_name, archived FROM app.account_settings "
             "WHERE account_id = ?",
             ["acct_pre_v063"],
         ).fetchone()
@@ -778,11 +814,11 @@ class TestPreV063SchemaToleranceOnAccountSettingsWrite:
     def test_set_on_conflict_update_succeeds(self, pre_v063_rw_db: Database) -> None:
         """Cell 2: the ON CONFLICT DO UPDATE SET list must also drop archived_at."""
         repo = AccountSettingsRepo(pre_v063_rw_db)
-        _set(repo, account_id="acct_pre_v063", display_name="Old")
-        _set(repo, account_id="acct_pre_v063", display_name="New")
+        _set(repo, account_id="acct_pre_v063", official_name="Old")
+        _set(repo, account_id="acct_pre_v063", official_name="New")
 
         row = pre_v063_rw_db.conn.execute(
-            "SELECT display_name FROM app.account_settings WHERE account_id = ?",
+            "SELECT official_name FROM app.account_settings WHERE account_id = ?",
             ["acct_pre_v063"],
         ).fetchone()
         assert row == ("New",)
@@ -795,7 +831,7 @@ class TestPreV063SchemaToleranceOnAccountSettingsWrite:
         event = repo.delete("acct_pre_v063", actor="cli")
         assert event is not None
         assert event.before_value is not None
-        assert event.before_value["display_name"] == "Checking"
+        assert event.before_value["official_name"] == "Checking"
         assert "archived_at" not in event.before_value
 
     def test_undo_of_archive_transition_succeeds(
@@ -883,7 +919,7 @@ def test_type_override_set_clear_restore(db: Database) -> None:
     assert restored is not None and restored.after_value is not None
     assert restored.after_value["account_type"] == "depository"
     assert db.execute(
-        "SELECT account_type, account_subtype, display_name "
+        "SELECT account_type, account_subtype, official_name "
         "FROM app.account_settings WHERE account_id = 'acct_a'"
     ).fetchone() == ("depository", "checking", "Checking")
     repo.undo_event(restored, actor="cli")
@@ -952,11 +988,11 @@ class TestPreV069SchemaToleranceOnAccountSettingsWrite:
         repo = AccountSettingsRepo(pre_v069_rw_db)
         event = _set(repo, account_id="acct_pre_v069")
         assert event.after_value is not None
-        assert event.after_value["display_name"] == "Checking"
+        assert event.after_value["official_name"] == "Checking"
         assert "investment_source_type" not in event.after_value
         assert "investment_source_type_changed_at" not in event.after_value
 
-        update = _set(repo, account_id="acct_pre_v069", display_name="Renamed")
+        update = _set(repo, account_id="acct_pre_v069", official_name="Renamed")
         assert update.before_value is not None
         assert "investment_source_type" not in update.before_value
 
