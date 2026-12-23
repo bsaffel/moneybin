@@ -1592,7 +1592,7 @@ def _emit_schedule_result(result: "ScheduleResult", output: OutputFormat) -> Non
             ("Daily time", result.time or "not configured"),
             ("Time zone", result.timezone),
             ("Nominal next run", result.nominal_next_run or "unknown"),
-            ("Sanitized diagnostics", result.diagnostic_location),
+            ("Diagnostics", result.diagnostic_location),
         ]
         if attempt is not None:
             pairs.extend([

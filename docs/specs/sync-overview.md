@@ -516,7 +516,7 @@ when recovery or cleanup fails. Unknown native evidence refuses recovery.
 `show` compares owned configuration with live OS state and distinguishes
 absent, installed, inactive-session, running, stale, and partially installed
 jobs. Report the mechanism, local time zone, nominal next run when known, latest
-attempt outcome, and sanitized diagnostic location. A stale running receipt
+attempt outcome, and diagnostic log location. A stale running receipt
 with no live process is interrupted-or-unknown, never completed. Keep text and
 JSON outcomes consistent with existing CLI result/error conventions.
 
@@ -595,7 +595,7 @@ bound to its original broker identity; remove the schedule before profile
 deletion, as required above.
 
 Do not redirect raw CLI receipts or raw stderr into scheduler log files or the
-system journal. Keep diagnostics in MoneyBin's existing sanitized daily logs
+system journal. Keep diagnostics in MoneyBin's existing daily logs
 and expose the bounded attempt summary through `show`. The earlier Phase 2
 size-limited-log promise is not implemented by the current daily file handler;
 this slice does not claim global log retention or introduce a second logger.
@@ -710,7 +710,7 @@ Schwab (connected 2026-03-20, via plaid)
 ```
 
 Schedule receipts report the native mechanism, state, daily local time,
-nominal next run, sanitized diagnostic location, and latest attempt summary.
+nominal next run, diagnostic log location, and latest attempt summary.
 The command and outcome contract is in [Schedule management](#schedule-management).
 
 ---
@@ -1164,7 +1164,7 @@ The [`testing-overview.md`](testing-overview.md) umbrella spec deferred Plaid Sa
 - Scheduling remains CLI-only until a bounded MCP capability is separately admitted.
 - Desktop-session launchd (macOS) and systemd (Linux) job generation
 - One coalesced catch-up attempt, using native timers and a macOS login due-check
-- Existing sanitized diagnostics plus a bounded latest-attempt summary
+- Existing daily-log diagnostics plus a bounded latest-attempt summary
 - Profile-bound lifecycle management (idempotent set, verified show, clean remove)
 - Approved implementation contract, in progress: [Schedule management](#schedule-management)
 
