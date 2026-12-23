@@ -192,3 +192,21 @@ def _isolate_logging_config() -> Generator[None, None, None]:  # pyright: ignore
             handler.close()
         lg.setLevel(level)
         lg.propagate = propagate
+
+
+@pytest.fixture(autouse=True)
+def _in_memory_mcp_is_local(monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction]  # pytest autouse fixture
+    """Treat FastMCP's in-memory ``Client`` as a local app, like ``stdio``.
+
+    It reports no transport, and the consent gate refuses a transport it does
+    not recognize (remote-consent-gate.md). Gate tests patch ``_transport`` back.
+    Skipped until something imports fastmcp, so other tests don't pay for it.
+    """
+    if "fastmcp" not in sys.modules:
+        return
+    from moneybin.mcp import sharing_consent
+
+    def local_unless_reported(ctx: object) -> str:
+        return getattr(ctx, "transport", None) or "stdio"
+
+    monkeypatch.setattr(sharing_consent, "_transport", local_unless_reported)

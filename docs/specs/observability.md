@@ -270,8 +270,9 @@ The MCP server calls `setup_observability(stream="mcp")` at startup.
   registered tool — that case is coalesced to a fixed `unknown` sentinel so a
   client cannot mint unbounded label cardinality by spraying garbage names.
 - Privacy instrumentation records the classified tier and masking outcome.
-  Consent-based degradation is deferred and therefore emits no runtime decision
-  log today.
+  A call from an AI app connected over a network also records its consent
+  decision in the privacy log and in
+  `moneybin_mcp_sharing_consent_total{decision}`.
 
 ### What the AI Host Sees on stderr
 

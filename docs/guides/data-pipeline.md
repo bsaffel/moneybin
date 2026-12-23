@@ -422,7 +422,7 @@ All read commands accept `--output json` and emit the standard response envelope
 
 The `sql_query` tool runs read-only DuckDB against five schemas — `core.*`, `app.*`, `reports.*`, `raw.*`, and `prep.*`; `meta` and `seeds` are refused (DDL and writes are rejected too). In `raw` and `prep` only the columns declared Critical are masked, and `raw.pdf_*` rows need your consent — see [`sql-access.md`](sql-access.md#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli). For discovery, the `moneybin://schema` resource enumerates the *interface set* — the consumer-facing tables and views in `core.*` and `reports.*` declared as `TableRef` constants in code — with column-level descriptions auto-derived from SQLMesh model comments. Domain-specific tools (`transactions`, `reports(report_id=...)`, and `accounts`) are the higher-affordance path; `sql_query` is the escape hatch.
 
-Sensitivity classification and critical-field masking are wired today. The consent ledger exists, but global consent gating is not yet enforced.
+Every MCP response is classified and its critical fields are masked. An AI app connected over a network gets no Medium or High data without your consent; a local app is not gated.
 
 ## What can go wrong
 

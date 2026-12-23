@@ -19,6 +19,7 @@ from moneybin.errors import UserError
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.pdf_disclosure import has_pdf_row_consent, require_pdf_row_consent
+from moneybin.mcp.sharing_consent import require_consent_for_query
 from moneybin.privacy.sensitivity import Sensitivity, get_max_rows, tier_to_sensitivity
 from moneybin.privacy.sql_query import execute_sql_query
 from moneybin.protocol.envelope import (
@@ -68,6 +69,7 @@ def sql_query(query: str) -> ResponseEnvelope[Any]:
             query,
             max_rows=get_max_rows(),
             pdf_row_gate=lambda: require_pdf_row_consent(db),
+            read_gate=require_consent_for_query,
         )
     return build_envelope(
         data=result.records,

@@ -160,6 +160,13 @@ PDF_DISCLOSURE_CONSENT_TOTAL = Counter(
     ["outcome", "approved_via"],
 )
 
+# Remote consent gate decisions (remote-consent-gate.md), one per gated MCP call.
+MCP_SHARING_CONSENT_TOTAL = Counter(
+    "moneybin_mcp_sharing_consent_total",
+    "Consent decisions for MCP calls that arrive over a network.",
+    ["decision"],  # values: "not_required", "allowed", "refused"
+)
+
 # Sign-convention gate outcomes (ImportService._gate_pdf_sign_convention). A
 # false-positive card detection would silently invert a real ledger, so this
 # safety-critical gate needs the same visibility as the bridge egress above.
@@ -1321,6 +1328,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_tabular_sign_gate": "Tabular import",
     # MCP elicitation
     "moneybin_mcp_elicitations": "MCP elicitation",
+    "moneybin_mcp_sharing_consent": "MCP server",
     # Smart import confirmation
     "moneybin_import_confirmations": "Smart import confirmation",
     "moneybin_import_detection_score": "Smart import confirmation",

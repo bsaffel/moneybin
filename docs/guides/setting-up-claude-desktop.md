@@ -81,7 +81,11 @@ To confirm the connection, ask Claude to run `system_status` (a low-sensitivity 
 
 - **No `.mcpb` bundle.** Anthropic's desktop extensions are the newer one-click install path, and Settings → Extensions does not list MoneyBin. Use the `mcp install` command above.
 - **Cowork sessions can't see MoneyBin.** Claude's *remote* Cowork sessions run in Anthropic's cloud and cannot reach a server on your machine — a local session sees MoneyBin normally, a remote one behaves as though it is not installed. Ask in a local chat; the [MCP clients guide](mcp-clients.md#claude-desktop) covers the Cowork caveat and the managed-device admin flags that can disable local MCP.
-- **Consent gating is not enforced.** Critical fields are masked; nothing else is withheld from the model on the basis of a consent grant. Read [what the AI sees](what-the-ai-sees.md) before pointing Claude at real accounts.
+- **Local AI apps are not consent-gated.** A client on your computer gets
+  amounts, balances, descriptions, and dates with no consent step; only account
+  and routing numbers are masked, and PDF content needs consent. Treat every
+  answer as sent to that client's model provider, and read
+  [What the AI Provider Sees](what-the-ai-sees.md) before you connect real data.
 
 ## Next steps
 

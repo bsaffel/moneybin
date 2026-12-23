@@ -160,11 +160,14 @@ in `summary.display_currency`. Current registry tools advertise zero output
 schemas. A future schema needs the consumer-driven admission record in the
 governing spec.
 
-Sensitivity classification and critical-field masking are wired today. The
-consent ledger exists, but **global consent enforcement is deferred**: tools
-must not rely on an automatic consent gate or degraded response yet. Read tools
-and writes still declare their sensitivity and mutable-state, audit, recovery,
-and confirmation contracts.
+Every response is classified and its critical fields are masked. Consent is
+enforced for AI apps connected over a network: without an `mcp-data-sharing`
+grant, a Medium or High call returns `privacy_sharing_consent_required` and no
+data ([`remote-consent-gate.md`](remote-consent-gate.md)). `stdio` clients are
+not gated. `privacy_consent_set` refuses `state="granted"` from a gated call,
+and `state="revoked"` accepts an app's key, such as `backend="remote:claude-ai"`.
+Read tools and writes declare their sensitivity and mutable-state, audit,
+recovery, and confirmation contracts.
 
 ## Coarse contracts and workflow boundaries
 

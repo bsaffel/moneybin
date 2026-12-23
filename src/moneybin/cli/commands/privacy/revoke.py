@@ -14,10 +14,18 @@ from moneybin.cli.output import (
 )
 from moneybin.cli.utils import handle_cli_errors
 from moneybin.database import get_database
-from moneybin.privacy.disclosure import host_for_recipient_name, known_host_names
+from moneybin.privacy.disclosure import (
+    host_for_recipient_name,
+    known_host_names,
+    remote_host_for_recipient_name,
+)
 from moneybin.privacy.payloads.consent import ConsentMutationPayload
 from moneybin.protocol.envelope import build_envelope
-from moneybin.services.consent_service import ConsentService
+from moneybin.services.consent_service import (
+    HOST_CATEGORIES,
+    SHARING_CATEGORY,
+    ConsentService,
+)
 
 from ._presentation import emit_receipt, require_confirmation
 
@@ -40,11 +48,15 @@ def privacy_revoke(
             raise typer.BadParameter(
                 "--recipient and --backend are mutually exclusive."
             )
-        if category != "smart-import-parsing":
+        if category not in HOST_CATEGORIES:
             raise typer.BadParameter(
-                "--recipient applies only to 'smart-import-parsing'."
+                f"--recipient applies only to {', '.join(sorted(HOST_CATEGORIES))}."
             )
-        host = host_for_recipient_name(recipient)
+        host = (
+            remote_host_for_recipient_name(recipient)
+            if category == SHARING_CATEGORY
+            else host_for_recipient_name(recipient)
+        )
         if host is None:
             raise typer.BadParameter(
                 f"Unknown recipient {recipient!r}. "
@@ -66,7 +78,7 @@ def privacy_revoke(
                 raise typer.Exit(0)
             with get_database(read_only=False) as db:
                 host_result = ConsentService(db).revoke_host_consent(
-                    recipient_key=key, actor="cli.privacy_revoke"
+                    recipient_key=key, actor="cli.privacy_revoke", category=category
                 )
         host_payload = ConsentMutationPayload(
             feature_category=category,
