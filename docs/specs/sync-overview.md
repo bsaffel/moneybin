@@ -364,6 +364,12 @@ spec's earlier Linux cron proposal. Scheduling remains CLI-only.
   desktop without that session lifecycle is unsupported with an actionable
   refusal. Installation never enables lingering, installs a system service,
   adds cron fallback, or changes authentication policy.
+- Linux requires systemd 232 or later, the first release whose
+  `systemctl is-enabled --full` lists installation targets. Ownership needs
+  that list: the graphical-session symlink alone cannot show that `disable`
+  would leave unrelated installation links alone, so bare `enabled` output is
+  refused. On an older manager `set` fails its final verification and rolls
+  back; it never adopts the registration.
 - A locked screen is still a logged-in session. Logout stops the owned job;
   lock, sleep, network availability, and credential availability are distinct
   conditions. Credential-store refusal always prevents authenticated work.
