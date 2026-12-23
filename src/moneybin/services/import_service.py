@@ -1321,6 +1321,38 @@ def _selected_tabular_format(
     return all_formats[format_name]
 
 
+def _reads_by_detection_alone(
+    path: Path,
+    source_bytes: bytes | None,
+    *,
+    no_row_limit: bool,
+    no_size_limit: bool,
+) -> bool:
+    """Whether the file reads into rows with none of the caller's read options.
+
+    If it does, an option made the read fail (``--sheet``, ``--delimiter``,
+    ``--encoding``, a ``--format``'s settings) and the file is readable.
+    """
+    from moneybin.extractors.tabular.format_detector import (
+        TabularLimitError,
+        detect_format,
+    )
+    from moneybin.extractors.tabular.readers import read_file
+
+    try:
+        info = detect_format(
+            path, source_bytes=source_bytes, no_size_limit=no_size_limit
+        )
+        result = read_file(
+            path, info, no_row_limit=no_row_limit, source_bytes=source_bytes
+        )
+    except TabularLimitError:  # refused for its size, so not unreadable
+        return True
+    except Exception:  # any parser failure means unreadable
+        return False
+    return len(result.df) > 0
+
+
 def read_tabular_import_source(
     file_path: Path,
     *,
@@ -2854,7 +2886,6 @@ class ImportService:
         from moneybin.extractors.tabular.format_detector import (
             TabularLimitError,
             detect_format,
-            file_type_from_extension,
         )
         from moneybin.extractors.tabular.formats import (
             TabularFormat,
@@ -2990,14 +3021,24 @@ class ImportService:
 
             if len(df) == 0:
                 raise ValueError(f"No data rows found in {file_path.name}")
-        except (OSError, TabularLimitError):  # never read, or refused for its size
+        except TabularLimitError:  # refused for its size
             raise
         except Exception:
             if not _prepare_only:  # a preview writes nothing
-                self._log_unreadable_file(
+                read_options = (
+                    format_name,
+                    sheet,
+                    delimiter,
+                    encoding,
+                    date_format_override,
+                )
+                self._log_failed_tabular_read(
                     file_path,
-                    source_type=file_type_from_extension(file_path),  # type: ignore[arg-type]  # extension map values are log source types
-                    file_sha256=source_sha256(file_path, source_bytes),
+                    source_bytes,
+                    caller_options=reviewed_plan is None
+                    and any(option is not None for option in read_options),
+                    no_row_limit=no_row_limit,
+                    no_size_limit=no_size_limit,
                 )
             raise
 
@@ -5499,24 +5540,61 @@ class ImportService:
         file_sha256: str,
         outcome: ImportOutcome = "needs_help",
     ) -> None:
-        """Record one finished ``failed`` import attempt; no document content."""
+        """Record one finished ``failed`` import attempt; no document content.
+
+        Best-effort: callers are raising the import's own error.
+        """
         self._note_attempt(
             source, source_type=source_type, file_sha256=file_sha256, outcome=outcome
         )
-        alias = pdf_alias(source)
-        import_id = self._import_log.begin_import(
-            source_file=str(source),
-            source_type=source_type,
-            source_origin=alias,
-            account_names=[alias],
-            file_sha256=file_sha256,
+        try:
+            alias = pdf_alias(source)
+            import_id = self._import_log.begin_import(
+                source_file=str(source),
+                source_type=source_type,
+                source_origin=alias,
+                account_names=[alias],
+                file_sha256=file_sha256,
+            )
+            self._import_log.finalize_import(
+                import_id,
+                status="failed",
+                rows_total=0,
+                rows_imported=0,
+                outcome=outcome,
+            )
+        except Exception as e:  # must not replace the error being raised
+            logger.warning(f"Failed import not logged: {type(e).__name__}")
+
+    def _log_failed_tabular_read(
+        self,
+        file_path: Path,
+        source_bytes: bytes | None,
+        *,
+        caller_options: bool,
+        no_row_limit: bool,
+        no_size_limit: bool,
+    ) -> None:
+        """Log a failed CSV or Excel read, when the file itself is at fault."""
+        from moneybin.extractors.tabular.format_detector import (
+            file_type_from_extension,
         )
-        self._import_log.finalize_import(
-            import_id,
-            status="failed",
-            rows_total=0,
-            rows_imported=0,
-            outcome=outcome,
+
+        try:
+            digest = source_sha256(file_path, source_bytes)
+        except OSError:  # the bytes were never read
+            return
+        if caller_options and _reads_by_detection_alone(
+            file_path,
+            source_bytes,
+            no_row_limit=no_row_limit,
+            no_size_limit=no_size_limit,
+        ):
+            return
+        self._log_unreadable_file(
+            file_path,
+            source_type=file_type_from_extension(file_path),  # type: ignore[arg-type]  # extension map values are log source types
+            file_sha256=digest,
         )
 
     def _note_attempt(
@@ -5545,12 +5623,8 @@ class ImportService:
         An import that returned owes none, whatever the caller did next.
         """
         write, self._attempt_row = self._attempt_row, None
-        if write is None:
-            return
-        try:
+        if write is not None:
             write()
-        except Exception as e:  # must not replace the error being raised
-            logger.warning(f"Failed import not logged: {type(e).__name__}")
 
     def _log_unreadable_pdf(
         self,

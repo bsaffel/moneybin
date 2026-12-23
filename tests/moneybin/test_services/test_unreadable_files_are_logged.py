@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import zipfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,8 @@ from moneybin.mcp.tools.import_tools import (
     import_files_coarse,
     import_preview_coarse,
 )
+from moneybin.repositories.import_log_repo import ImportLogRepo
+from moneybin.services.import_service import ImportService
 from moneybin.services.inbox_service import InboxService
 from tests.moneybin.pdf_disclosure_helpers import make_inbox_settings, use_mcp_host
 from tests.moneybin.pdf_statement_fixtures import (
@@ -100,6 +103,38 @@ def _workbook(name: str, *rows: list[str]) -> Callable[[Path], Path]:
     return _write
 
 
+def _zip_without_workbook(name: str, *parts: tuple[str, str]) -> Callable[[Path], Path]:
+    """A zip that opens and has no workbook part; openpyxl raises ``OSError``."""
+
+    def _write(tmp_path: Path) -> Path:
+        path = tmp_path / name
+        overrides = "".join(
+            f'<Override PartName="/{part}" ContentType="{content_type}"/>'
+            for part, content_type in parts
+        )
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr(
+                "[Content_Types].xml",
+                '<?xml version="1.0" encoding="UTF-8"?><Types xmlns='
+                '"http://schemas.openxmlformats.org/package/2006/content-types">'
+                f"{overrides}</Types>",
+            )
+            for part, _ in parts:
+                archive.writestr(part, "<document/>")
+        return path
+
+    return _write
+
+
+_WORD_AS_XLSX = _zip_without_workbook(
+    "letter.xlsx",
+    (
+        "word/document.xml",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml"
+        ".document.main+xml",
+    ),
+)
+
 _CORRUPT_OFX = _text("corrupt.ofx", "OFXHEADER:100\nnot an ofx body\n")
 
 _UNREADABLE = [
@@ -118,6 +153,10 @@ _UNREADABLE = [
     ),
     pytest.param(
         _binary("corrupt.xlsx", b"not a workbook"), _NEEDS_HELP, id="corrupt-xlsx"
+    ),
+    pytest.param(_WORD_AS_XLSX, _NEEDS_HELP, id="word-document-as-xlsx"),
+    pytest.param(
+        _zip_without_workbook("bare.xlsx"), _NEEDS_HELP, id="xlsx-without-workbook"
     ),
     pytest.param(
         write_scanned_statement_pdf, ("failed", "unsupported", 0), id="scanned-pdf"
@@ -231,7 +270,9 @@ async def test_a_duplicate_adds_no_row(surface: Surface, tmp_path: Path) -> None
     assert _import_log() == first
 
 
-@pytest.mark.parametrize("name", ["locked.csv", "locked.ofx", "locked.pdf"])
+@pytest.mark.parametrize(
+    "name", ["locked.csv", "locked.xlsx", "locked.ofx", "locked.pdf"]
+)
 @pytest.mark.parametrize("command", ["cli", "mcp"])
 async def test_a_missing_or_locked_file_leaves_no_row(
     profile: Path, command: str, name: str
@@ -426,3 +467,103 @@ async def test_a_confirm_over_a_limit_leaves_no_row(
         await import_confirm_coarse(preview_id=preview.data.preview_id)
 
     assert _import_log() == []
+
+
+_GOOD_WORKBOOK = _workbook(
+    "statement.xlsx", *(str(line).split(",") for line in _GOOD_CSV.splitlines())
+)
+_COMMANDS = [
+    pytest.param(["files", "--no-refresh"], id="files"),
+    pytest.param(["confirm", "--accept"], id="confirm"),
+]
+
+
+def _run(command: list[str], source: Path, option: list[str]) -> int:
+    name, *flags = command
+    return CliRunner().invoke(app, [name, str(source), *flags, *option]).exit_code
+
+
+@pytest.mark.parametrize("command", _COMMANDS)
+@pytest.mark.parametrize(
+    ("write", "option"),
+    [
+        pytest.param(_GOOD_WORKBOOK, ["--sheet", "Nope"], id="missing-sheet"),
+        pytest.param(
+            _text("statement.csv", _GOOD_CSV),
+            ["--encoding", "nope"],
+            id="unknown-codec",
+        ),
+        pytest.param(
+            _text("statement.csv", _GOOD_CSV),
+            ["--delimiter", ";;"],
+            id="malformed-delimiter",
+        ),
+        pytest.param(
+            _text("statement.csv", _GOOD_CSV.replace("Coffee", "Café")),
+            ["--encoding", "ascii"],
+            id="wrong-codec",
+        ),
+    ],
+)
+def test_a_mistyped_option_on_a_readable_file_leaves_no_row(
+    profile: Path,
+    command: list[str],
+    write: Callable[[Path], Path],
+    option: list[str],
+) -> None:
+    source = write(profile)
+
+    assert _run(command, source, option) != 0
+    assert _import_log() == []
+
+    # The same file loads without the option, so the refusal was the option.
+    assert _run(command, source, []) == 0
+    assert _import_log() == [("complete", "imported", 3)]
+
+
+@pytest.mark.parametrize("command", _COMMANDS)
+@pytest.mark.parametrize(
+    ("write", "option"),
+    [
+        pytest.param(_text("empty.csv", ""), ["--encoding", "nope"], id="empty-csv"),
+        pytest.param(_WORD_AS_XLSX, ["--sheet", "Sheet1"], id="word-document-as-xlsx"),
+    ],
+)
+def test_an_unreadable_file_with_an_option_still_leaves_one_failed_row(
+    profile: Path,
+    command: list[str],
+    write: Callable[[Path], Path],
+    option: list[str],
+) -> None:
+    assert _run(command, write(profile), option) != 0
+    assert _import_log() == [_NEEDS_HELP]
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        pytest.param(_CORRUPT_OFX, id="ofx"),
+        pytest.param(_text("empty.csv", ""), id="csv"),
+        pytest.param(_binary("corrupt.pdf", b"%PDF-1.4\nnot a pdf\n"), id="pdf"),
+        pytest.param(write_scanned_statement_pdf, id="scanned-pdf"),
+    ],
+)
+def test_a_failed_log_write_keeps_the_original_error(
+    profile: Path, monkeypatch: MonkeyPatch, write: Callable[[Path], Path]
+) -> None:
+    source = write(profile)
+
+    def _error() -> tuple[type[BaseException], str]:
+        with get_database(read_only=False) as db:
+            with pytest.raises(Exception) as raised:  # compared below
+                ImportService(db).import_file(source, refresh=False)
+        return type(raised.value), str(raised.value)
+
+    expected = _error()
+    monkeypatch.setattr(
+        ImportLogRepo,
+        "begin_import",
+        MagicMock(side_effect=RuntimeError("log write failed")),
+    )
+
+    assert _error() == expected

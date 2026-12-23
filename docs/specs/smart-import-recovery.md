@@ -266,6 +266,11 @@ a later attempt on the same file a duplicate. These write no row:
 
 - a missing file, a permission error or an unsupported file type;
 - a CSV or Excel file refused for the row limit or the size limit;
+- a readable CSV or Excel file that failed because of a caller's option
+  (`--sheet`, `--delimiter`, `--encoding`, `--date-format` or `--format`). When
+  a read with any of these fails, MoneyBin reads the file again without them: if
+  that yields rows, or stops at a limit, no row is written; if it fails too, the
+  file is unreadable and gets its row;
 - a duplicate; and
 - a file waiting for an answer, such as a confirmation or an OFX institution
   name.
