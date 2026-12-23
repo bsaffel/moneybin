@@ -13,7 +13,11 @@ from moneybin.services.transaction_service import (
     TransactionGetResult,
     TransactionService,
 )
-from tests.moneybin.db_helpers import create_core_tables_raw, name_account
+from tests.moneybin.db_helpers import (
+    create_core_tables_raw,
+    link_dim_accounts,
+    name_account,
+)
 
 
 @pytest.fixture()
@@ -32,6 +36,7 @@ def txn_db(db: Database) -> Database:
         ('A2', '222000050', 'SAVINGS', 'Other Bank', '5678', 'ofx',
          'other.qfx', '2026-01-01', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
     """)  # test input, not executing SQL
+    link_dim_accounts(conn)
     name_account(db, "A1", "Everyday Checking")
 
     conn.execute("""

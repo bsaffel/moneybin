@@ -42,7 +42,7 @@ from moneybin.services.import_service import (
     PDFNoTablesError,
 )
 from tests.import_helpers import import_answering_gate
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
 from tests.moneybin.pdf_statement_fixtures import (
     write_card_statement_pdf,
     write_checking_statement_pdf,
@@ -215,6 +215,7 @@ def _seed_chase_twin(db: Database, account_id: str = "acct_existing01") -> None:
         "VALUES (?, ?, ?, ?)",
         [account_id, "Chase Card", "chase", "1234"],
     )
+    link_dim_accounts(db)
 
 
 def _count(db: Database, query: str) -> int:
@@ -1276,6 +1277,7 @@ def test_reimport_retires_pre_document_identity_pdf_transaction_hashes(
         "(account_id, account_name, institution_slug, last_four) "
         "VALUES ('acct_legacy_pdf', 'Chase account', 'chase', '1234')"
     )
+    link_dim_accounts(db)
     AccountLinksRepo(db).insert(
         link_id="legacy_pdf_link",
         account_id="acct_legacy_pdf",
@@ -1348,6 +1350,7 @@ def test_reimport_keeps_new_rows_beside_superseded_legacy_pdf_rows(
         "(account_id, account_name, institution_slug, last_four) "
         "VALUES ('acct_legacy_pdf', 'Chase account', 'chase', '1234')"
     )
+    link_dim_accounts(db)
     AccountLinksRepo(db).insert(
         link_id="legacy_pdf_partial_link",
         account_id="acct_legacy_pdf",
@@ -1414,6 +1417,7 @@ def test_filename_alias_collision_cannot_retire_account_identifier_rows(
         "(account_id, account_name, institution_slug, last_four) "
         "VALUES ('acct_existing', 'Chase account', 'chase', '2024')"
     )
+    link_dim_accounts(db)
     AccountLinksRepo(db).insert(
         link_id="filename_alias_collision",
         account_id="acct_existing",
@@ -1542,6 +1546,7 @@ def test_distinct_full_pdf_account_numbers_with_same_last_four_do_not_collide(
         "VALUES (?, ?, ?, ?)",
         [first_link[0], "First Chase account", "chase", "7890"],
     )
+    link_dim_accounts(db)
 
     second_doc = _make_doc(
         text_lines=[
@@ -2701,7 +2706,10 @@ def test_pdf_import_gates_account_identity_before_begin_import(
     # Nothing loaded, no batch opened, no link written, no recipe saved.
     assert _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions") == 0
     assert _count(db, "SELECT COUNT(*) FROM app.import_log") == 0
-    assert _count(db, "SELECT COUNT(*) FROM app.account_links") == 0
+    assert (
+        _count(db, "SELECT COUNT(*) FROM app.account_links WHERE source_type <> 'seed'")
+        == 0
+    )
     assert _count(db, "SELECT COUNT(*) FROM app.pdf_formats") == 0
 
 
@@ -2973,6 +2981,7 @@ def test_pinning_an_anchorless_pdf_teaches_exact_document_identity(
     taught = db.execute(
         "SELECT ref_value FROM app.account_links "
         "WHERE ref_kind = 'source_native' AND status = 'accepted' "
+        "AND source_type <> 'seed' "
         "ORDER BY ref_value"
     ).fetchall()
     # One link only: the document's own key. The pin no longer also writes a
@@ -3111,6 +3120,7 @@ def test_account_id_pin_keeps_the_statements_own_key(
         "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
+    link_dim_accounts(db)
     doc = _standard_doc()
     svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
     with patch(
@@ -3128,7 +3138,8 @@ def test_account_id_pin_keeps_the_statements_own_key(
     linked = dict(
         db.execute(
             "SELECT ref_value, account_id FROM app.account_links "
-            "WHERE ref_kind='source_native' AND status='accepted'"
+            "WHERE ref_kind='source_native' AND status='accepted' "
+            "AND source_type <> 'seed'"
         ).fetchall()
     )
     assert list(linked) == [key for key in linked if key.startswith("pdf_doc_")], (
@@ -3171,6 +3182,7 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
             "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
             [account_id, name],
         )
+        link_dim_accounts(db)
     doc = _standard_doc()
     svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
 
@@ -3223,7 +3235,8 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
     linked = dict(
         db.execute(
             "SELECT ref_value, account_id FROM app.account_links "
-            "WHERE ref_kind='source_native' AND status='accepted'"
+            "WHERE ref_kind='source_native' AND status='accepted' "
+            "AND source_type <> 'seed'"
         ).fetchall()
     )
     assert "acct_pinned01" not in linked, linked
@@ -3250,6 +3263,7 @@ def test_a_regenerated_pinned_statement_does_not_double_count(
         "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
+    link_dim_accounts(db)
     doc = _standard_doc()
     svc = ImportService(db)
 
@@ -3326,6 +3340,7 @@ def test_a_regenerated_pinned_statement_dedups_when_the_account_holds_many_keys(
         "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
+    link_dim_accounts(db)
     for link_id, key in (
         ("lnk_prior_a", f"pdf_doc_{'a' * 16}"),
         ("lnk_prior_b", f"pdf_doc_{'b' * 16}"),
@@ -3385,6 +3400,7 @@ def test_account_id_pin_refuses_a_bound_document_even_when_the_target_has_a_key(
             "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
             [account_id, name],
         )
+        link_dim_accounts(db)
     # The pin target already answers to a document key, so reuse is live.
     _accept_pdf_link(
         db,
@@ -3458,6 +3474,7 @@ def test_the_pinned_key_pick_does_not_move_when_a_newer_key_is_added(
         "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
+    link_dim_accounts(db)
     # Sort order and decision order disagree, so only one of the two rules can
     # produce `pdf_doc_zzz…` — which is the key the account has held longest.
     _accept_pdf_link(
@@ -3519,6 +3536,7 @@ def test_a_pinned_import_still_records_the_documents_own_digest(
         "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
+    link_dim_accounts(db)
     _accept_pdf_link(
         db, link_id="lnk_held", account_id="acct_pinned01", key=f"pdf_doc_{'z' * 16}"
     )
@@ -3579,6 +3597,7 @@ def test_a_borrowed_pin_key_survives_reimporting_the_same_regenerated_statement(
         "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
+    link_dim_accounts(db)
     doc = _standard_doc()
     svc = ImportService(db)
 

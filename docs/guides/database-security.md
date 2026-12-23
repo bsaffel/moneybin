@@ -209,6 +209,20 @@ moneybin db restore --from /path/to/snapshot.duckdb --yes
 
 Before overwriting the live database, MoneyBin takes an automatic safety backup (`moneybin_<timestamp>_pre_restore.duckdb`) so you can roll back. After the copy, it tries to open the restored file with the current key. If the open fails, the most likely cause is a backup taken before a key rotation — MoneyBin tells you so and points at `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY` plus `db key rotate` for recovery.
 
+### Replacing account ids that are account numbers
+
+Older versions could store a source's account number as an account id, which is
+shown unmasked. `moneybin system doctor` warns when a profile has one.
+
+```bash
+moneybin db reissue-account-ids
+```
+
+It shows how many ids it will replace, asks, makes a backup, and gives each
+account a new random id. Balances, settings, investments and transactions stay
+with the account. The change cannot be undone, and the backup still holds the
+old ids: delete it, and older ones, once you have checked your accounts.
+
 ### Backup automation
 
 `db backup` is a one-shot snapshot. **MoneyBin does not manage retention** — old snapshots accumulate until you prune them. A working cron pattern:

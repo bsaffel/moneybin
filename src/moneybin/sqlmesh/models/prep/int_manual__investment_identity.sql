@@ -5,6 +5,9 @@ MODEL (
   grain source_transaction_id
 );
 
+/* A row stored under an id that is no longer an account's (db
+   reissue-account-ids) starts from the account its link names. That link's own
+   audit row is not an identity change: the account is the same one. */
 WITH RECURSIVE edges AS (
   SELECT
     provisional_account_id,
@@ -17,11 +20,20 @@ WITH RECURSIVE edges AS (
     provisional_account_id
 ), walk AS (
   SELECT DISTINCT
-    account_id AS frozen_account_id,
-    account_id,
-    [account_id] AS path,
+    t.account_id AS frozen_account_id,
+    COALESCE(alias.account_id, t.account_id) AS account_id,
+    [COALESCE(alias.account_id, t.account_id)] AS path,
     FALSE AS cycle
-  FROM raw.manual_investment_transactions
+  FROM raw.manual_investment_transactions AS t
+  LEFT JOIN app.account_links AS issued
+    ON issued.account_id = t.account_id
+  LEFT JOIN app.account_links AS alias
+    ON issued.account_id IS NULL
+    AND alias.status = 'accepted'
+    AND alias.ref_kind = 'source_native'
+    AND alias.source_type = t.source_type
+    AND alias.source_origin = t.source_origin
+    AND alias.ref_value = t.account_id
   UNION ALL
   SELECT
     w.frozen_account_id,
@@ -74,6 +86,7 @@ WITH RECURSIVE edges AS (
   WHERE
     target_schema = 'app'
     AND target_table IN ('account_links', 'account_link_decisions')
+    AND action <> 'account_link.alias'
     AND (
       (
         before_value ->> '$.status'

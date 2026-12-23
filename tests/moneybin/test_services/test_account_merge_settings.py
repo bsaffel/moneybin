@@ -35,7 +35,7 @@ from moneybin.services.identity_confirmation import identity_confirm_message
 from moneybin.services.mutation_context import operation
 from moneybin.services.review_decisions_service import ReviewDecisionsService
 from moneybin.services.undo_service import UndoService
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
 
 _ABSORBED = "absorbed_acct"
 _SURVIVOR = "survivor_acct"
@@ -84,6 +84,7 @@ def svc(db: Database) -> AccountLinksService:
         actor="system",
         status="accepted",
     )
+    link_dim_accounts(db, _SURVIVOR)
     AccountLinkDecisionsRepo(db).insert(
         decision_id=_DECISION,
         provisional_account_id=_ABSORBED,

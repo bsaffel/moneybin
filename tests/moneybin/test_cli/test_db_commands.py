@@ -1653,6 +1653,98 @@ class TestDbKeyCommand:
         assert "denied" in caplog.text
 
 
+class TestDbReissueAccountIds:
+    """Tests for 'moneybin db reissue-account-ids'."""
+
+    NUMBER = "400012345678"
+
+    @pytest.fixture
+    def profile(self, mocker: Any, tmp_path: Path, mock_secret_store: MagicMock) -> Any:
+        """Point the command at a real encrypted database; return an opener."""
+        from moneybin.database import Database
+
+        path = tmp_path / "test.duckdb"
+
+        def open_db(*, read_only: bool = True) -> Database:
+            return Database(
+                path,
+                read_only=read_only,
+                secret_store=mock_secret_store,
+                no_auto_upgrade=True,
+            )
+
+        with open_db(read_only=False):
+            pass
+        _make_settings_mock(path, mocker)
+        mocker.patch("moneybin.secrets.SecretStore", return_value=mock_secret_store)
+        mocker.patch("moneybin.database.get_database", side_effect=open_db)
+        self.refresh = mocker.patch("moneybin.orchestration.refresh.refresh")
+        return open_db
+
+    def _store_number(self, open_db: Any) -> None:
+        with open_db(read_only=False) as db:
+            db.execute(
+                "INSERT INTO app.balance_assertions "
+                "(account_id, assertion_date, balance) "
+                "VALUES (?, DATE '2026-01-31', 10)",
+                [self.NUMBER],
+            )
+
+    def _stored(self, open_db: Any) -> str:
+        with open_db() as db:
+            row = db.execute("SELECT account_id FROM app.balance_assertions").fetchone()
+        assert row is not None
+        return str(row[0])
+
+    def test_nothing_to_replace_makes_no_backup(
+        self, profile: Any, tmp_path: Path
+    ) -> None:
+        result = CliRunner().invoke(app, ["reissue-account-ids"])
+        assert result.exit_code == 0, result.output
+        assert "No account ids to replace" in result.output
+        assert not (tmp_path / "backups").exists()
+
+    def test_without_a_go_ahead_nothing_is_written(
+        self, profile: Any, tmp_path: Path
+    ) -> None:
+        self._store_number(profile)
+        result = CliRunner().invoke(app, ["reissue-account-ids"], input="y\n")
+        assert result.exit_code == 1, result.output
+        assert "requires an interactive terminal" in result.output
+        assert self.NUMBER not in result.output
+        assert self._stored(profile) == self.NUMBER
+        assert not (tmp_path / "backups").exists()
+
+    def test_yes_backs_up_then_replaces(self, profile: Any, tmp_path: Path) -> None:
+        self._store_number(profile)
+        self.refresh.return_value.applied = True
+        result = CliRunner().invoke(app, ["reissue-account-ids", "--yes"])
+        assert result.exit_code == 0, result.output
+        assert "Replaced 1 account id(s)" in result.output
+        assert self.NUMBER not in result.output
+        assert self._stored(profile) != self.NUMBER
+        assert len(list((tmp_path / "backups").glob("*.duckdb"))) == 1
+        self.refresh.assert_called_once()
+
+    def test_a_failed_rebuild_says_the_ids_were_replaced(self, profile: Any) -> None:
+        self._store_number(profile)
+        self.refresh.return_value.applied = False
+        result = CliRunner().invoke(app, ["reissue-account-ids", "--yes"])
+        assert result.exit_code == 1
+        assert "The ids were replaced" in result.output
+        assert "moneybin transform apply" in result.output
+
+    def test_a_failed_backup_replaces_nothing(self, profile: Any, mocker: Any) -> None:
+        self._store_number(profile)
+        mocker.patch(
+            "moneybin.services.database_backup_service.backup_encrypted_database",
+            side_effect=OSError("full"),
+        )
+        result = CliRunner().invoke(app, ["reissue-account-ids", "--yes"])
+        assert result.exit_code == 1
+        assert self._stored(profile) == self.NUMBER
+
+
 class TestDbBackupCommand:
     """Tests for 'moneybin db backup'."""
 

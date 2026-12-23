@@ -208,7 +208,7 @@ def test_consent_does_not_unmask_layout_text_mixed_with_an_account_number() -> N
 
     body = _query(
         "SELECT ref_value || extraction_recipe::VARCHAR AS mixed "
-        "FROM app.account_links, app.pdf_formats"
+        "FROM app.account_links, app.pdf_formats WHERE account_id = 'a1'"
     )
 
     assert body["data"] == [{"mixed": "*****"}]

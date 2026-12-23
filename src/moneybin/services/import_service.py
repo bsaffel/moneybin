@@ -1530,8 +1530,8 @@ def _resolve_binding_targets(
         if by_key is not None and by_ref is not None and by_key != by_ref:
             raise ValueError(
                 f"account_bindings has conflicting values for the same account: "
-                f"{proposal_ref(index)}={by_ref!r} and its source key "
-                f"={by_key!r}. Send one."
+                f"{proposal_ref(index)} and its source key name different "
+                "accounts. Send one."
             )
         targets.append(by_key if by_key is not None else by_ref)
     return targets
@@ -1667,8 +1667,8 @@ def _apply_account_bindings(
             # id is agreement, not conflict: an agent answering a gate re-sends
             # what it already had.
             raise ValueError(
-                f"account_bindings binds {proposal_ref(index)} to {target!r}, "
-                f"but account names {src.explicit_account_id!r}. Send one."
+                f"account_bindings and account name different accounts for "
+                f"{proposal_ref(index)}. Send one."
             )
         if target == "new":
             bound.append(

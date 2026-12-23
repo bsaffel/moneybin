@@ -1494,6 +1494,50 @@ accounts and two savings):
 - **Correction** — `accounts links undo` reverses a decision (audited);
   re-resolution re-proposes.
 
+### Replacing ids MoneyBin did not issue
+
+A profile from before opaque ids (Decision 1) can still hold a source's account
+number as an `account_id`, which every surface shows unmasked. Two rules keep
+one from being created, and one command replaces those already stored.
+
+- **An id is an account only through an accepted link.**
+  `AccountResolver.knows_account_id` reads `app.account_links` and nothing else,
+  so an import pin, a binding or a Sheets connection to any other id is refused,
+  before the first refresh as well as after. `core.dim_accounts` can lag the
+  links, so it proves nothing. Accepting a merge checks its target the same way;
+  such a proposal can only be rejected.
+- **What counts as unissued.** Any id that is not 12 lowercase hex characters
+  with at least one letter. New ids always have a letter, so a 12-digit number
+  is never mistaken for one. Demo ids (`SYN` and 8 digits) are left alone.
+- **`moneybin db reissue-account-ids`** shows counts, asks, makes a backup,
+  replaces the ids in one transaction and rebuilds the models. `system doctor`
+  (`account_ids_issued`) points to it.
+
+| The old id | What happens |
+|---|---|
+| Has an accepted link, or was merged into another account | It gets a new random id. A merged-away id keeps its merge. |
+| Has no link of its own, and one account is linked to a source key spelled the same | A later import gave that account a new id and left the curation behind. The rows join that account, which keeps its own name and settings and takes only the settings it lacks. |
+| Belongs to two possible accounts, to raw rows not linked yet, or to a bound sheet MoneyBin cannot identify | It stays and is counted, because choosing would be a guess. |
+
+Three properties keep the user's work attached:
+
+- **Transaction ids do not change.** They fold the source key, not the account
+  id. Hand-entered rows store the account id *as* that key, so their raw rows are
+  left alone and an accepted `manual` link translates the old value.
+  `raw.*.account_id` is a masked column. A bound sheet likewise keeps stamping
+  the key its link records.
+- **Accepted investment matches stay accepted.** Ids inside match evidence and
+  audit history change together, so identity generations still agree. The
+  translating link's audit action, `account_link.alias`, is not an identity
+  change, and `prep.int_manual__investment_identity` skips it.
+- **Chosen lots follow.** A lot id hashes the account id, so each saved selection
+  is recomputed from the built lots table. An account with a selection that table
+  does not explain is held.
+
+The operation writes one audit row with counts only, and `system audit undo`
+refuses it. Before-images would write the number back into `app.audit_log`. The
+backup is the way back, and it still holds the old ids.
+
 ## Migration (re-import to adopt)
 
 Pre-launch, with only the maintainer's dogfooding data and no external users,
@@ -1535,6 +1579,8 @@ Per [`observability.md`](observability.md), mirror the `DEDUP_*` family
 - `ACCOUNT_LINK_OUTCOMES_TOTAL` — Counter, labels
   `result ∈ {adopted_strong, minted_new, pending_review, merged, rejected}`.
 - `ACCOUNT_LINK_REVIEW_PENDING` — Gauge, current pending-decision count.
+- `ACCOUNT_IDS_REISSUED_TOTAL` — Counter, label `outcome ∈ {replaced, held}`,
+  from `db reissue-account-ids`.
 - `ACCOUNT_LINK_CONFIDENCE` — Histogram of resolution confidence. Records the
   score written with a proposal, which is where that number is still meaningful;
   it is deliberately not the review surfaces' evidence (Decision 5). Because the

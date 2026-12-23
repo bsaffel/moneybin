@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 from unittest.mock import patch
+from uuid import UUID
 
 import pytest
 
@@ -16,12 +17,14 @@ from moneybin.extractors.account_identity import (
 )
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.account_names_repo import AccountNamesRepo
+from moneybin.services import account_resolver
 from moneybin.services.account_resolution_types import AccountProposal
 from moneybin.services.account_resolver import (
     _FALLBACK_CANDIDATE_CAP,  # pyright: ignore[reportPrivateUsage]
     AccountResolver,
     fetch_account_name,
     fetch_account_names,
+    new_account_id,
 )
 from tests.moneybin.db_helpers import create_core_tables, name_account
 
@@ -113,21 +116,17 @@ def test_a_merged_away_account_is_no_longer_known(db: Database) -> None:
 
 
 def test_a_merge_is_believed_before_core_catches_up(db: Database) -> None:
-    """The dim lags a merge, so a reversed link has to outrank it.
+    """The dim lags a merge, so it is not asked.
 
     The test above materializes ``core`` *after* the merge, which is the state
     only a refresh produces. The real one is the opposite: the merge path
     (``AccountLinksService.set``) repoints links and refreshes nothing but a
     metrics gauge, so ``dim_accounts`` still carries the merged-away row until
-    the next transform. The links arm correctly says "not accepted" and the dim
-    arm then answered "yes" anyway — reopening the same resurrection the
-    accepted-only filter was added to close, through the other arm.
+    the next transform. Asking it would answer "yes" and reopen the same
+    resurrection the accepted-only filter was added to close.
 
-    Links are the authority on an id they know: rows present but none accepted
-    means merged away, and the stale materialization does not get a vote. The
-    dim arm still answers for an id links have never seen — an account created
-    by sync or backfill rather than by import — which is the capability it
-    exists for.
+    Links are the only authority: rows present but none accepted means merged
+    away, and the stale materialization does not get a vote.
     """
     create_core_tables(db)
     resolver = AccountResolver(db, actor="system")
@@ -158,8 +157,8 @@ def test_an_account_minted_this_batch_is_known_before_any_refresh(
 
     ``core.dim_accounts`` is SQLMesh-materialized and imports default to not
     refreshing, so a sibling file binding to the id the previous file just
-    minted can only be validated from ``app.account_links``. Isolates the links
-    arm: the dim exists and is empty.
+    minted can only be validated from ``app.account_links``. The dim exists and
+    is empty.
     """
     create_core_tables(db)
     resolver = AccountResolver(db, actor="system")
@@ -169,14 +168,25 @@ def test_an_account_minted_this_batch_is_known_before_any_refresh(
     assert resolver.knows_account_id(resolved.account_id) is True
 
 
-def test_an_account_only_in_the_dim_is_known(db: Database) -> None:
-    """An account predating app.account_links is known from the dim alone."""
-    create_core_tables(db)
-    _seed_dim_account(db, account_id="acct_legacy")
-    resolver = AccountResolver(db, actor="system")
+def test_an_account_only_in_the_dim_is_not_known(db: Database) -> None:
+    """Until the first refresh after an upgrade the dim can hold a bank's number.
 
-    assert resolver.knows_account_id("acct_legacy") is True
-    assert resolver.knows_account_id("acct_never_imported") is False
+    Accepting it as a pin or a binding would write that number into an accepted
+    link, and it would stay an account id for good.
+    """
+    create_core_tables(db)
+    _seed_dim_account(db, account_id="400012345678")
+
+    assert not AccountResolver(db, actor="system").knows_account_id("400012345678")
+
+
+def test_a_new_account_id_is_never_all_digits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Twelve digits could be an account number, so the reissue replaces them."""
+    draws = iter([UUID(int=0x123456789012 << 80), UUID(int=0xAB3456789012 << 80)])
+    monkeypatch.setattr(account_resolver.uuid, "uuid4", lambda: next(draws))
+    assert new_account_id() == "ab3456789012"
 
 
 def test_source_native_reimport_is_idempotent(db: Database) -> None:

@@ -205,6 +205,7 @@ def _identity_account_setup(label: str) -> dict[str, str]:
     _seed_identity_account(provisional, f"Imported {label}")
     _seed_identity_account(candidate, f"Canonical {label}")
     _seed_identity_account_link(provisional, f"link-{label}")
+    _seed_identity_account_link(candidate, f"candidate-link-{label}")
     _insert_account_link_decision(
         decision_id=decision_id,
         provisional_account_id=provisional,

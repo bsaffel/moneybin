@@ -608,6 +608,7 @@ class DoctorService:
             orphan_app_state,
             archive_intent,
             self._run_withheld_accounts(),
+            self._run_account_ids_issued(),
             self._run_sync_completeness(),
             self._run_sync_health(),
             self._run_net_worth_unanchored_accounts(),
@@ -632,6 +633,38 @@ class DoctorService:
             detail=held.summary,
             affected_ids=[],
             recovery_actions=withheld_recovery_actions(held),
+        )
+
+    def _run_account_ids_issued(self) -> InvariantResult:
+        """Warn when a stored account id could be a source's account number.
+
+        The detail holds counts only: an id here is what the check is about.
+        """
+        from moneybin.services.account_id_reissue import AccountIdReissueService
+
+        name = "account_ids_issued"
+        try:
+            plan = AccountIdReissueService(self._db).plan()
+        except duckdb.Error as exc:
+            return _query_failed(name, "stored account ids", exc)
+        details: list[str] = []
+        if plan.replaceable:
+            details.append(
+                f"{plan.replaceable} account id(s) were not issued by MoneyBin and "
+                "may be account numbers; run 'moneybin db reissue-account-ids' to "
+                "replace them"
+            )
+        if plan.held:
+            details.append(
+                f"{len(plan.held)} account id(s) may be account numbers, and "
+                "MoneyBin cannot tell which account they belong to; import those "
+                "accounts again to link them, then run "
+                "'moneybin db reissue-account-ids'"
+            )
+        if not details:
+            return _passed(name)
+        return InvariantResult(
+            name=name, status="warn", detail="; ".join(details), affected_ids=[]
         )
 
     def _run_sync_completeness(self) -> InvariantResult:

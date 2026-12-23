@@ -880,12 +880,13 @@ class TestImportFilesConfirmFlow:
         from moneybin.extractors.tabular.formats import load_formats_from_db
 
         if decision == "account_changed":
-            from tests.moneybin.db_helpers import create_core_tables
+            from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
 
             create_core_tables(db)
             db.conn.execute(
                 "INSERT INTO core.dim_accounts (account_id, account_name) VALUES ('existing1234', 'Existing account')"
             )
+            link_dim_accounts(db)
 
         path = tmp_path / "geography.csv"
         path.write_text(
@@ -923,7 +924,7 @@ class TestImportFilesConfirmFlow:
             assert row is not None and row[0] == 0
             flag = kwargs["flag"]
             for query in (
-                "SELECT count(*) FROM app.account_links",
+                "SELECT count(*) FROM app.account_links WHERE source_type <> 'seed'",
                 "SELECT count(*) FROM app.import_log",
             ):
                 row = db.conn.execute(query).fetchone()
@@ -949,7 +950,7 @@ class TestImportFilesConfirmFlow:
                     path.write_text(path.read_text().replace("Example", "Changed"))
                 if decision == "account_changed":
                     db.conn.execute(
-                        "DELETE FROM core.dim_accounts WHERE account_id = 'existing1234'"
+                        "DELETE FROM app.account_links WHERE account_id = 'existing1234'"
                     )
                 answer = "cancel" if decision == "cancel_final" else "confirm"
             assert answer in [choice.value for choice in kwargs["choices"]]

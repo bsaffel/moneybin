@@ -730,6 +730,32 @@ def name_account(db: Database, account_id: str, name: str) -> None:
     )
 
 
+def link_dim_accounts(
+    db: Database | duckdb.DuckDBPyConnection, *account_ids: str
+) -> None:
+    """Link seeded ``dim_accounts`` rows, as the import that made them would.
+
+    Links those in ``account_ids``, or every unlinked one when none is given.
+
+    An id is an account only through an accepted link, so a dim row alone is not
+    one a test can select.
+    """
+    db.execute(
+        """
+        INSERT INTO app.account_links
+            (link_id, account_id, ref_kind, ref_value, source_type, source_origin,
+             status, decided_by, decided_at)
+        SELECT 'seed_' || account_id, account_id, 'source_native', account_id,
+               'seed', 'seed', 'accepted', 'auto', CURRENT_TIMESTAMP
+        FROM core.dim_accounts AS d
+        WHERE NOT EXISTS (
+            SELECT 1 FROM app.account_links AS l WHERE l.account_id = d.account_id
+        ) AND (len($ids) = 0 OR list_contains($ids, d.account_id))
+        """,
+        {"ids": list(account_ids)},
+    )
+
+
 def seed_categories_view(db: Database) -> None:
     """Seed seeds.categories with a single default row + refresh dim views.
 

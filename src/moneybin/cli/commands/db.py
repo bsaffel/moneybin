@@ -937,6 +937,92 @@ def db_restore(
     typer.echo(f"Database restored from {selected_path.name}")
 
 
+@app.command("reissue-account-ids")
+def db_reissue_account_ids(
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt"),
+) -> None:
+    """Replace account ids that may be account numbers with random ones.
+
+    Older versions could store a source's account number as an account id, which
+    is shown unmasked. This gives each such account a new id and updates
+    everything that refers to it: balances, settings, investments, transactions,
+    links and history. It cannot be undone, so a backup is made first.
+    """
+    from moneybin.cli.utils import handle_cli_errors
+    from moneybin.database import get_database
+    from moneybin.services.account_id_reissue import AccountIdReissueService
+
+    with handle_cli_errors():
+        with get_database(read_only=True) as db:
+            plan = AccountIdReissueService(db).plan()
+        if plan.held:
+            typer.echo(
+                format_cli_attention(
+                    f"{len(plan.held)} id(s) will stay: MoneyBin cannot tell which "
+                    "account they belong to. Import those accounts again to link "
+                    "them, then run this command again."
+                ),
+                err=True,
+            )
+        if not plan.replaceable:
+            typer.echo("No account ids to replace.")
+            return
+        typer.echo(
+            f"{plan.replaceable} account id(s) will be replaced with new random "
+            "ids, everywhere they are used."
+        )
+        typer.echo(
+            "This cannot be undone. A backup is made first; it still holds the old ids."
+        )
+        if plan.reports:
+            typer.echo(
+                format_cli_attention(
+                    "These saved reports name an old id in their SQL and will need "
+                    f"editing: {', '.join(plan.reports)}"
+                ),
+                err=True,
+            )
+        if not yes:
+            _require_interactive_prompt(
+                action="Account id replacement confirmation",
+                guidance="Use --yes only after reviewing the counts above.",
+            )
+            if not typer.confirm("Replace them now?"):
+                raise typer.Exit(0)
+
+        db_backup(output=None)
+        with (
+            operation_progress(get_terminal_policy()) as report,
+            get_database(read_only=False) as db,
+        ):
+            report(ProgressEvent("Replacing account ids"))
+            result = AccountIdReissueService(db).apply()
+
+            from moneybin.orchestration.refresh import refresh  # loads SQLMesh
+
+            report(ProgressEvent("Rebuilding accounts and reports"))
+            rebuilt = refresh(db, steps=["transform"], actor="cli").applied
+
+    typer.echo(f"Replaced {result.replaced} account id(s).")
+    if result.assertions_dropped:
+        typer.echo(
+            f"Left out {result.assertions_dropped} recorded balance(s): the account "
+            "already had one for the same date."
+        )
+    typer.echo(
+        "Delete the backup, and any older ones, once you have checked your accounts."
+    )
+    if not rebuilt:
+        typer.echo(
+            format_cli_failure(
+                "The ids were replaced, but accounts and reports were not rebuilt. "
+                "Run 'moneybin transform apply'."
+            ),
+            err=True,
+        )
+        raise typer.Exit(1)
+
+
 @app.command("lock")
 def db_lock() -> None:
     """Clear the cached encryption key from OS keychain."""
