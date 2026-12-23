@@ -6,7 +6,7 @@ extractor may not import from ``services/`` — see
 a layer both ``extractors/`` and ``services/`` can import. This module keeps
 only the resolver-verdict types (``AccountCandidate``, ``AccountProposal``,
 ``ResolvedAccount``, the pending-link types) and the free-text matching
-helpers (``is_a_name``, ``matchable_account_name``), which depend on ``services.ledger_overlap`` (a
+helper (``is_a_name``), which depend on ``services.ledger_overlap`` (a
 DB-touching module) or exist only to serve ``AccountResolver``'s own
 service-layer contract.
 """
@@ -47,32 +47,6 @@ def is_a_name(display_name: str | None) -> TypeGuard[str]:
     happens to be vague is still the user's name for the account.
     """
     return bool(display_name) and display_name != UNNAMED_ACCOUNT_LABEL
-
-
-def matchable_account_name(display_name: str | None) -> str:
-    """The name a reference may match an account by, or ``""`` when it has none.
-
-    Four candidate builders project accounts into the shared
-    ``resolve_entity_reference`` contract, which matches a reference against a
-    candidate's name. An account MoneyBin could not name has no name to offer,
-    and both spellings of that state -- the sentinel and empty -- compare equal
-    to themselves across unrelated accounts, so neither may sit in the slot.
-
-    **Never substitute the ``account_id``.** It is the obvious filler and it is
-    wrong twice over. ``EntityCandidate`` matches ids off ``entity_id``, so the
-    name slot buys no id resolution; and in a profile not refreshed since
-    staging began requiring a link, an unlinked account still carries its
-    source-native key as its ``account_id`` -- on OFX a real ``<ACCTID>``. ``AccountNotFoundError`` renders every candidate name into a
-    message that ``handle_cli_errors`` logs, whose safety rests on that message
-    being a fixed MoneyBin string, so an id here becomes an account number in
-    ``cli_YYYY-MM-DD.log``. Dropping the id from the dim's terminal name is the
-    whole point of the change this helper serves; putting it back one layer
-    down would undo it.
-
-    The candidate itself stays: ``entity_id`` still carries the id, so such an
-    account remains addressable exactly as before.
-    """
-    return display_name if is_a_name(display_name) else ""
 
 
 class AccountCandidateDict(TypedDict):

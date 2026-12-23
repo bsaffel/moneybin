@@ -1592,7 +1592,7 @@ def test_distinct_full_pdf_account_numbers_with_same_last_four_do_not_collide(
 def test_account_id_override_pins_identity_through_the_resolver(
     db: Database, tmp_path: Path
 ) -> None:
-    """`--account-id` must bind explicitly rather than mint from the statement.
+    """`--account` must bind explicitly rather than mint from the statement.
 
     This branch skips mask derivation entirely (`masked_acct = None`), so it
     reaches the resolver with `last_four=None` and an explicit binding. It
@@ -1652,7 +1652,7 @@ def test_a_pdf_pin_naming_no_account_loads_nothing(
         ),
         pytest.raises(ValueError, match="never creates one"),
     ):
-        svc.import_file(pdf, refresh=False, account_id="999900001111")
+        svc.import_file(pdf, refresh=False, account="999900001111")
 
     assert _count(db, "SELECT COUNT(*) FROM app.account_links") == 0
     assert _count(db, "SELECT COUNT(*) FROM app.import_log") == 0
@@ -2962,7 +2962,7 @@ def test_pinning_an_anchorless_pdf_teaches_exact_document_identity(
             refresh=False,
             confirm=True,
             actor_kind="human",
-            account_id="acct_existing01",
+            account="acct_existing01",
         )
 
     taught = db.execute(
@@ -3090,7 +3090,7 @@ def test_account_id_pin_keeps_the_statements_own_key(
     db: Database,
     tmp_path: Path,
 ) -> None:
-    """Pinning with --account-id says which account, not what the document is called.
+    """Pinning with --account says which account, not what the document is called.
 
     The pin belongs in ``explicit_account_id`` alone. ``source_account_key``
     stays the document's own opaque key, so one accepted link points that key at
@@ -3197,7 +3197,7 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
             refresh=False,
             confirm=True,
             actor_kind="human",
-            account_id="acct_pinned01",
+            account="acct_pinned01",
         )
 
     # Refused before load: no second copy of the statement, under either account.
@@ -3413,7 +3413,7 @@ def test_account_id_pin_refuses_a_bound_document_even_when_the_target_has_a_key(
             refresh=False,
             confirm=True,
             actor_kind="human",
-            account_id="acct_pinned01",
+            account="acct_pinned01",
         )
 
     assert _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions") == rows_before
@@ -3497,7 +3497,7 @@ def test_a_pinned_import_still_records_the_documents_own_digest(
     The raw row carries the reused key so the statement dedups, but the document
     digest is the only thing that identifies this file when it arrives WITHOUT a
     pin — dropped into an inbox drain, or re-imported by an agent that does not
-    know to re-supply ``--account-id``. Without the digest on record that import
+    know to re-supply ``--account``. Without the digest on record that import
     finds no link, so it stops to ask or mints a second account for a statement
     already filed. So the pin teaches the digest alongside the key it borrowed.
     """

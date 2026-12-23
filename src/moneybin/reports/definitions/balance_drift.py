@@ -282,13 +282,14 @@ def balance_drift(
     if account:
         sql += " AND account_id = ?"
         # Bind the filter to the resolved account_id (free-text → id at the
-        # boundary; raises on ambiguity) per the identifiers rule.
+        # boundary) per the identifiers rule. The view leaves archived accounts
+        # out, so naming one is refused rather than answered with no rows.
         #
         # R9's worked example: the *parameter* is declared
         # ACCOUNT_IDENTIFIER — free text a user typed — while the *binding* is a
         # minted opaque surrogate, RECORD_ID. Neither class describes the other's
         # value, so the class travels with the binding.
-        resolved = AccountService(db).resolve_strict(account)
+        resolved = AccountService(db).resolve_account(account, allow_archived=False)
         params.append(Binding(resolved, DataClass.RECORD_ID))
         account_ids = (resolved,)
     if status != "all":

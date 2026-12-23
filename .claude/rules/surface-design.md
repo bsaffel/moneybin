@@ -51,7 +51,7 @@ Two sub-forms determined by the cardinality of the call's input.
   static risk and confirms only the destructive validated branch. Use a paired
   `_delete` when those contracts materially differ.
 - **Examples:**
-  - `accounts_set(account_id=..., ...)` — partial update of one account's settings.
+  - `accounts_set(account=..., ...)` — partial update of one account's settings.
   - `investments_securities_set(security_id=..., ...)` — create or update one
     securities-catalog entry.
 
@@ -240,7 +240,8 @@ Coarse operations make reference handling more important. Resolve entity
 references through one shared service contract: explicit stable ID, then exact
 alias/name, then unambiguous normalized match. Otherwise return structured
 `not_found` or `ambiguous` data with candidate IDs. Never silently choose the
-first fuzzy match for a write.
+first fuzzy match for a write. Accounts are stricter: names are unique, so
+`AccountService.resolve_account` takes an id, name or handle and never guesses.
 
 ## Audience layering
 

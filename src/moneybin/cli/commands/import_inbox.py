@@ -181,7 +181,7 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
                         ("Account ID", str(account.get("account_id", "-"))),
                         (
                             "Recovery",
-                            "Rename with moneybin accounts set <account_id> "
+                            "Rename with moneybin accounts set <account> "
                             "--display-name <name>; inspect identity merges with "
                             "moneybin accounts links run.",
                         ),
@@ -219,7 +219,7 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
                     [
                         (
                             "Binding",
-                            "@N is the proposal ref below; =account_id adopts an "
+                            "@N is the proposal ref below; =<account> adopts an "
                             f"existing account, =new mints one{subfolder_hint}.",
                         ),
                     ],
@@ -230,7 +230,7 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
                 parts,
                 recovery_commands,
                 path=moved_to,
-                arguments="--accept --account-binding @N=<account_id|new>",
+                arguments="--accept --account-binding @N=<account|new>",
             )
             raw_props: Any = item.get("account_proposals")
             proposals: list[Any] = raw_props if isinstance(raw_props, list) else []

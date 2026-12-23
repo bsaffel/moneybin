@@ -411,8 +411,8 @@ reach the standard registry through these coarse operations and selectors:
 
 | CLI outcome | Standard MCP contract |
 |---|---|
-| Account list/detail/summary/resolution | `accounts(view=..., reference=..., query=...)` |
-| Latest balances/history/assertions/reconciliation | `accounts_balances(view=..., reference=...)` |
+| Account list/detail/summary/resolution | `accounts(view=..., account=..., query=...)` |
+| Latest balances/history/assertions/reconciliation | `accounts_balances(view=..., account=...)` |
 | Named analytical output | `reports(report_id=..., parameters=...)` |
 | Investment events/holdings/lots/gains/securities | `investments(view=..., ...)` |
 | Notes, tags, splits, and tag rename | `transactions_annotate(requests=[...])` |

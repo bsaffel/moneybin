@@ -56,7 +56,7 @@ def test_reviewed_worksheet_roundtrip_applies_exact_data(
         source_bytes=source,
         sheet=None if legacy else "Selected worksheet",
         confirm=True,
-        account_name="test",
+        new_account="test",
         account_bindings={"test": "new"},
     )
     assert prepared.confirmation is None
@@ -72,7 +72,7 @@ def test_reviewed_worksheet_roundtrip_applies_exact_data(
         path,
         source_bytes=source,
         reviewed_plan=plan,
-        account_name="test",
+        new_account="test",
         account_bindings={"test": "new"},
         refresh=False,
         save_format=False,
@@ -710,7 +710,7 @@ def test_bare_tabular_source_account_states_no_label(
 def test_pinned_csv_import_keeps_the_files_own_key_on_the_raw_row(
     db: Database,
 ) -> None:
-    """``--account-id`` states which account a file belongs to, not what it is called.
+    """``--account`` states which account a file belongs to, not what it is called.
 
     ``raw.tabular_accounts.account_id`` is contract-defined as the source's own
     key — the ``source_native`` ref ``prep.stg_tabular__accounts`` joins on.
@@ -810,7 +810,7 @@ class TestTabularConfirmationFlow:
         wb.save(xlsx)
 
         with pytest.raises(ImportConfirmationRequiredError) as exc_info:
-            ImportService(db).import_file(xlsx, account_name="test", refresh=False)
+            ImportService(db).import_file(xlsx, new_account="test", refresh=False)
 
         samples = exc_info.value.outcome.samples
         assert samples["memo"] == ["2026-01-15 00:00:00", "2026-01-16 00:00:00"]
@@ -829,7 +829,7 @@ class TestTabularConfirmationFlow:
         ):
             with pytest.raises(ImportConfirmationRequiredError) as exc_info:
                 ImportService(db).import_file(
-                    _STANDARD_CSV, account_name="test", refresh=False
+                    _STANDARD_CSV, new_account="test", refresh=False
                 )
         assert exc_info.value.outcome.channel == "tabular"
         assert exc_info.value.outcome.confidence.tier == "low"
@@ -848,7 +848,7 @@ class TestTabularConfirmationFlow:
         ):
             with pytest.raises(ImportConfirmationRequiredError) as exc_info:
                 ImportService(db).import_file(
-                    _STANDARD_CSV, account_name="test", refresh=False
+                    _STANDARD_CSV, new_account="test", refresh=False
                 )
         assert exc_info.value.outcome.confidence.tier == "medium"
 
@@ -866,7 +866,7 @@ class TestTabularConfirmationFlow:
         ):
             with pytest.raises(ImportConfirmationRequiredError):
                 ImportService(db).import_file(
-                    _STANDARD_CSV, account_name="test", refresh=False
+                    _STANDARD_CSV, new_account="test", refresh=False
                 )
 
     def test_agent_actor_kind_no_self_accept_when_gate_closed(
@@ -886,7 +886,7 @@ class TestTabularConfirmationFlow:
             with pytest.raises(ImportConfirmationRequiredError):
                 ImportService(db).import_file(
                     _STANDARD_CSV,
-                    account_name="test",
+                    new_account="test",
                     refresh=False,
                     actor_kind="agent",
                 )
@@ -923,7 +923,7 @@ class TestTabularConfirmationFlow:
         ):
             result = ImportService(db).import_file(
                 _STANDARD_CSV,
-                account_name="test",
+                new_account="test",
                 account_bindings=_BIND_TEST_ACCOUNT,
                 refresh=False,
                 actor_kind="agent",
@@ -941,7 +941,7 @@ class TestTabularConfirmationFlow:
         ):
             result = ImportService(db).import_file(
                 _STANDARD_CSV,
-                account_name="test",
+                new_account="test",
                 account_bindings=_BIND_TEST_ACCOUNT,
                 refresh=False,
                 confirm=True,
@@ -975,7 +975,7 @@ class TestTabularConfirmationFlow:
             with pytest.raises(ImportConfirmationRequiredError) as exc_info:
                 ImportService(db).import_file(
                     _STANDARD_CSV,
-                    account_name="test",
+                    new_account="test",
                     refresh=False,
                     confirm=True,
                 )
@@ -1014,7 +1014,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             xlsx,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             save_format=False,
@@ -1080,7 +1080,7 @@ class TestTabularConfirmationFlow:
         with pytest.raises(ImportConfirmationRequiredError) as exc_info:
             ImportService(db).import_file(
                 csv,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=False,
                 save_format=False,
@@ -1092,7 +1092,7 @@ class TestTabularConfirmationFlow:
         # regression an earlier round's coordinator flagged.
         result = ImportService(db).import_file(
             csv,
-            account_name="test2",
+            new_account="test2",
             refresh=False,
             confirm=True,
             save_format=False,
@@ -1149,7 +1149,7 @@ class TestTabularConfirmationFlow:
         with pytest.raises(ImportConfirmationRequiredError) as exc_info:
             ImportService(db).import_file(
                 csv,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=False,
                 format_name="ambiguous_fixture",
@@ -1174,7 +1174,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             csv,
-            account_name="test2",
+            new_account="test2",
             refresh=False,
             confirm=True,
             format_name="ambiguous_fixture",
@@ -1240,7 +1240,7 @@ class TestTabularConfirmationFlow:
             result = ImportService(db).import_file(
                 csv_file,
                 reviewed_plan=reviewed_plan,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 # confirm defaults to False -- the plan alone must ratify.
                 save_format=False,
@@ -1306,7 +1306,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             csv,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             format_name="summary_fixture",
@@ -1371,7 +1371,7 @@ class TestTabularConfirmationFlow:
         with pytest.raises(ImportConfirmationRequiredError) as exc_info:
             ImportService(db).import_file(
                 csv,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=False,
                 overrides={"description": "Description"},
@@ -1383,7 +1383,7 @@ class TestTabularConfirmationFlow:
         # confirm=True still ratifies, unaffected by this fix.
         result = ImportService(db).import_file(
             csv,
-            account_name="test2",
+            new_account="test2",
             refresh=False,
             confirm=True,
             format_name="ambiguous_fixture",
@@ -1421,7 +1421,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             csv,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             save_format=False,
@@ -1464,7 +1464,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             xlsx,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             save_format=False,
@@ -1529,7 +1529,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             xlsx,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             format_name="native_date_fixture",
@@ -1613,7 +1613,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             xlsx,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             format_name="two_native_dates_fixture",
@@ -1669,7 +1669,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             xlsx,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             overrides={"transaction_date": "Date"},
@@ -1717,7 +1717,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             xlsx,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             overrides={"post_date": "Posted"},
@@ -1759,7 +1759,7 @@ class TestTabularConfirmationFlow:
         wb.save(xlsx)
 
         result = ImportService(db).import_file(
-            xlsx, account_name="test", refresh=False, confirm=True, save_format=False
+            xlsx, new_account="test", refresh=False, confirm=True, save_format=False
         )
 
         assert result.rows_loaded == 2
@@ -1799,7 +1799,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             xlsx,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             save_format=False,
@@ -1850,7 +1850,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             xlsx,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             save_format=False,
@@ -1886,7 +1886,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             xlsx,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             save_format=False,
@@ -1946,7 +1946,7 @@ class TestTabularConfirmationFlow:
         # purely by the implicit header-signature match in Stage 3.
         result = ImportService(db).import_file(
             xlsx,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             save_format=False,
@@ -2009,7 +2009,7 @@ class TestTabularConfirmationFlow:
         # like every built-in format's %m/%d/%Y-shaped date_format would be.
         result = ImportService(db).import_file(
             xlsx,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             save_format=False,
@@ -2072,7 +2072,7 @@ class TestTabularConfirmationFlow:
         with pytest.raises(ImportConfirmationRequiredError) as exc_info:
             ImportService(db).import_file(
                 csv,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=True,
                 format_name="skiprows_fixture",
@@ -2142,7 +2142,7 @@ class TestTabularConfirmationFlow:
         with pytest.raises(ImportConfirmationRequiredError):
             ImportService(db).import_file(
                 csv,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=True,
                 format_name="skiprows_metrics",
@@ -2196,7 +2196,7 @@ class TestTabularConfirmationFlow:
         with pytest.raises(ImportConfirmationRequiredError) as exc_info:
             service.import_file(
                 csv,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=True,
                 format_name="stale_skip_convergence",
@@ -2206,7 +2206,7 @@ class TestTabularConfirmationFlow:
 
         result = service.import_file(
             csv,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             save_format=False,
@@ -2216,7 +2216,7 @@ class TestTabularConfirmationFlow:
         with pytest.raises(ImportConfirmationRequiredError) as exc_info:
             service.import_file(
                 csv,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=True,
                 format_name="stale_skip_convergence",
@@ -2243,7 +2243,7 @@ class TestTabularConfirmationFlow:
         with pytest.raises(ImportConfirmationRequiredError):
             service.import_file(
                 csv,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=True,
                 format_name="stale_skip_delete",
@@ -2256,7 +2256,7 @@ class TestTabularConfirmationFlow:
         with pytest.raises(ValueError, match="Unknown format 'stale_skip_delete'"):
             service.import_file(
                 csv,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=True,
                 format_name="stale_skip_delete",
@@ -2265,7 +2265,7 @@ class TestTabularConfirmationFlow:
 
         result = service.import_file(
             csv,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             save_format=False,
@@ -2336,7 +2336,7 @@ class TestTabularConfirmationFlow:
         with pytest.raises(ImportConfirmationRequiredError) as exc_info:
             ImportService(db).import_file(
                 xlsx,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=True,
                 format_name="stale_skip_sheet",
@@ -2406,7 +2406,7 @@ class TestTabularConfirmationFlow:
         with pytest.raises(ImportConfirmationRequiredError) as exc_info:
             ImportService(db).import_file(
                 csv,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=True,
                 format_name="stale_skip_number_format",
@@ -2449,7 +2449,7 @@ class TestTabularConfirmationFlow:
             with pytest.raises(ImportConfirmationRequiredError):
                 ImportService(db).import_file(
                     _STANDARD_CSV,
-                    account_name="test",
+                    new_account="test",
                     refresh=False,
                     overrides={"description": "Description"},
                 )
@@ -2481,7 +2481,7 @@ class TestTabularConfirmationFlow:
         ):
             result = ImportService(db).import_file(
                 csv,
-                account_name="test",
+                new_account="test",
                 account_bindings=_BIND_TEST_ACCOUNT,
                 refresh=False,
                 confirm=True,
@@ -2525,7 +2525,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             xlsx,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             save_format=False,
@@ -2564,7 +2564,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             xlsx,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             save_format=False,
@@ -2596,7 +2596,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             csv,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             save_format=False,
@@ -2631,7 +2631,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             xlsx,
-            account_name="test",
+            new_account="test",
             refresh=False,
             confirm=True,
             save_format=False,
@@ -2668,7 +2668,7 @@ class TestTabularConfirmationFlow:
         ):
             result = ImportService(db).import_file(
                 csv,
-                account_name="test",
+                new_account="test",
                 account_bindings=_BIND_TEST_ACCOUNT,
                 refresh=False,
                 confirm=True,
@@ -2716,7 +2716,7 @@ class TestTabularConfirmationFlow:
             # CLI shape: no observations buffer, so counters apply immediately.
             ImportService(db).import_file(
                 csv,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=True,
                 date_format="%d/%m/%Y",
@@ -2783,7 +2783,7 @@ class TestTabularConfirmationFlow:
             # immediately and a rollback cannot undo a premature increment.
             ImportService(db).import_file(
                 csv,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=False,
                 overrides={"description": "Description"},
@@ -2832,7 +2832,7 @@ class TestTabularConfirmationFlow:
             with pytest.raises(UserError) as exc_info:
                 ImportService(db).import_file(
                     csv,
-                    account_name="test",
+                    new_account="test",
                     refresh=False,
                     confirm=True,
                     date_format="%d/%m/%Y",
@@ -2859,7 +2859,7 @@ class TestTabularConfirmationFlow:
         with pytest.raises(UserError) as exc_info:
             ImportService(db).import_file(
                 _TILLER_CSV,  # Date column is %m/%d/%Y; %Y%m%d reads none of it
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=True,
                 date_format="%Y%m%d",
@@ -2892,7 +2892,7 @@ class TestTabularConfirmationFlow:
 
         result = ImportService(db).import_file(
             csv,
-            account_name="test",
+            new_account="test",
             account_bindings=_BIND_TEST_ACCOUNT,
             refresh=False,
             confirm=True,
@@ -2937,7 +2937,7 @@ class TestTabularConfirmationFlow:
         ):
             ImportService(db).import_file(
                 _STANDARD_CSV,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=True,
                 emit_metrics=False,
@@ -2966,7 +2966,7 @@ class TestTabularConfirmationFlow:
         ):
             result = ImportService(db).import_file(
                 _STANDARD_CSV,
-                account_name="test",
+                new_account="test",
                 account_bindings=_BIND_TEST_ACCOUNT,
                 refresh=False,
                 overrides={"description": "Description"},
@@ -3008,7 +3008,7 @@ class TestTabularConfirmationFlow:
         ):
             result = ImportService(db).import_file(
                 _CITI_CSV,
-                account_name="test",
+                new_account="test",
                 account_bindings=_BIND_TEST_ACCOUNT,
                 refresh=False,
                 confirm=True,
@@ -3040,7 +3040,7 @@ class TestTabularConfirmationFlow:
         ):
             result = ImportService(db).import_file(
                 _STANDARD_CSV,
-                account_name="test",
+                new_account="test",
                 account_bindings=_BIND_TEST_ACCOUNT,
                 refresh=False,
                 confirm=True,
@@ -3077,7 +3077,7 @@ class TestTabularConfirmationFlow:
         ):
             ImportService(db).import_file(
                 _STANDARD_CSV,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=True,
                 actor_kind="agent",
@@ -3119,7 +3119,7 @@ class TestTabularConfirmationFlow:
         ):
             ImportService(db).import_file(
                 _STANDARD_CSV,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=True,
             )
@@ -3147,17 +3147,17 @@ class TestTabularConfirmationFlow:
             return_value=inverted,
         ):
             with pytest.raises(ImportConfirmationRequiredError) as mapping:
-                service.import_file(_STANDARD_CSV, account_name="test", refresh=False)
+                service.import_file(_STANDARD_CSV, new_account="test", refresh=False)
             with pytest.raises(ImportConfirmationRequiredError) as sign:
                 service.import_file(
                     _STANDARD_CSV,
-                    account_name="test",
+                    new_account="test",
                     refresh=False,
                     confirm=True,
                 )
             result = service.import_file(
                 _STANDARD_CSV,
-                account_name="test",
+                new_account="test",
                 account_bindings=_BIND_TEST_ACCOUNT,
                 refresh=False,
                 confirm=True,
@@ -3186,7 +3186,7 @@ class TestTabularConfirmationFlow:
         ):
             result = ImportService(db).import_file(
                 _STANDARD_CSV,
-                account_name="test",
+                new_account="test",
                 account_bindings=_BIND_TEST_ACCOUNT,
                 refresh=False,
                 confirm=True,
@@ -3224,7 +3224,7 @@ class TestTabularConfirmationFlow:
         ):
             ImportService(db).import_file(
                 _STANDARD_CSV,
-                account_name="test",
+                new_account="test",
                 refresh=False,
                 confirm=True,
                 emit_metrics=False,
@@ -3255,7 +3255,7 @@ class TestTabularConfirmationFlow:
         ):
             result = ImportService(db).import_file(
                 _STANDARD_CSV,
-                account_name="test",
+                new_account="test",
                 account_bindings=_BIND_TEST_ACCOUNT,
                 refresh=False,
                 confirm=True,
@@ -3291,7 +3291,7 @@ class TestTabularConfirmationFlow:
         ):
             ImportService(db).import_file(
                 csv_file,
-                account_id="acct-single",
+                account="acct-single",
                 refresh=False,
                 confirm=True,
                 sign="split_debit_credit",
@@ -3337,7 +3337,7 @@ class TestTabularConfirmationFlow:
         ):
             ImportService(db).import_file(
                 csv_file,
-                account_id="acct-split",
+                account="acct-split",
                 refresh=False,
                 confirm=True,
                 sign=sign,
@@ -3412,7 +3412,7 @@ class TestTabularConfirmationFlow:
         ):
             result = ImportService(db).import_file(
                 csv_file,
-                account_name="Matching",
+                new_account="Matching",
                 refresh=False,
                 confirm=True,
                 sign=sign,
@@ -3446,7 +3446,7 @@ class TestTabularConfirmationFlow:
         ):
             first = service.import_file(
                 _STANDARD_CSV,
-                account_name="test",
+                new_account="test",
                 account_bindings=_BIND_TEST_ACCOUNT,
                 refresh=False,
                 confirm=True,
@@ -3455,7 +3455,7 @@ class TestTabularConfirmationFlow:
 
         replay = service.import_file(
             _STANDARD_CSV,
-            account_name="test",
+            new_account="test",
             refresh=False,
         )
 
@@ -3468,7 +3468,7 @@ def test_pinned_reimport_without_a_name_keeps_the_same_native_key(
 ) -> None:
     """A pinned account's native key must survive the export growing by a row.
 
-    ``--account-id`` and ``--account-name`` are independent flags, so a pin with
+    ``--account`` and ``--new-account`` are independent flags, so a pin with
     no name is a documented invocation. Deriving that import's native key from
     the file's bytes rotates it every time a recurring export grows, and
     ``account_id`` is folded into ``transaction_id``, so every already-imported
@@ -3606,7 +3606,7 @@ def test_pinned_native_key_refuses_when_the_account_has_several_keys(
     """
     _pin_link(db, link_id="lnk_a", account_id="acct_x", ref_value="statement-aaa")
     _pin_link(db, link_id="lnk_b", account_id="acct_x", ref_value="statement-bbb")
-    with pytest.raises(ValueError, match="--account-name"):
+    with pytest.raises(ValueError, match="--new-account"):
         _pinned_key(db, tmp_path, "acct_x")
 
 
@@ -3733,7 +3733,7 @@ def _pinned_keys_for(db: Database, export: Path) -> list[str]:
 def test_supplying_account_name_later_does_not_re_key_a_pinned_import(
     db: Database, tmp_path: Path
 ) -> None:
-    """``--account-name`` labels the account; the pin already said which one.
+    """``--new-account`` labels the account; the pin already said which one.
 
     Letting the label pick the native key means adding or dropping the flag
     between two imports of one recurring export re-keys it — and on tabular the
@@ -3781,7 +3781,7 @@ def test_supplying_account_name_later_does_not_re_key_a_pinned_import(
     )
 
     assert _pinned_keys_for(db, export) == keys_first, (
-        f"adding --account-name re-keyed the pinned account: {keys_first} -> "
+        f"adding --new-account re-keyed the pinned account: {keys_first} -> "
         f"{_pinned_keys_for(db, export)}"
     )
     repeated = db.execute(
@@ -3799,7 +3799,7 @@ def test_two_accounts_pinned_from_one_file_still_get_their_own_keys(
 ) -> None:
     """The label still seeds the key when the account has nothing to reuse.
 
-    The guard on the test above: making a pin ignore ``--account-name`` outright
+    The guard on the test above: making a pin ignore ``--new-account`` outright
     would collapse two accounts exported to one file onto a single key — the
     file's own — and the second pin would then be refused as a contradiction.
     Both accounts are new here, so neither has a remembered key and each keeps
@@ -3886,7 +3886,7 @@ def test_a_third_pinned_reimport_of_a_growing_export_still_reuses_the_key(
 
     Teaching the file's own content key alongside a borrowed one hands the
     account a second accepted key on the second import — and the third then
-    sees two keys, no ``--account-name`` to choose between them, and refuses a
+    sees two keys, no ``--new-account`` to choose between them, and refuses a
     file that was never ambiguous. The refusal exists for a genuinely forked
     account (a merge), not for one this import path forked itself.
     """

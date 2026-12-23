@@ -166,8 +166,8 @@ def _parse_overrides(override: list[str] | None) -> dict[str, str] | None:
 
 
 def _parse_account_bindings(binding: list[str] | None) -> dict[str, str] | None:
-    """Parse --account-binding REF=ACCOUNT_ID|new values (REF is @0 or a source key)."""
-    return _parse_kv(binding, flag="--account-binding", fmt="REF=ACCOUNT_ID|new")
+    """Parse --account-binding REF=ACCOUNT|new values (REF is @0 or a source key)."""
+    return _parse_kv(binding, flag="--account-binding", fmt="REF=ACCOUNT|new")
 
 
 def _parse_account_metadata(
@@ -263,29 +263,32 @@ def import_files_command(
         "-F",
         help="Re-import a file already in the import log (creates a new batch).",
     ),
-    account_id: str | None = typer.Option(
+    account: str | None = typer.Option(
         None,
-        "--account-id",
+        "--account",
         "-a",
         help=(
-            "Id of an existing account (bypasses name matching); never creates one. "
+            "Existing account the file belongs to: name, handle or id. "
             "Single-file mode only. "
             "Not honored for OFX/QFX/QBO, which name their own accounts and can "
             "carry several — use --account-binding there; supplying it is "
             "refused rather than ignored."
         ),
     ),
-    account_name: str | None = typer.Option(
+    new_account: str | None = typer.Option(
         None,
-        "--account-name",
+        "--new-account",
         "-n",
-        help="Account name for single-account tabular files. Single-file mode only.",
+        help=(
+            "Name for a new account a single-account tabular file belongs to. "
+            "Single-file mode only."
+        ),
     ),
     account_binding: list[str] = typer.Option(
         None,
         "--account-binding",
         help=(
-            "Answer an account confirmation: REF=ACCOUNT_ID|new, repeatable. "
+            "Answer an account confirmation: REF=ACCOUNT|new, repeatable. "
             "REF is the proposal_ref the gate printed (@0 is the file's first "
             "source account) or that proposal's source_account_key. This is how "
             "OFX and PDF imports ratify an account identity; a tabular file "
@@ -408,14 +411,14 @@ def import_files_command(
     Per-file failures do not abort the batch. The refresh pipeline runs
     once at end of the batch by default; pass --no-refresh to defer.
 
-    Per-file overrides (--institution, --account-name, --format, --override,
+    Per-file overrides (--institution, --new-account, --format, --override,
     etc.) apply only when a single path is supplied. Pass one file per
     command when per-file overrides are required.
 
     Examples:
         moneybin import files ~/Downloads/WellsFargo_2025.qfx
         moneybin import files ~/Downloads/*.ofx
-        moneybin import files ~/Downloads/chase_activity.csv --account-name "Chase Checking"
+        moneybin import files ~/Downloads/chase_activity.csv --new-account "Chase Checking"
         moneybin import files statement.ofx --output json
     """
     from moneybin.cli.output import render_or_json
@@ -444,8 +447,8 @@ def import_files_command(
             v is not None
             for v in (
                 institution,
-                account_id,
-                account_name,
+                account,
+                new_account,
                 format_name,
                 sign,
                 date_format,
@@ -562,8 +565,8 @@ def import_files_command(
                             "institution": institution,
                             "force": force,
                             "interactive": interactive,
-                            "account_id": account_id,
-                            "account_name": account_name,
+                            "account": account,
+                            "new_account": new_account,
                             "format_name": format_name,
                             "overrides": overrides,
                             "sign": sign,
@@ -759,8 +762,8 @@ def import_files_command(
                         omitted_fields=frozenset(omit_field or []),
                         save_format=save_format,
                         institution=institution,
-                        account_id=account_id,
-                        account_name=account_name,
+                        account=account,
+                        new_account=new_account,
                         account_bindings=account_bindings,
                         proposed_sign=proposed_sign,
                         prior_sign=prior_sign,
@@ -782,7 +785,7 @@ def import_files_command(
                     # every binding re-sent together or the printed command
                     # drops the answer already given and never converges.
                     confirm_actions.append(
-                        f"Run `{_account_recovery_command(file_path_str, outcome, accept=confirm or overrides is None, mapping=overrides, omitted_fields=frozenset(omit_field or []), save_format=save_format, institution=institution, account_id=account_id, account_name=account_name, confirm_sign=confirm_sign, sign=sign, read_options=read_options)}` "
+                        f"Run `{_account_recovery_command(file_path_str, outcome, accept=confirm or overrides is None, mapping=overrides, omitted_fields=frozenset(omit_field or []), save_format=save_format, institution=institution, account=account, new_account=new_account, confirm_sign=confirm_sign, sign=sign, read_options=read_options)}` "
                         "to bind each proposed account (adopt an existing id, or "
                         "'new' to keep distinct)."
                     )
@@ -874,8 +877,8 @@ def import_files_command(
                 omitted_fields=frozenset(omit_field or []),
                 save_format=save_format,
                 institution=institution,
-                account_id=account_id,
-                account_name=account_name,
+                account=account,
+                new_account=new_account,
                 # Same reason the non-TTY branch above replays them: retries
                 # persist no partial state, so a command that omits the answers
                 # already given re-raises the gate they satisfied.
@@ -917,8 +920,8 @@ def import_files_command(
                             no_row_limit=no_row_limit,
                             no_size_limit=no_size_limit,
                             institution=institution,
-                            account_id=account_id,
-                            account_name=account_name,
+                            account=account,
+                            new_account=new_account,
                             account_binding=[
                                 f"{k}={v}" for k, v in (account_bindings or {}).items()
                             ],
@@ -1363,11 +1366,11 @@ def echo_accounts_created(accounts: Sequence[dict[str, str]]) -> None:
     typer.echo(
         # --display-name takes a value; ending the hint at the flag prints a
         # command that exits on a missing option value.
-        "   Rename with 'moneybin accounts set <account_id> --display-name <name>'; "
+        "   Rename with 'moneybin accounts set <account> --display-name <name>'; "
         "if it duplicates an account you already have, "
         "'moneybin accounts links run' proposes the merge — and if that "
         "proposes nothing, the pair shares no signal, so name it yourself with "
-        "'moneybin accounts links run <account_id> <candidate_account_id>'.",
+        "'moneybin accounts links run <account> <candidate_account>'.",
         err=True,
     )
 
@@ -1629,8 +1632,8 @@ def _tabular_recovery_args(
 def _import_files_account_args(
     *,
     institution: str | None,
-    account_id: str | None,
-    account_name: str | None,
+    account: str | None,
+    new_account: str | None,
     account_bindings: dict[str, str] | None,
     account_metadata: dict[str, dict[str, str]] | None,
 ) -> str:
@@ -1650,10 +1653,10 @@ def _import_files_account_args(
     parts: list[str] = []
     if institution is not None:
         parts.extend(("--institution", institution))
-    if account_id is not None:
-        parts.extend(("--account-id", account_id))
-    if account_name is not None:
-        parts.extend(("--account-name", account_name))
+    if account is not None:
+        parts.extend(("--account", account))
+    if new_account is not None:
+        parts.extend(("--new-account", new_account))
     # mapping=None: a mapping override is tabular-only, and this fragment serves
     # the channels that have none. The binding/metadata serialization is shared.
     # Ref-keyed answers only. The account-gate recoveries re-key to @N off the
@@ -1720,8 +1723,8 @@ def _import_confirm_command(
     mapping: dict[str, str] | None,
     save_format: bool,
     institution: str | None,
-    account_id: str | None,
-    account_name: str | None,
+    account: str | None,
+    new_account: str | None,
     account_bindings: dict[str, str] | None,
     account_metadata: dict[str, dict[str, str]] | None,
     bridge_response: Path | None = None,
@@ -1764,10 +1767,10 @@ def _import_confirm_command(
     parts.extend((read_options or TabularReadOptions()).cli_args())
     if institution is not None:
         parts.extend(("--institution", institution))
-    if account_id is not None:
-        parts.extend(("--account-id", account_id))
-    if account_name is not None:
-        parts.extend(("--account-name", account_name))
+    if account is not None:
+        parts.extend(("--account", account))
+    if new_account is not None:
+        parts.extend(("--new-account", new_account))
     parts.extend(
         _tabular_recovery_args(
             mapping=mapping,
@@ -1789,8 +1792,8 @@ def _account_recovery_command(
     mapping: dict[str, str] | None = None,
     save_format: bool = True,
     institution: str | None = None,
-    account_id: str | None = None,
-    account_name: str | None = None,
+    account: str | None = None,
+    new_account: str | None = None,
     account_metadata: dict[str, dict[str, str]] | None = None,
     confirm_sign: bool = False,
     sign: SignConventionType | None = None,
@@ -1830,9 +1833,9 @@ def _account_recovery_command(
     # raises upstream, so every answer they sent is represented there.
     bindings = dict(outcome.ratified_bindings)
     for proposal in outcome.account_proposals:
-        bindings.setdefault(str(proposal["proposal_ref"]), "<account_id|new>")
+        bindings.setdefault(str(proposal["proposal_ref"]), "<account|new>")
     if not bindings:
-        bindings["<proposal_ref>"] = "<account_id|new>"
+        bindings["<proposal_ref>"] = "<account|new>"
 
     return _import_confirm_command(
         file_path_str,
@@ -1848,8 +1851,8 @@ def _account_recovery_command(
         omitted_fields=omitted_fields,
         save_format=save_format,
         institution=institution,
-        account_id=account_id,
-        account_name=account_name,
+        account=account,
+        new_account=new_account,
         account_bindings=bindings,
         account_metadata=account_metadata,
         bridge_response=bridge_response,
@@ -1865,8 +1868,8 @@ def _sign_recovery_commands(
     mapping: dict[str, str] | None = None,
     save_format: bool = True,
     institution: str | None = None,
-    account_id: str | None = None,
-    account_name: str | None = None,
+    account: str | None = None,
+    new_account: str | None = None,
     account_bindings: dict[str, str] | None = None,
     account_metadata: dict[str, dict[str, str]] | None = None,
     proposed_sign: str | None = None,
@@ -1901,8 +1904,8 @@ def _sign_recovery_commands(
             omitted_fields=omitted_fields,
             save_format=save_format,
             institution=institution,
-            account_id=account_id,
-            account_name=account_name,
+            account=account,
+            new_account=new_account,
             account_bindings=account_bindings,
             account_metadata=account_metadata,
             read_options=read_options,
@@ -1916,8 +1919,8 @@ def _sign_recovery_commands(
             omitted_fields=omitted_fields,
             save_format=save_format,
             institution=institution,
-            account_id=account_id,
-            account_name=account_name,
+            account=account,
+            new_account=new_account,
             account_bindings=account_bindings,
             account_metadata=account_metadata,
             read_options=read_options,
@@ -1935,13 +1938,13 @@ def _sign_recovery_commands(
     # The account-identity options ride along on every one of these, exactly as
     # the tabular branch above threads them through _import_confirm_command. On
     # PDF the sign gate raises BEFORE the account gate, so this is the command a
-    # caller who already passed --account-id gets handed; without the pin, the
+    # caller who already passed --account gets handed; without the pin, the
     # command MoneyBin prints re-imports under auto-matching and binds something
     # the caller never chose.
     acct = _import_files_account_args(
         institution=institution,
-        account_id=account_id,
-        account_name=account_name,
+        account=account,
+        new_account=new_account,
         account_bindings=account_bindings,
         account_metadata=account_metadata,
     )
@@ -2037,8 +2040,8 @@ def _render_sign_convention_prompt(
     mapping: dict[str, str] | None = None,
     save_format: bool = True,
     institution: str | None = None,
-    account_id: str | None = None,
-    account_name: str | None = None,
+    account: str | None = None,
+    new_account: str | None = None,
     account_bindings: dict[str, str] | None = None,
     account_metadata: dict[str, dict[str, str]] | None = None,
     read_options: TabularReadOptions | None = None,
@@ -2093,8 +2096,8 @@ def _render_sign_convention_prompt(
         omitted_fields=omitted_fields,
         save_format=save_format,
         institution=institution,
-        account_id=account_id,
-        account_name=account_name,
+        account=account,
+        new_account=new_account,
         account_bindings=account_bindings,
         account_metadata=account_metadata,
         proposed_sign=proposed.sign_convention,
@@ -2299,8 +2302,8 @@ def _render_confirmation_prompt(
     mapping: dict[str, str] | None = None,
     save_format: bool = True,
     institution: str | None = None,
-    account_id: str | None = None,
-    account_name: str | None = None,
+    account: str | None = None,
+    new_account: str | None = None,
     account_bindings: dict[str, str] | None = None,
     account_metadata: dict[str, dict[str, str]] | None = None,
     confirm_sign: bool = False,
@@ -2336,8 +2339,8 @@ def _render_confirmation_prompt(
             omitted_fields=omitted_fields,
             save_format=save_format,
             institution=institution,
-            account_id=account_id,
-            account_name=account_name,
+            account=account,
+            new_account=new_account,
             account_bindings=account_bindings,
             account_metadata=account_metadata,
             read_options=read_options,
@@ -2418,8 +2421,8 @@ def _render_confirmation_prompt(
                 omitted_fields=omitted_fields,
                 save_format=save_format,
                 institution=institution,
-                account_id=account_id,
-                account_name=account_name,
+                account=account,
+                new_account=new_account,
                 account_metadata=account_metadata,
                 confirm_sign=confirm_sign,
                 sign=sign,
@@ -2578,27 +2581,27 @@ def import_confirm_command(
             "matched format and filename."
         ),
     ),
-    account_id: str | None = typer.Option(
+    account: str | None = typer.Option(
         None,
-        "--account-id",
+        "--account",
         help=(
-            "Id of an existing account to file the transactions under. Not honored "
-            "for OFX/QFX/QBO, which name their own accounts and can carry "
+            "Existing account to file the transactions under: name, handle or "
+            "id. Not honored for OFX/QFX/QBO, which name their own accounts and can carry "
             "several — use --account-binding there; supplying it is refused "
             "rather than ignored."
         ),
     ),
-    account_name: str | None = typer.Option(
+    new_account: str | None = typer.Option(
         None,
-        "--account-name",
-        help="Account name to associate with imported transactions.",
+        "--new-account",
+        help="Name for a new account to file the transactions under.",
     ),
     account_binding: list[str] = typer.Option(
         None,
         "--account-binding",
         help=(
             "Ratify an account_confirmation (repeatable): "
-            "--account-binding REF=ACCOUNT_ID to adopt an existing account, or "
+            "--account-binding REF=ACCOUNT to adopt an existing account, or "
             "REF=new to mint a distinct new account. REF is the proposal_ref "
             "the gate printed (@0 is the file's first source account) or that "
             "proposal's source_account_key; both name the same account and "
@@ -2640,7 +2643,7 @@ def import_confirm_command(
         moneybin import confirm ~/Downloads/statement.csv --mapping description=Memo
         moneybin import confirm ~/Downloads/statement.csv --mapping date=Date --mapping amount=Amount
         moneybin import confirm ~/Downloads/statement.csv --accept --output json
-        moneybin import confirm ~/Downloads/statement.csv --accept --account-name "Chase Checking"
+        moneybin import confirm ~/Downloads/statement.csv --accept --new-account "Chase Checking"
         moneybin import confirm ~/Downloads/card.csv --accept --confirm-sign
         moneybin import confirm ~/Downloads/card.csv --accept --sign negative_is_expense
         moneybin import confirm ~/Downloads/card.pdf --bridge-response response.json --confirm
@@ -2665,8 +2668,8 @@ def import_confirm_command(
             no_row_limit=no_row_limit,
             no_size_limit=no_size_limit,
             institution=institution,
-            account_id=account_id,
-            account_name=account_name,
+            account=account,
+            new_account=new_account,
             account_binding=account_binding,
             account_meta=account_meta,
             save_format=save_format,
@@ -2694,8 +2697,8 @@ def _complete_import_confirmation(
     no_row_limit: bool,
     no_size_limit: bool,
     institution: str | None,
-    account_id: str | None,
-    account_name: str | None,
+    account: str | None,
+    new_account: str | None,
     account_binding: list[str],
     account_meta: list[str],
     save_format: bool,
@@ -2751,10 +2754,10 @@ def _complete_import_confirmation(
         # --institution joins the refusal rather than the forward list:
         # apply_pdf_bridge_response has no institution parameter (the recipe
         # carries the format), so accepting it would silently discard it.
-        if account_name or account_meta or institution:
+        if new_account or account_meta or institution:
             raise typer.BadParameter(
-                "--bridge-response supports --account-id and --account-binding "
-                "only; PDF rows do not use --account-name, --account-meta, or "
+                "--bridge-response supports --account and --account-binding "
+                "only; PDF rows do not use --new-account, --account-meta, or "
                 "--institution.",
                 param_hint="'--bridge-response'",
             )
@@ -2905,7 +2908,7 @@ def _complete_import_confirmation(
                     file_path,
                     bridge_response_data,
                     save_format=save_format,
-                    account_id=account_id,
+                    account=account,
                     account_bindings=bindings,
                     confirm=True,
                 )
@@ -2916,8 +2919,8 @@ def _complete_import_confirmation(
                     "confirm": accept,
                     "overrides": parsed_mapping,
                     "institution": institution,
-                    "account_id": account_id,
-                    "account_name": account_name,
+                    "account": account,
+                    "new_account": new_account,
                     "account_bindings": bindings,
                     "account_metadata": parsed_metadata,
                     "save_format": save_format,
@@ -2971,8 +2974,8 @@ def _complete_import_confirmation(
             preparation_options: dict[str, Any] = {
                 "overrides": parsed_mapping,
                 "format_name": format_name,
-                "account_id": account_id,
-                "account_name": account_name,
+                "account": account,
+                "new_account": new_account,
                 "account_bindings": parsed_bindings,
                 "account_metadata": parsed_metadata,
                 "sign": sign,
@@ -3013,8 +3016,8 @@ def _complete_import_confirmation(
                         mapping=parsed_mapping,
                         omitted_fields=omitted_fields,
                         save_format=save_format,
-                        account_id=account_id,
-                        account_name=account_name,
+                        account=account,
+                        new_account=new_account,
                         account_bindings=parsed_bindings,
                         read_options=read_options,
                     )
@@ -3042,8 +3045,8 @@ def _complete_import_confirmation(
                         mapping=parsed_mapping,
                         omitted_fields=omitted_fields,
                         save_format=save_format,
-                        account_id=account_id,
-                        account_name=account_name,
+                        account=account,
+                        new_account=new_account,
                         account_bindings=parsed_bindings,
                         read_options=read_options,
                     )
@@ -3127,8 +3130,8 @@ def _complete_import_confirmation(
                     omitted_fields=omitted_fields,
                     save_format=save_format,
                     institution=institution,
-                    account_id=account_id,
-                    account_name=account_name,
+                    account=account,
+                    new_account=new_account,
                     account_bindings=parsed_bindings,
                     account_metadata=parsed_metadata,
                     proposed_sign=proposed_sign,
@@ -3142,7 +3145,7 @@ def _complete_import_confirmation(
             # partial state, and add the missing binding. Generic alternate
             # mapping hints remain irrelevant here.
             confirm_actions.append(
-                f"Re-run `{_account_recovery_command(str(file_path), outcome, accept=accept, mapping=parsed_mapping, omitted_fields=omitted_fields, save_format=save_format, institution=institution, account_id=account_id, account_name=account_name, account_metadata=parsed_metadata, confirm_sign=confirm_sign, sign=sign, bridge_response=bridge_response, read_options=read_options)}` "
+                f"Re-run `{_account_recovery_command(str(file_path), outcome, accept=accept, mapping=parsed_mapping, omitted_fields=omitted_fields, save_format=save_format, institution=institution, account=account, new_account=new_account, account_metadata=parsed_metadata, confirm_sign=confirm_sign, sign=sign, bridge_response=bridge_response, read_options=read_options)}` "
                 "to bind each proposed account (adopt an existing id, or 'new' "
                 "to keep distinct)."
             )
@@ -3219,8 +3222,8 @@ def _complete_import_confirmation(
                 omitted_fields=omitted_fields,
                 save_format=save_format,
                 institution=institution,
-                account_id=account_id,
-                account_name=account_name,
+                account=account,
+                new_account=new_account,
                 account_bindings=parsed_bindings,
                 account_metadata=parsed_metadata,
                 confirm_sign=confirm_sign,
@@ -3249,8 +3252,8 @@ def _complete_import_confirmation(
                     omitted_fields=omitted_fields,
                     save_format=save_format,
                     institution=institution,
-                    account_id=account_id,
-                    account_name=account_name,
+                    account=account,
+                    new_account=new_account,
                     account_metadata=parsed_metadata,
                     confirm_sign=confirm_sign,
                     sign=sign,

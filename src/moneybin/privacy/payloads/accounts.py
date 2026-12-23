@@ -57,6 +57,8 @@ class AccountSummary:
 
     account_type_override: Annotated[str | None, DataClass.TXN_TYPE] = None
     source_account_type: Annotated[str | None, DataClass.TXN_TYPE] = None
+    handle: Annotated[str | None, DataClass.USER_NOTE] = None
+    """The name as typed on a command line, such as ``joint-checking``."""
 
 
 @row_set("rows")
@@ -90,6 +92,8 @@ class AccountDetail:
 
     account_type_override: Annotated[str | None, DataClass.TXN_TYPE] = None
     source_account_type: Annotated[str | None, DataClass.TXN_TYPE] = None
+    handle: Annotated[str | None, DataClass.USER_NOTE] = None
+    """The name as typed on a command line, such as ``joint-checking``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +117,8 @@ class AccountResolutionItem:
     account_subtype: Annotated[str | None, DataClass.TXN_TYPE]
     institution_name: Annotated[str | None, DataClass.INSTITUTION]
     confidence: Annotated[float, DataClass.AGGREGATE]
+    handle: Annotated[str | None, DataClass.USER_NOTE] = None
+    """The name as typed on a command line, such as ``joint-checking``."""
 
 
 @row_set("matches")
@@ -262,6 +268,8 @@ class AccountSettingsPayload:
     ``app.audit_log``. An inferred date a caller cannot read back is an
     inference nobody can check."""
     account_type: Annotated[str | None, DataClass.TXN_TYPE] = None
+    handle: Annotated[str | None, DataClass.USER_NOTE] = None
+    """The name as typed on a command line, such as ``joint-checking``."""
     warnings: Annotated[list[str], DataClass.DESCRIPTION] = field(default_factory=list)
 
 

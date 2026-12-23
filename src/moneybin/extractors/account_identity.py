@@ -14,7 +14,7 @@ slice 1, PR #585): an extractor may not import from ``services/``, so the
 value objects both layers need had to move to one either can reach. The
 resolver-verdict types that also lived in ``account_resolution_types.py``
 (``AccountCandidate``, ``AccountProposal``, ``ResolvedAccount``, the
-pending-link types, plus ``is_a_name`` / ``matchable_account_name``) stay there — they depend on
+pending-link types, plus ``is_a_name``) stay there — they depend on
 ``services.ledger_overlap`` (a DB-touching module) or exist only to serve
 ``AccountResolver``'s own service-layer contract, and no extractor needs them.
 """

@@ -535,14 +535,6 @@ def test_balance_drift_resolves_display_name(db: Database) -> None:
     assert {r["account_id"] for r in rows} == {"A2"}
 
 
-def test_balance_drift_ambiguous_account_raises(db: Database) -> None:
-    from moneybin.services.account_service import AmbiguousAccountError
-
-    _install_balance_drift(db)
-    with pytest.raises(AmbiguousAccountError):
-        balance_drift(db, account="Joint")
-
-
 def test_balance_drift_default_columns_keep_the_assertion_date() -> None:
     """One row per assertion, so the date is half the grain, not detail.
 

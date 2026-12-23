@@ -72,11 +72,11 @@ safety family without duplicating FastMCP's drifting JSON schema.
 | `profile` |  | Active profile metadata and managed settings | Read / at least low |
 | `profile_set` | `display_currency_targets`, `home_currency`, `reporting_timezone` | Set profile currency and reporting-calendar settings | Audited write / at least low |
 | `reports` | `display_currency`, `limit`, `parameters`, `report_id` | Catalog or execute a registered report | Read / dynamic / up to critical / report-derived |
-| `accounts` | `cursor`, `include_closed`, `limit`, `query`, `reference`, `view` | Account collection | Read / dynamic / up to critical / view-derived |
-| `accounts_set` | `account_id`, `account_subtype`, `account_type`, `clear_fields`, `confirmation_token`, `credit_limit`, `currency_code`, `default_cost_basis_method`, `display_name`, `holder_category`, `include_in_net_worth`, `investment_source_type`, `is_archived`, `last_four`, `official_name` | Account target state | Audited write / at least critical |
-| `accounts_balances` | `as_of`, `cursor`, `end`, `limit`, `reference`, `start`, `threshold`, `view` | Balance projection and reconciliation | Read / dynamic / up to high / balance-derived |
+| `accounts` | `account`, `cursor`, `include_closed`, `limit`, `query`, `view` | Account collection | Read / dynamic / up to critical / view-derived |
+| `accounts_set` | `account`, `account_subtype`, `account_type`, `clear_fields`, `confirmation_token`, `credit_limit`, `currency_code`, `default_cost_basis_method`, `display_name`, `holder_category`, `include_in_net_worth`, `investment_source_type`, `is_archived`, `last_four`, `official_name` | Account target state | Audited write / at least critical |
+| `accounts_balances` | `account`, `as_of`, `cursor`, `end`, `limit`, `start`, `threshold`, `view` | Balance projection and reconciliation | Read / dynamic / up to high / balance-derived |
 | `accounts_balance_assert` | `account`, `amount`, `as_of`, `confirmation_token`, `state` | Record a balance assertion | Audited write / at least medium |
-| `accounts_links_run` | `account_id`, `candidate_account_id` | Propose account merges — sweep, or one named pair | Audited write / at least low |
+| `accounts_links_run` | `account`, `candidate_account` | Propose account merges — sweep, or one named pair | Audited write / at least low |
 | `investments` | `account`, `cursor`, `end`, `limit`, `open_only`, `security`, `start`, `view` | Holdings and ledger projection | Read / dynamic / up to high / view-derived |
 | `investments_record` | `events` | Record an investment event | Audited write / at least low |
 | `investments_securities_set` | `coingecko_id`, `cost_basis_method`, `currency_code`, `cusip`, `exchange`, `figi`, `is_cash_equivalent`, `isin`, `name`, `security_id`, `security_type`, `ticker` | Securities-catalog target state | Audited write / at least low |
@@ -84,7 +84,7 @@ safety family without duplicating FastMCP's drifting JSON schema.
 | `transactions` | `account`, `category`, `cursor`, `end`, `limit`, `max_amount`, `merchant`, `min_amount`, `start`, `text` | Transaction projection | Read / at least high |
 | `transactions_create` | `transactions` | Create a manual transaction | Audited write / at least low |
 | `transactions_annotate` | `confirmation_token`, `requests` | Batch stable-ID note lifecycle, tag/split target states, and tag rename | Audited write / non-idempotent / dynamically destructive / at least low |
-| `transactions_categorize_assist` | `account_filter`, `date_range`, `limit` | Scrubbed categorization candidates | Read / scrubbed / at least medium |
+| `transactions_categorize_assist` | `accounts`, `date_range`, `limit` | Scrubbed categorization candidates | Read / scrubbed / at least medium |
 | `transactions_categorize_commit` | `items` | Commit reviewed categorizations | Confirmed write / at least low |
 | `transactions_categorize_run` | `methods`, `operation` | Run categorization engines | Audited workflow / at least low |
 | `transactions_categorize_rules` | `view` | Current categorization rules | Read / at least high |
@@ -96,7 +96,7 @@ safety family without duplicating FastMCP's drifting JSON schema.
 | `taxonomy_set` | `confirmation_token`, `items` | Taxonomy target state: `category`, `merchant`, and `source_category` items; a `source_category` item maps an imported term to a category (by id, or by name including one the same batch creates), ignores it, or removes its mapping, and its result reports `categorized` / `recategorized` | Audited write / at least low |
 | `import_files` | `account_bindings`, `confirmation_token`, `force`, `paths`, `refresh` | Import files | Audited workflow / at least critical / file-derived |
 | `import_preview` | `confirmation_token`, `file_path`, `mapping`, `omit_fields` | Stage and inspect an import proposal | Staged write (`readOnlyHint=false`, `idempotentHint=false`) / dynamic / up to critical / file-derived |
-| `import_confirm` | `account_bindings`, `account_id`, `account_metadata`, `account_name`, `bridge_response`, `confirmation_token`, `preview_id`, `save_format` | Ratify an import proposal | Confirmed write / dynamic / up to critical / preview-derived |
+| `import_confirm` | `account`, `account_bindings`, `account_metadata`, `bridge_response`, `confirmation_token`, `new_account`, `preview_id`, `save_format` | Ratify an import proposal | Confirmed write / dynamic / up to critical / preview-derived |
 | `import_status` | `cursor`, `import_id`, `limit`, `sections` | Import lifecycle status | Read / dynamic / up to medium / import-derived |
 | `import_revert` | `confirmation_token`, `format_name`, `import_id`, `operation` | Revert an import batch or delete a saved format | Confirmed destructive / at least low — rollback is permanent with no undo; format deletion is audited and `system_audit_undo`-recoverable |
 | `import_inbox_sync` | `refresh` | Drain the import inbox | Audited workflow / at least critical |
@@ -106,7 +106,7 @@ safety family without duplicating FastMCP's drifting JSON schema.
 | `sync_pull` | `connection_id`, `force`, `history_start`, `institution`, `job_id`, `local_only`, `provider`, `refresh` | Pull linked-provider data | External mutation / at least medium |
 | `sync_disconnect` | `confirmation_token`, `connection_id`, `institution`, `mode`, `provider_item_id`, `state` | Disconnect provider or credentials; `state="absent"` also purges a Plaid item's local rows | Institution disconnect is a confirmed destructive write; logout is recoverable / at least medium |
 | `gsheet` | `connection_id`, `view` | Google Sheets connections | Read / dynamic / up to medium / connection-derived |
-| `gsheet_connect` | `accept_seed_fallback`, `account_id`, `account_name`, `adapter`, `alias`, `column_mapping`, `confirm_mapping`, `connection_id`, `force_reauth`, `no_initial_pull`, `url` | Bind user-controlled storage | Credential flow / dynamic / up to medium / connection-derived |
+| `gsheet_connect` | `accept_seed_fallback`, `account`, `adapter`, `alias`, `column_mapping`, `confirm_mapping`, `connection_id`, `force_reauth`, `new_account`, `no_initial_pull`, `url` | Bind user-controlled storage | Credential flow / dynamic / up to medium / connection-derived |
 | `gsheet_pull` | `connection_id` | Pull sheet data | External mutation / at least medium |
 | `gsheet_disconnect` | `confirmation_token`, `connection_id`, `state` | Disconnect or purge a sheet binding | Destructive write / dynamic / up to medium / connection-derived |
 | `privacy` | `cursor`, `limit`, `view` | Privacy and consent projection | Read / dynamic / up to low / privacy-derived |

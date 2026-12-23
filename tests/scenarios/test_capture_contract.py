@@ -74,7 +74,7 @@ def _import_csv_number_col(svc: ImportService) -> None:
 
 
 def _import_explicit_id_digits(svc: ImportService) -> None:
-    """A --account-id whose value ends in 4 digits must NOT fabricate a bank last4.
+    """A --account whose value ends in 4 digits must NOT fabricate a bank last4.
 
     The canonical id ("acct-1234") is opaque, not an account label; parsing its
     trailing digits as a mask would write a fake "****1234" to dim_accounts.
@@ -93,7 +93,7 @@ def _import_explicit_id_digits(svc: ImportService) -> None:
     )
     svc.import_file(
         _CAPTURE / "transactions.csv",
-        account_id="acct-1234",
+        account="acct-1234",
         confirm=True,
         actor_kind="human",
         refresh=False,

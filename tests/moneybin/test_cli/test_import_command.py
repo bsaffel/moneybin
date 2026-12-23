@@ -61,7 +61,7 @@ def test_import_file_passes_yes_flag_through(csv_path: Path) -> None:
     ):
         result = runner.invoke(
             app,
-            ["files", str(csv_path), "--account-name", "Test", "--yes"],
+            ["files", str(csv_path), "--new-account", "Test", "--yes"],
         )
 
     assert result.exit_code == 0, result.output
@@ -92,7 +92,7 @@ def test_import_file_default_auto_accept_false(csv_path: Path) -> None:
     ):
         result = runner.invoke(
             app,
-            ["files", str(csv_path), "--account-name", "Test"],
+            ["files", str(csv_path), "--new-account", "Test"],
         )
 
     assert result.exit_code == 0, result.output
@@ -125,7 +125,7 @@ def test_import_file_surfaces_sign_correction_warning(csv_path: Path) -> None:
     ):
         result = runner.invoke(
             app,
-            ["files", str(csv_path), "--account-name", "Test"],
+            ["files", str(csv_path), "--new-account", "Test"],
             catch_exceptions=False,
         )
 
@@ -397,7 +397,7 @@ def test_import_file_no_sign_warning_when_not_suggested(csv_path: Path) -> None:
     ):
         result = runner.invoke(
             app,
-            ["files", str(csv_path), "--account-name", "Test"],
+            ["files", str(csv_path), "--new-account", "Test"],
             catch_exceptions=False,
         )
 

@@ -74,7 +74,7 @@ class TestCSVImportPipeline:
             "import",
             "files",
             str(fixture),
-            "--account-name",
+            "--new-account",
             "Csv Pipeline",
             "--no-refresh",
             "--confirm",
@@ -449,7 +449,7 @@ class TestCategorizationPipeline:
             "import",
             "files",
             str(fixture),
-            "--account-name",
+            "--new-account",
             "Categorize Pipeline",
             "--no-refresh",
             "--confirm",
@@ -482,7 +482,7 @@ class TestSingleAccountConfirmPipeline:
 
         fixture = FIXTURES_DIR / "tabular" / "standard.csv"
 
-        # Step 1: Elicit — bare CSV (no account column, no --account-id) with
+        # Step 1: Elicit — bare CSV (no account column, no --account) with
         # --confirm so the layout mapping gate is auto-accepted and the import
         # reaches the account identity gate.
         result = run_cli(
@@ -590,7 +590,7 @@ class TestAutoRulePipeline:
             "import",
             "files",
             str(fixture),
-            "--account-name",
+            "--new-account",
             "Autorule A",
             # The two imports share one fixture but stand for two different
             # accounts, so each states its own account name: the native key is
@@ -661,7 +661,7 @@ class TestAutoRulePipeline:
             "import",
             "files",
             str(fixture),
-            "--account-name",
+            "--new-account",
             "Autorule B",
             # Looks like account A (same file, similar name), so say it is not.
             "--account-binding",

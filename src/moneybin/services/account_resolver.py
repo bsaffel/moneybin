@@ -765,12 +765,31 @@ class AccountResolver:
         ).fetchall()
         return [str(r[0]) for r in rows]
 
+    def key_from_new_account_name(
+        self, *, account_id: str, source_type: str
+    ) -> str | None:
+        """The key an account got when an import named it, or None.
+
+        A file with no saved format takes its origin and its key from the same
+        name, so the two match, or the origin is empty for a name with no Latin
+        letters or digits. Newest first: a later file overlaps the last import.
+        """
+        row = self._db.execute(
+            f"SELECT ref_value FROM {ACCOUNT_LINKS.full_name} "  # TableRef + parameterized values
+            "WHERE status = 'accepted' AND ref_kind = 'source_native' "
+            "AND account_id = ? AND source_type = ? "
+            "AND source_origin IN (ref_value, '') AND ref_value <> account_id "
+            "ORDER BY decided_at DESC, ref_value LIMIT 1",
+            [account_id, source_type],
+        ).fetchone()
+        return str(row[0]) if row else None
+
     def account_ids_ever_self_mapped(
         self, candidates: Sequence[str], *, source_type: str, source_origin: str
     ) -> set[str]:
         """Which of these strings a link on THIS source carried as both account and ref.
 
-        That pairing is what a pre-fix ``--account-id`` pin left behind, and it
+        That pairing is what a pre-fix ``--account`` pin left behind, and it
         is the whole signature. "This string appears somewhere in the
         ``account_id`` column" is not: a legitimate native key is only ever a
         ``ref_value``, so the wider test would call it residue as soon as any
@@ -823,7 +842,7 @@ class AccountResolver:
         merge primitive — reverses the old row *in place*, leaving its
         ``account_id`` intact, so an unpredicated match would keep answering
         "yes" for an account the user already merged away. The caller
-        (``_refuse_unknown_account_ids``) would then let that stale id
+        (``AccountService.resolve_account``) would then let that stale id
         through as a pin or binding target and step 0 would write a fresh accepted
         link onto it, resurrecting the merged-away account as a second,
         disconnected transaction stream.

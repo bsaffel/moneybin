@@ -791,12 +791,12 @@ async def test_balance_as_of_and_reconciliation_have_same_rows(
     _select_database(mcp_path)
     mcp_show = await accounts_balances_coarse(
         view="latest",
-        reference="ACC001",
+        account="ACC001",
         as_of=date(2026, 6, 29),
     )
     mcp_reconcile = await accounts_balances_coarse(
         view="reconcile",
-        reference="ACC001",
+        account="ACC001",
         threshold=Decimal("20"),
     )
 

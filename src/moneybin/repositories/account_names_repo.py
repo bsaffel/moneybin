@@ -10,7 +10,7 @@ See ``docs/specs/account-names.md``.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple
 
 from moneybin import error_codes
 from moneybin.errors import UserError
@@ -55,6 +55,13 @@ def check_account_name(name: str) -> str:
             hint="Pick a different name.",
         )
     return name
+
+
+class NamedAccount(NamedTuple):
+    """The account a handle belongs to, and whether that name is its current one."""
+
+    account_id: str
+    is_current: bool
 
 
 class AccountNamesRepo(BaseRepo):
@@ -115,6 +122,24 @@ class AccountNamesRepo(BaseRepo):
             params,
         ).fetchall()
         return {str(row[0]): str(row[1]) for row in rows}
+
+    def find(self, handle: str) -> NamedAccount | None:
+        """The account that has, or used to have, this handle."""
+        row = self._db.execute(
+            f"SELECT account_id, is_current FROM {ACCOUNT_NAMES.full_name} "  # noqa: S608  # TableRef; value parameterized
+            "WHERE handle = ?",
+            [handle],
+        ).fetchone()
+        return NamedAccount(str(row[0]), bool(row[1])) if row else None
+
+    def current_handles(self, *, limit: int) -> list[str]:
+        """Handles accounts have now, in order."""
+        rows = self._db.execute(
+            f"SELECT handle FROM {ACCOUNT_NAMES.full_name} "  # noqa: S608  # TableRef; value parameterized
+            "WHERE is_current ORDER BY handle LIMIT ?",
+            [limit],
+        ).fetchall()
+        return [str(row[0]) for row in rows]
 
     def current_name(self, account_id: str) -> str | None:
         """The account's current name; ``None`` when it has none yet."""

@@ -1,5 +1,5 @@
 /* Accounts discovered during tabular file imports. For single-account files, one
-   record is created from the --account-name flag. For multi-account files (Tiller,
+   record is created from the --new-account flag. For multi-account files (Tiller,
    Mint), one record per unique account found in the data. Account numbers are stored
    here (not per-transaction) and masked at the application layer for display. */
 CREATE TABLE IF NOT EXISTS raw.tabular_accounts (

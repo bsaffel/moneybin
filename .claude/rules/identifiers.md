@@ -228,14 +228,16 @@ Worked example: `core.fct_transactions` joins `core.dim_merchants` to resolve `m
 
 ### Guard 2 — Bind filters to the ID; resolve free-text at the boundary
 
-User-facing filters (CLI flags, MCP parameters) that reference a canonical entity SHOULD accept free-text (`display_name` or `account_id`) for agent ergonomics — but the SQL `WHERE` clause MUST bind to the ID column. Resolve the free-text to the canonical ID at the service boundary; raise an explicit error on ambiguity instead of silently returning doubled or empty results.
+User-facing filters (CLI flags, MCP parameters) that reference a canonical entity SHOULD accept free-text (`display_name` or `account_id`) for agent ergonomics — but the SQL `WHERE` clause MUST bind to the ID column. Resolve the free-text to the canonical ID at the service boundary; raise an explicit error when nothing, or more than one thing, matches instead of silently returning doubled or empty results.
 
 A strict-resolver lives alongside fuzzy resolvers when both exist. The two precedents serve different contracts:
 
 | Resolver shape | Use case | Returns on no match | Returns on ambiguity |
 |---|---|---|---|
-| Strict (filter contract) | `AccountService.resolve_strict` | Raises `AccountNotFoundError` with candidate list | Raises `AmbiguousAccountError` with id+name pairs |
+| Strict (filter contract) | `AccountService.resolve_account` | Raises `AccountNotFoundError` listing current handles | N/A — a name or handle belongs to one account (`docs/specs/account-names.md`) |
 | Permissive (dual-write writer) | `resolve_category_id` in `services/categorization/_shared.py` | `None` (caller handles orphan) | N/A — single result expected by design |
+
+Every CLI option and MCP parameter that selects an existing account is named `account` (`accounts` for an MCP list) and goes through `resolve_account`; `tests/moneybin/test_mcp/test_account_selectors.py` fails on another name.
 
 If a filter accepts free-text, ALSO update the MCP tool description and CLI `--help` text to document the resolution behavior — the agent never reads this rules file. The resolver errors should subclass `UserError` (per `src/moneybin/errors.py`) so CLI and MCP surface them cleanly without leaking stack traces.
 

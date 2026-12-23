@@ -24,13 +24,17 @@ from typing import TYPE_CHECKING, Any, cast
 from moneybin import error_codes
 from moneybin.database import Database, has_column
 from moneybin.errors import UserError
-from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL
+from moneybin.extractors.account_identity import (
+    account_handle,
+    mask_embedded_account_number,
+)
 from moneybin.investments.source_overlap import (
     INVESTMENT_SOURCE_TYPES,
     investment_source_evidence,
     source_adjective,
     trade_count_phrase,
 )
+from moneybin.metrics.registry import ACCOUNT_REFERENCES_TOTAL
 from moneybin.privacy.payloads.accounts import (
     AccountDetail,
     AccountListPayload,
@@ -44,6 +48,7 @@ from moneybin.services.account_resolution_types import (
     is_a_name,
 )
 from moneybin.services.audit_service import AuditService
+from moneybin.services.mutation_context import current_surface
 from moneybin.services.profile_settings_service import ProfileSettingsService
 from moneybin.sqlmesh_freshness import restating_columns
 from moneybin.tables import (
@@ -350,66 +355,24 @@ class AccountSettings:
             raise ValueError("credit_limit must be non-negative")
 
 
-_RESOLVE_STRICT_CANDIDATE_CAP = 25
+_LISTED_HANDLES_CAP = 25
 
 
 class AccountNotFoundError(UserError):
-    """Raised when ``AccountService.resolve_strict`` finds no match.
+    """No account has the given id, name or handle; lists handles that exist."""
 
-    Carries up to :data:`_RESOLVE_STRICT_CANDIDATE_CAP` ``(account_id,
-    display_name)`` tuples on ``candidates`` so callers can render a
-    short suggestion list; the user-facing hint points at the canonical
-    listing command for the full set.
-    """
-
-    def __init__(self, query: str, candidates: list[tuple[str, str]]) -> None:
-        """Store the failed query and the (capped) candidate list."""
-        shown = candidates[:_RESOLVE_STRICT_CANDIDATE_CAP]
-        # Name the placeholder rather than the id for an account that has no
-        # name. This message reaches the AI host over MCP, and in a profile
-        # not refreshed since staging began requiring a link, an unlinked account
-        # still carries its source-native key as its id -- on OFX a real <ACCTID>. The listing this error's hint points at prints the id, which
-        # is where a caller who needs one should get it.
-        names = ", ".join(name or UNNAMED_ACCOUNT_LABEL for _, name in shown)
-        # The fetch caps at _RESOLVE_STRICT_CANDIDATE_CAP + 1 to detect
-        # truncation; surface that to the user as a generic "more
-        # available" pointer rather than a count it can't track at scale.
-        suffix = " (and others — see hint)" if len(candidates) > len(shown) else ""
-        message = f"No account matches {query!r}. Known accounts: {names}{suffix}"
+    def __init__(self, query: str, handles: list[str]) -> None:
+        """Store the failed query and up to :data:`_LISTED_HANDLES_CAP` handles."""
+        self.query = query
+        self.handles = handles[:_LISTED_HANDLES_CAP]
+        # The query fetches one more than the cap, to tell when it cut the list.
+        suffix = " (and others, see hint)" if len(handles) > len(self.handles) else ""
+        known = ", ".join(self.handles) or "none yet"
         super().__init__(
-            message,
+            f"No account matches {mask_embedded_account_number(query)!r}. Known accounts: {known}{suffix}",
             code=error_codes.ACCOUNT_NOT_FOUND,
-            hint="💡 Run 'moneybin accounts list' to see available accounts",
+            hint="Run 'moneybin accounts list' to see every account.",
         )
-        self.query = query
-        self.candidates = shown
-
-
-class AmbiguousAccountError(UserError):
-    """Raised when ``AccountService.resolve_strict`` matches multiple rows.
-
-    Display-name collisions are not prevented by the schema — two
-    accounts can legitimately share a name when ``dim_accounts``
-    COALESCE defaults (institution + type + last-4) happen to coincide.
-    The contract is to surface the collision; the caller disambiguates
-    by passing ``account_id`` directly.
-    """
-
-    def __init__(
-        self, query: str, account_ids: list[str], display_names: list[str]
-    ) -> None:
-        """Store the colliding query and the matching id/name pairs."""
-        pairs = ", ".join(
-            f"{i} ({n})" for i, n in zip(account_ids, display_names, strict=True)
-        )
-        message = (
-            f"{query!r} matches {len(account_ids)} accounts: {pairs}. "
-            "Use the account_id directly to disambiguate."
-        )
-        super().__init__(message, code=error_codes.ACCOUNT_AMBIGUOUS)
-        self.query = query
-        self.account_ids = account_ids
-        self.display_names = display_names
 
 
 @dataclass(frozen=True, slots=True)
@@ -663,7 +626,7 @@ class AccountService:
         ]
         fields.extend(
             name
-            for name in ("account_type_override", "source_account_type")
+            for name in ("account_type_override", "source_account_type", "handle")
             if has_column(self._db, DIM_ACCOUNTS, name)
         )
         field_list = ", ".join(fields)
@@ -693,6 +656,7 @@ class AccountService:
                     include_in_net_worth=bool(r["include_in_net_worth"]),
                     last_four=r["last_four"],  # type: ignore[arg-type]
                     credit_limit=r["credit_limit"],  # type: ignore[arg-type]
+                    handle=r.get("handle"),  # type: ignore[arg-type]
                 )
             )
         logger.info(f"Listed {len(account_summaries)} accounts")
@@ -730,7 +694,7 @@ class AccountService:
         ]
         fields.extend(
             name
-            for name in ("account_type_override", "source_account_type")
+            for name in ("account_type_override", "source_account_type", "handle")
             if has_column(self._db, DIM_ACCOUNTS, name)
         )
         field_list = ", ".join(fields)
@@ -764,6 +728,7 @@ class AccountService:
             include_in_net_worth=bool(r["include_in_net_worth"]),
             investment_source_type=r.get("investment_source_type"),  # type: ignore[arg-type]
             source_type=r["source_type"],  # type: ignore[arg-type]
+            handle=r.get("handle"),  # type: ignore[arg-type]
         )
 
     def summary(self) -> AccountSummaryStats:
@@ -1230,6 +1195,9 @@ class AccountService:
                         account_subtype=account_subtype,
                         institution_name=institution_name,
                         confidence=best,
+                        handle=account_handle(display_name)
+                        if is_a_name(display_name)
+                        else None,
                     )
                 )
 
@@ -1241,71 +1209,64 @@ class AccountService:
         )
         return AccountResolvePayload(matches=top)
 
-    def resolve_strict(self, account_ref: str) -> str:
-        """Resolve a free-text reference to a unique ``account_id``.
+    def resolve_account(self, reference: str, *, allow_archived: bool = True) -> str:
+        """The ``account_id`` a person or an agent means by ``reference``.
 
-        Lookup order:
+        An exact ``account_id`` wins; otherwise the reference's handle is looked
+        up among every current and former account name. A handle belongs to one
+        account and never looks like an id, so this matches one account or
+        raises ``AccountNotFoundError``. ``allow_archived=False`` refuses an
+        archived account by saying so.
 
-        1. Exact ``account_id`` match (case-sensitive — ids are slugs).
-        2. Case-insensitive exact ``display_name`` match, excluding the
-           ``UNNAMED_ACCOUNT_LABEL`` sentinel — it names no account, so
-           it must not resolve to the one that happens to wear it.
-
-        Raises ``AmbiguousAccountError`` when step 2 returns more than
-        one row. Raises ``AccountNotFoundError`` when neither step
-        matches.
-
-        Archived accounts are excluded from all paths, mirroring the
-        ``NOT a.archived`` filter on the reports views. A display name
-        shared by an active and an archived account resolves to the
-        active one rather than raising ``account_ambiguous``. Callers
-        that need archived-account access should use the canonical id
-        directly via a non-strict lookup.
-
-        Distinct from :meth:`resolve` (fuzzy ``SequenceMatcher``) — a
-        filter that silently fuzzed would return surprising results.
-        See ``.claude/rules/identifiers.md`` "Propagation" for the
-        contract.
+        Distinct from :meth:`resolve`, the ranked fuzzy search.
         """
-        row = self._db.execute(
-            f"SELECT account_id FROM {DIM_ACCOUNTS.full_name} "  # TableRef constant
-            "WHERE account_id = ? AND NOT COALESCE(archived, false)",
-            [account_ref],
-        ).fetchone()
-        if row:
-            return str(row[0])
+        from moneybin.services.account_resolver import AccountResolver
 
-        matches = self._db.execute(
-            f"""
-            SELECT account_id, display_name FROM {DIM_ACCOUNTS.full_name}
-            WHERE LOWER(display_name) = LOWER(?)
-              AND NOT COALESCE(archived, false)
-            """,  # TableRef constant
-            [account_ref],
-        ).fetchall()
-        # Every account core could not name carries the same label, so the
-        # ambiguity guard below only catches the case of two or more. One is
-        # the ordinary case, and there the sentinel reads as a unique exact
-        # match -- binding a categorization, investment write or sheet to an
-        # account the caller never chose. Filter the row's label rather than
-        # the query so any casing of the reference is refused.
-        matches = [match for match in matches if is_a_name(str(match[1]))]
-        if len(matches) == 1:
-            return str(matches[0][0])
-        if len(matches) > 1:
-            raise AmbiguousAccountError(
-                query=account_ref,
-                account_ids=[str(r[0]) for r in matches],
-                display_names=[str(r[1]) for r in matches],
+        outcome = "missing"
+        account_id: str | None = None
+        if AccountResolver(self._db).knows_account_id(reference):
+            account_id, outcome = reference, "id"
+        elif found := self._names.find(account_handle(reference)):
+            account_id = found.account_id
+            outcome = "current_name" if found.is_current else "former_name"
+        ACCOUNT_REFERENCES_TOTAL.labels(
+            outcome=outcome, surface=current_surface()
+        ).inc()
+        if account_id is None:
+            raise AccountNotFoundError(
+                reference, self._names.current_handles(limit=_LISTED_HANDLES_CAP + 1)
             )
+        if not allow_archived and self._is_archived(account_id):
+            raise UserError(
+                f"{reference!r} is an archived account.",
+                code=error_codes.ACCOUNT_ARCHIVED,
+                hint="Unarchive it first with "
+                "'moneybin accounts set <account> --unarchive'.",
+            )
+        return account_id
 
-        candidates = self._db.execute(
-            f"SELECT account_id, display_name FROM {DIM_ACCOUNTS.full_name} "  # TableRef constant
-            "WHERE NOT COALESCE(archived, false) "
-            "ORDER BY display_name LIMIT ?",
-            [_RESOLVE_STRICT_CANDIDATE_CAP + 1],
-        ).fetchall()
-        raise AccountNotFoundError(
-            query=account_ref,
-            candidates=[(str(r[0]), str(r[1])) for r in candidates],
-        )
+    def check_new_account_name(self, name: str) -> str:
+        """Return a name for an account that does not exist yet, trimmed.
+
+        Refuses one that already means an account, so a caller never makes a
+        second account by naming the first as new.
+        """
+        from moneybin.repositories.account_names_repo import check_account_name
+        from moneybin.services.account_resolver import AccountResolver
+
+        name = check_account_name(name)
+        if AccountResolver(self._db).knows_account_id(name) or self._names.find(
+            account_handle(name)
+        ):
+            raise UserError(
+                f"{mask_embedded_account_number(name)!r} is already an account, so it cannot name a new one.",
+                code=error_codes.MUTATION_INVALID_INPUT,
+                hint="Pass it as the account instead: --account on the command "
+                "line, account in a tool call.",
+            )
+        return name
+
+    def _is_archived(self, account_id: str) -> bool:
+        # The setting itself: core may not be built yet.
+        settings = self._load_settings(account_id)
+        return settings is not None and settings.archived

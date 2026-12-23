@@ -322,7 +322,7 @@ def _altered_id_note(
         "five or more digits is masked to `****NNNN` because it is the "
         "account's source-native key, and a character that would break a "
         f"command is replaced with `_`.{placeholder_clause} Run `moneybin "
-        "accounts list` to read the real id from your own database."
+        "accounts list --wide` to read the real id from your own database."
     )
 
 
@@ -420,7 +420,7 @@ _ASSIGN_ONCE_CLEAR = (
 _PENDING_DECISION_ROUTING = (
     " — `accounts links run` would refuse to re-propose it. Decide it "
     "first: `moneybin accounts links pending` to see the decision, then "
-    "`moneybin accounts links set <decision_id> --into <account_id>` (or "
+    "`moneybin accounts links set <decision_id> --into <account>` (or "
     "`--standalone`) to resolve it."
 )
 
@@ -2419,7 +2419,7 @@ class DoctorService:
                     "(holdings or transactions) but have no balance observation, "
                     "so the net-worth total is withheld — record a balance with "
                     "`moneybin accounts balance assert`, or leave the account out "
-                    "with `moneybin accounts set <account_id> --exclude`, then run "
+                    "with `moneybin accounts set <account> --exclude`, then run "
                     "`moneybin refresh --step transform` — the rebuild the assert "
                     "receipt names — so the total and this check pick it up"
                 ),
@@ -3415,7 +3415,7 @@ class DoctorService:
                     "matcher blocks on account_id and cannot see across the "
                     "split. Try `moneybin accounts links run`, then "
                     "`accounts links pending`; decide a proposal with "
-                    "`accounts links set <decision_id> --into <account_id>`, or "
+                    "`accounts links set <decision_id> --into <account>`, or "
                     "`--standalone` if the accounts are genuinely distinct and "
                     "this should stay a warning. Note that identity resolution "
                     "matches on institution+last-four and name similarity, not "
@@ -3423,7 +3423,7 @@ class DoctorService:
                     "flagged here may raise no proposal at all — that is the "
                     "same binding failure that produced the split. For that "
                     "residue, name the pair yourself with `moneybin accounts "
-                    "links run <account_id> <candidate_account_id>`, which "
+                    "links run <account> <candidate_account>`, which "
                     "queues the same reviewable proposal from the ids above"
                 ),
                 affected_ids=[
@@ -4215,8 +4215,8 @@ class DoctorService:
                 # at all).
                 fallback_commands = "; ".join(
                     "`moneybin accounts links run "
-                    f"{_command_account_id(absorbed, '<unknown-currency-account-id>')} "
-                    f"{_command_account_id(survivor, '<other-account-id>')}`"
+                    f"{_command_account_id(absorbed, '<unknown-currency-account>')} "
+                    f"{_command_account_id(survivor, '<other-account>')}`"
                     for absorbed, survivor, _ in shown_pairs
                 )
                 masked_note = _altered_id_note(
@@ -4267,7 +4267,7 @@ class DoctorService:
                         "every total, so resolve account identity FIRST: run "
                         "`moneybin accounts links run`, then decide with "
                         "`moneybin accounts links set <decision_id> --into "
-                        "<account_id>` (or `--standalone` if they are "
+                        "<account>` (or `--standalone` if they are "
                         "genuinely distinct). Identity resolution matches on "
                         "institution+last-four and name similarity, not the "
                         "transaction overlap this check measures, so any "

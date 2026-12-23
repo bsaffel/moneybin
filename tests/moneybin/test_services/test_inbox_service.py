@@ -12,6 +12,7 @@ from moneybin.config import ImportSettings, MoneyBinSettings
 from moneybin.database import Database
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.services.inbox_service import InboxService
+from tests.moneybin.db_helpers import name_account
 
 
 def _make_settings(tmp_path: Path, profile: str = "test") -> MoneyBinSettings:
@@ -516,7 +517,7 @@ class TestSyncHappyPath:
 
         svc.sync(year_month="2026-05")
 
-        assert captured_kwargs["account_name"] == "chase-checking"
+        assert captured_kwargs["account_label"] == "chase-checking"
 
     def test_an_unreadable_subfolder_file_fails_alone(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -524,7 +525,7 @@ class TestSyncHappyPath:
         """One unreadable file must not take the rest of the drain with it.
 
         Deciding whether to forward the folder hint means asking
-        ``honors_account_name``, which routes through ``_detect_file_type`` —
+        ``honors_new_account``, which routes through ``_detect_file_type`` —
         and its OFX sniff deliberately re-raises ``PermissionError`` rather than
         guessing from a suffix it could not verify. Asked *before* the per-file
         guard, that read error escapes ``_sync_one`` and aborts the whole drain,
@@ -554,14 +555,14 @@ class TestSyncHappyPath:
         (sub / "a-unreadable.ofx").write_text("OFXHEADER:100")
         (sub / "b-fine.ofx").write_text("OFXHEADER:100")
 
-        real_detect = mod.honors_account_name
+        real_detect = mod.honors_new_account
 
         def _detect(path: Path) -> bool:
             if path.name == "a-unreadable.ofx":
                 raise PermissionError(13, "Permission denied")
             return real_detect(path)
 
-        monkeypatch.setattr(mod, "honors_account_name", _detect)
+        monkeypatch.setattr(mod, "honors_new_account", _detect)
 
         result = svc.sync(year_month="2026-05")
 
@@ -579,9 +580,9 @@ class TestSyncHappyPath:
         """The hint is an inbox convention, not a caller signal, on every channel.
 
         ``_sync_one`` forwards the ``inbox/<account-slug>/`` folder name as
-        ``account_name`` for whatever it finds there, but ``account_name`` is
+        ``account_label`` for whatever it finds there, but a new account's name is
         honored only by tabular — ``_HONORED_ACCOUNT_SIGNALS`` gives ``ofx`` an
-        empty set and ``pdf`` only ``account_id``. So the refusal that exists to
+        empty set and ``pdf`` only ``account``. So the refusal that exists to
         stop a caller from *believing they chose* an account fires on a folder
         name the user never passed as a signal, and the drain files a valid
         statement under ``failed/``.
@@ -607,8 +608,8 @@ class TestSyncHappyPath:
                 file_type = "pdf" if path.endswith(".pdf") else "ofx"
                 reject_unhonored_account_signals(
                     file_type,
-                    account_id=kwargs.get("account_id"),  # type: ignore[arg-type]
-                    account_name=kwargs.get("account_name"),  # type: ignore[arg-type]
+                    account=kwargs.get("account"),  # type: ignore[arg-type]
+                    new_account=kwargs.get("new_account"),  # type: ignore[arg-type]
                 )
                 return ImportResult(file_path=path, file_type=file_type)
 
@@ -1556,7 +1557,7 @@ class TestPendingSidecarAccountHint:
 
     When a file arrives via inbox/<account>/, the generated
     `moneybin import confirm` actions in the pending sidecar MUST include
-    `--account-name <hint>`. Without the subfolder hint a bare single-account
+    `--new-account <hint>`. Without the subfolder hint a bare single-account
     CSV elicits an ``account_confirmation``; the hint supplies the account
     identity directly so the suggested command resolves in one step.
     """
@@ -1584,14 +1585,14 @@ class TestPendingSidecarAccountHint:
             flagged=[],
             missing_required=[],
             unmapped_columns=[],
-            account_hint="chase-checking",
+            account_option="--new-account chase-checking",
         )
 
         import yaml
 
         payload = yaml.safe_load(sidecar.read_text())
         actions = payload["actions"]
-        assert all("--account-name chase-checking" in a for a in actions), actions
+        assert all("--new-account chase-checking" in a for a in actions), actions
 
     def test_every_sidecar_command_survives_a_path_with_spaces(
         self, tmp_path: Path
@@ -1812,7 +1813,7 @@ class TestPendingSidecarAccountHint:
 
         payload = yaml.safe_load(sidecar.read_text())
         actions = payload["actions"]
-        assert all("--account-name" not in a for a in actions), actions
+        assert all("--new-account" not in a for a in actions), actions
 
     def test_account_confirmation_sidecar_emits_binding_actions(
         self, tmp_path: Path
@@ -1928,10 +1929,10 @@ class TestPendingSidecarAccountHint:
         # Same reason, same table: `account_name` is tabular-only, so neither
         # the folder move nor the flag that names an account directly can be
         # offered here. A PDF statement is single-account by construction, so
-        # the `--account-name` suggestion would otherwise fire on essentially
+        # the `--new-account` suggestion would otherwise fire on essentially
         # every PDF account gate and fail with IMPORT_ACCOUNT_SIGNAL_UNSUPPORTED
         # when pasted.
-        assert all("--account-name" not in a for a in actions), actions
+        assert all("--new-account" not in a for a in actions), actions
         assert any("--account-binding" in a for a in actions), actions
 
     def test_account_confirmation_sidecar_never_writes_the_account_number(
@@ -2005,7 +2006,7 @@ class TestPendingSidecarAccountHint:
 
         The account gate is all-or-nothing: supplying only some keys re-prompts
         and persists nothing, so per-key commands could never complete. The
-        single-account --account-name shortcut is suppressed when >1 account.
+        single-account --new-account shortcut is suppressed when >1 account.
         """
         from pathlib import Path as _Path
 
@@ -2063,8 +2064,8 @@ class TestPendingSidecarAccountHint:
         assert "acct-a" not in confirm_cmds[0]
         assert "acct-b" not in confirm_cmds[0]
         assert "--accept" in confirm_cmds[0]
-        # No single-account --account-name shortcut when there are >1 accounts.
-        assert all("--account-name" not in a for a in actions), actions
+        # No single-account --new-account shortcut when there are >1 accounts.
+        assert all("--new-account" not in a for a in actions), actions
 
     def test_account_confirmation_collision_rekeys_to_moved_path(
         self, tmp_path: Path
@@ -2317,3 +2318,19 @@ class TestArchiveConfirmedFile:
         recovered = inbox_service.recover_staging()
         assert recovered == []
         assert not list(inbox_service.inbox_dir.rglob("*"))
+
+
+@pytest.mark.parametrize(
+    ("folder", "option"),
+    [
+        ("joint-checking", "--account joint-checking"),
+        ("travel-card", "--new-account travel-card"),
+        (None, None),
+    ],
+)
+def test_the_sidecar_option_says_whether_the_folder_names_an_account(
+    db: Database, tmp_path: Path, folder: str | None, option: str | None
+) -> None:
+    name_account(db, "acct_a", "Joint Checking")
+    svc = InboxService(db=db, settings=_make_settings(tmp_path))
+    assert svc._account_option(folder) == option  # pyright: ignore[reportPrivateUsage]  # the rendered hint

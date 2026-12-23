@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from unittest.mock import MagicMock, patch
 
@@ -261,12 +262,7 @@ class TestAccountsList:
         mock_get_db: MagicMock,
         runner: CliRunner,
     ) -> None:
-        """The sentinel is not a selector, and `accounts set` takes only an id.
-
-        Requirement 26 gives every row its id in a column of its own, so the
-        `Unnamed account (acct_…)` suffix this row used to carry is gone: the
-        id is no longer something only the nameless rows get back.
-        """
+        """An unnamed account has no handle, so `--wide` is where its id is."""
         mock_get_db.return_value = MagicMock()
         svc = mock_svc_cls.return_value
         svc.list_accounts.return_value = AccountListPayload(
@@ -277,7 +273,7 @@ class TestAccountsList:
             ]
         )
 
-        result = runner.invoke(app, ["accounts", "list"])
+        result = runner.invoke(app, ["accounts", "list", "--wide"])
 
         assert result.exit_code == 0, result.stderr
         assert "acct_nameless" in result.stdout
@@ -286,35 +282,28 @@ class TestAccountsList:
     @pytest.mark.unit
     @patch("moneybin.cli.commands.accounts.get_database")
     @patch("moneybin.cli.commands.accounts.AccountService")
-    def test_list_shows_the_id_of_a_named_account_too(
+    def test_list_names_accounts_and_keeps_the_id_for_wide(
         self,
         mock_svc_cls: MagicMock,
         mock_get_db: MagicMock,
         runner: CliRunner,
     ) -> None:
-        """Requirement 26: every row carries its id, not just the nameless ones.
-
-        A display name is not unique — two cards at one institution routinely
-        share one — so a name alone cannot tell the reader which row to act on.
-        This assertion was previously inverted, pinning the id's absence.
-        """
+        """Names and handles are unique, so the default table needs no id."""
         mock_get_db.return_value = MagicMock()
         svc = mock_svc_cls.return_value
+        summary = _as_account_summary(_ACCOUNT_A)
         svc.list_accounts.return_value = AccountListPayload(
-            rows=[_as_account_summary(_ACCOUNT_A)]
+            rows=[dataclasses.replace(summary, handle="chase-checking")]
         )
 
-        result = runner.invoke(app, ["accounts", "list"])
+        default = runner.invoke(app, ["accounts", "list"])
+        wide = runner.invoke(app, ["accounts", "list", "--wide"])
 
-        assert result.exit_code == 0, result.stderr
-        assert "Chase Checking" in result.stdout
-        assert "acct_a" in result.stdout
-        # Requirement 28 is about the header, not only the value: the two
-        # tables join visibly because both spell the column `account_id`, and
-        # every other assertion here passes just as well if this one is
-        # renamed back to `id`. `transactions list` is pinned the same way by
-        # `test_list_text_names_the_account_column_for_the_key_it_holds`.
-        assert "account_id" in result.stdout
+        assert default.exit_code == wide.exit_code == 0, default.stderr
+        assert "Chase Checking" in default.stdout
+        assert "chase-checking" in default.stdout
+        assert summary.account_id not in default.stdout
+        assert summary.account_id in wide.stdout
 
 
 class TestAccountsHumanPresentation:

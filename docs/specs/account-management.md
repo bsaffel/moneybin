@@ -43,7 +43,7 @@ Related specs and docs:
 7. **`core.dim_accounts` is the single source of truth.** The dim model joins `app.account_settings` directly so `display_name`, `archived`, `include_in_net_worth`, and the metadata fields are always available to consumers without per-consumer join logic. This pattern is codified into [`.claude/rules/database.md`](#) by this spec — see [Files to Modify](#files-to-modify).
 8. **Display name:** each account has one stored name in `app.account_names`; see [`account-names.md`](account-names.md), which replaced the resolution chain this spec first shipped. `app.account_settings.display_name` is no longer read or written.
 9. **CLI surface:** a single `accounts set` command is the partial-update entry point for every settings field. Structural metadata (`--official-name`, `--last-four`, `--subtype`, `--holder-category`, `--currency`, `--credit-limit`, `--default-cost-basis-method`, `--investment-source-type`, plus `--clear-FIELD` for each) sits alongside behavioral flags (`--display-name`, `--include/--exclude`, `--archive/--unarchive`). `--archive`/`--unarchive` and `--include`/`--exclude` are independent flags — see [CLI Interface](#cli-interface). The formerly-separate `accounts rename`, `accounts include`, `accounts archive`, `accounts unarchive` commands are folded into `accounts set` flags. (`--default-cost-basis-method` added by [`investments-data-model.md`](investments-data-model.md).)
-10. **MCP surface:** mirrors CLI — one write tool (`accounts_set`) and one typed read tool. Use `accounts(view="list")`, `accounts(view="detail", reference=...)`, `accounts(view="summary")`, or `accounts(view="resolve", query=...)`. Detail requires `reference`; resolve requires `query`; summary is aggregate-only. `include_closed` applies to list and detail reads, never mutates state, and response data emits `archived`.
+10. **MCP surface:** mirrors CLI — one write tool (`accounts_set`) and one typed read tool. Use `accounts(view="list")`, `accounts(view="detail", account=...)`, `accounts(view="summary")`, or `accounts(view="resolve", query=...)`. Detail requires `account`; resolve requires `query`; summary is aggregate-only. `include_closed` applies to list and detail reads, never mutates state, and response data emits `archived`.
 11. **Sensitivity tiers:** `accounts(view="summary")` is aggregate-only. `accounts` dynamically classifies its selected projection. `accounts_set` is statically classified with a sensitivity floor of `critical`; its mutations remain audited.
 12. **All commands support `--output json`** and the standard read-only flags (`-o`, `-q`) per `.claude/rules/cli.md`.
 13. **Idempotent settings writes.** `accounts set` always upserts into `app.account_settings`. Setting the same value twice is a no-op (no error).
@@ -149,19 +149,19 @@ The `accounts` top-level group is created by this spec. All commands support `--
 moneybin accounts list [--include-archived] [--type TYPE] [--output json|table] [-q]
 ```
 - Default: hides `archived = TRUE`. Adds `--type` filter matching either the canonical `account_type` (`depository`, `credit`, `loan`, `investment`, `other`) or `account_subtype`.
-- Columns: `display_name`, `account_id`, `institution`, `type/subtype`, `last_four`, `included` (✓/✗), `last_activity`.
+- Columns: name, handle, institution, type and `ending` (the last four). `--wide` adds `account_id`.
 - `--include-archived` adds archived rows with an `[archived]` annotation in the `included` column.
 
 ```
-moneybin accounts get <account_id_or_display_name> [--output json|table]
+moneybin accounts get <account> [--output json|table]
 ```
-- Resolves either an `account_id` or a unique `display_name`; ambiguous match prints disambiguation and exits non-zero.
+- Takes a name, handle or `account_id`, resolved as in [`account-names.md`](account-names.md) Requirement 10. A miss lists the current handles and exits non-zero.
 - Reports the full settings row, source-derived fields from `dim_accounts`, last balance observation (from `core.fct_balances_daily`, when present), transaction count, date range.
 
 ### Mutation command — `set`
 
 ```
-moneybin accounts set <account_id>
+moneybin accounts set <account>
     [--display-name "..."]            # behavioral
     [--include | --exclude]           # behavioral (Optional[bool], Typer flag pair)
     [--archive | --unarchive]         # behavioral (Optional[bool], Typer flag pair)
@@ -207,7 +207,7 @@ view selectors. Account reads therefore share `accounts(view=...)`; the separate
 | Tool | Sensitivity | Notes |
 |---|---|---|
 | `accounts(view="list")` | dynamic | Per-account rows. Optional inputs: `include_closed`, `limit`, and `cursor`. |
-| `accounts(view="detail", reference=...)` | dynamic | Single-account detail. Returns full settings row + dim fields + last balance observation. |
+| `accounts(view="detail", account=...)` | dynamic | Single-account detail. Returns full settings row + dim fields + last balance observation. |
 | `accounts(view="summary")` | dynamic | Aggregate rollup, no per-account rows. |
 
 ### Write tool (static sensitivity; maximum `critical`)

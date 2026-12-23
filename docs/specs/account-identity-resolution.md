@@ -287,7 +287,7 @@ reversed_by            TEXT
   label, and a source without one contributes no name evidence: OFX has no
   account-name field; PDF states one only from a captured "Account Name:" or
   "Account Nickname:" line, never the product name or filename alias; tabular
-  only from `--account-name` or a non-blank account-name cell; Plaid only from
+  only from `--new-account` or a non-blank account-name cell; Plaid only from
   the holder's own `name`, never `official_name`; gsheet only when the sheet's
   Account column named the row. A channel must also persist the label into
   `raw.*.account_label`, which is where a later sweep reads it from.
@@ -381,7 +381,7 @@ are absent from `prep` and `core`.
   content digest), `sync pull`, or `gsheet pull`. `system doctor`,
   `system status`, `refresh` and `accounts list` report it, on the CLI and MCP.
   The repair runs the ordinary resolver, so a possible duplicate still asks.
-  A one-account file is keyed by its account name (from `--account-name` or the
+  A one-account file is keyed by its account name (from `--new-account` or the
   file's account column; the import does not record which), by a pinned account's earlier
   key, or by its own name and bytes. When a plain re-import would not repeat that
   key it would create a second account, so the report instead asks for the account
@@ -396,7 +396,7 @@ are absent from `prep` and `core`.
 the transaction matcher's blocking → score → accept/review/reject. Ordered by
 signal reliability:
 
-0. **Explicit binding.** Caller pinned identity (`--account-id` /
+0. **Explicit binding.** Caller pinned identity (`--account` /
    `import_confirm(preview_id=..., account_bindings=...)` / "import into account X") → **adopt** that
    canonical id, write/refresh the accepted `source_native` mapping. Deterministic
    override above all detection (Decision 6/7).
@@ -687,7 +687,7 @@ Guard-2 free-text resolution):
 | Operation | CLI | MCP |
 |---|---|---|
 | List pending link proposals (grouped by provisional account) | `accounts links pending` | `reviews(kind="account_links", status="pending")` |
-| Resolve one — **merge** into a candidate, or keep **standalone** | `accounts links set <id> --into <account_id>` / `--standalone` | Accept with `identity_links_decide(decisions=[{"kind":"account_link","decision_id":"<id>","decision":"accept","target_id":"<account_id>"}])`; reject omits `target_id`. An accepted merge is gated on both surfaces — MCP elicits, the CLI prints what moves and asks (`--yes` answers in advance). Reject decisions do not prompt on either. |
+| Resolve one — **merge** into a candidate, or keep **standalone** | `accounts links set <id> --into <account>` / `--standalone` | Accept with `identity_links_decide(decisions=[{"kind":"account_link","decision_id":"<id>","decision":"accept","target_id":"<account_id>"}])`; reject omits `target_id`. An accepted merge is gated on both surfaces — MCP elicits, the CLI prints what moves and asks (`--yes` answers in advance). Reject decisions do not prompt on either. |
 | Reverse a prior decision | `accounts links undo <id>` | Find the operation with `system_audit(view="history", limit=50)`, optionally inspect it with `system_audit(view="detail", operation_id=...)`, then call `system_audit_undo(operation_id=...)`. |
 | Decision history | `accounts links history` | `reviews(kind="account_links", status="history")` |
 | Run resolution over unlinked accounts (backfill) | `accounts links run` | `refresh_run(steps=["identity"])` |
@@ -1090,7 +1090,7 @@ The opaque canonical `account_id` **is** the agent-reachable, stable, non-PII
 handle the masked `****1212` could never be (the session's top AX finding: today
 there is no unmasked agent handle, and `****1212` is ambiguous across sources).
 
-- `accounts(view="resolve", query=...)` / `accounts(view="detail", reference=...)`
+- `accounts(view="resolve", query=...)` / `accounts(view="detail", account=...)`
   return the canonical id; agents pass it to
   filters, `import_confirm`, and sync to pin identity deterministically.
 - **Privacy-taxonomy reclassification (required).** The opaque `account_id` must
@@ -1181,7 +1181,7 @@ design that shipped:
 **UX (human).** An account the import could plausibly merge onto, or a source
 that named no account, returns a `confirmation_required` outcome including the
 **proposed account binding** (matched candidate(s) or "new account") which the
-user ratifies or overrides (`import_confirm`, or `--account-id`/`--account-name`
+user ratifies or overrides (`import_confirm`, or `--account`/`--new-account`
 to pin up front). Two things pass without a confirm, and only two: **remembered
 `source_native` mappings and strong scoped refs**, which are silent; and a
 **stated identity with no candidates**, which loads and then names the account it
@@ -1392,7 +1392,7 @@ All identity signals collapse into three tiers by how much trust each earns:
   candidate recognizable; it is never a key (Plaid's mask≠number rule).
 - **Tier C — nothing → explicit account required.** A bare bank CSV
   (`<date>.csv`, Date/Description/Amount only) carries no identity; the account
-  is supplied per-import (`--account-id`, folder routing), never inferred from a
+  is supplied per-import (`--account`, folder routing), never inferred from a
   non-distinguishing signal (filename/fingerprint).
 
 **CSV account binding is therefore always explicit** — resolved from Tier-B
@@ -1471,7 +1471,7 @@ fails CI. This is the durable reconciliation of "what we know per format" with
 
 ### Decision 8 corollary — bare-file identity is content-keyed
 
-A single-account file with no caller-supplied identity (no `--account-name`/`--account-id`, no account-name column) has no real source identity. Its synthetic `source_account_key` is therefore `slugify(stem)-sha256(bytes)[:12]` — unique per file content, stable across the elicit→confirm round-trip, and idempotent on an exact re-import. A filename stem is never a strong same-source key (it is even more incidental than the mutable label of Decision 8); two different-account files that share a name resolve to distinct accounts, and an explicit `=new` is always honored. The bare path never auto-links on a filename — it elicits `account_confirmation` unless the exact content was already imported.
+A single-account file with no caller-supplied identity (no `--new-account`/`--account`, no account-name column) has no real source identity. Its synthetic `source_account_key` is therefore `slugify(stem)-sha256(bytes)[:12]` — unique per file content, stable across the elicit→confirm round-trip, and idempotent on an exact re-import. A filename stem is never a strong same-source key (it is even more incidental than the mutable label of Decision 8); two different-account files that share a name resolve to distinct accounts, and an explicit `=new` is always honored. The bare path never auto-links on a filename — it elicits `account_confirmation` unless the exact content was already imported.
 
 **Idempotency caveat — `source_origin` stability.** The exact-re-import short-circuit (the resolver's Step-1 `source_native` lookup) keys on `(source_type, source_origin, source_account_key)`. For a bare file `source_origin = matched_format.name if matched_format else slugify(account_name or "unknown")`, so it can shift from `"unknown"` to a saved format's name once `save_format` persists a format. When that happens between the first import and a later exact re-import, the lookup misses the link written under the old `source_origin` and the file **re-elicits `account_confirmation`** rather than adopting silently. This is intentional within the constraints: `source_origin` is the staging-JOIN key and must not be changed (it is computed identically for `raw.*` and `app.account_links`). The cost is a safe, visible extra confirmation — no data loss, and the primary guarantee (no *silent* cross-account merge) is unaffected. Silent idempotency holds whenever `source_origin` is stable across the re-import (the common case).
 

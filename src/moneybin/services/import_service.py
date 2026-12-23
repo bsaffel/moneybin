@@ -99,6 +99,7 @@ from moneybin.services.account_resolution_types import (
     ResolvedAccount,
 )
 from moneybin.services.account_resolver import AccountResolver
+from moneybin.services.account_service import AccountService
 from moneybin.services.audit_service import AuditService
 from moneybin.services.import_confirmation import (
     ActorKind,
@@ -194,7 +195,7 @@ def authored_label_parts(label: str) -> tuple[str, str, str | None]:
     collapses the run to its true tail for the parser to lift.
 
     Every authored-label site goes through here so the ordering cannot drift
-    back apart: one path derives the key, one takes --account-name, one reads
+    back apart: one path derives the key, one takes --new-account, one reads
     a tabular file's Account column, one reads a connected Google Sheet's, and
     all four feed the same two consumers. Public for that last caller — the
     gsheet transactions adapter imports it rather than re-deriving a label,
@@ -1058,31 +1059,31 @@ def _gate_header_position_ambiguous(
 # ``account_bindings`` is absent by design: every channel honors it, because it
 # is the answer to the account gate they all raise.
 _HONORED_ACCOUNT_SIGNALS: dict[str, frozenset[str]] = {
-    "tabular": frozenset({"account_id", "account_name", "account_metadata"}),
+    "tabular": frozenset({"account", "new_account", "account_metadata"}),
     # OFX names its own accounts (``<ACCTID>``) and a file can carry several,
     # so a single whole-file pin has no coherent target.
     "ofx": frozenset(),
     # A PDF is one statement, so a single pin does have a target; the tabular
     # naming arguments still bottom out in ``_import_tabular`` only.
-    "pdf": frozenset({"account_id"}),
+    "pdf": frozenset({"account"}),
 }
 
 
-def channel_honors_account_name(channel: str) -> bool:
-    """Whether this channel's import path forwards ``account_name``.
+def channel_honors_new_account(channel: str) -> bool:
+    """Whether this channel can name an account that does not exist yet.
 
-    The channel-keyed form of :func:`honors_account_name`, for the callers that
+    The channel-keyed form of :func:`honors_new_account`, for the callers that
     already know the channel and have no file to sniff — the inbox sidecar
     decides which account recoveries to print from the pending row's own
     ``channel``. Spelling that as ``channel == "tabular"`` would put a second
     copy of the table beside this one, and the next channel to gain
-    ``account_name`` would have to remember both.
+    ``new_account`` would have to remember both.
     """
-    return "account_name" in _HONORED_ACCOUNT_SIGNALS.get(channel, frozenset())
+    return "new_account" in _HONORED_ACCOUNT_SIGNALS.get(channel, frozenset())
 
 
-def honors_account_name(file_path: Path) -> bool:
-    """Whether this file's channel forwards ``account_name`` to the resolver.
+def honors_new_account(file_path: Path) -> bool:
+    """Whether this file's channel can name an account that does not exist yet.
 
     For a caller-supplied name the answer is enforced by
     :func:`reject_unhonored_account_signals` — passing one to a channel that
@@ -1099,14 +1100,14 @@ def honors_account_name(file_path: Path) -> bool:
         file_type = _detect_file_type(file_path)
     except ValueError:
         return False
-    return channel_honors_account_name(file_type)
+    return channel_honors_new_account(file_type)
 
 
 def reject_unhonored_account_signals(
     file_type: str,
     *,
-    account_id: str | None = None,
-    account_name: str | None = None,
+    account: str | None = None,
+    new_account: str | None = None,
     account_metadata: dict[str, dict[str, str]] | None = None,
 ) -> None:
     """Refuse an account signal this channel's import path would discard.
@@ -1125,8 +1126,8 @@ def reject_unhonored_account_signals(
     if honored is None:  # pragma: no cover — _detect_file_type raised already
         return
     supplied = (
-        ("account_id", account_id),
-        ("account_name", account_name),
+        ("account", account),
+        ("new_account", new_account),
         ("account_metadata", account_metadata),
     )
     unhonored = next(
@@ -1636,7 +1637,7 @@ def _apply_account_bindings(
             # as blank rather than as a contradiction of some other id.
             raise ValueError(
                 f"account_bindings entry for {proposal_ref(index)} has an empty "
-                'value; use an existing account_id or "new".'
+                'value; name an existing account, or use "new".'
             )
         if target.strip().lower() == "new" and target != "new":
             # "New", "NEW", "new " all fall through to the adopt branch below
@@ -1649,7 +1650,7 @@ def _apply_account_bindings(
             raise ValueError(
                 f"account_bindings entry for {proposal_ref(index)} is {target!r}; "
                 'the mint keyword is exactly "new" (lowercase, no surrounding '
-                "spaces). Every other value is read as an existing account_id."
+                "spaces). Every other value is read as an existing account."
             )
         if src.explicit_account_id and target != src.explicit_account_id:
             # A caller-supplied account_id already answered this account. The
@@ -1661,7 +1662,7 @@ def _apply_account_bindings(
             # what it already had.
             raise ValueError(
                 f"account_bindings binds {proposal_ref(index)} to {target!r}, "
-                f"but account_id pinned {src.explicit_account_id!r}. Send one."
+                f"but account names {src.explicit_account_id!r}. Send one."
             )
         if target == "new":
             bound.append(
@@ -1672,46 +1673,6 @@ def _apply_account_bindings(
         else:
             bound.append(dataclasses.replace(src, explicit_account_id=target))
     return bound, targets
-
-
-def _refuse_unknown_account_ids(
-    resolver: AccountResolver,
-    source_accounts: list[SourceAccount],
-    binding_targets: list[str | None],
-) -> None:
-    """Reject a pin or binding onto an account id this database does not have.
-
-    Step 0 of the ladder adopts ``explicit_account_id`` verbatim, so an unknown
-    value became a canonical account id made of caller text: a typo, or an
-    account number in a field every surface prints unmasked. A caller selects an
-    account; only the resolver mints one, as an opaque id.
-
-    Runs before the contradiction refusal: when an id is both unknown and
-    contradicting, "no such account" is the more useful answer.
-
-    ``binding_targets`` says which parameter supplied each id, as in
-    :func:`_refuse_contradicted_bindings`.
-    """
-    for index, src in enumerate(source_accounts):
-        account_id = src.explicit_account_id
-        if not account_id or resolver.knows_account_id(account_id):
-            continue
-        # Names the positional ref, never source_account_key, for the reason
-        # _apply_account_bindings documents: this reaches an MCP caller intact.
-        if binding_targets[index] is not None:
-            raise ValueError(
-                f"account_bindings binds {proposal_ref(index)} to {account_id!r}, "
-                "which is not an account in this database. Use an id the "
-                'confirmation offered as a candidate, or "new" to mint one.'
-            )
-        # The pin is not echoed: nothing has vouched for what was typed into it.
-        raise ValueError(
-            f"account_id pins {proposal_ref(index)} to an account that is not in "
-            "this database. It selects an existing account and never creates "
-            "one. List ids with `moneybin accounts list`, or leave it out: for "
-            "a new account, name it with account_name (CSV and Excel) or answer "
-            'the account question with "new".'
-        )
 
 
 def _refuse_contradicted_bindings(
@@ -1736,7 +1697,7 @@ def _refuse_contradicted_bindings(
     contradiction.
 
     ``binding_targets`` says which parameter supplied each id — non-None for an
-    ``account_bindings`` answer, None for the direct ``account_id``. The message
+    ``account_bindings`` answer, None for the direct ``account``. The message
     names it, because a refusal that cites an argument the caller never sent
     sends them looking for it instead of at the one they have to change.
     """
@@ -1751,7 +1712,7 @@ def _refuse_contradicted_bindings(
         supplied_by = (
             f"account_bindings binds {proposal_ref(index)}"
             if binding_targets[index] is not None
-            else f"account_id pins {proposal_ref(index)}"
+            else f"account binds {proposal_ref(index)}"
         )
         # Masked for the reason _pinned_native_key's refusal is, and one more:
         # `existing` is not even caller input. The caller never typed it, so
@@ -1809,7 +1770,7 @@ def _pdf_source_account(
     rather than refusing or minting. One key per adopted statement is the
     ordinary state of any card with a history, so minting there would re-open
     the double count for the accounts holding the most; refusing would
-    hard-fail an import the user has no --account-name to disambiguate with.
+    hard-fail an import the user has no --new-account to disambiguate with.
     Which key it lands on does not matter — transaction_id already separates
     the statements — only that both imports of one statement land on the same
     one.
@@ -2486,7 +2447,7 @@ class ImportService:
         — a decision-support pick-list of existing accounts instead of an empty
         ``candidates``, and the flag that sets ``identity_unknown``. Two sources
         opt in, both for the same reason: the bare single-account tabular import
-        (no ``--account-name``, no account column) and a PDF whose text yields no
+        (no ``--new-account``, no account column) and a PDF whose text yields no
         account anchor. Each would otherwise mint under a filename guess, and an
         empty pick-list would force the user to type a raw account id. Every
         other source leaves it off, because a named account that matches nothing
@@ -2509,10 +2470,9 @@ class ImportService:
         measured zero — same as passing nothing at all.
         """
         source_accounts, binding_targets = _apply_account_bindings(
-            source_accounts, bindings or {}
+            source_accounts, self._resolve_bindings(bindings or {})
         )
         ratified = _ratified_binding_refs(binding_targets)
-        _refuse_unknown_account_ids(resolver, source_accounts, binding_targets)
         _refuse_contradicted_bindings(resolver, source_accounts, binding_targets)
         wanted_fallback = set(fallback_keys)
         proposals: list[AccountProposalDict] = []
@@ -2608,6 +2568,35 @@ class ImportService:
             )
         )
 
+    def _resolve_bindings(self, bindings: dict[str, str]) -> dict[str, str]:
+        """Turn each binding's account name, handle or id into an ``account_id``.
+
+        Blank values and spellings of ``"new"`` pass through for
+        :func:`_apply_account_bindings` to read or refuse.
+        """
+        accounts = AccountService(self._db)
+        return {
+            key: value
+            if value.strip().lower() in ("", "new")
+            else accounts.resolve_account(value)
+            for key, value in bindings.items()
+        }
+
+    def _select_account(
+        self, account: str | None, new_account: str | None
+    ) -> tuple[str | None, str | None]:
+        """The ``account_id`` and new-account name the caller chose for a file."""
+        if account and new_account:
+            raise UserError(
+                "Pass either an existing account or a new account's name, not both.",
+                code=error_codes.MUTATION_INVALID_INPUT,
+            )
+        accounts = AccountService(self._db)
+        return (
+            accounts.resolve_account(account) if account else None,
+            accounts.check_new_account_name(new_account) if new_account else None,
+        )
+
     def _pinned_native_key(
         self,
         *,
@@ -2617,9 +2606,8 @@ class ImportService:
         source_bytes: bytes | None,
         source_type: str,
         source_origin: str,
-        account_name: str | None = None,
     ) -> str:
-        """The native key a pinned import with no ``--account-name`` should use.
+        """The native key an import into an existing account should use.
 
         ``bare_account_key`` hashes the file's bytes, which identifies a
         *document*: stable for an unchanged file, different the moment a
@@ -2631,14 +2619,16 @@ class ImportService:
         the file grows, a filename breaks when it is renamed.
 
         So the pin itself carries the identity. Reuse the key this account
-        already resolved to for this source; the first import has none and
-        falls back to the content hash, which every later pinned import then
-        finds. Nothing canonical enters the key-space — the key stays the one
-        the document itself produced.
+        already resolved to for this source. An account that ``--new-account``
+        made from a file with no saved format has its key under that name's own
+        origin, which this import cannot derive, so that key is looked up next.
+        The first import has neither and falls back to the content hash, which
+        every later pinned import then finds. Nothing canonical enters the
+        key-space — the key stays the one the document itself produced.
 
         Refuses rather than guesses when the account holds several keys for one
         source: picking one would silently bind this file to whichever sorted
-        first, and ``--account-name`` states the answer explicitly.
+        first.
 
         Reuse only fires while this file's own key is unclaimed.
         ``_refuse_contradicted_bindings`` looks up whatever key the
@@ -2654,15 +2644,7 @@ class ImportService:
         # source-key column. Reusing THAT would write it back into raw for this
         # import — the exact defect this change removes — so it is residue to be
         # ignored, never a key to adopt.
-        # What this file calls its account with no history to consult. A label
-        # is the caller naming which account in the file the pin means, so it
-        # seeds the key exactly as an unpinned import with the same label would;
-        # otherwise the file's own content key does.
-        own_key = (
-            label_account_key(account_name)
-            if account_name
-            else bare_account_key(file_path, source_bytes=source_bytes)
-        )
+        own_key = bare_account_key(file_path, source_bytes=source_bytes)
         if (
             resolver.accepted_native_owner(
                 source_type=source_type, source_origin=source_origin, key=own_key
@@ -2678,23 +2660,23 @@ class ImportService:
         )
         if len(keys) == 1:
             return keys[0]
-        if len(keys) > 1 and account_name:
-            # The refusal below asks for exactly this flag, so honour it rather
-            # than refusing a caller who already answered.
-            return own_key
         if len(keys) > 1:
-            # Masked like every other refusal that quotes a caller's key: the pin
-            # arrives from the command line, and account_id is not always a minted
-            # surrogate — stg_tabular__transactions falls back to the source-native
-            # key when nothing resolves, so the id a caller reads back can be the
-            # institution's own. source_origin is left out rather than masked; on
-            # this branch it is a registered format name, and naming the file's own
-            # coordinates tells the caller nothing they did not just type.
-            raise ValueError(
-                f"--account-id {_mask_caller_keys([account_id])} already has "
-                f"{len(keys)} source keys for this {source_type} source; pass "
-                "--account-name to say which account in this file the pin refers to"
+            raise UserError(
+                f"This account already has {len(keys)} source keys for this "
+                f"{source_type} source, so MoneyBin cannot tell which one this "
+                "file continues.",
+                code=error_codes.MUTATION_INVALID_INPUT,
+                hint="Leave the account out and answer the account question "
+                "with a binding instead (--account-binding @0=<account> on the "
+                "command line, account_bindings in a tool call).",
             )
+        named_key = resolver.key_from_new_account_name(
+            account_id=account_id, source_type=source_type
+        )
+        if named_key is not None and resolver.accepted_native_owner(
+            source_type=source_type, source_origin=source_origin, key=named_key
+        ) in (None, account_id):
+            return named_key
         return own_key
 
     def _finalize_tabular_batch(
@@ -2765,17 +2747,23 @@ class ImportService:
         *,
         source_bytes: bytes,
         omitted_fields: frozenset[str] = frozenset(),
+        account: str | None = None,
+        new_account: str | None = None,
         **options: Any,
     ) -> PreparedTabularImport:
         """Prepare and propose accounts without any repository mutation."""
         if _detect_file_type(file_path) != "tabular":
             raise ValueError("Preparation requires a tabular file.")
+        account_id, account_name = self._select_account(account, new_account)
         prepared = self._import_tabular(
             file_path,
             source_bytes=source_bytes,
             _omitted_fields=omitted_fields,
             _prepare_only=True,
             emit_metrics=False,
+            account_id=account_id,
+            account_name=account_name,
+            name_given=account_name is not None,
             **options,
         )
         return cast(PreparedTabularImport, prepared)
@@ -2787,6 +2775,7 @@ class ImportService:
         source_bytes: bytes | None = None,
         reviewed_plan: ReviewedTabularPlan | None = None,
         account_name: str | None = None,
+        name_given: bool = False,
         account_id: str | None = None,
         format_name: str | None = None,
         overrides: dict[str, str] | None = None,
@@ -2818,6 +2807,9 @@ class ImportService:
             source_bytes: Immutable source object to parse instead of reopening path.
             reviewed_plan: Persisted parse and mapping decisions to replay exactly.
             account_name: Account name for single-account files.
+            name_given: Whether a person gave ``account_name`` as the new
+                account's name, so it is stored as typed. An inbox folder's
+                name is only a label.
             account_id: Id of an existing account (bypasses matching).
             format_name: Explicit format name (bypass detection).
             overrides: Field→column overrides.
@@ -3952,7 +3944,7 @@ class ImportService:
 
         # The display-safe label Stage 5 stamps on raw.tabular_accounts. Keyed by
         # native key, and populated ONLY where a human authored the name — the file's
-        # account column or --account-name. The bare branch below synthesizes
+        # account column or --new-account. The bare branch below synthesizes
         # one from the filename, which names the upload rather than the account.
         source_label_by_key: dict[str, str] = {}
 
@@ -3971,14 +3963,6 @@ class ImportService:
             # what the file calls that account. Derive the same native key the
             # unpinned branches below would, and carry the pin in
             # explicit_account_id alone.
-            # --account-name does not pick the key here. It labels the account,
-            # and the pin already said which account this is; letting the label
-            # key the row means adding or dropping the flag between two imports
-            # of one recurring export re-keys it — and tabular derives
-            # transaction_id FROM this key, so every row in the overlap changes
-            # id and both copies clear staging's dedup. It still seeds a first
-            # import that has nothing to reuse, which is what keeps two accounts
-            # exported to one file on separate keys.
             native_key = self._pinned_native_key(
                 resolver=resolver,
                 account_id=account_id,
@@ -3986,34 +3970,19 @@ class ImportService:
                 source_bytes=source_bytes,
                 source_type=source_type,
                 source_origin=source_origin,
-                account_name=account_name,
             )
             account_ids: str | list[str] = native_key
-            # Parse only a real display label, never a derived key: both a
-            # canonical id and a bare content key can end in 4 digits
-            # ("acct-1234", "statement-9f2c1234"), and parsing one would
-            # fabricate a "****1234" bank mask in dim_accounts. No label
-            # supplied → no derived last4.
-            if account_name:
-                display_name = account_name
-                (
-                    source_label_by_key[native_key],
-                    clean_name,
-                    label_last4,
-                ) = authored_label_parts(account_name)
-            else:
-                display_name = file_path.stem or native_key
-                clean_name, label_last4 = display_name, None
+            # Never parse a last four from the filename or the key: both can end
+            # in four digits that are not the account's.
+            display_name = file_path.stem or native_key
             acct_id_to_name[native_key] = display_name
-            label_parsed_by_key[native_key] = (clean_name, label_last4)
+            label_parsed_by_key[native_key] = (display_name, None)
             source_accounts.append(
                 SourceAccount(
                     source_type=source_type,
                     source_origin=source_origin,
                     source_account_key=native_key,
-                    source_label=account_name,
                     institution=institution,
-                    last_four=label_last4,
                     name_facts=tabular_name_facts(native_key),
                     explicit_account_id=account_id,
                     # Deliberately does NOT teach this file's own content key the
@@ -4052,6 +4021,7 @@ class ImportService:
                     source_origin=source_origin,
                     source_account_key=native_key,
                     source_label=account_name,
+                    given_name=account_name if name_given else None,
                     institution=institution,
                     last_four=label_last4 or number_last4_by_key.get(native_key),
                     name_facts=tabular_name_facts(native_key),
@@ -4126,12 +4096,12 @@ class ImportService:
             )
         else:
             # Single-account file with no caller-supplied identity (no
-            # --account-name/--account-id and no account-name column). The
+            # --new-account/--account and no account-name column). The
             # account is real but unnamed — surface it through the
             # account_confirmation envelope like every other import ambiguity,
             # not a hard error ("magic stays visible"). The synthetic source key
             # is stable across the confirm round-trip, so an --account-binding
-            # answer re-enumerates and applies in Phase 2; --account-name takes
+            # answer re-enumerates and applies in Phase 2; --new-account takes
             # the branch above instead.
             native_key = bare_account_key(file_path, source_bytes=source_bytes)
             account_ids = native_key
@@ -4156,7 +4126,7 @@ class ImportService:
             # fallback pick-list of existing accounts rather than an empty
             # candidates: [] that would force the user to type a raw account_id.
             # The gate itself is the shared one in Phase 2 — a binding answer
-            # (--account-binding <native_key>=<account_id|new>) re-enters here,
+            # (--account-binding <native_key>=<account|new>) re-enters here,
             # binds in Phase 2, and passes through; a MISTYPED binding key fails
             # loud on the known_keys check rather than silently re-eliciting; and
             # an exact-same-file re-import adopts via the resolver's source_native
@@ -4790,7 +4760,7 @@ class ImportService:
         bridge_response: dict[str, Any],
         *,
         save_format: bool = True,
-        account_id: str | None = None,
+        account: str | None = None,
         account_bindings: dict[str, str] | None = None,
         source_bytes: bytes | None = None,
         in_outer_txn: bool = False,
@@ -4833,9 +4803,8 @@ class ImportService:
             save_format: Persist the recipe for future deterministic replay.
                 False mirrors ``--no-save-format`` (one-off / sensitive
                 statement; layout fingerprint never lands in ``app.pdf_formats``).
-            account_id: Pin the rows to an existing ``dim_accounts`` row when
-                the statement carries no account anchor (mirrors the tabular
-                and deterministic-PDF ``account_id`` semantics).
+            account: Name, handle or id of the existing account the statement
+                belongs to, as on ``import_file``.
             account_bindings: Answers to a prior account-confirmation gate,
                 keyed by the statement's source-native account key.
             source_bytes: Immutable PDF object captured by the preview.
@@ -4844,6 +4813,7 @@ class ImportService:
             observations: Buffer observations for a caller-owned transaction.
             confirm: Human-only ratification of an inferred sign inversion.
         """
+        account_id, _ = self._select_account(account, None)
         from moneybin.extractors.pdf.bridge import (
             BridgeResponseError,
             parse_bridge_response,
@@ -6508,8 +6478,9 @@ class ImportService:
         institution: str | None = None,
         force: bool = False,
         interactive: bool = False,
-        account_id: str | None = None,
-        account_name: str | None = None,
+        account: str | None = None,
+        new_account: str | None = None,
+        account_label: str | None = None,
         format_name: str | None = None,
         overrides: dict[str, str] | None = None,
         _omitted_fields: frozenset[str] = frozenset(),
@@ -6556,9 +6527,13 @@ class ImportService:
                 omitted.
             force: Re-import even if the file has been imported before (OFX only).
             interactive: Prompt for institution when resolution fails (OFX only).
-            account_id: Explicit account ID for tabular imports (bypasses name
-                matching).
-            account_name: Account name for single-account tabular files.
+            account: Name, handle or id of the existing account a single-account
+                tabular or PDF file belongs to.
+            new_account: Name for the new account a single-account tabular file
+                belongs to. Refused when it already means an account.
+            account_label: What a single-account tabular file's surroundings call
+                its account, such as its inbox folder. Unlike ``new_account``,
+                it may be the label an existing account was imported under.
             format_name: Explicit format name for tabular imports (bypasses
                 auto-detection).
             overrides: Field→column overrides for tabular imports.
@@ -6584,7 +6559,7 @@ class ImportService:
                 An unreadable PDF statement raises ``PDFNeedsExtractionError``
                 and never builds a bridge request, whatever ``actor_kind`` says.
             account_bindings: Map of proposal_ref ("@0", the file's first source
-                account) or source_account_key -> canonical account_id (adopt)
+                account) or source_account_key -> existing account (adopt)
                 or "new" (mint standalone), ratifying the account-binding
                 confirmation. Honored on every channel — tabular, OFX and PDF
                 all raise the same gate.
@@ -6612,8 +6587,9 @@ class ImportService:
             institution=institution,
             force=force,
             interactive=interactive,
-            account_id=account_id,
-            account_name=account_name,
+            account=account,
+            new_account=new_account,
+            account_label=account_label,
             format_name=format_name,
             overrides=overrides,
             _omitted_fields=_omitted_fields,
@@ -6674,8 +6650,9 @@ class ImportService:
         institution: str | None = None,
         force: bool = False,
         interactive: bool = False,
-        account_id: str | None = None,
-        account_name: str | None = None,
+        account: str | None = None,
+        new_account: str | None = None,
+        account_label: str | None = None,
         format_name: str | None = None,
         overrides: dict[str, str] | None = None,
         _omitted_fields: frozenset[str] = frozenset(),
@@ -6717,10 +6694,11 @@ class ImportService:
             raise ValueError("Optional omissions require a tabular import.")
         reject_unhonored_account_signals(
             file_type,
-            account_id=account_id,
-            account_name=account_name,
+            account=account,
+            new_account=new_account or account_label,
             account_metadata=account_metadata,
         )
+        account_id, given_name = self._select_account(account, new_account)
         logger.info(f"Importing {_display_label(file_type, path)} file: {path}")
 
         if file_type == "ofx":
@@ -6736,7 +6714,8 @@ class ImportService:
                 path,
                 source_bytes=source_bytes,
                 reviewed_plan=reviewed_plan,
-                account_name=account_name,
+                account_name=given_name or account_label,
+                name_given=given_name is not None,
                 account_id=account_id,
                 format_name=format_name,
                 overrides=overrides,

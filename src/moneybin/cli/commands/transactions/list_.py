@@ -98,7 +98,7 @@ def _list_actions(next_cursor: str | None, invocation: dict[str, object]) -> lis
 
 def transactions_list(
     accounts: list[str] = typer.Option(
-        [], "--account", help="Account ID or display name (repeatable)."
+        [], "--account", help="Account name, handle or id (repeatable)."
     ),
     date_from: str | None = typer.Option(
         None, "--from", help="Start date ISO 8601, inclusive."
@@ -138,6 +138,8 @@ def transactions_list(
     """List transactions with optional filters."""
     from moneybin.cli.utils import handle_cli_errors
     from moneybin.database import get_database
+    from moneybin.services.account_resolution_types import UNNAMED_ACCOUNT_LABEL
+    from moneybin.services.account_resolver import fetch_display_names
     from moneybin.services.transaction_service import TransactionService
 
     with handle_cli_errors():
@@ -153,6 +155,9 @@ def transactions_list(
                 uncategorized_only=uncategorized,
                 limit=limit,
                 cursor=cursor,
+            )
+            names = fetch_display_names(
+                db, (transaction.account_id for transaction in result.transactions)
             )
 
     from moneybin.privacy.payloads.transactions import (
@@ -226,7 +231,8 @@ def transactions_list(
             "amount",
             "currency",
             "category",
-            "account_id",
+            "account",
+            *(["account_id"] if wide else []),
         ]
         if not wide and policy.width <= 50:
             # A money amount and its denomination are one fact. Preserve both
@@ -235,9 +241,10 @@ def transactions_list(
             columns = ["transaction", "amount"]
         rows: list[tuple[object, ...]] = []
         for t in result.transactions:
+            account = names.get(t.account_id, UNNAMED_ACCOUNT_LABEL)
             values = {
                 "transaction": (
-                    f"{t.transaction_date} · {t.account_id} · {t.source_type} · "
+                    f"{t.transaction_date} · {account} · {t.source_type} · "
                     f"{t.description}"
                 ),
                 "date": t.transaction_date,
@@ -258,17 +265,12 @@ def transactions_list(
                 # substituted, so a category a person authored as
                 # `Uncategorized` is not counted as a missing one.
                 "category": t.category,
+                "account": account,
                 "account_id": t.account_id,
             }
             rows.append(tuple(values[column] for column in columns))
 
         return build_rows(
-            # `account_id`, not `account`: the column holds an id, and naming
-            # it what it is makes the join with `accounts list` visible rather
-            # than merely possible (requirement 28). The account's display name
-            # is deliberately absent — `TransactionRow` carries no account name,
-            # and adding one would change the payload requirement 8 keeps
-            # untouched.
             columns,
             rows,
             # A transaction amount is signed under the AGENTS.md convention —

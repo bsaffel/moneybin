@@ -132,9 +132,7 @@ async def test_mcp_source_switch_asks_once_and_rechecks_before_write(
         return ConfirmationGrant(_binding_digest(kwargs["binding"]))
 
     monkeypatch.setattr(tools, "grant_confirmation_or_raise", approve)
-    result = await tools.accounts_set(
-        account_id="acc_1", investment_source_type="manual"
-    )
+    result = await tools.accounts_set(account="acc_1", investment_source_type="manual")
     assert len(messages) == 1
     assert "Matches" in messages[0]
     assert "source: plaid → manual" in messages[0]

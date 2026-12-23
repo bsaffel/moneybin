@@ -10,16 +10,18 @@ import json
 from collections.abc import Generator
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import MagicMock
 
 import pytest
 from pytest_mock import MockerFixture
 
+from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL
 from moneybin.investments.source_overlap import SourceEvidence
+from moneybin.metrics.registry import ACCOUNT_REFERENCES_TOTAL
 from moneybin.privacy.payloads.accounts import AccountListPayload
 from moneybin.protocol.envelope import build_envelope
 from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
@@ -29,6 +31,7 @@ from moneybin.services.account_service import (
     CLEAR,
     PLAID_CANONICAL_HOLDER_CATEGORIES,
     PLAID_CANONICAL_SUBTYPES,
+    AccountNotFoundError,
     AccountService,
     AccountSettings,
     is_canonical_holder_category,
@@ -36,6 +39,7 @@ from moneybin.services.account_service import (
     suggest_holder_category,
     suggest_subtype,
 )
+from moneybin.services.mutation_context import operation
 from moneybin.services.profile_settings_service import ProfileSettingsService
 from moneybin.tables import ACCOUNT_SETTINGS
 from tests.moneybin.db_helpers import (
@@ -1102,7 +1106,7 @@ class TestSettingsUpdateExtended:
         """The label core uses to mean "no name" may not be set as one.
 
         `is_a_name` treats this exact string as the absence of a name, so an
-        account wearing it drops out of fuzzy resolution, `resolve_strict` and
+        account wearing it drops out of fuzzy resolution, `resolve_account` and
         merge-name matching. Accepting it here would let a user name an account
         something MoneyBin then refuses to look up, with nothing said.
         """
@@ -1120,11 +1124,8 @@ class TestSettingsUpdateExtended:
     ) -> None:
         """A case variant resolves other accounts' labels to this one.
 
-        `resolve_strict` compares `LOWER(display_name) = LOWER(?)`, so with a
-        generated-sentinel account present, asking for the exact label that
-        account displays matches both rows; the sentinel row is then filtered
-        as nameless and the *user's* account is returned as a unique hit. The
-        reservation is case-insensitive because the collision it prevents is.
+        A handle folds case, so with an unnamed account present, asking for the
+        label it displays would pick the user's account instead.
         """
         svc = AccountService(test_db)
         with pytest.raises(UserError, match="reserved"):
@@ -1705,184 +1706,138 @@ class TestAccountServiceResolve:
         assert payload.matches[0].confidence == 1.0
 
 
-class TestAccountServiceResolveStrict:
-    """Tests for AccountService.resolve_strict() — strict id-or-name lookup."""
+class TestResolveAccount:
+    """One rule for picking an account: exact id, then any name it has had."""
+
+    @pytest.fixture()
+    def named_db(self, extended_db: Database) -> Database:
+        for account_id, name in (("acct_a", "Joint Checking"), ("acct_b", "Savings")):
+            _insert_dim_account(extended_db, account_id, display_name=name)
+            name_account(extended_db, account_id, name)
+        return extended_db
 
     @pytest.mark.unit
-    def test_returns_account_id_for_exact_id_match(self, extended_db: Database) -> None:
-        """Exact account_id pass-through returns the same id."""
-        from moneybin.services.account_service import AccountService
-
-        _insert_dim_account(extended_db, "acct_abc123", display_name="Chase Checking")
-        assert (
-            AccountService(extended_db).resolve_strict("acct_abc123") == "acct_abc123"
-        )
-
-    @pytest.mark.unit
-    def test_resolves_display_name_case_insensitive(
-        self, extended_db: Database
+    @pytest.mark.parametrize(
+        "reference",
+        [
+            "acct_a",
+            "Joint Checking",
+            "joint checking",
+            "joint-checking",
+            " JOINT  Checking ",
+        ],
+    )
+    def test_id_name_and_handle_pick_the_same_account(
+        self, named_db: Database, reference: str
     ) -> None:
-        """Exact case-insensitive match on display_name returns its account_id."""
-        from moneybin.services.account_service import AccountService
-
-        _insert_dim_account(extended_db, "acct_abc123", display_name="Chase Checking")
-        svc = AccountService(extended_db)
-        assert svc.resolve_strict("Chase Checking") == "acct_abc123"
-        assert svc.resolve_strict("chase checking") == "acct_abc123"
-        assert svc.resolve_strict("CHASE CHECKING") == "acct_abc123"
+        assert AccountService(named_db).resolve_account(reference) == "acct_a"
 
     @pytest.mark.unit
-    def test_raises_not_found_with_candidates(self, extended_db: Database) -> None:
-        """Unknown reference raises AccountNotFoundError listing candidates."""
-        from moneybin.services.account_service import (
-            AccountNotFoundError,
-            AccountService,
-        )
+    def test_a_former_name_still_picks_the_account(self, named_db: Database) -> None:
+        AccountNamesRepo(named_db).rename("acct_a", "Household", actor="test")
+        svc = AccountService(named_db)
+        assert svc.resolve_account("Joint Checking") == "acct_a"
+        assert svc.resolve_account("household") == "acct_a"
 
-        _insert_dim_account(extended_db, "acct_a1", display_name="Chase Checking")
-        _insert_dim_account(extended_db, "acct_a2", display_name="Schwab Brokerage")
+    @pytest.mark.unit
+    @pytest.mark.parametrize("reference", ["Test Bank", "CHECKING", "1234", "", "  "])
+    def test_institution_type_and_last_four_are_not_selectors(
+        self, named_db: Database, reference: str
+    ) -> None:
+        named_db.execute("UPDATE core.dim_accounts SET last_four = '1234'")
+        with pytest.raises(AccountNotFoundError):
+            AccountService(named_db).resolve_account(reference)
+
+    @pytest.mark.unit
+    def test_a_miss_lists_current_handles(self, named_db: Database) -> None:
+        AccountNamesRepo(named_db).rename("acct_a", "Household", actor="test")
         with pytest.raises(AccountNotFoundError) as excinfo:
-            AccountService(extended_db).resolve_strict("Nonexistent Account")
-        assert excinfo.value.query == "Nonexistent Account"
-        candidate_names = {name for _, name in excinfo.value.candidates}
-        assert candidate_names == {"Chase Checking", "Schwab Brokerage"}
+            AccountService(named_db).resolve_account("nope")
+        assert excinfo.value.handles == ["household", "savings"]
+        assert "household, savings" in excinfo.value.message
+        assert "joint-checking" not in excinfo.value.message
+        assert "acct_a" not in excinfo.value.message
 
     @pytest.mark.unit
-    def test_raises_ambiguous_on_display_name_collision(
+    def test_a_long_list_of_handles_is_capped(self) -> None:
+        error = AccountNotFoundError("nope", [f"account-{n}" for n in range(26)])
+        assert len(error.handles) == 25
+        assert "and others" in error.message
+
+    @pytest.mark.unit
+    def test_an_archived_account_resolves(self, named_db: Database) -> None:
+        svc = AccountService(named_db)
+        svc.archive("acct_a")
+        assert svc.resolve_account("joint-checking") == "acct_a"
+        assert svc.resolve_account("acct_a") == "acct_a"
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("reference", ["acct_a", "joint-checking"])
+    def test_an_operation_that_needs_an_open_account_says_it_is_archived(
+        self, named_db: Database, reference: str
+    ) -> None:
+        AccountService(named_db).archive("acct_a")
+        with pytest.raises(UserError, match="archived") as excinfo:
+            AccountService(named_db).resolve_account(reference, allow_archived=False)
+        assert excinfo.value.code == error_codes.ACCOUNT_ARCHIVED
+
+    @pytest.mark.unit
+    def test_the_unnamed_label_picks_nothing_but_the_id_does(
         self, extended_db: Database
     ) -> None:
-        """Two accounts with the same display_name raise AmbiguousAccountError.
-
-        The COALESCE defaults in dim_accounts (institution + type + last-4)
-        can collide across sources; the resolver must surface that instead
-        of silently doubling.
-        """
-        from moneybin.services.account_service import (
-            AccountService,
-            AmbiguousAccountError,
-        )
-
-        _insert_dim_account(extended_db, "acct_a1", display_name="Joint Account")
-        _insert_dim_account(extended_db, "acct_a2", display_name="Joint Account")
-        with pytest.raises(AmbiguousAccountError) as excinfo:
-            AccountService(extended_db).resolve_strict("Joint Account")
-        assert excinfo.value.query == "Joint Account"
-        assert set(excinfo.value.account_ids) == {"acct_a1", "acct_a2"}
-
-    @pytest.mark.unit
-    def test_id_match_wins_over_name_match(self, extended_db: Database) -> None:
-        """Id-exact match wins over display_name match when they collide.
-
-        Guarantees the resolution order: account_id check runs first, so a
-        valid id never falls through to the case-insensitive name lookup.
-        """
-        from moneybin.services.account_service import AccountService
-
-        # Pathological setup: account A's id is "checking"; account B's
-        # display_name is also "checking". The id match must win.
-        _insert_dim_account(extended_db, "checking", display_name="Primary")
-        _insert_dim_account(extended_db, "acct_b2", display_name="checking")
-        assert AccountService(extended_db).resolve_strict("checking") == "checking"
-
-    @pytest.mark.unit
-    def test_skips_archived_account_on_display_name_collision(
-        self, extended_db: Database
-    ) -> None:
-        """Display-name shared by an archived and an active account resolves to active.
-
-        Mirrors the ``NOT a.archived`` filter on the reports views — an
-        archived old account reusing a name shouldn't trigger
-        AmbiguousAccountError.
-        """
-        from moneybin.services.account_service import AccountService
-
-        _insert_dim_account(
-            extended_db, "acct_old", display_name="Chase Checking", archived=True
-        )
-        _insert_dim_account(
-            extended_db, "acct_new", display_name="Chase Checking", archived=False
-        )
-        assert (
-            AccountService(extended_db).resolve_strict("Chase Checking") == "acct_new"
-        )
-
-    @pytest.mark.unit
-    def test_archived_account_id_not_resolvable(self, extended_db: Database) -> None:
-        """Explicit archived account_id raises AccountNotFoundError.
-
-        The resolver mirrors report-view semantics; callers that need
-        archived-account access should reach for a non-strict lookup.
-        """
-        from moneybin.services.account_service import (
-            AccountNotFoundError,
-            AccountService,
-        )
-
-        _insert_dim_account(
-            extended_db, "acct_old", display_name="Old Account", archived=True
-        )
-        _insert_dim_account(
-            extended_db, "acct_active", display_name="Active", archived=False
-        )
+        _insert_dim_account(extended_db, "nameless", display_name=UNNAMED_ACCOUNT_LABEL)
+        svc = AccountService(extended_db)
         with pytest.raises(AccountNotFoundError):
-            AccountService(extended_db).resolve_strict("acct_old")
+            svc.resolve_account(UNNAMED_ACCOUNT_LABEL)
+        assert svc.resolve_account("nameless") == "nameless"
 
     @pytest.mark.unit
-    def test_the_unnamed_sentinel_is_not_a_strict_reference(
-        self, extended_db: Database
+    def test_an_account_not_yet_in_core_resolves(self, db: Database) -> None:
+        """An import can name an account that no refresh has built yet."""
+        name_account(db, "acct_new", "Fresh Account")
+        assert AccountService(db).resolve_account("fresh-account") == "acct_new"
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("surface", ["cli", "mcp"])
+    def test_each_outcome_is_counted_by_surface(
+        self, named_db: Database, surface: Literal["cli", "mcp"]
     ) -> None:
-        """A lone unnameable account must not answer to the label it displays.
+        AccountNamesRepo(named_db).rename("acct_a", "Household", actor="test")
+        svc = AccountService(named_db)
 
-        The ambiguity guard only fires from two sentinel rows up; one is the
-        ordinary case, and there the label reads as a unique exact match. This
-        resolver feeds investment mutations, transaction categorization and
-        sheet bindings, so a silent hit writes to an account nobody picked.
-        """
-        from moneybin.services.account_service import AccountNotFoundError
+        def count(outcome: str) -> float:
+            return ACCOUNT_REFERENCES_TOTAL.labels(
+                outcome=outcome, surface=surface
+            )._value.get()  # pyright: ignore[reportPrivateUsage]  # prometheus test seam
 
-        _insert_dim_account(
-            extended_db,
-            "nameless",
-            display_name=UNNAMED_ACCOUNT_LABEL,
-            institution_name=None,
-        )
-        with pytest.raises(AccountNotFoundError):
-            AccountService(extended_db).resolve_strict(UNNAMED_ACCOUNT_LABEL)
+        before = {o: count(o) for o in ("id", "current_name", "former_name", "missing")}
+        with operation(surface=surface):
+            for reference in ("acct_a", "Household", "joint-checking"):
+                svc.resolve_account(reference)
+            with pytest.raises(AccountNotFoundError):
+                svc.resolve_account("nope")
+        assert {o: count(o) - before[o] for o in before} == dict.fromkeys(before, 1)
 
     @pytest.mark.unit
-    def test_an_unnameable_account_still_resolves_by_its_id(
-        self, extended_db: Database
+    @pytest.mark.parametrize("name", ["acct_a", "joint checking", "Household"])
+    def test_a_new_account_cannot_reuse_an_id_or_any_name(
+        self, named_db: Database, name: str
     ) -> None:
-        """Refusing the label must not stop the account being addressable.
-
-        The id is the caller's remaining handle on an account core could not
-        name; taking that away would make the row unusable rather than safe.
-        """
-        _insert_dim_account(
-            extended_db,
-            "nameless",
-            display_name=UNNAMED_ACCOUNT_LABEL,
-            institution_name=None,
-        )
-        assert AccountService(extended_db).resolve_strict("nameless") == "nameless"
+        AccountNamesRepo(named_db).rename("acct_a", "Household", actor="test")
+        with pytest.raises(UserError, match="already an account"):
+            AccountService(named_db).check_new_account_name(name)
 
     @pytest.mark.unit
-    def test_a_candidate_with_no_name_is_listed_as_the_placeholder(self) -> None:
-        """A nameless candidate must never be listed by its id instead.
+    def test_an_unused_name_is_returned_trimmed(self, named_db: Database) -> None:
+        name = AccountService(named_db).check_new_account_name("  Travel Card ")
+        assert name == "Travel Card"
 
-        The candidate builders behind the `accounts`, `transactions` and
-        `investments` tools hand this error a name per row, and an account
-        nothing can name hands it an empty one. `handle_cli_errors` logs this
-        message to the durable `cli_YYYY-MM-DD.log` on the strength of it being
-        a fixed MoneyBin string -- and an account with no resolver link carries
-        its source-native key as its id, on OFX a real `<ACCTID>`.
-        """
-        from moneybin.services.account_service import AccountNotFoundError
-
-        error = AccountNotFoundError("typo", [("acct_secret", "")])
-
-        assert "acct_secret" not in error.message
-        assert UNNAMED_ACCOUNT_LABEL in error.message
+    @pytest.mark.unit
+    def test_account_payloads_carry_the_handle(self, named_db: Database) -> None:
+        svc = AccountService(named_db)
+        assert {a.account_id: a.handle for a in svc.list_accounts().rows} >= {
+            "acct_a": "joint-checking"
+        }
 
 
 class TestNullAccountType:

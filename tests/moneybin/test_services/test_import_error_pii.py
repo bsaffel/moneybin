@@ -365,7 +365,7 @@ def test_unknown_account_metadata_key_does_not_list_the_real_keys(
 def test_the_pinned_key_ambiguity_refusal_does_not_echo_the_pinned_account_id(
     db: Any, tmp_path: Path
 ) -> None:
-    """``--account-id`` is caller input, and caller input is not automatically safe.
+    """``--account`` is caller input, and caller input is not automatically safe.
 
     The value arrives verbatim from the command line, and ``account_id`` is not
     always a minted surrogate: ``stg_tabular__transactions`` falls back to the
@@ -406,7 +406,7 @@ def test_the_pinned_key_ambiguity_refusal_does_not_echo_the_pinned_account_id(
     assert MISTYPED_ACCTID not in message, f"pinned id reached the wire: {message}"
     # Still answerable: the masked tail says which pin, the flag says what to send.
     assert "****1099" in message, message
-    assert "--account-name" in message, message
+    assert "--new-account" in message, message
 
 
 def test_the_contradicted_binding_refusal_masks_both_account_ids(

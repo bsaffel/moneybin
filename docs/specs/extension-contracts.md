@@ -619,7 +619,7 @@ How the parts map (introspection rules, `src/moneybin/reports/_framework/introsp
   `params.append(Binding(value, DataClass.TXN_DATE))`. This is a different
   question from `parameter_classes`, which classifies what the **user passes**.
   `balance_drift` declares `account: str` (free text, classified as the account
-  name it is) and binds `AccountService.resolve_strict(account)` — a minted
+  name it is) and binds `AccountService.resolve_account(account)` — a minted
   opaque `account_id`, `RECORD_ID`. The report-inspection surface renders only
   LOW-classed bindings as literals, so it reads the class off the binding rather
   than the signature; recovering it by position cannot work either, because

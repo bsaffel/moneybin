@@ -1658,7 +1658,7 @@ async def test_import_confirm_loads_stored_bytes_after_post_hash_swap(
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     assert response.data.import_id == "imp_snapshot"
@@ -1712,7 +1712,7 @@ async def test_import_confirm_ignores_format_created_after_preview(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
         save_format=False,
     )
@@ -2323,7 +2323,7 @@ async def test_import_confirm_coarse_revalidates_tabular_sign_inside_write_attem
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Credit card",
+        new_account="Credit card",
     )
 
     assert response.error is None
@@ -2367,7 +2367,7 @@ async def test_import_confirm_coarse_names_the_account_it_created(
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="WF Checking",
+        new_account="WF Checking",
     )
 
     assert response.error is None
@@ -2757,7 +2757,7 @@ async def test_import_confirm_coarse_preserves_sign_warning(
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     assert any(
@@ -2986,7 +2986,7 @@ async def test_import_confirm_late_failure_discards_success_observations(
 
     result = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
     assert result.error is not None
     assert result.error.code == error_codes.INFRA_UNCLASSIFIED_ERROR
@@ -3036,7 +3036,7 @@ async def test_import_confirm_success_flushes_observations_exactly_once(
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     assert response.data.status == "complete"
@@ -3178,7 +3178,7 @@ async def test_import_confirm_tabular_transform_failures_observed_after_rollback
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
     )
 
@@ -3479,7 +3479,7 @@ async def test_import_preview_coarse_mapping_override_corrects_swapped_columns(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
     )
     assert confirmed.data.status == "complete"
@@ -3521,7 +3521,7 @@ async def test_mapping_override_to_single_amount_retires_the_split_sign_rule(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
     )
     assert confirmed.data.status == "complete"
@@ -3559,7 +3559,7 @@ async def test_headerless_excel_previews_and_confirms_cleanly(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
     )
     assert confirmed.data.status == "complete"
@@ -3628,7 +3628,7 @@ async def test_import_preview_confirm_status_coarse_workflow(
     )
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
     )
     status = await import_status_coarse(
@@ -3707,7 +3707,7 @@ async def test_import_confirm_coarse_gates_low_confidence_reviewed_plan(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     assert confirmed.error is None
@@ -3750,7 +3750,7 @@ async def test_refusing_an_unreadable_date_reports_the_tier_the_preview_showed(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     data = confirmed.data
@@ -3786,7 +3786,7 @@ async def test_confirm_refusal_names_both_recoveries_for_an_unreadable_date(
     preview = await import_preview_coarse(file_path=str(csv))
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     hint = " ".join(confirmed.actions)
@@ -3825,7 +3825,7 @@ async def test_confirm_recovery_retains_optional_omissions(
             ["status"] if omit_status else None
         )
     confirmed = await import_confirm_coarse(
-        preview_id=preview.data.preview_id, account_name="Checking"
+        preview_id=preview.data.preview_id, new_account="Checking"
     )
     hint = " ".join(confirmed.actions)
     assert ("omit_fields=['status']" in hint) is omit_status, hint
@@ -6404,7 +6404,7 @@ async def test_import_confirm_coarse_surfaces_the_assumed_sign(
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     joined = " ".join(response.actions or [])

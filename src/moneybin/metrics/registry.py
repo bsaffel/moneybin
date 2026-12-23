@@ -697,6 +697,13 @@ ACCOUNT_NAMES_WRITTEN_TOTAL = Counter(
     ["origin"],
 )
 
+ACCOUNT_REFERENCES_TOTAL = Counter(
+    "moneybin_account_references_total",
+    "Account references resolved, by what matched (id, current_name, "
+    "former_name, missing) and surface (cli, mcp).",
+    ["outcome", "surface"],
+)
+
 ACCOUNT_NAME_REVIEWS_PENDING = Gauge(
     "moneybin_account_name_reviews_pending",
     "Accounts whose name MoneyBin made up or changed and has not settled with "
@@ -1391,6 +1398,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_account_link_review_pending": "Account identity resolution",
     "moneybin_account_link_confidence": "Account identity resolution",
     "moneybin_account_names_written": "Account identity resolution",
+    "moneybin_account_references": "Account identity resolution",
     "moneybin_account_name_reviews_pending": "Account identity resolution",
     "moneybin_account_link_overlap_ratio": "Account identity resolution",
     "moneybin_account_link_overlap_probes": "Account identity resolution",

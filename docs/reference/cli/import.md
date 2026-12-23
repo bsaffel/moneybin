@@ -34,7 +34,7 @@ Supported file types:
 Per-file failures do not abort the batch. The refresh pipeline runs
 once at end of the batch by default; pass --no-refresh to defer.
 
-Per-file overrides (--institution, --account-name, --format, --override,
+Per-file overrides (--institution, --new-account, --format, --override,
 etc.) apply only when a single path is supplied. Pass one file per
 command when per-file overrides are required.
 
@@ -43,7 +43,7 @@ Examples:
 ```console
 moneybin import files ~/Downloads/WellsFargo_2025.qfx
 moneybin import files ~/Downloads/*.ofx
-moneybin import files ~/Downloads/chase_activity.csv --account-name "Chase Checking"
+moneybin import files ~/Downloads/chase_activity.csv --new-account "Chase Checking"
 moneybin import files statement.ofx --output json
 ```
 
@@ -62,9 +62,9 @@ Usage: `moneybin import files [OPTIONS] {file_paths}...`
 | `--refresh / --no-refresh` | flag | `true` | Run the post-load refresh pipeline (matching + transforms + categorization) once after the batch completes. Pass --no-refresh to defer; system_status will show transforms_pending and a later 'transform apply' or refresh will catch up. |
 | `--institution, -i` | text |  | Institution override for OFX/QFX/QBO files. Consulted only when the file's \<FI>\<ORG>, FID lookup, and filename heuristic all yield nothing. Ignored for tabular and PDF files, which resolve their institution from the matched format and filename. Single-file mode only. |
 | `--force, -F` | flag |  | Re-import a file already in the import log (creates a new batch). |
-| `--account-id, -a` | text |  | Id of an existing account (bypasses name matching); never creates one. Single-file mode only. Not honored for OFX/QFX/QBO, which name their own accounts and can carry several — use --account-binding there; supplying it is refused rather than ignored. |
-| `--account-name, -n` | text |  | Account name for single-account tabular files. Single-file mode only. |
-| `--account-binding` | text, repeatable |  | Answer an account confirmation: REF=ACCOUNT_ID\|new, repeatable. REF is the proposal_ref the gate printed (@0 is the file's first source account) or that proposal's source_account_key. This is how OFX and PDF imports ratify an account identity; a tabular file answers through 'import confirm' instead, because its confirmation also stages a column mapping. For a file already sitting in the inbox's pending/, answer with 'import confirm' too: only that command archives the file afterward, so answering here imports the data but leaves the file pending and the next 'import inbox' re-offers it. Single-file mode only. |
+| `--account, -a` | text |  | Existing account the file belongs to: name, handle or id. Single-file mode only. Not honored for OFX/QFX/QBO, which name their own accounts and can carry several — use --account-binding there; supplying it is refused rather than ignored. |
+| `--new-account, -n` | text |  | Name for a new account a single-account tabular file belongs to. Single-file mode only. |
+| `--account-binding` | text, repeatable |  | Answer an account confirmation: REF=ACCOUNT\|new, repeatable. REF is the proposal_ref the gate printed (@0 is the file's first source account) or that proposal's source_account_key. This is how OFX and PDF imports ratify an account identity; a tabular file answers through 'import confirm' instead, because its confirmation also stages a column mapping. For a file already sitting in the inbox's pending/, answer with 'import confirm' too: only that command archives the file afterward, so answering here imports the data but leaves the file pending and the next 'import inbox' re-offers it. Single-file mode only. |
 | `--format, -f` | text |  | Use a specific named format (bypass auto-detection). Single-file mode only. |
 | `--override` | text, repeatable |  | Field→column override, repeatable (e.g. --override date=Date --override amount=Amount). Single-file mode only. |
 | `--mapping` | text, repeatable |  | Field→column override, repeatable (alias for --override). e.g. --mapping description=Memo. Single-file mode only. |
@@ -99,7 +99,7 @@ moneybin import confirm ~/Downloads/statement.csv --accept
 moneybin import confirm ~/Downloads/statement.csv --mapping description=Memo
 moneybin import confirm ~/Downloads/statement.csv --mapping date=Date --mapping amount=Amount
 moneybin import confirm ~/Downloads/statement.csv --accept --output json
-moneybin import confirm ~/Downloads/statement.csv --accept --account-name "Chase Checking"
+moneybin import confirm ~/Downloads/statement.csv --accept --new-account "Chase Checking"
 moneybin import confirm ~/Downloads/card.csv --accept --confirm-sign
 moneybin import confirm ~/Downloads/card.csv --accept --sign negative_is_expense
 moneybin import confirm ~/Downloads/card.pdf --bridge-response response.json --confirm
@@ -132,9 +132,9 @@ Usage: `moneybin import confirm [OPTIONS] {file_path}`
 | `--no-row-limit` | flag |  | Override row count limit (carry over from the 'import files' call). |
 | `--no-size-limit` | flag |  | Override file size limit (carry over from the 'import files' call). |
 | `--institution, -i` | text |  | Institution override, carried over from the 'import files' call that raised this confirmation. Same meaning as on 'import files': consulted for OFX/QFX/QBO only when the file's \<FI>\<ORG>, FID lookup, and filename heuristic all yield nothing. Ignored for tabular and PDF files, which resolve their institution from the matched format and filename. |
-| `--account-id` | text |  | Id of an existing account to file the transactions under. Not honored for OFX/QFX/QBO, which name their own accounts and can carry several — use --account-binding there; supplying it is refused rather than ignored. |
-| `--account-name` | text |  | Account name to associate with imported transactions. |
-| `--account-binding` | text, repeatable |  | Ratify an account_confirmation (repeatable): --account-binding REF=ACCOUNT_ID to adopt an existing account, or REF=new to mint a distinct new account. REF is the proposal_ref the gate printed (@0 is the file's first source account) or that proposal's source_account_key; both name the same account and supplying two different answers for one is an error. On retry, re-supply ALL bindings — no partial state persists between calls. |
+| `--account` | text |  | Existing account to file the transactions under: name, handle or id. Not honored for OFX/QFX/QBO, which name their own accounts and can carry several — use --account-binding there; supplying it is refused rather than ignored. |
+| `--new-account` | text |  | Name for a new account to file the transactions under. |
+| `--account-binding` | text, repeatable |  | Ratify an account_confirmation (repeatable): --account-binding REF=ACCOUNT to adopt an existing account, or REF=new to mint a distinct new account. REF is the proposal_ref the gate printed (@0 is the file's first source account) or that proposal's source_account_key; both name the same account and supplying two different answers for one is an error. On retry, re-supply ALL bindings — no partial state persists between calls. |
 | `--account-meta` | text, repeatable |  | Metadata for a 'new' account (repeatable): --account-meta REF:field=value, where REF is the @0/@1 ref the confirmation showed (or the source key), and field is one of display_name, account_subtype, last_four, currency_code. |
 | `--save-format / --no-save-format` | flag | `true` | Auto-save the confirmed mapping as a named format for future imports. |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |

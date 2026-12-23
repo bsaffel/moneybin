@@ -87,7 +87,7 @@ async def test_account_processing_uses_the_bounded_long_workflow_deadline(
             "moneybin.mcp.tools.accounts.update_account_settings", finish_workflow
         )
         call = asyncio.create_task(
-            accounts_set(account_id="account", account_type="credit")
+            accounts_set(account="account", account_type="credit")
         )
     else:
         monkeypatch.setattr(

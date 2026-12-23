@@ -154,7 +154,7 @@ class TestCategorizeAssistMCPTool:
         _wire_db_to_assist(monkeypatch, db)
 
         response = await transactions_categorize_assist(
-            limit=10, account_filter=["acct_test"]
+            limit=10, accounts=["acct_test"]
         )
 
         # All seeded rows belong to acct_test — full set should be returned

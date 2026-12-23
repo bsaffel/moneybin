@@ -21,21 +21,21 @@ Date,Description,Amount
 2024-07-01,ACH deposit from checking,5000.00
 ```
 
-A bare Date, Description, Amount file names no account, so the import stops twice: once to confirm the column mapping, then to ask which account the rows belong to. `--account-name` names the new account and `@0=new` mints it rather than adopting one of the four the demo already has:
+A bare Date, Description, Amount file names no account, so the import stops twice: once to confirm the column mapping, then to ask which account the rows belong to. `--new-account` names the new account and `@0=new` mints it rather than adopting one of the four the demo already has:
 
 ```console
-$ uv run moneybin import confirm brokerage-cash.csv --accept --account-name Brokerage --account-binding '@0=new' --account-meta '@0:account_subtype=brokerage'
+$ uv run moneybin import confirm brokerage-cash.csv --accept --new-account Brokerage --account-binding '@0=new' --account-meta '@0:account_subtype=brokerage'
 ✓ Import complete
 File:         brokerage-cash.csv
 Saved:        2 rows
 Import:       7f595b80-31cd-4a33-937e-e854a5910be3
 Derived data: Run 'moneybin transform apply' to rebuild derived tables
 ! Created account: Brokerage (ec363a17c16f)
-   Rename with 'moneybin accounts set <account_id> --display-name <name>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account_id> <candidate_account_id>'.
+   Rename with 'moneybin accounts set <account> --display-name <name>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account> <candidate_account>'.
 ! Sign convention assumed: negative_is_expense (all amounts appear positive). If expense amounts look wrong, revert it with 'moneybin import revert 7f595b80-31cd-4a33-937e-e854a5910be3' and re-import the file with --sign negative_is_income.
 ```
 
-The first `import files brokerage-cash.csv` and the `import confirm brokerage-cash.csv --accept --account-name Brokerage` that raised the account question are cut above; each stops on a confirmation, names the next command, and exits 1. The [data import guide](data-import.md#by-file-format) has the whole ladder. The closing `!` line records the assumption the file forced: with no negative amount to read, MoneyBin took `negative_is_expense` and names the revert command for the other reading.
+The first `import files brokerage-cash.csv` and the `import confirm brokerage-cash.csv --accept --new-account Brokerage` that raised the account question are cut above; each stops on a confirmation, names the next command, and exits 1. The [data import guide](data-import.md#by-file-format) has the whole ladder. The closing `!` line records the assumption the file forced: with no negative amount to read, MoneyBin took `negative_is_expense` and names the revert command for the other reading.
 
 One more step this file forces. It carries no currency column, so the account has no currency, and `moneybin system doctor` fails `currency_integrity` naming it rather than assuming USD: every event recorded into the account would inherit that unknown, and its amounts would sit outside every total. The import left the derived tables stale, so rebuild them first — `accounts set` resolves the account id from `core.dim_accounts` and reports `Account not found` until it does — then assign the currency once:
 

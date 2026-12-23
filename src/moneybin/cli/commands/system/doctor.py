@@ -62,7 +62,7 @@ def _recovery_command(action: RecoveryAction) -> tuple[str, ...] | None:
         return (
             "accounts",
             "set",
-            str(args.get("account_id") or "<account_id>"),
+            str(args.get("account") or "<account>"),
             "--investment-source-type",
             str(source),
         )

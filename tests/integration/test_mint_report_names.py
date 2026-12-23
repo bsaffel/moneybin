@@ -237,7 +237,7 @@ def test_a_file_with_no_account_label_is_not_named_after_the_file(
 ) -> None:
     """Only an authored label earns the top rung; a synthesized one does not.
 
-    With no ``--account-name`` and no account column the importer still needs a
+    With no ``--new-account`` and no account column the importer still needs a
     key, and it builds a placeholder from the file stem. That string names the
     upload, not the account, and promoting it would let a rename of the file
     rename the account — so it must never reach ``display_name``.

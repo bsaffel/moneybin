@@ -685,7 +685,10 @@ def mcp_tool(
                 # after the caller already received a timed_out envelope.
                 holder_token = _call_conn_holder.set(_conn_for_this_call)
                 try:
-                    with operation(), request_lifetime_scope(request_lifetime):
+                    with (
+                        operation(surface="mcp"),
+                        request_lifetime_scope(request_lifetime),
+                    ):
                         async with cm:
                             # Published so a confirmation prompt can stop the
                             # cap while it waits on a human; set inside the

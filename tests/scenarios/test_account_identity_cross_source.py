@@ -117,7 +117,7 @@ def test_cross_source_twins_collapse_to_canonical_accounts() -> None:
         # binding adopts above detection, so both sources share one canonical id.
         svc.import_file(
             _FIXTURES / "wf_checking.csv",
-            account_name="WF Checking",
+            new_account="WF Checking",
             account_bindings={"wf-checking": checking_id},
             confirm=True,
             actor_kind="human",
@@ -125,7 +125,7 @@ def test_cross_source_twins_collapse_to_canonical_accounts() -> None:
         )
         svc.import_file(
             _FIXTURES / "wf_savings.csv",
-            account_name="WF Savings",
+            new_account="WF Savings",
             account_bindings={"wf-savings": savings_id},
             confirm=True,
             actor_kind="human",

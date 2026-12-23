@@ -214,14 +214,14 @@ class TestValidateRuleItems:
                 "match_type": "contains",
                 "min_amount": 100,
                 "max_amount": 1000,
-                "account_id": "ACC001",
+                "account": "ACC001",
                 "priority": 50,
             },
         ])
         assert errors == []
         assert items[0].priority == 50
         assert items[0].subcategory == "Online"
-        assert items[0].account_id == "ACC001"
+        assert items[0].account == "ACC001"
 
     @pytest.mark.unit
     def test_missing_required_field_records_error(self) -> None:
@@ -326,7 +326,7 @@ class TestCreateRules:
                 match_type="contains",
                 min_amount=100,
                 max_amount=1000,
-                account_id="ACC001",
+                account="ACC001",
                 priority=50,
             )
         ]
@@ -441,7 +441,7 @@ class TestCreateRules:
                 subcategory="Coffee",
                 min_amount=5,
                 max_amount=50,
-                account_id="ACC001",
+                account="ACC001",
             )
         ]
         first = svc.create_rules(items)
@@ -562,7 +562,7 @@ class TestCreateRulesUnselectiveContainsGate:
                 category="Transfer",
                 subcategory="Internal Transfer",
                 match_type="contains",
-                account_id="acct00000001",
+                account="acct00000001",
                 min_amount=5.0,
                 priority=7,
             )

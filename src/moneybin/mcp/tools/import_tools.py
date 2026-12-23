@@ -195,7 +195,7 @@ def _validate_file_path(file_path: str) -> Path:
 
 def _reject_unsupported_pdf_account_signals(
     *,
-    account_name: str | None,
+    new_account: str | None,
     account_metadata: dict[str, dict[str, str]] | None,
 ) -> None:
     """Refuse account-selection signals the PDF channel cannot honor.
@@ -211,7 +211,7 @@ def _reject_unsupported_pdf_account_signals(
     )
 
     reject_unhonored_account_signals(
-        "pdf", account_name=account_name, account_metadata=account_metadata
+        "pdf", new_account=new_account, account_metadata=account_metadata
     )
 
 
@@ -300,13 +300,13 @@ def accounts_created_action(count: int) -> str | None:
     return (
         f"This import created {count} new account(s) — see accounts_created in "
         "the result, and report them to the user: a first-contact account is "
-        "bound without asking. Rename one with accounts_set(account_id=..., "
+        "bound without asking. Rename one with accounts_set(account=..., "
         "display_name=...). If one duplicates an account they already have, "
         "refresh_run(steps=['identity']) proposes the merge, "
         "reviews(kind='account_links') shows it, and identity_links_decide "
         "accepts it. If that sweep proposes nothing, the pair shares no signal "
-        "— name it directly with accounts_links_run(account_id=..., "
-        "candidate_account_id=...), which queues the same reviewable proposal."
+        "— name it directly with accounts_links_run(account=..., "
+        "candidate_account=...), which queues the same reviewable proposal."
     )
 
 
@@ -404,7 +404,7 @@ def import_files(
         account_bindings: Answer to an account_confirmation this tool
             previously returned, mapping each proposal's proposal_ref (e.g.
             "@0" for the file's first source account) to an existing
-            account_id, or the literal "new" to mint a fresh account. The
+            account (its name, handle or id), or the literal "new" to mint a fresh account. The
             proposal's source_account_key works too, but it masks in the
             response — bind by ref. Single-path only. This ratifies an account
             identity on any channel, including a tabular file whose column
@@ -2016,8 +2016,8 @@ def _import_sign_confirmation_binding(
     proposal: dict[str, object],
     bridge_response: dict[str, Any] | None,
     save_format: bool,
-    account_id: str | None,
-    account_name: str | None,
+    account: str | None,
+    new_account: str | None,
     account_bindings: dict[str, str] | None,
     account_metadata: dict[str, dict[str, str]] | None,
 ) -> ConfirmationBinding:
@@ -2036,8 +2036,8 @@ def _import_sign_confirmation_binding(
             else None
         ),
         "save_format": save_format,
-        "account_id": account_id,
-        "account_name": account_name,
+        "account": account,
+        "new_account": new_account,
         "account_bindings": account_bindings,
         "account_metadata": account_metadata,
     })
@@ -2061,8 +2061,8 @@ def _run_import_confirm_attempt(
     pdf_sign: bool,
     bridge_response: dict[str, Any] | None,
     save_format: bool,
-    account_id: str | None,
-    account_name: str | None,
+    account: str | None,
+    new_account: str | None,
     account_bindings: dict[str, str] | None,
     account_metadata: dict[str, dict[str, str]] | None,
     approved_sign_proposal: dict[str, object] | None,
@@ -2121,7 +2121,7 @@ def _run_import_confirm_attempt(
                         path,
                         source_bytes=source_bytes,
                         save_format=save_format,
-                        account_id=account_id,
+                        account=account,
                         account_bindings=account_bindings,
                         actor_kind="agent",
                         confirm=confirm_sign,
@@ -2136,7 +2136,7 @@ def _run_import_confirm_attempt(
                         path,
                         cast(dict[str, Any], bridge_response),
                         save_format=save_format,
-                        account_id=account_id,
+                        account=account,
                         account_bindings=account_bindings,
                         source_bytes=source_bytes,
                         in_outer_txn=True,
@@ -2154,8 +2154,8 @@ def _run_import_confirm_attempt(
                     source_bytes=source_bytes,
                     reviewed_plan=reviewed_plan,
                     save_format=save_format,
-                    account_id=account_id,
-                    account_name=account_name,
+                    account=account,
+                    new_account=new_account,
                     account_bindings=account_bindings,
                     account_metadata=account_metadata,
                     actor_kind="agent",
@@ -2203,8 +2203,8 @@ def _run_import_confirm_attempt(
                         proposal=approved_sign_proposal,
                         bridge_response=bridge_response,
                         save_format=save_format,
-                        account_id=account_id,
-                        account_name=account_name,
+                        account=account,
+                        new_account=new_account,
                         account_bindings=account_bindings,
                         account_metadata=account_metadata,
                     )
@@ -2329,16 +2329,16 @@ def _import_confirm_coarse_confirmation_actions(
             f"{len(outcome.account_proposals)} source account(s) were detected; "
             "data.account_proposals[] describes them with identifiers masked. "
             "Key each binding by that entry's proposal_ref and give an existing "
-            "account_id or the literal 'new' — e.g. account_bindings={'@0': "
+            "account (name, handle or id) or the literal 'new' — e.g. account_bindings={'@0': "
             "'new'}."
         )
         if outcome.channel == "tabular":
             # Only tabular honors it. `_reject_unsupported_pdf_account_signals`
-            # raises on account_name for a PDF, so advertising it there names a
+            # raises on new_account for a PDF, so advertising it there names a
             # recovery that fails — and the OFX branch never reaches this text at
             # all, since import_confirm refuses that channel first.
             action += (
-                " account_name='<name>' also works when the file holds one account."
+                " new_account='<name>' also works when the file holds one new account."
             )
         actions.append(action)
         return actions
@@ -2401,8 +2401,8 @@ async def import_confirm_coarse(
     *,
     bridge_response: dict[str, Any] | None = None,
     save_format: bool = True,
-    account_id: str | None = None,
-    account_name: str | None = None,
+    account: str | None = None,
+    new_account: str | None = None,
     account_bindings: dict[str, str] | None = None,
     account_metadata: dict[str, dict[str, str]] | None = None,
     confirmation_token: str | None = None,
@@ -2439,7 +2439,7 @@ async def import_confirm_coarse(
     pdf_sign = channel == "pdf" and snapshot_data.get("reason") == "sign_convention"
     if channel == "pdf":
         _reject_unsupported_pdf_account_signals(
-            account_name=account_name,
+            new_account=new_account,
             account_metadata=account_metadata,
         )
         if pdf_sign:
@@ -2483,8 +2483,8 @@ async def import_confirm_coarse(
                 pdf_sign=pdf_sign,
                 bridge_response=bridge_response,
                 save_format=save_format,
-                account_id=account_id,
-                account_name=account_name,
+                account=account,
+                new_account=new_account,
                 account_bindings=account_bindings,
                 account_metadata=account_metadata,
                 approved_sign_proposal=approved_sign_proposal,
@@ -2554,8 +2554,8 @@ async def import_confirm_coarse(
             proposal=approved_sign_proposal,
             bridge_response=bridge_response,
             save_format=save_format,
-            account_id=account_id,
-            account_name=account_name,
+            account=account,
+            new_account=new_account,
             account_bindings=account_bindings,
             account_metadata=account_metadata,
         )
@@ -2826,8 +2826,8 @@ async def import_files_coarse(
                     "{...}) to ratify this file's account identity — one path "
                     "per call. Key each binding by a proposal_ref from "
                     "data.files[].confirmation_payload.account_proposals[] "
-                    f"({refs or 'none'}) and give an existing account_id or the "
-                    "literal 'new'."
+                    f"({refs or 'none'}) and give an existing account (name, handle or "
+                    "id) or the literal 'new'."
                 )
             else:
                 actions.append(
@@ -2956,7 +2956,7 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
             "Import one or more files. When a file's account identity is "
             "unresolved it imports nothing and returns account proposals whose "
             "source_account_key is masked; answer with account_bindings="
-            '{ref: account_id or "new"}, where ref is a proposal\'s '
+            '{ref: account or "new"}, where ref is a proposal\'s '
             "proposal_ref (@0 is the file's first source account). A completed "
             "import runs the refresh cascade, whose match step can reverse a "
             "transfer the user already accepted: `transfers_retired` counts "
@@ -2990,9 +2990,10 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
             "Atomically consume an unchanged preview and import its file, "
             "eliciting human approval before any sign inversion. When the "
             "file's accounts are unresolved it imports nothing and returns "
-            "account proposals whose source_account_key is masked; bind a "
-            "single account with account_name, or any number with "
-            'account_bindings={ref: account_id or "new"}, where ref is a '
+            "account proposals whose source_account_key is masked; name a "
+            "new account with new_account, pick an existing one with account "
+            "(name, handle or id), or answer any number with "
+            'account_bindings={ref: account or "new"}, where ref is a '
             "proposal's proposal_ref (@0 is the file's first source account). "
             "account_metadata takes the same refs to name an account it mints.",
         ),

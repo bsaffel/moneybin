@@ -198,8 +198,8 @@ def test_gsheet_cross_source_matching_with_ofx() -> None:
             ConnectionRequest(
                 url=url,
                 adapter="transactions",
-                account_name=account_name,
-                account_id=account_id,
+                new_account=account_name,
+                account=account_id,
                 yes=True,
             )
         )

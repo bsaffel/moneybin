@@ -157,7 +157,7 @@ gsheet inverts that model. The client speaks Google's API directly. moneybin-syn
 ### Surface (CLI + MCP)
 
 33. **CLI commands** under top-level `moneybin gsheet`:
-    - `connect <url> [--account-name=N] [--adapter=transactions] [--column-mapping=JSON] [--yes] [--no-initial-pull]`
+    - `connect <url> [--new-account=N] [--adapter=transactions] [--column-mapping=JSON] [--yes] [--no-initial-pull]`
     - `disconnect <id> [--purge] [--yes]`
     - `reconnect <id> [--yes]`
     - `auth`
@@ -239,7 +239,7 @@ sequenceDiagram
     participant Repo as GSheetConnectionsRepo
     participant Pull as PullService
 
-    U->>CLI: gsheet connect <url> --account-name "Checking"
+    U->>CLI: gsheet connect <url> --new-account "Checking"
     CLI->>Svc: connect(url, adapter='transactions', ...)
     Svc->>OAuth: ensure_authorized()
     alt First time
@@ -366,7 +366,7 @@ CREATE TABLE app.gsheet_connections (
     workbook_name VARCHAR NOT NULL,              -- Workbook title at last successful pull (informational)
     adapter VARCHAR NOT NULL CHECK (adapter IN ('transactions', 'seed')), -- Adapter target. v1 values; future values add as new adapters ship.
     account_id VARCHAR,                          -- Destination account (single-account adapters); nullable for multi-account
-    account_name VARCHAR,                        -- As provided by --account-name at connect time (informational)
+    account_name VARCHAR,                        -- As provided by --new-account; names the account its first pull creates
 
     -- Pinned detection result (from connect or most recent reconnect)
     column_mapping JSON NOT NULL,                -- {source_header: dest_field} mapping
@@ -667,11 +667,11 @@ Options:
                             transactions, seed]
   --alias=SLUG              Required for --adapter=seed; becomes view name
                             raw.gsheet_<alias>. Refused if alias collides.
-  --account-name=NAME       Destination account for every row (transactions
+  --new-account=NAME        New account for every row (transactions
                             adapter). Optional when the sheet has its own
                             account column — each row is then attributed to
                             the account it names.
-  --account-id=ID           Explicit account ID bypass; same optionality
+  --account=ACCOUNT         Existing account, by name, handle or id; same optionality
   --column-mapping=JSON     Partial-merge override of the detected column mapping:
                             only the destination fields you name are overridden;
                             unspecified fields fall back to the detected mapping.

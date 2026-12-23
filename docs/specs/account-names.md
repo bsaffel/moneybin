@@ -5,8 +5,8 @@
 `in-progress` — built in phases:
 
 1. **Stored names** (Requirements 1–9, 16, 18, 21–23): done.
-2. One resolver and the `account` parameter (Requirements 10–15): next.
-3. The surfaces that ask for a name (Requirements 17, 19, 20).
+2. **One resolver** and the `account` parameter (Requirements 10–15): done.
+3. The surfaces that ask for a name (Requirements 17, 19, 20): next.
 4. A migration that drops `app.account_settings.display_name`.
 
 ## Goal
@@ -125,8 +125,7 @@ A stored reference to an account (a rule, a saved filter, an audit row) holds
     are not selectors; the fuzzy `accounts resolve` command stays as a search.
 11. **Archived accounts resolve.** An operation that does not allow one says the
     account is archived, instead of "not found".
-12. **A miss lists the current handles**, capped as `resolve_strict` caps
-    candidates today. A match on a former name succeeds, and the response gives
+12. **A miss lists the current handles**, capped at 25. A match on a former name succeeds, and the response gives
     the current name.
 13. **The parameter is `account` everywhere.**
 
@@ -139,12 +138,18 @@ A stored reference to an account (a rule, a saved filter, an audit row) holds
     | MCP `accounts_set`, `gsheet_connect`, `import_confirm` | `account_id` | `account` |
     | MCP `gsheet_connect`, `import_confirm` | `account_name` | `new_account` |
     | MCP `accounts_links_run` | `account_id`, `candidate_account_id` | `account`, `candidate_account` |
+    | MCP `accounts`, `accounts_balances` | `reference` | `account` |
+    | `categorize assist` and `export-uncategorized` `--account-filter` | ids | `--account`, repeatable |
+    | MCP `transactions_categorize_assist` | `account_filter` ids | `accounts` |
 
     Nested inputs that name an existing account follow the same rule. Renames
     are outright, with no deprecated alias, under the pre-launch posture in
     `design-principles.md`. `--new-account` names an account that does not exist
     yet; a value that already resolves is refused with a pointer to
-    `--account`.
+    `--account`. An inbox folder is a label rather than a chosen name, so a
+    folder that matches an account still asks before using it. Recording an
+    investment, connecting a sheet and the `balance_drift` report refuse an
+    archived account; every other operation accepts one.
     `--account-binding REF=...` accepts any account reference after the `=`,
     and `new` stays reserved there, so `new` is also refused as a name.
 

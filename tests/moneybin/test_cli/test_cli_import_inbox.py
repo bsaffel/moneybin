@@ -582,7 +582,7 @@ def test_the_drains_copyable_confirm_command_round_trips_ordinary_paths(
     command = hint[hint.index("moneybin") :]
     # The two placeholders the caller substitutes: the ref is listed beside each
     # proposal, and the target is theirs to choose.
-    argv = shlex.split(command.replace("@N=<account_id|new>", "@0=new"))[1:]
+    argv = shlex.split(command.replace("@N=<account|new>", "@0=new"))[1:]
 
     # This is a shell-argv stub, not a second MoneyBin CLI invocation: it tests
     # the command text the shell receives without creating an import/profile.

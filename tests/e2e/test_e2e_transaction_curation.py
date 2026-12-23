@@ -330,7 +330,7 @@ class TestImportLabelsGoldenPath:
             "import",
             "files",
             str(fixture),
-            "--account-name",
+            "--new-account",
             "Labels",
             "--no-refresh",
             "--confirm",

@@ -95,7 +95,7 @@ def test_human_import_gates_on_weak_account_candidate(
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         svc.import_file(
             _STANDARD_CSV,
-            account_name="WF Checking",
+            new_account="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="human",
@@ -252,7 +252,7 @@ def test_agent_import_gates_on_weak_account_candidate(
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         svc.import_file(
             _STANDARD_CSV,
-            account_name="WF Checking",
+            new_account="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="agent",
@@ -295,7 +295,7 @@ def test_a_named_first_contact_mint_loads_without_asking(
     create_core_tables(db)
     result = ImportService(db).import_file(
         _STANDARD_CSV,
-        account_name="WF Checking",
+        new_account="WF Checking",
         refresh=False,
         confirm=True,
         actor_kind="human",
@@ -331,7 +331,7 @@ def test_masked_label_reaches_resolver_as_clean_name(
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         svc.import_file(
             _STANDARD_CSV,
-            account_name="Cash (...7777)",
+            new_account="Cash (...7777)",
             refresh=False,
             confirm=True,
             actor_kind="human",
@@ -351,7 +351,7 @@ def test_binding_to_candidate_adopts_and_loads(
     svc = ImportService(db)
     result = svc.import_file(
         _STANDARD_CSV,
-        account_name="WF Checking",
+        new_account="WF Checking",
         refresh=False,
         confirm=True,
         actor_kind="human",
@@ -379,7 +379,7 @@ def test_binding_new_mints_standalone(
     svc = ImportService(db)
     result = svc.import_file(
         _STANDARD_CSV,
-        account_name="WF Checking",
+        new_account="WF Checking",
         refresh=False,
         confirm=True,
         actor_kind="human",
@@ -414,7 +414,7 @@ def test_agent_import_loads_after_answering_the_gate(
     with pytest.raises(ImportConfirmationRequiredError):
         svc.import_file(
             _STANDARD_CSV,
-            account_name="WF Checking",
+            new_account="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="agent",
@@ -424,7 +424,7 @@ def test_agent_import_loads_after_answering_the_gate(
     )
     result = svc.import_file(
         _STANDARD_CSV,
-        account_name="WF Checking",
+        new_account="WF Checking",
         refresh=False,
         confirm=True,
         actor_kind="agent",
@@ -450,7 +450,7 @@ def test_new_binding_captures_account_metadata(
     svc = ImportService(db)
     svc.import_file(
         _STANDARD_CSV,
-        account_name="WF Checking",
+        new_account="WF Checking",
         refresh=False,
         confirm=True,
         actor_kind="human",
@@ -484,7 +484,7 @@ def test_mint_is_announced_under_the_name_it_will_actually_carry(
     """
     result = ImportService(db).import_file(
         _STANDARD_CSV,
-        account_name="WF Checking",
+        new_account="WF Checking",
         refresh=False,
         confirm=True,
         actor_kind="human",
@@ -506,7 +506,7 @@ def test_padded_metadata_is_normalized_before_it_is_announced_or_stored(
     """
     result = ImportService(db).import_file(
         _STANDARD_CSV,
-        account_name="WF Checking",
+        new_account="WF Checking",
         refresh=False,
         confirm=True,
         actor_kind="human",
@@ -540,7 +540,7 @@ def test_an_unusable_given_name_is_refused_before_any_write(
     with pytest.raises(UserError):
         ImportService(db).import_file(
             _STANDARD_CSV,
-            account_name="WF Checking",
+            new_account="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="human",
@@ -560,7 +560,7 @@ def test_account_metadata_rejects_unknown_field_before_any_write(
     with pytest.raises(ValueError, match="Unknown account_metadata"):
         svc.import_file(
             _STANDARD_CSV,
-            account_name="WF Checking",
+            new_account="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="human",
@@ -586,7 +586,7 @@ def test_account_metadata_rejects_invalid_value_before_any_write(
     with pytest.raises(ValueError, match="last_four"):
         svc.import_file(
             _STANDARD_CSV,
-            account_name="WF Checking",
+            new_account="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="human",
@@ -610,7 +610,7 @@ def test_account_bindings_rejects_empty_value(db: Database, bad_value: str) -> N
     with pytest.raises(ValueError, match="empty value"):
         svc.import_file(
             _STANDARD_CSV,
-            account_name="WF Checking",
+            new_account="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="human",
@@ -636,7 +636,7 @@ def test_a_binding_to_an_unknown_account_id_loads_nothing(db: Database) -> None:
     with pytest.raises(ValueError, match="wf_existng01"):
         svc.import_file(
             _STANDARD_CSV,
-            account_name="WF Checking",
+            new_account="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="human",
@@ -658,7 +658,7 @@ def test_a_pin_naming_no_account_loads_nothing(db: Database) -> None:
             refresh=False,
             confirm=True,
             actor_kind="human",
-            account_id="999900001111",
+            account="999900001111",
         )
 
     assert "999900001111" not in str(refused.value)
@@ -685,7 +685,7 @@ def test_a_binding_that_misspells_new_is_refused(db: Database, near_miss: str) -
     with pytest.raises(ValueError, match='exactly "new"'):
         svc.import_file(
             _STANDARD_CSV,
-            account_name="WF Checking",
+            new_account="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="human",
@@ -711,7 +711,7 @@ def test_metadata_not_captured_for_an_adopted_account(
     _seed_existing_account(db, account_id="wf_existing01", display_name="WF Checking")
     ImportService(db).import_file(
         _STANDARD_CSV,
-        account_name="WF Checking",
+        new_account="WF Checking",
         refresh=False,
         confirm=True,
         actor_kind="human",
@@ -803,7 +803,7 @@ def test_the_gate_surfaces_ledger_evidence_without_a_constant_confidence_score(
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         ImportService(db).import_file(
             _STANDARD_CSV,
-            account_name="WF Checking",
+            new_account="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="human",
@@ -1756,7 +1756,7 @@ def test_the_contradiction_refusal_names_the_parameter_the_caller_used(
         january,
         refresh=False,
         confirm=True,
-        account_name="Shared Label",
+        new_account="Shared Label",
         account_bindings={"@0": "acct_other01"},
     )
 
@@ -1767,8 +1767,8 @@ def test_the_contradiction_refusal_names_the_parameter_the_caller_used(
             february,
             refresh=False,
             confirm=True,
-            account_name="Shared Label",
-            account_id="acct_pinned01",
+            new_account="Shared Label",
+            account="acct_pinned01",
         )
 
     # The refusal still says what to do; only the misattribution is gone.
@@ -1919,7 +1919,7 @@ def test_a_binding_to_an_account_minted_before_any_refresh_is_accepted(
     svc = ImportService(db)
     svc.import_file(
         _STANDARD_CSV,
-        account_name="WF Checking",
+        new_account="WF Checking",
         refresh=False,
         confirm=True,
         actor_kind="human",
@@ -2110,7 +2110,7 @@ def test_the_channel_that_honors_a_signal_still_takes_it(db: Database) -> None:
     create_core_tables(db)
     result = ImportService(db).import_file(
         _STANDARD_CSV,
-        account_name="WF Checking",
+        new_account="WF Checking",
         account_metadata={"wf-checking": {"last_four": "1212"}},
         refresh=False,
         confirm=True,
@@ -2179,7 +2179,7 @@ def test_a_binding_may_not_contradict_an_explicit_account_id(
             refresh=False,
             confirm=True,
             actor_kind="human",
-            account_id="acct_pinned01",
+            account="acct_pinned01",
             account_bindings={"@0": "acct_other02"},
         )
 
@@ -2198,7 +2198,7 @@ def test_restating_the_pin_as_a_binding_is_not_a_conflict(db: Database) -> None:
         refresh=False,
         confirm=True,
         actor_kind="human",
-        account_id="acct_pinned01",
+        account="acct_pinned01",
         account_bindings={"@0": "acct_pinned01"},
     )
     assert result.transactions > 0
@@ -2308,3 +2308,74 @@ def test_the_ambiguous_ref_refusal_says_where_to_read_the_masked_key() -> None:
     assert "read it from the file itself" in message, message
     # Still never names the sibling's real key — that is the masked value.
     assert "9876543210" not in message, message
+
+
+@pytest.mark.parametrize("reference", ["acct_a", "Joint Checking", "joint-checking"])
+@pytest.mark.parametrize("how", ["account", "binding"])
+def test_an_import_takes_an_id_a_name_or_a_handle(
+    db: Database, reference: str, how: str
+) -> None:
+    _seed_existing_account(db, account_id="acct_a", display_name="Joint Checking")
+    svc = ImportService(db)
+    if how == "account":
+        svc.import_file(_STANDARD_CSV, account=reference, refresh=False, confirm=True)
+    else:
+        svc.import_file(
+            _STANDARD_CSV,
+            new_account="Card",
+            account_bindings={"@0": reference},
+            refresh=False,
+            confirm=True,
+        )
+    links = db.execute(
+        "SELECT DISTINCT account_id FROM app.account_links WHERE status = 'accepted'"
+    ).fetchall()
+    assert links == [("acct_a",)]
+
+
+def test_a_new_account_cannot_take_an_existing_accounts_name(db: Database) -> None:
+    _seed_existing_account(db, account_id="acct_a", display_name="Joint Checking")
+    with pytest.raises(UserError, match="already an account") as refused:
+        ImportService(db).import_file(
+            _STANDARD_CSV, new_account="joint checking", refresh=False, confirm=True
+        )
+    assert "--account" in (refused.value.hint or "")
+    count = db.execute("SELECT COUNT(*) FROM app.account_links").fetchone()
+    assert count == (0,)
+
+
+def test_account_and_new_account_together_are_refused(db: Database) -> None:
+    _seed_existing_account(db, account_id="acct_a", display_name="Joint Checking")
+    with pytest.raises(UserError):
+        ImportService(db).import_file(
+            _STANDARD_CSV,
+            account="joint-checking",
+            new_account="Card",
+            refresh=False,
+            confirm=True,
+        )
+
+
+def test_next_months_file_for_a_named_account_does_not_repeat_transactions(
+    db: Database, tmp_path: Path
+) -> None:
+    """Month 1 creates the account by name; month 2 picks it and overlaps."""
+    create_core_tables(db)
+    text = _STANDARD_CSV.read_text(encoding="utf-8")
+    svc = ImportService(db)
+    svc.import_file(
+        _STANDARD_CSV, new_account="WF Checking", refresh=False, confirm=True
+    )
+    query = "SELECT COUNT(DISTINCT transaction_id) FROM raw.tabular_transactions"
+    before = db.execute(query).fetchone()
+    longer = tmp_path / "month-2.csv"
+    # The same rows again, plus one more of the last.
+    longer.write_text(
+        text.rstrip("\n") + "\n" + text.rstrip("\n").splitlines()[-1] + "\n"
+    )
+
+    svc.import_file(longer, account="wf-checking", refresh=False, confirm=True)
+
+    after = db.execute(query).fetchone()
+    assert before is not None and after is not None
+    assert after[0] == before[0] + 1

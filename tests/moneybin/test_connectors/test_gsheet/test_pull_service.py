@@ -66,8 +66,8 @@ def _setup(
         ConnectionRequest(
             url=(f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit#gid=0"),
             adapter="transactions",
-            account_name="Checking",
-            account_id=account_id,
+            new_account="Checking",
+            account=account_id,
             yes=True,
             no_initial_pull=True,
         )
@@ -479,8 +479,8 @@ def test_pull_accepts_duplicate_header_present_since_connect(
         ConnectionRequest(
             url="https://docs.google.com/spreadsheets/d/ss1/edit#gid=0",
             adapter="transactions",
-            account_name="Checking",
-            account_id="acct_a",
+            new_account="Checking",
+            account="acct_a",
             yes=True,
             no_initial_pull=True,
         )

@@ -540,8 +540,8 @@ async def test_gsheet_connect_elicits_human_then_retries_sign_internally(
         url=url,
         adapter="transactions",
         alias="card feed",
-        account_name="Owner's Card",
-        account_id="acct card",
+        new_account="Owner's Card",
+        account="acct card",
         column_mapping=column_mapping,
         yes=True,
         accept_seed_fallback=True,
@@ -570,8 +570,8 @@ async def test_gsheet_connect_elicits_human_then_retries_sign_internally(
     assert cli_tokens[-2:] == ["--sign", "negative_is_income"]
     assert cli_tokens[cli_tokens.index("--adapter") + 1] == "transactions"
     assert cli_tokens[cli_tokens.index("--alias") + 1] == "card feed"
-    assert cli_tokens[cli_tokens.index("--account-name") + 1] == "Owner's Card"
-    assert cli_tokens[cli_tokens.index("--account-id") + 1] == "acct card"
+    assert cli_tokens[cli_tokens.index("--new-account") + 1] == "Owner's Card"
+    assert cli_tokens[cli_tokens.index("--account") + 1] == "acct card"
     serialized_mapping = cli_tokens[cli_tokens.index("--column-mapping") + 1]
     assert json.loads(serialized_mapping) == column_mapping
     assert _parse_column_mapping(serialized_mapping) == column_mapping
@@ -611,7 +611,7 @@ async def test_gsheet_connect_split_debit_override_uses_private_human_retry(
     await gsheet_connect(
         url="https://docs.google.com/spreadsheets/d/card/edit#gid=0",
         adapter="transactions",
-        account_id="acct_card",
+        account="acct_card",
         column_mapping={"Debit": "amount"},
         yes=True,
     )
