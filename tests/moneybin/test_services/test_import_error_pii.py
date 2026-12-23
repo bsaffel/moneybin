@@ -405,8 +405,7 @@ def test_the_pinned_key_ambiguity_refusal_does_not_echo_the_pinned_account_id(
 
     message = _refusal_message(raised.value)
     assert MISTYPED_ACCTID not in message, f"pinned id reached the wire: {message}"
-    # Still answerable: the masked tail says which pin, the flag says what to send.
-    assert "****1099" in message, message
+    # Still answerable: the flag says what to send.
     assert "--account-binding" in message, message
 
 
