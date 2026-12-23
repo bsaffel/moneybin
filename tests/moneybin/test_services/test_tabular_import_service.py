@@ -10,6 +10,7 @@ from _pytest.logging import LogCaptureFixture
 from pytest_mock import MockerFixture
 
 from moneybin.database import Database
+from moneybin.errors import UserError
 from moneybin.services.import_service import (
     _detect_file_type,  # type: ignore[reportPrivateUsage]  # testing private function
 )
@@ -632,11 +633,11 @@ def test_reimport_writes_single_accepted_source_native_link(
     from moneybin.services.import_service import ImportService
 
     svc = ImportService(db)
-    for _ in range(2):
+    for name in ({"new_account": "Reimport Test"}, {"account": "Reimport Test"}):
         result = import_answering_gate(
             svc,
             _STANDARD_CSV,
-            account_name="Reimport Test",
+            **name,
             refresh=False,
             confirm=True,
             auto_accept=True,
@@ -671,7 +672,7 @@ def test_single_account_csv_captures_last4_from_label(
     import_answering_gate(
         svc,
         _STANDARD_CSV,
-        account_name="WF Checking (...1212)",
+        new_account="WF Checking (...1212)",
         refresh=False,
         confirm=True,
         auto_accept=True,
@@ -725,7 +726,7 @@ def test_pinned_csv_import_keeps_the_files_own_key_on_the_raw_row(
     import_answering_gate(
         svc,
         _STANDARD_CSV,
-        account_name="Primary Checking",
+        new_account="Primary Checking",
         refresh=False,
         confirm=True,
         auto_accept=True,
@@ -745,8 +746,7 @@ def test_pinned_csv_import_keeps_the_files_own_key_on_the_raw_row(
     import_answering_gate(
         svc,
         _CHASE_CSV,
-        account_name="Chase Statement",
-        account_id=canonical_id,
+        account=canonical_id,
         refresh=False,
         confirm=True,
         auto_accept=True,
@@ -756,7 +756,8 @@ def test_pinned_csv_import_keeps_the_files_own_key_on_the_raw_row(
         "SELECT account_id FROM raw.tabular_accounts WHERE source_file LIKE ?",
         [f"%{_CHASE_CSV.name}"],
     ).fetchall()
-    assert [r[0] for r in rows] == ["chase-statement"], rows
+    assert len(rows) == 1
+    assert rows[0][0] != canonical_id
 
 
 _BIND_TEST_ACCOUNT = {"test": "new"}
@@ -2216,7 +2217,7 @@ class TestTabularConfirmationFlow:
         with pytest.raises(ImportConfirmationRequiredError) as exc_info:
             service.import_file(
                 csv,
-                new_account="test",
+                account="test",
                 refresh=False,
                 confirm=True,
                 format_name="stale_skip_convergence",
@@ -3291,7 +3292,7 @@ class TestTabularConfirmationFlow:
         ):
             ImportService(db).import_file(
                 csv_file,
-                account="acct-single",
+                new_account="acct-single",
                 refresh=False,
                 confirm=True,
                 sign="split_debit_credit",
@@ -3337,7 +3338,7 @@ class TestTabularConfirmationFlow:
         ):
             ImportService(db).import_file(
                 csv_file,
-                account="acct-split",
+                new_account="acct-split",
                 refresh=False,
                 confirm=True,
                 sign=sign,
@@ -3455,7 +3456,7 @@ class TestTabularConfirmationFlow:
 
         replay = service.import_file(
             _STANDARD_CSV,
-            new_account="test",
+            account="test",
             refresh=False,
         )
 
@@ -3491,7 +3492,7 @@ def test_pinned_reimport_without_a_name_keeps_the_same_native_key(
     import_answering_gate(
         ImportService(db),
         export,
-        account_id="acct_pinned01",
+        account="acct_pinned01",
         refresh=False,
         confirm=True,
         auto_accept=True,
@@ -3509,7 +3510,7 @@ def test_pinned_reimport_without_a_name_keeps_the_same_native_key(
     import_answering_gate(
         ImportService(db),
         export,
-        account_id="acct_pinned01",
+        account="acct_pinned01",
         refresh=False,
         confirm=True,
         auto_accept=True,
@@ -3606,7 +3607,7 @@ def test_pinned_native_key_refuses_when_the_account_has_several_keys(
     """
     _pin_link(db, link_id="lnk_a", account_id="acct_x", ref_value="statement-aaa")
     _pin_link(db, link_id="lnk_b", account_id="acct_x", ref_value="statement-bbb")
-    with pytest.raises(ValueError, match="--new-account"):
+    with pytest.raises(UserError, match="cannot tell which one"):
         _pinned_key(db, tmp_path, "acct_x")
 
 
@@ -3730,103 +3731,22 @@ def _pinned_keys_for(db: Database, export: Path) -> list[str]:
     ]
 
 
-def test_supplying_account_name_later_does_not_re_key_a_pinned_import(
+def test_two_accounts_named_for_one_file_get_their_own_keys(
     db: Database, tmp_path: Path
 ) -> None:
-    """``--new-account`` labels the account; the pin already said which one.
-
-    Letting the label pick the native key means adding or dropping the flag
-    between two imports of one recurring export re-keys it — and on tabular the
-    ``transaction_id`` is derived FROM that key, so every row in the overlap
-    gets a new id and staging's ``(transaction_id, account_id)`` dedup lets both
-    copies through. So a pinned import asks the same question either way: what
-    does this account already call itself here? The label is only the seed for a
-    first import that has nothing to reuse.
-    """
+    """A new account's name seeds its key, so one file can hold two accounts."""
     from moneybin.services.import_service import ImportService
 
     create_core_tables(db)
-    db.execute(
-        "INSERT INTO core.dim_accounts "  # test input, not executing user SQL
-        "(account_id, account_type, institution_name, source_type) "
-        "VALUES ('acct_pinned01', 'CHECKING', 'Bank', 'csv')"
-    )
-    header = "Date,Description,Amount,Balance\n"
-    first = "2026-01-05,GROCERY STORE PURCHASE,-52.30,3947.70\n"
-    export = tmp_path / "export.csv"
-    export.write_text(header + first)
-    import_answering_gate(
-        ImportService(db),
-        export,
-        account_id="acct_pinned01",
-        refresh=False,
-        confirm=True,
-        auto_accept=True,
-    )
-    keys_first = _pinned_keys_for(db, export)
-
-    # Same recurring export, one row appended — and this time a label is given.
-    export.write_text(
-        header + first + "2026-01-06,DIRECT DEPOSIT PAYROLL,2500.00,6447.70\n"
-    )
-    import_answering_gate(
-        ImportService(db),
-        export,
-        account_id="acct_pinned01",
-        account_name="Checking",
-        refresh=False,
-        confirm=True,
-        auto_accept=True,
-        force=True,
-    )
-
-    assert _pinned_keys_for(db, export) == keys_first, (
-        f"adding --new-account re-keyed the pinned account: {keys_first} -> "
-        f"{_pinned_keys_for(db, export)}"
-    )
-    repeated = db.execute(
-        "SELECT COUNT(*) FROM raw.tabular_transactions "  # test input, not executing user SQL
-        "WHERE source_file = ? AND amount = -52.30",
-        [str(export)],
-    ).fetchone()
-    assert repeated is not None and repeated[0] == 1, (
-        "the row present in both exports was stored twice"
-    )
-
-
-def test_two_accounts_pinned_from_one_file_still_get_their_own_keys(
-    db: Database, tmp_path: Path
-) -> None:
-    """The label still seeds the key when the account has nothing to reuse.
-
-    The guard on the test above: making a pin ignore ``--new-account`` outright
-    would collapse two accounts exported to one file onto a single key — the
-    file's own — and the second pin would then be refused as a contradiction.
-    Both accounts are new here, so neither has a remembered key and each keeps
-    the name it was given.
-    """
-    from moneybin.services.import_service import ImportService
-
-    create_core_tables(db)
-    for account_id in ("acct_checking1", "acct_savings01"):
-        db.execute(
-            "INSERT INTO core.dim_accounts "  # noqa: S608  # test input, not executing user SQL
-            "(account_id, account_type, institution_name, source_type) "
-            f"VALUES ('{account_id}', 'CHECKING', 'Bank', 'csv')"
-        )
     export = tmp_path / "joint.csv"
     export.write_text(
         "Date,Description,Amount,Balance\n2026-01-05,GROCERY,-52.30,3947.70\n"
     )
-    for account_id, label in (
-        ("acct_checking1", "Checking"),
-        ("acct_savings01", "Savings"),
-    ):
+    for label in ("Checking", "Savings"):
         import_answering_gate(
             ImportService(db),
             export,
-            account_id=account_id,
-            account_name=label,
+            new_account=label,
             refresh=False,
             confirm=True,
             auto_accept=True,
@@ -3852,22 +3772,15 @@ def test_a_label_with_no_ascii_alphanumerics_still_produces_its_own_key(
     from moneybin.services.import_service import ImportService
 
     create_core_tables(db)
-    for account_id in ("acct_savings01", "acct_checking1"):
-        db.execute(
-            "INSERT INTO core.dim_accounts "  # noqa: S608  # test input, not executing user SQL
-            "(account_id, account_type, institution_name, source_type) "
-            f"VALUES ('{account_id}', 'CHECKING', 'Bank', 'csv')"
-        )
     export = tmp_path / "joint.csv"
     export.write_text(
         "Date,Description,Amount,Balance\n2026-01-05,GROCERY,-52.30,3947.70\n"
     )
-    for account_id, label in (("acct_savings01", "储蓄"), ("acct_checking1", "支票")):
+    for label in ("储蓄", "支票"):
         import_answering_gate(
             ImportService(db),
             export,
-            account_id=account_id,
-            account_name=label,
+            new_account=label,
             refresh=False,
             confirm=True,
             auto_accept=True,
@@ -3912,7 +3825,7 @@ def test_a_third_pinned_reimport_of_a_growing_export_still_reuses_the_key(
         import_answering_gate(
             ImportService(db),
             export,
-            account_id="acct_pinned01",
+            account="acct_pinned01",
             refresh=False,
             confirm=True,
             auto_accept=True,

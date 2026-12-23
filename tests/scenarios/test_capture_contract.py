@@ -39,7 +39,7 @@ def _import_csv_with_label(svc: ImportService) -> None:
     import_answering_gate(
         svc,
         _CAPTURE / "transactions.csv",
-        account_name="Everyday Spending (...7777)",
+        new_account="Everyday Spending (...7777)",
         confirm=True,
         actor_kind="human",
         refresh=False,
@@ -51,7 +51,7 @@ def _import_bare_csv(svc: ImportService) -> None:
     import_answering_gate(
         svc,
         _CAPTURE / "transactions.csv",
-        account_name="Plain Savings",
+        new_account="Plain Savings",
         confirm=True,
         actor_kind="human",
         refresh=False,

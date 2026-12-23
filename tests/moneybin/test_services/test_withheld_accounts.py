@@ -223,6 +223,7 @@ def test_a_named_file_asks_for_the_same_name(
         path.write_text(_CSV)
         _import_csv(db, path, "Holiday Fund")
     db.execute("DELETE FROM app.account_links")
+    db.execute("DELETE FROM app.account_names")
 
     held = withheld_accounts(db)
     assert held.repairs == ()

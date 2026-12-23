@@ -1610,7 +1610,7 @@ def test_account_id_override_pins_identity_through_the_resolver(
         return_value=doc,
     ):
         result = import_answering_gate(
-            svc, pdf, refresh=False, account_id="my_pinned_account"
+            svc, pdf, refresh=False, account="my_pinned_account"
         )
 
     assert result.transactions == 2
@@ -1650,7 +1650,7 @@ def test_a_pdf_pin_naming_no_account_loads_nothing(
             "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
             return_value=_standard_doc(),
         ),
-        pytest.raises(ValueError, match="never creates one"),
+        pytest.raises(UserError, match="No account matches"),
     ):
         svc.import_file(pdf, refresh=False, account="999900001111")
 
@@ -3117,7 +3117,7 @@ def test_account_id_pin_keeps_the_statements_own_key(
             refresh=False,
             confirm=True,
             actor_kind="human",
-            account_id="acct_pinned01",
+            account="acct_pinned01",
         )
 
     linked = dict(
@@ -3260,7 +3260,7 @@ def test_a_regenerated_pinned_statement_does_not_double_count(
                 refresh=False,
                 confirm=True,
                 actor_kind="human",
-                account_id="acct_pinned01",
+                account="acct_pinned01",
             )
 
     # Raw keeps a row per import batch; that is fine, because staging dedups on
@@ -3341,7 +3341,7 @@ def test_a_regenerated_pinned_statement_dedups_when_the_account_holds_many_keys(
                 refresh=False,
                 confirm=True,
                 actor_kind="human",
-                account_id="acct_pinned01",
+                account="acct_pinned01",
             )
 
     forked = db.execute(
@@ -3471,7 +3471,7 @@ def test_the_pinned_key_pick_does_not_move_when_a_newer_key_is_added(
             refresh=False,
             confirm=True,
             actor_kind="human",
-            account_id="acct_pinned01",
+            account="acct_pinned01",
         )
 
     keys = [
@@ -3527,7 +3527,7 @@ def test_a_pinned_import_still_records_the_documents_own_digest(
             refresh=False,
             confirm=True,
             actor_kind="human",
-            account_id="acct_pinned01",
+            account="acct_pinned01",
         )
 
     owner = db.execute(
@@ -3589,7 +3589,7 @@ def test_a_borrowed_pin_key_survives_reimporting_the_same_regenerated_statement(
                 refresh=False,
                 confirm=True,
                 actor_kind="human",
-                account_id="acct_pinned01",
+                account="acct_pinned01",
             )
 
     forked = db.execute(

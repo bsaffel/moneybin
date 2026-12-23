@@ -31,7 +31,11 @@ from moneybin.services.categorization import (
 )
 from moneybin.services.categorization.applier import MatchApplier
 from moneybin.services.undo_dispatch import repo_for
-from tests.moneybin.db_helpers import create_core_tables, seed_categories_view
+from tests.moneybin.db_helpers import (
+    create_core_tables,
+    name_account,
+    seed_categories_view,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -317,6 +321,7 @@ class TestCreateRules:
 
     @pytest.mark.unit
     def test_writes_full_rule_row(self, db: Database) -> None:
+        name_account(db, "ACC001", "Checking")
         items = [
             CategorizationRuleInput(
                 name="Big Amazon",
@@ -326,7 +331,7 @@ class TestCreateRules:
                 match_type="contains",
                 min_amount=100,
                 max_amount=1000,
-                account="ACC001",
+                account="checking",
                 priority=50,
             )
         ]
@@ -433,6 +438,7 @@ class TestCreateRules:
     def test_retry_same_payload_is_idempotent(self, db: Database) -> None:
         """Re-running create_rules with the same payload reuses the existing rule_id."""
         svc = CategorizationService(db)
+        name_account(db, "ACC001", "Checking")
         items = [
             CategorizationRuleInput(
                 name="Starbucks",
@@ -441,7 +447,7 @@ class TestCreateRules:
                 subcategory="Coffee",
                 min_amount=5,
                 max_amount=50,
-                account="ACC001",
+                account="checking",
             )
         ]
         first = svc.create_rules(items)
@@ -555,6 +561,7 @@ class TestCreateRulesUnselectiveContainsGate:
 
     @pytest.mark.unit
     def test_refuses_short_contains_pattern(self, db: Database) -> None:
+        name_account(db, "acct00000001", "Checking")
         items = [
             CategorizationRuleInput(
                 name="Transfer TO",
@@ -562,7 +569,7 @@ class TestCreateRulesUnselectiveContainsGate:
                 category="Transfer",
                 subcategory="Internal Transfer",
                 match_type="contains",
-                account="acct00000001",
+                account="checking",
                 min_amount=5.0,
                 priority=7,
             )
@@ -586,7 +593,7 @@ class TestCreateRulesUnselectiveContainsGate:
         assert result.error_details[0]["subcategory"] == "Internal Transfer"
         # The row's own scoping, so a rerun hint recreates this rule and not
         # an account- or amount-agnostic one — in a --from-file batch too.
-        assert result.error_details[0]["account_id"] == "acct00000001"
+        assert result.error_details[0]["account"] == "checking"
         assert result.error_details[0]["min_amount"] == "5.0"
         assert result.error_details[0]["max_amount"] == ""
         assert result.error_details[0]["priority"] == "7"

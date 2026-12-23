@@ -95,7 +95,7 @@ def test_human_import_gates_on_weak_account_candidate(
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         svc.import_file(
             _STANDARD_CSV,
-            new_account="WF Checking",
+            account_label="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="human",
@@ -252,7 +252,7 @@ def test_agent_import_gates_on_weak_account_candidate(
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         svc.import_file(
             _STANDARD_CSV,
-            new_account="WF Checking",
+            account_label="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="agent",
@@ -351,7 +351,7 @@ def test_binding_to_candidate_adopts_and_loads(
     svc = ImportService(db)
     result = svc.import_file(
         _STANDARD_CSV,
-        new_account="WF Checking",
+        account_label="WF Checking",
         refresh=False,
         confirm=True,
         actor_kind="human",
@@ -379,7 +379,7 @@ def test_binding_new_mints_standalone(
     svc = ImportService(db)
     result = svc.import_file(
         _STANDARD_CSV,
-        new_account="WF Checking",
+        account_label="WF Checking",
         refresh=False,
         confirm=True,
         actor_kind="human",
@@ -414,7 +414,7 @@ def test_agent_import_loads_after_answering_the_gate(
     with pytest.raises(ImportConfirmationRequiredError):
         svc.import_file(
             _STANDARD_CSV,
-            new_account="WF Checking",
+            account_label="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="agent",
@@ -424,7 +424,7 @@ def test_agent_import_loads_after_answering_the_gate(
     )
     result = svc.import_file(
         _STANDARD_CSV,
-        new_account="WF Checking",
+        account_label="WF Checking",
         refresh=False,
         confirm=True,
         actor_kind="agent",
@@ -633,10 +633,10 @@ def test_a_binding_to_an_unknown_account_id_loads_nothing(db: Database) -> None:
     """
     _seed_existing_account(db, account_id="wf_existing01", display_name="WF Checking")
     svc = ImportService(db)
-    with pytest.raises(ValueError, match="wf_existng01"):
+    with pytest.raises(UserError, match="wf_existng01"):
         svc.import_file(
             _STANDARD_CSV,
-            new_account="WF Checking",
+            account_label="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="human",
@@ -652,7 +652,7 @@ def test_a_pin_naming_no_account_loads_nothing(db: Database) -> None:
     Account ids are shown unmasked because MoneyBin mints them opaque. Adopting
     an unknown pin made any caller text an id, including an account number.
     """
-    with pytest.raises(ValueError, match="never creates one") as refused:
+    with pytest.raises(UserError, match="No account matches") as refused:
         ImportService(db).import_file(
             _STANDARD_CSV,
             refresh=False,
@@ -685,7 +685,7 @@ def test_a_binding_that_misspells_new_is_refused(db: Database, near_miss: str) -
     with pytest.raises(ValueError, match='exactly "new"'):
         svc.import_file(
             _STANDARD_CSV,
-            new_account="WF Checking",
+            account_label="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="human",
@@ -711,7 +711,7 @@ def test_metadata_not_captured_for_an_adopted_account(
     _seed_existing_account(db, account_id="wf_existing01", display_name="WF Checking")
     ImportService(db).import_file(
         _STANDARD_CSV,
-        new_account="WF Checking",
+        account_label="WF Checking",
         refresh=False,
         confirm=True,
         actor_kind="human",
@@ -803,7 +803,7 @@ def test_the_gate_surfaces_ledger_evidence_without_a_constant_confidence_score(
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         ImportService(db).import_file(
             _STANDARD_CSV,
-            new_account="WF Checking",
+            account_label="WF Checking",
             refresh=False,
             confirm=True,
             actor_kind="human",
@@ -822,7 +822,7 @@ def test_the_gate_surfaces_ledger_evidence_without_a_constant_confidence_score(
 @pytest.mark.parametrize(
     ("fixture", "channel", "import_kwargs"),
     [
-        (_STANDARD_CSV, "tabular", {"account_name": "WF Checking"}),
+        (_STANDARD_CSV, "tabular", {"account_label": "WF Checking"}),
         (_MINIMAL_OFX, "ofx", {}),
     ],
 )
@@ -866,7 +866,7 @@ def test_account_gate_counts_a_proposed_confirmation_on_every_channel(
         (
             _STANDARD_CSV,
             "tabular",
-            {"account_name": "WF Checking"},
+            {"account_label": "WF Checking"},
             [("2026-01-05", "-52.30"), ("2026-01-06", "2500.00")],
             {
                 "overlap_matched": 2,
@@ -1568,7 +1568,12 @@ def _minimal_ofx(_tmp: Path) -> Path:
 @pytest.mark.parametrize(
     ("channel", "make_file", "import_kwargs", "seed_twin"),
     [
-        ("tabular", _standard_csv, {"account_name": "WF Checking"}, _seed_tabular_twin),
+        (
+            "tabular",
+            _standard_csv,
+            {"account_label": "WF Checking"},
+            _seed_tabular_twin,
+        ),
         ("ofx", _minimal_ofx, {}, _seed_ofx_twin),
         ("pdf", _pdf_fixture, {}, _seed_pdf_twin),
     ],
@@ -1745,29 +1750,26 @@ def test_the_contradiction_refusal_names_the_parameter_the_caller_used(
     _seed_existing_account(db, account_id="acct_pinned01", display_name="Pinned")
     svc = ImportService(db)
 
-    # Two statements of the same account derive the same native key
-    # (slugify("Shared Label")), and the first one accepts it onto
+    # Two copies of one file share its key, and the first one accepts it onto
     # acct_other01. That is what makes the second, pinned elsewhere,
-    # contradictory — a real collision between two files, not an artifact of
-    # the pin having once overwritten the source key with the canonical id.
-    january = tmp_path / "january.csv"
+    # contradictory.
+    january = tmp_path / "export.csv"
     january.write_text("Date,Description,Amount\n2026-01-15,Coffee,-12.50\n")
     svc.import_file(
         january,
         refresh=False,
         confirm=True,
-        new_account="Shared Label",
-        account_bindings={"@0": "acct_other01"},
+        account="acct_other01",
     )
 
-    february = tmp_path / "february.csv"
-    february.write_text("Date,Description,Amount\n2026-02-16,Groceries,-20.00\n")
-    with pytest.raises(ValueError, match="account_id pins") as exc:
+    copy = tmp_path / "copy" / "export.csv"
+    copy.parent.mkdir()
+    copy.write_text(january.read_text())
+    with pytest.raises(ValueError, match="^account binds") as exc:
         svc.import_file(
-            february,
+            copy,
             refresh=False,
             confirm=True,
-            new_account="Shared Label",
             account="acct_pinned01",
         )
 
@@ -1919,7 +1921,7 @@ def test_a_binding_to_an_account_minted_before_any_refresh_is_accepted(
     svc = ImportService(db)
     svc.import_file(
         _STANDARD_CSV,
-        new_account="WF Checking",
+        account_label="WF Checking",
         refresh=False,
         confirm=True,
         actor_kind="human",
@@ -1953,7 +1955,7 @@ def test_a_binding_to_an_account_minted_before_any_refresh_is_accepted(
 @pytest.mark.parametrize(
     ("channel", "make_file", "import_kwargs"),
     [
-        ("tabular", _standard_csv, {"account_name": "WF Checking"}),
+        ("tabular", _standard_csv, {"new_account": "WF Checking"}),
         ("ofx", _minimal_ofx, {}),
         ("pdf", _pdf_fixture, {}),
     ],
@@ -1995,7 +1997,7 @@ def test_a_mistyped_source_key_is_refused_on_every_channel(
 @pytest.mark.parametrize(
     ("channel", "make_file", "import_kwargs"),
     [
-        ("tabular", _standard_csv, {"account_name": "WF Checking"}),
+        ("tabular", _standard_csv, {"new_account": "WF Checking"}),
         ("ofx", _minimal_ofx, {}),
         ("pdf", _pdf_fixture, {}),
     ],
@@ -2059,10 +2061,10 @@ def test_a_reimport_reports_no_new_account(db: Database) -> None:
 # one binds the rows to whatever the extractor inferred while the caller
 # believes they chose.
 _UNHONORED_SIGNALS = [
-    ("ofx", _minimal_ofx, {"account_id": "acct_existing1"}),
-    ("ofx", _minimal_ofx, {"account_name": "Checking"}),
+    ("ofx", _minimal_ofx, {"account": "acct_existing1"}),
+    ("ofx", _minimal_ofx, {"new_account": "Checking"}),
     ("ofx", _minimal_ofx, {"account_metadata": {"k": {"display_name": "X"}}}),
-    ("pdf", _pdf_fixture, {"account_name": "Checking"}),
+    ("pdf", _pdf_fixture, {"new_account": "Checking"}),
     ("pdf", _pdf_fixture, {"account_metadata": {"k": {"display_name": "X"}}}),
 ]
 
@@ -2142,6 +2144,7 @@ def test_a_ref_and_a_raw_key_disagreeing_on_one_account_is_refused(
     asked for — the unrecoverable-by-surprise merge this gate exists to stop.
     """
     _seed_twin(db, _OFX_TWIN)
+    _seed_existing_account(db, account_id="acct-other", display_name="Other")
     svc = ImportService(db)
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         svc.import_file(_MINIMAL_OFX, refresh=False, confirm=True)

@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from moneybin.errors import UserError
 from moneybin.services.import_service import ImportService, per_file_failure
 from tests.import_helpers import import_answering_gate
 
@@ -66,7 +67,7 @@ def test_transform_failure_does_not_put_polars_text_on_the_wire(
             ImportService(db),
             csv,
             refresh=False,
-            account_name="Checking",
+            new_account="Checking",
             confirm=True,
             auto_accept=True,
         )
@@ -351,7 +352,7 @@ def test_unknown_account_metadata_key_does_not_list_the_real_keys(
             ImportService(db),
             csv,
             refresh=False,
-            account_name=f"Checking {ACCTID}",
+            new_account=f"Checking {ACCTID}",
             confirm=True,
             auto_accept=True,
             account_metadata={"mistyped-key": {"display_name": "Joint"}},
@@ -392,7 +393,7 @@ def test_the_pinned_key_ambiguity_refusal_does_not_echo_the_pinned_account_id(
     export = tmp_path / "export.csv"
     export.write_text("Date,Description,Amount\n2026-01-05,COFFEE,-4.75\n")
 
-    with pytest.raises(ValueError) as raised:
+    with pytest.raises(UserError) as raised:
         ImportService(db)._pinned_native_key(  # pyright: ignore[reportPrivateUsage]  # the refusal under test has no other entry point
             resolver=AccountResolver(db, actor="test"),
             account_id=MISTYPED_ACCTID,
@@ -406,7 +407,7 @@ def test_the_pinned_key_ambiguity_refusal_does_not_echo_the_pinned_account_id(
     assert MISTYPED_ACCTID not in message, f"pinned id reached the wire: {message}"
     # Still answerable: the masked tail says which pin, the flag says what to send.
     assert "****1099" in message, message
-    assert "--new-account" in message, message
+    assert "--account-binding" in message, message
 
 
 def test_the_contradicted_binding_refusal_masks_both_account_ids(

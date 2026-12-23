@@ -1834,10 +1834,13 @@ class TestResolveAccount:
 
     @pytest.mark.unit
     def test_account_payloads_carry_the_handle(self, named_db: Database) -> None:
+        named_db.execute(
+            "UPDATE core.dim_accounts SET handle = 'joint-checking' "
+            "WHERE account_id = 'acct_a'"
+        )
         svc = AccountService(named_db)
-        assert {a.account_id: a.handle for a in svc.list_accounts().rows} >= {
-            "acct_a": "joint-checking"
-        }
+        handles = {a.account_id: a.handle for a in svc.list_accounts().rows}
+        assert handles["acct_a"] == "joint-checking"
 
 
 class TestNullAccountType:

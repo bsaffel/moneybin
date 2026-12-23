@@ -352,7 +352,7 @@ def test_csv_first_then_ofx_matches_accepts_and_collapses_end_to_end() -> None:
         import_answering_gate(
             svc,
             _FIXTURES / "wells_fargo_checking.csv",
-            account_name="WF Checking (...1111)",
+            new_account="WF Checking (...1111)",
             confirm=True,
             actor_kind="agent",
             refresh=False,
