@@ -70,35 +70,41 @@ rows.
 5. Two identical rows inside one statement stay two transactions. Their
    occurrence index already gives them different ids.
 6. Reverting either import leaves the transaction in core, with its curation.
-7. `moneybin doctor` counts these repeats as explained, and still fails on any
-   other unexplained loss of rows.
+7. Each merge is an ordinary `app.match_decisions` row, one per transaction
+   however many copies exist.
 
 ## Data Model
 
-No table, column or migration. `source_count` becomes 2 for a repeated row,
-which matches its documented meaning.
+No table, column or migration. Both sides of the decision name the same source
+id. `source_count` becomes the number of copies, which matches its documented
+meaning.
 
 ## Implementation Plan
 
 ### Files to Modify
 
-- `src/moneybin/sqlmesh/models/prep/int_transactions__matched.sql`: for a row in
-  no match group, hash the `source_account_key` of the earliest-loaded row with
-  the same source identity instead of the row's own.
-- `src/moneybin/orchestration/refresh.py`: forward re-keyed ids after the
-  transform. Forwarding runs only in the match step today, which reads the
-  previous build of the view. In the prototype a note stayed on the retired id
-  until a second refresh.
-- `src/moneybin/services/doctor_service.py`: add repeated identities outside a
-  match group to `dedup_absorbed`. Without this, `dedup_reconciliation` reports
-  every repeat as a leak.
+- `src/moneybin/matching/scoring.py`: Tier 2b also pairs rows whose source
+  identity is equal and whose `source_account_key` differs, whatever file each
+  came from. Such a pair agrees by definition, because the description is part
+  of the id.
+- `src/moneybin/matching/assignment.py`: keep one edge from a node to itself
+  when no active decision already records it. Today that edge is dropped as
+  redundant.
+
+`prep.int_transactions__matched`, alias forwarding and `moneybin doctor` need no
+change: they already fold, forward and count by match decision.
+
+A prototype of these two edits ran through the real transforms. One refresh took
+a doubled statement from 200.00 back to 100.00, kept the original ids, and moved
+a note off the retired id. A third copy added no second decision, and
+`dedup_reconciliation` passed.
 
 ### Key Decisions
 
-1. **Merge in the matched layer, not in staging.** Both give the right totals.
-   Staging would drop the second row, and the alias derivation reads its
-   candidates from the rows that remain, so curation on the dropped id would be
-   stranded.
+1. **Extend the matcher instead of adding a rule to the matched view.** A second
+   rule would merge rows with no recorded decision. It would also need changes
+   to doctor and to when ids are forwarded, both of which the matcher gives for
+   free.
 2. **Keep raw as imported.** Rewriting stored keys would rotate ids and would
    not stop the next unpinned import from adding a new key.
 3. **Do not key a statement by its printed details.** That would repair nothing
@@ -109,7 +115,11 @@ which matches its documented meaning.
 
 When a statement prints no period, two different statements that each list the
 same date, amount and description on one account share a source id. They would
-merge into one transaction.
+merge into one transaction. The merge is visible in the match history.
+
+Undoing one of these merges does not last: in the prototype the next refresh
+matched the pair again. The build must check whether other automatic matches
+behave the same way before deciding whether to change that here.
 
 ## CLI Interface
 
@@ -129,7 +139,8 @@ Through the real transforms, with synthetic statements:
 - Revert of the first import, then of the second.
 - Two identical purchases inside one statement stay two rows.
 - A repeat where one copy is also matched to an OFX row.
-- `doctor` passes after a repeat, and fails on a deliberately dropped row.
+- A third copy adds no further decision, and a second refresh adds none.
+- `doctor` passes after a repeat.
 
 ## Dependencies
 
