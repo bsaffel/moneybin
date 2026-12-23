@@ -14,14 +14,18 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast, get_args
 
 import duckdb
 
 if TYPE_CHECKING:
+    import polars as pl
+
     from moneybin.extractors.pdf.ir import PdfDocument
     from moneybin.extractors.pdf.routing import RouteDecision
+    from moneybin.extractors.tabular import TabularExtractor
     from moneybin.extractors.tabular.format_detector import FormatInfo
     from moneybin.extractors.tabular.formats import TabularFormat
     from moneybin.extractors.tabular.readers import ReadResult
@@ -40,7 +44,7 @@ from moneybin.extractors.account_identity import (
 from moneybin.extractors.confidence import Confidence
 from moneybin.extractors.institution_resolution import resolve_institution_tabular
 from moneybin.extractors.pdf.confidence import sign_row_counts, sign_sample_rows
-from moneybin.extractors.pdf.fingerprint import pdf_alias, pdf_format_name
+from moneybin.extractors.pdf.fingerprint import file_alias, pdf_format_name
 from moneybin.extractors.pdf.identity import (
     PdfAccountIdentity,
     derive_pdf_source_account,
@@ -1317,6 +1321,38 @@ def _selected_tabular_format(
     return all_formats[format_name]
 
 
+def _reads_by_detection_alone(
+    path: Path,
+    source_bytes: bytes | None,
+    *,
+    no_row_limit: bool,
+    no_size_limit: bool,
+) -> bool:
+    """Whether the file reads into rows with none of the caller's read options.
+
+    If it does, an option made the read fail (``--sheet``, ``--delimiter``,
+    ``--encoding``, a ``--format``'s settings) and the file is readable.
+    """
+    from moneybin.extractors.tabular.format_detector import (
+        TabularLimitError,
+        detect_format,
+    )
+    from moneybin.extractors.tabular.readers import read_file
+
+    try:
+        info = detect_format(
+            path, source_bytes=source_bytes, no_size_limit=no_size_limit
+        )
+        result = read_file(
+            path, info, no_row_limit=no_row_limit, source_bytes=source_bytes
+        )
+    except TabularLimitError:  # refused for its size, so not unreadable
+        return True
+    except Exception:  # any parser failure means unreadable
+        return False
+    return len(result.df) > 0
+
+
 def read_tabular_import_source(
     file_path: Path,
     *,
@@ -1845,6 +1881,9 @@ class ImportService:
         self._imports = ImportsRepo(db, audit=self._audit)
         self._pdf_formats = PdfFormatsRepo(db)
         self._import_log = ImportLogRepo(db)
+        # The `failed` row owed if this attempt raises inside a caller's
+        # transaction, whose rollback takes the logged one with it.
+        self._attempt_row: Callable[[], None] | None = None
 
     def allocate_import_log(
         self,
@@ -2138,6 +2177,9 @@ class ImportService:
             # no longer log-only — `per_file_failure` puts the classified
             # message on the wire in `PerFileResult.error`, so interpolating
             # `e` here publishes statement contents.
+            self._log_unreadable_file(
+                canonical_path, source_type="ofx", file_sha256=digest
+            )
             raise ValueError(f"Invalid OFX file format: {type(e).__name__}") from e
 
         # Resolve institution (raises InstitutionResolutionError on non-interactive failure)
@@ -2724,6 +2766,28 @@ class ImportService:
         )
         return outcome
 
+    def _load_tabular(
+        self,
+        extractor: "TabularExtractor",
+        transactions: "pl.DataFrame",
+        accounts: "pl.DataFrame",
+        *,
+        in_outer_txn: bool,
+    ) -> int:
+        """Write both raw tables in one transaction, so a failure leaves neither."""
+        if not in_outer_txn:
+            self._db.begin()
+        try:
+            rows_imported = extractor.load_transactions(transactions)
+            extractor.load_accounts(accounts)
+            if not in_outer_txn:
+                self._db.commit()
+        except BaseException:
+            if not in_outer_txn:
+                self._db.rollback()
+            raise
+        return rows_imported
+
     def prepare_tabular_import(
         self,
         file_path: Path,
@@ -2819,7 +2883,10 @@ class ImportService:
         """
         from moneybin.extractors.tabular import TabularExtractor
         from moneybin.extractors.tabular.extractor import build_account_dataframe
-        from moneybin.extractors.tabular.format_detector import detect_format
+        from moneybin.extractors.tabular.format_detector import (
+            TabularLimitError,
+            detect_format,
+        )
         from moneybin.extractors.tabular.formats import (
             TabularFormat,
             load_builtin_formats,
@@ -2912,47 +2979,68 @@ class ImportService:
             no_size_limit=no_size_limit,
         )
 
-        if reviewed_plan is None:
-            format_info = detect_format(
-                file_path,
-                source_bytes=source_bytes,
-                format_override=read_settings.format_override,
-                delimiter_override=read_settings.delimiter,
-                encoding_override=read_settings.encoding,
-                no_size_limit=no_size_limit,
-            )
-            read_result = read_file(
-                file_path,
-                format_info,
-                sheet=read_settings.sheet,
-                skip_rows=read_settings.skip_rows,
-                skip_trailing_patterns=read_settings.skip_trailing_patterns,
-                no_row_limit=no_row_limit,
-                source_bytes=source_bytes,
-                declared_date_format=read_settings.date_format,
-            )
-        else:
-            from moneybin.extractors.tabular.format_detector import FormatInfo
+        try:
+            if reviewed_plan is None:
+                format_info = detect_format(
+                    file_path,
+                    source_bytes=source_bytes,
+                    format_override=read_settings.format_override,
+                    delimiter_override=read_settings.delimiter,
+                    encoding_override=read_settings.encoding,
+                    no_size_limit=no_size_limit,
+                )
+                read_result = read_file(
+                    file_path,
+                    format_info,
+                    sheet=read_settings.sheet,
+                    skip_rows=read_settings.skip_rows,
+                    skip_trailing_patterns=read_settings.skip_trailing_patterns,
+                    no_row_limit=no_row_limit,
+                    source_bytes=source_bytes,
+                    declared_date_format=read_settings.date_format,
+                )
+            else:
+                from moneybin.extractors.tabular.format_detector import FormatInfo
 
-            format_info = FormatInfo(
-                file_type=reviewed_plan.file_type,
-                delimiter=reviewed_plan.delimiter,
-                encoding=reviewed_plan.encoding,
-                file_size=reviewed_plan.file_size,
-            )
-            read_result = read_file(
-                file_path,
-                format_info,
-                sheet=reviewed_plan.sheet,
-                skip_rows=reviewed_plan.skip_rows,
-                no_row_limit=no_row_limit,
-                source_bytes=source_bytes,
-                has_header=reviewed_plan.has_header,
-            )
-        df = read_result.df
+                format_info = FormatInfo(
+                    file_type=reviewed_plan.file_type,
+                    delimiter=reviewed_plan.delimiter,
+                    encoding=reviewed_plan.encoding,
+                    file_size=reviewed_plan.file_size,
+                )
+                read_result = read_file(
+                    file_path,
+                    format_info,
+                    sheet=reviewed_plan.sheet,
+                    skip_rows=reviewed_plan.skip_rows,
+                    no_row_limit=no_row_limit,
+                    source_bytes=source_bytes,
+                    has_header=reviewed_plan.has_header,
+                )
+            df = read_result.df
 
-        if len(df) == 0:
-            raise ValueError(f"No data rows found in {file_path.name}")
+            if len(df) == 0:
+                raise ValueError(f"No data rows found in {file_path.name}")
+        except TabularLimitError:  # refused for its size
+            raise
+        except Exception:
+            if not _prepare_only:  # a preview writes nothing
+                read_options = (
+                    format_name,
+                    sheet,
+                    delimiter,
+                    encoding,
+                    date_format_override,
+                )
+                self._log_failed_tabular_read(
+                    file_path,
+                    source_bytes,
+                    caller_options=reviewed_plan is None
+                    and any(option is not None for option in read_options),
+                    no_row_limit=no_row_limit,
+                    no_size_limit=no_size_limit,
+                )
+            raise
 
         # Digest here rather than at batch creation below: Phase 3 commits
         # account mappings and pending decisions, so a hash that raised after it
@@ -4241,6 +4329,11 @@ class ImportService:
             file_sha256=digest,
         )
         result.import_id = import_id
+        self._note_attempt(
+            file_path,
+            source_type=source_type,  # type: ignore[arg-type]  # validated by begin_import above
+            file_sha256=digest,
+        )
 
         # Stage 4: Transform
         from moneybin.config import get_settings
@@ -4293,20 +4386,42 @@ class ImportService:
         # without that fallback the account's dim row stores institution_name=NULL,
         # and a later cross-source twin can't match it on (institution, last4).
         institution_by_key = {aid: raw_institution_name(aid) for aid in acct_id_to_name}
-        account_df = build_account_dataframe(
-            acct_id_to_name=acct_id_to_name,
-            source_label_by_key=source_label_by_key,
-            label_parsed_by_key=label_parsed_by_key,
-            number_last4_by_key=number_last4_by_key,
-            institution_by_key=institution_by_key,
-            file_path=file_path,
-            source_type=source_type,
-            source_origin=source_origin,
-            import_id=import_id,
-        )
-
-        rows_imported = extractor.load_transactions(transform_result.transactions)
-        extractor.load_accounts(account_df)
+        try:
+            account_df = build_account_dataframe(
+                acct_id_to_name=acct_id_to_name,
+                source_label_by_key=source_label_by_key,
+                label_parsed_by_key=label_parsed_by_key,
+                number_last4_by_key=number_last4_by_key,
+                institution_by_key=institution_by_key,
+                file_path=file_path,
+                source_type=source_type,
+                source_origin=source_origin,
+                import_id=import_id,
+            )
+            rows_imported = self._load_tabular(
+                extractor,
+                transform_result.transactions,
+                account_df,
+                in_outer_txn=in_outer_txn,
+            )
+        except Exception:
+            if not in_outer_txn:  # else the transaction may already be aborted
+                self._finalize_tabular_batch(
+                    import_id,
+                    rows_total=len(df),
+                    rows_imported=0,
+                    emit_metrics=emit_metrics,
+                    observations=observations,
+                    metric_disposition="rollback",
+                )
+            record_counter(
+                IMPORT_ERRORS_TOTAL,
+                labels={"source_type": source_type, "error_type": "load"},
+                emit_metrics=emit_metrics,
+                observations=observations,
+                disposition="rollback",
+            )
+            raise
 
         result.outcome = self._finalize_tabular_batch(
             import_id,
@@ -4842,6 +4957,7 @@ class ImportService:
         #    the expectation; these re-executed rows are what we reconcile and
         #    load — so the persisted recipe is proven to reproduce them.
         canonical = file_path.resolve()
+        file_sha256: str | None = None
         try:
             immutable_source_bytes = (
                 source_bytes if source_bytes is not None else canonical.read_bytes()
@@ -4860,7 +4976,18 @@ class ImportService:
                 observations=observations,
                 disposition="rollback",
             )
+            if file_sha256 is not None:  # the bytes were read; the content wasn't
+                self._log_unreadable_file(
+                    canonical, source_type="pdf", file_sha256=file_sha256
+                )
             raise
+        if not doc.text_lines and not doc.tables:  # no recipe can read a scan
+            self._log_unreadable_file(
+                canonical,
+                source_type="pdf",
+                file_sha256=file_sha256,
+                outcome="unsupported",
+            )
         actual_row_count = len(decision.rows)
         rows_diverged = expected_row_count != actual_row_count
 
@@ -4921,7 +5048,7 @@ class ImportService:
         #    fire here: we already gated on outcome=="transactions" above, and
         #    route_forced_recipe attaches both recipe and fp on that outcome —
         #    so begin_import's row can't be stranded in "importing".
-        resolved_alias = pdf_alias(canonical)
+        resolved_alias = file_alias(canonical)
 
         # Account-identity gate, same position as the deterministic path's: after
         # routing settles, before begin_import. A bridge recipe is agent-authored,
@@ -4961,6 +5088,7 @@ class ImportService:
             file_sha256=file_sha256,
         )
         result.import_id = import_id
+        self._note_attempt(canonical, source_type="pdf", file_sha256=file_sha256)
 
         # Assign the return value (it mutates `result` in place and returns it)
         # so rows_loaded below doesn't silently depend on the mutation contract
@@ -5001,6 +5129,7 @@ class ImportService:
         # stale recipe untouched until #40's bump_version), or when the save
         # failed for any other reason — so the result never claims a save that
         # didn't land. Agents can't read the warning log; this is their signal.
+        self._attempt_row = None
         return BridgeApplyResult(
             outcome="applied",
             import_id=import_id,
@@ -5401,6 +5530,103 @@ class ImportService:
                 f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
             )
 
+    def _log_unreadable_file(
+        self,
+        source: Path,
+        *,
+        source_type: Literal[
+            "csv", "tsv", "excel", "parquet", "feather", "pipe", "ofx", "pdf"
+        ],
+        file_sha256: str,
+        outcome: ImportOutcome = "needs_help",
+    ) -> None:
+        """Record one finished ``failed`` import attempt; no document content.
+
+        Best-effort: callers are raising the import's own error.
+        """
+        # A caller's rollback discards this row; arm `log_rolled_back_failure` to redo it.
+        self._note_attempt(
+            source, source_type=source_type, file_sha256=file_sha256, outcome=outcome
+        )
+        try:
+            alias = file_alias(source)
+            import_id = self._import_log.begin_import(
+                source_file=str(source),
+                source_type=source_type,
+                source_origin=alias,
+                account_names=[alias],
+                file_sha256=file_sha256,
+            )
+            self._import_log.finalize_import(
+                import_id,
+                status="failed",
+                rows_total=0,
+                rows_imported=0,
+                outcome=outcome,
+            )
+        except Exception as e:  # must not replace the error being raised
+            logger.warning(f"Failed import not logged: {type(e).__name__}")
+
+    def _log_failed_tabular_read(
+        self,
+        file_path: Path,
+        source_bytes: bytes | None,
+        *,
+        caller_options: bool,
+        no_row_limit: bool,
+        no_size_limit: bool,
+    ) -> None:
+        """Log a failed CSV or Excel read, when the file itself is at fault."""
+        from moneybin.extractors.tabular.format_detector import (
+            file_type_from_extension,
+        )
+
+        try:
+            digest = source_sha256(file_path, source_bytes)
+        except OSError:  # the bytes were never read
+            return
+        if caller_options and _reads_by_detection_alone(
+            file_path,
+            source_bytes,
+            no_row_limit=no_row_limit,
+            no_size_limit=no_size_limit,
+        ):
+            return
+        self._log_unreadable_file(
+            file_path,
+            source_type=file_type_from_extension(file_path),  # type: ignore[arg-type]  # extension map values are log source types
+            file_sha256=digest,
+        )
+
+    def _note_attempt(
+        self,
+        source: Path,
+        *,
+        source_type: Literal[
+            "csv", "tsv", "excel", "parquet", "feather", "pipe", "ofx", "pdf"
+        ],
+        file_sha256: str,
+        outcome: ImportOutcome = "needs_help",
+    ) -> None:
+        """Remember the ``failed`` row this attempt owes until the import returns."""
+        self._attempt_row = partial(
+            self._log_unreadable_file,
+            source,
+            source_type=source_type,
+            file_sha256=file_sha256,
+            outcome=outcome,
+        )
+
+    def log_rolled_back_failure(self) -> None:
+        """Write the ``failed`` row a caller's rollback discarded, if there is one.
+
+        A caller that passes ``in_outer_txn=True`` calls this after rolling back.
+        An import that returned owes none, whatever the caller did next.
+        """
+        write, self._attempt_row = self._attempt_row, None
+        if write is not None:
+            write()
+
     def _log_unreadable_pdf(
         self,
         canonical: Path,
@@ -5410,26 +5636,11 @@ class ImportService:
         emit_metrics: bool,
         observations: MetricObservations | None,
     ) -> None:
-        """Record one finished ``failed`` import attempt; no document content."""
+        """Record a statement whose text could not be read into rows."""
         from moneybin.metrics.registry import PDF_IMPORT_TOTAL
 
-        alias = pdf_alias(canonical)
-        import_id = self._import_log.begin_import(
-            source_file=str(canonical),
-            source_type="pdf",
-            source_origin=alias,
-            account_names=[alias],
-            file_sha256=file_sha256,
-        )
         # A text layer exists but no table could be read: help can still resolve it.
-        # A scanned PDF (no text layer) raises before any log row, so none lands here.
-        self._import_log.finalize_import(
-            import_id,
-            status="failed",
-            rows_total=0,
-            rows_imported=0,
-            outcome="needs_help",
-        )
+        self._log_unreadable_file(canonical, source_type="pdf", file_sha256=file_sha256)
         record_counter(
             PDF_IMPORT_TOTAL,
             labels={"outcome": "needs_extraction", "rung": "deterministic"},
@@ -5524,11 +5735,12 @@ class ImportService:
 
         canonical = file_path.resolve()
         result = ImportResult(file_path=str(canonical), file_type="pdf")
-        resolved_alias = pdf_alias(canonical)
+        resolved_alias = file_alias(canonical)
 
-        # Extract + route BEFORE opening an import_log row, so an extraction
-        # failure leaves no dangling one. begin_import below marks the commitment
-        # to a write; an unreadable statement logs its own finished `failed` row.
+        # Extract + route BEFORE opening an import_log row, so none is left
+        # dangling. begin_import below marks the commitment to a write; a file
+        # that cannot be read logs its own finished `failed` row.
+        file_sha256: str | None = None
         try:
             immutable_source_bytes = (
                 source_bytes if source_bytes is not None else canonical.read_bytes()
@@ -5544,6 +5756,10 @@ class ImportService:
                 observations=observations,
                 disposition="rollback",
             )
+            if file_sha256 is not None:  # the bytes were read; the content wasn't
+                self._log_unreadable_file(
+                    canonical, source_type="pdf", file_sha256=file_sha256
+                )
             raise
 
         # Scanned / image-only PDF: no selectable text layer. Nothing for the
@@ -5552,8 +5768,7 @@ class ImportService:
         # read it (vision backends are out of scope, Req 5). Surface an explicit,
         # actionable unsupported outcome — for agent and human callers alike,
         # hence before the bridge-escalation gate below — instead of a generic
-        # no-tables failure or a silent empty seed. Raised before
-        # begin_import, so no dangling import_log row is left behind.
+        # no-tables failure or a silent empty seed.
         if not doc.text_lines and not doc.tables:
             record_counter(
                 PDF_IMPORT_TOTAL,
@@ -5561,6 +5776,12 @@ class ImportService:
                 emit_metrics=emit_metrics,
                 observations=observations,
                 disposition="rollback",
+            )
+            self._log_unreadable_file(
+                canonical,
+                source_type="pdf",
+                file_sha256=file_sha256,
+                outcome="unsupported",
             )
             raise _no_text_layer_error()
 
@@ -5678,6 +5899,7 @@ class ImportService:
             file_sha256=file_sha256,
         )
         result.import_id = import_id
+        self._note_attempt(canonical, source_type="pdf", file_sha256=file_sha256)
 
         # ------------------------------------------------------------------
         # Dispatch on routing decision
@@ -5727,18 +5949,25 @@ class ImportService:
                     f"PDF cleanup DELETE failed for import_id={import_id[:8]}...: "
                     f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                 )
+            # Not a statement and nothing tabular to keep: no help can read it.
+            seed_outcome: ImportOutcome = (
+                "unsupported"
+                if isinstance(seed_exc, PDFNoTablesError)
+                else "needs_help"
+            )
+            self._note_attempt(
+                canonical,
+                source_type="pdf",
+                file_sha256=file_sha256,
+                outcome=seed_outcome,
+            )
             try:
-                # Not a statement and nothing tabular to keep: no help can read it.
                 self._import_log.finalize_import(
                     import_id,
                     status="failed",
                     rows_total=0,
                     rows_imported=0,
-                    outcome=(
-                        "unsupported"
-                        if isinstance(seed_exc, PDFNoTablesError)
-                        else "needs_help"
-                    ),
+                    outcome=seed_outcome,
                 )
             except Exception as e:  # failure-path finalize is best-effort
                 logger.warning(
@@ -6195,7 +6424,7 @@ class ImportService:
                 "account_name": [
                     source_account.source_label
                     or decision.metadata.product_name
-                    or pdf_alias(canonical)
+                    or file_alias(canonical)
                 ],
                 # Only what the statement calls the account, never the filename.
                 "account_label": [
@@ -6601,6 +6830,7 @@ class ImportService:
             observations=observations,
             disclosure_consent=disclosure_consent,
         )
+        self._attempt_row = None
 
         # Gate rationale: see ImportResult.needs_refresh.
         if refresh and result.needs_refresh:

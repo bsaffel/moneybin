@@ -1798,8 +1798,8 @@ def test_pdf_scanned_no_text_layer_raises_unsupported(
     Nothing to structure, nothing to seed, and the text bridge can't read a page
     image — so the import surfaces a clear 'needs a vision-capable backend'
     UserError (Req 5 no-agent degradation) rather than a generic 'No tables
-    extracted' failure or a silent empty seed. Raised before begin_import, so no
-    import_log row or orphan seed view is left behind.
+    extracted' failure or a silent empty seed. Logs one finished ``failed`` row
+    and leaves no orphan seed view behind.
     """
     from moneybin import error_codes
     from moneybin.errors import UserError
@@ -1825,9 +1825,11 @@ def test_pdf_scanned_no_text_layer_raises_unsupported(
     )._value.get()  # type: ignore[reportPrivateUsage]
     assert after == before + 1
 
-    # Raised before begin_import — no import_log row, no orphan seed view.
-    log_rows = db.execute("SELECT COUNT(*) FROM app.import_log").fetchone()
-    assert log_rows is not None and log_rows[0] == 0
+    # One finished `failed` row, and no orphan seed view.
+    log_rows = db.execute(
+        "SELECT status, outcome, rows_imported FROM app.import_log"
+    ).fetchall()
+    assert log_rows == [("failed", "unsupported", 0)]
     views = db.execute(
         "SELECT COUNT(*) FROM duckdb_views() "
         "WHERE schema_name = 'raw' AND view_name LIKE 'pdf_%'"

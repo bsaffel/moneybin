@@ -684,6 +684,8 @@ Next:  Use 'moneybin import revert <import_id>' to undo one batch.
 
 The `imported` count is rows written to `raw.*`, not transactions: the OFX batch reports 5 for 3 transactions plus 1 account plus 1 balance. `--wide` adds the source file.
 
+A file MoneyBin tried to read and could not is listed as `failed`: a corrupt file, an empty or header-only CSV or Excel file, a load that stops partway, or a PDF with no text layer. A CSV or Excel file listed this way has zero rows. `import files`, `import confirm`, the MCP import tools and the inbox all record it, and a later attempt on the same file is not treated as a duplicate. These add no row: a missing or unreadable-by-permission file, an unsupported file type, a file over the row or size limit, a readable file that failed because of an option you passed (such as a `--sheet` the workbook lacks or an unknown `--encoding`), a duplicate, and a file waiting for your answer. One exception to the last: a PDF statement MoneyBin offers to an AI app is logged as `failed` before it asks.
+
 `import formats list` shows what a later import will match against. The three `builtin` rows ship with MoneyBin; `user` rows are mappings your own confirmations saved:
 
 ```console

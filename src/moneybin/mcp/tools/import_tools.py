@@ -2098,6 +2098,7 @@ def _run_import_confirm_attempt(
     result: Any | None = None
     with get_database(read_only=False) as db:
         repo = ImportPreviewsRepo(db)
+        service = ImportService(db)
         live_identity = _file_identity(path)
         db.begin()
         try:
@@ -2109,7 +2110,6 @@ def _run_import_confirm_attempt(
                 actor="mcp",
                 in_outer_txn=True,
             )
-            service = ImportService(db)
             reviewed_plan: Any | None = None
             if channel != "pdf":
                 from moneybin.services.import_service import ReviewedTabularPlan
@@ -2293,6 +2293,7 @@ def _run_import_confirm_attempt(
         except BaseException:
             db.rollback()
             observations.flush("rollback")
+            service.log_rolled_back_failure()
             raise
 
     from moneybin.services.inbox_service import InboxService
