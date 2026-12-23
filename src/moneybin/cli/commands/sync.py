@@ -1459,7 +1459,7 @@ def sync_key_recover(output: OutputFormat = output_option) -> None:
 
 @key_app.command("status", hidden=True)
 def sync_key_status() -> None:
-    """Inspect local readiness without creating an identity pin."""
+    """Show local readiness as text only, without creating an identity pin."""
     with handle_cli_errors():
         _emit_key_readiness(_build_sync_key_service().status())
 

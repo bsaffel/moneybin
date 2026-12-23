@@ -58,7 +58,7 @@ class LoginStart:
     outcome: Literal["unchanged", "saved", "replaced"]
 
 
-def normalize_server_url(raw: str) -> str:
+def normalize_server_url(raw: str, *, allow_path_encoding: bool = False) -> str:
     """Return ``raw`` as a bare http(s) address, or refuse it.
 
     Scheme and host are lowercased and a default port dropped, so one server
@@ -94,7 +94,7 @@ def normalize_server_url(raw: str) -> str:
     if port is not None and port != _DEFAULT_PORTS[scheme]:
         netloc = f"{netloc}:{port}"
     normalized = f"{scheme}://{netloc}{parts.path}"
-    validate_server_url_transport(normalized)
+    validate_server_url_transport(normalized, allow_path_encoding=allow_path_encoding)
     return normalized
 
 
@@ -156,7 +156,7 @@ def build_sync_client() -> SyncClient:
         )
     # Normalized so the issuer recorded beside a token pair matches however
     # the override happens to spell the same server.
-    return _new_client(normalize_server_url(server_url))
+    return _new_client(normalize_server_url(server_url, allow_path_encoding=True))
 
 
 def plan_server_address(raw: str, *, surface: Surface = "cli") -> AddressPlan:

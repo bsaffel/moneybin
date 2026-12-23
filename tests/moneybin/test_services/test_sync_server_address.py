@@ -8,6 +8,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import respx
 import yaml
 
 from moneybin import error_codes
@@ -15,6 +16,7 @@ from moneybin.config import clear_settings_cache, get_settings, set_current_prof
 from moneybin.connectors.sync_errors import SyncAPIError
 from moneybin.connectors.sync_models import DeviceAuthorizationChallenge
 from moneybin.errors import UserError
+from moneybin.secrets import SecretStore
 from moneybin.services import sync_server_address as address
 from moneybin.services.profile_service import ProfileService
 
@@ -67,10 +69,10 @@ def _skip_database_init(*_args: object, **_kwargs: object) -> None:
 
 
 @pytest.fixture
-def events(
+def isolated_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Generator[list[str], None, None]:
-    """An isolated `alice` profile; records the order of side effects."""
+) -> Generator[None, None, None]:
+    """Create an isolated profile without consulting the real keychain."""
     monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
     monkeypatch.delenv("MONEYBIN_SYNC__SERVER_URL", raising=False)
     # Profile creation would otherwise initialize a database through the keychain.
@@ -78,6 +80,13 @@ def events(
     ProfileService().create("alice")
     clear_settings_cache()
     set_current_profile("alice")
+    yield
+    clear_settings_cache()
+
+
+@pytest.fixture
+def events(isolated_profile: None, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record the order of login side effects."""
     log: list[str] = []
 
     def new_client(server_url: str) -> _FakeClient:
@@ -89,8 +98,7 @@ def events(
 
     monkeypatch.setattr(address, "_new_client", new_client)
     monkeypatch.setattr(address, "_clear_credentials", clear_credentials)
-    yield log
-    clear_settings_cache()
+    return log
 
 
 def _saved(tmp_path: Path) -> object:
@@ -417,6 +425,52 @@ def test_transport_rewrite_is_refused_before_consent_or_side_effects(
     assert raw not in str(excinfo.value)
     assert _saved(tmp_path) == _A
     assert events == []
+
+
+@pytest.mark.parametrize(
+    ("saved_path", "wire_path"),
+    [
+        ("/my path", b"/my%20path"),
+        ("/café", b"/caf%C3%A9"),
+        ("/caf%c3%a9/my%20path", b"/caf%c3%a9/my%20path"),
+    ],
+)
+@respx.mock
+def test_ordinary_sync_preserves_saved_path_and_credential_issuer(
+    isolated_profile: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    saved_path: str,
+    wire_path: bytes,
+) -> None:
+    from tests.moneybin.connectors.test_sync_client import FakeSecretStore
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    raw = _A + saved_path
+    ProfileService().set("alice", "sync.server_url", raw)
+    clear_settings_cache()
+    set_current_profile("alice")
+    store = FakeSecretStore()
+    store.values.update({
+        "jwt": "test-access",
+        "refresh_token": "test-refresh",
+        "server": raw,
+    })
+    before = dict(store.values)
+
+    def for_sync(_: str) -> FakeSecretStore:
+        return store
+
+    monkeypatch.setattr(SecretStore, "for_sync", for_sync)
+    route = respx.get(host="a.example.test").respond(200, json=[])
+
+    client = address.build_sync_client()
+    assert client.list_institutions() == []
+    request = route.calls.last.request
+    assert request.url.raw_path.partition(b"?")[0] == wire_path + b"/institutions"
+    assert request.headers["Authorization"] == "Bearer test-access"
+    assert client.server_url == _saved(tmp_path) == raw
+    assert store.values == before
 
 
 def test_stored_transport_rewrite_is_refused_without_migration(

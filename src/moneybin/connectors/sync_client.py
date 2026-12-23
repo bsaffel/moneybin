@@ -26,6 +26,7 @@ import webbrowser
 from datetime import date
 from pathlib import Path
 from typing import Any, TypeVar, cast
+from urllib.parse import unquote_to_bytes, urlsplit
 from uuid import UUID
 
 import httpx
@@ -104,19 +105,35 @@ _READINESS_PATH = "/sync/keys/readiness"
 _READINESS_BYTES = 16384
 
 
-def validate_server_url_transport(server_url: str) -> None:
-    """Refuse an address HTTPX would interpret differently from its stored spelling."""
+def validate_server_url_transport(
+    server_url: str, *, allow_path_encoding: bool = False
+) -> None:
+    """Require an exact HTTPX spelling except for ordinary sync's saved paths."""
     try:
         canonical = str(httpx.URL(server_url))
-    except httpx.InvalidURL:
-        canonical = None
-    if canonical != server_url:
-        # Never rewrite a consented address or the issuer bound to credentials.
-        raise UserError(
-            "The sync server address is not an unambiguous HTTP address.",
-            code=error_codes.MUTATION_INVALID_INPUT,
-            hint="Use an ASCII hostname and an encoded path without dot segments.",
-        ) from None
+        if canonical == server_url:
+            return
+        if allow_path_encoding:
+            # Older profiles retained literal spaces and Unicode in the API prefix.
+            # Only path escaping may differ, never the authority or path segments.
+            original = urlsplit(server_url)
+            wire = urlsplit(canonical)
+            if (
+                original.username is None
+                and not original.query
+                and not original.fragment
+                and server_url.removesuffix(original.path)
+                == canonical.removesuffix(wire.path)
+                and unquote_to_bytes(original.path) == unquote_to_bytes(wire.path)
+            ):
+                return
+    except (ValueError, httpx.InvalidURL):
+        pass
+    raise UserError(
+        "The sync server address is not an unambiguous HTTP address.",
+        code=error_codes.MUTATION_INVALID_INPUT,
+        hint="Use an ASCII hostname and an encoded path without dot segments.",
+    ) from None
 
 
 class SyncClient:
@@ -133,7 +150,7 @@ class SyncClient:
     ) -> None:
         """Bind transport to a broker identity and its secure credential store."""
         self._server_url = server_url.rstrip("/")
-        validate_server_url_transport(self._server_url)
+        validate_server_url_transport(self._server_url, allow_path_encoding=True)
         self._profile_id = profile_id
         self._store = secret_store or SecretStore.for_sync(profile_id)
         self._client = httpx.Client(base_url=self._server_url, timeout=_DEFAULT_TIMEOUT)

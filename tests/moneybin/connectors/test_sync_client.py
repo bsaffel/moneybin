@@ -996,8 +996,8 @@ def test_logout_removes_the_server_binding(sync_client: SyncClient) -> None:
         "https://test.api/a/../sync",
         "https://test.api/a/./sync",
         "https:// test.api/sync",
-        "https://test.api/sync path",
-        "https://test.api/café",
+        "https://test.api/sync path/../sync",
+        "https://test.api/café/./sync",
         "https://goód.example.test/sync",
         "https://☃.example.test/sync",
     ],
@@ -1017,6 +1017,24 @@ def test_transport_rewrite_is_refused_before_client_or_credential_access(
     assert raw not in str(excinfo.value)
     transport.assert_not_called()
     store_factory.assert_not_called()
+
+
+@pytest.mark.parametrize("path", ["sync path", "café"])
+def test_legacy_path_encoding_never_authorizes_key_or_delivery_transport(
+    path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from moneybin.connectors.sync_encryption_models import Subject
+
+    store = FakeSecretStore()
+    read = Mock(side_effect=AssertionError("accessed credentials"))
+    monkeypatch.setattr(store, "get_key", read)
+    client = SyncClient(f"https://test.api/{path}", secret_store=store)
+    with pytest.raises(UserError) as excinfo:
+        client.key_readiness()
+    assert excinfo.value.code == error_codes.MUTATION_INVALID_INPUT
+    with pytest.raises(UserError):
+        client.trigger_delivery(expected=Subject(issuer="test", subject="alice"))
+    read.assert_not_called()
 
 
 def test_malformed_address_refusal_keeps_credentials_and_errors_private(
