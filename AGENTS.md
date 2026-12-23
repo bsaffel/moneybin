@@ -165,7 +165,7 @@ Security-critical parameters (crypto cost factors, key lengths, salt sizes) defi
 ## Security
 
 - **Encryption at rest**: AES-256-GCM on all DuckDB databases. See [`privacy-data-protection.md`](docs/specs/privacy-data-protection.md).
-- **No PII or financial data in logs.** The permitted list is `privacy-data-protection.md` §"What CAN appear" — record counts, entity ids, masked identifiers, category labels and institution names, status codes and operation names, and file paths (never file contents). Nothing outside it. One exception: a masked account label (`****1234`) in a refusal message — and masking does not make every key safe. The bound and its closed three-surface list live in `.claude/rules/identifiers.md` → "Account identifiers".
+- **No PII or financial data in logs.** The permitted list is `privacy-data-protection.md` §"What CAN appear" — record counts, entity ids, masked identifiers, category labels and institution names, status codes and operation names, and file paths (never file contents). Nothing outside it. Account identifiers are stricter than that list: never put a caller's key or an `account_id` in a log line. What a refusal hint may echo instead is in `.claude/rules/identifiers.md` → "Account identifiers".
 - **Public text is stricter than logs.** Branch names, PR and issue titles and bodies, review comments, and commit messages are effectively permanent. The log list above does *not* transfer: it permits institution names and masked identifiers, which are exactly what must never identify a real holding in public. See `.claude/rules/branching.md` → "Branch names, PR and issue text, and comments are a public surface".
 - **Parameterized SQL** with `?` placeholders. See `.claude/rules/security.md` for full standards.
 
