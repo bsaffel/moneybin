@@ -59,7 +59,15 @@ outside. Three rules follow:
   another's ref. `_resolve_binding_targets` refuses that rather than guess
   (`import_service.py:1110-1118`) and sends the caller to the file itself — the
   one place the raw key stays legible once the confirmation has masked it.
-- **Mask by declaration, never by pattern.** Only fields declared with an identifier data class are masked, so an account id belongs in a declared field (`account_ids`, `source_account_key`), never in prose; labels, names, messages and local CLI output are free text, and nothing masks them on the way out. Logs are not local CLI output: never interpolate a caller's key or an `account_id` into a `logger` call; echo it to stderr instead.
+- **Mask by declaration, never by pattern.** Only fields declared with an identifier data class are masked, so an account id belongs in a declared field (`account_ids`, `source_account_key`), not in prose (refusal hints are the one exception, below); labels, names, messages and local CLI output are free text, and nothing masks them on the way out. Logs are not local CLI output: never interpolate a caller's key or an `account_id` into a `logger` call; echo it to stderr instead.
+- **A refusal hint echoes only what the caller sent, plus opaque account ids.**
+  `CallerKeyRefusalError` and `propose_pair` put the refused keys in `hint`,
+  which reaches MCP unmasked. That is accepted: every key there is one the
+  caller passed, so the AI host already holds it, and an `account_id` is
+  opaque (MB-333). The contradicted-binding refusal also names the account a
+  key is already accepted onto, an id the caller did not type; that is the same
+  opaque-id decision. Never put a key the caller did not send, such as one read
+  from the file, in a hint.
 - **Names MoneyBin writes are not masks.** A name taken from a source's label
   passes through `written_label`, which drops every word, and every run of
   words, holding four or more digits (`account-names.md`). That is a naming
