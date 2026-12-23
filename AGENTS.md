@@ -186,6 +186,7 @@ Files in `.claude/rules/` auto-load via `paths:` frontmatter — path-scoped loa
 | `data-extraction.md` | Incremental sync, dedup, parameter design, new data sources |
 | `identifiers.md` | Content hashes, truncated UUIDs, source IDs, semantic slugs |
 | `documentation.md` | Public vs private docs, the public-issue admission gate, external product references, ledger-grade voice, diagram conventions |
+| `doc-readability.md` | Public-doc shape: one job per page, answer first, paragraph/sentence/bullet/cell limits, the procedure unit, claim-preserving restructures — loads when touching README, CONTRIBUTING, `docs/*.md`, `docs/guides/**`, or `docs/reference/**` |
 | `reports.md` | The SQL-backed default (a non-SQL report kind needs approval before you write it), the `@report` contract, declared privacy classes + derivation/CI verification, the `reports.*`-means-user-facing boundary — loads when touching `reports/**` or SQLMesh `reports` models |
 | `shipping.md` | Post-implementation checklist (CHANGELOG, roadmap, features, README, INDEX) — loads when editing those |
 | `surface-design.md` | Cross-surface operation-shape taxonomy, verb vocabulary, audience layering — loads when touching mcp/cli/services code or the moneybin-mcp/cli/capabilities + mcp-architecture specs |

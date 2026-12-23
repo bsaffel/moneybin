@@ -1,20 +1,9 @@
 <!-- Last reviewed: 2026-10-07 -->
 # Reports
 
-Ten built-in reports answer the standing questions — what am I worth, where
-does the money go, what recurs, what is unusual, and what did I gain or lose
-converting currency — from the canonical tables, and you can save your own SQL
-beside them. One catalog serves every surface: `moneybin reports …` on the CLI,
-the `reports` MCP tool, and `moneybin export report`. Same report ids, same
-parameters, same masking.
+Ten built-in reports answer the standing questions: what am I worth, where does the money go, what recurs, and what is unusual. The last one answers what you gained or lost converting currency. All of them read the canonical tables, and you can save your own SQL beside them.
 
-The table and receipt excerpts below come from the family demo persona at a 100-column width, trimmed only by whole lines. The affected next-step lines were refreshed separately with the current renderer and report actions without reopening the profile; retained tables and receipts are from the original capture:
-
-```bash
-uv run moneybin demo --persona family
-```
-
-That build ends with a `Demo profile ready` receipt: 4 accounts saved, 2886 transactions saved, 2473 categorized, net worth 420,080.77, doctor clean — three calendar years ending on the last complete one, two bank accounts and two credit cards, seed 42. The seed fixes the figures within one calendar year: the window ends on the last complete year and `demo` has no option to pin it, so a rerun after January 1 shifts every date-bound number a year forward while the shapes hold.
+One catalog serves every surface: `moneybin reports …` on the CLI, the `reports` MCP tool, and `moneybin export report`. Same report ids, same parameters, same masking.
 
 ## The ten built-in reports
 
@@ -35,8 +24,13 @@ Each command's reference page lists every flag with its type and default. The fl
 
 ### Net worth
 
-```console
-$ uv run moneybin reports net-worth-accounts
+Read each account's balance:
+
+```bash
+uv run moneybin reports net-worth-accounts
+```
+
+```text
 ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┓
 ┃ account_name              ┃ currency_code ┃ account_balance ┃ account_balance_home ┃
 ┡━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━┩
@@ -53,13 +47,45 @@ $ uv run moneybin reports net-worth-accounts
 moneybin profile set home_currency '<CODE>'
 ```
 
-Replace `<CODE>` with the home currency you choose. With no range the report reads the latest balance date; `--from-date 2025-06-30 --to-date 2025-06-30` reads that day instead, carrying each balance forward from the last one on or before it. `net-worth-currencies` sums the same rows per currency, and `net-worth` into one home-currency total; none of the three takes an account filter. An account excluded from net worth (`accounts set <id> --exclude`) drops out of both after the next `moneybin refresh` or `moneybin transform apply`, because the exclusion is a setting the canonical account table picks up when it is rebuilt. Net worth is not valued from holdings yet: an account counts through its recorded balance. An account in net worth that holds value (holdings, or any transaction) but has no balance at all blanks the `net-worth` total, with `unanchored_account_count` (under `--wide`) saying how many, and appears on `net-worth-accounts` with an empty balance. `moneybin system doctor` names those accounts under `net_worth_unanchored_accounts`. Record a balance with `accounts balance assert`, or leave the account out with `accounts set <id> --exclude`, then run `moneybin refresh`; the total returns once the rebuild picks the change up.
+What to notice:
+
+- **Date.** With no range the report reads the latest balance date. `--from-date 2025-06-30 --to-date 2025-06-30` reads that day instead, carrying each balance forward from the last one on or before it.
+- **Home currency.** `account_balance_home` is empty here because this profile has no home currency yet. In the last hint, replace `<CODE>` with the home currency you choose.
+- **Totals.** `net-worth-currencies` sums the same rows per currency, and `net-worth` into one home-currency total. None of the three takes an account filter.
+- **Holdings.** Net worth is not valued from holdings yet: an account counts through its recorded balance. Read positions with `moneybin investments holdings`.
+
+#### Leave an account out of net worth
+
+Run `accounts set <id> --exclude`, then `moneybin refresh` or `moneybin transform apply`. The account drops out of both the per-currency and home-currency totals only after that second command. The exclusion is a setting the canonical account table picks up when it is rebuilt.
+
+#### When a missing balance blanks the total
+
+An account in net worth that holds value but has no balance at all blanks the `net-worth` total. Holding value means holdings, or any transaction. Three places show the cause:
+
+- `unanchored_account_count` on `net-worth` (under `--wide`) says how many accounts there are.
+- `net-worth-accounts` lists each one with an empty balance.
+- `moneybin system doctor` names them under `net_worth_unanchored_accounts`.
+
+To bring the total back:
+
+1. Record a balance with `accounts balance assert`, or leave the account out with `accounts set <id> --exclude`.
+2. Run `moneybin refresh`. The total returns once the rebuild picks the change up.
 
 ### Net worth over time
 
-```console
-$ uv run moneybin profile set home_currency USD
-$ uv run moneybin reports net-worth --interval monthly --from-date 2025-01-01 --to-date 2025-12-31
+See how the total has moved. `net-worth` is a home-currency total, so it reports no figure until the profile has a home currency. Set one first (output trimmed):
+
+```bash
+uv run moneybin profile set home_currency USD
+```
+
+Then bucket a year by month:
+
+```bash
+uv run moneybin reports net-worth --interval monthly --from-date 2025-01-01 --to-date 2025-12-31
+```
+
+```text
 ┏━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━┓
 ┃ home_currency_code ┃ balance_date ┃ unpriced_currency_count ┃  net_worth ┃ change_abs ┃
 ┡━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━┩
@@ -85,12 +111,23 @@ most recent:
 moneybin reports net-worth --interval monthly --from-date '<YYYY-MM-DD>'
 ```
 
-`net-worth` is a home-currency total, so it reports no figure until the profile has a home currency; the `profile set` output is trimmed above. Replace `<YYYY-MM-DD>` with the start date of the window you want. `home_currency_code` names the currency the total is priced in. `--interval` is `daily`, `weekly` (ISO weeks starting Monday), or `monthly`; each row is the bucket's last available balance date, and `change_abs` (with `change_pct` under `--wide`) compares it to the bucket before it. Both bounds are optional.
+What to notice:
+
+- **Rows.** Each row is the bucket's last available balance date.
+- **Change.** `change_abs` (with `change_pct` under `--wide`) compares a bucket to the one before it.
+- **Currency.** `home_currency_code` names the currency the total is priced in.
+- **Interval.** `--interval` is `daily`, `weekly` (ISO weeks starting Monday), or `monthly`.
+- **Range.** Both bounds are optional. In the last hint, replace `<YYYY-MM-DD>` with the start date of the window you want.
 
 ### Spending
 
-```console
-$ uv run moneybin reports spending-trend --from-month 2025-01 --to-month 2025-12
+See what goes out, by category and month:
+
+```bash
+uv run moneybin reports spending-trend --from-month 2025-01 --to-month 2025-12
+```
+
+```text
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┓
 ┃ category            ┃ currency_code ┃ year_month ┃ total_spend ┃                yoy_pct ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━┩
@@ -112,12 +149,22 @@ $ uv run moneybin reports spending-trend --from-month 2025-01 --to-month 2025-12
 › Recurring charge patterns: moneybin reports recurring-subscriptions
 ```
 
-The full year is 120 rows; the eleven earlier months are trimmed here. `total_spend` is a positive absolute outflow, biggest category first within each month. The blank category is money nobody has categorized yet, which on this persona is the largest line — the [categorization guide](categorization.md) is how it shrinks. `yoy_pct` is a fraction: `-0.05` is 5% less than the same month a year earlier, `-1.0` means the category spent nothing this month. The comparison columns are computed over all history, so narrowing the window never blanks them.
+The full year is 120 rows; the eleven earlier months are trimmed here. What to notice:
 
-Omit both bounds for the last 12 calendar months. `--compare mom` or `--compare trailing` swaps the comparison column shown; `--category` keeps one line:
+- **Amounts.** `total_spend` is a positive absolute outflow, biggest category first within each month.
+- **The blank category** is money nobody has categorized yet, which on this persona is the largest line. The [categorization guide](categorization.md) is how it shrinks.
+- **Year over year.** `yoy_pct` is a fraction: `-0.05` is 5% less than the same month a year earlier. `-1.0` means the category spent nothing this month.
+- **Window.** Omit both bounds for the last 12 calendar months. The comparison columns are computed over all history, so narrowing the window never blanks them.
 
-```console
-$ uv run moneybin reports spending-trend --from-month 2025-01 --to-month 2025-12 --category "Food & Drink" --compare mom
+#### Follow one category
+
+`--category` keeps one line. `--compare mom` or `--compare trailing` swaps the comparison column shown:
+
+```bash
+uv run moneybin reports spending-trend --from-month 2025-01 --to-month 2025-12 --category "Food & Drink" --compare mom
+```
+
+```text
 ┏━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┓
 ┃ category     ┃ currency_code ┃ year_month ┃ total_spend ┃               mom_pct ┃
 ┡━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━┩
@@ -143,8 +190,13 @@ $ uv run moneybin reports spending-trend --from-month 2025-01 --to-month 2025-12
 
 ### Cash flow
 
-```console
-$ uv run moneybin reports cash-flow --from-month 2025-07 --to-month 2025-12 --by category
+See money in, out, and net by month:
+
+```bash
+uv run moneybin reports cash-flow --from-month 2025-07 --to-month 2025-12 --by category
+```
+
+```text
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━┓
 ┃ category            ┃ currency_code ┃ year_month ┃        net ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━┩
@@ -165,19 +217,33 @@ $ uv run moneybin reports cash-flow --from-month 2025-07 --to-month 2025-12 --by
 › Outflow-only MoM and YoY trends: moneybin reports spending-trend
 ```
 
-Six months is 64 rows; July through November are trimmed here. Cash flow is signed — income positive, spending negative — where `spending` is outflow only and unsigned. `--by account` groups by account instead, and the default `account-and-category` gives one row per pair. `inflow` and `outflow` are among the `--wide` columns.
+Six months is 64 rows; July through November are trimmed here. What to notice:
+
+- **Signs.** Cash flow is signed: income positive, spending negative. `spending-trend` is outflow only and unsigned.
+- **Grouping.** `--by account` groups by account instead, and the default `account-and-category` gives one row per pair.
+- **More columns.** `inflow` and `outflow` are among the `--wide` columns.
 
 ### Recurring
 
-```console
-$ uv run moneybin reports recurring-subscriptions
+Find what recurs, how often, and what it costs a year:
+
+```bash
+uv run moneybin reports recurring-subscriptions
+```
+
+```text
 No rows matched recurring_subscriptions (min_confidence=0.5, status=active).
 ```
 
-No rows, and the command names the filters it searched. `--status` defaults to `active`, and a stream counts as active while its last charge is within 60 days or two cadence intervals, whichever is longer; the demo's data ends on the last December 31, and this transcript was captured in September, when every stream had lapsed — rerun the demo in January and the same command lists them as active. On live data the default is what you want. Here, ask for everything:
+No rows, and the command names the filters it searched. The default lists active streams only, and on live data that is what you want. The demo's data ends on the last December 31, and this transcript was captured in September, when every stream had lapsed. Rerun the demo in January and the same command lists them as active.
 
-```console
-$ uv run moneybin reports recurring-subscriptions --status all
+Here, ask for everything:
+
+```bash
+uv run moneybin reports recurring-subscriptions --status all
+```
+
+```text
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┓
 ┃ merchant_normalized ┃ currency_code ┃ cadence ┃ status   ┃ annualized_cost ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━━━┩
@@ -194,12 +260,28 @@ $ uv run moneybin reports recurring-subscriptions --status all
 5 of 13 columns shown — --wide for all
 ```
 
-A row is a merchant whose charges land at a steady interval; `cadence` names the interval, `confidence` (a `--wide` column, 0 to 1) says how steady, and `--min-confidence` filters on it, `0.5` by default. `annualized_cost` is the average charge scaled to a year. `(uncategorized)` collects recurring charges with no merchant match. There is no "mark as cancelled" yet; a cancelled subscription goes inactive on its own once its last charge is more than 60 days or two intervals old, whichever is longer.
+What to notice:
+
+- **Rows.** A row is a merchant whose charges land at a steady interval; `cadence` names the interval.
+- **Cost.** `annualized_cost` is the average charge scaled to a year.
+- **Confidence.** `confidence` (a `--wide` column, 0 to 1) says how steady the interval is. `--min-confidence` filters on it, `0.5` by default.
+- **No merchant.** `(uncategorized)` collects recurring charges with no merchant match.
+
+#### Active, inactive, and cancelled
+
+A stream counts as active while its last charge is within 60 days or two cadence intervals, whichever is longer. `--status` defaults to `active`.
+
+There is no "mark as cancelled" yet. A cancelled subscription goes inactive on its own once its last charge is older than that window.
 
 ### Merchants
 
-```console
-$ uv run moneybin reports merchant-activity --top 10
+See who gets paid, how much, how often, and how recently:
+
+```bash
+uv run moneybin reports merchant-activity --top 10
+```
+
+```text
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━┓
 ┃ merchant_normalized ┃ currency_code ┃ last_seen  ┃ txn_count ┃ total_spend ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━┩
@@ -217,12 +299,22 @@ $ uv run moneybin reports merchant-activity --top 10
 5 of 14 columns shown — --wide for all
 ```
 
-Lifetime totals, `--top 25` by default, sorted by `spend` or by `count` or `recent`. `total_spend` is absolute outflow; `--wide` adds the signed decomposition (`total_inflow`, `total_outflow`, `avg_amount`, `median_amount`), first seen, active months, account count, and the modal category. The `(uncategorized)` row is every transaction with no merchant resolved, which is why it leads on a persona that has had no merchant curation.
+What to notice:
+
+- **Scope.** These are lifetime totals, `--top 25` by default, sorted by `spend` or by `count` or `recent`.
+- **Amounts.** `total_spend` is absolute outflow. `--wide` adds the signed decomposition: `total_inflow`, `total_outflow`, `avg_amount`, and `median_amount`.
+- **More columns.** `--wide` also adds first seen, active months, account count, and the modal category.
+- **No merchant.** The `(uncategorized)` row is every transaction with no merchant resolved. It leads here because this persona has had no merchant curation.
 
 ### Large transactions
 
-```console
-$ uv run moneybin reports large-transactions --top 10
+Rank transactions by absolute amount:
+
+```bash
+uv run moneybin reports large-transactions --top 10
+```
+
+```text
 ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━┓
 ┃ account_name              ┃ description          ┃ currency_code ┃ txn_date   ┃    amount ┃
 ┡━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━┩
@@ -240,10 +332,17 @@ $ uv run moneybin reports large-transactions --top 10
 5 of 13 columns shown — --wide for all
 ```
 
-Ranked by absolute amount, so on a salaried persona the top ten are ten paychecks. The useful lens is `--anomaly`, which keeps only rows more than 2.5 robust standard deviations above the typical size in their own account or category:
+On a salaried persona the top ten are ten paychecks.
 
-```console
-$ uv run moneybin reports large-transactions --anomaly category
+#### Find what is large for its account or category
+
+The useful lens is `--anomaly`. It keeps only rows more than 2.5 robust standard deviations above the typical size in their own account or category:
+
+```bash
+uv run moneybin reports large-transactions --anomaly category
+```
+
+```text
 ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━┓
 ┃ account_name              ┃ description      ┃ currency_code ┃ txn_date   ┃    amount ┃
 ┡━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━┩
@@ -256,67 +355,158 @@ $ uv run moneybin reports large-transactions --anomaly category
 5 of 13 columns shown — --wide for all
 ```
 
-Twenty-five rows come back on this persona (the default `--top`); twenty are trimmed here. Every one is the mortgage, because in the `Housing & Utilities` category a 2,100 payment is an outlier next to the utility bills — which is exactly the question this lens answers. The two z-scores and `is_top_100` are `--wide` columns.
+Twenty-five rows come back on this persona (the default `--top`); twenty are trimmed here. Every one is the mortgage: in the `Housing & Utilities` category, a 2,100 payment is an outlier next to the utility bills. That is exactly the question this lens answers.
+
+The two z-scores and `is_top_100` are `--wide` columns.
 
 ### Balance drift
 
-```console
-$ uv run moneybin reports balance-drift
+Check a balance you typed from a statement against the transactions. It is the report that tells you an import is missing rows.
+
+```bash
+uv run moneybin reports balance-drift
+```
+
+```text
 No rows matched balance_drift (status=all).
 › Filtering to one account: moneybin reports balance-drift --account '<name or id>'
 › Showing drift rows: moneybin reports balance-drift --status drift
 ```
 
-No rows on the demo, because drift needs an assertion: a balance you typed from a statement, recorded with `accounts balance assert`. Each assertion becomes one row comparing the asserted figure to the balance the transactions imply on that date, bucketed `clean`, `warning`, `drift`, `no-data`, or `currency-mismatch`. It is the report that tells you an import is missing rows.
+No rows on the demo, because drift needs an assertion: a statement balance recorded with `accounts balance assert`. Once you have recorded one:
+
+- **Rows.** Each assertion becomes one row comparing the asserted figure to the balance the transactions imply on that date.
+- **Status.** Each row is bucketed `clean`, `warning`, `drift`, `no-data`, or `currency-mismatch`.
+- **Freshness.** An assertion shows up on the next run. The computed balance it is compared against comes from the last rebuild, so run `moneybin refresh` or `moneybin transform apply` after an import.
 
 ### Realized FX
 
-```console
-$ uv run moneybin reports realized-fx --currency EUR --coverage complete
+See what gain or loss a deliberate currency conversion realized:
+
+```bash
+uv run moneybin reports realized-fx --currency EUR --coverage complete
+```
+
+```text
 No rows matched realized_fx (currency=EUR, coverage=complete).
 ```
 
-No rows on the demo, because the family persona holds only USD accounts and
-never converts currency — no Currency lot is ever consumed. Each complete row
-is one consumed Currency lot from a deliberate conversion, so
-one disposal can produce several rows with different acquisition dates and bases.
-An unmatched-inventory placeholder has no `currency_lot_id` and remains visible
-as an incomplete row instead of disappearing from the total.
-The default table shows `realized_fx_gain_id`, `currency_code`,
-`home_currency`, `coverage_status`, `disposal_date`, and `gain_loss` —
-`realized_fx_gain_id` is the row's own stable identifier, so it distinguishes
-the several rows a multi-lot disposal produces even when two lots land on the
-same gain or loss. Add `--wide` for `disposed_amount` plus the
-conversion, lot, account, source, rate, and transfer lineage. Filter with
-`--from-date`, `--to-date`, `--currency`, and
-`--coverage complete|incomplete|all`; incomplete rows stay visible by default
-and carry a closed `coverage_reason` in the wide output.
-Whole-conversion leg totals remain in `core.bridge_currency_conversions` rather
-than repeating on these per-lot rows.
+No rows on the demo: the family persona holds only USD accounts and never converts currency, so no Currency lot is ever consumed. On a profile that does convert:
 
-The row is deliberately mixed-unit. `disposed_amount` is in `currency_code`;
-`proceeds`, `cost_basis`, `fee_amount`, and `gain_loss` are in `home_currency`.
-`--display-currency` does not re-price these historical accounting amounts. The
-same report is available to an agent as
-`reports(report_id='core:realized_fx')`.
+- **Rows.** Each complete row is one consumed Currency lot from a deliberate conversion. One disposal can produce several rows with different acquisition dates and bases.
+- **Row identity.** `realized_fx_gain_id` is the row's own stable identifier. It distinguishes the several rows of a multi-lot disposal even when two lots land on the same gain or loss.
+- **Incomplete rows** stay visible by default and carry a closed `coverage_reason` in the wide output.
+- **Unmatched inventory.** An unmatched-inventory placeholder has no `currency_lot_id`. It remains visible as an incomplete row instead of disappearing from the total.
+
+#### Units
+
+The row is deliberately mixed-unit:
+
+| Column | Unit |
+|---|---|
+| `disposed_amount` | `currency_code` |
+| `proceeds`, `cost_basis`, `fee_amount`, `gain_loss` | `home_currency` |
+
+`--display-currency` does not re-price these historical accounting amounts.
+
+#### Columns and filters
+
+- **Default columns:** `realized_fx_gain_id`, `currency_code`, `home_currency`, `coverage_status`, `disposal_date`, and `gain_loss`.
+- **`--wide`** adds `disposed_amount` plus the conversion, lot, account, source, rate, and transfer lineage.
+- **Filters:** `--from-date`, `--to-date`, `--currency`, and `--coverage complete|incomplete|all`.
+
+Whole-conversion leg totals remain in `core.bridge_currency_conversions` rather than repeating on these per-lot rows. The same report is available to an agent as `reports(report_id='core:realized_fx')`.
 
 ## Reading the output
 
-- **Default columns.** A text table shows the columns that answer the question; the footer (`5 of 12 columns shown — --wide for all`) counts the rest. `--wide` renders all of them on every report command and on `reports run`. JSON always carries all of them.
+- **Default columns.** A text table shows the columns that answer the question; the footer (`5 of 12 columns shown — --wide for all`) counts the rest.
+- **All columns.** `--wide` renders every column on every report command and on `reports run`. JSON always carries all of them.
 - **Signs.** `spending-trend`, `merchant-activity`, and `recurring-subscriptions` report outflow as positive absolute amounts. `cash-flow`, `large-transactions`, and every transaction listing are signed: negative is money out.
-- **Currency.** Every ordinary built-in row carries a `currency_code`, and a built-in never blends two known currencies into one figure; `realized_fx` additionally names `home_currency` because its row is deliberately mixed-unit. A saved report inherits whatever its own SQL does. Rows with no currency at all pool into one unknown segment and are summed together, because nothing can tell two unknowns apart; `system doctor` fails on any such account and `accounts set --currency` followed by `moneybin refresh` or `moneybin transform apply` is the fix, because the account table is rebuilt rather than read live; set them before trusting a total. A multi-currency profile gets its rows interleaved per currency, best-ranked first within each, so a capped result holds every currency that fits inside the cap — a `--limit` smaller than the number of currencies still drops some, and `summary.has_more` says the cap cut the result — a report has no page after the first, so raise the limit to see the rest. See [One display currency](#one-display-currency).
-- **The `›` lines.** Each one is a reason followed by the CLI command that acts on it, so the line ends in something you can paste into the shell; a report that masked one of its columns adds `moneybin reports explain <id>`. A hint that names an argument writes it as a placeholder (`--category '<name>'`), and the [reference page](../reference/cli/reports.md) lists each command's flags. The same hints reach an assistant as the envelope's `actions`.
-- **Freshness.** Every built-in reads views over the canonical tables, so it reflects the last import or `moneybin refresh` the moment that finishes, and nothing is cached between runs. The one deferral is an import run with `--no-refresh`, whose rows reach the canonical tables only after `moneybin refresh` or `moneybin transform apply`. `balance-drift` has one live side: an `accounts balance assert` shows up on its next run, while the computed balance it is compared against comes from the last rebuild. A saved report is as fresh as what it reads: over `raw.*` or the `prep.*` views it sees an import at once, over `core.*` or `reports.*` it waits for that same transform.
-- **Rows, not aggregates.** When the question is "show me the transactions", `moneybin transactions list` filters by `--account`, `--from`/`--to`, `--category`, `--amount-min`/`--amount-max`, and `--description`, and `moneybin sql query` takes a `SELECT`, `WITH`, `DESCRIBE`, or `SHOW` over the `core`, `app`, `reports`, `raw`, and `prep` schemas.
+- **The `›` lines.** Each one is a reason followed by the CLI command that acts on it. The line ends in something you can paste into the shell.
 
-## Any report by id: list, run, explain
+A hint that names an argument writes it as a placeholder (`--category '<name>'`). A report that masked one of its columns adds the hint `moneybin reports explain <id>`. The same hints reach an assistant as the envelope's `actions`.
 
-`reports list` prints the whole catalog — name, id, tier, parameters, description. Tiers are `builtin` (the ten above, ids prefixed `core:`), `extension` (reports a MoneyBin extension package registers), and `user` (yours, prefixed `user:`). `--tier` filters, `--include-archived` adds saved reports you have archived.
+### Several currencies in one table
 
-`reports run HANDLE` executes any of them by id or name, with `--param key=value` for each parameter and `--limit` for a row cap. It prints the rows through the shared renderer — default columns, the footer, and the `›` hints — without the dedicated command's own layout, such as `spending-trend`'s chosen comparison column, so the dedicated command is the better read when one exists:
+Every ordinary built-in row carries a `currency_code`, and a built-in never blends two known currencies into one figure. `realized-fx` additionally names `home_currency` because its row is deliberately mixed-unit. A saved report inherits whatever its own SQL does.
 
-```console
-$ uv run moneybin reports run core:net_worth_accounts
+A multi-currency profile gets its rows interleaved per currency, best-ranked first within each. A capped result therefore holds every currency that fits inside the cap; a `--limit` smaller than the number of currencies still drops some.
+
+To price every row into one currency, see [One display currency](#one-display-currency).
+
+### Rows with no currency
+
+Rows with no currency at all pool into one unknown segment and are summed together, because nothing can tell two unknowns apart. `system doctor` fails on any such account.
+
+Set the currency before trusting a total: run `accounts set --currency`, then `moneybin refresh` or `moneybin transform apply`. The second command is needed because the account table is rebuilt rather than read live.
+
+### Results cut by a limit
+
+`summary.has_more` in the JSON output says the cap cut the result. A report has no page after the first, so raise `--limit` to see the rest.
+
+### Freshness
+
+Every built-in reads views over the canonical tables, so it reflects the last import or `moneybin refresh` the moment that finishes. Nothing is cached between runs. Three cases differ:
+
+- **An import run with `--no-refresh`.** Its rows reach the canonical tables only after `moneybin refresh` or `moneybin transform apply`.
+- **`balance-drift`.** The assertion is live; the computed balance is not. See [Balance drift](#balance-drift).
+- **A saved report** is as fresh as what it reads. Over `raw.*` or the `prep.*` views it sees an import at once. Over `core.*` or `reports.*` it waits for that same transform.
+
+### Listing transactions instead
+
+When the question is "show me the transactions", use one of these:
+
+- `moneybin transactions list` filters by `--account`, `--from`/`--to`, `--category`, `--amount-min`/`--amount-max`, and `--description`.
+- `moneybin sql query` takes a `SELECT`, `WITH`, `DESCRIBE`, or `SHOW` over the `core`, `app`, `reports`, `raw`, and `prep` schemas.
+
+## One display currency
+
+`--display-currency EUR` prices a report into one currency at read time; the MCP tool's parameter is `display_currency`. Omit the flag and the target is the profile's home currency (`profile set home_currency EUR`). Nothing converted is ever stored: the original amount and currency stay in every table.
+
+The [multi-currency guide](multi-currency.md) covers where a row's currency comes from. It also shows what a mixed-currency profile reads like before it has a home currency set.
+
+### Which reports convert
+
+Five reports convert, because each of their rows is one event on one date:
+
+| Report | Priced at |
+|---|---|
+| `net-worth`, `net-worth-currencies`, `net-worth-accounts` | Balance date |
+| `large-transactions` | Transaction date |
+| `balance-drift` | Assertion date |
+
+The other five never convert:
+
+- **`spending-trend`, `cash-flow`, `recurring-subscriptions`, and `merchant-activity`** aggregate with the currency in their grouping key. A row is already a per-currency subtotal and stays one.
+- **`realized-fx`** stays mixed-unit by design; see [its units](#units).
+
+[Features](../features.md#reading-a-report-in-one-currency) has the full rule set. The [`large-transactions` reference](../reference/cli/reports.md#moneybin-reports-large-transactions) says which anomaly columns a converted read blanks and why.
+
+### Default currency and fallbacks
+
+- **With a home currency,** the five converting reports are priced into it whenever the rates are on disk. They fall back quietly when the rates are not.
+- **With no home currency,** which is how every profile starts, each row reads in its own currency.
+- **When a rate is missing,** a converting report also reads each row in its own currency.
+
+The three net-worth reports are the exception to that last case: their home-currency columns come back NULL. The view computes those columns, and a missing rate leaves nothing to show.
+
+### Net worth needs a home currency
+
+The three net-worth reports get no total on a profile that has never set a home currency. `net_worth`, `net_worth_home`, and `account_balance_home` are NULL and `unpriced_currency_count` is at least 1, in a single currency as much as in five. Set one with `profile set home_currency <CODE>`.
+
+The view itself builds those columns, by joining each balance to the profile's home currency. A display currency re-prices them afterwards, from the home currency rather than from each row's own. It cannot stand in for a home currency that was never set.
+
+### Get the rates
+
+Rates come from `moneybin refresh`. It caches the direct provider pairs your own rows imply for the home currency and declared display targets (`profile set display_currency_targets EUR,GBP`).
+
+A target with no stored rates falls back, and the report says so instead of guessing:
+
+```bash
+uv run moneybin reports net-worth-accounts --display-currency EUR
+```
+
+```text
 ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┓
 ┃ account_name              ┃ currency_code ┃ account_balance ┃ account_balance_home ┃
 ┡━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━┩
@@ -331,10 +521,76 @@ $ uv run moneybin reports run core:net_worth_accounts
 › The currency-level breakdown: moneybin reports net-worth-currencies
 ```
 
-`reports explain HANDLE` runs nothing. It prints the report's description, every output column with its privacy class and where it comes from, the tables it reads, and, for a report that is a `SELECT`, the SQL in bound and template form:
+Between the table and the hints the command prints the reason, two lines trimmed from the transcript above: `! USD->EUR is unfetched: refresh gathers rates only into the home currency and declared display currencies; run 'moneybin profile set display_currency_targets EUR', then 'moneybin refresh'`. In JSON the same sentence is `summary.degraded_reason`.
 
-```console
-$ uv run moneybin reports explain core:spending_trend
+The reason names the pair and what is wrong with it:
+
+- **Unfetched:** a refresh fills it.
+- **Unsupported:** only `moneybin fx set` can fill it, because the rate provider never publishes that currency.
+
+Here EUR is neither the home currency nor a declared target, so a refresh alone does not fetch it. Pick one fix:
+
+- **Declare EUR as a target,** as the message says. Refresh then gathers the direct USD→EUR pair for currencies your rows hold.
+- **Make EUR the home currency:** `profile set home_currency EUR`, then `moneybin refresh`.
+- **Record the pair yourself** with `moneybin fx set`.
+
+### Read the unconverted amounts
+
+`home_currency` takes an ISO code and has no unset. On a home-currency profile, the unconverted read is therefore `moneybin sql query` over the report's view:
+
+- `reports.net_worth`
+- `reports.net_worth_currencies`
+- `reports.net_worth_accounts`
+- `reports.large_transactions`
+- `reports.balance_drift`
+
+## Run any report by id
+
+`reports list` prints the whole catalog: name, id, tier, parameters, description. `--tier` filters, and `--include-archived` adds saved reports you have archived.
+
+Reports come in three tiers:
+
+- **`builtin`:** the ten above, ids prefixed `core:`.
+- **`extension`:** reports a MoneyBin extension package registers.
+- **`user`:** yours, ids prefixed `user:`.
+
+`reports run HANDLE` executes any of them by id or name:
+
+```bash
+uv run moneybin reports run core:net_worth_accounts
+```
+
+```text
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┓
+┃ account_name              ┃ currency_code ┃ account_balance ┃ account_balance_home ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━┩
+│ Ally Bank savings …0002   │ USD           │       33,000.00 │            33,000.00 │
+│ Chase Bank checking …0001 │ USD           │      387,080.77 │           387,080.77 │
+│ Chase Bank credit card    │ USD           │            0.00 │                 0.00 │
+│ Citi credit card          │ USD           │            0.00 │                 0.00 │
+└───────────────────────────┴───────────────┴─────────────────┴──────────────────────┘
+4 of 14 columns shown — --wide for all
+
+› The single home-currency total: moneybin reports net-worth
+› The currency-level breakdown: moneybin reports net-worth-currencies
+```
+
+Pass `--param key=value` for each parameter and `--limit` for a row cap. When a report has a dedicated command, that command is the better read. `reports run` prints default columns, the footer, and the `›` hints without the dedicated layout, such as `spending-trend`'s chosen comparison column.
+
+### See the SQL and privacy classes
+
+`reports explain HANDLE` runs nothing. It prints:
+
+- the report's description
+- every output column, with its privacy class and where it comes from
+- the tables the report reads
+- the SQL in bound and template form, for a report that is a `SELECT`
+
+```bash
+uv run moneybin reports explain core:spending_trend
+```
+
+```text
 Report explanation
 Report:      core:spending_trend
 Tier:        builtin
@@ -361,14 +617,183 @@ Fingerprint: -
 └──────────────────┴────────────┴──────────┴──────────┘
 ```
 
-The `SQL:` and `Template:` blocks that follow the table, the closing `Withheld from the rendered SQL (classed above the lowest tier): ?1, ?2` line, and the blank line plus the description's second paragraph, which wraps at this width, are trimmed here. `Updated` and `Fingerprint` print `-` because a built-in has neither. The SQL reads the `reports.spending_trend` view, which the [data model](../reference/data-model.md) documents column by column, and you can run it yourself with `moneybin sql query` once you replace each `?` with a literal: the date bounds stay withheld as `?` because their values carry a privacy class, and `sql query` binds nothing. The `class` column is what decides masking when the report leaves the machine through MCP or an export. `Graduation` says whether the report could be materialized as a view of its own; `Fingerprint`, on a saved report, is a hash over the SQL text, the classes of every column it reads, and the current masking policy for each of those classes; a run whose recomputed hash differs — the SQL was rewritten, even to the same shape, or a policy moved — re-derives the classes before serving anything.
+Trimmed here:
 
-## JSON
+- the description's second paragraph and the blank line before it, which wraps at this width
+- the `SQL:` and `Template:` blocks that follow the table
+- the closing `Withheld from the rendered SQL (classed above the lowest tier): ?1, ?2` line
+
+What to notice:
+
+- **`class`** decides masking when the report leaves the machine through MCP or an export.
+- **`Graduation`** says whether the report could be materialized as a view of its own.
+- **`Updated` and `Fingerprint`** print `-` because a built-in has neither.
+
+To run the SQL yourself with `moneybin sql query`, first replace each `?` with a literal, because `sql query` binds nothing. The date bounds stay withheld as `?` because their values carry a privacy class. This query reads the `reports.spending_trend` view, which the [data model](../reference/data-model.md) documents column by column.
+
+## Save your own report
+
+A saved report is a read-only `SELECT` stored in the profile, with typed parameters. It runs and exports through the same catalog as the built-ins.
+
+1. Save the query. Write `$name` where a value goes and declare it with `--param name:type`:
+
+    ```bash
+    uv run moneybin reports create coffee --sql "SELECT merchant_name, currency_code, SUM(amount) AS spend FROM core.fct_transactions WHERE category = \$category GROUP BY merchant_name, currency_code QUALIFY ROW_NUMBER() OVER (PARTITION BY currency_code ORDER BY spend) BETWEEN 1 AND 5 ORDER BY currency_code, spend" --param category:str --description "Top merchants in one category"
+    ```
+
+    ```text
+    Report saved
+    Report:    coffee
+    Report ID: user:r4e8db8ea2568
+    ```
+
+2. Run it by name:
+
+    ```bash
+    uv run moneybin reports run coffee --param "category=Food & Drink"
+    ```
+
+    ```text
+    ┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┓
+    ┃ merchant_name ┃ currency_code ┃ spend    ┃
+    ┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━┩
+    │ Costco        │ USD           │ -6441.18 │
+    │ Trader Joe's  │ USD           │ -3260.58 │
+    │ Kroger        │ USD           │ -2842.24 │
+    │ Instacart     │ USD           │ -2391.18 │
+    │ Whole Foods   │ USD           │ -2329.06 │
+    └───────────────┴───────────────┴──────────┘
+    ```
+
+3. Check the privacy classes MoneyBin derived for each column:
+
+    ```bash
+    uv run moneybin reports explain coffee --param "category=Food & Drink"
+    ```
+
+    ```text
+    Report explanation
+    Report:      user:r4e8db8ea2568
+    Tier:        user
+    Description: Top merchants in one category
+    Reads:       core.fct_transactions
+    Graduation:  eligible
+    Updated:     2026-09-27 12:01:40.543148
+    Fingerprint: a5ff30ae3f62c0dd6368d61fbc135744746672b11e247952a2d8abfba8b35a71
+    ┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+    ┃ column        ┃ class         ┃ origin   ┃ upstream                            ┃
+    ┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+    │ merchant_name │ merchant_name │ upstream │ core.fct_transactions.merchant_name │
+    │ currency_code │ currency      │ upstream │ core.fct_transactions.currency_code │
+    │ spend         │ txn_amount    │ computed │ -                                   │
+    └───────────────┴───────────────┴──────────┴─────────────────────────────────────┘
+    ```
+
+The `SQL:` and `Template:` lines under the last table are trimmed. They print the saved query in bound and template form, each on one line that is never wrapped or cropped however long the query is.
+
+### Query and parameter options
+
+- **Types** are `str`, `int`, `float`, `bool`, `date`, or `decimal`.
+- **Defaults** are written `name:type=value`; a parameter with no default is required.
+- **`--sql-file`** takes the query from a file instead.
+
+### Keep currencies apart
+
+Saving a report derives its privacy classes and checks nothing about its arithmetic, so keeping currencies apart in your own SQL is on you.
+
+The query above shows how. `currency_code` sits in the grouping key and the rank is taken within it. A profile holding two currencies gets a top five per currency rather than one sum across both. The built-ins do it this same way.
+
+### What a saved report masks
+
+You never declare privacy classes. MoneyBin derives them from the SQL at save time and stores them. A column read from `core.fct_transactions.merchant_name` is a `merchant_name`; a sum over `amount` is a `txn_amount`. On `run`, `explain`, and the MCP tool, a saved report masks exactly as a built-in does.
+
+- **Redacted exports go further,** because a saved report's column names, parameter names, and SQL are your own text. [Export a report](#export-a-report) says what is withheld.
+- **`raw.*` and `prep.*`** declare few columns, so everything else a report reads there is returned as stored. An AI app needs your remembered PDF consent to run a report over `raw.pdf_*`.
+- **A class stricter than the column deserves** can be lowered for one column with `reports reclassify` and a `--reason`. The change is audited.
+
+Keep saved reports on `core.*` and `reports.*` unless you have read [what the AI provider sees](what-the-ai-sees.md).
+
+`Fingerprint` is a hash over the SQL text, the classes of every column it reads, and the current masking policy for each of those classes. The hash changes when the SQL is rewritten, even to the same shape, or a policy moves. A run whose recomputed hash differs re-derives the classes before serving anything.
+
+### List, archive, and delete
+
+List your saved reports:
+
+```bash
+uv run moneybin reports list --tier user
+```
+
+```text
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┳━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ name   ┃ report_id          ┃ tier ┃ parameters ┃ description                   ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━╇━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ coffee │ user:r4e8db8ea2568 │ user │ category   │ Top merchants in one category │
+└────────┴────────────────────┴──────┴────────────┴───────────────────────────────┘
+```
+
+Archive one to hide it from that list; `--restore` unarchives it:
+
+```bash
+uv run moneybin reports set coffee --archive
+```
+
+```text
+Report updated
+Report:    coffee
+Report ID: user:r4e8db8ea2568
+```
+
+Include archived reports in the list:
+
+```bash
+uv run moneybin reports list --include-archived --tier user
+```
+
+```text
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ name   ┃ report_id          ┃ tier            ┃ parameters ┃ description                   ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ coffee │ user:r4e8db8ea2568 │ user [archived] │ category   │ Top merchants in one category │
+└────────┴────────────────────┴─────────────────┴────────────┴───────────────────────────────┘
+```
+
+Delete one. A delete is audited, and `system audit undo` brings the report back:
+
+```bash
+uv run moneybin reports delete coffee --yes
+```
+
+```text
+Report deleted
+Report:    coffee
+Report ID: user:r4e8db8ea2568
+```
+
+`reports set` also renames (`--name`), re-describes, and replaces the SQL or the parameters, re-deriving the privacy classes when it does.
+
+## Export a report
+
+`moneybin export report REPORT_ID` writes any catalog report, built-in or saved, with `--param` bound the same way. It writes to a named local destination as CSV, Parquet, or XLSX, or to a Google Sheet in the sheet's own format.
+
+Masking applies on the way out; `--unredacted` is an explicit per-run choice. A redacted export of a saved report also withholds what you authored:
+
+| In a redacted export | Built-in report | Saved report |
+|---|---|---|
+| Column names | Real names | `redacted_column_1`, `redacted_column_2`, and so on |
+| Parameter names | Real names | `redacted_parameter_*` |
+| SQL | Kept | Left out of the receipt |
+
+The [export section of the CLI reference](cli-reference.md#export) and the [Google Sheets guide](connect-gsheet.md) cover destinations.
+
+## JSON output
 
 `--output json` on any report returns the standard envelope with every column, not the default set:
 
-```console
-$ uv run moneybin reports run core:recurring_subscriptions --param status=all --limit 2 --output json | jq .
+```bash
+uv run moneybin reports run core:recurring_subscriptions --param status=all --limit 2 --output json | jq .
+```
+
+```json
 {
   "status": "ok",
   "summary": {
@@ -414,125 +839,54 @@ $ uv run moneybin reports run core:recurring_subscriptions --param status=all --
 }
 ```
 
-`has_more` says the `--limit` cut the result, and while it is true `total_count` is a lower bound rather than the total: execution fetches one row past the cap and reports that, so the `3` above means at least three — the uncapped `--status all` run earlier on this page shows nine — and the exact count means a `--limit` above it (`reports run` caps at 1,000,000 rows even with no flag) or a `COUNT(*)` through `moneybin sql query`. Every column carries a privacy class — what it reveals: a merchant, an amount, an account id — that decides what is masked when the value leaves the machine through MCP or an export; `sensitivity` is the highest class among the returned columns, and the [MCP server guide](mcp-server.md) says what the server does with it. `display_currency` names the currency the amounts are in, and a converted read adds `applied_rates` and, when a row could not be priced, `degraded_reason`. The `›` lines become `actions`. The envelope's full contract is in the [CLI reference](cli-reference.md#output-envelopes).
+What to notice:
 
-## Save your own report
+- **`has_more`** says the `--limit` cut the result.
+- **`sensitivity`** is the highest privacy class among the returned columns. The [MCP server guide](mcp-server.md) says what the server does with it.
+- **`display_currency`** names the currency the amounts are in. A converted read adds `applied_rates` and, when a row could not be priced, `degraded_reason`.
+- **`actions`** carries the `›` lines.
 
-A saved report is a read-only `SELECT` stored in the profile, with typed parameters, run and exported through the same catalog as the built-ins. Write `$name` where a value goes and declare it with `--param name:type` (`str`, `int`, `float`, `bool`, `date`, or `decimal`), optionally with a default (`name:type=value`); a parameter with no default is required:
+A column's privacy class says what it reveals: a merchant, an amount, an account id. It decides what is masked when the value leaves the machine through MCP or an export. The envelope's full contract is in the [CLI reference](cli-reference.md#output-envelopes).
 
-```console
-$ uv run moneybin reports create coffee --sql "SELECT merchant_name, currency_code, SUM(amount) AS spend FROM core.fct_transactions WHERE category = \$category GROUP BY merchant_name, currency_code QUALIFY ROW_NUMBER() OVER (PARTITION BY currency_code ORDER BY spend) BETWEEN 1 AND 5 ORDER BY currency_code, spend" --param category:str --description "Top merchants in one category"
-Report saved
-Report:    coffee
-Report ID: user:r4e8db8ea2568
-```
+### Get an exact row count
 
-`currency_code` sits in the grouping key and the rank is taken within it, so a profile holding two currencies gets a top five per currency rather than one sum across both. Saving a report derives its privacy classes and checks nothing about its arithmetic, so keeping currencies apart in your own SQL is on you; the built-ins do it this same way. `--sql-file` takes the query from a file instead. Run it by name:
+While `has_more` is true, `total_count` is a lower bound rather than the total. Execution fetches one row past the cap and reports that, so the `3` above means at least three. The uncapped `--status all` run [earlier on this page](#recurring) shows nine.
 
-```console
-$ uv run moneybin reports run coffee --param "category=Food & Drink"
-┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┓
-┃ merchant_name ┃ currency_code ┃ spend    ┃
-┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━┩
-│ Costco        │ USD           │ -6441.18 │
-│ Trader Joe's  │ USD           │ -3260.58 │
-│ Kroger        │ USD           │ -2842.24 │
-│ Instacart     │ USD           │ -2391.18 │
-│ Whole Foods   │ USD           │ -2329.06 │
-└───────────────┴───────────────┴──────────┘
-```
-
-You never declare privacy classes. MoneyBin derives them from the SQL at save time — a column read from `core.fct_transactions.merchant_name` is a `merchant_name`, a sum over `amount` is a `txn_amount` — and stores them, so on `run`, `explain`, and the MCP tool a saved report masks exactly as a built-in does. A redacted export goes further, because a saved report's column names, parameter names, and SQL are your own text; the [Export](#export) section says what it withholds:
-
-```console
-$ uv run moneybin reports explain coffee --param "category=Food & Drink"
-Report explanation
-Report:      user:r4e8db8ea2568
-Tier:        user
-Description: Top merchants in one category
-Reads:       core.fct_transactions
-Graduation:  eligible
-Updated:     2026-09-27 12:01:40.543148
-Fingerprint: a5ff30ae3f62c0dd6368d61fbc135744746672b11e247952a2d8abfba8b35a71
-┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ column        ┃ class         ┃ origin   ┃ upstream                            ┃
-┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ merchant_name │ merchant_name │ upstream │ core.fct_transactions.merchant_name │
-│ currency_code │ currency      │ upstream │ core.fct_transactions.currency_code │
-│ spend         │ txn_amount    │ computed │ -                                   │
-└───────────────┴───────────────┴──────────┴─────────────────────────────────────┘
-```
-
-The `SQL:` and `Template:` lines under that table are trimmed above; they print the saved query in bound and template form, each on one line that is never wrapped or cropped however long the query is.
-
-A report may read `raw.*` or `prep.*` too, but those schemas declare few columns, so everything else is returned as stored, and an AI app needs your remembered PDF consent to run a report over `raw.pdf_*`. Keep saved reports on `core.*` and `reports.*` unless you have read [what the AI provider sees](what-the-ai-sees.md). When a derived class is stricter than the column deserves, `reports reclassify` lowers it for one column, with a `--reason`, and the change is audited.
-
-The rest of the lifecycle:
-
-```console
-$ uv run moneybin reports list --tier user
-┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┳━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ name   ┃ report_id          ┃ tier ┃ parameters ┃ description                   ┃
-┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━╇━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ coffee │ user:r4e8db8ea2568 │ user │ category   │ Top merchants in one category │
-└────────┴────────────────────┴──────┴────────────┴───────────────────────────────┘
-$ uv run moneybin reports set coffee --archive
-Report updated
-Report:    coffee
-Report ID: user:r4e8db8ea2568
-$ uv run moneybin reports list --include-archived --tier user
-┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ name   ┃ report_id          ┃ tier            ┃ parameters ┃ description                   ┃
-┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ coffee │ user:r4e8db8ea2568 │ user [archived] │ category   │ Top merchants in one category │
-└────────┴────────────────────┴─────────────────┴────────────┴───────────────────────────────┘
-$ uv run moneybin reports delete coffee --yes
-Report deleted
-Report:    coffee
-Report ID: user:r4e8db8ea2568
-```
-
-`reports set` also renames (`--name`), re-describes, and replaces the SQL or the parameters, re-deriving the privacy classes when it does. `--restore` unarchives. A delete is audited; `system audit undo` brings the report back.
-
-## One display currency
-
-See the [multi-currency guide](multi-currency.md) for where a row's currency comes from and what a mixed-currency profile reads like before it has a home currency set.
-
-`--display-currency EUR` — `display_currency` on the MCP tool — prices a report into one currency at read time. Omit the flag and the target is the profile's home currency (`profile set home_currency EUR`): a profile that has set one gets the five converting reports named below priced into it whenever the rates are on disk, and falls back quietly when they are not. A profile with no home currency, which is how every profile starts, reads each row in its own currency, and so does any report that cannot convert: the four that aggregate per currency always, the mixed-unit realized-FX report always, and the five converting ones whenever a rate is missing. The three net-worth reports are the exception to that last clause: their home-currency columns come back NULL rather than in the row's own currency, because the view computes them and a missing rate leaves nothing to show. Nothing converted is ever stored — the original amount and currency stay in every table — and because `home_currency` takes an ISO code and has no unset, the unconverted read on a home-currency profile is `moneybin sql query` over the view: `reports.net_worth`, `reports.net_worth_currencies`, `reports.net_worth_accounts`, `reports.large_transactions`, or `reports.balance_drift`. Rates come from `moneybin refresh`, which caches the direct provider pairs your own rows imply for the home currency and declared display targets (`profile set display_currency_targets EUR,GBP`); a target with no stored rates falls back, and the report says so instead of guessing:
-
-```console
-$ uv run moneybin reports net-worth-accounts --display-currency EUR
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┓
-┃ account_name              ┃ currency_code ┃ account_balance ┃ account_balance_home ┃
-┡━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━┩
-│ Ally Bank savings …0002   │ USD           │       33,000.00 │            33,000.00 │
-│ Chase Bank checking …0001 │ USD           │      387,080.77 │           387,080.77 │
-│ Chase Bank credit card    │ USD           │            0.00 │                 0.00 │
-│ Citi credit card          │ USD           │            0.00 │                 0.00 │
-└───────────────────────────┴───────────────┴─────────────────┴──────────────────────┘
-4 of 14 columns shown — --wide for all
-
-› The single home-currency total: moneybin reports net-worth
-› The currency-level breakdown: moneybin reports net-worth-currencies
-```
-
-Between the table and the hints the command prints the reason, two lines trimmed from the transcript above: `! USD->EUR is unfetched: refresh gathers rates only into the home currency and declared display currencies; run 'moneybin profile set display_currency_targets EUR', then 'moneybin refresh'`. In JSON the same sentence is `summary.degraded_reason`. The reason names the pair and whether it is *unfetched*, which a refresh fills, or *unsupported*, which only `moneybin fx set` can fill because the rate provider never publishes that currency. Here EUR is neither the home currency nor a declared target, so the fix declares it first; refresh then gathers the direct USD→EUR pair for currencies your rows hold. You can also make EUR the home currency (`profile set home_currency EUR`, then `moneybin refresh`) or record the pair yourself with `moneybin fx set`.
-
-Five reports convert, because each of their rows is one event on one date: the three net-worth reports (`net-worth`, `net-worth-currencies`, `net-worth-accounts`) at the balance date, `large-transactions` at the transaction date, `balance-drift` at the assertion date. Four aggregate with the currency in their grouping key, so a row is already a per-currency subtotal and stays one. `realized-fx` stays mixed-unit by design: `disposed_amount` retains `currency_code` while `proceeds`, `cost_basis`, `fee_amount`, and `gain_loss` retain `home_currency`. The three net-worth reports build their home-currency columns in the view itself, by joining each balance to the profile's home currency, so a profile that has never set one gets no total from them — `net_worth`, `net_worth_home`, and `account_balance_home` are NULL and `unpriced_currency_count` is at least 1, in a single currency as much as in five. Set it with `profile set home_currency <CODE>`. A display currency re-prices those columns afterwards, from the home currency rather than from each row's own; it cannot stand in for a home currency that was never set. [Features](../features.md#reading-a-report-in-one-currency) has the full rule set, including which anomaly columns a converted read blanks and why.
+For the exact count, set `--limit` above it, or run a `COUNT(*)` through `moneybin sql query`. `reports run` caps at 1,000,000 rows even with no flag.
 
 ## From an AI client
 
-The `reports` MCP tool is the same catalog. Called with no `report_id` it returns the catalog; with one it runs the report, taking `parameters` as a dictionary keyed by the names `reports explain` lists — `reports(report_id='core:spending_trend', parameters={'category': 'Food & Drink', 'from_month': '2025-01'})` — plus `display_currency` and a row cap (`MONEYBIN_MCP__MAX_ROWS`, 1,000 by default). The response is the JSON envelope above. Saving, editing, and deleting reports is CLI-only; the tool reads the catalog and runs it. It never takes SQL — `sql_query` does, read-only, over `core`, `reports`, and `app`, plus `raw` and `prep`, where few columns are declared. The [MCP server guide](mcp-server.md) covers the envelope and sensitivity tiers and the [tool reference](../reference/mcp-tools.md#reports) lists every parameter.
+The `reports` MCP tool is the same catalog. Called with no `report_id` it returns the catalog; with one it runs the report:
 
-## Export
+```text
+reports(report_id='core:spending_trend', parameters={'category': 'Food & Drink', 'from_month': '2025-01'})
+```
 
-`moneybin export report REPORT_ID` writes any catalog report — built-in or saved, `--param` bound the same way — to a named local destination as CSV, Parquet, or XLSX, or to a Google Sheet in the sheet's own format. Masking applies on the way out; `--unredacted` is an explicit per-run choice. A redacted export of a saved report also withholds what you authored: its columns become `redacted_column_1`, `redacted_column_2`, and so on, its parameters `redacted_parameter_*`, and its SQL is left out of the receipt, while a built-in's export keeps its real names, and its SQL. The [export section of the CLI reference](cli-reference.md#export) and the [Google Sheets guide](connect-gsheet.md) cover destinations.
+- **`parameters`** is a dictionary keyed by the names `reports explain` lists.
+- **`display_currency`** works as [described above](#one-display-currency).
+- **Row cap.** The tool also takes a row cap (`MONEYBIN_MCP__MAX_ROWS`, 1,000 by default).
+- **Response.** It is the [JSON envelope](#json-output) above.
 
-## What is not built yet
+Saving, editing, and deleting reports is CLI-only; the tool reads the catalog and runs it. It never takes SQL. `sql_query` does, read-only, over `core`, `reports`, and `app`, plus `raw` and `prep`, where few columns are declared.
 
-- **Holdings in net worth.** Investment holdings do not count toward the net-worth total; only account balances do. Read positions with `moneybin investments holdings`. ([Net worth](#net-worth))
-- **Marking a subscription cancelled.** There is no "mark as cancelled"; a cancelled subscription goes inactive on its own once its last charge is more than 60 days or two intervals old, whichever is longer. ([Recurring](#recurring))
-- **Balance drift without an assertion.** `balance-drift` returns no rows until you record a statement balance with `accounts balance assert`, and the computed balance it compares against comes from the last rebuild, so run `moneybin refresh` or `moneybin transform apply` after an import. ([Balance drift](#balance-drift), [Reading the output](#reading-the-output))
-- **Converting historical accounting amounts.** `--display-currency` does not re-price `proceeds`, `cost_basis`, `fee_amount`, or `gain_loss` on `realized-fx`; those stay in `home_currency` while `disposed_amount` stays in `currency_code`. ([Realized FX](#realized-fx))
-- **A second page of a report.** A report has no page after the first: when `summary.has_more` says the cap cut the result, raise `--limit`. ([Reading the output](#reading-the-output))
-- **Saving a report from an agent.** Saving, editing, and deleting reports is CLI-only; the `reports` tool reads the catalog and runs it. ([From an AI client](#from-an-ai-client))
+The [MCP server guide](mcp-server.md) covers the envelope and sensitivity tiers, and the [tool reference](../reference/mcp-tools.md#reports) lists every parameter.
+
+## Next steps
+
+- [`moneybin reports` reference](../reference/cli/reports.md): every flag, type, and default.
+- [Multi-currency guide](multi-currency.md): a worked profile holding several currencies.
+- [What the AI provider sees](what-the-ai-sees.md): what reaches the model when an assistant runs a report.
+
+## About the transcripts
+
+The table and receipt excerpts come from the family demo persona at a 100-column width, trimmed only by whole lines:
+
+```bash
+uv run moneybin demo --persona family
+```
+
+That build ends with a `Demo profile ready` receipt: 4 accounts saved, 2886 transactions saved, 2473 categorized, net worth 420,080.77, doctor clean. It covers three calendar years ending on the last complete one, with two bank accounts and two credit cards, seed 42.
+
+The seed fixes the figures within one calendar year. The window ends on the last complete year and `demo` has no option to pin it. A rerun after January 1 therefore shifts every date-bound number a year forward while the shapes hold.
+
+The affected next-step lines were refreshed separately with the current renderer and report actions without reopening the profile. Retained tables and receipts are from the original capture.
