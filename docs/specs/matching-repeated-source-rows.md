@@ -58,7 +58,7 @@ rows.
 
 ## Requirements
 
-1. Rows that share `(source_type, source_origin, source_transaction_id,
+1. PDF rows that share `(source_type, source_origin, source_transaction_id,
    account_id)` in `prep.int_transactions__unioned` resolve to one
    `core.fct_transactions` row.
 2. That row's `transaction_id` is the one the earliest-loaded copy had, so a
@@ -83,13 +83,12 @@ meaning.
 
 ### Files to Modify
 
-- `src/moneybin/matching/scoring.py`: Tier 2b also pairs rows whose source
+- `src/moneybin/matching/scoring.py`: Tier 2b also pairs PDF rows whose source
   identity is equal and whose `source_account_key` differs, whatever file each
-  came from. The amount, date and description must also be equal, because an
-  institution can reuse an id for a different transaction.
+  came from.
 - `src/moneybin/matching/assignment.py`: keep one edge from a node to itself
-  when no active decision already records it. Every other edge inside a
-  connected component is still dropped as redundant.
+  when both rows share an origin and no active decision already records it.
+  Every other edge inside a connected component is still dropped as redundant.
 
 `prep.int_transactions__matched`, alias forwarding and `moneybin doctor` need no
 change: they already fold, forward and count by match decision.
@@ -106,6 +105,11 @@ change: they already fold, forward and count by match decision.
    already stored, and cannot identify a statement that prints no account
    number or period.
 
+4. **PDF only.** A PDF row's id hashes its content, so equal ids are one
+   transaction. An institution can reuse a native id for a different
+   transaction, and the matched view folds every row under an id, so extending
+   the rule to those sources could hide a real transaction.
+
 ### Accepted cost
 
 When a statement prints no period, two different statements that each list the
@@ -114,7 +118,8 @@ merge into one transaction. The merge is visible in the match history.
 
 Undoing one of these merges does not last: the next refresh matches the pair
 again. Every automatic dedup match behaves this way, because the matcher skips
-only `rejected` pairs. This spec does not change that.
+only `rejected` pairs. Until that refresh, notes and other curation stay on the
+surviving copy. This spec does not change that.
 
 The first refresh of a new profile skips matching, because the views it reads do
 not exist yet. Copies imported before it are merged by the second refresh. That
@@ -140,8 +145,9 @@ No change.
 - `tests/moneybin/matching/test_engine.py`: further copies share one decision;
   identical purchases in one statement stay separate; a repeat still matches an
   OFX row.
-- `tests/moneybin/matching/test_scoring.py`: blank descriptions agree; a reused
-  id with a different account, amount, date or description is not a repeat.
+- `tests/moneybin/matching/test_scoring.py`: blank descriptions agree; the same
+  path does not hide a repeat; a native id reused under another key is not a
+  repeat.
 
 ## Dependencies
 

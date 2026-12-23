@@ -257,7 +257,7 @@ def get_candidates_within_source(
     """Find within-source candidate pairs (Tier 2b).
 
     Same as cross-source but requires same source_origin AND source_type,
-    different source_file. Also returns copies of one source row stored under
+    different source_file. Also returns copies of one PDF row stored under
     different source account keys, whatever file each came from.
     """
     return _get_candidates(
@@ -291,8 +291,9 @@ def _get_candidates(
         # A PDF's source account key is its bytes, so a second download of one
         # statement repeats every source id under a new key. The identity order
         # below cannot see that pair, and staging dedups per key, so nothing else
-        # catches it. An institution can reuse an id, so the date and description
-        # must match as well as the amount.
+        # catches it. PDF only: its id hashes the row's content, so equal ids are
+        # one transaction. An institution can reuse a native id, and the prep fold
+        # takes every row under an id, so pairing those could hide a real one.
         pair_filter = f"""
             (
                 {_ORDERED_IDENTITIES}
@@ -301,12 +302,11 @@ def _get_candidates(
                 AND (a.source_file != b.source_file OR a.source_type = 'simplefin')
             )
             OR (
-                a.source_type = b.source_type
+                a.source_type = 'pdf'
+                AND b.source_type = 'pdf'
                 AND a.source_origin = b.source_origin
                 AND a.source_transaction_id = b.source_transaction_id
                 AND a.source_account_key < b.source_account_key
-                AND a.transaction_date = b.transaction_date
-                AND COALESCE(a.description, '') = COALESCE(b.description, '')
             )
         """
     else:
@@ -475,8 +475,8 @@ def _get_candidates(
             continue
 
         if (st_a, so_a, stid_a) == (st_b, so_b, stid_b):
-            # One source row stored twice. The query already required equal
-            # descriptions, which score 0 when both are blank.
+            # One PDF row stored twice. Its id already covers the description,
+            # which would not count as agreeing if it is blank.
             desc_sim, desc_agree = 1.0, True
 
         confidence = compute_confidence(

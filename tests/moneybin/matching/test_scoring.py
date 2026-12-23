@@ -1648,21 +1648,22 @@ class TestRepeatedSourceRow:
             == 1
         )
 
-    @pytest.mark.parametrize(
-        "difference",
-        [
-            {"account_id": "acct2"},
-            {"amount": "-9.99"},
-            {"transaction_date": "2026-03-16"},
-            {"description": "BOOK SHOP"},
-        ],
-    )
-    def test_a_reused_id_on_a_different_transaction_is_not_a_repeat(
-        self, unioned_table: Database, difference: dict[str, str]
+    def test_another_accounts_row_is_not_a_repeat(
+        self, unioned_table: Database
     ) -> None:
-        """An institution can reuse an id, so the content has to match too."""
         self._copy(unioned_table, "doc_1")
-        self._copy(unioned_table, "doc_2", **difference)
+        self._copy(unioned_table, "doc_2", account_id="acct2")
+
+        assert not get_candidates_within_source(
+            unioned_table, table="main._test_unioned"
+        )
+
+    def test_a_reused_native_id_is_not_a_repeat(self, unioned_table: Database) -> None:
+        """An institution can reuse an id, so only a content-derived id is proof."""
+        for key in ("key_1", "key_2"):
+            self._copy(
+                unioned_table, key, source_type="ofx", source_transaction_id="FITID1"
+            )
 
         assert not get_candidates_within_source(
             unioned_table, table="main._test_unioned"

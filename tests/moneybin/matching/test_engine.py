@@ -1006,3 +1006,26 @@ class TestRepeatedSourceRows:
         TransactionMatcher(db, MatchingSettings(), table="main._test_unioned").run()
 
         assert sorted(self._edges(db)) == [("fitid_1", "pdf_a"), ("pdf_a", "pdf_a")]
+
+    def test_one_id_under_two_origins_is_not_a_repeat(self, db: Database) -> None:
+        """Review looks sides up by id, so it could not tell these two apart."""
+        _create_test_table(db)
+        for origin in ("bank_a", "bank_b"):
+            _insert(
+                db,
+                "FITID1",
+                "acct1",
+                "2026-03-15",
+                "-5.00",
+                "COFFEE SHOP",
+                "ofx",
+                origin,
+                f"{origin}.ofx",
+            )
+
+        result = TransactionMatcher(
+            db, MatchingSettings(), table="main._test_unioned"
+        ).run()
+
+        assert not result.has_matches
+        assert not result.has_pending

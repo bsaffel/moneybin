@@ -249,15 +249,17 @@ def assign_components(
             c.source_transaction_id_b,
         ),
     )
-    # A node paired with itself is one source row stored under several account
-    # keys. Union-find reads that as already connected, but the prep fold only
-    # collapses copies a decision names, so record one edge per node.
+    # A node paired with itself in one origin is one source row stored under
+    # several account keys. Union-find reads that as already connected, but the
+    # prep fold only collapses copies a decision names, so record one edge per
+    # node. Across origins the shared id proves nothing, so that pair is dropped.
     recorded_repeats = {a for a, b in seed_edges if a == b}
     added: list[CandidatePair] = []
     for pair in ordered:
         node = _node_a(pair)
         if node == _node_b(pair):
-            if node not in recorded_repeats:
+            same_origin = pair.source_origin_a == pair.source_origin_b
+            if same_origin and node not in recorded_repeats:
                 recorded_repeats.add(node)
                 added.append(pair)
             continue
