@@ -77,7 +77,7 @@ def review_command(
     --confirm or --reject to decide one investment Proposal; --field-choice resolves material conflicts.
     To settle an account name without prompting, use accounts set <account> --account-name.
     Suggested automatic rules, rule conflicts, and imported category terms are counted
-    here and decided with their own commands, which the counts name.
+    here; the output names the command that lists each one.
     """
     review_impl(
         type_=type_,

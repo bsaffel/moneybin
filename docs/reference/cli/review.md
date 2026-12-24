@@ -10,7 +10,7 @@ to reject a categorization attempt without prompting. Use --type investment-matc
 --confirm or --reject to decide one investment Proposal; --field-choice resolves material conflicts.
 To settle an account name without prompting, use accounts set \<account> --account-name.
 Suggested automatic rules, rule conflicts, and imported category terms are counted
-here and decided with their own commands, which the counts name.
+here; the output names the command that lists each one.
 
 Generated from the registered command tree, so every option below is one the command declares; `--help` on any command prints the same text. Shared flags, exit codes, and JSON envelopes: [CLI reference](../../guides/cli-reference.md).
 

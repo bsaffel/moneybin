@@ -164,7 +164,7 @@ def review_impl(
         if type_ in _OWN_COMMAND:
             raise typer.BadParameter(
                 f"--interactive does not cover {type_}. "
-                f"Use '{_OWN_COMMAND[type_]}' to see and decide them."
+                f"Use '{_OWN_COMMAND[type_]}' to list them and see how to decide each."
             )
         if limit < 1:
             raise typer.BadParameter("--limit must be at least 1", param_hint="--limit")

@@ -8,6 +8,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
+from moneybin.cli.commands.transactions.review import (
+    _QUEUES,  # pyright: ignore[reportPrivateUsage]  # pinned to ReviewStatus
+)
 from moneybin.cli.main import app
 from moneybin.services.review_service import ReviewStatus
 
@@ -28,12 +31,16 @@ def test_review_status_flag(
     result = runner.invoke(app, ["review", "--status"])
     assert result.exit_code == 0
     out = result.output.lower()
-    # All five queues should appear in text output
-    assert "match" in out or "matches" in out
-    assert "categori" in out
-    assert "account-link" in out
-    assert "merchant-link" in out
-    assert "security-link" in out
+    # Labels are the text view's only record of a queue, so check each one.
+    for _field, label in _QUEUES.values():
+        assert label.lower() in out
+
+
+def test_review_types_cover_every_counted_queue() -> None:
+    """A queue in the total must have its own row and `--type` value."""
+    assert {field for field, _label in _QUEUES.values()} == {
+        field.name for field in dataclasses.fields(ReviewStatus)
+    }
 
 
 @patch("moneybin.cli.commands.transactions.review.get_database")
