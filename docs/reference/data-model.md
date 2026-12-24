@@ -372,6 +372,27 @@ account (several `source_origin`s) reduces in a fixed order: `TRUE`, then
 absent (no row at all), then `FALSE`, then `NULL` — one confirmed position
 always outranks a sibling item's silence, zero, or absence.
 
+### `core.dim_holdings_broker_positions`
+
+What the brokers' newest holdings snapshots say about each position: the
+broker's claim, not MoneyBin's ledger. It carries two facts `core.dim_holdings`
+cannot: a security the broker lists at zero shares, and how many of the reported
+shares have vested. `investments holdings` reads it for its company-stock
+warnings ([`investments-employer-equity.md`](../specs/investments-employer-equity.md)).
+`VIEW`. Grain: `(account_id, security_id)`; a security no accepted link resolves
+has no row.
+
+| Column | Type | Description |
+|---|---|---|
+| `account_id` | VARCHAR | FK → `core.dim_accounts` (grain). |
+| `security_id` | VARCHAR | FK → `core.dim_securities` (grain). |
+| `currency_code` | VARCHAR | Unit of the two value columns. NULL when the broker's rows disagree or one states none; both values are then NULL. |
+| `provider_reported_quantity` | DECIMAL(28,10) | Shares the broker reports, vested or not. NULL when any contributing row states none, so an unknown count never reads as zero. |
+| `provider_reported_value` | DECIMAL(18,2) | Value the broker reports for those shares. |
+| `vested_quantity` | DECIMAL(28,10) | Shares already vested. NULL when the broker does not state vesting for the position. |
+| `vested_value` | DECIMAL(18,2) | Value of the vested shares; same NULL rule. |
+| `provider_reported_as_of` | TIMESTAMPTZ | Oldest snapshot behind the row (MIN). |
+
 ### `core.fct_investment_transactions`
 
 The canonical investment-transaction ledger. Grain: one row per `investment_transaction_id`. `FULL` model (materialized table, not a view — unlike `fct_transactions`). Unions manual entry, Plaid transactions, and the Plaid opening-lot bootstrap (a reconstruction of pre-import-window lots, carrying the non-user-authorable `subtype = 'opening_bootstrap'` so it's always distinguishable from a real transfer).

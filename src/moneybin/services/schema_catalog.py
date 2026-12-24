@@ -756,6 +756,19 @@ EXAMPLES: dict[str, list[Example]] = {
             """,
         ),
     ],
+    "core.dim_holdings_broker_positions": [
+        Example(
+            question="Which positions does the broker report with unvested shares, "
+            "and how many are vested?",
+            sql="""
+                SELECT account_id, security_id, provider_reported_quantity,
+                       vested_quantity
+                FROM core.dim_holdings_broker_positions
+                WHERE vested_quantity < provider_reported_quantity
+                ORDER BY account_id, security_id
+            """,
+        ),
+    ],
     "core.fct_security_prices": [
         Example(
             question="Price history for one security, most recent first "
