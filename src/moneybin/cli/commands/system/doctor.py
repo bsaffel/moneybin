@@ -147,49 +147,49 @@ def doctor_command(
     passing = report.passing
     skipped = report.skipped
 
+    data = {
+        "passing": passing,
+        "failing": failing,
+        "warning": warning,
+        "skipped": skipped,
+        "transaction_count": report.transaction_count,
+        "invariants": [
+            {
+                "name": r.name,
+                "status": r.status,
+                "detail": r.detail,
+                "affected_ids": r.affected_ids,
+                "account_ids": r.account_ids,
+                "recovery_actions": [
+                    a.model_dump() for a in (r.recovery_actions or [])
+                ],
+            }
+            for r in report.invariants
+        ],
+    }
+    actions: list[str] = []
+    if failing > 0:
+        actions.append("Run with --verbose to see affected transaction IDs")
+    base = build_envelope(data=data, sensitivity="low", actions=actions)
+    if failing > 0:
+        envelope = build_error_envelope(
+            error=UserError(
+                f"{failing} invariant(s) failing",
+                code=error_codes.AUDIT_INVARIANT_FAILURE,
+            ),
+            actions=base.actions,
+        )
+        # Unlike a typical error envelope, doctor's payload IS the diagnosis
+        # — the per-invariant results and their recovery actions are what the
+        # caller ran the command for. build_error_envelope zeroes `data` by
+        # contract, so restore it here. `dataclasses.replace` rather than
+        # assignment, for the same reason mark_total_failure uses it: fields
+        # derived in __post_init__ only settle when the envelope is rebuilt.
+        envelope = dataclasses.replace(envelope, data=data, summary=base.summary)
+    else:
+        envelope = base
+    render_or_json(envelope, output, cli_actor="doctor_command")
     if output == OutputFormat.JSON:
-        data = {
-            "passing": passing,
-            "failing": failing,
-            "warning": warning,
-            "skipped": skipped,
-            "transaction_count": report.transaction_count,
-            "invariants": [
-                {
-                    "name": r.name,
-                    "status": r.status,
-                    "detail": r.detail,
-                    "affected_ids": r.affected_ids,
-                    "account_ids": r.account_ids,
-                    "recovery_actions": [
-                        a.model_dump() for a in (r.recovery_actions or [])
-                    ],
-                }
-                for r in report.invariants
-            ],
-        }
-        actions: list[str] = []
-        if failing > 0:
-            actions.append("Run with --verbose to see affected transaction IDs")
-        base = build_envelope(data=data, sensitivity="low", actions=actions)
-        if failing > 0:
-            envelope = build_error_envelope(
-                error=UserError(
-                    f"{failing} invariant(s) failing",
-                    code=error_codes.AUDIT_INVARIANT_FAILURE,
-                ),
-                actions=base.actions,
-            )
-            # Unlike a typical error envelope, doctor's payload IS the diagnosis
-            # — the per-invariant results and their recovery actions are what the
-            # caller ran the command for. build_error_envelope zeroes `data` by
-            # contract, so restore it here. `dataclasses.replace` rather than
-            # assignment, for the same reason mark_total_failure uses it: fields
-            # derived in __post_init__ only settle when the envelope is rebuilt.
-            envelope = dataclasses.replace(envelope, data=data, summary=base.summary)
-        else:
-            envelope = base
-        render_or_json(envelope, output, cli_actor="doctor_command")
         if failing > 0:
             raise typer.Exit(1)
         return

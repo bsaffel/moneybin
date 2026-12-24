@@ -140,6 +140,60 @@ def test_every_exempt_module_still_has_the_pattern_it_is_excused_for() -> None:
     )
 
 
+# Changes that also open the database read-only, to check state first. Their text
+# output is a receipt for the change, not a read.
+_NOT_READS = frozenset({"_complete_import_confirmation", "privacy_revoke_all"})
+
+
+def _json_guarded_reads(module: Path) -> list[str]:
+    """Read commands that reach `render_or_json` only under a JSON check.
+
+    A same-module helper that makes the call counts as the call.
+    """
+    hits: list[str] = []
+    tree = ast.parse(module.read_text())
+    renders = {"render_or_json"} | {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and "render_or_json(" in ast.unparse(node)
+    }
+    for function in ast.walk(tree):
+        if not isinstance(function, ast.FunctionDef) or function.name in _NOT_READS:
+            continue
+        source = ast.unparse(function)
+        if "finite_read=True" not in source and "read_only=True" not in source:
+            continue
+        if any(
+            isinstance(node, ast.If)
+            and "OutputFormat.JSON" in ast.unparse(node.test)
+            and any(
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id in renders
+                for child in node.body
+                for call in ast.walk(child)
+            )
+            for node in ast.walk(function)
+        ):
+            hits.append(function.name)
+    return hits
+
+
+@pytest.mark.unit
+def test_text_reads_are_audited_too() -> None:
+    """A guarded call is a read that leaves no privacy-log event in text mode."""
+    package = CLI_ROOT.parent
+    offenders = {
+        str(module.relative_to(package)): names
+        for root in (CLI_ROOT, package / "reports")
+        for module in sorted(root.rglob("*.py"))
+        if (names := _json_guarded_reads(module))
+    }
+    assert offenders == {}, (
+        f"call render_or_json before checking the output format: {offenders}"
+    )
+
+
 @pytest.mark.unit
 def test_emit_json_is_gone() -> None:
     """`emit_json` printed `{key: payload}` with no envelope, tier, or audit row.

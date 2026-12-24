@@ -282,8 +282,9 @@ The runtime mechanism that turns the registry into enforcement:
   signature accepts a `consent: ConsentSet | None` argument; in PR 2
   `consent` is always `None`, in PR 3 it carries the active grants.
 - **Privacy log** (`src/moneybin/privacy/log.py`):
-  `<profile>/privacy.log.jsonl` records one event per MCP tool call and
-  per CLI `--output json` invocation. Daily file rotation, `0o600` perms
+  `<profile>/privacy.log.jsonl` records one event per MCP tool call, per
+  CLI read in either output format, and per other CLI `--output json`
+  invocation. Daily file rotation, `0o600` perms
   on the file itself, fail-soft on disk errors (logged at WARN, never
   raised). Event schema: `{ts, actor, action, sensitivity,
   classes_returned, row_count}`.
@@ -301,14 +302,14 @@ The runtime mechanism that turns the registry into enforcement:
   `PayloadType` is a typed dataclass / Pydantic model / TypedDict whose
   fields carry `Annotated[..., DataClass.X]` markers. Bare-dict tools
   fail registration (privacy contract is import-time enforced).
-- **CLI `render_or_json` parity**: the same redactor + log writer run on
-  the CLI `--output json` path. The event log records the originating
+- **CLI `render_or_json` parity**: the same log writer runs in the CLI,
+  for text as well as `--output json`, because an AI host reads either.
+  Local CLI output is not redacted. The event log records the originating
   command as `cli.<command>`, derived from the click command path; the
   `cli_actor="<command>"` parameter overrides that where a shipped actor
   string predates the derivation. `handle_cli_errors` writes the same row
-  for a JSON-mode failure, under the same name.
-  Text output bypasses both (caller's render function owns formatting
-  and is expected to display only safe fields like `last_4`).
+  for a JSON-mode failure, under the same name; a text-mode failure
+  returns no data and writes none.
 - **Cross-layer drift test**
   (`tests/moneybin/test_privacy/test_annotated_registry_sync.py`):
   parametrized over every dataclass under

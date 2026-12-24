@@ -97,14 +97,14 @@ def links_pending(
 
     payload = AccountLinksPendingPayload.from_service(groups, n_pending)
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
+    from moneybin.cli.output import render_or_json
 
-        render_or_json(
-            build_envelope(data=payload),
-            output,
-            cli_actor="accounts_links_pending",
-        )
+    render_or_json(
+        build_envelope(data=payload),
+        output,
+        cli_actor="accounts_links_pending",
+    )
+    if output == OutputFormat.JSON:
         return
 
     policy = get_terminal_policy(no_pager=no_pager)
@@ -687,14 +687,14 @@ def links_history(
 
     payload = AccountLinksHistoryPayload.from_rows(rows)
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
+    from moneybin.cli.output import render_or_json
 
-        render_or_json(
-            build_envelope(data=payload),
-            output,
-            cli_actor="accounts_links_history",
-        )
+    render_or_json(
+        build_envelope(data=payload),
+        output,
+        cli_actor="accounts_links_history",
+    )
+    if output == OutputFormat.JSON:
         return
 
     def _merged(d: LinkHistoryRow) -> str:
