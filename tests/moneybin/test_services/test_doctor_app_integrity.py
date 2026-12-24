@@ -716,7 +716,7 @@ def test_audit_coverage_passes_for_repo_mutated_account_settings(db: Database) -
 
 def test_audit_coverage_flags_bypass_account_settings(db: Database) -> None:
     db.execute(
-        "INSERT INTO app.account_settings (account_id, display_name) "  # test input, not executing user SQL
+        "INSERT INTO app.account_settings (account_id, official_name) "  # test input, not executing user SQL
         "VALUES ('bypassA', 'Sneaky')"
     )
     result = DoctorService(db)._run_app_audit_coverage(ACCOUNT_SETTINGS, "account_id")
