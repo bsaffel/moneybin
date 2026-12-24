@@ -536,7 +536,7 @@ def test_apply_bumps_version_when_format_preexists(
     assert first.format_name is not None
     assert first.rows_loaded == 2  # happy-path load works (not silently failing)
 
-    second = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response())
+    second = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response(), force=True)
     assert second.outcome == "applied"
     assert second.import_id is not None
     # The bump persisted a new recipe version, so format_name is reported (not
@@ -566,7 +566,9 @@ def test_apply_bump_updates_stored_recipe(
     # recipe still ties out and reaches the save branch.
     corrected = _valid_recipe_dict()
     corrected["fields"][1]["pattern"] = r"\S.*"
-    result = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response(recipe=corrected))
+    result = _apply_bridge(
+        db, _pdf_path(tmp_path), _bridge_response(recipe=corrected), force=True
+    )
     assert result.format_name is not None
 
     stored = db.conn.execute(
@@ -744,3 +746,18 @@ def test_bridge_apply_reports_the_account_it_minted(
     ).fetchone()
     assert linked is not None
     assert created.account_id == linked[0]
+
+
+def test_a_repeated_bridge_response_is_refused_until_forced(
+    db: Database, tmp_path: Path, stub_extract: list[PdfDocument]
+) -> None:
+    """The bridge channel refuses a repeat with the other channels' message."""
+    first = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response())
+    assert first.import_id is not None
+
+    with pytest.raises(ValueError, match=r"^File already imported \(import_id "):
+        _apply_bridge(db, _pdf_path(tmp_path), _bridge_response())
+
+    forced = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response(), force=True)
+    assert forced.outcome == "applied"
+    assert forced.import_id != first.import_id

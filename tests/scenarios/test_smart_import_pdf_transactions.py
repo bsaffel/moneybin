@@ -193,7 +193,7 @@ def test_chase_checking_second_import_replays_recipe(tmp_path: Path) -> None:
             side_effect=_capturing_route,
         ):
             result_first = svc.import_file(pdf_first, refresh=False)
-            result_second = svc.import_file(pdf_second, refresh=False)
+            result_second = svc.import_file(pdf_second, refresh=False, force=True)
 
         assert len(result_first.accounts_created) == 1, (
             "First contact with this card should have minted one account"

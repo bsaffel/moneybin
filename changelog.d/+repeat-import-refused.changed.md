@@ -1,0 +1,1 @@
+Importing the same spreadsheet or PDF twice is now refused with the message OFX files already gave, instead of adding a second batch to `moneybin import history`; `--force` imports it anyway. `moneybin import confirm` and the MCP `import_confirm` tool accept `force` too.

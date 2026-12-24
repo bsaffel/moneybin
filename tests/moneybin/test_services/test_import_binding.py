@@ -1444,7 +1444,9 @@ def test_exact_same_file_reimport_adopts_without_reprompt(
     acct_id = acct[0]
 
     # Re-import the exact same file UNBOUND → must NOT raise; adopts acct_id.
-    svc.import_file(_STANDARD_CSV, refresh=False, confirm=True, actor_kind="human")
+    svc.import_file(
+        _STANDARD_CSV, refresh=False, force=True, confirm=True, actor_kind="human"
+    )
 
     rows = db.execute(
         "SELECT DISTINCT account_id FROM app.account_links "
@@ -2027,6 +2029,7 @@ def test_the_contradiction_refusal_names_the_parameter_the_caller_used(
         svc.import_file(
             copy,
             refresh=False,
+            force=True,
             confirm=True,
             account="acct_pinned01",
         )

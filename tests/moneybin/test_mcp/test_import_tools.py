@@ -42,6 +42,7 @@ from moneybin.mcp.tools.import_tools import (
     import_status_coarse,
 )
 from moneybin.metrics.observations import MetricObservations
+from moneybin.orchestration.refresh import RefreshResult
 from moneybin.services.import_confirmation import (
     BridgePayload,
     Channel,
@@ -56,6 +57,14 @@ from moneybin.services.import_service import (
 )
 from tests.moneybin.pdf_statement_fixtures import write_card_statement_pdf
 from tests.moneybin.test_mcp.schema_assertions import isolated_server, listed_tool
+
+
+@pytest.fixture(autouse=True)
+def import_refresh(monkeypatch: MonkeyPatch) -> MagicMock:
+    """Stand in for the SQLMesh cascade, which costs ~40s per confirmed import."""
+    cascade = MagicMock(return_value=RefreshResult(applied=True, duration_seconds=2.5))
+    monkeypatch.setattr("moneybin.services.import_service._refresh", cascade)
+    return cascade
 
 
 async def test_import_workflow_registrar_preserves_seven_trust_boundaries() -> None:
@@ -1730,6 +1739,68 @@ async def test_import_confirm_ignores_format_created_after_preview(
         "description": "Description",
         "amount": "Amount",
     }
+
+
+@pytest.fixture
+def previewed_csv(mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch) -> Path:
+    csv = tmp_path / "statement.csv"
+    csv.write_text("Date,Description,Amount\n2026-07-01,Reviewed Coffee,-4.50\n")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    return csv
+
+
+async def _confirm_csv(path: Path, **kwargs: Any) -> Any:
+    preview = await import_preview_coarse(file_path=str(path))
+    return await import_confirm_coarse(
+        preview_id=preview.data.preview_id,
+        account_bindings={"@0": "new"},
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("refresh", [True, False])
+async def test_import_confirm_refreshes_unless_told_not_to(
+    previewed_csv: Path, import_refresh: MagicMock, refresh: bool
+) -> None:
+    confirmed = await _confirm_csv(
+        previewed_csv, new_account="Checking", refresh=refresh
+    )
+
+    assert confirmed.data.status == "complete"
+    assert import_refresh.call_count == int(refresh)
+    assert confirmed.data.transforms_applied is refresh
+    assert confirmed.data.transforms_duration_seconds == (2.5 if refresh else None)
+    assert any("when ready" in a for a in confirmed.actions) is not refresh
+
+
+async def test_import_confirm_keeps_the_import_when_its_refresh_fails(
+    previewed_csv: Path, import_refresh: MagicMock
+) -> None:
+    """The rows committed, so the caller still needs the id that reverts them."""
+    import_refresh.return_value = RefreshResult(
+        applied=False, duration_seconds=0.1, error="transform failed"
+    )
+
+    confirmed = await _confirm_csv(previewed_csv, new_account="Checking")
+
+    assert confirmed.error is None
+    assert confirmed.data.import_id
+    assert confirmed.data.transforms_applied is False
+    assert confirmed.data.transforms_error == "transform failed"
+
+
+async def test_import_confirm_refuses_a_repeat_until_forced(
+    previewed_csv: Path,
+) -> None:
+    first = await _confirm_csv(previewed_csv, new_account="Checking", refresh=False)
+
+    refused = await _confirm_csv(previewed_csv, refresh=False)
+    assert refused.error is not None
+    assert "already imported" in refused.error.message
+
+    forced = await _confirm_csv(previewed_csv, refresh=False, force=True)
+    assert forced.error is None, forced.error
+    assert forced.data.import_id != first.data.import_id
 
 
 async def test_preview_hint_asks_for_the_mapping_when_a_field_is_missing(

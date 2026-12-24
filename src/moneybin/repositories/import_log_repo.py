@@ -274,6 +274,22 @@ class ImportLogRepo:
             [import_id],
         )
 
+    def mark_reverted_under(self, source_prefix: str) -> None:
+        """Stamp every live batch whose ``source_file`` starts with the prefix.
+
+        For the synthetic generator, whose batches share a ``synthetic://`` path
+        and whose raw rows it deletes or rewrites as a set.
+        """
+        self._db.execute(
+            f"""
+            UPDATE {IMPORT_LOG.full_name} SET
+                status = 'reverted',
+                reverted_at = CURRENT_TIMESTAMP
+            WHERE starts_with(source_file, ?) AND status <> 'reverted'
+            """,
+            [source_prefix],
+        )
+
     def update_format(
         self,
         import_id: str,

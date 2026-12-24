@@ -506,3 +506,94 @@ def test_synthetic_writer_preserves_utc_instants(
     finally:
         monkeypatch.undo()
         time.tzset()
+
+
+class TestSeededImportHistory:
+    """`import history` accounts for every row the generator wrote."""
+
+    def _result(self) -> GenerationResult:
+        accounts = [
+            GeneratedAccount(
+                name=name,
+                account_id=account_id,
+                account_type="checking",
+                source_type=source_type,
+                institution=institution,
+                opening_balance=Decimal("1000.00"),
+            )
+            for name, account_id, source_type, institution in (
+                ("Bank A Checking", "SYN00420001", "ofx", "Bank A"),
+                ("Bank B Checking", "SYN00420002", "ofx", "Bank B"),
+                ("CSV Card", "SYN00420003", "csv", "Bank C"),
+                ("CSV Savings", "SYN00420004", "csv", "Bank D"),
+            )
+        ]
+        return _make_result(
+            accounts=accounts,
+            transactions=[
+                _txn_for(a.name, f"SYN000000000{i}") for i, a in enumerate(accounts)
+            ],
+        )
+
+    def test_one_complete_batch_per_source(self, db: Database) -> None:
+        from moneybin.repositories.import_log_repo import ImportLogRepo
+        from moneybin.synthetic.writer import SyntheticWriter
+
+        SyntheticWriter(db).write(self._result())
+
+        history = {
+            row["source_origin"]: row for row in ImportLogRepo(db).get_import_history()
+        }
+        assert {
+            origin: (row["source_type"], row["status"], row["rows_imported"])
+            for origin, row in history.items()
+        } == {
+            "Bank A": ("ofx", "complete", 1),
+            "Bank B": ("ofx", "complete", 1),
+            "synthetic_test": ("csv", "complete", 2),
+        }
+        for table in (
+            "ofx_accounts",
+            "ofx_balances",
+            "ofx_transactions",
+            "tabular_accounts",
+            "tabular_transactions",
+        ):
+            assert db.execute(
+                f"""
+                    SELECT COUNT(*) FROM raw.{table} AS r
+                    LEFT JOIN app.import_log AS l
+                      ON l.import_id = r.import_id
+                     AND l.source_origin = r.source_origin
+                    WHERE l.import_id IS NULL
+                    """  # noqa: S608  # test input, not executing SQL
+            ).fetchone() == (0,)
+
+    def test_regenerating_supersedes_the_earlier_batches(self, db: Database) -> None:
+        from moneybin.synthetic.writer import SyntheticWriter
+
+        SyntheticWriter(db).write(self._result())
+        SyntheticWriter(db).write(self._result())
+
+        assert db.execute(
+            "SELECT status, COUNT(*) FROM app.import_log GROUP BY 1 ORDER BY 1"
+        ).fetchall() == [("complete", 3), ("reverted", 3)]
+
+    def test_reset_closes_the_batches_it_empties(self, db: Database) -> None:
+        from moneybin.repositories.import_log_repo import ImportLogRepo
+        from moneybin.synthetic.reset import reset_synthetic_rows
+        from moneybin.synthetic.writer import SyntheticWriter
+
+        real = ImportLogRepo(db).begin_import(
+            source_file="/statements/march.csv",
+            source_type="csv",
+            source_origin="example",
+            account_names=[],
+        )
+        SyntheticWriter(db).write(self._result())
+
+        reset_synthetic_rows(db)
+
+        assert db.execute(
+            "SELECT import_id FROM app.import_log WHERE status <> 'reverted'"
+        ).fetchall() == [(real,)]

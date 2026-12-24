@@ -140,6 +140,8 @@ Usage: `moneybin import confirm [OPTIONS] {file_path}`
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--omit-field` | text, repeatable |  | Omit an optional destination field, repeatable. Tabular files only. |
+| `--refresh / --no-refresh` | flag | `true` | Run the post-load refresh pipeline (matching + transforms + categorization) after the import, as 'import files' does. Pass --no-refresh to defer; a later 'refresh' will catch up. |
+| `--force, -F` | flag |  | Re-import a file already in the import log (creates a new batch). |
 
 ## moneybin import history
 

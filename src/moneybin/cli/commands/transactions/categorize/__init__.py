@@ -692,6 +692,7 @@ def categorize_assist(
                 transaction_type=r.transaction_type,
                 check_number=r.check_number,
                 is_transfer=r.is_transfer,
+                possible_transfer=r.possible_transfer,
                 transfer_pair_id=r.transfer_pair_id,
                 payment_channel=r.payment_channel,
                 amount_sign=r.amount_sign,

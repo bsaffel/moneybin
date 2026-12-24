@@ -501,6 +501,16 @@ unmapped required fields. Rank candidates by:
 3. Average string length (descriptions are longer than reference codes)
 4. Column position (earlier columns preferred as tiebreaker)
 
+`amount` has two exclusions, because a wrong guess loads balances as transactions:
+
+- When a debit or credit column is already mapped, no `amount` is guessed. If only
+  one half matched, the other half is reported as the missing field.
+- A column is never a candidate when its header names a balance (`bal`, `balance`,
+  `running`), or when at least 80% of its row-to-row steps (three or more, of at
+  least two sizes) equal another column's value on the same row.
+
+Every field mapped by content alone is listed in `flagged`.
+
 #### Step 5 — Sign convention inference
 
 - If single amount column with negatives present → `negative_is_expense`
@@ -1182,7 +1192,10 @@ entries. A staged preview is completed through `import_confirm(preview_id=...)`.
 and imports its file. Optional `account_bindings`, `account_id`,
 `account_metadata`, `account_name`, and `bridge_response` complete the reviewed
 proposal. A sign inversion remains human-owned through elicitation; the agent
-does not receive a public sign parameter.
+does not receive a public sign parameter. After the import commits it runs the
+refresh `import_files` runs, unless `refresh=False`; a refresh failure is
+reported in the payload beside the `import_id`, never raised over it.
+`force=True` imports a file the import log already holds.
 
 ### `import_preview` — preview file structure
 
