@@ -640,7 +640,11 @@ class TestMatchesPending:
 
     @staticmethod
     def _show(
-        monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, object]], *, width: int
+        monkeypatch: pytest.MonkeyPatch,
+        rows: list[dict[str, object]],
+        *,
+        width: int,
+        total: int | None = None,
     ) -> str:
         """Text output for ``rows`` on a terminal ``width`` columns wide."""
         policy = replace(get_terminal_policy(), width=width, ascii=False)
@@ -656,7 +660,7 @@ class TestMatchesPending:
         with (
             patch("moneybin.cli.commands.transactions.matches.get_database"),
             patch(f"{service}.get_pending", return_value=rows),
-            patch(f"{service}.count_pending", return_value=len(rows)),
+            patch(f"{service}.count_pending", return_value=total or len(rows)),
         ):
             result = runner.invoke(app, ["pending"])
         assert result.exit_code == 0, result.output
@@ -726,6 +730,7 @@ class TestMatchesPending:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         rows = [
+            _pending_row(match_id="m_yy", component_key="m_yy"),
             _pending_row(match_id="m_ab", component_key="m_ab"),
             _pending_row(match_id="m_zz", component_key="m_zz"),
             _pending_row(match_id="m_bc", component_key="m_ab"),
@@ -733,10 +738,22 @@ class TestMatchesPending:
 
         output = self._show(monkeypatch, rows, width=140)
 
-        assert output.count("Possible copies of one transaction: 2 matches") == 1
-        heading = output.index("Possible copies")
-        assert output.index("m_zz") < heading
-        assert heading < output.index("m_ab") < output.index("m_bc")
+        assert output.count("match id") == 1
+        assert output.count("Possible copies of one transaction:") == 1
+        order = ["m_yy", "2 matches", "m_ab", "m_bc", "m_zz"]
+        assert sorted(order, key=output.index) == order
+
+    @pytest.mark.parametrize("match_type", ["dedup", "transfer"])
+    def test_pending_says_a_cut_page_may_hide_more_copies(
+        self, monkeypatch: pytest.MonkeyPatch, match_type: str
+    ) -> None:
+        """A cluster split by --limit looks like a lone match, so the page says so."""
+        output = self._show(
+            monkeypatch, [_pending_row(match_type=match_type)], width=140, total=2
+        )
+
+        assert "raise --limit" in output
+        assert ("other copies" in output) is (match_type == "dedup")
 
     def test_pending_marks_a_side_that_is_not_loaded(
         self, monkeypatch: pytest.MonkeyPatch

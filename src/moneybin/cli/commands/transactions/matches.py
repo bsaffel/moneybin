@@ -1,6 +1,7 @@
 """Match review and management commands."""
 
 import logging
+from collections.abc import Iterable
 from typing import Any
 
 import duckdb as duckdb_mod
@@ -81,12 +82,13 @@ def _score(row: dict[str, Any]) -> float | None:
     return None if value is None else float(value)
 
 
-def _pending_table(rows: list[dict[str, Any]]) -> object:
+def _pending_table(groups: Iterable[list[dict[str, Any]]]) -> object:
     """Both transactions of each match, side A above side B.
 
     Stacked rather than spread across eight columns, so the two amounts and
     dates line up for comparison and fit an 80-column terminal. Only the first
-    line of a pair names the match.
+    line of a pair names the match. A group of two or more is a cluster of
+    duplicates, and a heading row says how many of the matches below it belong.
     """
     columns = (
         "match id",
@@ -99,37 +101,45 @@ def _pending_table(rows: list[dict[str, Any]]) -> object:
         "description",
     )
     lines: list[tuple[object, ...]] = []
-    for row in rows:
-        head = (
-            row["match_id"],
-            row.get("match_type") or "dedup",
-            confidence_cell(_score(row)),
-        )
-        for side in ("a", "b"):
-            source = row[f"source_type_{side}"]
-            transaction = row[f"transaction_{side}"]
-            evidence = (
-                ("-", "-", None, "Transaction not loaded")
-                if transaction is None
-                else (
-                    transaction["transaction_date"],
-                    transaction["account_name"],
-                    MoneyWithCurrency(
-                        transaction["amount"],
-                        currency_label(transaction["currency_code"]),
-                    ),
-                    transaction["description"],
-                )
-            )
+    for group in groups:
+        if len(group) > 1:
             lines.append((
-                *(head if side == "a" else (None,) * len(head)),
-                source,
-                *evidence,
+                f"{len(group)} matches",
+                *(None,) * (len(columns) - 3),
+                " ",  # a blank amount; None would print a dash
+                "Possible copies of one transaction:",
             ))
+        for row in group:
+            head = (
+                row["match_id"],
+                row.get("match_type") or "dedup",
+                confidence_cell(_score(row)),
+            )
+            for side in ("a", "b"):
+                source = row[f"source_type_{side}"]
+                transaction = row[f"transaction_{side}"]
+                evidence = (
+                    ("-", "-", None, "Transaction not loaded")
+                    if transaction is None
+                    else (
+                        transaction["transaction_date"],
+                        transaction["account_name"],
+                        MoneyWithCurrency(
+                            transaction["amount"],
+                            currency_label(transaction["currency_code"]),
+                        ),
+                        transaction["description"],
+                    )
+                )
+                lines.append((
+                    *(head if side == "a" else (None,) * len(head)),
+                    source,
+                    *evidence,
+                ))
     shown = [
         at
         for at in range(len(columns))
-        if any(line[at] not in (None, "-") for line in lines)
+        if any(line[at] not in (None, "-", " ") for line in lines)
     ]
     names = [columns[at] for at in shown]
     return build_rows(
@@ -220,35 +230,29 @@ def matches_pending(
             )
             return
 
-        # Only a cluster of duplicates earns its own heading; insertion order
-        # keeps the queue's confidence order.
+        # Keeps a cluster's matches together, placed at its most confident one.
         groups: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
             groups.setdefault(str(row["component_key"]), []).append(row)
-        single = [group[0] for group in groups.values() if len(group) == 1]
-        clusters = [group for group in groups.values() if len(group) > 1]
 
         parts: list[object] = [
             build_summary(
                 [("Scope", f"Showing {len(rows)} of {total_count} pending matches")],
                 title="Pending matches",
-            )
+            ),
+            _pending_table(groups.values()),
         ]
-        if single:
-            parts.append(_pending_table(single))
-        for cluster in clusters:
-            parts.extend((
-                build_summary([
-                    ("Possible copies of one transaction", f"{len(cluster)} matches")
-                ]),
-                _pending_table(cluster),
-            ))
         disclosures = [
             "Use 'moneybin transactions matches set <match-id> --status accepted|rejected' to decide a match."
         ]
         if len(rows) < total_count:
             disclosures.insert(
-                0, "More pending matches remain; raise --limit to review them."
+                0,
+                # A cluster cut by the page shows no sign of its missing part.
+                "More pending matches remain, and may include other copies of "
+                "these transactions; raise --limit to review them."
+                if any(row.get("match_type") == "dedup" for row in rows)
+                else "More pending matches remain; raise --limit to review them.",
             )
         emit_human_result(
             compose_human_result(parts, disclosures=disclosures),
