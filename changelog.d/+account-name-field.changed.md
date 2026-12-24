@@ -1,1 +1,0 @@
-An account's `display_name` is now `account_name` everywhere, the word reports already used: `core.dim_accounts`, `app.account_names`, every MCP field, and `accounts set --account-name` (was `--display-name`). A migration renames the stored columns, and earlier changes can still be undone. Saved SQL and custom reports that read `core.dim_accounts.display_name` need the new name.

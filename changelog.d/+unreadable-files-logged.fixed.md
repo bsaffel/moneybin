@@ -1,1 +1,0 @@
-Every file MoneyBin tries to read and cannot, such as a corrupt OFX, an empty CSV or a scanned PDF, now appears in `moneybin import history` as `failed` with zero rows, from `import files`, `import confirm`, the MCP import tools and the inbox. A CSV or Excel load that fails partway keeps none of its rows and no longer stays `importing`.

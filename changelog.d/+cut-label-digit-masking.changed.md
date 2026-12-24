@@ -1,1 +1,0 @@
-Local CLI `--output json` output and account labels, refusal messages and doctor details are no longer pattern-masked by digit shape. Doctor results now list account ids in a separate `account_ids` field that MCP masks by declaration, which raises the `system_doctor` and `system_status` doctor section to the critical tier.

@@ -1,1 +1,0 @@
-`core.dim_accounts` has a new `handle` column with a typeable form of each account's name, such as `joint-checking`, and account names from a file or bank never include a word with four or more digits.

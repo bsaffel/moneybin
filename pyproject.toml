@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 [project]
 # Documentation: https://packaging.python.org/en/latest/specifications/core-metadata/
 name = "moneybin-finance"
-version = "0.1.0"
+version = "0.1.0rc1"
 description = "Local-first, AI-native personal finance data platform built on DuckDB, SQLMesh, and MCP."
 readme = "README.md"
 license = "AGPL-3.0-or-later"

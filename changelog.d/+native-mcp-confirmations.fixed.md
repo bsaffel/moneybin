@@ -1,1 +1,0 @@
-MoneyBin now asks for confirmation and export redaction through native forms on supported MCP connections, including direct connections using MCP 2026-07-28. Each answer applies once to the reviewed operation. A failed prompt or malformed answer stops the operation without issuing a fallback token.

@@ -1,1 +1,0 @@
-Every command and MCP tool that takes an account now accepts its name, its handle or its id, including former names, and the parameter is `account` everywhere. This renames `--account-id` and `--account-filter` to `--account`, and MCP `account_id`, `reference` and `account_filter` inputs to `account` (`accounts` for a list).

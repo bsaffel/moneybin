@@ -1,1 +1,0 @@
-`--account-name` is now `--new-account` in `import` and `gsheet connect` (`new_account` in MCP): it names an account that does not exist yet, and a name that is already an account is refused with a pointer to `--account`. `gsheet connect --new-account` now creates the account on the first pull.
