@@ -24,11 +24,83 @@ def _ok_envelope() -> ResponseEnvelope[Any]:
     )
 
 
-@pytest.mark.unit
-def test_investment_recording_uses_the_bounded_rebuild_deadline() -> None:
-    from moneybin.mcp.tools.investments import investments_record
+# A rebuild loads the whole SQLMesh project before it touches a table, so any
+# tool that can start one needs longer than the default limit.
+_REBUILDS_TABLES = frozenset({
+    "accounts_balance_assert",
+    "accounts_set",
+    "gsheet_disconnect",
+    "identity_links_decide",
+    "import_confirm",
+    "import_files",
+    "import_inbox_sync",
+    "import_revert",
+    "investments_lots_select",
+    "investments_record",
+    "investments_securities_set",
+    "profile_set",
+    "refresh_run",
+    "reviews_decide",
+    "sync_disconnect",
+    "sync_pull",
+    "system_audit_undo",
+    "transactions_create",
+})
+_NEVER_REBUILDS = frozenset({
+    "accounts_links_run",
+    "export_run",
+    "exports_set",
+    "gsheet_connect",
+    "gsheet_pull",
+    "import_labels_set",
+    "import_preview",
+    "privacy_consent_set",
+    "sync_link",
+    "sync_status",
+    "system_status",
+    "taxonomy_set",
+    "transactions_annotate",
+    "transactions_categorize_commit",
+    "transactions_categorize_rules_set",
+    "transactions_categorize_run",
+})
 
-    assert investments_record._mcp_timeout_seconds == 180.0  # type: ignore[attr-defined]  # decorator metadata
+
+@pytest.mark.unit
+async def test_every_tool_that_can_rebuild_tables_has_time_to_finish() -> None:
+    """A new write tool must say here whether it can start a rebuild."""
+    from moneybin.mcp import server
+
+    server.register_core_tools()
+    tools = {tool.name: tool for tool in await server.mcp._list_tools()}  # pyright: ignore[reportPrivateUsage]
+    writers = {
+        name
+        for name, tool in tools.items()
+        if tool.annotations is None or not tool.annotations.read_only_hint
+    }
+
+    assert writers == _REBUILDS_TABLES | _NEVER_REBUILDS
+    limits = {name: tools[name].fn._mcp_timeout_seconds for name in _REBUILDS_TABLES}  # type: ignore[attr-defined]  # decorator metadata
+    assert limits == dict.fromkeys(_REBUILDS_TABLES, 180.0)
+
+
+@pytest.mark.unit
+async def test_a_higher_configured_limit_beats_a_tool_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("moneybin.mcp.decorator._get_timeout_seconds", lambda: 5.0)
+
+    @mcp_tool(
+        dynamic_classification=True,
+        maximum_sensitivity=Sensitivity.HIGH,
+        timeout_seconds=0.05,
+    )
+    def slower_than_its_own_limit() -> ResponseEnvelope[Any]:
+        time.sleep(0.2)
+        return _ok_envelope()
+
+    result = await slower_than_its_own_limit()
+    assert result.error is None
 
 
 @pytest.mark.unit

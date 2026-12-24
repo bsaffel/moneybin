@@ -69,7 +69,7 @@ MCP server runtime configuration.
 | `MONEYBIN_MCP__MAX_ITEMS` | int (≥ 1) | `500` | Maximum length of any list-typed parameter accepted by an MCP tool. Validated at the decorator level for any tool whose signature includes list[X] / Sequence[X] / tuple[X, ...]. Exceeding returns a ResponseEnvelope.error with code='too_many_items'. Parallels max_rows for read responses. See docs/specs/moneybin-mcp.md §Collection size cap. |
 | `MONEYBIN_MCP__ELICITATION_WAIT_SECONDS` | float (> 0.0) | `120.0` | How long a destructive-operation confirmation prompt waits for a human before degrading to the opaque-token path. Excluded from tool_timeout_seconds, which bounds machine work only — no DuckDB connection is held across the prompt. |
 | `MONEYBIN_MCP__CONFIRMATION_TTL_SECONDS` | int (≥ 30, ≤ 900) | `300` | Lifetime of process-local destructive-mutation confirmation tokens. |
-| `MONEYBIN_MCP__TOOL_TIMEOUT_SECONDS` | float (> 0.0) | `30.0` | Hard wall-clock cap for any single MCP tool dispatch. On timeout, the active DuckDB statement is interrupted and the connection is reset so subsequent calls aren't wedged behind a stale write lock. Must be >= the write-lock wait so a timed-out write tool's worker can never acquire the lock and commit after the caller gave up. |
+| `MONEYBIN_MCP__TOOL_TIMEOUT_SECONDS` | float (> 0.0) | `30.0` | Hard wall-clock cap for any single MCP tool dispatch. Tools that can rebuild tables get at least 180 seconds. On timeout, the active DuckDB statement is interrupted and the connection is reset so subsequent calls aren't wedged behind a stale write lock. Must be >= the write-lock wait so a timed-out write tool's worker can never acquire the lock and commit after the caller gave up. |
 
 ## ai
 

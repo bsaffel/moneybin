@@ -2833,7 +2833,7 @@ async def _with_disclosure_consent(
     return replace(response, data=replace(response.data, files=files)), actions
 
 
-@mcp_tool(read_only=False, idempotent=False)
+@mcp_tool(read_only=False, idempotent=False, timeout_seconds=180.0)
 async def import_files_coarse(
     paths: list[str],
     refresh: bool = True,
@@ -2977,7 +2977,7 @@ async def import_revert_coarse(
     )
 
 
-@mcp_tool(read_only=False, idempotent=False)
+@mcp_tool(read_only=False, idempotent=False, timeout_seconds=180.0)
 def import_inbox_sync_coarse(
     refresh: bool = True,
 ) -> ResponseEnvelope[ImportInboxSyncPayload]:
