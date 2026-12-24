@@ -18,6 +18,7 @@ from moneybin import error_codes
 from moneybin.adapters.matching_adapters import (
     match_history_row,
     match_pending_row,
+    matches_display_currency,
 )
 from moneybin.adapters.rematch_report import (
     rematch_actions,
@@ -108,7 +109,7 @@ from moneybin.privacy.payloads.reviews import (
 )
 from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.privacy.taxonomy import Tier
-from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
+from moneybin.protocol.envelope import UNSET, ResponseEnvelope, Unset, build_envelope
 from moneybin.protocol.pagination import (
     InvalidKeysetCursorError,
     KeysetPosition,
@@ -258,6 +259,7 @@ def _review_envelope[T](
     actions: list[str] | None = None,
     degraded: bool = False,
     degraded_reason: str | None = None,
+    display_currency: str | None | Unset = UNSET,
 ) -> ResponseEnvelope[T]:
     """Build and redact a dynamically classified review envelope."""
     return build_classified_envelope(
@@ -269,6 +271,7 @@ def _review_envelope[T](
         actions=actions,
         degraded=degraded,
         degraded_reason=degraded_reason,
+        display_currency=display_currency,
         has_more=next_cursor is not None,
     )
 
@@ -1354,6 +1357,14 @@ def reviews_coarse(
             limit=limit,
             next_cursor=next_cursor,
         ),
+        display_currency=matches_display_currency(
+            row.details.match
+            for row in page
+            if isinstance(row, MatchReviewRow)
+            and isinstance(row.details, MatchPendingDetails)
+        )
+        if queue_kind == "matches"
+        else UNSET,
     )
 
 
@@ -1364,7 +1375,9 @@ def register_review_coarse_reads(mcp: FastMCP) -> None:
         reviews_coarse,
         "reviews",
         "Return exact review counts or one normalized pending/history queue "
-        "with deterministic cursor pagination. kind='rule_conflicts' holds "
+        "with deterministic cursor pagination. kind='matches' pending rows hold "
+        "both transactions (account, date, amount, description; negative = "
+        "expense). kind='rule_conflicts' holds "
         "categorization rules refused because an active rule already matches "
         "the same transactions under a different category; each row names the "
         "rule deciding today and the category the refused rule wanted. "

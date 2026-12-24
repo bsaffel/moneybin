@@ -243,29 +243,27 @@ candidate. It bounds the scoring weights and is validated against
 `high_confidence_threshold`; tuning it will not move a pair between auto-merge
 and review. Transfer detection uses `transfer_review_threshold` instead.
 
-`transactions matches pending` prints the queue one connected component at a time, so a chain of candidates that share a row is read as a unit rather than as separate pairs:
+`transactions matches pending` lists the queue with both transactions of each match, one above the other, so the dates, accounts, amounts and descriptions can be compared directly:
 
 ```console
 $ uv run moneybin transactions matches pending
 Pending matches
 Scope: Showing 50 of 108 pending matches
-Component: 0132df02ff45 (1 edge(s))
-┏━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━┳━━━━━━━┳━━━━━━━━┳━━━━━━━━┓
-┃ match id     ┃ type     ┃ tier ┃ score ┃ type a ┃ type b ┃
-┡━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━╇━━━━━━━╇━━━━━━━━╇━━━━━━━━┩
-│ 0132df02ff45 │ transfer │ -    │  0.92 │ ofx    │ csv    │
-└──────────────┴──────────┴──────┴───────┴────────┴────────┘
-Component: 034ecd409237 (1 edge(s))
-┏━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━┳━━━━━━━┳━━━━━━━━┳━━━━━━━━┓
-┃ match id     ┃ type     ┃ tier ┃ score ┃ type a ┃ type b ┃
-┡━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━╇━━━━━━━╇━━━━━━━━╇━━━━━━━━┩
-│ 034ecd409237 │ transfer │ -    │  0.92 │ ofx    │ csv    │
-└──────────────┴──────────┴──────┴───────┴────────┴────────┘
+┏━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ match id     ┃ type     ┃ score ┃ source ┃ date       ┃ account                ┃        amount ┃ description               ┃
+┡━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ 03b448af2913 │ transfer │  0.92 │ ofx    │ 2023-05-20 │ Chase Bank Checking    │   −659.55 USD │ ONLINE PAYMENT CITI       │
+│              │          │       │ csv    │ 2023-05-20 │ Citi Credit Card       │   +659.55 USD │ ONLINE PAYMENT CITI       │
+│ 042f5985c2c4 │ transfer │  0.92 │ ofx    │ 2024-11-22 │ Chase Bank Checking    │   −453.10 USD │ ONLINE PAYMENT CHASE CARD │
+│              │          │       │ csv    │ 2024-11-22 │ Chase Bank Credit Card │   +453.10 USD │ ONLINE PAYMENT CHASE CARD │
+│ 0628cc25b752 │ transfer │  0.92 │ ofx    │ 2023-11-05 │ Chase Bank Checking    │   −500.00 USD │ TRANSFER TO SAVINGS       │
+│              │          │       │ ofx    │ 2023-11-05 │ Ally Bank Savings      │   +500.00 USD │ TRANSFER TO SAVINGS       │
+└──────────────┴──────────┴───────┴────────┴────────────┴────────────────────────┴───────────────┴───────────────────────────┘
 More pending matches remain; raise --limit to review them.
 Use 'moneybin transactions matches set <match-id> --status accepted|rejected' to decide a match.
 ```
 
-`--limit` defaults to 50, so this run reads the first 50 of 108 pending matches on this profile, and the `Scope:` line says so. The 48 components between the second one and the closing two lines are trimmed above; they have the same shape, and every one of the 50 is `type = transfer`. Raise `--limit` to read the rest of the queue. A pending match is left out while either of its transactions is not loaded, for example after `import revert`; it returns when you import the file again.
+`--limit` defaults to 50, so this run reads the first 50 of 108 pending matches on this profile, and the `Scope:` line says so. The table above is cut to its first three matches. On a narrow terminal `source`, then `score`, then `type` are left out, and a line under the table says so. When one transaction has several possible copies, those matches are kept together under a `Possible copies of one transaction` row that says how many there are. `--output json` carries the same details for each side. Raise `--limit` to read the rest of the queue. A pending match is left out while either of its transactions is not loaded, for example after `import revert`; it returns when you import the file again.
 
 Notably **not** part of the comparison: payee fuzzy match (description similarity does the work), merchant ID, category, or any field that the matcher itself is supposed to harmonize downstream. Dedup is identity, not normalization.
 

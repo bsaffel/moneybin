@@ -592,7 +592,7 @@ Usage: `moneybin transactions matches [OPTIONS] COMMAND [ARGS]...`
 
 | Command | Purpose |
 |---|---|
-| [`moneybin transactions matches pending`](#moneybin-transactions-matches-pending) | List pending matches, grouped by component (copies of the same transaction cluster together). |
+| [`moneybin transactions matches pending`](#moneybin-transactions-matches-pending) | List pending matches with both transactions of each, one above the other. |
 | [`moneybin transactions matches run`](#moneybin-transactions-matches-run) | Run matcher against existing transactions. |
 | [`moneybin transactions matches history`](#moneybin-transactions-matches-history) | Show recent match decisions. |
 | [`moneybin transactions matches undo`](#moneybin-transactions-matches-undo) | Reverse a match decision. |
@@ -601,7 +601,7 @@ Usage: `moneybin transactions matches [OPTIONS] COMMAND [ARGS]...`
 
 ## moneybin transactions matches pending
 
-List pending matches, grouped by component (copies of the same transaction cluster together).
+List pending matches with both transactions of each, one above the other.
 
 Usage: `moneybin transactions matches pending [OPTIONS]`
 

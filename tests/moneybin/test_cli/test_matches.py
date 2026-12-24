@@ -2,7 +2,9 @@
 
 import json
 import logging
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -10,6 +12,8 @@ import typer
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.transactions.matches import app, matches_undo
+from moneybin.cli.terminal import TerminalPolicy
+from moneybin.cli.utils import get_terminal_policy
 
 runner = CliRunner()
 
@@ -52,7 +56,21 @@ def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
 
 
-def _pending_row(*, confidence: float | None) -> dict[str, object]:
+def _side(description: str = "Coffee", amount: str = "-4.50") -> dict[str, object]:
+    """One side's transaction, as `get_pending` attaches it."""
+    return {
+        "account_id": "acc1",
+        "account_name": "Everyday",
+        "transaction_date": date(2026, 3, 1),
+        "amount": Decimal(amount),
+        "currency_code": "USD",
+        "description": description,
+    }
+
+
+def _pending_row(
+    *, confidence: float | None = 0.9, **overrides: object
+) -> dict[str, object]:
     """One pending dedup edge; `confidence=None` is the exact-id (unscored) case."""
     return {
         "match_id": "m_ab",
@@ -66,6 +84,9 @@ def _pending_row(*, confidence: float | None) -> dict[str, object]:
         "match_status": "pending",
         "component_key": "csv|t1",
         "account_id": "acc1",
+        "transaction_a": _side(),
+        "transaction_b": _side(),
+        **overrides,
     }
 
 
@@ -617,52 +638,143 @@ class TestMatchesPending:
         assert match_id in result.stdout
         assert "Showing 1 of 2 pending matches" in result.stdout
 
-    @patch("moneybin.cli.commands.transactions.matches.get_database")
-    @patch("moneybin.services.matching_service.MatchingService.get_pending")
-    def test_pending_groups_by_component_key(
-        self, mock_pending: MagicMock, mock_get_db: MagicMock
-    ) -> None:
-        """Text output shows one header per component_key group."""
-        mock_get_db.return_value.__enter__.return_value = MagicMock()
-        mock_count = patch(
-            "moneybin.services.matching_service.MatchingService.count_pending",
-            return_value=2,
+    @staticmethod
+    def _show(
+        monkeypatch: pytest.MonkeyPatch,
+        rows: list[dict[str, object]],
+        *,
+        width: int,
+        total: int | None = None,
+    ) -> str:
+        """Text output for ``rows`` on a terminal ``width`` columns wide."""
+        policy = replace(get_terminal_policy(), width=width, ascii=False)
+
+        def _policy(**_kwargs: object) -> TerminalPolicy:
+            return policy
+
+        monkeypatch.setattr(
+            "moneybin.cli.commands.transactions.matches.get_terminal_policy", _policy
         )
-        with mock_count:
-            mock_pending.return_value = [
-                {
-                    "match_id": "m_ab",
-                    "match_type": "dedup",
-                    "match_tier": "3",
-                    "confidence_score": 0.95,
-                    "source_type_a": "csv",
-                    "source_transaction_id_a": "t1",
-                    "source_type_b": "ofx",
-                    "source_transaction_id_b": "t2",
-                    "match_status": "pending",
-                    "component_key": "csv|t1",
-                    "account_id": "acc1",
-                },
-                {
-                    "match_id": "m_bc",
-                    "match_type": "dedup",
-                    "match_tier": "3",
-                    "confidence_score": 0.92,
-                    "source_type_a": "ofx",
-                    "source_transaction_id_a": "t2",
-                    "source_type_b": "tiller",
-                    "source_transaction_id_b": "t3",
-                    "match_status": "pending",
-                    "component_key": "csv|t1",
-                    "account_id": "acc1",
-                },
-            ]
+        monkeypatch.setattr("moneybin.cli.utils.get_terminal_policy", _policy)
+        service = "moneybin.services.matching_service.MatchingService"
+        with (
+            patch("moneybin.cli.commands.transactions.matches.get_database"),
+            patch(f"{service}.get_pending", return_value=rows),
+            patch(f"{service}.count_pending", return_value=total or len(rows)),
+        ):
             result = runner.invoke(app, ["pending"])
-        assert result.exit_code == 0
-        # One component header appears; both match IDs are in the output
-        assert "Component: csv|t1" in result.output
-        assert "m_ab" in result.output
-        assert "m_bc" in result.output
+        assert result.exit_code == 0, result.output
+        return result.stdout
+
+    def test_pending_shows_both_transactions_of_every_match_in_one_table(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rows = [
+            _pending_row(
+                match_id=f"m_{n}",
+                match_type="transfer",
+                component_key=f"m_{n}",
+                transaction_a=_side("To savings", f"-{n}500.00"),
+                transaction_b={
+                    **_side("From checking", f"{n}500.00"),
+                    "account_name": "Rainy day",
+                    "transaction_date": date(2026, 3, 2),
+                },
+            )
+            for n in (1, 2)
+        ]
+
+        output = self._show(monkeypatch, rows, width=140)
+
+        assert output.count("match id") == 1
+        assert "Possible copies" not in output
+        lines = output.splitlines()
+        for n in (1, 2):
+            at = next(i for i, line in enumerate(lines) if f"m_{n}" in line)
+            for expected in ("2026-03-01", "Everyday", f"{n},500.00", "To savings"):
+                assert expected in lines[at]
+            for expected in (
+                "2026-03-02",
+                "Rainy day",
+                f"+{n},500.00 USD",
+                "From checking",
+            ):
+                assert expected in lines[at + 1]
+
+    def test_pending_keeps_the_evidence_whole_on_an_80_column_terminal(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The columns that give way are the match's own, never a side's."""
+        output = self._show(
+            monkeypatch,
+            [
+                _pending_row(
+                    match_id="0123456789ab",
+                    transaction_a=_side("Transfer to savings", "-12500.00"),
+                )
+            ],
+            width=80,
+        )
+
+        for expected in (
+            "0123456789ab",
+            "2026-03-01",
+            "Everyday",
+            "12,500.00 USD",
+            "Transfer to savings",
+        ):
+            assert expected in output
+        assert max(len(line) for line in output.splitlines() if "│" in line) <= 80
+
+    def test_pending_heads_only_a_cluster_of_two_or_more_matches(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rows = [
+            _pending_row(match_id="m_yy", component_key="m_yy"),
+            _pending_row(match_id="m_ab", component_key="m_ab"),
+            _pending_row(match_id="m_zz", component_key="m_zz"),
+            _pending_row(match_id="m_bc", component_key="m_ab"),
+        ]
+
+        output = self._show(monkeypatch, rows, width=140)
+
+        assert output.count("match id") == 1
+        assert output.count("Possible copies of one transaction:") == 1
+        order = ["m_yy", "2 matches", "m_ab", "m_bc", "m_zz"]
+        assert sorted(order, key=output.index) == order
+
+    @pytest.mark.parametrize("match_type", ["dedup", "transfer"])
+    def test_pending_says_a_cut_page_may_hide_more_copies(
+        self, monkeypatch: pytest.MonkeyPatch, match_type: str
+    ) -> None:
+        """A cluster split by --limit looks like a lone match, so the page says so."""
+        output = self._show(
+            monkeypatch, [_pending_row(match_type=match_type)], width=140, total=2
+        )
+
+        assert "raise --limit" in output
+        assert ("other copies" in output) is (match_type == "dedup")
+
+    def test_pending_marks_a_side_that_is_not_loaded(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        output = self._show(monkeypatch, [_pending_row(transaction_b=None)], width=140)
+
+        assert "Coffee" in output
+        assert output.count("Transaction not loaded") == 1
+
+    def test_pending_drops_a_column_no_row_fills(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        unscored = _pending_row(confidence=None)
+
+        assert "score" not in self._show(monkeypatch, [unscored], width=140)
+        mixed = self._show(
+            monkeypatch,
+            [unscored, _pending_row(match_id="m_zz", component_key="m_zz")],
+            width=140,
+        )
+        assert "score" in mixed
 
     @patch(
         "moneybin.services.matching_service.MatchingService.count_pending_dedup_groups"
@@ -683,19 +795,9 @@ class TestMatchesPending:
         mock_count.return_value = 3
         mock_groups.return_value = 1
         mock_pending.return_value = [
-            {
-                "match_id": "m_ab",
-                "match_type": "dedup",
-                "match_tier": "3",
-                "confidence_score": 0.95,
-                "source_type_a": "csv",
-                "source_transaction_id_a": "t1",
-                "source_type_b": "ofx",
-                "source_transaction_id_b": "t2",
-                "match_status": "pending",
-                "component_key": "csv|t1",
-                "account_id": "acc1",
-            }
+            _pending_row(
+                transaction_a=_side("Card purchase", "-12.34"), transaction_b=None
+            )
         ]
         captured: dict[str, object] = {}
         monkeypatch.setattr("moneybin.cli.output.write_privacy_event", captured.update)
@@ -705,6 +807,16 @@ class TestMatchesPending:
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["data"]["matches"][0]["component_key"] == "csv|t1"
+        assert data["data"]["matches"][0]["transaction_a"] == {
+            "account_id": "acc1",
+            "account_name": "Everyday",
+            "transaction_date": "2026-03-01",
+            "amount": -12.34,
+            "currency_code": "USD",
+            "description": "Card purchase",
+        }
+        assert data["data"]["matches"][0]["transaction_b"] is None
+        assert data["summary"]["display_currency"] == "USD"
         assert data["data"]["n_dedup_groups"] == 1
         # The queue is paginated, so the count beyond this page is the whole
         # point of routing it through the envelope.
@@ -713,8 +825,13 @@ class TestMatchesPending:
         assert captured["classes_returned"] == [
             "account_identifier",
             "aggregate",
+            "currency",
+            "description",
             "record_id",
+            "txn_amount",
+            "txn_date",
             "txn_type",
+            "user_note",
         ]
 
     @patch("moneybin.cli.commands.transactions.matches.get_database")

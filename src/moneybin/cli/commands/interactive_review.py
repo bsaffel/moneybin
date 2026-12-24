@@ -123,16 +123,10 @@ def load_items(
                     evidence = [
                         (key.replace("_", " "), str(value))
                         for key, value in sorted(row.items())
+                        if key not in {"transaction_a", "transaction_b"}
                     ]
                     for side in ("a", "b"):
-                        account_id = row.get("account_id_b") if side == "b" else None
-                        observation = match_service.get_source_observation(
-                            source_type=str(row[f"source_type_{side}"]),
-                            source_transaction_id=str(
-                                row[f"source_transaction_id_{side}"]
-                            ),
-                            account_id=str(account_id or row["account_id"]),
-                        )
+                        observation = row[f"transaction_{side}"]
                         if observation is None:
                             break
                         evidence.extend(
