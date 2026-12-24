@@ -75,6 +75,10 @@ What is missing:
 3. **Counts agree.** The surface result and `app.import_log` report the same row
    count and say whether the rows are transactions or table rows.
    `needs_help` writes no raw rows and never records `complete`.
+   Two cases are `needs_help` yet record `complete`, and the inbox files both
+   under `failed/`: an OFX file with accounts or balances but no transactions,
+   which loads them; and a PDF statement whose transactions were all imported
+   before.
 
 ### Local reading
 
@@ -222,13 +226,60 @@ last:
 
 | Column | Type | Purpose |
 |---|---|---|
-| `outcome` | `VARCHAR` | One of the five outcomes |
-| `diagnosis` | `JSON` | The content-free fields of requirement 12 |
+| `outcome` | `VARCHAR` | One of the five outcomes (shipped in V083) |
+| `diagnosis` | `JSON` | The content-free fields of requirement 12 (not yet shipped) |
 
-`needs_help` writes a log row with `status = 'failed'`, replacing the drain's
-current behavior of writing none. The saved diagnosis lets someone build a report
-later without re-reading the file. `rows_imported`
-keeps its meaning; `outcome` says which kind of rows it counts.
+`outcome` is orthogonal to `status`, which keeps its lifecycle
+(`importing`, `complete`, `partial`, `failed`, `reverted`). Every import writes
+it when it finishes: `imported`, `kept_as_tables`, `needs_help` or
+`unsupported`. `needs_decision` is reserved for the confirmation steps of
+requirement 24 and is not yet written. A fresh database enforces the five values
+with a `CHECK`. DuckDB cannot add a `CHECK` to an existing column, so an upgraded
+database holds the plain column and `ImportLogRepo` rejects any other value on
+write.
+
+V083 backfills old rows from `status` alone: `complete`, `partial` and
+`reverted` rows from non-PDF sources become `imported`, `failed` rows become
+`needs_help`, and PDF `complete` rows and in-flight rows stay `NULL` because
+status cannot say whether a PDF held transactions or seeded table rows.
+Backfilled counts are untouched. One historical change: OFX rows logged
+`rows_imported` as accounts plus transactions plus balances. New OFX imports log
+transactions only, so the log and the result agree (requirement 3).
+An OFX file that loads accounts or balances but no transactions logs
+`needs_help` with `rows_imported = 0`, like a CSV or PDF with no transactions;
+its `status` stays `complete` because those rows did land and stay revertable.
+
+A file MoneyBin tried to read and could not leaves one `app.import_log` row with
+`status = 'failed'`, its outcome and `rows_imported = 0`, from `import files`,
+`import_files`, `import confirm`, `import_confirm` and the inbox drain:
+
+| File | Outcome |
+|---|---|
+| Corrupt OFX | `needs_help` |
+| Corrupt, empty or header-only CSV or Excel | `needs_help` |
+| CSV or Excel that fails while its rows are written; neither raw table keeps any | `needs_help` |
+| PDF that cannot be opened, or a statement that cannot be read | `needs_help` |
+| PDF with no text layer, or no tables and no sign of a statement | `unsupported` |
+
+The row survives the rollback of a failed `import_confirm`, and it does not make
+a later attempt on the same file a duplicate. These write no row:
+
+- a missing file, a permission error or an unsupported file type;
+- a CSV or Excel file refused for the row limit or the size limit;
+- a readable CSV or Excel file that failed because of a caller's option
+  (`--sheet`, `--delimiter`, `--encoding`, `--date-format` or `--format`). When
+  a read with any of these fails, MoneyBin reads the file again without them: if
+  that yields rows, or stops at a limit, no row is written; if it fails too, the
+  file is unreadable and gets its row;
+- a duplicate; and
+- a file waiting for an answer, such as a confirmation or an OFX institution
+  name.
+
+A PDF statement MoneyBin offers to an AI app logs its `needs_help` row before it
+asks, one per attempt. The saved diagnosis lets someone build a report later
+without re-reading the file. `rows_imported` counts transactions for `imported`
+and table rows for `kept_as_tables`; the result's `row_kind` (`transactions` or
+`table_rows`) says which.
 
 ## CLI interface
 

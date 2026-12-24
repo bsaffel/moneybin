@@ -15,6 +15,8 @@ from sqlglot import exp
 from moneybin.database import Database
 from moneybin.tables import (
     ACCOUNT_LINKS,
+    ACCOUNT_NAME_REVIEWS,
+    ACCOUNT_NAMES,
     AUDIT_LOG,
     GROUND_TRUTH,
     MATCH_DECISIONS,
@@ -131,10 +133,18 @@ _NON_USER_TABLES = frozenset({
 #
 # `synthetic` is the provenance the seeder stamps (`merchant_seed.py`), so a merchant
 # the user authored inside the demo profile still reads as theirs and is protected.
+_NOT_A_SYNTHETIC_ACCOUNT = (
+    f"account_id NOT IN (SELECT account_id FROM {ACCOUNT_LINKS.full_name} "  # noqa: S608  # fixed TableRef
+    "WHERE link_id LIKE 'synthetic-%')"
+)
 _OURS_IN_APP: dict[str, str] = {
     USER_MERCHANTS.full_name: "created_by <> 'synthetic'",
     # SyntheticWriter's link_id prefix. A link the user's own import made has none.
     ACCOUNT_LINKS.full_name: "link_id NOT LIKE 'synthetic-%'",
+    # A refresh names the generated accounts. A rename, even to another spelling,
+    # moves updated_at past created_at, and that one is the user's.
+    ACCOUNT_NAMES.full_name: f"updated_at <> created_at OR {_NOT_A_SYNTHETIC_ACCOUNT}",
+    ACCOUNT_NAME_REVIEWS.full_name: f"status <> 'pending' OR {_NOT_A_SYNTHETIC_ACCOUNT}",
 }
 
 

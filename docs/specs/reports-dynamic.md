@@ -405,9 +405,8 @@ Save pipeline:
 4. `expand_star`, then `tables_outside_schemas` against `SAVE_SCHEMAS`, which
    tracks `sql_query`'s gate exactly — `{core, app, reports, raw, prep}` since
    M2O.2. That task answered the question this step used to defer: a durable
-   report MAY read `raw`/`prep`. Redaction runs per value at execution, so a
-   stored `FLOORED` class is a standing instruction to re-scan live values, not
-   a cached verdict, and graduation to a materialized `reports.*` view stays
+   report MAY read `raw`/`prep`. The execution rules match `sql_query`'s, the PDF
+   consent gate included, and graduation to a materialized `reports.*` view stays
    blocked by `report_materialization.DERIVABLE_UPSTREAM_SCHEMAS`
    (`{core, app}`), surfaced through `reports explain`.
 5. `resolve_output_classes(..., strict=False)`. **Not strict.** An unresolvable
@@ -545,17 +544,6 @@ everywhere else.
   names a table column directly.
 - **Unresolvable columns produce one non-blocking note** on the save response,
   naming the columns and the fix. Not a gate. The report saves.
-- **Floored columns produce a second, separate note.** A `raw`/`prep` column
-  with no declared class returns values in the clear, so nothing else in the
-  response tells the author its protection is a value-shape scan rather than a
-  declaration. `SaveOutcome.floored_columns` names them and the note states the
-  scan's gaps (`queryable-internal-schemas.md` → "What the floor does not
-  catch"). Kept distinct from `unresolved_columns` because the two ask for
-  different actions: an unresolvable column is fixed by projecting the
-  underlying column directly, a floored one by declaring it in
-  `INTERNAL_CRITICAL`. No counter — a floored column is the expected state of
-  every `raw`/`prep` report, so counting it would measure schema usage, not a
-  classification problem.
 - **Masked output self-explains.** Any run that masks at least one column
   carries an `actions[]` hint describing the report-inspection outcome; the
   implementing PR binds that hint only to an admitted surface. A `'*****'` with
@@ -569,12 +557,10 @@ everywhere else.
   than merely represented.
 - **A refusal names the problem; `details` names the author's text.** Report
   names, output aliases, and parameter names are all user-authored, and
-  `amazon_spend` is as plausible a merchant name as a filter one — a string
-  `SanitizedLogFormatter` has no pattern for. In text mode `handle_cli_errors`
-  writes a `UserError`'s `message` and `hint` through `logger.error`, so both
-  persist; `details` reaches the caller and the JSON envelope and no durable log.
-  Every refusal on this path therefore keeps the message generic and carries the
-  names in `details` — the terminal still shows them, the log file never does.
+  `amazon_spend` is as plausible a merchant name as a filter one. The CLI prints
+  a `UserError`'s message and logs only its type and code, but a message still
+  travels further than the terminal, so every refusal on this path keeps it
+  generic and carries the names in `details`.
   Three refusals apply this rule (a reclassify's column alias, a parameter
   carrying a sensitive default, a name declared twice); a fourth that interpolates
   an author's string into `message` is a regression, not a new judgment call.
@@ -1231,7 +1217,7 @@ above and then hand every author a way to switch it off by omission.
 **The class attaches to the binding, not to the signature.** A runner's
 signature describes what the *user* passes; the bound value can be something
 else entirely. `balance_drift` binds
-`AccountService(db).resolve_strict(account)` — the parameter is declared
+`AccountService(db).resolve_account(account)` — the parameter is declared
 `account: str`, free text a user typed, which classifies as the account name it
 is (`INSTITUTION`, or `USER_NOTE` for a nickname at MEDIUM). The value that
 reaches the query is a resolved `account_id`: `RECORD_ID`, LOW, because

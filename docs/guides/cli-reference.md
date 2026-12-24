@@ -11,7 +11,7 @@ MoneyBin's CLI covers everything its MCP server does. Read commands return text 
 
 This page covers the full user-facing surface. Per-command flag detail lives in `moneybin <cmd> --help`. `--help` is always side-effect free — it does not touch profiles, open the database, or hit the network.
 
-**Eleven commands are stubs hidden from `--help`**, so the CLI never advertises what it cannot do: `budget set`/`delete`, `sync key rotate`, `sync schedule set`/`show`/`remove`, `transactions categorize ml train`/`status`/`apply`, and `db key export`/`import`. Each stays invocable, so a script that already calls one keeps working; the first nine exit `0` and the two `db key` names exit `1`.
+**Eight commands are stubs hidden from `--help`**, so the CLI never advertises what it cannot do: `budget set`/`delete`, `sync key rotate`, `transactions categorize ml train`/`status`/`apply`, and `db key export`/`import`. Each stays invocable, so a script that already calls one keeps working; the first six exit `0` and the two `db key` names exit `1`.
 
 ## Standard flags
 
@@ -125,9 +125,9 @@ The CLI has a few task-shaped overlaps; this section disambiguates the common on
 
 **"Review my transactions" — three candidates, pick by intent:**
 
-- **`transactions list`** — filtered scanning ("show me April groceries"). Supports `--account-id`, `--from`/`--to`, `--category`, `--uncategorized`, `--limit`. Returns raw rows; no workflow.
+- **`transactions list`** — filtered scanning ("show me April groceries"). Supports `--account`, `--from`/`--to`, `--category`, `--uncategorized`, `--limit`. Returns raw rows; no workflow.
 - **`transactions categorize pending`** — specifically hunting uncategorized rows for a categorization pass. Supports `--sort {date,impact}`, `--min-amount`, and `--account`.
-- **`review`** — the curator queue across every pending decision: dedup/transfer matches, uncategorized rows, and account/merchant/security links. A bare `moneybin review` prints the counts; `--type` narrows to one queue and `--confirm`/`--reject` drive matches from a script.
+- **`review`** — the curator queue across every pending decision: dedup/transfer matches, uncategorized rows, account/merchant/security links, and account names to confirm. A bare `moneybin review` prints the counts; `--type` narrows to one queue and `--confirm`/`--reject` drive matches from a script.
 
 **"Refresh / transform / categorize run — which?"**
 
@@ -189,17 +189,17 @@ Commands: [`reference/cli/system.md`](../reference/cli/system.md).
 ### `review`
 
 What needs your attention, across every queue that holds a pending decision.
-A bare `moneybin review` prints the counts for all five queues: matches,
-uncategorized, account-links, merchant-links, security-links. `--type` narrows
-to one queue. `--interactive` walks pending decisions in a terminal, with
+A bare `moneybin review` prints the counts for every queue: matches,
+investment-matches, uncategorized, account-links, merchant-links,
+security-links, account-names. `--type` narrows to one queue. `--interactive` walks pending decisions in a terminal, with
 accept, reject, skip, and quit actions; `--limit` bounds the items shown.
 For scripted match decisions, use `--type matches` with `--confirm <id>`,
 `--reject <id>`, or `--confirm-all`. To reject a categorization attempt, discover
 its ID with `transactions categorize pending --pending-only`, then pass
 `--type categorize --reject <decision-id>`. To inspect the queues, use
 `transactions matches pending`, `transactions categorize pending`,
-`accounts links pending`, `merchants links pending`, or `investments securities
-links pending`. Commands: [`reference/cli/review.md`](../reference/cli/review.md).
+`accounts links pending`, `merchants links pending`, `investments securities
+links pending`, or `review --type account-names`. Commands: [`reference/cli/review.md`](../reference/cli/review.md).
 
 ## Ingestion
 
@@ -250,9 +250,38 @@ SimpleFIN disconnect requires separate grant revocation in Bridge; imported
 local history is preserved.
 
 The SimpleFIN implementation is in progress for Early Access; deployment and
-non-author live acceptance are separate gates. `sync key rotate` and the
-`sync schedule` commands are stubs hidden from `--help`. Commands:
+non-author live acceptance are separate gates. `sync key rotate` remains
+a stub hidden from `--help`. Commands:
 [`reference/cli/sync.md`](../reference/cli/sync.md).
+
+### Desktop schedules
+
+`sync schedule set --time HH:MM`, `show`, and `remove` manage one native daily
+job per MoneyBin home and profile. Scheduling is in progress: native desktop
+lifecycle acceptance remains incomplete.
+The current checkpoint is not ready for unattended financial work.
+
+The job follows local wall-clock time in a logged-in desktop session. macOS uses
+an Aqua LaunchAgent; Linux uses a systemd user timer and service tied to
+`graphical-session.target`. No wake, cron fallback, or automatic retry is added.
+The nominal next run does not promise session, credential, or network availability.
+
+Scheduled pulls require stock macOS Keychain or Linux Secret Service credentials.
+They refuse locked or unsupported stores without prompts, unlocking, or environment
+fallback. On macOS every listed file keychain must be unlocked, including unrelated
+stores; an unknown lock state also refuses access. Recover credentials manually.
+An OS lock racing an authorized mutation can leave partial credential changes and
+a failed attempt; the existing token publication checks refuse mixed pairs.
+
+The macOS login check skips nonexistent local timestamps during a daylight-saving
+transition; native calendar delivery remains authoritative. Repeated local dates
+or times cannot claim the same daily occurrence twice.
+
+`show --output json` reports `absent`, `installed`, `inactive-session`, `running`,
+`stale`, or `partial`, plus a bounded latest-attempt summary. A failed attempt is
+consumed. Use a manual `sync pull` for an additional attempt; manual work leaves
+the scheduler's claim unchanged. Remove the schedule before deleting its profile;
+an explicit stale profile name still works with `show` and `remove`.
 
 **Related guides:** [`data-import.md`](data-import.md), [`data-pipeline.md`](data-pipeline.md).
 
@@ -388,7 +417,7 @@ free-text reference (for example `"my Chase account"`) to ranked account-ID
 candidates; use it before any command that needs an account id. `accounts
 balance show` gives the current or as-of balance per account, `balance
 history` a daily series with carry-forward interpolation, `balance assert
-<account-id> <date> <amount>` a point-in-time assertion that reconciles through
+<account> <date> <amount>` a point-in-time assertion that reconciles through
 a delta row, `balance assertion-delete` its removal, and `balance reconcile`
 the observed days whose reconciliation delta is non-zero. `accounts links
 pending` lists provisional accounts and the merges proposed for them with the
@@ -590,6 +619,8 @@ statement with `text`, `json`, `csv`, `markdown`, or `box` output; its JSON is
 raw rows, not the envelope. `db lock` purges the cached key and `db unlock`
 loads it back from the keychain. `db backup` writes a timestamped encrypted
 backup and `db restore --from <backup-path>` (or `--latest`) restores one. `db
+reissue-account-ids` replaces account ids that an older version took from an
+account number; `system doctor` says when a profile needs it. `db
 ps` lists the processes holding the database file and `db kill` ends them. `db
 key show` prints the key to stderr and `db key rotate` re-encrypts under a new
 one. `db key verify` checks the effective credential against the existing
@@ -791,14 +822,16 @@ moneybin system status --output json \
 ### Interactive review
 
 Run `moneybin review --interactive --type all --limit 20` in a terminal to
-review matches, uncategorized transactions, and account, merchant, and security
-links. Bare `moneybin review` continues to show queue counts.
+review matches, uncategorized transactions, account, merchant, and security
+links, and accounts MoneyBin had to name. Bare `moneybin review` continues to show queue counts.
 
 Each item shows its evidence before offering accept, reject, skip, or quit.
 Identity groups show all candidates together; accepting requires an explicit
 candidate choice. Categorization requires an explicit active category. Account
 merges keep their impact confirmation. Security identity accepts merge and delete
-the provisional security; price-feed accepts only bind a key.
+the provisional security; price-feed accepts only bind a key. An account name
+offers keep or rename instead, and either settles it for good; `accounts set
+<account> --account-name <name>` does the same from a script.
 
 The session limit counts every displayed item, including skipped items; one
 identity group counts as one item. Changed decisions are skipped for fresh review.

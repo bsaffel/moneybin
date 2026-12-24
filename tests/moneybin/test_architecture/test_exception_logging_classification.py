@@ -102,8 +102,7 @@ def test_every_traceback_log_site_is_classified() -> None:
         "the exception message, which can quote row data. If the guarded code can "
         "read financial rows, log the exception type and origin instead; otherwise "
         "update _ALLOWED with the reason. See "
-        "docs/specs/privacy-data-protection.md, 'PII Sanitization in Logs and "
-        "Errors'.\n"
+        "docs/specs/privacy-data-protection.md, 'PII in Logs and Errors'.\n"
         f"Unclassified: { {s: n for s, n in found.items() if allowed.get(s) != n} }\n"
         f"Stale: { {s: n for s, n in allowed.items() if found.get(s) != n} }"
     )

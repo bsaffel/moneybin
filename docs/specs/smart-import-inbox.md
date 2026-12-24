@@ -42,10 +42,10 @@ The existing `~/.moneybin/` location is the older Unix dotdir form of platform c
    - **Per-profile isolation.** All inbox operations act on the active profile's subdirectory only. Cross-profile imports are not silently possible — switching profiles (via `--profile` flag or `MoneyBinSettings.profile`) switches which inbox is drained. This mirrors the existing `~/.moneybin/profiles/<profile>/` isolation for app state.
 2. **Auto-create.** All three directories are created on first call to any inbox CLI command or MCP tool. Missing directories are not an error condition; they are reified.
 3. **File permissions.** Inbox parent and all three subdirectories are created with mode `0700` (owner read/write/execute only), matching the database-file posture defined by `privacy-data-protection.md`.
-4. **Account-by-subfolder.** A file located at `inbox/<account-slug>/<filename>` is imported with `account_name=<account-slug>` (slug fed through the existing fuzzy resolver in `ImportService`). A file in the `inbox/` root is imported with no account hint; OFX files and multi-account CSVs auto-detect. A bare single-account tabular file (no embedded account info and no caller-supplied identity) surfaces `account_confirmation` (written to `pending/`, recoverable via `import confirm --accept --account-binding`).
-5. **Drain semantics.** A successful import moves the file to `processed/YYYY-MM/<original-filename>`. A failed import moves the file to `failed/YYYY-MM/<original-filename>` and writes a sidecar `<original-filename>.error.yml` with structured error details. Filename collisions in destination directories are resolved by appending a numeric suffix (`-1`, `-2`, …) before the extension. A successful `import confirm` that ratifies a file sitting in `pending/` archives it the same way — the file moves to `processed/YYYY-MM/` and its `.pending.yml` sidecar is removed, so a confirmed file never lingers in `pending/`.
+4. **Account-by-subfolder.** A file located at `inbox/<account-slug>/<filename>` is imported with `account_label=<account-slug>`: the label an existing account was imported under, or the source label for a new one. A file in the `inbox/` root is imported with no account hint; OFX files and multi-account CSVs auto-detect. A bare single-account tabular file (no embedded account info and no caller-supplied identity) surfaces `account_confirmation` (written to `pending/`, recoverable via `import confirm --accept --account-binding`).
+5. **Drain semantics.** A successful import moves the file to `processed/YYYY-MM/<original-filename>`. Every `processed`, `failed` and `pending` entry carries `outcome`, `row_count` and `row_kind`, matching its `app.import_log` row where one exists (`imported`/`kept_as_tables` file under `processed/`, `needs_decision` under `pending/`, `needs_help`/`unsupported` under `failed/`). An import that returns with no transactions is `needs_help` and files under `failed/`, including an OFX file whose accounts and balances did load. A PDF kept as tables is not a statement: it is `kept_as_tables` and files under `processed/`. A failed import moves the file to `failed/YYYY-MM/<original-filename>` and writes a sidecar `<original-filename>.error.yml` with structured error details. Filename collisions in destination directories are resolved by appending a numeric suffix (`-1`, `-2`, …) before the extension. A successful `import confirm` that ratifies a file sitting in `pending/` archives it the same way — the file moves to `processed/YYYY-MM/` and its `.pending.yml` sidecar is removed, so a confirmed file never lingers in `pending/`.
 6. **Error sidecar contract.** Failure sidecars are YAML with at least these fields: `error_code` (machine-readable identifier), `stage` (which import stage failed), `message` (human-readable summary), `suggestion` (when applicable, what the user can do next), and structured hints relevant to the error. Pending sidecars (for `account_confirmation` and column-mapping confirmation) use `.pending.yml` instead of `.error.yml` and carry `reason`, `proposed_mapping`, `account_proposals`, and `actions` hints.
-7. **Idempotent re-runs.** Re-running sync over an empty inbox is a no-op success. Re-importing an already-processed file (user copies it back into inbox) is handled by the existing content-hash dedup; the file moves to `processed/` again with a numeric suffix and the import is recorded as a duplicate (zero new transactions).
+7. **Idempotent re-runs.** Re-running sync over an empty inbox is a no-op success. Re-importing an already-processed file (user copies it back into inbox) never doubles transactions: an OFX duplicate is refused, and a PDF statement that adds no new transaction is `needs_help`; both file under `failed/` with `error_code: duplicate_file`. A CSV or Excel file has no duplicate guard: its rows are upserted in place, and it files under `processed/` again.
 8. **Concurrency safety.** Sync acquires an exclusive lockfile at `<inbox_root>/<profile>/.inbox.lock` (per-profile lock; concurrent syncs across different profiles are allowed). A second concurrent sync of the same profile returns `inbox_busy` immediately rather than queuing.
 9. **Atomic file movement.** Each file is processed in three filesystem steps: source → staging path inside the destination directory → final destination. Movement uses `os.rename` (atomic on the same filesystem). A crash mid-import leaves the file either in `inbox/` (not yet moved), in a discoverable `staging-*` path inside `processed/` or `failed/`, or at its final destination — never partially written or duplicated. A startup recovery pass (run at the start of every sync) cleans up stale `staging-*` entries by reverting them to `inbox/`.
 10. **Out-of-scope on inbox/processed/failed boundaries.** Sync only acts on regular files directly inside `inbox/` (root) or directly inside `inbox/<single-subfolder>/`. Nested subfolders deeper than one level, symlinks, and hidden files (starting with `.`) are skipped with an `ignored` entry in the response. This rules out sync recursing into `processed/`, `failed/`, or accidentally following a symlink out of the home directory.
@@ -57,7 +57,7 @@ The existing `~/.moneybin/` location is the older Unix dotdir form of platform c
 13. **No background processes.** v1 is pull-only. No filesystem watcher, no daemon, no launchd/systemd integration.
 14. **No interactive resolution protocol.** v1 reports failures structurally; the LLM, the user, or a future web UI resolves by moving the file (typically into the right `<account-slug>/` subfolder) and re-running sync. v2 may layer a question/answer protocol on top.
 15. **Response envelopes.** MCP tools return the standard envelope per `mcp-architecture.md`. Sync results carry `summary` (counts), `data.processed`, `data.failed`, `data.skipped`, `data.ignored`, and `actions` hints (e.g., "Resolve files in failed/2026-05/").
-16. **Logging.** Filenames may appear in logs. File contents, account numbers, and amounts must not. The existing `SanitizedLogFormatter` covers the latter as a safety net.
+16. **Logging.** Filenames may appear in logs. File contents, account numbers, and amounts must not.
 17. **Observability.** Add metrics per `observability.md`: `inbox_sync_total{outcome=processed|failed|skipped|ignored}` counter, `inbox_sync_duration_seconds` histogram.
 
 ## Data Model
@@ -130,7 +130,7 @@ $ moneybin import inbox
 ✓ chase-checking/march.ofx              →  imported (118 transactions)
 👀 unknown-bank.csv                     →  pending confirmation (tier=low)
    Account identity needed — run 'moneybin import confirm
-   pending/2026-05/unknown-bank.csv --accept --account-binding @N=<account_id|new>'
+   pending/2026-05/unknown-bank.csv --accept --account-binding @N=<account|new>'
    (@N is the ref beside each proposal below; =account_id adopts an existing
    account, =new mints one; or move the file into inbox/<account-slug>/ and
    re-sync):
@@ -153,18 +153,20 @@ projection of the existing `import_status` tool.
   ```json
   {
     "processed": [
-      {"filename": "chase-checking/march.ofx", "transactions": 118, "import_id": "..."}
+      {"filename": "chase-checking/march.ofx", "transactions": 118, "outcome": "imported",
+       "row_count": 118, "row_kind": "transactions"}
     ],
     "pending": [
       {"filename": "unknown-bank.csv", "channel": "mcp", "tier": "low", "score": 0.0,
        "reason": "account_confirmation",
+       "outcome": "needs_decision", "row_count": 0, "row_kind": "transactions",
        "moved_to": "pending/2026-05/unknown-bank.csv",
        "sidecar": "pending/2026-05/unknown-bank.csv.pending.yml",
        "account_proposals": [
          {"source_account_key": "unknown-bank-<hash>", "proposed_account_id": "ab12cd34ef56",
           "is_new": true, "requires_confirm": true,
           "candidates": [
-            {"account_id": "9f8e7d6c5b4a", "display_name": "Wells Fargo Checking ••3030",
+            {"account_id": "9f8e7d6c5b4a", "account_name": "Wells Fargo Checking ••3030",
              "signal": "institution"}
           ]}
        ]}
@@ -178,7 +180,7 @@ projection of the existing `import_status` tool.
   pending entry carries the resolver's `account_proposals[]` **in the response
   envelope itself** (mirrored in the `.pending.yml` sidecar). A proposal has
   `{source_account_key, proposed_account_id, is_new, requires_confirm,
-  candidates[]}`; each candidate is `{account_id, display_name, signal}`, plus
+  candidates[]}`; each candidate is `{account_id, account_name, signal}`, plus
   `{overlap_matched, overlap_comparable, overlap_window_start,
   overlap_window_end}` when the channel supplied the incoming ledger to measure
   against. There is no `confidence` field — it was a per-signal constant, so
@@ -192,7 +194,7 @@ projection of the existing `import_status` tool.
   resolver supplies a **fallback** candidate list — the institution-scoped
   accounts if any match, else all accounts (capped) — so the gate is never a
   dead end with `candidates: []`.
-- **Actions hints:** when any `account_confirmation` pending entries are returned: `"Some pending files need an account identity — run moneybin import confirm <pending-path> --accept --account-binding @N=<account_id|new> (--accept ratifies the settled mapping; @N is the proposal_ref on each data.pending[].account_proposals[] entry)"`. Bindings are keyed by `proposal_ref`, not `source_account_key`: that key is the institution's `<ACCTID>` on OFX, so every surface carrying these proposals masks it — including the `.pending.yml` sidecar, which outlives the session. The subfolder alternative (`", or move the file into inbox/<account-slug>/ and re-run import_inbox_sync"`) is appended only when a tabular file is among the pending entries; `account_name` is tabular-only, so on OFX and PDF the folder hint is dropped and that move would return the file to the same gate.
+- **Actions hints:** when any `account_confirmation` pending entries are returned: `"Some pending files need an account identity — run moneybin import confirm <pending-path> --accept --account-binding @N=<account|new> (--accept ratifies the settled mapping; @N is the proposal_ref on each data.pending[].account_proposals[] entry)"`. Bindings are keyed by `proposal_ref`, not `source_account_key`: that key is the institution's `<ACCTID>` on OFX, so every surface carrying these proposals masks it — including the `.pending.yml` sidecar, which outlives the session. The subfolder alternative (`", or move the file into inbox/<account-slug>/ and re-run import_inbox_sync"`) is appended only when a tabular file is among the pending entries; a label is tabular-only, so on OFX and PDF the folder hint is dropped and that move would return the file to the same gate.
 
 ### Inbox status projection
 
@@ -221,7 +223,7 @@ Tests at every layer per `testing.md`:
   - Atomic rename + recovery: kill mid-import (simulate by leaving a `staging-*` directory), assert recovery on next sync moves the file back to inbox.
   - Lock contention: second concurrent sync returns `inbox_busy`.
   - Hidden files, symlinks, deeply-nested subfolders → ignored entries with reasons.
-  - Idempotence: empty inbox sync is a no-op success; re-imported file (content hash already known) lands in `processed/` with a numeric suffix and zero new transactions.
+  - Idempotence: empty inbox sync is a no-op success; a re-imported OFX file (content hash already known) lands in `failed/` with `duplicate_file`.
 - **CLI (`test_import_inbox.py`)** — subprocess-style tests covering `inbox`, `inbox list`, `inbox path` happy paths and the failure-with-sidecar output.
 - **MCP (`test_import_inbox_tools.py`)** — envelope shape, sensitivity tier, actions hints in the failure case.
 - **E2E** — extend the existing E2E suite with a "drop file in inbox, run sync, query transactions" scenario per `testing-e2e.md`.

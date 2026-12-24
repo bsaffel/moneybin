@@ -12,15 +12,39 @@ from moneybin import error_codes
 from moneybin.cli.output import emit_human_result
 from moneybin.cli.prompts import Choice, choose_required
 from moneybin.cli.render import build_summary, compose_human_result, format_money
-from moneybin.cli.utils import handle_cli_errors
+from moneybin.cli.utils import format_cli_attention, handle_cli_errors
 from moneybin.database import get_database
 from moneybin.errors import UserError
 
 if TYPE_CHECKING:
     from moneybin.cli.terminal import TerminalPolicy
     from moneybin.database import Database
+    from moneybin.services.account_name_reviews_service import PendingAccountName
 
-_QUEUES = ("matches", "categorize", "account-links", "merchant-links", "security-links")
+_QUEUES = (
+    "matches",
+    "categorize",
+    "account-links",
+    "merchant-links",
+    "security-links",
+    "account-names",
+)
+_CHOICES = (Choice("accept", "Accept"), Choice("reject", "Reject"))
+# What accepting and rejecting mean where the plain words would mislead.
+_QUEUE_CHOICES = {
+    "account-links": (
+        Choice("accept", "Accept"),
+        Choice("reject", "Keep standalone (reject all candidates)"),
+    ),
+    "merchant-links": (
+        Choice("accept", "Accept"),
+        Choice("reject", "New merchant (reject all candidates)"),
+    ),
+    "account-names": (
+        Choice("keep", "Keep this name"),
+        Choice("rename", "Give another name"),
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -50,6 +74,19 @@ class ReviewItem:
     evidence: tuple[tuple[str, str], ...]
     candidates: tuple[ReviewCandidate, ...] = ()
     transaction_id: str | None = None
+    account_name: str | None = None
+
+
+def account_name_facts(account: PendingAccountName) -> tuple[tuple[str, str], ...]:
+    """What tells its owner which account this is."""
+    return (
+        ("Current name", account.account_name),
+        ("Institution", account.institution_name or "-"),
+        ("Subtype", account.account_subtype or "-"),
+        ("Ending", account.last_four or "-"),
+        ("Dates", account.date_range or "-"),
+        ("Transactions", str(account.transaction_count)),
+    )
 
 
 def load_items(
@@ -63,6 +100,7 @@ def load_items(
 ) -> list[ReviewItem]:
     """Read pending decisions without creating categorization attempts."""
     from moneybin.services.account_links_service import AccountLinksService
+    from moneybin.services.account_name_reviews_service import AccountNameReviewsService
     from moneybin.services.categorization import CategorizationService
     from moneybin.services.matching_service import MatchingService
     from moneybin.services.merchant_links_service import MerchantLinksService
@@ -96,11 +134,7 @@ def load_items(
                             account_id=str(account_id or row["account_id"]),
                         )
                         if observation is None:
-                            raise UserError(
-                                "This match cannot be decided because its source evidence is unavailable.",
-                                code=error_codes.MUTATION_CONSTRAINT_VIOLATION,
-                                hint="Run 'moneybin refresh' before reviewing matches.",
-                            )
+                            break
                         evidence.extend(
                             (
                                 f"Transaction {side.upper()} {key.replace('_', ' ')}",
@@ -110,9 +144,10 @@ def load_items(
                             )
                             for key, value in observation.items()
                         )
-                    pending.append(
-                        ReviewItem(queue, str(row["match_id"]), tuple(evidence))
-                    )
+                    else:
+                        pending.append(
+                            ReviewItem(queue, str(row["match_id"]), tuple(evidence))
+                        )
             elif queue == "categorize":
                 svc = CategorizationService(db)
                 rows = (
@@ -154,13 +189,13 @@ def load_items(
                             (
                                 (
                                     "Provisional account",
-                                    group.provisional_display_name or "Unnamed account",
+                                    group.provisional_account_name or "Unnamed account",
                                 ),
                                 ("Transactions affected", str(group.transactions)),
                                 *(
                                     (
                                         f"Candidate [{c.decision_id}]",
-                                        f"{c.candidate_display_name} [{c.candidate_account_id}]; {c.signal}; {overlap_cell(c.overlap)}",
+                                        f"{c.candidate_account_name} [{c.candidate_account_id}]; {c.signal}; {overlap_cell(c.overlap)}",
                                     )
                                     for c in candidates
                                 ),
@@ -169,7 +204,7 @@ def load_items(
                                 ReviewCandidate(
                                     c.decision_id,
                                     c.candidate_account_id,
-                                    c.candidate_display_name,
+                                    c.candidate_account_name,
                                 )
                                 for c in candidates
                             ),
@@ -209,6 +244,16 @@ def load_items(
                                 )
                                 for c in merchants
                             ),
+                        )
+                    )
+            elif queue == "account-names":
+                for account in AccountNameReviewsService(db).pending(limit=remaining):
+                    pending.append(
+                        ReviewItem(
+                            queue,
+                            account.account_id,
+                            account_name_facts(account),
+                            account_name=account.account_name,
                         )
                     )
             else:
@@ -289,25 +334,31 @@ def _show(pairs: list[tuple[str, str]], title: str, policy: TerminalPolicy) -> N
     )
 
 
+def _count_unavailable_matches(type_: str) -> int:
+    """Pending matches the session cannot offer because a source row is gone."""
+    if type_ not in {"all", "matches"}:
+        return 0
+    from moneybin.services.matching_service import MatchingService
+
+    with get_database(read_only=True) as db:
+        return MatchingService(db).count_unavailable()
+
+
 def run_review(type_: str, limit: int, policy: TerminalPolicy) -> None:
     """Count displayed items, including skips, and retain partial receipts."""
-    shown = saved = skipped = stale = 0
+    shown = saved = skipped = stale = unavailable = 0
     outcome = "complete"
     try:
         with handle_cli_errors(cli_actor="review"):
+            unavailable = _count_unavailable_matches(type_)
             selection = load_items(type_, limit)[:limit]
             for item in selection:
                 shown += 1
                 _show([("Decision", item.item_id), *item.evidence], item.queue, policy)
-                reject_label = {
-                    "account-links": "Keep standalone (reject all candidates)",
-                    "merchant-links": "New merchant (reject all candidates)",
-                }.get(item.queue, "Reject")
                 action = choose_required(
                     None,
                     choices=(
-                        Choice("accept", "Accept"),
-                        Choice("reject", reject_label),
+                        *_QUEUE_CHOICES.get(item.queue, _CHOICES),
                         Choice("skip", "Skip"),
                         Choice("quit", "Quit"),
                     ),
@@ -380,10 +431,34 @@ def run_review(type_: str, limit: int, policy: TerminalPolicy) -> None:
                 ("Decisions saved", str(saved)),
                 ("Skipped", str(skipped)),
                 ("Stale items", str(stale)),
+                *([("Unavailable matches", str(unavailable))] if unavailable else []),
             ],
             "Review session",
             policy,
         )
+        if unavailable:
+            typer.echo(
+                f"{unavailable} pending match(es) skipped: a transaction they compare "
+                "is no longer loaded. Run 'moneybin refresh' to clear the ones your "
+                "bank connection removed; the others return when you import that "
+                "file again.",
+                err=True,
+            )
+
+
+def _ask_name(account_id: str) -> str:
+    """Ask for an account's new name until one is free to use."""
+    from moneybin.services.account_service import AccountService
+
+    while True:
+        answer = typer.prompt("New name")
+        try:
+            with get_database(read_only=True) as db:
+                return AccountService(db).check_rename(account_id, answer)
+        except UserError as exc:
+            typer.echo(format_cli_attention(exc.message), err=True)
+            if exc.hint:
+                typer.echo(exc.hint, err=True)
 
 
 def apply_decision(item: ReviewItem, action: str, policy: TerminalPolicy) -> bool:
@@ -432,6 +507,9 @@ def apply_decision(item: ReviewItem, action: str, policy: TerminalPolicy) -> boo
         category = next(
             row for row in categories if str(row["category_id"]) == category_id
         )
+    new_name = item.account_name
+    if action == "rename":
+        new_name = _ask_name(item.item_id)
     # The last prompt can span a concurrent decision/import, so re-read again.
     if _current_item(item) != item:
         typer.echo(
@@ -538,6 +616,12 @@ def apply_decision(item: ReviewItem, action: str, policy: TerminalPolicy) -> boo
                 )
             )
             ReviewDecisionsService(db, actor="cli").apply_ordinary([request])
+        elif item.queue == "account-names":
+            from moneybin.services.account_service import AccountService
+
+            AccountService(db).settings_update(
+                item.item_id, account_name=new_name, actor="cli"
+            )
         elif item.queue == "merchant-links":
             from moneybin.services.merchant_links_service import MerchantLinksService
 

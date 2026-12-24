@@ -53,12 +53,9 @@ CLI_ROOT = Path(moneybin.cli.__file__).parent
 #   value is numeric. A metric that ever carries a free-text label voids this
 #   exemption and the command must migrate.
 # - commands/logs.py: the effective control is write-time — the no-PII log
-#   policy plus `SanitizedLogFormatter`. `redact_typed` is type-driven and
+#   policy. `redact_typed` is type-driven and
 #   cannot mask free text after the fact, so migrating would add envelope shape
-#   without adding masking. The known gap rides with the exemption: an account
-#   label carrying fewer than five digits does not match the masking pattern and
-#   reaches the log verbatim (see the refusal path in `import_cmd.py`), and
-#   enveloping this command would not change that.
+#   without adding masking.
 # - commands/migrate.py: operations metadata — schema versions, filenames, and
 #   timings describing work the user ran on their own machine.
 _HAND_SERIALIZED_JSON_ALLOWED = frozenset({

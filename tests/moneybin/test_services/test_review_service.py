@@ -11,6 +11,7 @@ def _make_review_service(
     account_links: int = 0,
     merchant_links: int = 0,
     security_links: int = 0,
+    account_names: int = 0,
 ) -> ReviewService:
     """Factory that wires five mock services into a ReviewService."""
     match_service = MagicMock()
@@ -25,6 +26,8 @@ def _make_review_service(
     security_links_service.count_pending.return_value = security_links
     investment_service = MagicMock()
     investment_service.count_pending.return_value = 0
+    account_names_service = MagicMock()
+    account_names_service.count_pending.return_value = account_names
 
     return ReviewService(
         match_service=match_service,
@@ -33,6 +36,7 @@ def _make_review_service(
         merchant_links_service=merchant_links_service,
         security_links_service=security_links_service,
         investment_matching_service=investment_service,
+        account_name_reviews_service=account_names_service,
     )
 
 
@@ -77,6 +81,8 @@ def test_review_status_delegates_to_services() -> None:
     security_links_service.count_pending.return_value = 6
     investment_service = MagicMock()
     investment_service.count_pending.return_value = 0
+    account_names_service = MagicMock()
+    account_names_service.count_pending.return_value = 0
 
     svc = ReviewService(
         match_service=match_service,
@@ -85,6 +91,7 @@ def test_review_status_delegates_to_services() -> None:
         merchant_links_service=merchant_links_service,
         security_links_service=security_links_service,
         investment_matching_service=investment_service,
+        account_name_reviews_service=account_names_service,
     )
     svc.status()
 
@@ -120,6 +127,14 @@ def test_review_status_includes_security_links_pending() -> None:
 
     assert status.security_links_pending == 3
     assert status.total == 3
+
+
+def test_review_status_includes_account_names_pending() -> None:
+    """Accounts to name are counted and included in total."""
+    status = _make_review_service(account_names=2).status()
+
+    assert status.account_names_pending == 2
+    assert status.total == 2
 
 
 def test_review_status_total_sums_all_five_queues() -> None:

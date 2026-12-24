@@ -51,7 +51,7 @@ def dynamic_db(reports_db: Database) -> Database:
     reports_db.execute(
         """
         INSERT INTO core.dim_accounts
-            (account_id, routing_number, institution_name, display_name)
+            (account_id, routing_number, institution_name, account_name)
         VALUES ('acct_11112222', '021000021', 'Test Bank', 'Checking'),
                ('acct_99998888', '026009593', 'Other Bank', 'Savings')
         """
@@ -359,8 +359,7 @@ def test_the_duplicate_refusal_keeps_the_parameter_name_out_of_the_message(
 
     In text mode ``handle_cli_errors`` writes ``message`` and ``hint`` through
     ``logger.error``, and a declaration name is the author's own text —
-    ``amazon_spend`` is as plausible a merchant name as a filter one, and
-    ``SanitizedLogFormatter`` recognizes neither. Fixing that refusal and leaving
+    ``amazon_spend`` is as plausible a merchant name as a filter one. Fixing that refusal and leaving
     this one is how one rule comes to have two answers inside one file.
 
     Same fixture reasoning as the refusal above: ``LIMIT $amazon_spend`` classes
@@ -405,15 +404,14 @@ def test_derivation_accepts_two_parameters_with_distinct_names(
     }
 
 
-# A free-text merchant name no `SanitizedLogFormatter` pattern can recognise —
-# it masks SSNs, runs of 8+ digits, and dollar amounts. A saved query may hold
+# A free-text merchant name. A saved query may hold
 # one as an inline literal, and DuckDB and sqlglot both quote the statement they
 # failed on.
 _MERCHANT = "ACME PLUMBING"
 
 #: The same free text in *identifier* position. A parameter name and an output
 #: alias are author-chosen, so a merchant name is as plausible there as in a
-#: literal, and `SanitizedLogFormatter` has no pattern for either. `_MERCHANT`
+#: literal. `_MERCHANT`
 #: covers what a query can quote; this covers what a query can name.
 _MERCHANT_IDENT = "acme_plumbing"
 
@@ -468,8 +466,7 @@ def test_every_save_refusal_keeps_author_chosen_names_out_of_the_message(
 
     ``handle_cli_errors`` writes a ``UserError``'s ``message`` and ``hint``
     through ``logger.error`` in text mode, so a refusal naming a parameter or an
-    output alias persists that name where ``SanitizedLogFormatter`` cannot
-    recognise it. Two refusals were fixed one at a time, each found by a reviewer
+    output alias persists that name. Two refusals were fixed one at a time, each found by a reviewer
     walking from the previous fix to the next unfixed site; this asserts the whole
     set at once so a third round of the same finding is not possible.
 
@@ -552,7 +549,7 @@ def test_a_failed_describe_logs_no_query_text(
                 dynamic_db,
                 query_sql=(
                     "SELECT account_id FROM core.dim_accounts "  # noqa: S608  # `_MERCHANT` is a test constant; the query is meant to fail
-                    f"WHERE display_name = '{_MERCHANT}' "
+                    f"WHERE account_name = '{_MERCHANT}' "
                     "AND date_part($n, CURRENT_DATE) = 1"
                 ),
                 params=(_param("n", int),),
@@ -727,7 +724,7 @@ def test_fingerprint_moves_when_an_upstream_column_is_reclassified(
     reclassified = dict(CLASSIFICATION)
     reclassified[("core", "dim_accounts")] = {
         **CLASSIFICATION[("core", "dim_accounts")],
-        "display_name": DataClass.ROUTING_NUMBER,
+        "account_name": DataClass.ROUTING_NUMBER,
     }
     monkeypatch.setattr("moneybin.privacy.sql_lineage.CLASSIFICATION", reclassified)
 
@@ -941,8 +938,7 @@ def test_the_reclassified_parameter_warning_withholds_the_parameter_name(
 ) -> None:
     """A declared parameter's name is user-authored text, like a column alias.
 
-    ``--param amazon_spend:str=...`` is a name a user chooses, and
-    ``SanitizedLogFormatter`` cannot tell it from a merchant label. The record
+    ``--param amazon_spend:str=...`` is a name a user chooses, and it can be a merchant's. The record
     keeps the count and the new class; the response already names the parameter
     it made required.
     """
@@ -1024,7 +1020,7 @@ def test_spec_from_row_serves_normally_when_drift_leaves_the_map_unchanged(
     reclassified = dict(CLASSIFICATION)
     reclassified[("core", "dim_accounts")] = {
         **CLASSIFICATION[("core", "dim_accounts")],
-        "display_name": DataClass.MERCHANT_NAME,
+        "account_name": DataClass.MERCHANT_NAME,
     }
     monkeypatch.setattr("moneybin.privacy.sql_lineage.CLASSIFICATION", reclassified)
 
@@ -1416,7 +1412,7 @@ def test_spec_from_row_re_resolves_stored_parameter_classes(
     row = _saved(
         dynamic_db,
         query_sql=(
-            "SELECT account_id FROM core.dim_accounts WHERE display_name = $who"
+            "SELECT account_id FROM core.dim_accounts WHERE account_name = $who"
         ),
         params=[{"name": "who", "annotation": "str"}],
     )
@@ -1428,7 +1424,7 @@ def test_spec_from_row_re_resolves_stored_parameter_classes(
     reclassified = dict(CLASSIFICATION)
     reclassified[("core", "dim_accounts")] = {
         **CLASSIFICATION[("core", "dim_accounts")],
-        "display_name": DataClass.ROUTING_NUMBER,
+        "account_name": DataClass.ROUTING_NUMBER,
     }
     monkeypatch.setattr("moneybin.privacy.sql_lineage.CLASSIFICATION", reclassified)
 
@@ -1769,32 +1765,20 @@ def test_a_stored_json_default_is_read_back_as_its_declared_type() -> None:
     assert [parameter.required for parameter in declared] == [False, False]
 
 
-def test_a_floored_stored_default_is_dropped_on_read() -> None:
-    """The read-path twin of the save gate — defense in depth, tested directly.
-
-    ``_refuse_sensitive_defaults`` stops a FLOORED default being *written*, but
-    reclassification can raise a stored parameter's class after the fact, so this
-    is the half that holds when the write gate was correct at the time and the
-    class moved afterwards. Both must know FLOORED is unsafe to publish; a fix
-    that changed only the write gate would leave already-stored defaults being
-    republished unmasked by every catalog listing.
-
-    Called directly rather than through a saved report, because the state it
-    guards — a stored FLOORED default — is exactly the state the write gate now
-    refuses to create. Driving it end-to-end would require corrupting the store.
-    """
+def test_a_sensitive_stored_default_is_dropped_on_read() -> None:
+    """The read-path twin of the save gate: a class can rise after the save."""
     (classed,) = _classed_params(
         (_param("memo", str, default="north branch", required=False),),
-        {"memo": DataClass.FLOORED},
+        {"memo": DataClass.DESCRIPTION},
     )
 
     assert classed.default is None
     assert classed.required is True
-    assert classed.data_class is DataClass.FLOORED
+    assert classed.data_class is DataClass.DESCRIPTION
 
 
 def test_a_genuinely_low_stored_default_survives_the_read_path() -> None:
-    """The control: dropping FLOORED must not drop every default.
+    """The control: dropping a sensitive default must not drop every default.
 
     ``AGGREGATE`` is LOW *and* passthrough, so it stays exactly as stored.
     Without this, a read path that dropped every default would satisfy the test

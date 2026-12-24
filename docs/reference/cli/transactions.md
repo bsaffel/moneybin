@@ -33,7 +33,7 @@ Usage: `moneybin transactions review [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--type` | text |  | all \| matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links |
+| `--type` | text |  | all \| matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links \| account-names |
 | `--status` | flag |  | Show queue counts (the default) |
 | `--interactive` | flag |  | Review pending items with explicit decisions, skip, or quit |
 | `--confirm` | text, repeatable |  | Confirm exactly one item by ID; repeats are invalid |
@@ -62,7 +62,7 @@ Usage: `moneybin transactions create [OPTIONS] {amount} {description}`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--account` | text |  | Required. Account ID |
+| `--account` | text |  | Required. Account name, handle or id |
 | `--date` | text |  | Transaction date YYYY-MM-DD (defaults to today) |
 | `--category` | text |  | Category name |
 | `--subcategory` | text |  | Subcategory |
@@ -107,7 +107,7 @@ Usage: `moneybin transactions list [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--account` | text, repeatable |  | Account ID or display name (repeatable). |
+| `--account` | text, repeatable |  | Account name, handle or id (repeatable). |
 | `--from` | text |  | Start date ISO 8601, inclusive. |
 | `--to` | text |  | End date ISO 8601, inclusive. |
 | `--category` | text, repeatable |  | Category filter (repeatable). |
@@ -165,7 +165,7 @@ Usage: `moneybin transactions categorize export-uncategorized [OPTIONS]`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--output, -o` | path |  | Write JSON to this file path instead of stdout. |
-| `--account-filter` | text, repeatable |  | Restrict to transactions in these account IDs (repeatable). |
+| `--account` | text, repeatable |  | Account name, handle or id (repeatable). |
 | `--limit` | int (≥ 1) |  | Maximum transactions to export (defaults to configured assist_default_batch_size). |
 
 ## moneybin transactions categorize commit-from-file
@@ -230,7 +230,7 @@ Usage: `moneybin transactions categorize pending [OPTIONS]`
 | `--limit` | int | `50` | Maximum rows (default 50, max 1000). |
 | `--sort` | text | `date` | Sort order: 'date' (most recent first) or 'impact' (ABS(amount)*age_days). |
 | `--min-amount` | text | `0` | Filter to ABS(amount) >= this value. |
-| `--account` | text |  | Filter to an account: accepts account_id or display_name (ambiguous matches error). |
+| `--account` | text |  | Filter to one account: name, handle or id. |
 | `--pending-only` | flag |  | Only current pending review attempts; filter before --limit |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
@@ -331,7 +331,7 @@ ID is included.
 
 ```console
 moneybin transactions categorize assist --limit 50 --output json | jq '.data[0]'
-moneybin transactions categorize assist --account-filter acct_a,acct_b --output json
+moneybin transactions categorize assist --account joint-checking --output json
 ```
 
 Pipe the JSON output into an LLM workflow; commit decisions back via
@@ -344,7 +344,7 @@ Usage: `moneybin transactions categorize assist [OPTIONS]`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--limit` | int | `100` | Maximum number of records to return (default 100). |
-| `--account-filter` | text |  | Comma-separated account IDs to restrict to. |
+| `--account` | text, repeatable |  | Account name, handle or id (repeatable). |
 | `--date-range` | text |  | Date range as START,END (ISO dates, inclusive). |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
@@ -429,7 +429,7 @@ Usage: `moneybin transactions categorize rules create [OPTIONS] [name]`
 | `--priority` | int |  | Lower runs first (default: 100) |
 | `--min-amount` | float |  |  |
 | `--max-amount` | float |  |  |
-| `--account-id` | text |  | Restrict to one account |
+| `--account` | text |  | Restrict to one account: name, handle or id |
 | `--from-file` | path |  | JSON file with a list of rule dicts |
 | `--reapply` | flag |  | Apply newly-created rules to uncategorized rows after insert |
 | `--allow-broad` | flag |  | Allow a 'contains' rule whose pattern is too short to discriminate (e.g. 'TO', which matches STORE/AUTO/TOTAL). Without this flag such rules are refused, not created. |

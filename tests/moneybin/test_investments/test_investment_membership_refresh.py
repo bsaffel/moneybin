@@ -1,9 +1,12 @@
 """Every full transform proves membership before executing Golden models."""
 
+import shutil
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from moneybin import database
 from moneybin.database import Database
 from moneybin.orchestration.refresh import refresh
 from moneybin.repositories.investment_event_members_repo import (
@@ -234,3 +237,23 @@ def test_bootstrap_discovers_a_new_comparison_dependency_from_fresh_configuratio
         "SELECT 1 FROM information_schema.tables WHERE table_schema = 'core' AND table_name = 'fct_investment_transactions'"
     ).fetchall()
     assert InvestmentEventMembersRepo(db).history() == []
+
+
+def test_refresh_survives_an_upgrade_that_changes_a_comparison_input(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bootstrap must not point unselected views at tables it never built."""
+    older = tmp_path / "sqlmesh"
+    shutil.copytree(database.SQLMESH_ROOT, older)
+    model = older / "models/prep/int_manual__investment_identity.sql"
+    sql = model.read_text()
+    assert "SHA256(" in sql
+    model.write_text(sql.replace("SHA256(", "SHA256('older' || ", 1))
+    with monkeypatch.context() as before:
+        before.setattr(database, "SQLMESH_ROOT", older)
+        assert refresh(db, steps=["transform"]).applied
+
+    assert refresh(db, steps=["transform"]).applied
+    assert db.execute(
+        "SELECT COUNT(*) FROM core.fct_investment_transactions"
+    ).fetchone()

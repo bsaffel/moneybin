@@ -197,7 +197,8 @@ class BalanceService:
         except BaseException:
             self._db.rollback()
             raise
-        logger.info(f"Asserted balance for account {account_id} on {assertion_date}")
+        # No account id: it can be a typed or legacy bank account number.
+        logger.info(f"Asserted balance on {assertion_date}")
         self._restate()
         return BalanceAssertionPayload(
             assertion=self._load_assertion(account_id, assertion_date)
@@ -213,11 +214,8 @@ class BalanceService:
     ) -> bool:
         """Delete the assertion for (account_id, assertion_date).
 
-        Deliberately does NOT validate ``account_id`` against ``dim_accounts``
-        (unlike ``assert_balance``): delete is idempotent best-effort, so an
-        unknown ``account_id`` is a silent no-op, just like a known account with
-        no assertion on that date. This forgiving-delete contract is locked by
-        ``test_e2e_mutating.py::...test_balance_delete_nonexistent_is_noop``.
+        A date with no assertion is a silent no-op. ``account_id`` is not checked
+        against ``dim_accounts`` here: callers resolve what the user typed first.
 
         When ``verify`` is supplied, it receives the live assertion after the
         transaction begins and immediately before the repository delete. A
@@ -244,15 +242,10 @@ class BalanceService:
             raise
 
         if deleted is None:
-            logger.info(
-                f"No balance assertion to delete for account {account_id} "
-                f"on {assertion_date}"
-            )
+            logger.info(f"No balance assertion to delete on {assertion_date}")
             return False
         else:
-            logger.info(
-                f"Deleted balance assertion for account {account_id} on {assertion_date}"
-            )
+            logger.info(f"Deleted balance assertion on {assertion_date}")
             self._restate()
             return True
 

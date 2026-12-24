@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 def transactions_create(
     amount: str = typer.Argument(..., help="Signed decimal amount (negative=expense)"),
     description: str = typer.Argument(..., help="Transaction description"),
-    account: str = typer.Option(..., "--account", help="Account ID"),
+    account: str = typer.Option(..., "--account", help="Account name, handle or id"),
     date: str | None = typer.Option(
         None, "--date", help="Transaction date YYYY-MM-DD (defaults to today)"
     ),
@@ -94,7 +94,7 @@ def transactions_create(
             )
 
     entry: dict[str, object] = {
-        "account_id": account,
+        "account": account,
         "amount": amount_dec,
         "transaction_date": parsed_date,
         "description": description,

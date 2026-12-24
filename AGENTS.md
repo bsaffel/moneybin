@@ -92,7 +92,7 @@ the design system".
 
 ## Code Standards
 
-- **Logging**: `logger = logging.getLogger(__name__)`. Always f-strings — never `%s`/`%d` lazy formatting (bypasses `SanitizedLogFormatter`).
+- **Logging**: `logger = logging.getLogger(__name__)`. Always f-strings — never `%s`/`%d` lazy formatting. Nothing filters a log line after it is written, so keep PII out of the statement itself.
 - **Inline SQL**: Triple-quoted strings (`"""..."""`).
 - **Suppression comments**: Always include a reason: `# noqa: S608  # test input, not executing SQL`.
 - **Acronyms**: ALL CAPS in class names: `OFXExtractor`, `CSVReader`, `PDFExtractor`.
@@ -112,7 +112,7 @@ the design system".
 
 Full schema reference (including `meta`, `seeds`, `synthetic`, prefix conventions, layer rules, and consumer access patterns): [`architecture-shared-primitives.md`](docs/specs/architecture-shared-primitives.md).
 
-1. **One canonical table per entity** — `dim_accounts`, `fct_transactions`, etc. Consumers read from `core` and `reports` for analysis; the agent-safe SQL surface (`sql_query`, `moneybin sql query`) also reads `raw` and `prep` for inspection, masked by value shape rather than by column declaration.
+1. **One canonical table per entity** — `dim_accounts`, `fct_transactions`, etc. Consumers read from `core` and `reports` for analysis; the agent-safe SQL surface (`sql_query`, `moneybin sql query`) also reads `raw` and `prep` for inspection, where only the columns declared Critical are masked.
 2. **Multi-source union** — Core models `UNION ALL` from every staging source with `source_type` column.
 3. **Dedup in core** — `ROW_NUMBER()` windows for duplicates; mapping tables for cross-source dedup.
 4. **Accounting sign convention** — negative = expense, positive = income. `DECIMAL(18,2)` for amounts, `DATE` for dates.
@@ -166,7 +166,7 @@ Security-critical parameters (crypto cost factors, key lengths, salt sizes) defi
 
 - **Encryption at rest**: AES-256-GCM on all DuckDB databases. See [`privacy-data-protection.md`](docs/specs/privacy-data-protection.md).
 - **No PII or financial data in logs.** The permitted list is `privacy-data-protection.md` §"What CAN appear" — record counts, entity ids, masked identifiers, category labels and institution names, status codes and operation names, and file paths (never file contents). Nothing outside it. One exception: a masked account label (`****1234`) in a refusal message — and masking does not make every key safe. The bound and its closed three-surface list live in `.claude/rules/identifiers.md` → "Account identifiers".
-- **Public text is stricter than logs.** Branch names, PR and issue titles and bodies, review comments, and commit messages pass through no sanitizer and are effectively permanent. The log list above does *not* transfer: it permits institution names and masked identifiers, which are exactly what must never identify a real holding in public. See `.claude/rules/branching.md` → "Branch names, PR and issue text, and comments are a public surface".
+- **Public text is stricter than logs.** Branch names, PR and issue titles and bodies, review comments, and commit messages are effectively permanent. The log list above does *not* transfer: it permits institution names and masked identifiers, which are exactly what must never identify a real holding in public. See `.claude/rules/branching.md` → "Branch names, PR and issue text, and comments are a public surface".
 - **Parameterized SQL** with `?` placeholders. See `.claude/rules/security.md` for full standards.
 
 ## Rules Index

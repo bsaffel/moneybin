@@ -112,6 +112,7 @@ class ReviewStatusPayload:
     security_links_pending: Annotated[int, DataClass.AGGREGATE]
     total: Annotated[int, DataClass.AGGREGATE]
     investment_matches_pending: Annotated[int, DataClass.AGGREGATE] = 0
+    account_names_pending: Annotated[int, DataClass.AGGREGATE] = 0
 
 
 # ---------------------------------------------------------------------------
@@ -297,9 +298,9 @@ class MatchPendingRow:
     # null.
     confidence_score: Annotated[float | None, DataClass.AGGREGATE]
     source_type_a: Annotated[str, DataClass.TXN_TYPE]
-    source_transaction_id_a: Annotated[str, DataClass.RECORD_ID]
+    source_transaction_id_a: Annotated[str, DataClass.ACCOUNT_IDENTIFIER]
     source_type_b: Annotated[str, DataClass.TXN_TYPE]
-    source_transaction_id_b: Annotated[str, DataClass.RECORD_ID]
+    source_transaction_id_b: Annotated[str, DataClass.ACCOUNT_IDENTIFIER]
     match_status: Annotated[str, DataClass.TXN_TYPE]
     component_key: Annotated[str, DataClass.RECORD_ID]
 

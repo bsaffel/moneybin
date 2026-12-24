@@ -41,14 +41,8 @@ def test_ofx_and_pdf_share_normalized_full_number_scope() -> None:
     assert ofx.account_number == pdf.scoped_full_number == "021000021:AB1234"
 
 
-def test_ofx_source_accounts_never_marks_account_name_as_user_set() -> None:
-    """OFX has no account-name element, so this must always read False.
-
-    Direct-wiring proof for the `ofx_source_accounts` call site: resolver-level
-    tests (`test_account_resolver.py`) cover what the gate does with the flag,
-    not that this function actually sets it. A regression that silently flipped
-    the literal back to `True` would pass every one of those.
-    """
+def test_ofx_source_accounts_states_no_label() -> None:
+    """OFX has no account-name element, so the first name has to be suggested."""
     account = SimpleNamespace(
         account_id="ab-12 34",
         routing_number="021000021",
@@ -57,7 +51,7 @@ def test_ofx_source_accounts_never_marks_account_name_as_user_set() -> None:
         institution=SimpleNamespace(fid="", organization=""),
     )
     [ofx] = ofx_source_accounts(SimpleNamespace(accounts=[account]), "bank")
-    assert ofx.account_name_is_user_set is False
+    assert ofx.source_label is None
 
 
 class TestImportOFXBatchLifecycle:
@@ -80,10 +74,11 @@ class TestImportOFXBatchLifecycle:
         assert len(ofx_imports) >= 1
         latest = ofx_imports[0]
         assert latest["status"] in ("complete", "partial")
-        # rows_imported sums all three OFX tables (accounts, transactions,
-        # balances) so balance-only statements still report > 0.
-        expected_total = result.accounts + result.transactions + result.balances
-        assert latest["rows_imported"] == expected_total
+        # rows_imported counts transactions only, matching the result.
+        assert latest["rows_imported"] == result.transactions
+        assert result.outcome == "imported"
+        assert result.row_kind == "transactions"
+        assert result.row_count == result.transactions
 
     def test_shared_fitid_rows_all_survive_import(self, db: Database) -> None:
         """F1 regression: two distinct transactions sharing a FITID both land.
@@ -285,18 +280,19 @@ class TestImportOFXMidLoadFailure:
         assert accounts_after_failure is not None
         assert accounts_after_failure[0] > 0
 
-        # The failed batch must report what it actually wrote (accounts
-        # survived the failure), never a hardcoded zero that discards real
-        # partial progress. get_import_history() doesn't project rows_total,
-        # so read app.import_log directly for both.
+        # The failed batch must report what it actually wrote: rows_total keeps
+        # the surviving accounts, rows_imported counts transactions only (none
+        # landed), and the outcome says the import needs help. get_import_history()
+        # doesn't project rows_total, so read app.import_log directly.
         failed = db.execute(
-            "SELECT rows_total, rows_imported FROM app.import_log "
+            "SELECT rows_total, rows_imported, outcome FROM app.import_log "
             "WHERE source_type = 'ofx' AND status = 'failed'"
         ).fetchall()
         assert len(failed) == 1
-        rows_total, rows_imported = failed[0]
-        assert rows_imported > 0
-        assert rows_imported == rows_total
+        rows_total, rows_imported, outcome = failed[0]
+        assert rows_total > 0
+        assert rows_imported == 0
+        assert outcome == "needs_help"
 
 
 class TestImportOFXRevertPreservesSameInstitutionSibling:

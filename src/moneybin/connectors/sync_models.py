@@ -687,7 +687,7 @@ class SyncHistoryAccountView(BaseModel):
     """Coverage for an accepted local account, or an explicitly unresolved scope."""
 
     account_id: str | None
-    display_name: str
+    account_name: str
     acknowledged_intervals: list[UTCWindow]
     history_target: date | None
 
@@ -705,7 +705,7 @@ class SyncScopeView(BaseModel):
     """A retrieval scope using local account identity, never provider-native text."""
 
     account_id: str | None
-    display_name: str
+    account_name: str
     scope_kind: Literal["account", "connection", "general"]
     status: str
     error_code: str | None

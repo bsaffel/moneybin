@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import typer
 
@@ -22,6 +22,7 @@ from moneybin.cli.output import (
     no_pager_option,
     output_option,
     quiet_option,
+    wide_option,
 )
 from moneybin.cli.render import build_rows, build_summary, compose_human_result
 from moneybin.cli.utils import (
@@ -45,6 +46,8 @@ from moneybin.services.account_links_service import (
     AccountLinksService,
 )
 from moneybin.services.account_resolution_types import UNNAMED_ACCOUNT_LABEL
+from moneybin.services.account_resolver import fetch_account_name
+from moneybin.services.account_service import AccountService
 from moneybin.services.identity_confirmation import identity_confirm_message
 from moneybin.services.ledger_overlap import LedgerOverlap
 
@@ -66,14 +69,15 @@ logger = logging.getLogger(__name__)
 def links_pending(
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,  # the queue itself is always shown
+    wide: bool = wide_option,
     no_pager: bool = no_pager_option,
 ) -> None:
     """List pending account-link decisions, grouped by provisional account.
 
     Shows provisional accounts with candidate merge proposals. Each group
     leads with the account's name and lists, per candidate, its name, match
-    signal, ledger overlap, and the ids to act on. Use `accounts links set` to
-    decide each group.
+    signal, ledger overlap, and the decision to act on. Use `accounts links set`
+    to decide each group. ``--wide`` adds the account ids.
     """
     from moneybin.cli.progress import operation_progress
     from moneybin.progress import ProgressEvent
@@ -111,8 +115,10 @@ def links_pending(
         parts.extend([
             build_summary([
                 (
-                    f"Provisional Account [{group.provisional_account_id}]",
-                    group.provisional_display_name or UNNAMED_ACCOUNT_LABEL,
+                    f"Provisional Account [{group.provisional_account_id}]"
+                    if wide
+                    else "Provisional account",
+                    group.provisional_account_name or UNNAMED_ACCOUNT_LABEL,
                 ),
                 ("Transactions affected", f"{group.transactions:,} transactions move"),
                 ("Candidates", str(len(group.candidates))),
@@ -129,15 +135,15 @@ def links_pending(
                     "signal",
                     "ledger overlap",
                     "decision id",
-                    "candidate id",
+                    *(["candidate id"] if wide else []),
                 ],
                 [
                     (
-                        c.candidate_display_name or "-",
+                        c.candidate_account_name or "-",
                         c.signal,
                         overlap_cell(c.overlap),
                         c.decision_id[:12],
-                        c.candidate_account_id[:12],
+                        *([c.candidate_account_id] if wide else []),
                     )
                     for c in group.candidates
                 ],
@@ -147,7 +153,7 @@ def links_pending(
     disclosures = (
         [
             "Next: decide with moneybin accounts links set <decision-id> "
-            "--into <candidate-account-id>."
+            "--into <candidate>."
         ]
         if groups
         else [
@@ -187,12 +193,17 @@ def links_set(
     into: str | None = typer.Option(
         None,
         "--into",
-        help="Merge: the candidate account_id to adopt (from the pending group)",
+        help="Merge: the candidate account to adopt, by name, handle or id",
     ),
     standalone: bool = typer.Option(
         False,
         "--standalone",
         help="Standalone-reject: keep the provisional account as its own canonical entity",
+    ),
+    keep_name: Literal["survivor", "absorbed"] = typer.Option(
+        "survivor",
+        "--keep-name",
+        help="Whose name the merged account goes by (--into only)",
     ),
     yes: bool = typer.Option(
         False,
@@ -205,16 +216,17 @@ def links_set(
     """Accept (merge) or standalone-reject a pending account-link decision.
 
     Pass exactly one of:
-      --into <candidate_account_id>   merge the provisional into the candidate
-      --standalone                    reject all candidates; provisional stays standalone
+      --into <candidate>   merge the provisional into the candidate
+      --standalone         reject all candidates; provisional stays standalone
 
     A merge shows what it moves and asks before committing; pass --yes to answer
-    it in advance. Rejecting is never gated — the provisional account stays where
+    it in advance. The merged account keeps the candidate's name; --keep-name absorbed
+    keeps the provisional account's instead. Rejecting is never gated — the provisional account stays where
     it is.
 
     Examples:
-      moneybin accounts links set dec001 --into ACC002
-      moneybin accounts links set dec001 --into ACC002 --yes
+      moneybin accounts links set dec001 --into joint-checking
+      moneybin accounts links set dec001 --into joint-checking --yes
       moneybin accounts links set dec001 --standalone
     """
     if into is not None and standalone:
@@ -224,29 +236,37 @@ def links_set(
         raise typer.Exit(2)
     if into is None and not standalone:
         logger.error(
-            format_cli_failure("Specify either --into <account_id> or --standalone")
+            format_cli_failure("Specify either --into <account> or --standalone")
         )
         raise typer.Exit(2)
 
-    target_account_id: str | None = into if not standalone else None
+    target_account_id: str | None = None
+    target_name = ""
 
     rematch: RefreshResult | None = None
     with handle_cli_errors():
+        if into is not None:
+            with get_database(read_only=True) as db:
+                target_account_id = AccountService(db).resolve_account(into)
+                target_name = (
+                    fetch_account_name(db, target_account_id) or UNNAMED_ACCOUNT_LABEL
+                )
         approved: _ApprovedMerge | None = None
         if target_account_id is not None and not yes:
-            approved = confirm_merge(decision_id, target_account_id)
+            approved = confirm_merge(
+                decision_id, target_account_id, keep_name=keep_name
+            )
         with get_database(read_only=False) as db:
             rematch = AccountLinksService(db, actor="cli").set(
                 decision_id,
                 target_account_id=target_account_id,
                 decided_by="user",
+                keep_name=keep_name,
                 verify_accept=merge_drift_check(db, decision_id, approved),
             )
 
     action = (
-        f"merged into {target_account_id}"
-        if target_account_id
-        else "standalone (rejected)"
+        f"merged into {target_name}" if target_account_id else "standalone (rejected)"
     )
     rematch_notes = report_rematch(rematch)
     emit_human_result(
@@ -486,10 +506,13 @@ class _ApprovedMerge:
     settings_moved: tuple[str, ...] = ()
     settings_kept: tuple[str, ...] = ()
     settings_revision: tuple[tuple[str, str | None], ...] = ()
+    names: tuple[str | None, str | None] = (None, None)
 
 
 def _merge_preview(
-    decision_id: str, target_account_id: str
+    decision_id: str,
+    target_account_id: str,
+    keep_name: Literal["survivor", "absorbed"],
 ) -> tuple[_ApprovedMerge, str] | None:
     """Resolve both radii and the prompt text read-only, the way MCP previews it.
 
@@ -507,6 +530,7 @@ def _merge_preview(
         facts = service.merge_facts(
             absorbed_account_id=impact.provisional_account_id,
             survivor_account_id=target_account_id,
+            keep_name=keep_name,
         )
     approved = _ApprovedMerge(
         sentence=plan.blast_radius,
@@ -518,6 +542,7 @@ def _merge_preview(
         settings_moved=impact.settings_moved,
         settings_kept=impact.settings_kept,
         settings_revision=impact.settings_revision,
+        names=impact.names,
     )
     return approved, identity_confirm_message(
         plan.blast_radius, surface="cli", merges=[facts], kinds=["account_link"]
@@ -560,6 +585,7 @@ def merge_drift_check(
             or impact.settings_moved != approved.settings_moved
             or impact.settings_kept != approved.settings_kept
             or impact.settings_revision != approved.settings_revision
+            or impact.names != approved.names
         ):
             raise UserError(
                 "This merge changed while the confirmation was open, so nothing "
@@ -612,7 +638,12 @@ def _preflight_reason(exc: UserError) -> UserError:
     )
 
 
-def confirm_merge(decision_id: str, target_account_id: str) -> _ApprovedMerge | None:
+def confirm_merge(
+    decision_id: str,
+    target_account_id: str,
+    *,
+    keep_name: Literal["survivor", "absorbed"] = "survivor",
+) -> _ApprovedMerge | None:
     """Show what the merge moves, require a yes, and return what was approved.
 
     Renders the same sentence the MCP elicitation shows, from the same preflight,
@@ -631,7 +662,7 @@ def confirm_merge(decision_id: str, target_account_id: str) -> _ApprovedMerge | 
             err=True,
         )
         raise typer.Exit(1)
-    preview = _merge_preview(decision_id, target_account_id)
+    preview = _merge_preview(decision_id, target_account_id, keep_name)
     if preview is None:
         return None
     approved, message = preview
@@ -677,8 +708,8 @@ def links_history(
         the two cannot render as two spellings in one table.
         """
         return (
-            f"{d.provisional_display_name or UNNAMED_ACCOUNT_LABEL} → "
-            f"{d.candidate_display_name or UNNAMED_ACCOUNT_LABEL}"
+            f"{d.provisional_account_name or UNNAMED_ACCOUNT_LABEL} → "
+            f"{d.candidate_account_name or UNNAMED_ACCOUNT_LABEL}"
         )
 
     # `merged` holds two resolved names and the arrow between them, which
@@ -714,30 +745,32 @@ def links_history(
 
 @app.command("run")
 def links_run(
-    account_id: str | None = typer.Argument(
-        None, help="Account absorbed on accept (requires CANDIDATE_ACCOUNT_ID)"
+    account: str | None = typer.Argument(
+        None,
+        help="Account absorbed on accept: name, handle or id "
+        "(requires CANDIDATE_ACCOUNT)",
     ),
-    candidate_account_id: str | None = typer.Argument(
-        None, help="Account kept on accept (requires ACCOUNT_ID)"
+    candidate_account: str | None = typer.Argument(
+        None, help="Account kept on accept (requires ACCOUNT)"
     ),
     output: OutputFormat = output_option,
 ) -> None:
-    """Propose account merges: sweep for duplicates, or link two accounts by id.
+    """Propose account merges: sweep for duplicates, or link two named accounts.
 
     With no arguments, finds weak-signal candidate pairs for every account in
     core.dim_accounts that has no pending proposal yet. Run this after importing
     accounts from multiple sources to surface cross-source twins.
 
-    With two account ids, proposes exactly that pair — the escape hatch for a
+    With two accounts, proposes exactly that pair — the escape hatch for a
     duplicate no signal reaches, where nothing matches but you know it is one
-    account. Order is direction: the first id is absorbed and the second kept,
+    account. Order is direction: the first is absorbed and the second kept,
     whenever both are absorbable. Neither form merges: both write proposals for
     `accounts links set`.
     """
-    if (account_id is None) != (candidate_account_id is None):
+    if (account is None) != (candidate_account is None):
         logger.error(
             format_cli_failure(
-                "Naming one account is ambiguous. Pass both ids to propose that "
+                "Naming one account is ambiguous. Pass both accounts to propose that "
                 "pair, or neither to sweep every account for duplicates."
             )
         )
@@ -747,10 +780,14 @@ def links_run(
     with handle_cli_errors():
         with get_database(read_only=False) as db:
             svc = AccountLinksService(db, actor="cli")
-            if account_id is None or candidate_account_id is None:
+            if account is None or candidate_account is None:
                 new_proposals = svc.run()
             else:
-                decision_id = svc.propose_pair(account_id, candidate_account_id)
+                accounts = AccountService(db)
+                decision_id = svc.propose_pair(
+                    accounts.resolve_account(account),
+                    accounts.resolve_account(candidate_account),
+                )
                 new_proposals = 1
 
     payload = AccountLinksRunPayload(

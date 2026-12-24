@@ -73,7 +73,8 @@ def record_model_execution(
 CORE_DIM_ACCOUNTS_DDL = """\
 CREATE TABLE IF NOT EXISTS core.dim_accounts (
     account_id VARCHAR PRIMARY KEY,
-    display_name VARCHAR,
+    account_name VARCHAR,
+    handle VARCHAR,
     official_name VARCHAR,
     account_type VARCHAR,
     account_type_override VARCHAR,
@@ -90,7 +91,6 @@ CREATE TABLE IF NOT EXISTS core.dim_accounts (
     investment_source_type VARCHAR,
     currency_code VARCHAR,
     credit_limit DECIMAL(18, 2),
-    display_name_is_user_set BOOLEAN,
     archived BOOLEAN DEFAULT FALSE,
     include_in_net_worth BOOLEAN DEFAULT TRUE,
     archived_at DATE,
@@ -718,6 +718,42 @@ CORE_COLUMN_COMMENTS: dict[str, dict[str, str]] = {
         "institution_name": "Display name of the issuing institution",
     },
 }
+
+
+def name_account(db: Database, account_id: str, name: str) -> None:
+    """Store an account's current name, numbered when another account has it."""
+    from moneybin.extractors.account_identity import FirstName
+    from moneybin.repositories.account_names_repo import AccountNamesRepo
+
+    AccountNamesRepo(db).assign_first(
+        account_id, FirstName(name, "source_label", ask=False), actor="test"
+    )
+
+
+def link_dim_accounts(
+    db: Database | duckdb.DuckDBPyConnection, *account_ids: str
+) -> None:
+    """Link seeded ``dim_accounts`` rows, as the import that made them would.
+
+    Links those in ``account_ids``, or every unlinked one when none is given.
+
+    An id is an account only through an accepted link, so a dim row alone is not
+    one a test can select.
+    """
+    db.execute(
+        """
+        INSERT INTO app.account_links
+            (link_id, account_id, ref_kind, ref_value, source_type, source_origin,
+             status, decided_by, decided_at)
+        SELECT 'seed_' || account_id, account_id, 'source_native', account_id,
+               'seed', 'seed', 'accepted', 'auto', CURRENT_TIMESTAMP
+        FROM core.dim_accounts AS d
+        WHERE NOT EXISTS (
+            SELECT 1 FROM app.account_links AS l WHERE l.account_id = d.account_id
+        ) AND (len($ids) = 0 OR list_contains($ids, d.account_id))
+        """,
+        {"ids": list(account_ids)},
+    )
 
 
 def seed_categories_view(db: Database) -> None:

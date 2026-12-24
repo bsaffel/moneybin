@@ -495,3 +495,4 @@ def test_missing_start_anchor_still_warns(caplog: pytest.LogCaptureFixture) -> N
         _carve_region("some text\n", anchors)
 
     assert [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert "NO_SUCH_HEADER" not in caplog.text  # an anchor is statement text

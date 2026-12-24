@@ -288,9 +288,9 @@ class TestMatchesRun:
             "the matcher error reached the terminal as an unhandled traceback"
         )
         assert result.exit_code == 1
-        errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
-        assert any(m.startswith(("×", "X")) for m in errors), errors
-        assert not any("Binder Error" in m for m in errors), errors
+        lines = result.stderr.splitlines()
+        assert any(line.startswith(("×", "X")) for line in lines), lines
+        assert "Binder Error" not in result.output + caplog.text
 
 
 class TestMatchesBackfill:
@@ -414,9 +414,9 @@ class TestMatchesBackfill:
             "the matcher error reached the terminal as an unhandled traceback"
         )
         assert result.exit_code == 1
-        errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
-        assert any(m.startswith(("×", "X")) for m in errors), errors
-        assert not any("Binder Error" in m for m in errors), errors
+        lines = result.stderr.splitlines()
+        assert any(line.startswith(("×", "X")) for line in lines), lines
+        assert "Binder Error" not in result.output + caplog.text
 
 
 class TestMatchesHistory:
@@ -710,7 +710,12 @@ class TestMatchesPending:
         # point of routing it through the envelope.
         assert data["summary"]["total_count"] == 3
         assert data["summary"]["has_more"] is True
-        assert captured["classes_returned"] == ["aggregate", "record_id", "txn_type"]
+        assert captured["classes_returned"] == [
+            "account_identifier",
+            "aggregate",
+            "record_id",
+            "txn_type",
+        ]
 
     @patch("moneybin.cli.commands.transactions.matches.get_database")
     @patch("moneybin.services.matching_service.MatchingService.get_log")

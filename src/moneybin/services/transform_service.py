@@ -323,7 +323,10 @@ class TransformService:
         self._db = db
 
     def bootstrap_investment_inputs(self) -> None:
-        """Build only fresh comparison/opening inputs and their ancestors."""
+        """Build fresh comparison/opening inputs and their ancestors.
+
+        After an upgrade that changed one of them, everything is built once.
+        """
         from sqlglot import exp
 
         from moneybin import error_codes
@@ -363,6 +366,15 @@ class TransformService:
                 )
             full_models = [name for name in selected if ctx.models[name].kind.is_full]
             plan = ctx.plan(select_models=selected, no_prompts=True)
+            # A changed input also gives its unselected descendants new versions.
+            # SQLMesh points their views at tables this selection never builds,
+            # and the environment stays unfinalized, so every retry fails too.
+            changes = plan.context_diff
+            if changes.is_unfinalized_environment or any(
+                current.is_model and name not in selected
+                for name, (current, _) in changes.modified_snapshots.items()
+            ):
+                plan = ctx.plan(no_prompts=True)
             backfilled = _plan_backfills_full_models(
                 cast(_InitialPlan, plan), full_models
             )
@@ -434,12 +446,26 @@ class TransformService:
                 investment_match=investment_match,
             )
         result = self._apply_sqlmesh()
+        if result.applied:
+            self._name_accounts(actor)
         return ApplyResult(
             applied=result.applied,
             duration_seconds=result.duration_seconds,
             error=result.error,
             investment_match=investment_match,
         )
+
+    def _name_accounts(self, actor: str) -> None:
+        """Name accounts that still have none; a failure waits for the next apply."""
+        from moneybin.services.account_naming_service import name_unnamed_accounts
+
+        try:
+            name_unnamed_accounts(self._db, actor=actor)
+        except Exception as e:  # the transforms are already committed
+            logger.warning(
+                f"Could not name new accounts: {type(e).__name__} at "
+                f"{exception_origin(e.__cause__ or e)}"
+            )
 
     def _apply_sqlmesh(self) -> ApplyResult:
         """Apply pending SQLMesh changes.
@@ -565,8 +591,7 @@ class TransformService:
                 )
             except Exception as exc:  # telemetry must not undo a committed apply
                 # Type, not message: a metrics-client failure can name the
-                # profile path, and SanitizedLogFormatter masks known PII
-                # patterns, not arbitrary paths.
+                # profile path.
                 logger.warning(
                     f"Could not record the transform duration: {type(exc).__name__}"
                 )

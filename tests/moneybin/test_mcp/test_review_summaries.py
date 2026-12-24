@@ -22,7 +22,7 @@ from moneybin.mcp.tools.reviews import (
 )
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.services.account_links_service import AccountLinksService
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, name_account
 
 _PROV = "prov1_acct000"
 _CAND = "cand_a_acct00"
@@ -35,10 +35,11 @@ def reviewed(db: Database) -> AccountLinksService:
     create_core_tables(db)
     for account_id, name in ((_PROV, "Provisional One"), (_CAND, "Candidate Alpha")):
         db.execute(
-            "INSERT INTO core.dim_accounts (account_id, display_name, source_type) "
+            "INSERT INTO core.dim_accounts (account_id, account_name, source_type) "
             "VALUES (?, ?, ?)",
             [account_id, name, "csv"],
         )
+        name_account(db, account_id, name)
     AccountLinkDecisionsRepo(db).insert(
         decision_id=_DEC,
         provisional_account_id=_PROV,
@@ -57,7 +58,7 @@ def unnamed_provisional(db: Database) -> AccountLinksService:
     """Same decision, but nothing in core names the provisional account."""
     create_core_tables(db)
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, source_type) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, source_type) "
         "VALUES (?, ?, ?)",
         [_CAND, "Candidate Alpha", "csv"],
     )
@@ -95,7 +96,7 @@ def test_a_pending_summary_carries_the_name_and_the_id(
 ) -> None:
     """The id is what the agent acts on; the name is what it chooses by.
 
-    The summary carried one or the other — ``display_name or account_id`` — so a
+    The summary carried one or the other — ``account_name or account_id`` — so a
     named account was unactionable from the summary and an unnamed one was
     unreadable. Both are needed, and neither is expensive.
     """

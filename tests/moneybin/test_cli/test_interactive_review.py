@@ -1,6 +1,7 @@
 """Bounded review sessions never apply an implicit decision."""
 
 import re
+from collections.abc import Generator
 from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
@@ -11,6 +12,16 @@ from moneybin.cli.main import app
 from moneybin.cli.utils import get_terminal_policy
 
 runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def no_unavailable_matches() -> Generator[None, None, None]:
+    """Most sessions here stub the queue and have no database to count from."""
+    with patch(
+        "moneybin.cli.commands.interactive_review._count_unavailable_matches",
+        return_value=0,
+    ):
+        yield
 
 
 @pytest.mark.parametrize("command", [["review"], ["transactions", "review"]])
@@ -85,7 +96,14 @@ def test_interactive_skip_counts_toward_limit() -> None:
 
 @pytest.mark.parametrize(
     "queue",
-    ["matches", "categorize", "account-links", "merchant-links", "security-links"],
+    [
+        "matches",
+        "categorize",
+        "account-links",
+        "merchant-links",
+        "security-links",
+        "account-names",
+    ],
 )
 def test_review_revalidates_before_deciding(queue: str) -> None:
     from moneybin.cli.commands.interactive_review import ReviewItem, run_review
@@ -477,7 +495,7 @@ def test_identity_loader_keeps_siblings_in_one_bounded_item(
         candidate.decision_id = f"decision-{suffix}"
         candidate.overlap = MagicMock(measurable=False)
         candidate.candidate_account_id = f"account-{suffix}"
-        candidate.candidate_display_name = f"Account {suffix}"
+        candidate.candidate_account_name = f"Account {suffix}"
         candidate.candidate_merchant_id = f"merchant-{suffix}"
         candidate.candidate_canonical_name = f"Merchant {suffix}"
         candidate.candidate_security_id = f"security-{suffix}"
@@ -486,7 +504,7 @@ def test_identity_loader_keeps_siblings_in_one_bounded_item(
     group = MagicMock(
         candidates=tuple(candidates),
         provisional_account_id="provisional",
-        provisional_display_name="Provisional",
+        provisional_account_name="Provisional",
         transactions=2,
         ref_value="provider-ref",
         ref_kind="plaid_security_id",
@@ -590,7 +608,7 @@ def test_rejected_newest_does_not_hide_older_pending_next_session(db: object) ->
         VALUES ('a', 'acct', DATE '2026-10-02', -2.00, 'USD', 'Newest purchase', 'manual'),
                ('b', 'acct', DATE '2026-10-01', -1.00, 'USD', 'Older purchase', 'manual')
     """)
-    database.execute("""INSERT INTO core.dim_accounts (account_id, display_name, archived)
+    database.execute("""INSERT INTO core.dim_accounts (account_id, account_name, archived)
                        VALUES ('acct', 'Synthetic account', FALSE)""")
     from tests.moneybin.db_helpers import derive_is_categorizable
 
@@ -639,7 +657,7 @@ def test_match_load_and_render_show_both_actual_source_observations(
         ('shared-id', 'wrong', 'manual', DATE '2026-10-03', 999.00, 'EUR', 'Wrong account decoy')
     """)
     database.execute("""
-        INSERT INTO core.dim_accounts (account_id, display_name)
+        INSERT INTO core.dim_accounts (account_id, account_name)
         VALUES ('first', 'Synthetic checking'), ('second', 'Synthetic savings')
     """)
     MatchDecisionsRepo(database).insert(
@@ -687,9 +705,9 @@ def test_match_load_and_render_show_both_actual_source_observations(
 
 
 @pytest.mark.parametrize("missing_at", ["initial", "after_display", "before_write"])
-def test_unavailable_match_observations_never_authorize_writes(missing_at: str) -> None:
-    import typer
-
+def test_unavailable_match_observations_never_authorize_writes(
+    missing_at: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     from moneybin.cli.commands.interactive_review import run_review
     from moneybin.services.matching_service import MatchDecisionOutcome
 
@@ -738,9 +756,13 @@ def test_unavailable_match_observations_never_authorize_writes(missing_at: str) 
         service.return_value.set_status.return_value = MatchDecisionOutcome(
             "accepted", 0
         )
-        with pytest.raises(typer.Exit) as refused:
-            run_review("matches", 1, replace(get_terminal_policy(), interactive=True))
-    assert refused.value.exit_code == 1
+        run_review("matches", 1, replace(get_terminal_policy(), interactive=True))
+    output = capsys.readouterr().out
+    assert "complete" in output
+    assert re.search(
+        rf"Items shown:?\s+{0 if missing_at == 'initial' else 1}\b", output
+    )
+    assert re.search(r"Decisions saved:?\s+0\b", output)
     service.return_value.set_status.assert_not_called()
     assert all(call.kwargs.get("read_only") is True for call in database.call_args_list)
 

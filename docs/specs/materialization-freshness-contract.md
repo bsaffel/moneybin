@@ -119,7 +119,8 @@ such table: its display fields read through and everything else restates.
 | `app.match_decisions` | `RESTATES` |
 | `app.seed_source_priority` | `RESTATES` (seeded from config before every apply) |
 | `app.account_links`, `app.account_link_decisions` | `RESTATES` |
-| `app.account_settings` | `READ_THROUGH`: `display_name`, `official_name`, `last_four`, `holder_category`, `credit_limit`, `updated_at`. Every other column `RESTATES` |
+| `app.account_names` | `READ_THROUGH` |
+| `app.account_settings` | `READ_THROUGH`: `official_name`, `last_four`, `holder_category`, `credit_limit`, `updated_at`. Every other column `RESTATES` |
 | `app.balance_assertions` | `RESTATES` |
 | `app.securities`, `app.security_links`, `app.security_price_overrides` | `RESTATES` |
 | `app.lot_selections` | `RESTATES` (newly declared as an external model) |

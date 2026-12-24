@@ -67,6 +67,11 @@ history or agreement with a bank statement.
 Cash-flow and spending reports point here when relevant known incompleteness
 affects their totals; the reports do not repeat these diagnostic details.
 
+**`account_ids_issued`** — Warns when a stored account id was not issued by
+MoneyBin and may be an account number, and names `db reissue-account-ids`.
+Detail holds counts only; `affected_ids` stays empty because the id is the
+sensitive value.
+
 **`sync_health`** — Reads the configured broker's connection listing using the
 existing profile identity and session. It never creates an identity, launches
 login or initiates provider retrieval. Unconfigured sync is `skipped`; an
@@ -104,7 +109,7 @@ Three details are load-bearing:
 - **Amount equality carries the sign.** A transfer between two accounts at one institution is equal in magnitude and opposite in sign, so the most common same-institution pair shape is excluded without a special case.
 - **`warn`, never `fail`.** Only the user knows whether two accounts at one bank are one account, and merging them is not undone by re-running anything.
 
-Remedy: `moneybin accounts links run` raises a proposal for existing accounts, `accounts links pending` shows it, `accounts links set <decision_id> --into <account_id>` merges. Deciding the proposal standalone leaves the warning in place.
+Remedy: `moneybin accounts links run` raises a proposal for existing accounts, `accounts links pending` shows it, `accounts links set <decision_id> --into <account>` merges. Deciding the proposal standalone leaves the warning in place.
 
 **The remedy is not guaranteed to reach this check's pairs.** `AccountLinksService.run()` delegates to `AccountResolver.propose_existing()`, which searches institution+last-four and fuzzy name only — never the transaction-overlap signal this invariant measures. A pair flagged here was flagged *because* identity resolution failed to bind it, so `run()` can legitimately write zero decisions and leave `pending` empty. Closing that gap — materializing a detected overlap pair as a review decision, or accepting two account ids directly — is tracked as follow-up work, not shipped here.
 

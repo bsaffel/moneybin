@@ -71,7 +71,7 @@ def categorize_pending(
     account: str | None = typer.Option(
         None,
         "--account",
-        help="Filter to an account: accepts account_id or display_name (ambiguous matches error).",
+        help="Filter to one account: name, handle or id.",
     ),
     pending_only: bool = typer.Option(
         False,
@@ -94,6 +94,8 @@ def categorize_pending(
     """
     from moneybin.privacy.payloads.categorize import CatPendingPayload, PendingTxnRow
     from moneybin.protocol.envelope import build_envelope
+    from moneybin.services.account_resolution_types import UNNAMED_ACCOUNT_LABEL
+    from moneybin.services.account_resolver import fetch_account_names
     from moneybin.services.account_service import AccountService
     from moneybin.services.categorization import CategorizationService
 
@@ -122,7 +124,7 @@ def categorize_pending(
         with get_database(read_only=True) as db:
             account_id: str | None = None
             if account is not None:
-                account_id = AccountService(db).resolve_strict(account)
+                account_id = AccountService(db).resolve_account(account)
             service = CategorizationService(db)
             if pending_only:
                 records = service.list_pending_review_transactions(
@@ -149,6 +151,13 @@ def categorize_pending(
                     transaction_id: str(attempt["decision_id"])
                     for transaction_id, attempt in attempts.items()
                 }
+            names = fetch_account_names(
+                db,
+                (
+                    *(str(row["account_id"]) for row in records or []),
+                    *([account_id] if account_id else []),
+                ),
+            )
 
     if records is None:
         typer.echo("No data — import transactions first.", err=True)
@@ -161,7 +170,7 @@ def categorize_pending(
         else "active, non-transfer transactions"
     ]
     if account_id is not None:
-        scope_terms.append(f"account {account_id}")
+        scope_terms.append(f"account {names.get(account_id, UNNAMED_ACCOUNT_LABEL)}")
     if min_amount_dec:
         scope_terms.append(f"minimum amount {min_amount_dec}")
     if sort != "date":
@@ -176,9 +185,8 @@ def categorize_pending(
         else "Next: moneybin transactions categorize stats"
     )
 
-    # Wrap raw rows in the typed CatPendingPayload so the JSON path sees the
-    # account_id's active transform and redact_typed masks it — a bare list[dict]
-    # short-circuits _has_active_transform(list) → False and would emit account_id raw.
+    # Wrap raw rows in the typed CatPendingPayload so the JSON path derives the
+    # envelope's sensitivity and audit classes; a bare list[dict] declares none.
     payload = CatPendingPayload(
         transactions=[
             PendingTxnRow(
@@ -247,7 +255,7 @@ def categorize_pending(
                 ),
                 str(r.get("txn_date") or "-"),
                 str(r.get("description") or "-"),
-                str(r.get("account_id") or "-"),
+                names.get(str(r.get("account_id")), UNNAMED_ACCOUNT_LABEL),
                 str(r.get("age_days") or "-"),
             )
             for r in records
@@ -303,7 +311,10 @@ def categorize_pending(
                     ),
                     ("Date", str(r.get("txn_date") or "-")),
                     ("Description", str(r.get("description") or "-")),
-                    ("Account", str(r.get("account_id") or "-")),
+                    (
+                        "Account",
+                        names.get(str(r.get("account_id")), UNNAMED_ACCOUNT_LABEL),
+                    ),
                     ("Age days", str(r.get("age_days") or "-")),
                 ],
                 title=f"Transaction {index}",
@@ -611,10 +622,8 @@ def categorize_assist(
     limit: int = typer.Option(
         100, "--limit", help="Maximum number of records to return (default 100)."
     ),
-    account_filter: str | None = typer.Option(
-        None,
-        "--account-filter",
-        help="Comma-separated account IDs to restrict to.",
+    accounts: list[str] = typer.Option(
+        [], "--account", help="Account name, handle or id (repeatable)."
     ),
     date_range: str | None = typer.Option(
         None,
@@ -632,7 +641,7 @@ def categorize_assist(
     ID is included.
 
       moneybin transactions categorize assist --limit 50 --output json | jq '.data[0]'
-      moneybin transactions categorize assist --account-filter acct_a,acct_b --output json
+      moneybin transactions categorize assist --account joint-checking --output json
 
     Pipe the JSON output into an LLM workflow; commit decisions back via
     `moneybin transactions categorize commit`.
@@ -641,13 +650,9 @@ def categorize_assist(
     from moneybin.privacy.payloads.categorize import AssistRow, CatAssistPayload
     from moneybin.privacy.sensitivity import audit_log
     from moneybin.protocol.envelope import build_envelope
+    from moneybin.services.account_service import AccountService
     from moneybin.services.categorization import CategorizationService
 
-    accounts: list[str] | None = (
-        [a.strip() for a in account_filter.split(",") if a.strip()]
-        if account_filter
-        else None
-    )
     date_tuple: tuple[str, str] | None = None
     if date_range:
         parts = [p.strip() for p in date_range.split(",")]
@@ -662,9 +667,11 @@ def categorize_assist(
 
     with handle_cli_errors(cli_actor="categorize_assist"):
         with get_database(read_only=True) as db:
+            resolver = AccountService(db)
+            account_ids = [resolver.resolve_account(a) for a in accounts] or None
             redacted = CategorizationService(db).categorize_assist(
                 limit=limit,
-                account_filter=accounts,
+                account_filter=account_ids,
                 date_range=date_tuple,
             )
 
@@ -672,7 +679,7 @@ def categorize_assist(
     audit_log(
         tool="transactions_categorize_assist",
         sensitivity="medium",
-        metadata={"txn_count": len(redacted), "account_filter": accounts},
+        metadata={"txn_count": len(redacted), "account_filter": account_ids},
     )
 
     payload = CatAssistPayload(

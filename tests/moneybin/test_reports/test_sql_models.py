@@ -138,7 +138,7 @@ def _install_realized_fx_sources(model_db: Database) -> None:
     model_db.execute("""
         CREATE OR REPLACE TABLE core.dim_accounts (
             account_id VARCHAR,
-            display_name VARCHAR,
+            account_name VARCHAR,
             updated_at TIMESTAMP
         )
     """)
@@ -313,7 +313,7 @@ def _install_balance_drift_sources(
     model_db.execute("""
         CREATE TABLE core.dim_accounts (
             account_id VARCHAR,
-            display_name VARCHAR,
+            account_name VARCHAR,
             archived BOOLEAN,
             currency_code VARCHAR
         )
@@ -586,7 +586,7 @@ def _install_transaction_sources(model_db: Database) -> None:
     model_db.execute("""
         CREATE TABLE core.dim_accounts (
             account_id VARCHAR,
-            display_name VARCHAR,
+            account_name VARCHAR,
             archived BOOLEAN,
             include_in_net_worth BOOLEAN,
             currency_code VARCHAR
@@ -609,7 +609,7 @@ def _install_transaction_sources(model_db: Database) -> None:
     model_db.execute(
         """
         INSERT INTO core.dim_accounts
-            (account_id, display_name, archived, include_in_net_worth, currency_code)
+            (account_id, account_name, archived, include_in_net_worth, currency_code)
         VALUES ('checking', 'Checking', FALSE, TRUE, 'USD')
         """
     )

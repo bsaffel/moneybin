@@ -253,8 +253,8 @@ match_signals          TEXT,               -- JSON-encoded (per match_decisions 
 status                 TEXT  NOT NULL,     -- pending | accepted | rejected | reversed
 decided_by             TEXT  NOT NULL,     -- auto | user
 match_reason           TEXT,
-provisional_display_name TEXT,             -- both names as they stood when the decision was made;
-candidate_display_name   TEXT,             --   NULL while pending, when they resolve live
+provisional_account_name TEXT,             -- both names as they stood when the decision was made;
+candidate_account_name   TEXT,             --   NULL while pending, when they resolve live
 decided_at             TIMESTAMPTZ NOT NULL,
 reversed_at            TIMESTAMPTZ,
 reversed_by            TEXT
@@ -274,37 +274,23 @@ reversed_by            TEXT
   `last_four` (the same match where either side names no institution),
   `account_name`, and `institution_reissue` (same institution, both sides carry
   a last-four and they differ) are *weak signals* the resolver computes live and matches
-  against **existing accounts' `last_four` / `institution_slug` / `display_name`
+  against **existing accounts' `last_four` / `institution_slug` / `account_name`
   on `core.dim_accounts`** (durably present there — captured at mint, Decision 7).
   The institution comparison is slug-to-slug, never against `institution_name`:
   the display name doesn't slugify back to the registry value (`U.S. Bank` →
   `u-s-bank`, not `us_bank`), and an OFX `<ORG>` is a routing code at some
   issuers (Chase publishes `B1`), so a name-side comparison drops candidates
-  on both ends. The `account_name` signal additionally requires
-  `display_name_is_user_set` on the candidate row being resolved and
-  `SourceAccount.account_name_is_user_set` on the presented source: both
-  `display_name` and a source's `account_name` are fallback ladders that can
-  land on a *generated* descriptor (institution + subtype + last four, a bare
-  filename, subtype alone) when no person or source ever named the account,
-  and two such descriptors coinciding is a coincidence of already-compared
-  attributes, not name evidence. Every channel sets its own source-side flag:
-  OFX has no account-name field at all and always sets it False; PDF sets it
-  only from a captured "Account Name:"/"Account Nickname:" line, never from
-  the product marketing name or the filename alias; tabular sets it only when
-  the caller supplied `--account-name` or the file's own account-name column
-  held a real (non-blank) value; Plaid sets it only from the holder's own
-  `name`, never the `official_name` product label; gsheet sets it only when
-  the sheet's own Account column named the row (the same `authored_keys` test
-  `raw.tabular_accounts.account_label` already gates on for that channel),
-  never from the "unknown" filler standing in for a blank cell. Only the live
-  `SourceAccount` needs this flag; it is not persisted as its own column.
-  `display_name_is_user_set` is recomputed downstream from `raw.*.account_label`
-  once an account materializes into `core.dim_accounts`, so a channel must also
-  persist the authored text into that raw column — not just carry it in memory
-  for the current import — or the account reads as unnamed again on the very
-  next import or backfill sweep. The PDF channel persists its captured
-  "Account Name:"/"Account Nickname:" line into
-  `raw.tabular_accounts.account_label` for exactly this reason.
+  on both ends. The `account_name` signal
+  compares the source's own label with each existing account's source label and
+  its current and former names ([`account-names.md`](account-names.md)
+  Requirement 21). `SourceAccount.source_label` is empty when the source has no
+  label, and a source without one contributes no name evidence: OFX has no
+  account-name field; PDF states one only from a captured "Account Name:" or
+  "Account Nickname:" line, never the product name or filename alias; tabular
+  only from `--new-account` or a non-blank account-name cell; Plaid only from
+  the holder's own `name`, never `official_name`; gsheet only when the sheet's
+  Account column named the row. A channel must also persist the label into
+  `raw.*.account_label`, which is where a later sweep reads it from.
   A match produces a `pending` decision row recording which signal fired. Weak
   signals are never an accepted `ref_kind` and never auto-merge. **⚠ Reconciled
   (Decision 8):** "durably present, captured at mint" was the gap — last4 was
@@ -395,7 +381,7 @@ are absent from `prep` and `core`.
   content digest), `sync pull`, or `gsheet pull`. `system doctor`,
   `system status`, `refresh` and `accounts list` report it, on the CLI and MCP.
   The repair runs the ordinary resolver, so a possible duplicate still asks.
-  A one-account file is keyed by its account name (from `--account-name` or the
+  A one-account file is keyed by its account name (from `--new-account` or the
   file's account column; the import does not record which), by a pinned account's earlier
   key, or by its own name and bytes. When a plain re-import would not repeat that
   key it would create a second account, so the report instead asks for the account
@@ -410,7 +396,7 @@ are absent from `prep` and `core`.
 the transaction matcher's blocking → score → accept/review/reject. Ordered by
 signal reliability:
 
-0. **Explicit binding.** Caller pinned identity (`--account-id` /
+0. **Explicit binding.** Caller pinned identity (`--account` /
    `import_confirm(preview_id=..., account_bindings=...)` / "import into account X") → **adopt** that
    canonical id, write/refresh the accepted `source_native` mapping. Deterministic
    override above all detection (Decision 6/7).
@@ -592,12 +578,10 @@ COALESCE-across-group** that preserves the best non-null value:
 
 This is the same "golden-record merge across sources" rule
 [`matching-same-record-dedup.md`](matching-same-record-dedup.md) applies to
-transactions, lifted to the account grain. `display_name`'s
-`RIGHT(account_id, 4)` fallback is dropped (the id is now opaque); the default
-becomes `institution_name || ' ' || account_subtype || ' …' || last_four`, where
+transactions, lifted to the account grain. `account_name` is stored, not
+derived ([`account-names.md`](account-names.md)), and carries no last four.
 `last_four` is `COALESCE(`user-set `app.account_settings.last_four`, per-source
-**derived** last4`)` — **not user-set only** (corrected in Decision 8; the
-user-set-only reading is the live display + bridge bug).
+**derived** last4`)`, not user-set only (Decision 8).
 
 ### Settings follow an accepted merge
 
@@ -606,8 +590,8 @@ absorbed account onto the survivor, in the same transaction that repoints the
 links. One rule applies per field: **the surviving account wins, the duplicate
 fills gaps**. A value only the absorbed account holds moves to the survivor; a
 value only the survivor holds stays; where both hold different values the
-survivor keeps its own. Nine fields follow that rule: `display_name`,
-`official_name`, `last_four`, `account_subtype`, `holder_category`,
+survivor keeps its own. Eight fields follow that rule: `official_name`,
+ `last_four`, `account_subtype`, `holder_category`,
 `currency_code`, `credit_limit`, `default_cost_basis_method`, and
 `investment_source_type`. `archived`, `archived_at`, and `include_in_net_worth`
 never move, because users archive or exclude a duplicate before merging it and
@@ -703,7 +687,7 @@ Guard-2 free-text resolution):
 | Operation | CLI | MCP |
 |---|---|---|
 | List pending link proposals (grouped by provisional account) | `accounts links pending` | `reviews(kind="account_links", status="pending")` |
-| Resolve one — **merge** into a candidate, or keep **standalone** | `accounts links set <id> --into <account_id>` / `--standalone` | Accept with `identity_links_decide(decisions=[{"kind":"account_link","decision_id":"<id>","decision":"accept","target_id":"<account_id>"}])`; reject omits `target_id`. An accepted merge is gated on both surfaces — MCP elicits, the CLI prints what moves and asks (`--yes` answers in advance). Reject decisions do not prompt on either. |
+| Resolve one — **merge** into a candidate, or keep **standalone** | `accounts links set <id> --into <account>` / `--standalone` | Accept with `identity_links_decide(decisions=[{"kind":"account_link","decision_id":"<id>","decision":"accept","target_id":"<account_id>"}])`; reject omits `target_id`. An accepted merge is gated on both surfaces — MCP elicits, the CLI prints what moves and asks (`--yes` answers in advance). Reject decisions do not prompt on either. |
 | Reverse a prior decision | `accounts links undo <id>` | Find the operation with `system_audit(view="history", limit=50)`, optionally inspect it with `system_audit(view="detail", operation_id=...)`, then call `system_audit_undo(operation_id=...)`. |
 | Decision history | `accounts links history` | `reviews(kind="account_links", status="history")` |
 | Run resolution over unlinked accounts (backfill) | `accounts links run` | `refresh_run(steps=["identity"])` |
@@ -1106,7 +1090,7 @@ The opaque canonical `account_id` **is** the agent-reachable, stable, non-PII
 handle the masked `****1212` could never be (the session's top AX finding: today
 there is no unmasked agent handle, and `****1212` is ambiguous across sources).
 
-- `accounts(view="resolve", query=...)` / `accounts(view="detail", reference=...)`
+- `accounts(view="resolve", query=...)` / `accounts(view="detail", account=...)`
   return the canonical id; agents pass it to
   filters, `import_confirm`, and sync to pin identity deterministically.
 - **Privacy-taxonomy reclassification (required).** The opaque `account_id` must
@@ -1197,7 +1181,7 @@ design that shipped:
 **UX (human).** An account the import could plausibly merge onto, or a source
 that named no account, returns a `confirmation_required` outcome including the
 **proposed account binding** (matched candidate(s) or "new account") which the
-user ratifies or overrides (`import_confirm`, or `--account-id`/`--account-name`
+user ratifies or overrides (`import_confirm`, or `--account`/`--new-account`
 to pin up front). Two things pass without a confirm, and only two: **remembered
 `source_native` mappings and strong scoped refs**, which are silent; and a
 **stated identity with no candidates**, which loads and then names the account it
@@ -1207,7 +1191,7 @@ remembered, so re-imports are silent.
 
 **AX (agent).** The same envelope is the agent's structured contract: per detected
 account an `account_proposal` (`{proposal_ref, proposed_account_id, is_new,
-candidates:[{account_id, display_name, signal, overlap_matched?,
+candidates:[{account_id, account_name, signal, overlap_matched?,
 overlap_comparable?, overlap_window_start?, overlap_window_end?}]}`) plus
 `actions[]`. `legacy_pdf_identity` is a review-only signal; overlap fields are
 aggregate/date-window evidence and never change the confirmation requirement.
@@ -1226,57 +1210,17 @@ never disambiguates a masked `****1212` — it names the account positionally in
 
 An import that minted returns `accounts_created` on the result — per file in
 `import_files`, top-level in `import_confirm` — plus one `actions[]` entry naming
-the recoveries. The rows carry `{account_id, display_name}` and never the
+the recoveries. The rows carry `{account_id, account_name}` and never the
 `source_account_key`, so nothing there is masked; the action names no account,
 because `actions[]` is prose the redaction pass does not classify. The agent's
 obligation is to tell the user an account came into existence.
 
-**`display_name` is the stored name, derived, not read back.** The label is the
-one `core.dim_accounts.display_name` will carry — the source's own account
-label, then institution, then subtype-or-type, then last four, in the model's
-own COALESCE order — built at mint time by
-`extractors/account_identity.py` from the same `seeds.institutions` and
-`seeds.account_type_map` CSVs the model joins. Derived rather than queried
-because nothing has refreshed when the report is built, and `import_confirm`
-never refreshes at all; agreement between the two derivations is pinned by an
-integration test that imports on all three channels with a real refresh. Four
-consequences follow, and each replaces an earlier design that shipped (#446):
-
-- **Not the source's raw identity fields.** `<ORG>` is a routing code for
-  issuers that publish one (`B1` = Chase), and the file's account-type spelling
-  is the raw vocabulary the type map normalizes. A label built from those named
-  an account the user could not then find, and — carrying no per-account
-  discriminator — two distinct accounts returned one identical string.
-- **The file's own account name is the top derived rung.** A sheet's Account
-  column, `--account-name`, and Plaid's per-account `name` are the only names a
-  person authored, and `moneybin accounts` already prints institution and type
-  in their own columns beside the name — so they outrank the institution and
-  type an assembled label would spend itself on. A label with no digits of its
-  own still appends the last four, exactly as every arm below it does: a chosen
-  name is not a unique one, Plaid sends the institution's own per-account name,
-  and a household's two checking accounts routinely carry the same product name
-  from their bank. Naming both of them that would reinstate the collision above,
-  and `AccountService.resolve_strict` then raises `AmbiguousAccountError` for a
-  name reference that resolved before. A label already holding a four-digit run
-  takes nothing more: four digits is the last-four unit, so such a label either
-  states the account's own or is what the masker left of a longer number, and
-  `Checking ****5678` joined with `…9012` publishes eight digits of a
-  twelve-digit one. A year inside a name cannot be told from a number's tail,
-  so neither is joined.
-  The importer writes the display-safe form to `raw.tabular_accounts.
-  account_label` (trailing last-four token stripped, embedded account numbers
-  masked) and the model reads that column; nothing masks in SQL. A label
-  carrying no letter is the account number under the name column's heading, and
-  the rung stands down for it.
-- **A synthesized name never earns that rung.** An import with no authored name
-  still needs a key and builds a placeholder from the filename. That names the
-  upload, so `account_label` stays NULL and the account is named from its bank
-  fields — otherwise renaming a file would rename the account.
-- **A caller's `account_metadata` refines the rest.** `last_four` and
-  `account_subtype` reach `app.account_settings`, which the model COALESCEs
-  ahead of everything derived, so the report folds them in rather than
-  announcing the pre-override label. `display_name` there is the explicit user
-  override and outranks even the source's label.
+**`account_name` is the stored name.** The first name is written to
+`app.account_names` in the same transaction that mints the account, so the
+report and `core.dim_accounts` read one value. Where that name comes from, what
+is removed from a source's label, and how a collision is avoided are in
+[`account-names.md`](account-names.md) (Requirements 1–3 and 8). An integration
+test imports on all three channels with a real refresh and compares the two.
 
 **`proposal_ref` — the referent that survives the mask.** `source_account_key`
 is an `ACCOUNT_IDENTIFIER` (CRITICAL), so the MCP envelope masks it: the caller
@@ -1321,7 +1265,7 @@ Four properties are load-bearing:
 
 **The value side is closed, and checked before anything loads.** A binding
 value is either the exact token `new` or an account id this database already
-has. The ladder verifies neither — Step 0 adopts an `explicit_account_id`
+has. The `account_id` pin takes existing ids only. The ladder verifies neither — Step 0 adopts an `explicit_account_id`
 verbatim and reports `is_new=false`, so an unrecognized id would become a
 canonical account with no mint announced and no `accounts_created` row naming
 it, and the statement would land under an account the caller created by typo.
@@ -1332,11 +1276,12 @@ sibling file to. A near miss on the keyword (`New`, `new `) is named rather
 than folded in — an account id is opaque, so case and whitespace cannot be
 normalized away without guessing which of the two the caller meant.
 
-The check is scoped to `account_bindings` and deliberately does not extend to
-the `account_id` parameter, which is a different contract: a binding answers a
-confirmation that just enumerated the ids worth naming, so one matching none of
-them is a typo by construction, while `account_id` *names* the account the file
-becomes and mints under that id when it is unknown.
+Both parameters select; neither creates. Canonical account ids are shown
+unmasked because MoneyBin mints them opaque, so an unknown pin would let caller
+text, an account number included, become an id. Google Sheets `connect` refuses
+an unknown `account_id` for the same reason. A new account is created by leaving
+the pin out: `account_name` names it on tabular files, and `new` answers the
+account question.
 
 **Fallback candidates at the gate (decision support, not auto-merge).** The
 auto-resolve ladder above is unchanged: a bare single-account source with no
@@ -1369,7 +1314,7 @@ dismissible confirm* (`design-principles.md` → "Magic stays visible").
 to tabular: **format metadata** (Tiller's `Institution`; a registered format's
 `institution_name`) → **filename heuristic** → **`--institution` flag** → **the
 confirm-step prompt** → *unknown is allowed*. Institution feeds the
-`institution+last4` candidate signal and the `display_name` default; it is never a
+`institution+last4` candidate signal and the `account_name` default; it is never a
 hard requirement (Decision 3).
 
 **New-account metadata capture.** Minting a new account is the one moment to
@@ -1377,7 +1322,7 @@ collect what a file-imported account otherwise never gets — today a minted acc
 is a bare slug. When the confirm outcome is **"new account,"** capture alongside
 the binding: **display name**, **account subtype** (checking/savings/**credit** —
 drives sign convention + net-worth inclusion), **last_four**, and **currency**.
-All four are **existing `app.account_settings` fields** (`display_name`,
+All four are **existing `app.account_settings` fields** (`account_name`,
 `account_subtype`, `last_four`, `currency_code`), so this needs no new schema
 and isn't blocked on `account-subtype-detail.md` / `multi-currency.md` (those
 refine validation/semantics later). Inferred defaults (subtype from the account
@@ -1447,7 +1392,7 @@ All identity signals collapse into three tiers by how much trust each earns:
   candidate recognizable; it is never a key (Plaid's mask≠number rule).
 - **Tier C — nothing → explicit account required.** A bare bank CSV
   (`<date>.csv`, Date/Description/Amount only) carries no identity; the account
-  is supplied per-import (`--account-id`, folder routing), never inferred from a
+  is supplied per-import (`--account`, folder routing), never inferred from a
   non-distinguishing signal (filename/fingerprint).
 
 **CSV account binding is therefore always explicit** — resolved from Tier-B
@@ -1470,8 +1415,7 @@ collapse onto, by construction.
 
 The full number / `full_number` `ref_value` is CRITICAL/PII: derive `RIGHT(·,4)`
 inside the model and expose only the last 4; never surface the full number in
-`dim`. `display_name`'s last4 fragment reads the same derived value (fixes the
-bare-"TESTBANK CHECKING" display regression).
+`dim`. `account_name` never includes it.
 
 ### The account-label parser (Tier B)
 
@@ -1527,7 +1471,7 @@ fails CI. This is the durable reconciliation of "what we know per format" with
 
 ### Decision 8 corollary — bare-file identity is content-keyed
 
-A single-account file with no caller-supplied identity (no `--account-name`/`--account-id`, no account-name column) has no real source identity. Its synthetic `source_account_key` is therefore `slugify(stem)-sha256(bytes)[:12]` — unique per file content, stable across the elicit→confirm round-trip, and idempotent on an exact re-import. A filename stem is never a strong same-source key (it is even more incidental than the mutable label of Decision 8); two different-account files that share a name resolve to distinct accounts, and an explicit `=new` is always honored. The bare path never auto-links on a filename — it elicits `account_confirmation` unless the exact content was already imported.
+A single-account file with no caller-supplied identity (no `--new-account`/`--account`, no account-name column) has no real source identity. Its synthetic `source_account_key` is therefore `slugify(stem)-sha256(bytes)[:12]` — unique per file content, stable across the elicit→confirm round-trip, and idempotent on an exact re-import. A filename stem is never a strong same-source key (it is even more incidental than the mutable label of Decision 8); two different-account files that share a name resolve to distinct accounts, and an explicit `=new` is always honored. The bare path never auto-links on a filename — it elicits `account_confirmation` unless the exact content was already imported.
 
 **Idempotency caveat — `source_origin` stability.** The exact-re-import short-circuit (the resolver's Step-1 `source_native` lookup) keys on `(source_type, source_origin, source_account_key)`. For a bare file `source_origin = matched_format.name if matched_format else slugify(account_name or "unknown")`, so it can shift from `"unknown"` to a saved format's name once `save_format` persists a format. When that happens between the first import and a later exact re-import, the lookup misses the link written under the old `source_origin` and the file **re-elicits `account_confirmation`** rather than adopting silently. This is intentional within the constraints: `source_origin` is the staging-JOIN key and must not be changed (it is computed identically for `raw.*` and `app.account_links`). The cost is a safe, visible extra confirmation — no data loss, and the primary guarantee (no *silent* cross-account merge) is unaffected. Silent idempotency holds whenever `source_origin` is stable across the re-import (the common case).
 
@@ -1549,6 +1493,58 @@ accounts and two savings):
   two distinct accounts.)
 - **Correction** — `accounts links undo` reverses a decision (audited);
   re-resolution re-proposes.
+
+### Replacing ids MoneyBin did not issue
+
+A profile from before opaque ids (Decision 1) can still hold a source's account
+number as an `account_id`, which every surface shows unmasked. Two rules keep
+one from being created, and one command replaces those already stored.
+
+- **An id is an account only through an accepted link.**
+  `AccountResolver.knows_account_id` reads `app.account_links` and nothing else,
+  so an import pin, a binding or a Sheets connection to any other id is refused,
+  before the first refresh as well as after. `core.dim_accounts` can lag the
+  links, so it proves nothing. An account whose rows reached the models without
+  the resolver reads as unknown until it has a link. Accepting a merge checks
+  its target the same way; such a proposal can only be rejected.
+- **What counts as unissued.** Any id that is not 12 lowercase hex characters
+  with at least one letter. New ids always have a letter, so a 12-digit number
+  is never mistaken for one. Demo ids (`SYN` and 8 digits) are left alone.
+- **`moneybin db reissue-account-ids`** shows counts, asks, makes a backup,
+  replaces the ids in one transaction and rebuilds the models. `system doctor`
+  (`account_ids_issued`) points to it.
+
+| The old id | What happens |
+|---|---|
+| Has an accepted link, or was merged into another account | It gets a new random id. A merged-away id keeps its merge. |
+| Has no link of its own, and one account is linked to a source key spelled the same | A later import gave that account a new id and left the curation behind. The rows join that account, which keeps its own name and settings and takes only the settings it lacks. |
+| Belongs to two possible accounts, to raw rows not linked yet, or to a bound sheet MoneyBin cannot identify | It stays and is counted, because choosing would be a guess. |
+
+Four properties keep the user's work attached:
+
+- **Transaction ids do not change.** Most fold the source key, not the account
+  id. Hand-entered rows store the account id *as* that key, so their raw rows are
+  left alone and a `manual` link translates the old value. The link is accepted,
+  or reversed when the account was merged away before the repair: that account
+  must not count as live again, and undoing the merge brings its rows back.
+  `raw.*.account_id` is a masked column. A bound sheet likewise keeps stamping
+  the key its link records.
+- **A PDF statement loaded before the repair is not counted twice.** A PDF
+  transaction id does hash the account id of its day. The old id stays as the key
+  of a reversed `pdf` link, where a re-import looks for rows it already loaded.
+- **Investment match decisions hold.** Accepted ones stay accepted. A rejection
+  keeps suppressing its match, and can still be undone: its fingerprint covers
+  the account id, so the stored row and its audit images get the new one. Ids inside match evidence and
+  audit history change together, so identity generations still agree. The
+  translating link's audit action, `account_link.alias`, is not an identity
+  change, and `prep.int_manual__investment_identity` skips it.
+- **Chosen lots follow.** A lot id hashes the account id, so each saved selection
+  is recomputed from the built lots table. An account with a selection that table
+  does not explain is held.
+
+The operation writes one audit row with counts only, and `system audit undo`
+refuses it. Before-images would write the number back into `app.audit_log`. The
+backup is the way back, and it still holds the old ids.
 
 ## Migration (re-import to adopt)
 
@@ -1591,6 +1587,8 @@ Per [`observability.md`](observability.md), mirror the `DEDUP_*` family
 - `ACCOUNT_LINK_OUTCOMES_TOTAL` — Counter, labels
   `result ∈ {adopted_strong, minted_new, pending_review, merged, rejected}`.
 - `ACCOUNT_LINK_REVIEW_PENDING` — Gauge, current pending-decision count.
+- `ACCOUNT_IDS_REISSUED_TOTAL` — Counter, label `outcome ∈ {replaced, held}`,
+  from `db reissue-account-ids`.
 - `ACCOUNT_LINK_CONFIDENCE` — Histogram of resolution confidence. Records the
   score written with a proposal, which is where that number is still meaningful;
   it is deliberately not the review surfaces' evidence (Decision 5). Because the
@@ -1726,7 +1724,7 @@ nobody. Registering it means declaring the tier in the same change.
 - **M1S.7** — **capture layer + capture contract (Decision 8):** derive
   `dim_accounts.last_four` (+ institution) per source (OFX `RIGHT(number,4)`,
   Plaid `mask`, tabular label/`Account #`); the Tier-B account-label parser;
-  `display_name` fix; per-source capture-contract test. Unblocks OFX↔Plaid and
+  `account_name` fix; per-source capture-contract test. Unblocks OFX↔Plaid and
   aggregator-label detection. (The original M1S.7 last4-bridge fix, widened.)
 - **M1S.8** — **CSV bind-first + format/account decoupling (Decision 8):**
   `app.tabular_formats` = columns only (explicit `account_name`/`account_id`

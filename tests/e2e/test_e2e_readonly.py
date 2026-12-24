@@ -36,6 +36,35 @@ _runner = CliRunner()
 class TestNoDBCommands:
     """Commands that run without an initialized database."""
 
+    @pytest.mark.parametrize("command", ["show", "remove", "set"])
+    def test_schedule_metadata_without_profile_or_database(
+        self, tmp_path: Path, command: str
+    ) -> None:
+        args = [
+            "--home",
+            str(tmp_path),
+            "--profile",
+            "deleted",
+            "sync",
+            "schedule",
+            command,
+        ]
+        if command == "set":
+            args.extend(["--time", "09:00"])
+        args.extend(["--output", "json"])
+        result = run_cli(
+            *args, env={"MONEYBIN_HOME": str(tmp_path), "MONEYBIN_PROFILE": "deleted"}
+        )
+        payload = json.loads(result.stdout)
+        if command == "set":
+            assert result.exit_code == 1
+            assert payload["error"]["code"] == "sync_schedule_error"
+        else:
+            result.assert_success()
+            assert payload["data"]["state"] == "absent"
+        assert "Welcome to MoneyBin" not in result.output
+        assert not (tmp_path / "profiles").exists()
+
     def test_profile_list(self, e2e_env: dict[str, str]) -> None:
         result = run_cli("profile", "list", env=e2e_env)
         result.assert_success()
@@ -222,9 +251,6 @@ class TestStubCommands:
         "cmd",
         [
             ["sync", "key", "rotate"],
-            ["sync", "schedule", "set"],
-            ["sync", "schedule", "show"],
-            ["sync", "schedule", "remove"],
             ["budget", "set", "Food", "500"],
             ["budget", "delete", "Food"],
         ],
@@ -405,7 +431,7 @@ class TestDBReadOnlyCommands:
     def test_accounts_get_help(self) -> None:
         result = _runner.invoke(app, ["accounts", "get", "--help"])
         assert result.exit_code == 0, result.output
-        assert "account_id" in result.output.lower() or "ACCOUNT_ID" in result.output
+        assert "{account}" in result.output.lower()
 
     def test_accounts_resolve_help(self) -> None:
         result = _runner.invoke(app, ["accounts", "resolve", "--help"])
@@ -493,6 +519,7 @@ class TestDBReadOnlyCommands:
         assert "account_links_pending" in payload
         assert "merchant_links_pending" in payload
         assert "security_links_pending" in payload
+        assert "account_names_pending" in payload
         assert "total" in payload
         assert payload["total"] == (
             payload["matches_pending"]
@@ -500,7 +527,17 @@ class TestDBReadOnlyCommands:
             + payload["account_links_pending"]
             + payload["merchant_links_pending"]
             + payload["security_links_pending"]
+            + payload["account_names_pending"]
         )
+
+    def test_review_type_account_names(self, e2e_profile: dict[str, str]) -> None:
+        """`moneybin review --type account-names` reads the queue it counts."""
+        result = run_cli(
+            "review", "--type", "account-names", "--output", "json", env=e2e_profile
+        )
+        result.assert_success()
+        payload = json.loads(result.stdout)["data"]
+        assert payload["account_names_pending"] == len(payload["accounts"])
 
     def test_review_type_account_links_status(
         self, e2e_profile: dict[str, str]

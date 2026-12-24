@@ -20,6 +20,7 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.categories import CategoryRow, MerchantRow
 from moneybin.privacy.payloads.taxonomy import (
@@ -507,6 +508,7 @@ async def taxonomy_set_coarse(
             ),
             confirmation_token=confirmation_token,
         )
+    require_no_pending_input()
     results = await asyncio.to_thread(
         _apply_taxonomy_targets,
         items,

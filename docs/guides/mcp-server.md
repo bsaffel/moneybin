@@ -123,10 +123,10 @@ visible tabs on failure, and never touches user-owned tabs.
 ## Data handling
 
 The server runs locally, while a cloud-hosted MCP client can send prompts and
-tool results to its model provider. Sensitivity classification and critical
-field masking are wired today. The consent ledger exists, but global consent
-enforcement and automatic degraded responses are deferred; treat data requested
-through a cloud client as data shared with that provider.
+tool results to its model provider. Account and routing numbers are masked.
+Everything else a local client asks for reaches it with no consent step, so treat
+that data as shared with the provider. A client that connects over a network gets
+no amounts, balances, dates, merchants or descriptions without your consent.
 Read [`what-the-ai-sees.md`](what-the-ai-sees.md) before connecting real data:
 it is the detailed, code-verified account of provider exposure, masking, local
 records, connector egress, and local-model use.
@@ -141,11 +141,11 @@ added without the admission record in the scaling spec.
 
 ## What is not built yet
 
-- **Consent gating is not enforced.** The consent ledger records grants, but no
-  tool call is refused or degraded on the basis of one. Treat anything a
-  cloud-hosted client asks for as shared with that client's model provider;
-  [`what-the-ai-sees.md`](what-the-ai-sees.md) states the boundary field by
-  field.
+- **Local AI apps are not consent-gated.** A client on your computer gets
+  amounts, balances, descriptions, and dates with no consent step; only account
+  and routing numbers are masked, and PDF content needs consent. Treat every
+  answer as sent to that client's model provider, and read
+  [What the AI Provider Sees](what-the-ai-sees.md) before you connect real data.
 - **No `mcp uninstall` command.** Remove the MoneyBin entry from the client's
   config file by hand;
   [`mcp-clients.md`](mcp-clients.md#uninstall-and-reset) lists the file and the

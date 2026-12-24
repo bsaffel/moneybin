@@ -64,13 +64,13 @@ class TestImportFileAccountName:
         mock_import_file: MagicMock,
         tmp_path: Path,
     ) -> None:
-        """--account-name is forwarded to the import service."""
+        """--new-account is forwarded to the import service."""
         csv_file = tmp_path / "test.csv"
         csv_file.write_text("Date,Amount,Description\n2025-01-01,100,Test\n")
 
         result = runner.invoke(
             app,
-            ["files", str(csv_file), "--account-name", "Chase Checking"],
+            ["files", str(csv_file), "--new-account", "Chase Checking"],
         )
 
         assert result.exit_code == 0
@@ -81,8 +81,8 @@ class TestImportFileAccountName:
             institution=None,
             force=False,
             interactive=False,
-            account_id=None,
-            account_name="Chase Checking",
+            account=None,
+            new_account="Chase Checking",
             format_name=None,
             overrides=None,
             sign=None,
@@ -188,7 +188,6 @@ class TestImportSignShapeValidation:
         db: Database,
         mocker: Any,
         tmp_path: Path,
-        caplog: LogCaptureFixture,
     ) -> None:
         """``import files --sign`` fails before creating an import batch."""
         csv_file = tmp_path / "single.csv"
@@ -214,7 +213,7 @@ class TestImportSignShapeValidation:
                 "amount=Amount",
                 "--sign",
                 "split_debit_credit",
-                "--account-id",
+                "--new-account",
                 "acct-single",
                 "--confirm",
                 "--no-save-format",
@@ -223,8 +222,8 @@ class TestImportSignShapeValidation:
         )
 
         assert result.exit_code == 1
-        assert "single amount column" in caplog.text
-        assert "--sign negative_is_expense" in caplog.text
+        assert "single amount column" in result.output
+        assert "--sign negative_is_expense" in result.output
         log_rows = db.execute("SELECT COUNT(*) FROM app.import_log").fetchone()
         assert log_rows is not None and log_rows[0] == 0
 
@@ -233,7 +232,6 @@ class TestImportSignShapeValidation:
         db: Database,
         mocker: Any,
         tmp_path: Path,
-        caplog: LogCaptureFixture,
     ) -> None:
         """``import confirm --sign`` shares the pre-batch shape boundary."""
         csv_file = tmp_path / "split.csv"
@@ -261,15 +259,15 @@ class TestImportSignShapeValidation:
                 "credit_amount=Credit",
                 "--sign",
                 "negative_is_expense",
-                "--account-id",
+                "--new-account",
                 "acct-split",
                 "--no-save-format",
             ],
         )
 
         assert result.exit_code == 1
-        assert "debit/credit pair" in caplog.text
-        assert "--sign split_debit_credit" in caplog.text
+        assert "debit/credit pair" in result.output
+        assert "--sign split_debit_credit" in result.output
         log_rows = db.execute("SELECT COUNT(*) FROM app.import_log").fetchone()
         assert log_rows is not None and log_rows[0] == 0
 
@@ -1314,34 +1312,18 @@ class TestPreview:
         # `%m/%d/%Y`, so judging it early reported the opposite verdict.
         assert "does not read the mapped column" not in line, line
 
-    def test_permission_error_is_classified_not_raw(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_permission_error_is_classified_not_raw(self, tmp_path: Path) -> None:
         """Preview must classify a read denial — every sibling import command does.
 
-        The ❌ message still routes through the logger to stderr (per cli.md),
-        which CliRunner keeps out of ``result.output`` — so that half is
-        asserted on caplog. The 💡 hint no longer does: ``handle_cli_errors``
-        prints it straight to stderr via ``typer.echo`` instead of
-        ``logger.info``, specifically so it never reaches the durable CLI log
-        file (a DuckDB-error hint can carry caller-authored query text — see
-        ``tests/moneybin/test_cli/test_handle_cli_errors.py``). Since click
-        8.2, ``result.output`` is its own stream mixing stdout and stderr in
-        write order (``mix_stderr`` is gone — ``CliRunner.__init__`` no
-        longer takes it), so a direct ``typer.echo(err=True)`` lands there
-        too, and the hint is asserted there instead.
         ``result.exception`` is the load-bearing check: an unwrapped
         PermissionError also yields exit code 1 under CliRunner, so the exit
         code alone cannot distinguish classified from unhandled.
         """
-        import logging
-
         target = tmp_path / "locked.csv"
         target.write_text("Date,Amount,Description\n2026-01-01,1.00,Coffee\n")
         target.chmod(0o000)
         try:
-            with caplog.at_level(logging.INFO):
-                result = runner.invoke(app, ["preview", str(target)])
+            result = runner.invoke(app, ["preview", str(target)])
         finally:
             target.chmod(0o644)
 
@@ -1351,8 +1333,8 @@ class TestPreview:
         # some classified error) — asserting only the marker would pass
         # for any classified error at all.
         assert any(
-            r.message.startswith("× ") and "Permission denied" in r.message
-            for r in caplog.records
+            line.startswith("× ") and "Permission denied" in line
+            for line in result.stderr.splitlines()
         )
         # The 💡 hint has to be the mode-denial one, not just any hint.
         assert "chmod" in result.output
@@ -1373,7 +1355,7 @@ class TestDeclaredDateFormatConfirmConverges:
         """Pull the `moneybin import confirm ...` command out of a printed action.
 
         Prefers the `--accept` hint; falls back to an `--account-binding`
-        recovery once mapping is settled. `<account_id|new>` is the CLI's own
+        recovery once mapping is settled. `<account|new>` is the CLI's own
         documented placeholder for "mint a new account" — substituted here the
         same way a human following the hint would.
         """
@@ -1385,7 +1367,7 @@ class TestDeclaredDateFormatConfirmConverges:
         )
         match = re.search(r"`(moneybin import confirm[^`]*)`", action)
         assert match, action
-        return match.group(1).replace("<account_id|new>", "new")
+        return match.group(1).replace("<account|new>", "new")
 
     def _run_printed_preview_commands(
         self,
@@ -1705,7 +1687,6 @@ class TestDeclaredDateFormatConfirmConverges:
         db: Database,
         mocker: Any,
         tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """An explicit --date-format outranks a detected one, as the import ranks them.
 
@@ -1757,7 +1738,7 @@ class TestDeclaredDateFormatConfirmConverges:
                 "description=Description",
                 "--date-format",
                 "%d/%m/%Y",
-                "--account-id",
+                "--new-account",
                 "acct-iso",
                 "--confirm",
                 "--no-save-format",
@@ -1765,7 +1746,7 @@ class TestDeclaredDateFormatConfirmConverges:
             ],
         )
         assert imported.exit_code == 1, imported.output
-        assert "could not read" in caplog.text, caplog.text
+        assert "could not read" in imported.output, imported.output
 
     @pytest.mark.parametrize("width", [40, 80])
     def test_preview_keeps_date_refusal_facts_at_narrow_widths(

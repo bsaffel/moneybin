@@ -619,7 +619,7 @@ How the parts map (introspection rules, `src/moneybin/reports/_framework/introsp
   `params.append(Binding(value, DataClass.TXN_DATE))`. This is a different
   question from `parameter_classes`, which classifies what the **user passes**.
   `balance_drift` declares `account: str` (free text, classified as the account
-  name it is) and binds `AccountService.resolve_strict(account)` — a minted
+  name it is) and binds `AccountService.resolve_account(account)` — a minted
   opaque `account_id`, `RECORD_ID`. The report-inspection surface renders only
   LOW-classed bindings as literals, so it reads the class off the binding rather
   than the signature; recovering it by position cannot work either, because
@@ -649,7 +649,7 @@ values; low-tier mappings retain their recursively frozen JSON shape. Exact
 mapping keys and values remain local to executor dispatch. Both surfaces build
 identical envelopes via the shared `ReportResult`.
 
-Report column classification is **declared, not lineage-derived** ([ADR-013](../decisions/013-report-classification-declared.md)). SQLMesh deploys each report view as a `SELECT * FROM <internal physical table>` pointer, so lineage on the deployed view body classifies the pointer (not the logic) and would leak; and provenance ≠ sensitivity for derived columns (a z-score of an amount is `AGGREGATE`, not `TXN_AMOUNT`). Reports are a fixed, first-party surface known at design time, so each declares its `column → DataClass` map on `@report` — on the same footing as the `CLASSIFICATION` registry that declares `core`/`app` base truth. A scenario test (`tests/scenarios/test_reports_classification.py`) asserts the declared map covers the real built view's columns and that `account_id` stays CRITICAL. (`sql_query` keeps using lineage — its correct home: an arbitrary agent query reading `core`/`app` directly. Its `raw`/`prep` reads resolve differently again, through the hand-written `INTERNAL_CRITICAL` map over a `FLOORED` value-shape floor, because those schemas have no per-column registry to trace back to.)
+Report column classification is **declared, not lineage-derived** ([ADR-013](../decisions/013-report-classification-declared.md)). SQLMesh deploys each report view as a `SELECT * FROM <internal physical table>` pointer, so lineage on the deployed view body classifies the pointer (not the logic) and would leak; and provenance ≠ sensitivity for derived columns (a z-score of an amount is `AGGREGATE`, not `TXN_AMOUNT`). Reports are a fixed, first-party surface known at design time, so each declares its `column → DataClass` map on `@report` — on the same footing as the `CLASSIFICATION` registry that declares `core`/`app` base truth. A scenario test (`tests/scenarios/test_reports_classification.py`) asserts the declared map covers the real built view's columns and that `account_id` stays CRITICAL. (`sql_query` keeps using lineage — its correct home: an arbitrary agent query reading `core`/`app` directly. Its `raw`/`prep` reads resolve differently again, through the hand-written `INTERNAL_CRITICAL` map with every other column passing through, because those schemas have no per-column registry to trace back to.)
 
 The six in-tree view-backed reports — `core:cash_flow`, `core:spending_trend`,
 `core:recurring_subscriptions`, `core:merchant_activity`, `core:large_transactions`, and

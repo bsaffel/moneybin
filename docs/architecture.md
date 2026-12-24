@@ -12,7 +12,7 @@ Five contracts hold across every surface, every release.
 - **Encrypted at rest by default.** AES-256-GCM on the DuckDB file, Argon2id KDF for passphrase mode, OS keychain integration for auto-key mode. No "demo mode" plaintext path. See [`docs/guides/database-security.md`](guides/database-security.md).
 - **Every number is traceable.** Numbers in `core.*` and `reports.*` are produced by named SQLMesh models from `raw.*` source rows. `meta.fct_transaction_provenance` records the cross-source lineage; `meta.model_freshness` records model-level recency. No service snapshots derived state into a side table.
 - **CLI and MCP are peer surfaces.** Both drive the same service layer with the same response shape (`ResponseEnvelope`) and the same redaction rules; parity is the contract, and the per-capability map in [`docs/specs/moneybin-capabilities.md`](specs/moneybin-capabilities.md) tracks the few operations that lag on one side. The CLI is a first-class agent surface, not a human-only fallback. Direct SQL is deliberately different — an operator surface with a raw-row contract.
-- **PII never appears in logs.** Services log record counts, IDs, and status codes — never amounts, descriptions, or account numbers. `SanitizedLogFormatter` is an always-on safety net on every handler, not a license to be careless.
+- **PII never appears in logs.** Services log record counts, IDs, and status codes — never amounts, descriptions, or account numbers. Nothing filters a line after it is written, so each log statement has to leave them out.
 - **Schema migrations are idempotent and reversible-by-snapshot.** Versioned migrations track in `app.schema_migrations`, self-heal stuck rows when the migration body changes, and respect the `no_auto_upgrade` gate. `moneybin db backup` / `moneybin db restore` provide the recovery path for `app.*` state that isn't derivable from `raw.*`.
 
 **Threat model in one line:** a stolen laptop or compromised synced folder must not expose financial data; an attacker with file access still faces AES-256-GCM with an Argon2id-derived or keychain-held key. See [`docs/guides/threat-model.md`](guides/threat-model.md).
@@ -35,11 +35,11 @@ flowchart LR
   consumers -- service-backed writes --> app
   core --> meta
   consumers -. read-only SQL .-> core
-  consumers -. "read-only SQL<br/>masked by value shape" .-> raw
-  consumers -. "read-only SQL<br/>masked by value shape" .-> prep
+  consumers -. "read-only SQL<br/>declared columns masked" .-> raw
+  consumers -. "read-only SQL<br/>declared columns masked" .-> prep
 ```
 
-Consumers read from `core` and `reports` for analysis; the agent-safe SQL paths (`sql_query` and `moneybin sql query`) also read `raw` and `prep` for inspection, masked by value shape rather than by column declaration. MCP and CLI mutation operations target `app.*` (and `raw.*` for the import family) through their service-backed write paths; the general MCP SQL tool is read-only. This is the medallion / dbt-style layering pattern, with the `app.*` tier added for user-owned mutable state that isn't derivable from raw inputs.
+Consumers read from `core` and `reports` for analysis; the agent-safe SQL paths (`sql_query` and `moneybin sql query`) also read `raw` and `prep` for inspection, where only the columns declared Critical are masked. MCP and CLI mutation operations target `app.*` (and `raw.*` for the import family) through their service-backed write paths; the general MCP SQL tool is read-only. This is the medallion / dbt-style layering pattern, with the `app.*` tier added for user-owned mutable state that isn't derivable from raw inputs.
 
 ## Schema layers
 
@@ -147,7 +147,7 @@ These are the contracts a consumer (MCP user, CLI driver, SQL writer) actually e
   ```
 
 - **Table references** — `TableRef` values carry schema, name, and audience; named values such as `FCT_TRANSACTIONS` are module-level constants imported from `moneybin.tables`. The `moneybin://schema` MCP resource derives from the interface set, so what you can query is what the agent sees.
-- **Sensitivity tiers** (`low` / `medium` / `high` / `critical`) — static tools derive a floor tier from their typed payload, which a response may raise but never lower; projection-varying tools classify each response dynamically under a declared ceiling. The middleware masks critical fields, records audit metadata, and applies a 30-second default dispatch cap, with explicit 180-second overrides for bounded long-running workflows. Global consent gating is not yet enforced.
+- **Sensitivity tiers** (`low` / `medium` / `high` / `critical`) — static tools derive a floor tier from their typed payload, which a response may raise but never lower; projection-varying tools classify each response dynamically under a declared ceiling. The middleware masks critical fields, records audit metadata, and applies a 30-second default dispatch cap, with explicit 180-second overrides for bounded long-running workflows. It also refuses Medium and High data to an AI app connected over a network without consent; local `stdio` apps are not gated.
 - **Privacy middleware** — read-only validation for the general SQL tool (DDL and writes are rejected). See [`docs/specs/mcp-architecture.md`](specs/mcp-architecture.md).
 
 ## Internal invariants
@@ -157,7 +157,6 @@ Behind the consumer-facing surface, the codebase enforces a small set of pattern
 - **`Database`** — sole connection factory. Owns encryption, schema init, migrations, SQLMesh adapter injection.
 - **`SecretStore`** — keychain-first secret retrieval with env-var fallback. The only place encryption keys and high-sensitivity credentials live.
 - **Service-layer contract** — Python class in `src/moneybin/services/`, constructor takes `db: Database`, methods return typed dataclasses or Pydantic models, errors are classified `UserError` with a `code`. No `print`, no Typer, no MCP imports.
-- **`SanitizedLogFormatter`** — masks SSN-shaped, account-number-shaped, and dollar-amount-shaped patterns in any log output. Always on; safety net, not first defense.
 - **`Database.ingest_dataframe()`** — the ingestion primitive every loader uses. Takes a DataFrame plus a `TabularProfile`, writes `raw.*`, records an `import_log` row for re-import detection and revert.
 - **`MoneyBinSettings`** — Pydantic Settings root, profile-scoped, frozen after construction. Every tunable is a typed field; `MONEYBIN_` env-var prefix with `__` for nesting.
 - **Observability hooks** — `setup_observability()`, manually-recorded `prometheus_client` metrics (`src/moneybin/metrics/registry.py`), `flush_metrics()` at shutdown.

@@ -6,7 +6,7 @@ import json
 import logging
 import re
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, cast
 
 import duckdb
@@ -17,10 +17,6 @@ from moneybin.audits.runner import run_standalone_audits
 from moneybin.config import get_settings
 from moneybin.database import Database, has_column
 from moneybin.errors import RecoveryAction, exception_origin
-from moneybin.extractors.account_identity import (
-    UNNAMED_ACCOUNT_LABEL,
-    mask_embedded_account_number,
-)
 from moneybin.extractors.pdf.fingerprint import PAGE_BUCKETS, serialize_fingerprint
 from moneybin.investments.source_overlap import (
     investment_source_choice_counts,
@@ -39,7 +35,6 @@ from moneybin.metrics.registry import (
     RECONCILIATION_UNRECONCILED_ACCOUNTS,
     UNKNOWN_CURRENCY_ROWS,
 )
-from moneybin.services.account_resolution_types import is_reserved_account_name
 from moneybin.services.account_service import INCLUDE_DECISION_MARKER
 from moneybin.services.categorization import CategorizationService
 from moneybin.services.profile_settings_service import ProfileSettingsService
@@ -56,6 +51,8 @@ from moneybin.staleness import (
 from moneybin.tables import (
     ACCOUNT_LINK_DECISIONS,
     ACCOUNT_LINKS,
+    ACCOUNT_NAME_REVIEWS,
+    ACCOUNT_NAMES,
     ACCOUNT_SETTINGS,
     AUDIT_LOG,
     BALANCE_ASSERTIONS,
@@ -94,14 +91,11 @@ from moneybin.tables import (
     SECURITY_LINKS,
     SECURITY_PRICE_OVERRIDES,
     SECURITY_PRICES,
-    STG_OFX_ACCOUNTS,
-    STG_PLAID_ACCOUNTS,
     STG_PLAID_INVESTMENT_HOLDINGS,
     STG_PLAID_INVESTMENT_HOLDINGS_SNAPSHOTS,
     STG_PLAID_INVESTMENT_TRANSACTIONS,
     STG_PLAID_OPENING_LOT_REVIEW,
     STG_SECURITY_PRICES,
-    STG_TABULAR_ACCOUNTS,
     TABULAR_FORMATS,
     TRANSACTION_CATEGORIES,
     TRANSACTION_ID_ALIASES,
@@ -151,6 +145,7 @@ _ALLOWED_UPDATED_EXPRS = frozenset({
     "GREATEST(created_at, retired_at)",
     "GREATEST(decided_at, reversed_at)",
     "GREATEST(detected_at, resolved_at)",
+    "GREATEST(opened_at, decided_at)",
 })
 _ALLOWED_PK_EXPRS = frozenset({
     _BALANCE_ASSERTIONS_PK_EXPR,
@@ -201,95 +196,47 @@ _PUBLISHABLE_ACCOUNT_ID_CHARS = re.compile(r"[^A-Za-z0-9_.:@+-]")
 
 
 def _publishable_account_id(account_id: str) -> str:
-    """An account id safe to put in the detail text, a command, or affected_ids.
+    """An account id safe to put in the detail text, a command, or account_ids.
 
-    Two separate problems, one helper, because both are properties of the same
-    untrusted value and splitting them invites fixing one surface only:
-
-    1. **Disclosure.** In a profile not refreshed since staging began requiring
-       an account link, an ``account_id`` can be a source-native key (a real OFX
-       ``<ACCTID>``), so digit runs are masked by
-       ``mask_embedded_account_number``.
-    2. **Injection.** That key is imported-file content, and it is interpolated
-       into a backtick-quoted ``moneybin accounts links run`` suggestion that
-       reaches CLI stdout and the MCP response verbatim. A backtick would close
-       the code span (the Markdown-injection case ``security.md`` names), and a
-       shell metacharacter would change what a pasted command does. Masking
-       digits does nothing about either, so anything outside
-       :data:`_PUBLISHABLE_ACCOUNT_ID_CHARS` becomes ``_``.
-
-    ``_`` rather than a more visible marker because it is inert in both a shell
-    word and a Markdown span; a ``?`` or ``*`` would glob.
+    The id is imported-file content, and it is interpolated into a
+    backtick-quoted ``moneybin accounts links run`` suggestion that reaches CLI
+    stdout and the MCP response verbatim. A backtick would close the code span
+    (the Markdown-injection case ``security.md`` names), and a shell
+    metacharacter would change what a pasted command does, so anything outside
+    :data:`_PUBLISHABLE_ACCOUNT_ID_CHARS` becomes ``_``. ``_`` rather than a more
+    visible marker because it is inert in both a shell word and a Markdown span;
+    a ``?`` or ``*`` would glob.
 
     A ``-`` stays in the allowed set — a source-native key carries interior
     hyphens routinely — but a *leading* one is rewritten, because an argument is
-    parsed as an option when it starts with ``-``. That is a hard failure, not a
-    cosmetic one: ``accounts links run -1234 SURV`` exits 2 with ``No such
-    option: -1`` before the command body runs. Only the first character decides,
-    so that is all this touches.
-
-    **Order is load-bearing: sanitize first, then mask.** The mask emits its own
-    ``****`` prefix, which is MoneyBin's canonical masked form and must survive
-    — but ``*`` is a glob, so it cannot be in the allowed set. Sanitizing the
-    raw id first neutralizes a caller-supplied ``*`` while the mask's asterisks
-    are added afterward and never scanned. Reversing these two lines either
-    re-admits the glob or mangles ``****1234`` into ``____1234``.
+    parsed as an option when it starts with ``-``: ``accounts links run -1234
+    SURV`` exits 2 with ``No such option: -1`` before the command body runs.
     """
     sanitized = _PUBLISHABLE_ACCOUNT_ID_CHARS.sub("_", account_id)
     if sanitized.startswith("-"):
         sanitized = "_" + sanitized[1:]
-    return mask_embedded_account_number(sanitized)
+    return sanitized
 
 
-def _masked_account_affected_ids(account_ids: Iterable[str]) -> list[str]:
-    """``account:<id>`` entries with an account-number-shaped id masked.
+def _publishable_account_ids(account_ids: Iterable[str]) -> list[str]:
+    """Each id made safe to publish, for ``InvariantResult.account_ids``.
 
-    ``affected_ids`` is not a debug-only channel, whatever the ``--verbose``
-    gate on the CLI's *text* output suggests: ``system/doctor.py`` copies it
-    verbatim into the unconditional ``--output json`` payload, and
-    ``mcp/tools/system.py`` into ``InvariantResultResult.affected_ids``, which
-    the privacy middleware classifies ``RECORD_ID`` and never masks. So a raw
-    source-native key here reaches exactly the surfaces the ``detail`` masking
-    exists to protect, through the sibling field of the same result.
-
-    Only the ``account:`` grain is masked. A ``transaction:`` id is a content
-    hash or a source-provided id — an OFX ``<FITID>`` is frequently a long
-    digit run — and putting it through an account-number masker would mangle a
-    dispatch id without protecting an account identifier.
-
-    The cost: a future ``currency_integrity`` recipe cannot resolve a masked
-    account id by parsing this list and has to re-query. That is the trade
-    ``identifiers.md`` takes — no recipe consumes this check today, and an
-    unmasked ``<ACCTID>`` on the MCP surface is not recoverable once sent.
+    The field is declared ``ACCOUNT_IDENTIFIER`` in the MCP payload, so MCP
+    masks it by declaration; ``affected_ids`` is ``RECORD_ID`` and carries no
+    account ids.
     """
-    return [
-        f"account:{_publishable_account_id(account_id)}" for account_id in account_ids
-    ]
+    return [_publishable_account_id(account_id) for account_id in account_ids]
 
 
 def _command_account_id(account_id: str, placeholder: str) -> str:
     """The id to put in a runnable command, or a placeholder when there is none.
 
-    An altered id can never run: a masked one names no account, and a sanitized
-    one names a different one. A masked one is also unsafe to paste, which is
-    the sharper half — ``mask_embedded_account_number`` emits a literal ``****``
-    that the shell globs against the working directory before ``moneybin`` sees
-    it, so ``****1098`` beside a file ending ``1098`` expands to that filename
-    and proposes a *different* pair. ``design-principles.md`` names a silent
-    account merge as the case needing the highest bar, and this is one.
-
-    Sanitizing cannot fix it: the ``****`` is added *after* sanitization by
-    design, because that is MoneyBin's canonical masked form and has to reach
-    the reader. Quoting cannot fix it either — ``cli_command_helpers.py``'s
-    ``_INVOCATION`` pattern stops at the first quote, so quoting the ids would
-    silently reduce the published-command check to a bare
-    ``accounts links run`` and stop validating the ids at all.
-
-    So an altered id becomes a ``<...>`` placeholder, which is the shape that
-    file's ``_PLACEHOLDER`` already recognizes as a value the reader
-    substitutes. ``affected_ids`` keeps the masked form instead — that channel
-    identifies accounts rather than publishing commands, so a placeholder there
-    would name nothing.
+    A sanitized id names a different account than the one in the database, so
+    it can never run: an altered id becomes a ``<...>`` placeholder, the shape
+    ``cli_command_helpers.py``'s ``_PLACEHOLDER`` recognizes as a value the
+    reader substitutes. ``affected_ids`` keeps the sanitized form instead — that
+    channel identifies accounts rather than publishing commands, so a
+    placeholder there would name nothing.
     """
     published = _publishable_account_id(account_id)
     return published if published == account_id else placeholder
@@ -300,10 +247,7 @@ def _altered_id_note(
 ) -> str:
     """Explain a published id that differs from the one in the database.
 
-    Empty unless some id was actually altered. Both transformations
-    :func:`_publishable_account_id` can make are described, because the trigger
-    cannot tell them apart and naming only the masking left a merely-sanitized
-    id (``AB_C``) beside a sentence explaining ``****NNNN``.
+    Empty unless some id was actually altered.
 
     ``commands_use_placeholders`` is False on the branch whose only published
     command is ``moneybin transform apply``, which carries no ids — pointing
@@ -314,17 +258,16 @@ def _altered_id_note(
     ):
         return ""
     placeholder_clause = (
-        " Neither form names a real account, so any command above shows `<...>` "
-        "in its place."
+        " Such an id names a different account, so any command above shows "
+        "`<...>` in its place."
         if commands_use_placeholders
         else ""
     )
     return (
-        " An id shown here can differ from the one in your database: a run of "
-        "five or more digits is masked to `****NNNN` because it is the "
-        "account's source-native key, and a character that would break a "
-        f"command is replaced with `_`.{placeholder_clause} Run `moneybin "
-        "accounts list` to read the real id from your own database."
+        " An id shown here can differ from the one in your database: a "
+        "character that would break a command is replaced with "
+        f"`_`.{placeholder_clause} Run `moneybin "
+        "accounts list --wide` to read the real id from your own database."
     )
 
 
@@ -422,7 +365,7 @@ _ASSIGN_ONCE_CLEAR = (
 _PENDING_DECISION_ROUTING = (
     " — `accounts links run` would refuse to re-propose it. Decide it "
     "first: `moneybin accounts links pending` to see the decision, then "
-    "`moneybin accounts links set <decision_id> --into <account_id>` (or "
+    "`moneybin accounts links set <decision_id> --into <account>` (or "
     "`--standalone`) to resolve it."
 )
 
@@ -533,6 +476,7 @@ class InvariantResult:
     detail: str | None
     affected_ids: list[str]
     recovery_actions: list[RecoveryAction] | None = None
+    account_ids: list[str] = field(default_factory=list)
 
 
 def _passed(name: str) -> InvariantResult:
@@ -659,11 +603,12 @@ class DoctorService:
             unproposed_duplicates,
             categorization,
             currency_integrity,
-            self._run_dim_accounts_reserved_display_name(),
+            self._run_dim_accounts_current_name(),
             *app_integrity,
             orphan_app_state,
             archive_intent,
             self._run_withheld_accounts(),
+            self._run_account_ids_issued(),
             self._run_sync_completeness(),
             self._run_sync_health(),
             self._run_net_worth_unanchored_accounts(),
@@ -688,6 +633,38 @@ class DoctorService:
             detail=held.summary,
             affected_ids=[],
             recovery_actions=withheld_recovery_actions(held),
+        )
+
+    def _run_account_ids_issued(self) -> InvariantResult:
+        """Warn when a stored account id could be a source's account number.
+
+        The detail holds counts only: an id here is what the check is about.
+        """
+        from moneybin.services.account_id_reissue import AccountIdReissueService
+
+        name = "account_ids_issued"
+        try:
+            plan = AccountIdReissueService(self._db).plan()
+        except duckdb.Error as exc:
+            return _query_failed(name, "stored account ids", exc)
+        details: list[str] = []
+        if plan.replaceable:
+            details.append(
+                f"{plan.replaceable} account id(s) were not issued by MoneyBin and "
+                "may be account numbers; run 'moneybin db reissue-account-ids' to "
+                "replace them"
+            )
+        if plan.held:
+            details.append(
+                f"{len(plan.held)} account id(s) may be account numbers, and "
+                "MoneyBin cannot tell which account they belong to; import those "
+                "accounts again to link them, then run "
+                "'moneybin db reissue-account-ids'"
+            )
+        if not details:
+            return _passed(name)
+        return InvariantResult(
+            name=name, status="warn", detail="; ".join(details), affected_ids=[]
         )
 
     def _run_sync_completeness(self) -> InvariantResult:
@@ -1077,6 +1054,13 @@ class DoctorService:
                 full=full,
             ),
             self._run_app_audit_coverage(ACCOUNT_SETTINGS, "account_id", full=full),
+            self._run_app_audit_coverage(ACCOUNT_NAMES, "handle", full=full),
+            self._run_app_audit_coverage(
+                ACCOUNT_NAME_REVIEWS,
+                "account_id",
+                updated_expr="GREATEST(opened_at, decided_at)",
+                full=full,
+            ),
             self._run_app_audit_coverage(
                 BALANCE_ASSERTIONS,
                 "account_id",
@@ -1152,7 +1136,6 @@ class DoctorService:
             self._run_transaction_categories_fk(),
             self._run_transaction_splits_fk(),
             self._run_account_settings_account_fk(),
-            self._run_account_settings_reserved_display_name(),
             self._run_balance_assertions_account_fk(),
             self._run_budgets_category_fk(),
             self._run_match_decisions_account_fk(),
@@ -1552,7 +1535,8 @@ class DoctorService:
                     "chose. Run `moneybin accounts set <account> --include` to "
                     "count one, or `--exclude` to confirm it stays out"
                 ),
-                affected_ids=_masked_account_affected_ids(str(r[0]) for r in rows),
+                affected_ids=[],
+                account_ids=_publishable_account_ids(str(r[0]) for r in rows),
             )
         return _passed(name)
 
@@ -1839,7 +1823,8 @@ class DoctorService:
                 name=name,
                 status="fail",
                 detail=". ".join(parts),
-                affected_ids=_masked_account_affected_ids([*accounts, *stale]),
+                affected_ids=[],
+                account_ids=_publishable_account_ids([*accounts, *stale]),
             )
         if stale_error is not None:  # don't pass blind on an unread ledger
             # DEPRECATED: doctor-skip-on-any-exception
@@ -2415,11 +2400,12 @@ class DoctorService:
                     "(holdings or transactions) but have no balance observation, "
                     "so the net-worth total is withheld — record a balance with "
                     "`moneybin accounts balance assert`, or leave the account out "
-                    "with `moneybin accounts set <account_id> --exclude`, then run "
+                    "with `moneybin accounts set <account> --exclude`, then run "
                     "`moneybin refresh --step transform` — the rebuild the assert "
                     "receipt names — so the total and this check pick it up"
                 ),
-                affected_ids=_masked_account_affected_ids(unanchored),
+                affected_ids=[],
+                account_ids=_publishable_account_ids(unanchored),
             )
         return _passed(name)
 
@@ -2626,192 +2612,39 @@ class DoctorService:
             )
         return _passed(name)
 
-    def _run_account_settings_reserved_display_name(self) -> InvariantResult:
-        """Flag ``account_settings.display_name`` rows folding onto the reserved label.
+    def _run_dim_accounts_current_name(self) -> InvariantResult:
+        """Flag accounts without exactly one current ``app.account_names`` row.
 
-        Every write path refuses a ``display_name`` that
-        ``is_reserved_account_name`` folds onto ``UNNAMED_ACCOUNT_LABEL`` (a
-        case variant, padding, a doubled space, an NFKC-equivalent), because
-        ``core.dim_accounts`` shows that exact label for an account it could
-        not name and every resolver reads it that way. Those guards only bind
-        writes made through them: a row stored before either shipped still
-        holds whatever it holds, and ``is_a_name`` stays byte-exact by design
-        (normalizing it would silently drop a real user-set name that happens
-        to equal the label) — so such a row keeps reading as a name and can
-        resolve a request for the reserved label to it. Not auto-fixable:
-        MoneyBin cannot guess the account's real name, only tell the user to
-        pick one.
+        Every account is named when it is created, and a refresh names any that
+        an upgrade or an undo left without one.
         """
-        name = "app_account_settings_reserved_display_name"
+        name = "dim_accounts_current_name"
         try:
             rows = self._db.execute(
                 f"""
-                SELECT account_id, display_name
-                FROM {ACCOUNT_SETTINGS.full_name}
-                WHERE display_name IS NOT NULL
-                ORDER BY account_id
-                """  # TableRef constant, no user input
+                SELECT a.account_id
+                FROM {DIM_ACCOUNTS.full_name} AS a
+                LEFT JOIN {ACCOUNT_NAMES.full_name} AS n
+                  ON n.account_id = a.account_id AND n.is_current
+                GROUP BY a.account_id
+                HAVING COUNT(n.handle) <> 1
+                ORDER BY a.account_id
+                """  # TableRef constants, no user input
             ).fetchall()
-        except Exception as e:  # table may not exist before first write
-            return _query_failed(name, "reserved-label check", e)
-        affected = [
-            str(account_id)
-            for account_id, display_name in rows
-            if is_reserved_account_name(display_name)
-        ]
-        if affected:
+        except Exception as e:  # core.dim_accounts may not exist yet
+            return _query_failed(name, "current-name check", e)
+        if rows:
+            affected = [str(row[0]) for row in rows]
             return InvariantResult(
                 name=name,
                 status="fail",
                 detail=(
-                    f"{len(affected)} account(s) have a stored display_name that "
-                    f"folds onto the reserved {UNNAMED_ACCOUNT_LABEL!r} label. "
-                    "MoneyBin shows that label for an account it could not name, "
-                    "so a name-based lookup can resolve to this row instead of "
-                    "the account you mean; rename it with `moneybin accounts set "
-                    "<account> --display-name <new name>`."
+                    f"{len(affected)} account(s) do not have exactly one current "
+                    "name. Run `moneybin refresh` to name them, or `moneybin "
+                    "accounts set <account> --account-name <name>`."
                 ),
-                affected_ids=affected,
-            )
-        return _passed(name)
-
-    def _run_dim_accounts_reserved_display_name(self) -> InvariantResult:
-        """Flag source-authored ``dim_accounts`` labels folding onto the reserved label.
-
-        The sibling check above covers the ``app.account_settings`` override.
-        The other human-authored rung is the source's own ``account_label`` — a
-        sheet's Account column, ``--account-name``, Plaid's per-account name —
-        and ``dim_accounts.sql`` filters that rung with a byte-exact
-        ``<> 'Unnamed account'``. SQL cannot NFKC-casefold, so a label reaching
-        it as ``unnamed account`` or ``Unnamed  account`` is promoted, arrives
-        with ``display_name_is_user_set = TRUE``, and collides with the label
-        MoneyBin displays for accounts it could not name — the same defect the
-        write-path guards reject, entered through a channel that never touches
-        ``app.*``. An export publishes that label as ``account_name`` and can be
-        re-imported, so this is an ordinary route, not a contrived one.
-
-        Scoped to rows with no settings override, so an account already
-        reported by the sibling check is not reported twice. Remediation is the
-        same rename: the override outranks the source label.
-
-        **The source label is read from ``prep``, never from the dim's own
-        snapshot.** ``core.dim_accounts`` is ``kind FULL`` — materialized, and
-        stale between refreshes — while ``app.account_settings`` is live, so
-        reading provenance from one and the override from the other reports a
-        state that never existed. ``--clear-display-name`` is the case that
-        proves it: ``AccountService.settings_update`` writes ``app.*`` alone, so
-        the moment a user clears a historically reserved override the dim row
-        still carries that override's text with ``display_name_is_user_set =
-        TRUE``, and the cleared row reads back as a source-authored collision.
-        The check the user just satisfied would fail them for satisfying it.
-        The two staging models that carry an ``account_label`` are views over
-        ``raw``, so the label they report is the one the next refresh will
-        promote, whatever ``app.*`` does in between.
-
-        ``ARG_MAX(account_label, extracted_at)`` mirrors the merge in
-        ``dim_accounts.sql`` rather than scanning every source row: an account
-        named twice keeps the newer spelling, so an older reserved label that
-        a later import already replaced is not a defect and must not be
-        reported as one. The byte-exact ``UNNAMED_ACCOUNT_LABEL`` is excluded
-        for the same reason the model excludes it — that rung is never
-        promoted, so it collides with nothing.
-
-        Detection only. Teaching the model to reject the fold would change
-        ``core.dim_accounts.display_name`` for rows that already have it, which
-        is a core-schema change, not a doctor check.
-        """
-        name = "dim_accounts_reserved_display_name"
-        try:
-            rows = self._db.execute(
-                f"""
-                WITH source_labels AS (
-                    SELECT
-                        account_id,
-                        account_label,
-                        extracted_at,
-                        LENGTH(
-                          REGEXP_REPLACE(
-                            COALESCE(account_number, account_number_masked),
-                            '[^0-9]', '', 'g'
-                          )
-                        ) >= 4 AS has_last_four
-                    FROM {STG_TABULAR_ACCOUNTS.full_name}
-                    UNION ALL
-                    SELECT
-                        account_id,
-                        account_label,
-                        extracted_at,
-                        LENGTH(REGEXP_REPLACE(mask, '[^0-9]', '', 'g')) >= 4
-                          AS has_last_four
-                    FROM {STG_PLAID_ACCOUNTS.full_name}
-                    UNION ALL
-                    SELECT
-                        account_id,
-                        NULL::TEXT AS account_label,
-                        extracted_at,
-                        LENGTH(
-                          REGEXP_REPLACE(source_account_key, '[^0-9]', '', 'g')
-                        ) >= 4 AS has_last_four
-                    FROM {STG_OFX_ACCOUNTS.full_name}
-                ), winning AS (
-                    SELECT
-                        account_id,
-                        ARG_MAX(account_label, extracted_at) FILTER(WHERE
-                          NOT account_label IS NULL) AS account_label,
-                        BOOL_OR(has_last_four) AS has_derived_last_four
-                    FROM source_labels
-                    GROUP BY account_id
-                )
-                SELECT
-                    w.account_id,
-                    w.account_label,
-                    COALESCE(w.has_derived_last_four, FALSE)
-                      OR NOT s.last_four IS NULL AS has_last_four
-                FROM winning AS w
-                LEFT JOIN {ACCOUNT_SETTINGS.full_name} AS s
-                  ON s.account_id = w.account_id
-                WHERE NOT w.account_label IS NULL
-                  AND w.account_label <> ?
-                  AND s.display_name IS NULL
-                ORDER BY w.account_id
-                """,  # TableRef constants; the label is a bound parameter
-                [UNNAMED_ACCOUNT_LABEL],
-            ).fetchall()
-        except Exception as e:  # prep may not be built yet
-            return _query_failed(name, "reserved-label check", e)
-        # `dim_accounts.sql`'s account_label arm only promotes a folded label
-        # bare when no last four is derivable for the account (`LENGTH(...) >=
-        # 4`, mirrored above for all three sources -- tabular, plaid, ofx --
-        # plus the `app.account_settings` override). When one is derivable the
-        # model instead renders "<label> …<four>", which no longer folds onto
-        # the reserved label, so flagging it here would be a false positive
-        # for a row `dim_accounts` never actually collides. `last_four_derived`
-        # merges across every source sharing one `account_id` (`ARG_MIN(...,
-        # (source_rank, -EPOCH_US(extracted_at)))`), so a linked OFX row's
-        # last four clears a tabular/plaid row's folded label on the same
-        # account -- the ordinary shape of an `accounts links run` merge.
-        #
-        # `account_id` is canonical (staging withholds an unlinked account).
-        # Still masked before it leaves this method: a profile not refreshed
-        # since staging stopped falling back holds source-native keys here.
-        affected = [
-            mask_embedded_account_number(str(account_id))
-            for account_id, account_label, has_last_four in rows
-            if is_reserved_account_name(account_label) and not has_last_four
-        ]
-        if affected:
-            return InvariantResult(
-                name=name,
-                status="fail",
-                detail=(
-                    f"{len(affected)} account(s) took their name from a source "
-                    f"label that folds onto the reserved {UNNAMED_ACCOUNT_LABEL!r} "
-                    "label. MoneyBin shows that label for an account it could not "
-                    "name, so a name-based lookup can resolve to one of these "
-                    "instead of the account you mean; override it with `moneybin "
-                    "accounts set <account> --display-name <new name>`."
-                ),
-                affected_ids=affected,
+                affected_ids=[],
+                account_ids=_publishable_account_ids(affected),
             )
         return _passed(name)
 
@@ -3565,7 +3398,7 @@ class DoctorService:
                     "matcher blocks on account_id and cannot see across the "
                     "split. Try `moneybin accounts links run`, then "
                     "`accounts links pending`; decide a proposal with "
-                    "`accounts links set <decision_id> --into <account_id>`, or "
+                    "`accounts links set <decision_id> --into <account>`, or "
                     "`--standalone` if the accounts are genuinely distinct and "
                     "this should stay a warning. Note that identity resolution "
                     "matches on institution+last-four and name similarity, not "
@@ -3573,7 +3406,7 @@ class DoctorService:
                     "flagged here may raise no proposal at all — that is the "
                     "same binding failure that produced the split. For that "
                     "residue, name the pair yourself with `moneybin accounts "
-                    "links run <account_id> <candidate_account_id>`, which "
+                    "links run <account> <candidate_account>`, which "
                     "queues the same reviewable proposal from the ids above"
                 ),
                 affected_ids=[
@@ -4328,12 +4161,12 @@ class DoctorService:
                         f"{_ASSIGN_ONCE_CLEAR}"
                     ),
                     affected_ids=[
-                        *_masked_account_affected_ids(unknown_accounts),
                         *(
                             f"transaction:{transaction_id}"
                             for transaction_id in unknown_transactions
                         ),
                     ],
+                    account_ids=_publishable_account_ids(unknown_accounts),
                 )
             if overlapping_unknown_accounts and review_pairs:
                 # Capped like transform_model_presence's missing[:5] above: an
@@ -4347,10 +4180,6 @@ class DoctorService:
                     (*_orient_overlap_pair(a, b, overlapping_unknown_accounts), ratio)
                     for a, b, ratio in review_pairs
                 ]
-                # Masked for the same reason _run_dim_accounts_reserved_display_name
-                # masks: a profile not refreshed since staging stopped falling
-                # back can hold an OFX <ACCTID> in core.dim_accounts.account_id,
-                # and neither CLI stdout nor the MCP response masks it downstream.
                 shown_pairs, pair_descriptions, overflow_note = (
                     _capped_pair_descriptions(oriented_review_pairs)
                 )
@@ -4366,8 +4195,8 @@ class DoctorService:
                 # at all).
                 fallback_commands = "; ".join(
                     "`moneybin accounts links run "
-                    f"{_command_account_id(absorbed, '<unknown-currency-account-id>')} "
-                    f"{_command_account_id(survivor, '<other-account-id>')}`"
+                    f"{_command_account_id(absorbed, '<unknown-currency-account>')} "
+                    f"{_command_account_id(survivor, '<other-account>')}`"
                     for absorbed, survivor, _ in shown_pairs
                 )
                 masked_note = _altered_id_note(
@@ -4418,7 +4247,7 @@ class DoctorService:
                         "every total, so resolve account identity FIRST: run "
                         "`moneybin accounts links run`, then decide with "
                         "`moneybin accounts links set <decision_id> --into "
-                        "<account_id>` (or `--standalone` if they are "
+                        "<account>` (or `--standalone` if they are "
                         "genuinely distinct). Identity resolution matches on "
                         "institution+last-four and name similarity, not the "
                         "transaction overlap this check measures, so any "
@@ -4436,12 +4265,12 @@ class DoctorService:
                         f"confirming.{transform_note}{masked_note}{closing}"
                     ),
                     affected_ids=[
-                        *_masked_account_affected_ids(unknown_accounts),
                         *(
                             f"transaction:{transaction_id}"
                             for transaction_id in unknown_transactions
                         ),
                     ],
+                    account_ids=_publishable_account_ids(unknown_accounts),
                 )
             if overlapping_unknown_accounts and transform_ready_pairs:
                 # Every remaining pair touches a merged-away account — see
@@ -4479,12 +4308,12 @@ class DoctorService:
                         f"{closing}"
                     ),
                     affected_ids=[
-                        *_masked_account_affected_ids(unknown_accounts),
                         *(
                             f"transaction:{transaction_id}"
                             for transaction_id in unknown_transactions
                         ),
                     ],
+                    account_ids=_publishable_account_ids(unknown_accounts),
                 )
             if overlapping_unknown_accounts and pending_pairs:
                 # review_pairs and transform_ready_pairs are empty here (see _query_pending_decision_pairs).
@@ -4511,12 +4340,12 @@ class DoctorService:
                         f"{closing}"
                     ),
                     affected_ids=[
-                        *_masked_account_affected_ids(unknown_accounts),
                         *(
                             f"transaction:{transaction_id}"
                             for transaction_id in unknown_transactions
                         ),
                     ],
+                    account_ids=_publishable_account_ids(unknown_accounts),
                 )
             if overlapping_unknown_accounts and no_link_pairs:
                 # review_pairs, transform_ready_pairs, and pending_pairs are
@@ -4550,12 +4379,12 @@ class DoctorService:
                         f"Then re-run `moneybin system doctor`.{masked_note}"
                     ),
                     affected_ids=[
-                        *_masked_account_affected_ids(unknown_accounts),
                         *(
                             f"transaction:{transaction_id}"
                             for transaction_id in unknown_transactions
                         ),
                     ],
+                    account_ids=_publishable_account_ids(unknown_accounts),
                 )
             return InvariantResult(
                 name=name,
@@ -4576,12 +4405,12 @@ class DoctorService:
                 # recipe reading a bare mixed list cannot tell which is which
                 # without re-querying.
                 affected_ids=[
-                    *_masked_account_affected_ids(unknown_accounts),
                     *(
                         f"transaction:{transaction_id}"
                         for transaction_id in unknown_transactions
                     ),
                 ],
+                account_ids=_publishable_account_ids(unknown_accounts),
             )
         if len(currencies) > 1:
             # A home currency already set doesn't mean this warning is wrong —

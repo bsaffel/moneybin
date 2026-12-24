@@ -326,8 +326,7 @@ def model_presence(db: Database) -> ModelPresence:
     except Exception as e:  # duckdb raises untyped errors on catalog reads
         # Frame chain, not the traceback: `exc_info` would append
         # `<Type>: <str(exc)>`, and DuckDB names the database file in its
-        # catalog errors. `SanitizedLogFormatter` masks amounts and digit runs,
-        # not filesystem paths, so the raw message would defeat the generic
+        # catalog errors, so the raw message would defeat the generic
         # UserError below. Same shape the MCP decorator uses.
         logger.debug(
             f"model catalog read failed: {type(e).__name__} at {exception_origin(e)}"

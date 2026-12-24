@@ -38,11 +38,16 @@ from moneybin.matching.engine import MatchRunError, TransactionMatcher
 from moneybin.matching.persistence import (
     VALID_MATCH_TYPES,
     count_pending_matches,
+    count_unavailable_pending_matches,
     get_active_dedup_edges,
     get_match_log,
     get_pending_matches,
 )
 from moneybin.matching.priority import seed_source_priority
+from moneybin.matching.reconciliation import (
+    record_pending_retirements,
+    retire_pending_matches_removed_by_plaid,
+)
 from moneybin.tables import DIM_ACCOUNTS, INT_TRANSACTIONS_UNIONED, MATCH_DECISIONS
 
 if TYPE_CHECKING:
@@ -209,6 +214,16 @@ class MatchingService:
         """
         return count_pending_matches(self._db, match_type=match_type)
 
+    def count_unavailable(self) -> int:
+        """Pending decisions left out of the queue because a source row is gone."""
+        return count_unavailable_pending_matches(self._db)
+
+    def retire_removed(self, *, actor: str = "system") -> int:
+        """Retire matches naming a removed Plaid row, inside the caller's transaction."""
+        return retire_pending_matches_removed_by_plaid(
+            self._db, decisions=self._match_repo(), actor=actor
+        )
+
     def run(
         self,
         *,
@@ -227,6 +242,16 @@ class MatchingService:
         the decisions; only a caller that runs a full transform next passes it.
         """
         seed_source_priority(self._db, self._settings)
+        # Before matching: a dead proposal holds its live side out of the
+        # transfer tier. Sync retires its own; this repairs older ones.
+        self._db.begin()
+        try:
+            retired = self.retire_removed(actor=actor)
+            self._db.commit()
+        except BaseException:
+            self._db.rollback()
+            raise
+        record_pending_retirements(retired)
         matcher = TransactionMatcher(self._db, self._settings, actor=actor)
         from moneybin.services.restate import restate_after_match_run
 
@@ -481,9 +506,9 @@ class MatchingService:
         """Build a map from (account_id, source_type, stid) to component_key.
 
         Fetches all active (accepted + pending) non-reversed dedup edges, builds
-        connected components via UnionFind, and keys each by
-        MIN(f"{source_type}|{source_transaction_id}") over its members within the
-        same account_id.
+        connected components via UnionFind, and keys each by the MIN ``match_id``
+        among its edges. A key built from member ids would carry the account
+        number a tabular ``source_transaction_id`` can hold.
 
         This is a *prospective* grouping identifier, NOT the prep fold's
         ``match_group_id``: the fold groups accepted edges only, so a cluster
@@ -493,23 +518,23 @@ class MatchingService:
 
         Returns a dict keyed on (account_id, source_type, stid).
         """
+        rows = get_active_dedup_edges(self._db, statuses=("accepted", "pending"))
         edges: list[tuple[NodeKey, NodeKey]] = [
             (
                 (e["source_type_a"], e["source_transaction_id_a"], e["account_id"]),
                 (e["source_type_b"], e["source_transaction_id_b"], e["account_id"]),
             )
-            for e in get_active_dedup_edges(self._db, statuses=("accepted", "pending"))
+            for e in rows
         ]
-        # Dedup edges only ever connect same-account nodes, so each component is
-        # account-scoped. component_key = account_id prefixed onto the MIN packed
-        # "stype|stid" over members — the account prefix makes it globally unique
-        # (source_transaction_id only repeats within an account), matching the
-        # prep fold's account-prefixed group_id and preventing two accounts'
-        # clusters from colliding in the review queue.
+        match_ids: dict[NodeKey, str] = {}
+        for edge, row in zip(edges, rows, strict=True):
+            for node in edge:
+                match_ids[node] = min(
+                    match_ids.get(node, row["match_id"]), row["match_id"]
+                )
         result: dict[tuple[str, str, str], str] = {}
         for members in connected_components(edges):
-            acct = members[0][2]  # all members of a component share one account
-            component_key = f"{acct}|" + min(f"{st}|{stid}" for st, stid, _ in members)
+            component_key = min(match_ids[node] for node in members)
             for st, stid, member_acct in members:
                 result[(member_acct, st, stid)] = component_key
         return result
@@ -585,7 +610,7 @@ class MatchingService:
         result = self._db.execute(
             f"""
             SELECT tx.source_type, tx.source_transaction_id, tx.account_id,
-                   accounts.display_name AS account_name, tx.transaction_date,
+                   accounts.account_name, tx.transaction_date,
                    tx.amount, tx.currency_code, tx.description
             FROM {INT_TRANSACTIONS_UNIONED.full_name} AS tx
             LEFT JOIN {DIM_ACCOUNTS.full_name} AS accounts

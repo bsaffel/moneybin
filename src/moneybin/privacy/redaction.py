@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import functools
 import logging
-import re
 import types
 import typing
 from collections.abc import Mapping
@@ -41,8 +40,7 @@ from typing import Annotated, Any, cast, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel
 
-from moneybin.log_sanitizer import mask_pii_shaped
-from moneybin.privacy.taxonomy import CLASSIFICATION, MONEY_CLASSES, DataClass, Tier
+from moneybin.privacy.taxonomy import CLASSIFICATION, DataClass, Tier
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +129,11 @@ def _mask_composite_identifier(value: Any, _consent: ConsentSet | None) -> Any:
     return _mask_to_constant(value)
 
 
+def _mask_pdf_statement_text(value: Any, _consent: ConsentSet | None) -> Any:
+    """PDF_STATEMENT_TEXT → constant ``"*****"`` (or ``None`` for nullable)."""
+    return _mask_to_constant(value)
+
+
 def _mask_unresolved(value: Any, _consent: ConsentSet | None) -> Any:
     """UNRESOLVED → constant ``"*****"`` (or ``None`` for nullable).
 
@@ -146,54 +149,6 @@ def _mask_unresolved(value: Any, _consent: ConsentSet | None) -> Any:
 
 
 def _passthrough(value: Any, _consent: ConsentSet | None) -> Any:
-    return value
-
-
-def _mask_floored(value: Any, _consent: ConsentSet | None) -> Any:
-    """FLOORED → pass through, masking only account/routing/SSN shapes.
-
-    Typed ``Any`` for the same reason as ``_mask_unresolved``: an undeclared
-    raw/prep column's TYPE is unknown too, and this transform must not raise on
-    a STRUCT or a BIGINT and fail the query OPEN through the caller's handler.
-
-    The net covers ``str`` and ``int`` only — ``float``, ``Decimal``, and
-    ``bytes`` pass through untouched, deliberately. prep amounts are DECIMAL
-    written without thousands separators, so netting them would mask most
-    large amounts, the same un-comma'd-amount hole
-    ``test_mask_pii_shaped_mangles_an_uncommad_large_amount`` already pins.
-    The resulting asymmetry is real and accepted: a BIGINT amount-in-cents IS
-    masked here while a DECIMAL account number is not.
-    """
-    if value is None:
-        return None
-    if isinstance(value, str):
-        masked, _ = mask_pii_shaped(value)
-        return masked
-    # bool subclasses int, so this branch is inert today: str(bool) is never a
-    # digit run, so the int branch below already returns a bool unchanged.
-    # Kept explicit so a future change to the int branch can't start masking a
-    # bool without a test noticing.
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int):
-        masked, did_mask = mask_pii_shaped(str(value))
-        return masked if did_mask else value
-    if isinstance(value, dict):
-        # Keys are floored too. A DuckDB MAP takes its keys from row data
-        # (`map([account_number], [1])`), so a key is as much a value as the
-        # thing it points at; only a STRUCT's field names are query-authored,
-        # and flooring those costs nothing. Two keys that mask alike collapse
-        # into one entry — accepted, and pinned by
-        # `test_floored_collapses_keys_that_mask_alike`: losing a row from an
-        # already-masked result beats publishing the number that keyed it.
-        return {
-            _mask_floored(key, _consent): _mask_floored(item, _consent)
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [_mask_floored(item, _consent) for item in value]
-    if isinstance(value, tuple):
-        return tuple(_mask_floored(item, _consent) for item in value)
     return value
 
 
@@ -244,6 +199,7 @@ _TRANSFORMS: dict[DataClass, Any] = {
     DataClass.INSTITUTION_ACCOUNT_NUMBER: _mask_account_identifier,
     DataClass.ROUTING_NUMBER: _mask_routing_number,
     DataClass.COMPOSITE_IDENTIFIER: _mask_composite_identifier,
+    DataClass.PDF_STATEMENT_TEXT: _mask_pdf_statement_text,
     DataClass.UNRESOLVED: _mask_unresolved,
     # HIGH-tier — pass through in PR 2 (PR 3 adds bucketing).
     DataClass.BALANCE: _passthrough,
@@ -262,9 +218,7 @@ _TRANSFORMS: dict[DataClass, Any] = {
     DataClass.AGGREGATE: _passthrough,
     DataClass.RECORD_ID: _passthrough,
     DataClass.TIMESTAMP_OBSERVABILITY: _passthrough,
-    # LOW-tier, but not passthrough: an undeclared raw/prep column's content
-    # net, masking only account/routing/SSN shapes (see FLOORED's docstring).
-    DataClass.FLOORED: _mask_floored,
+    DataClass.INTERNAL: _passthrough,
 }
 
 
@@ -277,142 +231,54 @@ _AUDIT_CRITICAL_KEYS = frozenset(
     if data_class.tier is Tier.CRITICAL
 )
 
-
-# CURRENCY includes FX rates, whose ten decimals read as an account number.
-_AMOUNT_CLASSES = MONEY_CLASSES | {DataClass.CURRENCY}
-
-# Column names registered only as amounts, for rows nested under a key with no
-# class of its own (``lot_selections`` records ``selections: [{quantity}]``).
-_AUDIT_AMOUNT_KEYS = frozenset(
-    column for columns in CLASSIFICATION.values() for column in columns
-) - frozenset(
-    column
-    for columns in CLASSIFICATION.values()
-    for column, data_class in columns.items()
-    if data_class not in _AMOUNT_CLASSES
-)
-_NUMBER = re.compile(r"-?\d+(\.\d+)?([eE][+-]?\d+)?")
-
-
-def _is_amount(key: Any, value: Any, data_class: DataClass | None) -> bool:
-    """Whether an amount column holds a plain number.
-
-    The class alone is not enough: an amount column in an audit image can hold
-    text or nested values.
-    """
-    if data_class is None:
-        if key not in _AUDIT_AMOUNT_KEYS:
-            return False
-    elif data_class not in _AMOUNT_CLASSES:
-        return False
-    if isinstance(value, str):
-        return _NUMBER.fullmatch(value) is not None
-    return isinstance(value, int | float)
-
+# Account-naming keys masked wherever they appear, besides the registry's.
+_AUDIT_ACCOUNT_KEYS = frozenset({"candidate_account_id", "source_account_key"})
 
 # Tables whose audit target id is, or contains, an ``account_id``. Pinned to the
 # schema's primary keys by ``test_account_keyed_targets_match_the_schema``.
 ACCOUNT_KEYED_AUDIT_TARGETS = frozenset({
+    ("app", "account_name_reviews"),
     ("app", "account_settings"),
     ("app", "balance_assertions"),
 })
 
-# Audit targets with no registry entry whose id MoneyBin mints.
-_MINTED_AUDIT_TARGETS = frozenset({
-    ("export", "run"),
-    ("raw", "manual_investment_transactions"),
-    ("raw", "manual_transactions"),
-})
 
-
-def _is_minted_column(column: str) -> bool:
-    """Whether a column's name says it holds a MoneyBin id or digest.
-
-    The digit floor must skip these: a random hex id holds an 8-digit run often
-    enough to come back masked, and a masked id cannot be looked up again. The
-    class alone cannot decide it, because RECORD_ID also covers file paths,
-    source-native transaction ids, and the source-native account ids older rows
-    hold. A bare ``target_id`` can itself name an account.
-    """
-    return (
-        column.endswith(("_id", "_ids", "_sha256", "_digest", "_fingerprint"))
-        and "account" not in column
-        and "source_" not in column
-        and column != "target_id"
+def _is_account_key(key: Any) -> bool:
+    """Whether a key names an account, by name alone: ``account_id*`` or listed."""
+    return isinstance(key, str) and (
+        key.startswith("account_id") or key in _AUDIT_ACCOUNT_KEYS
     )
-
-
-_MINTED_COLUMNS = frozenset(
-    column
-    for columns in CLASSIFICATION.values()
-    for column, data_class in columns.items()
-    if data_class is DataClass.RECORD_ID and _is_minted_column(column)
-)
-
-# Audit context keys that hold lists of minted ids and match no column name.
-_MINTED_CONTEXT_KEYS = frozenset({
-    "new_membership_ids",
-    "new_resolution_ids",
-    "prior_membership_ids",
-    "prior_resolution_ids",
-    "sample_ids",
-    "supersedes_decision_ids",
-})
-
-
-def _is_minted_key(key: Any, data_class: DataClass | None) -> bool:
-    """Whether an image or context key is declared to hold minted ids.
-
-    A name alone never passes: ``pdf_formats.layout_fingerprint`` holds statement
-    text. CATEGORY is allowed for ``category_overrides.category_id``.
-    """
-    if data_class is None:
-        return key in _MINTED_COLUMNS or key in _MINTED_CONTEXT_KEYS
-    return key in _MINTED_COLUMNS and data_class in (
-        DataClass.RECORD_ID,
-        DataClass.CATEGORY,
-    )
-
-
-def _is_flat(value: Any) -> bool:
-    """Whether a value is a scalar or a list of scalars."""
-    items = cast(list[Any], value) if isinstance(value, list) else [value]
-    return not any(isinstance(item, dict | list) for item in items)
 
 
 def _redact_audit_value(value: Any, declared: Mapping[str, DataClass]) -> Any:
-    """Apply column classes to one image, flooring everything they leave readable."""
+    """Mask declared and named keys; every other value passes as stored."""
     if isinstance(value, dict):
         redacted: dict[Any, Any] = {}
         for key, item in cast(dict[Any, Any], value).items():
             data_class = declared.get(key)
-            if _is_amount(key, item, data_class):
-                masked_item = item
-            elif data_class is not None and data_class.tier is Tier.CRITICAL:
-                masked_item = _TRANSFORMS[data_class](item, None)
+            if data_class is not None and data_class.tier is Tier.CRITICAL:
+                redacted[key] = _TRANSFORMS[data_class](item, None)
+            elif _is_account_key(key):
+                redacted[key] = _mask_account_identifier(item, None)
             elif data_class is None and key in _AUDIT_CRITICAL_KEYS:
-                masked_item = _mask_unresolved(item, None)
-            elif _is_minted_key(key, data_class) and _is_flat(item):
-                masked_item = item
+                redacted[key] = _mask_unresolved(item, None)
             else:
-                masked_item = _redact_audit_value(item, {})
-            redacted[_mask_floored(key, None)] = masked_item
+                redacted[key] = _redact_audit_value(item, {})
         return redacted
     if isinstance(value, list):
         return [_redact_audit_value(item, {}) for item in cast(list[Any], value)]
-    return _mask_floored(value, None)
+    return value
 
 
 def redact_audit_image[T: Mapping[str, Any]](
     schema: str | None, table: str | None, image: T | None
 ) -> T | None:
-    """Mask one audit row image by its target table's classes; ``None`` stays ``None``.
+    """Mask one audit row image by key name; ``None`` stays ``None``.
 
-    A stored image keeps the full row because undo replays it, and its column
-    may hold anything the target table holds. So a surface masks per column here
-    rather than treating the JSON as one value. ``account_id`` is RECORD_ID, but
-    a row written before staging required an account link can hold the
-    source-native key there, hence the floor.
+    A stored image keeps the full row because undo replays it. Masking is by
+    key only: the target table's CRITICAL columns, ``_AUDIT_CRITICAL_KEYS``, and
+    ``account_id*`` / ``candidate_account_id`` / ``source_account_key``. Values
+    are never inspected, so free text and unlisted keys pass as stored.
     """
     if image is None:
         return None
@@ -423,16 +289,13 @@ def redact_audit_image[T: Mapping[str, Any]](
 def mask_audit_identifier(
     schema: str | None, table: str | None, target_id: str | None
 ) -> str | None:
-    """Floor a target id that may hold a source-native key; pass a minted one.
+    """Mask the target id of an account-keyed table; pass every other id.
 
-    Only an account-keyed or unknown table can carry an account number here, and
-    masking any other id breaks reading it back through ``--target-id``.
+    Masking any other id breaks reading it back through ``--target-id``.
     """
-    target = (schema or "", table or "")
-    known = target in _MINTED_AUDIT_TARGETS or target in CLASSIFICATION
-    if known and target not in ACCOUNT_KEYED_AUDIT_TARGETS:
-        return target_id
-    return _mask_floored(target_id, None)
+    if (schema or "", table or "") in ACCOUNT_KEYED_AUDIT_TARGETS:
+        return _mask_account_identifier(target_id, None)
+    return target_id
 
 
 class MaskStrength(IntEnum):
@@ -513,16 +376,11 @@ def is_safe_to_publish_verbatim(data_class: DataClass) -> bool:
     several classes above LOW still ``_passthrough`` today (PR 3 wires their
     bucketing), so a mask-strength-only rule would start allowing stored
     defaults on every one of them.
-    ``test_verbatim_gate_adds_exactly_floored_to_the_old_tier_rule`` derives that
-    set from the registry and asserts the gate's exact shape; listing the names
-    here would restate its contents and go false the moment PR 3 lands one of
-    those transforms, with nothing turning red.
 
-    The strength half is the addition. ``FLOORED`` is ``Tier.LOW`` because of
-    what its transform does — re-scanning each value at execution — not because
-    its values are insensitive, and the tier test read a tier as a claim about
-    content. Any predicate that asks "is this tier high?" before publishing a
-    value verbatim has the same bug; ask this instead.
+    The strength half covers a LOW class whose transform still changes values:
+    its tier describes what comes out of the transform, and these surfaces never
+    run one. No class is in that position today; the check keeps a future one
+    from being published raw.
 
     Measured from ``mask_strength``, never from a list of "classes that mask",
     for the reason that function's own docstring gives.

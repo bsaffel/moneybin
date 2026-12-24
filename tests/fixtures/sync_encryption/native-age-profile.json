@@ -1,0 +1,15 @@
+{
+  "suite": "age-x25519-v1",
+  "binary_magic_hex": "6167652d656e6372797074696f6e2e6f72672f76310a",
+  "header_including_hmac_max_bytes": 4096,
+  "recipient_stanzas_max": 32,
+  "x25519_stanzas_exact": 1,
+  "other_stanza_tag_suffix": "-grease",
+  "armored": false,
+  "refused_recipient_classes": [
+    "scrypt",
+    "SSH",
+    "plugin",
+    "unknown"
+  ]
+}

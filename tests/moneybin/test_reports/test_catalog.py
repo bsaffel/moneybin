@@ -303,8 +303,7 @@ def test_the_collision_warning_names_the_reports_and_not_the_name(
 
     A saved report is named by its user, and ``amazon-spend`` is both a
     plausible name and a merchant name ``.claude/rules/security.md`` forbids in
-    a log file — ``SanitizedLogFormatter`` masks digit runs and dollar amounts,
-    never free text. The report IDs carry everything an operator can act on.
+    a log file. The report IDs carry everything an operator can act on.
     """
     with caplog.at_level(logging.WARNING, logger="moneybin.reports._framework.catalog"):
         ReportCatalog((

@@ -278,12 +278,12 @@ def test_invoking_a_stub_counts_it_against_that_command() -> None:
     """
     from moneybin.cli.main import app
 
-    before = _count("moneybin_cli_stub_invoked_total", "sync_schedule_show")
+    before = _count("moneybin_cli_stub_invoked_total", "sync_key_rotate")
 
-    result = runner.invoke(app, ["sync", "schedule", "show"])
+    result = runner.invoke(app, ["sync", "key", "rotate"])
 
     assert result.exit_code == 0, result.output
-    assert _count("moneybin_cli_stub_invoked_total", "sync_schedule_show") == before + 1
+    assert _count("moneybin_cli_stub_invoked_total", "sync_key_rotate") == before + 1
 
 
 @pytest.mark.parametrize("interactive", [False, True])
@@ -307,6 +307,14 @@ def test_implemented_interactive_review_is_not_counted_as_a_stub(
     )
     monkeypatch.setattr(
         "moneybin.cli.commands.interactive_review.load_items", empty_queue
+    )
+
+    def no_unavailable_matches(type_: str) -> int:
+        return 0
+
+    monkeypatch.setattr(
+        "moneybin.cli.commands.interactive_review._count_unavailable_matches",
+        no_unavailable_matches,
     )
     from moneybin.cli.main import app
 

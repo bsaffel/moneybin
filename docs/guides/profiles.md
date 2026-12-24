@@ -28,7 +28,7 @@ What lives inside a profile:
 
 - **Database.** `<base>/profiles/<name>/moneybin.duckdb`, AES-256-GCM encrypted at rest. Holds every `raw`, `prep`, `core`, `reports`, and `app.*` table. Created with file mode `0600`.
 - **Encryption key.** Either a per-profile keychain entry under service name `moneybin-<name>` (auto-key mode, default) or a per-profile passphrase you type to unlock (passphrase mode). Profiles never share keys.
-- **Logs.** `<base>/profiles/<name>/logs/` — daily-rotating files written by the `SanitizedLogFormatter`. One profile's logs never mix with another's.
+- **Logs.** `<base>/profiles/<name>/logs/` — daily-rotating files. One profile's logs never mix with another's.
 - **Metrics.** The `app.metrics` table lives inside each profile's database, so metric counters are profile-internal.
 - **Audit trail.** The `app.audit_log` table is also profile-internal — privacy consent grants, redaction decisions, and tool invocations are scoped to the profile that recorded them.
 - **Config.** A profile-level `<base>/profiles/<name>/config.yaml` holds overridable defaults (logging level, sync server address, encryption mode). Its presence marks the profile as registered, and `profile show` and `db info` read the profile's encryption mode from it. The user-level `<base>/config.yaml` holds the active-profile pointer.

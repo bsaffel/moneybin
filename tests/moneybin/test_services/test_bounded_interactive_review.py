@@ -264,8 +264,8 @@ def test_bounded_identity_preserves_legacy_order_and_anchor_guards(
             status="rejected",
             decided_by="user",
             actor="test",
-            provisional_display_name="Synthetic provisional",
-            candidate_display_name="Synthetic candidate",
+            provisional_account_name="Synthetic provisional",
+            candidate_account_name="Synthetic candidate",
         )
     else:
         repo.update_status(
@@ -280,7 +280,6 @@ def test_match_revalidates_source_after_acquiring_writable_connection(
 ) -> None:
     from moneybin.cli.commands.interactive_review import apply_decision
     from moneybin.cli.utils import get_terminal_policy
-    from moneybin.errors import UserError
     from moneybin.services.matching_service import MatchDecisionOutcome, MatchingService
 
     create_core_tables(db)
@@ -315,11 +314,7 @@ def test_match_revalidates_source_after_acquiring_writable_connection(
         MatchingService, "set_status", return_value=MatchDecisionOutcome("accepted", 0)
     ) as mutation:
         item = load_items("matches", 1)[0]
-        if change == "description":
-            assert apply_decision(item, "accept", get_terminal_policy()) is False
-        else:
-            with pytest.raises(UserError, match="source evidence is unavailable"):
-                apply_decision(item, "accept", get_terminal_policy())
+        assert apply_decision(item, "accept", get_terminal_policy()) is False
         assert writable_opened
         mutation.assert_not_called()
     decision = get_match_decision(db, "match-00")

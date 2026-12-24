@@ -23,8 +23,26 @@ MODEL (
    A manual entry stores the canonical account_id directly and has no link of
    its own, so the other staging models' inner join would drop every row. It is
    kept when the id is one MoneyBin issued, under any link status: a merge or
-   undo does not turn an issued id into a source-native key. */
-WITH cleaned AS (
+   undo does not turn an issued id into a source-native key.
+
+   db reissue-account-ids replaces an id without touching this raw row, and
+   leaves a link from the old id to the new one. That link is reversed when the
+   account was already merged away, so its status is not a filter here. */
+WITH aliases AS (
+  SELECT
+    account_id,
+    source_type,
+    source_origin,
+    ref_value
+  FROM app.account_links
+  WHERE
+    ref_kind = 'source_native' AND source_type = 'manual'
+  QUALIFY
+    ROW_NUMBER() OVER (
+      PARTITION BY source_type, source_origin, ref_value
+      ORDER BY status = 'accepted' DESC, decided_at DESC, link_id
+    ) = 1
+), cleaned AS (
   SELECT
     account_id,
     source_transaction_id,
@@ -77,10 +95,8 @@ SELECT
   t.created_at,
   t.created_by
 FROM cleaned AS t
-LEFT JOIN app.account_links AS links
-  ON links.status = 'accepted'
-  AND links.ref_kind = 'source_native'
-  AND links.source_type = t.source_type
+LEFT JOIN aliases AS links
+  ON links.source_type = t.source_type
   AND links.source_origin = t.source_origin
   AND links.ref_value = t.account_id
 WHERE

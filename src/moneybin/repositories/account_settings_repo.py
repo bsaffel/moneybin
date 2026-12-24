@@ -8,6 +8,7 @@ composes this instead of raw SQL; reads (``load``) stay in the service.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -22,9 +23,10 @@ from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import ACCOUNT_SETTINGS
 from moneybin.temporal import as_utc, format_utc, parse_utc
 
+#: Not ``display_name``: names live in ``app.account_names`` now, and the old
+#: column is kept only until a later migration drops it.
 _ACCOUNT_SETTINGS_COLUMNS = (
     "account_id",
-    "display_name",
     "official_name",
     "last_four",
     "account_subtype",
@@ -128,7 +130,6 @@ class AccountSettingsRepo(BaseRepo):
         self,
         *,
         account_id: str,
-        display_name: str | None,
         official_name: str | None,
         last_four: str | None,
         account_subtype: str | None,
@@ -189,7 +190,6 @@ class AccountSettingsRepo(BaseRepo):
 
             values_by_column: dict[str, Any] = {
                 "account_id": account_id,
-                "display_name": display_name,
                 "official_name": official_name,
                 "last_four": last_four,
                 "account_subtype": account_subtype,
@@ -245,6 +245,39 @@ class AccountSettingsRepo(BaseRepo):
                 parent_audit_id=parent_audit_id,
                 context=context,
             )
+
+    def undo_event(
+        self, event: AuditEvent, *, actor: str, in_outer_txn: bool = False
+    ) -> AuditEvent | None:
+        """Undo without touching the name an event from before V084 carries.
+
+        An event that changed the name is refused, because the name is no longer
+        stored here. Any other old event is undone for the fields it did change.
+        """
+        before, after = event.before_value, event.after_value
+        if after is not None and (before or {}).get("display_name") != after.get(
+            "display_name"
+        ):
+            raise UserError(
+                "Cannot undo: this change set an account name, and names have "
+                "since moved out of account settings.",
+                code=error_codes.RECOVERY_NO_PATH,
+                hint=f"Set the name you want with `moneybin accounts set "
+                f"{event.target_id} --account-name <name>`.",
+            )
+
+        def without_name(row: dict[str, Any] | None) -> dict[str, Any] | None:
+            return row and {k: v for k, v in row.items() if k != "display_name"}
+
+        return super().undo_event(
+            replace(
+                event,
+                before_value=without_name(before),
+                after_value=without_name(after),
+            ),
+            actor=actor,
+            in_outer_txn=in_outer_txn,
+        )
 
     def _delete_by_pk(self, row: dict[str, Any]) -> dict[str, Any] | None:
         """Preserve the live ``archived_at`` in the capture before deleting it.
@@ -341,7 +374,6 @@ class AccountSettingsRepo(BaseRepo):
         """
         live = self._live_columns()
         values: dict[str, Any] = {
-            "display_name": None,
             "official_name": None,
             "last_four": None,
             "account_subtype": None,

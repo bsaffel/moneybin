@@ -62,7 +62,7 @@ def _recovery_command(action: RecoveryAction) -> tuple[str, ...] | None:
         return (
             "accounts",
             "set",
-            str(args.get("account_id") or "<account_id>"),
+            str(args.get("account") or "<account>"),
             "--investment-source-type",
             str(source),
         )
@@ -160,6 +160,7 @@ def doctor_command(
                     "status": r.status,
                     "detail": r.detail,
                     "affected_ids": r.affected_ids,
+                    "account_ids": r.account_ids,
                     "recovery_actions": [
                         a.model_dump() for a in (r.recovery_actions or [])
                     ],
@@ -208,8 +209,9 @@ def doctor_command(
         if result.detail:
             line += f" — {result.detail}"
         lines.append(line)
-        if result.status != "pass" and result.affected_ids:
-            lines.append(f"   Affected: {', '.join(result.affected_ids)}")
+        affected = [*result.affected_ids, *(f"account:{a}" for a in result.account_ids)]
+        if result.status != "pass" and affected:
+            lines.append(f"   Affected: {', '.join(affected)}")
         # Affected IDs and every recovery action remain visible for non-pass
         # checks; quiet preserves the guidance needed to act on a failed check.
         recovery = result.recovery_actions or []

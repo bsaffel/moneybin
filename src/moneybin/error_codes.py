@@ -204,6 +204,7 @@ SYNC_ERROR = "sync_error"
 SYNC_INSTITUTION_AMBIGUOUS = "sync_institution_ambiguous"
 SYNC_INSTITUTION_REQUIRED = "sync_institution_required"
 SYNC_LINK_MODE_CONFLICT = "sync_link_mode_conflict"
+SYNC_SCHEDULE_ERROR = "sync_schedule_error"
 SYNC_SERVER_NOT_CONFIGURED = "sync_server_not_configured"
 # Login was asked to save an address while the environment or a dotenv supplies
 # a different one: the saved value would be shadowed on the very next command.
@@ -276,7 +277,7 @@ SQL_UNKNOWN_COLUMN = "sql_unknown_column"
 # Account — accounts and balances surface
 # ---------------------------------------------------------------------------
 
-ACCOUNT_AMBIGUOUS = "account_ambiguous"
+ACCOUNT_ARCHIVED = "account_archived"
 ACCOUNT_BALANCE_AS_OF_NOT_ALLOWED = "account_balance_as_of_not_allowed"
 ACCOUNT_BALANCE_CURSOR_INVALID = "account_balance_cursor_invalid"
 ACCOUNT_BALANCE_DATE_RANGE_INVALID = "account_balance_date_range_invalid"
@@ -343,7 +344,13 @@ INVESTMENT_SOURCE_EXCLUDED = "investment_source_excluded"
 
 PRIVACY_CURSOR_INVALID = "privacy_cursor_invalid"
 PRIVACY_PAGINATION_NOT_ALLOWED = "privacy_pagination_not_allowed"
+# The query reads rows stored from a PDF and this AI app has no remembered consent.
+PRIVACY_PDF_CONSENT_REQUIRED = "privacy_pdf_consent_required"
 PRIVACY_CONSENT_RECIPIENT_UNSUPPORTED = "privacy_consent_recipient_unsupported"
+# Only the person can grant or restore an AI app's consent, never an agent.
+PRIVACY_CONSENT_GRANT_NOT_ALLOWED = "privacy_consent_grant_not_allowed"
+# A network AI app asked for Medium or High data without an mcp-data-sharing grant.
+PRIVACY_SHARING_CONSENT_REQUIRED = "privacy_sharing_consent_required"
 
 
 # ---------------------------------------------------------------------------

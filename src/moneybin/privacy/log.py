@@ -24,7 +24,7 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Generator, Iterator
+from collections.abc import Generator, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -62,7 +62,10 @@ def _resolve_privacy_log_dir() -> Path:
         # No profile resolved — fall back to base dir. Single-user
         # bootstrap path before a profile is set.
         return base
-    return base / "profiles" / profile
+    profile_dir = base / "profiles" / profile
+    # Recovery surfaces can intentionally select a deleted profile without
+    # resolving it. Auditing that inspection must not recreate the profile.
+    return profile_dir if profile_dir.is_dir() else base
 
 
 def _today_utc() -> str:
@@ -106,8 +109,11 @@ def build_tool_call_event(
     sensitivity: str,
     classes_returned: list[str],
     row_count: int,
+    sharing: Mapping[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Construct the standard ``action="tool_call"`` event dict.
+
+    ``sharing`` is the remote consent decision, present only on a gated call.
 
     Shared by the MCP decorator and CLI render path so the event schema
     is locked in one place — future additions (e.g. ``consent_mode``,
@@ -120,6 +126,7 @@ def build_tool_call_event(
         "sensitivity": sensitivity,
         "classes_returned": classes_returned,
         "row_count": row_count,
+        **(sharing or {}),
     }
 
 

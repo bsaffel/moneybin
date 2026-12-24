@@ -11,9 +11,9 @@ setting restores both histories (investment-source-choice.md).
 A choice that was saved but never reached the ledger (the restate failed)
 adds one ``refresh_run`` action in total, not one per account.
 
-The audit's ``affected_ids`` are masked, so this recipe re-runs the detector
-for the raw ids. An id that masking or sanitizing would alter becomes the
-``<account_id>`` placeholder, the same rule ``_command_account_id`` applies to
+The audit publishes sanitized ``account_ids``, so this recipe re-runs the
+detector for the raw ids. An id that sanitizing would alter becomes the
+``<account>`` placeholder, the same rule ``_command_account_id`` applies to
 every published command.
 """
 
@@ -29,11 +29,11 @@ from moneybin.investments.source_overlap import (
     stale_source_choice_accounts,
 )
 
-_PLACEHOLDER = "<account_id>"
+_PLACEHOLDER = "<account>"
 
 
 def recipe(
-    affected_ids: list[str],  # masked; the recipe re-queries for raw ids
+    affected_ids: list[str],  # unused; the recipe re-queries for raw ids
     context: RecipeContext,
 ) -> list[RecoveryAction]:
     """Offer a source choice per overlapping account, one refresh for stale choices."""
@@ -42,7 +42,7 @@ def recipe(
     # Lazy: doctor_service imports the recipe registry at module load.
     from moneybin.services.doctor_service import (
         _command_account_id,  # pyright: ignore[reportPrivateUsage]  # one placeholder rule for every published command
-        _publishable_account_id,  # pyright: ignore[reportPrivateUsage]  # the masked form the doctor's affected_ids use
+        _publishable_account_id,  # pyright: ignore[reportPrivateUsage]  # the sanitized form the doctor's account_ids use
     )
 
     accounts = investment_source_overlap(context.db)
@@ -64,14 +64,14 @@ def recipe(
             )
             if command_id == _PLACEHOLDER:
                 rationale += (
-                    f". Supply account_id for {_publishable_account_id(account_id)}"
-                    " — read it from `moneybin accounts list`"
+                    f". Supply the account for {_publishable_account_id(account_id)}"
+                    " — find it with `moneybin accounts list --wide`"
                 )
             actions.append(
                 RecoveryAction(
                     tool="accounts_set",
                     arguments={
-                        "account_id": command_id,
+                        "account": command_id,
                         "investment_source_type": keep.source_type,
                     },
                     rationale=rationale,

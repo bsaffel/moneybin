@@ -15,13 +15,16 @@ Usage: `moneybin accounts [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin accounts summary`](#moneybin-accounts-summary) | Summarize account counts, lifecycle state, and recent activity. |
 | [`moneybin accounts get`](#moneybin-accounts-get) | Show one account's identity and lifecycle summary. |
 | [`moneybin accounts set`](#moneybin-accounts-set) | Update account settings (structural + behavioral fields). |
-| [`moneybin accounts resolve`](#moneybin-accounts-resolve) | Resolve a free-text account reference to ranked account_id candidates. |
+| [`moneybin accounts resolve`](#moneybin-accounts-resolve) | Search accounts by free text and rank the candidates. |
 | [`moneybin accounts balance`](#moneybin-accounts-balance) | Balance assertions, history, and reconciliation |
 | [`moneybin accounts links`](#moneybin-accounts-links) | Review and manage account-link binding decisions |
 
 ## moneybin accounts list
 
 List accounts. Hides archived accounts by default.
+
+Any command that takes an account accepts its name or its handle.
+``--wide`` adds the account_id.
 
 Usage: `moneybin accounts list [OPTIONS]`
 
@@ -31,6 +34,7 @@ Usage: `moneybin accounts list [OPTIONS]`
 |---|---|---|---|
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
+| `--wide` | flag |  | Render every column, not just the default set. |
 | `--include-archived` | flag |  | Include archived accounts in the listing |
 | `--type` | text |  | Filter by account_type (canonical: depository, credit, loan, investment, other) or account_subtype (source detail: checking, savings, credit card, ...); case-insensitive |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
@@ -53,13 +57,13 @@ Usage: `moneybin accounts summary [OPTIONS]`
 
 Show one account's identity and lifecycle summary.
 
-Usage: `moneybin accounts get [OPTIONS] {account_id}`
+Usage: `moneybin accounts get [OPTIONS] {account}`
 
 **Arguments**
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `account_id` | text | yes | Account ID |
+| `account` | text | yes | Account name, handle or id |
 
 **Options**
 
@@ -81,7 +85,7 @@ and --investment-source-type one of manual, plaid — an invalid value is
 rejected before any write. --investment-source-type picks which
 investment history feeds the account's ledger when it has both recorded
 and synced trades; the other history is kept, not deleted.
-Behavioral: --display-name, --include/--exclude, --archive/--unarchive.
+Behavioral: --account-name, --include/--exclude, --archive/--unarchive.
 --archive/--unarchive and --include/--exclude are independent flags with
 different jobs. --archive today excludes the account from net worth
 entirely, history included — the archive date is recorded so a future
@@ -90,13 +94,13 @@ no report reads it that way yet. Use --exclude to exclude an account
 from net worth regardless of its archived status, including one that
 stays active and listed. At least one field flag required.
 
-Usage: `moneybin accounts set [OPTIONS] {account_id}`
+Usage: `moneybin accounts set [OPTIONS] {account}`
 
 **Arguments**
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `account_id` | text | yes | Account ID |
+| `account` | text | yes | Account name, handle or id |
 
 **Options**
 
@@ -109,7 +113,7 @@ Usage: `moneybin accounts set [OPTIONS] {account_id}`
 | `--holder-category` | text |  | Account holder type (personal/business/joint) |
 | `--currency` | text |  | ISO-4217 currency code (e.g., USD) |
 | `--credit-limit` | text |  | Credit limit (for credit cards / lines) |
-| `--display-name` | text |  | Custom display name override (use --clear-display-name to clear) |
+| `--account-name` | text |  | Rename the account; its old name still finds it |
 | `--default-cost-basis-method` | text |  | Per-account cost-basis default: fifo, hifo, specific, or average (NULL falls back to the global FIFO default) |
 | `--investment-source-type` | text |  | Which investment history feeds this account's ledger: manual (recorded trades) or plaid (synced). Nothing is deleted; --clear-investment-source-type uses both again |
 | `--include / --exclude` | flag |  | Include or exclude this account from net worth |
@@ -121,18 +125,18 @@ Usage: `moneybin accounts set [OPTIONS] {account_id}`
 | `--clear-holder-category` | flag |  |  |
 | `--clear-currency` | flag |  |  |
 | `--clear-credit-limit` | flag |  |  |
-| `--clear-display-name` | flag |  |  |
 | `--clear-default-cost-basis-method` | flag |  |  |
 | `--clear-investment-source-type` | flag |  |  |
 | `--yes, -y` | flag |  | Approve the displayed source-switch impact and skip soft-validation prompts |
 
 ## moneybin accounts resolve
 
-Resolve a free-text account reference to ranked account_id candidates.
+Search accounts by free text and rank the candidates.
 
-Fuzzy-matches against display_name, account_subtype, and institution_name.
-Use this before commands that need an account_id when you only have a
-natural-language reference.
+Fuzzy-matches against account_name, account_subtype, and institution_name.
+Commands that take an account need its exact name, handle or id; use this
+when you only remember roughly what it is called. ``--wide`` adds the
+account_id.
 
 Usage: `moneybin accounts resolve [OPTIONS] {query}`
 
@@ -149,6 +153,7 @@ Usage: `moneybin accounts resolve [OPTIONS] {query}`
 | `--limit, -n` | int (≥ 1) | `5` | Maximum number of candidates to return |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
+| `--wide` | flag |  | Render every column, not just the default set. |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 
 ## moneybin accounts balance
@@ -180,8 +185,9 @@ Usage: `moneybin accounts balance show [OPTIONS]`
 |---|---|---|---|
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
-| `--account` | text |  | Filter to a single account_id |
+| `--account` | text |  | Filter to one account: name, handle or id |
 | `--as-of` | text |  | ISO date (YYYY-MM-DD); shows balance on or before |
+| `--wide` | flag |  | Render every column, not just the default set. |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 
 ## moneybin accounts balance history
@@ -194,24 +200,25 @@ Usage: `moneybin accounts balance history [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--account` | text |  | Required. Account ID (required) |
+| `--account` | text |  | Required. Account name, handle or id (required) |
 | `--from` | text |  |  |
 | `--to` | text |  |  |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
+| `--wide` | flag |  | Render every column, not just the default set. |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 
 ## moneybin accounts balance assert
 
 Assert a balance for an account on a specific date.
 
-Usage: `moneybin accounts balance assert [OPTIONS] {account_id} {assertion_date} {amount}`
+Usage: `moneybin accounts balance assert [OPTIONS] {account} {assertion_date} {amount}`
 
 **Arguments**
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `account_id` | text | yes |  |
+| `account` | text | yes | Account name, handle or id |
 | `assertion_date` | text | yes | ISO date (YYYY-MM-DD) |
 | `amount` | text | yes | Balance amount as decimal |
 
@@ -232,22 +239,23 @@ Usage: `moneybin accounts balance list [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--account` | text |  |  |
+| `--account` | text |  | Filter to one account: name, handle or id |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
+| `--wide` | flag |  | Render every column, not just the default set. |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 
 ## moneybin accounts balance assertion-delete
 
 Delete a balance assertion. Silent no-op if no row exists.
 
-Usage: `moneybin accounts balance assertion-delete [OPTIONS] {account_id} {assertion_date}`
+Usage: `moneybin accounts balance assertion-delete [OPTIONS] {account} {assertion_date}`
 
 **Arguments**
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `account_id` | text | yes |  |
+| `account` | text | yes | Account name, handle or id |
 | `assertion_date` | text | yes | ISO date (YYYY-MM-DD) |
 
 **Options**
@@ -266,10 +274,11 @@ Usage: `moneybin accounts balance reconcile [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--account` | text |  |  |
+| `--account` | text |  | Filter to one account: name, handle or id |
 | `--threshold` | text | `0.01` |  |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
+| `--wide` | flag |  | Render every column, not just the default set. |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 
 ## moneybin accounts links
@@ -285,7 +294,7 @@ Usage: `moneybin accounts links [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin accounts links pending`](#moneybin-accounts-links-pending) | List pending account-link decisions, grouped by provisional account. |
 | [`moneybin accounts links set`](#moneybin-accounts-links-set) | Accept (merge) or standalone-reject a pending account-link decision. |
 | [`moneybin accounts links history`](#moneybin-accounts-links-history) | Show recent account-link decisions (all statuses), newest first. |
-| [`moneybin accounts links run`](#moneybin-accounts-links-run) | Propose account merges: sweep for duplicates, or link two accounts by id. |
+| [`moneybin accounts links run`](#moneybin-accounts-links-run) | Propose account merges: sweep for duplicates, or link two named accounts. |
 
 ## moneybin accounts links pending
 
@@ -293,8 +302,8 @@ List pending account-link decisions, grouped by provisional account.
 
 Shows provisional accounts with candidate merge proposals. Each group
 leads with the account's name and lists, per candidate, its name, match
-signal, ledger overlap, and the ids to act on. Use `accounts links set` to
-decide each group.
+signal, ledger overlap, and the decision to act on. Use `accounts links set`
+to decide each group. ``--wide`` adds the account ids.
 
 Usage: `moneybin accounts links pending [OPTIONS]`
 
@@ -304,6 +313,7 @@ Usage: `moneybin accounts links pending [OPTIONS]`
 |---|---|---|---|
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
+| `--wide` | flag |  | Render every column, not just the default set. |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 
 ## moneybin accounts links set
@@ -313,19 +323,20 @@ Accept (merge) or standalone-reject a pending account-link decision.
 Pass exactly one of:
 
 ```text
---into <candidate_account_id>   merge the provisional into the candidate
---standalone                    reject all candidates; provisional stays standalone
+--into <candidate>   merge the provisional into the candidate
+--standalone         reject all candidates; provisional stays standalone
 ```
 
 A merge shows what it moves and asks before committing; pass --yes to answer
-it in advance. Rejecting is never gated — the provisional account stays where
+it in advance. The merged account keeps the candidate's name; --keep-name absorbed
+keeps the provisional account's instead. Rejecting is never gated — the provisional account stays where
 it is.
 
 Examples:
 
 ```console
-moneybin accounts links set dec001 --into ACC002
-moneybin accounts links set dec001 --into ACC002 --yes
+moneybin accounts links set dec001 --into joint-checking
+moneybin accounts links set dec001 --into joint-checking --yes
 moneybin accounts links set dec001 --standalone
 ```
 
@@ -341,8 +352,9 @@ Usage: `moneybin accounts links set [OPTIONS] {decision_id}`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--into` | text |  | Merge: the candidate account_id to adopt (from the pending group) |
+| `--into` | text |  | Merge: the candidate account to adopt, by name, handle or id |
 | `--standalone` | flag |  | Standalone-reject: keep the provisional account as its own canonical entity |
+| `--keep-name` | one of `survivor`, `absorbed` | `survivor` | Whose name the merged account goes by (--into only) |
 | `--yes, -y` | flag |  | Skip the merge confirmation prompt (--into only; --standalone never asks) |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 
@@ -363,26 +375,26 @@ Usage: `moneybin accounts links history [OPTIONS]`
 
 ## moneybin accounts links run
 
-Propose account merges: sweep for duplicates, or link two accounts by id.
+Propose account merges: sweep for duplicates, or link two named accounts.
 
 With no arguments, finds weak-signal candidate pairs for every account in
 core.dim_accounts that has no pending proposal yet. Run this after importing
 accounts from multiple sources to surface cross-source twins.
 
-With two account ids, proposes exactly that pair — the escape hatch for a
+With two accounts, proposes exactly that pair — the escape hatch for a
 duplicate no signal reaches, where nothing matches but you know it is one
-account. Order is direction: the first id is absorbed and the second kept,
+account. Order is direction: the first is absorbed and the second kept,
 whenever both are absorbable. Neither form merges: both write proposals for
 `accounts links set`.
 
-Usage: `moneybin accounts links run [OPTIONS] [account_id] [candidate_account_id]`
+Usage: `moneybin accounts links run [OPTIONS] [account] [candidate_account]`
 
 **Arguments**
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `account_id` | text | no | Account absorbed on accept (requires CANDIDATE_ACCOUNT_ID) |
-| `candidate_account_id` | text | no | Account kept on accept (requires ACCOUNT_ID) |
+| `account` | text | no | Account absorbed on accept: name, handle or id (requires CANDIDATE_ACCOUNT) |
+| `candidate_account` | text | no | Account kept on accept (requires ACCOUNT) |
 
 **Options**
 

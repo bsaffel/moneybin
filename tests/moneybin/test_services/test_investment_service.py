@@ -108,7 +108,6 @@ def _set_account_default_method(db: Database, method: str) -> None:
     """Elect ``method`` as the account-level cost-basis default via the real repo."""
     AccountSettingsRepo(db).set(
         account_id="acct_brokerage",
-        display_name=None,
         official_name=None,
         last_four=None,
         account_subtype=None,
@@ -961,7 +960,7 @@ class TestRecordRefusesAnExcludedSource:
         _add_account(db)
         _add_account(db, self._OTHER)
         db.execute(
-            "UPDATE core.dim_accounts SET display_name = 'Quiet Brokerage' "
+            "UPDATE core.dim_accounts SET account_name = 'Quiet Brokerage' "
             "WHERE account_id = 'acct_brokerage'"
         )
         _add_security(db, security_id="sec_1", name="Apple Inc.", ticker="AAPL")

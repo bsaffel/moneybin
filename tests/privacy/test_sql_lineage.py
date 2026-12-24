@@ -16,7 +16,7 @@ from sqlglot import exp
 from moneybin.database import Database
 from moneybin.privacy.redaction import MaskStrength, mask_strength
 from moneybin.privacy.sql_lineage import (
-    _FLOORED_SCHEMAS,  # pyright: ignore[reportPrivateUsage]
+    _INTERNAL_SCHEMAS,  # pyright: ignore[reportPrivateUsage]
     _MAX_SCOPE_DEPTH,  # pyright: ignore[reportPrivateUsage]
     FAIL_CLOSED_CLASS,
     ProjectionSource,
@@ -157,22 +157,22 @@ def test_every_admitted_schema_has_a_declaration_source() -> None:
 
     ``_class_of_key`` answers from exactly three sources — ``CLASSIFICATION``
     (core/app), each report's declared ``@report`` map (reports), and
-    ``INTERNAL_CRITICAL`` over the ``_FLOORED_SCHEMAS`` content net (raw/prep).
-    ``_FLOORED_SCHEMAS`` is a fourth hand-maintained copy of part of the same
+    ``INTERNAL_CRITICAL`` over the ``_INTERNAL_SCHEMAS`` default (raw/prep).
+    ``_INTERNAL_SCHEMAS`` is a fourth hand-maintained copy of part of the same
     list, and this is what couples it.
 
     Omitting a newly-admitted schema from all three is fail-closed, not a leak:
     ``_class_of_key`` returns None, ``_coverage_gap_class`` answers
     ``FAIL_CLOSED_CLASS``, and every value whole-masks. The failure it prevents
     is the usability one — a schema opened at the gate that returns nothing but
-    ``*****`` — plus the reverse, a ``_FLOORED_SCHEMAS`` entry that outlives its
-    place in the gate and silently floors a schema nobody can reach.
+    ``*****`` — plus the reverse, a ``_INTERNAL_SCHEMAS`` entry that outlives its
+    place in the gate and silently passes a schema nobody can reach.
     """
     declared = {schema for schema, _table in CLASSIFICATION}
     declared |= {schema for schema, _table in reports_class_map()}
 
-    assert declared | _FLOORED_SCHEMAS == set(ALLOWED_QUERY_SCHEMAS)
-    assert {schema for schema, _table in INTERNAL_CRITICAL} == _FLOORED_SCHEMAS
+    assert declared | _INTERNAL_SCHEMAS == set(ALLOWED_QUERY_SCHEMAS)
+    assert {schema for schema, _table in INTERNAL_CRITICAL} == _INTERNAL_SCHEMAS
 
 
 # ---------------------------------------------------------------------------
@@ -1965,7 +1965,7 @@ def test_class_of_key_unknown_reports_column_is_none() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Task 5: raw/prep — a short CRITICAL declaration, everything else FLOORED
+# Task 5: raw/prep — a short CRITICAL declaration, everything else INTERNAL
 # ---------------------------------------------------------------------------
 
 
@@ -1975,12 +1975,12 @@ def test_declared_raw_critical_column_resolves_critical() -> None:
     )
 
 
-def test_undeclared_raw_column_floors() -> None:
-    assert _class_of_key(("raw", "ofx_transactions", "memo")) is DataClass.FLOORED
+def test_undeclared_raw_column_is_internal() -> None:
+    assert _class_of_key(("raw", "ofx_transactions", "memo")) is DataClass.INTERNAL
 
 
-def test_plaid_persistent_account_id_rides_the_content_net() -> None:
-    """A deliberate FLOORED, recorded so a later reader can argue with it.
+def test_plaid_persistent_account_id_is_readable() -> None:
+    """A deliberate INTERNAL, recorded so a later reader can argue with it.
 
     ``persistent_account_id`` is Plaid's opaque cross-connection surrogate —
     the same kind of provider-minted token as the ``account_id`` beside it,
@@ -1996,7 +1996,7 @@ def test_plaid_persistent_account_id_rides_the_content_net() -> None:
     un-masking of opaque persistent_tokens as wanted work. A monomorphic column
     that provably holds only the token gets there early.
 
-    Anchored on the loader's own schema first: an undeclared raw column floors
+    Anchored on the loader's own schema first: an undeclared raw column is INTERNAL
     whether or not it exists, so asserting the class alone would pass just as
     happily against a typo.
     """
@@ -2007,7 +2007,7 @@ def test_plaid_persistent_account_id_rides_the_content_net() -> None:
     assert "persistent_account_id" in _ACCOUNTS_SCHEMA
     assert (
         _class_of_key(("raw", "plaid_accounts", "persistent_account_id"))
-        is DataClass.FLOORED
+        is DataClass.INTERNAL
     )
     assert "mask" in _ACCOUNTS_SCHEMA
     assert _class_of_key(("raw", "plaid_accounts", "mask")) is (
@@ -2015,8 +2015,8 @@ def test_plaid_persistent_account_id_rides_the_content_net() -> None:
     )
 
 
-def test_undeclared_core_column_does_not_floor() -> None:
-    """core/app keep their fail-closed default — the floor is raw/prep only."""
+def test_undeclared_core_column_stays_unresolved() -> None:
+    """core/app keep their fail-closed default — the INTERNAL default is raw/prep only."""
     assert _class_of_key(("core", "fct_transactions", "no_such_column")) is None
 
 
@@ -2026,19 +2026,19 @@ def test_account_id_is_classified_per_source_not_uniformly() -> None:
     OFX's is the institution's account number (the ``<ACCTID>`` element), so it
     is CRITICAL. Plaid's is the provider's own surrogate — the account-number
     material rides the separate ``mask`` column — and manual entry stores the
-    canonical minted ``dim_accounts.account_id``, so both pass through the
-    content net. Collapsing these to one declaration either masks two readable
+    canonical minted ``dim_accounts.account_id``, so both are
+    readable. Collapsing these to one declaration either masks two readable
     debugging keys or publishes an account number.
     """
     assert _class_of_key(("raw", "ofx_accounts", "account_id")) is (
         DataClass.INSTITUTION_ACCOUNT_NUMBER
     )
-    assert _class_of_key(("raw", "plaid_accounts", "account_id")) is DataClass.FLOORED
+    assert _class_of_key(("raw", "plaid_accounts", "account_id")) is DataClass.INTERNAL
     assert _class_of_key(("raw", "plaid_accounts", "mask")) is (
         DataClass.INSTITUTION_ACCOUNT_NUMBER
     )
     assert _class_of_key(("raw", "manual_transactions", "account_id")) is (
-        DataClass.FLOORED
+        DataClass.INTERNAL
     )
 
 
@@ -2054,12 +2054,11 @@ def test_staging_source_account_key_carries_the_native_account_number() -> None:
     )
 
 
-def test_staged_source_bytes_are_declared_not_floored() -> None:
-    """The content net does not reach ``bytes`` — see ``_mask_floored``.
+def test_staged_source_bytes_are_declared() -> None:
+    """An undeclared column is returned as stored, so this one must be declared.
 
     ``raw.import_preview_snapshots.source_bytes`` holds a bank file verbatim
-    (OFX carries ``<ACCTID>`` and ``<BANKID>`` in the clear), and FLOORED would
-    return every byte of it untouched.
+    (OFX carries ``<ACCTID>`` and ``<BANKID>`` in the clear).
     """
     assert _class_of_key(("raw", "import_preview_snapshots", "source_bytes")) is (
         FAIL_CLOSED_CLASS
@@ -2072,9 +2071,7 @@ def test_tabular_account_name_is_declared_like_its_slug() -> None:
     A multi-account file's account column becomes ``raw_names``, and the import
     keeps BOTH: the slug lands in ``account_id`` and the unslugified original in
     ``account_name``. Declaring only the slug masks the derivative and publishes
-    the source. The content net does not save it — a 7-digit number is under the
-    8-digit run the net looks for, and a separator-formatted one contains no run
-    at all, so either leaks whole.
+    the source.
     """
     for schema, table in (
         ("raw", "tabular_accounts"),
@@ -2092,7 +2089,7 @@ def test_import_log_account_names_masks_whole_not_partial() -> None:
     ACCOUNT_IDENTIFIER's ``"****" + value[-4:]`` would publish the TAIL of the
     serialized array — which for a one-element array of a bare number is the
     tail of an account number. ``app.import_log`` (MB-255 moved it out of
-    ``raw``, which is FLOORED) declares this explicitly as
+    ``raw``, whose default is INTERNAL) declares this explicitly as
     ``COMPOSITE_IDENTIFIER`` rather than relying on the fail-closed class —
     see the enum's own guidance against writing ``UNRESOLVED`` into
     ``CLASSIFICATION``.
@@ -2393,7 +2390,7 @@ def test_union_projection_sources_merge_by_position_not_by_alias(
     snapshot = get_current_schema_snapshot(populated_db)
     tree = parse_cached(
         "SELECT account_id AS a FROM core.dim_accounts "
-        "UNION ALL SELECT display_name AS b FROM core.dim_accounts"
+        "UNION ALL SELECT account_name AS b FROM core.dim_accounts"
     )
 
     sources = resolve_projection_sources(tree, snapshot)
@@ -2423,36 +2420,21 @@ def test_union_projection_sources_keep_an_agreed_upstream(
 
 
 @pytest.mark.parametrize(
-    "classes",
-    [
-        [DataClass.FLOORED, DataClass.CATEGORY],
-        [DataClass.CATEGORY, DataClass.FLOORED],
-    ],
-)
-def test_floored_is_sticky_regardless_of_source_order(
-    classes: list[DataClass],
-) -> None:
-    assert _combined_class(classes) is DataClass.FLOORED
-
-
-@pytest.mark.parametrize(
     ("classes", "expected"),
     [
-        ([DataClass.FLOORED, DataClass.DESCRIPTION], DataClass.FLOORED),
-        ([DataClass.DESCRIPTION, DataClass.FLOORED], DataClass.FLOORED),
-        ([DataClass.FLOORED, DataClass.TXN_AMOUNT], DataClass.FLOORED),
+        ([DataClass.INTERNAL, DataClass.DESCRIPTION], DataClass.DESCRIPTION),
+        ([DataClass.DESCRIPTION, DataClass.INTERNAL], DataClass.DESCRIPTION),
         (
-            [DataClass.FLOORED, DataClass.ACCOUNT_IDENTIFIER],
+            [DataClass.INTERNAL, DataClass.ACCOUNT_IDENTIFIER],
             DataClass.ACCOUNT_IDENTIFIER,
         ),
-        ([DataClass.FLOORED, DataClass.ROUTING_NUMBER], DataClass.ROUTING_NUMBER),
         (
-            [DataClass.FLOORED, DataClass.ROUTING_NUMBER, DataClass.ROUTING_NUMBER],
+            [DataClass.INTERNAL, DataClass.ROUTING_NUMBER, DataClass.ROUTING_NUMBER],
             DataClass.ROUTING_NUMBER,
         ),
         (
             [
-                DataClass.FLOORED,
+                DataClass.INTERNAL,
                 DataClass.ROUTING_NUMBER,
                 DataClass.ACCOUNT_IDENTIFIER,
             ],
@@ -2460,11 +2442,9 @@ def test_floored_is_sticky_regardless_of_source_order(
         ),
     ],
     ids=[
-        "medium-passthrough",
-        "medium-passthrough-reversed",
-        "high-passthrough",
-        "critical-partial-ties-on-strength",
-        "critical-whole-outranks",
+        "medium",
+        "medium-reversed",
+        "critical-partial",
         "critical-unanimous",
         "critical-split",
     ],
@@ -2472,40 +2452,19 @@ def test_floored_is_sticky_regardless_of_source_order(
 def test_a_merged_position_keeps_the_strongest_mask(
     classes: list[DataClass], expected: DataClass
 ) -> None:
-    """Strength decides first; tier only breaks a strength tie.
-
-    The four ``medium``/``high`` cases used to expect the higher-tier class and
-    were the defect written down: seven classes above ``Tier.LOW`` are
-    ``_passthrough`` today, so a merge that read tier as a proxy for masking
-    strength dropped ``FLOORED``'s content net whenever a position also drew
-    from ``core``. ``SELECT description FROM prep.x UNION ALL SELECT description
-    FROM core.fct_transactions`` returned the prep row's digit run verbatim
-    under a ``DESCRIPTION`` label.
-
-    The two CRITICAL cases keep the collapse unchanged. ``ACCOUNT_IDENTIFIER``
-    ties ``FLOORED`` on strength (both PARTIAL) and wins on tier;
-    ``ROUTING_NUMBER`` wins outright on strength (WHOLE).
-    """
+    """Strength decides first; tier breaks a strength tie; split CRITICAL collapses."""
     assert _combined_class(classes) is expected
 
 
-@pytest.mark.parametrize("other", list(DataClass), ids=lambda dc: dc.name.lower())
-def test_a_merge_never_masks_more_weakly_than_its_inputs(other: DataClass) -> None:
-    """The rule, derived over the registry — not a list of known counterexamples.
+@pytest.mark.parametrize("second", list(DataClass), ids=lambda dc: dc.name.lower())
+@pytest.mark.parametrize("first", list(DataClass), ids=lambda dc: dc.name.lower())
+def test_a_merge_never_masks_more_weakly_than_its_inputs(
+    first: DataClass, second: DataClass
+) -> None:
+    """The rule over every ordered pair, so a class nobody has written yet is covered."""
+    merged = _combined_class([first, second])
 
-    Enumerating ``DataClass`` rather than naming the seven above-LOW passthrough
-    classes is the point: the defect was a *category* error (tier read as a
-    claim about masking), so the guard has to answer for a class nobody has
-    written yet. A new above-LOW passthrough class, or a future transform that
-    weakens an existing one, fails here rather than shipping another leak.
-
-    Both orders, because a bare ``max`` returns the FIRST maximal element and
-    every leak in this function's history was order-dependent.
-    """
-    floor = mask_strength(DataClass.FLOORED)
-    for classes in ([DataClass.FLOORED, other], [other, DataClass.FLOORED]):
-        merged = _combined_class(classes)
-        assert mask_strength(merged) >= max(floor, mask_strength(other)), classes
+    assert mask_strength(merged) >= max(mask_strength(first), mask_strength(second))
 
 
 @pytest.mark.parametrize(
@@ -2532,95 +2491,6 @@ def test_two_disagreeing_critical_classes_still_collapse(
     assert _combined_class([first, second]) is FAIL_CLOSED_CLASS
 
 
-# ---------------------------------------------------------------------------
-# Fix round 1: FLOORED must also survive the conservative-fallback
-# accumulators (_scope_input_max, _table_scope_max, _conservative_floor).
-# Each seeds `best = DataClass.AGGREGATE` (LOW) and previously advanced only
-# on strict `dc.tier > best.tier` — since FLOORED is also LOW, that strict
-# comparison can never select it, deterministically, regardless of source
-# order. This is a from-scratch bug (not an ordering tie), distinct from
-# `_combined_class`'s own stickiness fix above.
-# ---------------------------------------------------------------------------
-
-
-def test_scope_input_max_carries_floored(
-    populated_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """FLOORED must survive _scope_input_max's own LOW-tier accumulation."""
-    import moneybin.privacy.sql_lineage as lin
-
-    snapshot = get_current_schema_snapshot(populated_db)
-    select = parse_cached("SELECT dim_categories.class FROM core.dim_categories").find(
-        exp.Select
-    )
-    assert select is not None
-
-    def always_floored(key: tuple[str, str, str]) -> DataClass:
-        return DataClass.FLOORED
-
-    monkeypatch.setattr(lin, "_class_of_key", always_floored)
-
-    assert _scope_input_max(select, snapshot, "") is DataClass.FLOORED
-
-
-def test_table_scope_max_carries_floored(
-    populated_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """FLOORED must survive _table_scope_max's own LOW-tier accumulation."""
-    import moneybin.privacy.sql_lineage as lin
-
-    snapshot = get_current_schema_snapshot(populated_db)
-    tree = parse_cached("SELECT class FROM core.dim_categories")
-
-    def always_floored(key: tuple[str, str, str]) -> DataClass:
-        return DataClass.FLOORED
-
-    monkeypatch.setattr(lin, "_class_of_key", always_floored)
-
-    assert _table_scope_max(tree, snapshot, "") is DataClass.FLOORED
-
-
-def test_conservative_floor_merge_carries_floored(
-    populated_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """_conservative_floor's own per-select loop must not drop a FLOORED scope max.
-
-    Mocks its two callees directly (rather than ``_class_of_key``) so this
-    isolates ``_conservative_floor``'s own accumulation from whether
-    ``_scope_input_max`` / ``_table_scope_max`` are themselves correct — a
-    ``_class_of_key`` patch would let ``_table_scope_max``'s own (separately
-    tested) fix silently rescue a still-broken loop here, since it walks
-    every column of the same table and would also see FLOORED.
-
-    This pins the per-select loop (:658) specifically: ``_scope_input_max``
-    returns FLOORED here, so ``best`` is already FLOORED by the time the
-    ``table_dc`` merge (:660) runs, and that merge cannot discriminate a
-    fixed implementation from a strict-`>` one on this fixture — either way
-    it returns the ``best`` it was handed. See
-    ``test_conservative_floor_table_dc_merge_carries_floored`` for the
-    sibling fixture that isolates :660 instead.
-    """
-    import moneybin.privacy.sql_lineage as lin
-
-    snapshot = get_current_schema_snapshot(populated_db)
-    tree = parse_cached("SELECT class FROM core.dim_categories")
-
-    def fake_scope_input_max(
-        select: object, snapshot: object, sql_for_log: object
-    ) -> DataClass:
-        return DataClass.FLOORED
-
-    def fake_table_scope_max(
-        tree: object, snapshot: object, sql_for_log: object
-    ) -> DataClass:
-        return DataClass.AGGREGATE
-
-    monkeypatch.setattr(lin, "_scope_input_max", fake_scope_input_max)
-    monkeypatch.setattr(lin, "_table_scope_max", fake_table_scope_max)
-
-    assert _conservative_floor(tree, snapshot, "") is DataClass.FLOORED
-
-
 def test_table_scope_max_high_control_is_unaffected(populated_db: Database) -> None:
     """Above-LOW behaviour must stay identical: a lone HIGH class still wins."""
     snapshot = get_current_schema_snapshot(populated_db)
@@ -2637,37 +2507,32 @@ def test_table_scope_max_critical_control_is_unaffected(populated_db: Database) 
     assert _table_scope_max(tree, snapshot, "") is FAIL_CLOSED_CLASS
 
 
-def test_conservative_floor_table_dc_merge_carries_floored(
+def test_conservative_floor_carries_a_critical_table_max(
     populated_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """_conservative_floor's table_dc merge (:660) must not drop a FLOORED table max.
-
-    Mirror of ``test_conservative_floor_merge_carries_floored`` with the two
-    callees' roles swapped: ``_scope_input_max`` returns AGGREGATE, so the
-    per-select loop's ``best`` going into the merge is AGGREGATE, not
-    FLOORED. Only the ``floor = _combined_class([best, table_dc])`` merge
-    itself can then carry FLOORED into the result — the sibling test above
-    can't pin that merge, because there ``best`` is already FLOORED before
-    the merge runs (a strict-`>` pre-fix merge returns `best` unchanged on a
-    LOW-tier tie, so it stays green either way). This fixture fails on a
-    strict-`>` merge and only passes when the merge itself is FLOORED-sticky.
-    """
+    """A CRITICAL table bound masks whole when the per-select loop saw nothing."""
     import moneybin.privacy.sql_lineage as lin
 
     snapshot = get_current_schema_snapshot(populated_db)
     tree = parse_cached("SELECT class FROM core.dim_categories")
 
-    def fake_scope_input_max(
-        select: object, snapshot: object, sql_for_log: object
-    ) -> DataClass:
+    def low(select: object, snapshot: object, sql_for_log: object) -> DataClass:
         return DataClass.AGGREGATE
 
-    def fake_table_scope_max(
-        tree: object, snapshot: object, sql_for_log: object
-    ) -> DataClass:
-        return DataClass.FLOORED
+    def critical(tree: object, snapshot: object, sql_for_log: object) -> DataClass:
+        return DataClass.ROUTING_NUMBER
 
-    monkeypatch.setattr(lin, "_scope_input_max", fake_scope_input_max)
-    monkeypatch.setattr(lin, "_table_scope_max", fake_table_scope_max)
+    monkeypatch.setattr(lin, "_scope_input_max", low)
+    monkeypatch.setattr(lin, "_table_scope_max", critical)
 
-    assert _conservative_floor(tree, snapshot, "") is DataClass.FLOORED
+    assert _conservative_floor(tree, snapshot, "") is FAIL_CLOSED_CLASS
+
+
+def test_scope_input_max_carries_a_critical_input(populated_db: Database) -> None:
+    snapshot = get_current_schema_snapshot(populated_db)
+    select = parse_cached(
+        "SELECT dim_accounts.routing_number FROM core.dim_accounts"
+    ).find(exp.Select)
+    assert select is not None
+
+    assert _scope_input_max(select, snapshot, "") is DataClass.ROUTING_NUMBER

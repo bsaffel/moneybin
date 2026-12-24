@@ -8,6 +8,7 @@ Use --type to filter to a specific queue, then --confirm/--reject/
 --confirm-all to decide matches, or --type categorize --reject \<decision-id>
 to reject a categorization attempt without prompting. Use --type investment-matches
 --confirm or --reject to decide one investment Proposal; --field-choice resolves material conflicts.
+To settle an account name without prompting, use accounts set \<account> --account-name.
 
 Generated from the registered command tree, so every option below is one the command declares; `--help` on any command prints the same text. Shared flags, exit codes, and JSON envelopes: [CLI reference](../../guides/cli-reference.md).
 
@@ -17,7 +18,7 @@ Usage: `moneybin review [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--type` | text |  | all \| matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links |
+| `--type` | text |  | all \| matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links \| account-names |
 | `--status` | flag |  | Show queue counts (the default) |
 | `--interactive` | flag |  | Review pending items with explicit decisions, skip, or quit |
 | `--confirm` | text, repeatable |  | Confirm exactly one item by ID; repeats are invalid |

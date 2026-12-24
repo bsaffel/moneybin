@@ -55,12 +55,11 @@ from moneybin.services._validators import (
     validate_note_text,
     validate_slug,
 )
-from moneybin.services.account_resolution_types import matchable_account_name
+from moneybin.services.account_service import AccountService
 from moneybin.services.audit_service import AuditService
 from moneybin.services.categorization._shared import resolve_category_id
 from moneybin.services.mutation_context import operation
 from moneybin.tables import (
-    DIM_ACCOUNTS,
     FCT_TRANSACTIONS,
     MANUAL_TRANSACTIONS,
     TRANSACTION_NOTES,
@@ -851,76 +850,9 @@ class TransactionService:
         )
 
     def _resolve_account_ids(self, accounts: list[str]) -> list[str]:
-        """Resolve every account reference exactly without partial results."""
-        from moneybin.services.account_service import (
-            AccountNotFoundError,
-            AccountService,
-            AmbiguousAccountError,
-        )
-        from moneybin.services.entity_reference import (
-            AmbiguousEntity,
-            EntityCandidate,
-            MissingEntity,
-            resolve_entity_reference,
-        )
-
-        placeholders = ", ".join("?" * len(accounts))
-        exact_rows = self._db.execute(
-            f"SELECT account_id FROM {DIM_ACCOUNTS.full_name} WHERE account_id IN ({placeholders})",  # TableRef constant
-            accounts,
-        ).fetchall()
-        exact_ids = {str(r[0]) for r in exact_rows}
-
-        rows = (
-            AccountService(self._db)
-            .list_accounts(
-                include_archived=False,
-                type_filter=None,
-            )
-            .rows
-        )
-        candidates = [
-            EntityCandidate(
-                entity_id=row.account_id,
-                display_name=matchable_account_name(row.display_name),
-                aliases=tuple(
-                    value
-                    for value in (
-                        row.institution_name,
-                        row.account_type,
-                        row.account_subtype,
-                    )
-                    if value is not None
-                ),
-            )
-            for row in rows
-        ]
-        names = {
-            candidate.entity_id: candidate.display_name for candidate in candidates
-        }
-
-        resolved: list[str] = []
-        for account in accounts:
-            if account in exact_ids:
-                resolved.append(account)
-                continue
-            resolution = resolve_entity_reference(account, candidates)
-            if isinstance(resolution, MissingEntity):
-                raise AccountNotFoundError(
-                    account,
-                    [
-                        (candidate.entity_id, candidate.display_name)
-                        for candidate in candidates
-                    ],
-                )
-            if isinstance(resolution, AmbiguousEntity):
-                raise AmbiguousAccountError(
-                    account,
-                    list(resolution.candidate_ids),
-                    [names[account_id] for account_id in resolution.candidate_ids],
-                )
-            resolved.append(resolution.entity_id)
-        return resolved
+        """Resolve every account reference, or none of them."""
+        service = AccountService(self._db)
+        return [service.resolve_account(account) for account in accounts]
 
     def get(
         self,
@@ -939,10 +871,9 @@ class TransactionService:
         """Fetch transactions with optional filtering and cursor-based pagination.
 
         Reads from core.fct_transactions, which already joins curation columns
-        (notes, tags, splits) from the app schema. Account entries in `accounts`
-        are resolved as exact account IDs or unambiguous normalized names and
-        aliases. Any unresolved entry rejects the whole filter instead of
-        returning a partial result.
+        (notes, tags, splits) from the app schema. `accounts` takes account
+        names, handles or ids. Any unresolved entry rejects the whole filter
+        instead of returning a partial result.
 
         Pagination is keyset, not offset: the cursor carries the immutable
         ``(transaction_date, transaction_id)`` key the last served row had,
@@ -1328,6 +1259,7 @@ class TransactionService:
                 status="failed",
                 rows_total=0,
                 rows_imported=0,
+                outcome="needs_help",
             )
             raise
 
@@ -1342,6 +1274,7 @@ class TransactionService:
             status="complete",
             rows_total=len(results),
             rows_imported=len(results),
+            outcome="imported",
         )
 
         # Attach user-supplied categories in one atomic txn AFTER the raw-write
@@ -1394,18 +1327,10 @@ class TransactionService:
 
     def _validate_manual_entry(self, entry: dict[str, Any], idx: int) -> dict[str, Any]:
         """Validate one manual-entry dict; raise ``ValueError`` with index hint."""
-        account_id = entry.get("account_id")
-        if not isinstance(account_id, str) or not account_id:
-            raise ValueError(f"entries[{idx}].account_id must be a non-empty string")
-        row = self._db.conn.execute(
-            f"SELECT 1 FROM {DIM_ACCOUNTS.full_name} WHERE account_id = ?",
-            [account_id],
-        ).fetchone()
-        if row is None:
-            raise ValueError(
-                f"entries[{idx}].account_id={account_id!r} not found in "
-                f"{DIM_ACCOUNTS.full_name}"
-            )
+        account = entry.get("account")
+        if not isinstance(account, str) or not account:
+            raise ValueError(f"entries[{idx}].account must be a non-empty string")
+        account_id = AccountService(self._db).resolve_account(account)
 
         amount = entry.get("amount")
         if not isinstance(amount, Decimal):

@@ -330,8 +330,8 @@ class TestImportLabelsGoldenPath:
             "import",
             "files",
             str(fixture),
-            "--account-id",
-            "labels-acct",
+            "--new-account",
+            "Labels",
             "--no-refresh",
             "--confirm",
             env=env,
@@ -473,7 +473,7 @@ class TestMCPBulkCreate:
 
         entries = [
             {
-                "account_id": account_id,
+                "account": account_id,
                 "amount": f"-{i + 1}.00",
                 "transaction_date": "2024-06-05",
                 "description": f"mcp row {i}",

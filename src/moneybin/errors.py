@@ -266,9 +266,8 @@ def exception_origin(exc: BaseException) -> str:
 
     ``logger.exception`` writes the whole traceback, whose last line is
     ``<Type>: <str(exc)>`` — and an exception message can carry an amount, a
-    description, or a SQL fragment. ``SanitizedLogFormatter`` is not a backstop
-    for that: its money pattern requires a literal ``$``, so a bare
-    ``-2412.55`` passes through unmasked. AGENTS.md forbids financial data in
+    description, or a SQL fragment, and nothing scrubs a log record after it is
+    written. AGENTS.md forbids financial data in
     logs with no local-log carve-out, so the diagnosable part — the frame
     chain — is extracted and the message is dropped.
 

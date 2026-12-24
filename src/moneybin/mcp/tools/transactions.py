@@ -43,6 +43,7 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.privacy.payloads.transactions import (
     MatchesHistoryPayload,
     MatchesPendingPayload,
@@ -61,7 +62,6 @@ from moneybin.protocol.pagination import (
     decode_keyset_cursor,
 )
 from moneybin.protocol.write_contracts import AnnotationRequest
-from moneybin.services.account_resolution_types import matchable_account_name
 from moneybin.services.account_service import AccountService
 from moneybin.services.categorization import CategorizationService
 from moneybin.services.entity_reference import (
@@ -196,57 +196,24 @@ def transactions_get(
     )
 
 
-def _resolve_transaction_reference(
-    reference: str,
-    candidates: list[EntityCandidate],
-    *,
-    noun: Literal["account", "merchant"],
+def _resolve_transaction_merchant(
+    reference: str, candidates: list[EntityCandidate]
 ) -> str:
-    """Resolve one transaction filter without echoing it in errors."""
+    """Resolve one merchant filter without echoing it in errors."""
     resolution = resolve_entity_reference(reference, candidates)
     if isinstance(resolution, AmbiguousEntity):
         raise UserError(
-            f"The {noun} reference matches multiple {noun}s.",
+            "The merchant reference matches multiple merchants.",
             code=error_codes.ENTITY_REFERENCE_AMBIGUOUS,
             details={"candidate_ids": list(resolution.candidate_ids)},
         )
     if isinstance(resolution, MissingEntity):
         raise UserError(
-            f"The {noun} reference did not match a {noun}.",
+            "The merchant reference did not match a merchant.",
             code=error_codes.ENTITY_REFERENCE_NOT_FOUND,
             details={"candidate_ids": []},
         )
     return resolution.entity_id
-
-
-def _resolve_transaction_account(reference: str, service: AccountService) -> str:
-    """Resolve exact account IDs across history and names among active accounts."""
-    rows = service.list_accounts(
-        include_archived=True,
-        type_filter=None,
-    ).rows
-    for row in rows:
-        if row.account_id == reference:
-            return row.account_id
-
-    candidates = [
-        EntityCandidate(
-            entity_id=row.account_id,
-            display_name=matchable_account_name(row.display_name),
-            aliases=tuple(
-                value
-                for value in (
-                    row.institution_name,
-                    row.account_type,
-                    row.account_subtype,
-                )
-                if value is not None
-            ),
-        )
-        for row in rows
-        if not row.archived
-    ]
-    return _resolve_transaction_reference(reference, candidates, noun="account")
 
 
 def _transaction_merchant_candidates(
@@ -391,18 +358,12 @@ def transactions_coarse(
 
     with get_database(read_only=True) as db:
         account_id = (
-            _resolve_transaction_account(
-                account,
-                AccountService(db),
-            )
-            if account is not None
-            else None
+            AccountService(db).resolve_account(account) if account is not None else None
         )
         merchant_id = (
-            _resolve_transaction_reference(
+            _resolve_transaction_merchant(
                 merchant,
                 _transaction_merchant_candidates(CategorizationService(db)),
-                noun="merchant",
             )
             if merchant is not None
             else None
@@ -565,6 +526,7 @@ async def transactions_annotate_coarse(
                 ),
                 confirmation_token=None,
             )
+    require_no_pending_input()
     result = await asyncio.to_thread(
         _apply_annotations,
         requests,
@@ -616,6 +578,7 @@ def _build_review_envelope() -> ResponseEnvelope[ReviewStatusPayload]:
     (which queries all four review queues), and returns the envelope.
     """
     from moneybin.services.account_links_service import AccountLinksService
+    from moneybin.services.account_name_reviews_service import AccountNameReviewsService
     from moneybin.services.categorization import CategorizationService
     from moneybin.services.investment_matching_service import InvestmentMatchingService
     from moneybin.services.merchant_links_service import MerchantLinksService
@@ -630,6 +593,7 @@ def _build_review_envelope() -> ResponseEnvelope[ReviewStatusPayload]:
             merchant_links_service=MerchantLinksService(db=db),
             security_links_service=SecurityLinksService(db=db),
             investment_matching_service=InvestmentMatchingService(db=db),
+            account_name_reviews_service=AccountNameReviewsService(db),
         ).status()
 
     return build_envelope(
@@ -641,6 +605,7 @@ def _build_review_envelope() -> ResponseEnvelope[ReviewStatusPayload]:
             security_links_pending=status.security_links_pending,
             total=status.total,
             investment_matches_pending=status.investment_matches_pending,
+            account_names_pending=status.account_names_pending,
         ),
         actions=[
             "Use reviews(kind='categorization') for the categorization queue",
@@ -648,6 +613,7 @@ def _build_review_envelope() -> ResponseEnvelope[ReviewStatusPayload]:
             "Use reviews(kind='account_links') for the account-link queue",
             "Use reviews(kind='merchant_links') for the merchant-link queue",
             "Use reviews(kind='security_links') for the security-link queue",
+            "Use reviews(kind='account_names') for accounts to name",
         ],
     )
 

@@ -147,8 +147,8 @@ class TestImportFilesCommand:
             institution="Wells Fargo",
             force=False,
             interactive=False,
-            account_id=None,
-            account_name=None,
+            account=None,
+            new_account=None,
             format_name=None,
             overrides=None,
             sign=None,
@@ -542,7 +542,7 @@ class TestImportFilesCommand:
         payload = json.loads(result.output)
         assert payload["summary"]["sensitivity"] == "medium"
 
-    def test_batch_confirmation_payload_masks_the_institutions_account_number(
+    def test_batch_confirmation_payload_is_unredacted_in_cli_json(
         self,
         runner: CliRunner,
         mock_import_files: MagicMock,
@@ -599,12 +599,14 @@ class TestImportFilesCommand:
                                 candidates=(
                                     AccountCandidate(
                                         account_id="cand87654321",
-                                        display_name="Checking",
+                                        account_name="Checking",
                                         confidence=0.5,
                                         signal="name",
                                     ),
                                 ),
-                            ).to_dict(proposal_ref="@0")
+                            ).to_dict(
+                                proposal_ref="@0", suggested_name="Example Checking"
+                            )
                         ],
                     },
                 ),
@@ -623,22 +625,21 @@ class TestImportFilesCommand:
         result = runner.invoke(app, ["files", str(ofx), str(other), "--output", "json"])
 
         payload = json.loads(result.output)
-        assert acctid not in json.dumps(payload["data"])
         proposal = payload["data"]["files"][0]["confirmation_payload"][
             "account_proposals"
         ][0]
-        # The institution's own account number: masked.
-        assert proposal["source_account_key"] == "****6789"
+        # Local CLI JSON is unredacted.
+        assert proposal["source_account_key"] == acctid
         # MoneyBin's own ids and the positional referent: readable, because
         # these are what an answer names.
         assert proposal["proposal_ref"] == "@0"
         assert proposal["proposed_account_id"] == "prov12345678"
         assert proposal["candidates"][0]["account_id"] == "cand87654321"
-        # Masking is only half the contract: the declaration has to match too.
+        # The stamp survives the redaction cut: the declaration has to match.
         # A bare dict lets render_or_json derive neither the tier nor the
         # audited classes, so the same bytes MCP calls critical would ship as
         # medium here and the privacy-audit row would inherit it. Declared from
-        # the same ImportConfirmationPayload the masking above uses.
+        # the same ImportConfirmationPayload MCP uses.
         assert payload["summary"]["sensitivity"] == "critical"
 
     def test_failed_file_json_carries_error_code_and_hint(
@@ -1342,3 +1343,48 @@ class TestConfirmationEnvelopeData:
             "status": "confirmation_required",
             **confirmation_payload_dict(outcome),
         }
+
+
+@pytest.mark.parametrize(
+    ("values", "flag"),
+    [
+        (["1234567"], "--account-binding"),
+        (["1234567=new", "1234567=acct_a"], "--account-binding"),
+    ],
+)
+def test_parse_kv_refusal_keeps_the_raw_key_out_of_the_log(
+    values: list[str],
+    flag: str,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The key can be a raw source key; stderr shows it, the log file must not."""
+    import typer
+
+    from moneybin.cli.commands.import_cmd import (
+        _parse_kv,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    with caplog.at_level("DEBUG"), pytest.raises(typer.Exit):
+        _parse_kv(values, flag=flag, fmt="REF=ACCOUNT_ID|new")
+
+    assert "1234567" not in caplog.text
+    assert "1234567" in capsys.readouterr().err
+
+
+def test_parse_account_meta_refusal_keeps_the_raw_key_out_of_the_log(
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Same as ``_parse_kv``: a malformed --account-meta key goes to stderr only."""
+    import typer
+
+    from moneybin.cli.commands.import_cmd import (
+        _parse_account_metadata,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    with caplog.at_level("DEBUG"), pytest.raises(typer.Exit):
+        _parse_account_metadata(["1234567"])
+
+    assert "1234567" not in caplog.text
+    assert "1234567" in capsys.readouterr().err

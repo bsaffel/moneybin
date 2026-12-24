@@ -118,7 +118,8 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 +-- import
 |   +-- files <paths...>           -- Smart import with full pipeline (accepts one or more paths)
 |   |     [--validate]               Parse and validate only
-|   |     [--account-name NAME]      Account name for multi-account files
+|   |     [--account ACCOUNT]        Existing account the file belongs to: name, handle or id
+|   |     [--new-account NAME]       Name for a new account the file belongs to
 |   |     [--format NAME]            Use saved tabular format
 |   |     [--save-format NAME]       Save detection as reusable format
 |   |     [--override MAPPING]       Override detected column mapping
@@ -138,10 +139,10 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |     [--bridge-response FILE --confirm]  Apply an agent PDF recipe after human confirmation
 |   |     [--save-format/--no-save-format]  Pin merged mapping for silent reuse (default on)
 |   |     [--institution NAME]       Carry over an override the `import files` call needed to reach this gate (refused with --bridge-response)
-|   |     [--account-name NAME]      Optional; omitting all account identifiers elicits account_confirmation (resolve via --account-binding/--account-name/--account-id)
-|   |     [--account-id ID]          Explicit account ID bypass
-|   |     [--account-binding REF=ID|new]  Ratify an account_confirmation (repeatable); REF is the proposal_ref (@0) or its source_account_key
-|   |     [--account-meta K:field=value]  Metadata for a 'new' account (repeatable)
+|   |     [--new-account NAME]       Optional; omitting all account identifiers elicits account_confirmation (resolve via --account-binding/--new-account/--account)
+|   |     [--account ACCOUNT]        Existing account: name, handle or id
+|   |     [--account-binding REF=ACCOUNT|new]  Ratify an account_confirmation (repeatable); REF is the proposal_ref (@0) or its source_account_key
+|   |     [--account-meta K:field=value]  Metadata for a 'new' account (repeatable); account_name settles its name
 |   |     [--output text|json]       JSON emits the standard ResponseEnvelope
 |   +-- history                    -- Show recent import batches
 |   +-- preview                    -- Inspect a file without writing: tabular -> format
@@ -168,7 +169,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- pull [--force] [--institution NAME] -- Pull data + full pipeline
 |   +-- status                     -- Connected institutions, health, errors
 |   +-- schedule
-|   |   +-- set --time HH:MM      -- Install daily sync (launchd/cron)
+|   |   +-- set --time HH:MM      -- Install daily sync (launchd/systemd)
 |   |   +-- show                   -- Current schedule details
 |   |   +-- remove                 -- Uninstall scheduled job
 |   +-- key
@@ -180,8 +181,8 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- connect <url>              -- Bind a Google Sheet for live sync. Detects column mapping,
 |   |     [--adapter transactions|seed]   persists app.gsheet_connections, runs initial pull.
 |   |     [--alias SLUG]                  Seed adapter requires --alias for the typed view.
-|   |     [--account-name NAME]           account_name resolves via AccountService.resolve_strict.
-|   |     [--account-id ID]               account_id used directly (skips resolution).
+|   |     [--account ACCOUNT]              Existing account every row belongs to: name, handle or id.
+|   |     [--new-account NAME]             Name for a new account every row belongs to.
 |   |     [--column-mapping JSON|KV...]   Override the inferred header→field mapping.
 |   |     [--yes]                          Accept medium-confidence detection.
 |   |     [--accept-seed-fallback]         Fall through to seed adapter on low-confidence.
@@ -211,7 +212,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |         [--output json] [-q]
 |
 +-- review                         -- What needs my attention? Pending counts across all review queues.
-|     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links]   Default all
+|     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links|account-names]   Default all
 |     [--status]                        Counts — the default; the flag states it explicitly
 |     [--interactive]                   Review pending items with explicit decisions, skip, or quit
 |     [--confirm <id>]                  Non-interactive: confirm one review item by ID
@@ -221,9 +222,10 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |     [--limit N]                       Cap items per session (applies to --interactive)
 |     [--output text|json] [-q]
 |   Aggregates matches_pending + investment_matches_pending + categorize_pending +
-|   account_links_pending + merchant_links_pending + security_links_pending in one sweep.
+|   account_links_pending + merchant_links_pending + security_links_pending +
+|   account_names_pending in one sweep.
 |   The shipped interactive loop covers matches, categorize, account-links,
-|   merchant-links, and security-links only. Investment-match decisions and
+|   merchant-links, security-links, and account-names only. Investment-match decisions and
 |   --field-choice in this target-state tree remain planned.
 |   Shipped noninteractive review accepts --reject for matches or categorize;
 |   categorization assignments use transactions categorize commit. Pending
@@ -235,6 +237,8 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   `accounts links pending`, `merchants links pending`, `investments securities links pending`,
 |   `investments matches pending`, `transactions matches pending`, or
 |   `transactions categorize pending` for queue contents.
+|   `--type account-names` lists the accounts to name; `accounts set <account>
+|   --account-name <name>` settles one without a prompt (the current name keeps it).
 |   At most one explicit primary action among `--status`, `--interactive`, `--confirm`,
 |   `--reject`, and `--confirm-all` may be supplied; passing two is a usage error (exit 2),
 |   while omitting all of them selects the default status/counts read. `--field-choice` is a
@@ -246,41 +250,43 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   Investment rejection is available with audited undo. Investment confirmation validates
 |   the complete observed field-choice set but remains unavailable until Golden materialization.
 |
-+-- accounts
-|   +-- list                       -- List accounts [--include-archived] [--type TYPE]
-|   +-- get <account_id>           -- Show one account's full settings + dim record
-|   +-- set <account_id>           -- Partial update (structural + behavioral fields)
++-- accounts                       -- <account> is a name, handle or account_id everywhere
+|   +-- list                       -- List accounts [--include-archived] [--type TYPE] [--wide]
+|   +-- get <account>              -- Show one account's full settings + dim record
+|   +-- set <account>              -- Partial update (structural + behavioral fields)
 |   |   [--official-name NAME] [--last-four XXXX] [--subtype TYPE]
 |   |   [--holder-category CAT] [--currency CODE] [--credit-limit AMT]
-|   |   [--display-name NAME] [--include/--exclude] [--archive/--unarchive]
+|   |   [--account-name NAME] [--include/--exclude] [--archive/--unarchive]
 |   |   [--clear-official-name] [--clear-last-four] [--clear-subtype]
 |   |   [--clear-holder-category] [--clear-currency] [--clear-credit-limit]
-|   |   [--clear-display-name] [--yes]
+|   |   [--yes]
 |   +-- resolve <query> [--limit N] -- Fuzzy resolve free-text reference to ranked candidates
 |   +-- balance                    -- Per-account balance workflow (reports-net-worth.md)
-|   |   +-- show [--account ID] [--as-of DATE]
-|   |   +-- assert <account_id> <date> <amount> [--notes] [--yes]
-|   |   +-- list [--account ID]
-|   |   +-- assertion-delete <account_id> <date> [--yes]
-|   |   +-- reconcile [--account ID] [--threshold AMOUNT]
-|   |   +-- history --account ID [--from DATE] [--to DATE]
+|   |   +-- show [--account ACCOUNT] [--as-of DATE]
+|   |   +-- assert <account> <date> <amount> [--notes] [--yes]
+|   |   +-- list [--account ACCOUNT]
+|   |   +-- assertion-delete <account> <date> [--yes]
+|   |   +-- reconcile [--account ACCOUNT] [--threshold AMOUNT]
+|   |   +-- history --account ACCOUNT [--from DATE] [--to DATE]
 |   +-- links                      -- Review and manage account-link binding decisions
 |       +-- pending [--output json] [--quiet]
 |       |         List provisional accounts + candidate merge proposals; each group states
 |       |         how many transactions the merge would move, and each candidate shows
 |       |         decision_id, candidate_account_id, display name, ledger overlap, signal.
-|       +-- set <decision_id> --into <account_id> | --standalone [--yes]
+|       +-- set <decision_id> --into <account> | --standalone
+|       |         [--keep-name survivor|absorbed] [--yes]
 |       |         Merge the provisional into the candidate (--into) or keep as standalone
 |       |         (--standalone). The two flags are mutually exclusive; omitting both exits 2.
+|       |         --keep-name picks which account's name stays current (default survivor).
 |       |         A merge prints what it moves and asks before committing; --yes answers
 |       |         in advance. Standalone is never gated.
 |       +-- history [--limit N] [--output json] [--quiet]
 |       |         Recent decisions (all statuses), newest first.
-|       +-- run [ACCOUNT_ID CANDIDATE_ACCOUNT_ID] [--output json]
-|                 With no ids, backfills pending link proposals for all existing accounts:
+|       +-- run [ACCOUNT CANDIDATE_ACCOUNT] [--output json]
+|                 With no accounts, backfills pending link proposals for all existing accounts:
 |                 finds cross-source twins (shared last four, or fuzzy name match) that have
 |                 no pending proposal yet and writes pending decisions.
-|                 With two ids, proposes exactly that pair under signal `manual` — the escape
+|                 With two accounts, proposes exactly that pair under signal `manual` — the escape
 |                 hatch for a duplicate no signal reaches. One id alone exits 2.
 |                 Prints count of new proposals written; hints user toward `accounts links pending`.
 |   Note: `accounts links undo` is deliberately NOT YET registered (deferred to M1L audit-undo consumer).
@@ -380,12 +386,12 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |             not a CLI-invoked harvest. `links undo` deferred to M1L (same as merchants links).
 |
 +-- transactions
-|   +-- list                       -- List transactions [--account ID] [--from] [--to]
+|   +-- list                       -- List transactions [--account ACCOUNT] [--from] [--to]
 |   +-- create                     -- Create a manual transaction
 |   +-- audit                      -- Audit one transaction's curation history (notes, tags, splits)
 |   +-- review                     -- DEPRECATED: use `moneybin review` (removed after one minor release)
-|   |                                  Unified review queue (matches + investment-matches + categorize + account-links + merchant-links + security-links)
-|   |     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links]   Default all
+|   |                                  Unified review queue (matches + investment-matches + categorize + account-links + merchant-links + security-links + account-names)
+|   |     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links|account-names]   Default all
 |   |     [--status]                        Counts — the default; the flag states it explicitly
 |   |     [--interactive]                   Review pending items with explicit decisions, skip, or quit
 |   |     [--confirm <id>]                  Non-interactive: confirm one review item by ID
@@ -419,7 +425,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |   +-- rules                   -- Rule management (list, create, apply, delete)
 |   |   |   +-- list
 |   |   |   +-- create <name> [--pattern --category --subcategory --match-type
-|   |   |   |                  --priority --min-amount --max-amount --account-id
+|   |   |   |                  --priority --min-amount --max-amount --account
 |   |   |   |                  --from-file --reapply --allow-broad]
 |   |   |   +-- apply               -- Run rules against uncategorized
 |   |   |   +-- delete <rule_id> [--reapply]
@@ -572,8 +578,9 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- redact                     -- Test the project redaction pipeline on a value
 |   +-- grant <category>           -- Grant consent for an AI feature category
 |   |     [--backend NAME]           Override the configured backend for this grant
-|   |     [--recipient HOST]         Grant smart-import-parsing to an AI host (claude-ai,
-|   |                                 claude-code, cursor); exclusive with --backend;
+|   |     [--recipient HOST]         Grant smart-import-parsing, or mcp-data-sharing over a
+|   |                                 network, to an AI host (claude-ai, claude-code,
+|   |                                 cursor); exclusive with --backend;
 |   |                                 interactive only, refused inside an identified agent shell
 |   |     [--mode persistent|one-time]  Consent duration (default: persistent)
 |   |     [--output json]
@@ -658,7 +665,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 +-- sql                            -- Privacy-safe ad-hoc SQL (CLI↔MCP parity: sql_query)
 |   +-- query <sql>                -- Read-only SQL over core/app/reports/raw/prep;
 |         [--output text|json]        CRITICAL columns masked via sqlglot lineage
-|                                     (****<last4>); raw/prep ride a value-shape net.
+|                                     (****<last4>); raw/prep declare few columns.
 |         [--json-fields a,b]         The privacy-safe counterpart to `db query`.
 |
 +-- db
@@ -808,7 +815,7 @@ selectors to preserve bounded agent context.
 | Protocol | Shape | Example |
 |---|---|---|
 | CLI | Space-separated groups and leaf commands | `accounts balance history` |
-| MCP | Bounded operation with typed selectors | `accounts_balances(view="history", reference=...)` |
+| MCP | Bounded operation with typed selectors | `accounts_balances(view="history", account=...)` |
 | HTTP | URL path and HTTP method | `GET /accounts/{id}/balances` |
 
 ### Naming examples
@@ -816,10 +823,10 @@ selectors to preserve bounded agent context.
 | Concept | CLI | MCP | HTTP |
 |---|---|---|---|
 | List accounts | `accounts list` | `accounts(view="list")` | `GET /accounts` |
-| Show one account | `accounts get <id>` | `accounts(view="detail", reference=<id>)` | `GET /accounts/{id}` |
+| Show one account | `accounts get <account>` | `accounts(view="detail", account=...)` | `GET /accounts/{id}` |
 | Show current balances | `accounts balance show` | `accounts_balances(view="latest")` | `GET /accounts/balances` |
 | Assert a balance | `accounts balance assert ...` | `accounts_balance_assert` | `POST /accounts/{id}/balances` |
-| Balance history | `accounts balance history` | `accounts_balances(view="history", reference=...)` | `GET /accounts/{id}/balances/history` |
+| Balance history | `accounts balance history` | `accounts_balances(view="history", account=...)` | `GET /accounts/{id}/balances/history` |
 | Net worth now | `reports net-worth` | `reports(report_id="core:net_worth")` | `GET /reports/net-worth` |
 | Pending matches | `transactions matches pending` | `reviews(kind="matches", status="pending")` | `GET /transactions/matches/pending` |
 | Match history | `transactions matches history` | `reviews(kind="matches", status="history")` | `GET /transactions/matches` |
@@ -1111,8 +1118,8 @@ ADR-016 and the archived MCP catalog. Current sibling mappings are:
 
 | CLI paths | Standard MCP contract |
 |---|---|
-| `accounts list/get/summary/resolve` | `accounts(view=..., reference=..., query=...)` |
-| `accounts balance show/history/list/reconcile` | `accounts_balances(view=..., reference=...)` |
+| `accounts list/get/summary/resolve` | `accounts(view=..., account=..., query=...)` |
+| `accounts balance show/history/list/reconcile` | `accounts_balances(view=..., account=...)` |
 | `reports *` | `reports(report_id=..., parameters=...)` |
 | `transactions matches pending/history` | `reviews(kind="matches", status=...)` |
 | `transactions categorize pending` | `reviews(kind="categorization", status="pending")` |

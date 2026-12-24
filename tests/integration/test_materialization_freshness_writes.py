@@ -166,7 +166,7 @@ def _manual_transaction(db: Database) -> None:
     TransactionService(db).create_manual_batch(
         [
             {
-                "account_id": _account(db),
+                "account": _account(db),
                 "transaction_date": "2025-06-15",
                 "amount": Decimal("-12.34"),
                 "description": "Freshness manual entry",
@@ -258,7 +258,7 @@ _WRITES: dict[str, Callable[[Database], None]] = {
     "categorize": _categorize,
     "merchant": _merchant,
     "manual_transaction": _manual_transaction,
-    "rename": _settings(display_name="Freshness Renamed"),
+    "rename": _settings(account_name="Freshness Renamed"),
     "currency": _settings(currency_code="CAD"),
     "archive": _settings(archived=True),
     "net_worth_toggle": _settings(include_in_net_worth=False),

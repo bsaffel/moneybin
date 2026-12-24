@@ -38,6 +38,7 @@ _VALID_TYPES = {
     "account-links",
     "merchant-links",
     "security-links",
+    "account-names",
 }
 
 
@@ -175,7 +176,7 @@ def transactions_review(
     type_: str | None = typer.Option(
         None,
         "--type",
-        help="all | matches | investment-matches | categorize | account-links | merchant-links | security-links",
+        help="all | matches | investment-matches | categorize | account-links | merchant-links | security-links | account-names",
     ),
     status: bool = typer.Option(
         False, "--status", help="Show queue counts (the default)"
@@ -622,6 +623,7 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
     from moneybin.cli.utils import handle_cli_errors
     from moneybin.config import get_settings
     from moneybin.services.account_links_service import AccountLinksService
+    from moneybin.services.account_name_reviews_service import AccountNameReviewsService
     from moneybin.services.categorization import CategorizationService
     from moneybin.services.investment_matching_service import InvestmentMatchingService
     from moneybin.services.matching_service import MatchingService
@@ -638,8 +640,14 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
                 merchant_links_service=MerchantLinksService(db),
                 security_links_service=SecurityLinksService(db),
                 investment_matching_service=InvestmentMatchingService(db),
+                account_name_reviews_service=AccountNameReviewsService(db),
             )
             s = review_svc.status()
+            to_name = (
+                AccountNameReviewsService(db).pending()
+                if type_ == "account-names"
+                else []
+            )
 
     if output == OutputFormat.JSON:
         from moneybin.privacy.payloads.transactions import ReviewStatusPayload
@@ -655,6 +663,7 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
                 security_links_pending=s.security_links_pending,
                 total=s.total,
                 investment_matches_pending=s.investment_matches_pending,
+                account_names_pending=s.account_names_pending,
             )
         elif type_ == "matches":
             data = {"matches_pending": s.matches_pending}
@@ -666,10 +675,22 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
             data = {"account_links_pending": s.account_links_pending}
         elif type_ == "merchant-links":
             data = {"merchant_links_pending": s.merchant_links_pending}
+        elif type_ == "account-names":
+            from moneybin.privacy.payloads.reviews import (
+                AccountNamePendingDetails,
+                AccountNamesPendingPayload,
+            )
+
+            data = AccountNamesPendingPayload(
+                account_names_pending=s.account_names_pending,
+                accounts=[AccountNamePendingDetails.from_domain(a) for a in to_name],
+            )
         else:  # type_ == "security-links"
             data = {"security_links_pending": s.security_links_pending}
         render_or_json(
-            build_envelope(data=data, sensitivity="low"),
+            build_envelope(data=data)
+            if type_ == "account-names"
+            else build_envelope(data=data, sensitivity="low"),
             output,
             cli_actor="review",
         )
@@ -685,6 +706,7 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
         "account-links": ("Account-link decisions pending", s.account_links_pending),
         "merchant-links": ("Merchant-link decisions pending", s.merchant_links_pending),
         "security-links": ("Security-link decisions pending", s.security_links_pending),
+        "account-names": ("Account names to confirm", s.account_names_pending),
     }
     selected = labels.items() if type_ == "all" else ((type_, labels[type_]),)
     pairs = [(label, str(count)) for _, (label, count) in selected]
@@ -694,13 +716,29 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
         action = "Run 'moneybin transactions matches run' to find new matches."
     elif type_ == "all" and s.total == 0:
         action = "No review items are pending. Run 'moneybin review --status' after your next import."
+    elif to_name:
+        action = (
+            "Next: run 'moneybin review --interactive --type account-names', or "
+            "'moneybin accounts set <account id> --account-name <name>'. The "
+            "current name keeps it."
+        )
     else:
         action = "Use 'moneybin review --status' to refresh these counts."
+    policy = get_terminal_policy(no_pager=no_pager)
+    parts: list[object] = [build_summary(pairs, title="Review queue")]
+    if to_name:
+        from moneybin.cli.commands.interactive_review import account_name_facts
+
+        parts.extend(
+            build_summary([
+                *account_name_facts(account),
+                ("Account id", account.account_id),
+            ])
+            for account in to_name
+        )
     emit_human_result(
-        compose_human_result(
-            [build_summary(pairs, title="Review queue")], disclosures=[action]
-        ),
-        policy=get_terminal_policy(no_pager=no_pager),
+        compose_human_result(parts, disclosures=[action]),
+        policy=policy,
         finite_read=True,
         no_pager=no_pager,
     )

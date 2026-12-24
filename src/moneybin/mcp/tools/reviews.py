@@ -39,6 +39,7 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.accounts import LinkHistoryRow, LinkPendingGroup
 from moneybin.privacy.payloads.categorize import (
@@ -58,6 +59,9 @@ from moneybin.privacy.payloads.reviews import (
     AccountLinkHistoryDetails,
     AccountLinkPendingDetails,
     AccountLinkReviewRow,
+    AccountNameHistoryDetails,
+    AccountNamePendingDetails,
+    AccountNameReviewRow,
     AutoRuleHistoryDetails,
     AutoRulePendingDetails,
     AutoRuleReviewRow,
@@ -78,6 +82,7 @@ from moneybin.privacy.payloads.reviews import (
     ReviewDecisionOutcome,
     ReviewQueueKind,
     ReviewsAccountLinksView,
+    ReviewsAccountNamesView,
     ReviewsAutoRulesView,
     ReviewsCategorizationView,
     ReviewsCoarsePayload,
@@ -127,6 +132,7 @@ from moneybin.protocol.write_contracts import (
 )
 from moneybin.repositories.category_source_map_repo import CategorySourceMapRepo
 from moneybin.services.account_links_service import AccountLinksService
+from moneybin.services.account_name_reviews_service import AccountNameReviewsService
 from moneybin.services.account_resolution_types import UNNAMED_ACCOUNT_LABEL
 from moneybin.services.auto_rule_service import AutoRuleService
 from moneybin.services.categorization import (
@@ -161,6 +167,7 @@ _QUEUE_KINDS: tuple[ReviewQueueKind, ...] = (
     "merchant_links",
     "security_links",
     "source_categories",
+    "account_names",
 )
 
 
@@ -649,7 +656,7 @@ def _pending_account_link_rows(
         decision_id = payload.candidates[0].decision_id
         # Both, not either. The name is what an agent chooses by and the id is
         # what it acts on, so "name or id" left every row missing one of them.
-        label = payload.provisional_display_name or UNNAMED_ACCOUNT_LABEL
+        label = payload.provisional_account_name or UNNAMED_ACCOUNT_LABEL
         result.append(
             AccountLinkReviewRow(
                 decision_id=decision_id,
@@ -678,9 +685,9 @@ def _account_link_history_rows(
                 status=decision.status,
                 created_at=decision.decided_at,
                 summary=(
-                    f"{decision.provisional_display_name or UNNAMED_ACCOUNT_LABEL} "
+                    f"{decision.provisional_account_name or UNNAMED_ACCOUNT_LABEL} "
                     f"[{decision.provisional_account_id}] to "
-                    f"{decision.candidate_display_name or UNNAMED_ACCOUNT_LABEL} "
+                    f"{decision.candidate_account_name or UNNAMED_ACCOUNT_LABEL} "
                     f"[{decision.candidate_account_id}]: {decision.status}"
                 ),
                 details=AccountLinkHistoryDetails(decision=decision),
@@ -871,6 +878,46 @@ def _source_category_history_rows(
     return rows
 
 
+def _pending_account_name_rows(
+    service: AccountNameReviewsService,
+) -> list[AccountNameReviewRow]:
+    """Project the accounts whose suggested names nobody has settled."""
+    return [
+        AccountNameReviewRow(
+            decision_id=item.account_id,
+            status="pending",
+            created_at=_text(item.opened_at),
+            summary=f"{item.account_name}: keep this name or give another",
+            details=AccountNamePendingDetails.from_domain(item),
+        )
+        for item in service.pending()
+    ]
+
+
+def _account_name_history_rows(
+    service: AccountNameReviewsService,
+) -> list[AccountNameReviewRow]:
+    """Project the settled account names."""
+    return [
+        AccountNameReviewRow(
+            decision_id=item.account_id,
+            status=item.status,
+            created_at=_text(item.decided_at),
+            summary=(
+                f"{item.account_name}: {item.status}"
+                if item.account_name
+                else item.status
+            ),
+            details=AccountNameHistoryDetails(
+                account_id=item.account_id,
+                account_name=item.account_name,
+                decided_by=item.decided_by,
+            ),
+        )
+        for item in service.history()
+    ]
+
+
 def _load_review_view(
     db: Database,
     *,
@@ -940,6 +987,14 @@ def _load_review_view(
             else _source_category_history_rows(source_service)
         )
         return ReviewsSourceCategoriesView(status=status, rows=rows)
+    if kind == "account_names":
+        name_service = AccountNameReviewsService(db)
+        rows = (
+            _pending_account_name_rows(name_service)
+            if status == "pending"
+            else _account_name_history_rows(name_service)
+        )
+        return ReviewsAccountNamesView(status=status, rows=rows)
     security_service = SecurityLinksService(db, actor="mcp")
     rows = (
         _pending_security_link_rows(security_service)
@@ -970,7 +1025,7 @@ def _review_key_contract(
         return ((str, str), ("desc", "asc"))
     if status == "history" or kind == "categorization":
         return ((str, str), ("desc", "asc" if status == "history" else "desc"))
-    if kind == "auto_rules":
+    if kind in {"auto_rules", "account_names"}:
         return ((str,), ("asc",))
     if kind == "matches":
         return ((float, str), ("desc", "asc"))
@@ -1012,6 +1067,8 @@ def _review_ordering(
     if kind == "auto_rules":
         # trigger_count can change while a proposal is pending; the stable id
         # is the only immutable ordering key currently projected by this queue.
+        return ((str(row.decision_id),), directions)
+    if kind == "account_names":
         return ((str(row.decision_id),), directions)
     if kind == "matches":
         return (
@@ -1124,6 +1181,13 @@ def _review_count(
             if status == "pending"
             else investment_service.count_history()
         )
+    if kind == "account_names":
+        name_service = AccountNameReviewsService(db)
+        return (
+            name_service.count_pending()
+            if status == "pending"
+            else name_service.count_history()
+        )
     return len(_view_rows(_load_review_view(db, kind=kind, status=status)))
 
 
@@ -1150,6 +1214,12 @@ def _review_actions(
             "'source_category', 'state': 'present' | 'ignored' | 'absent', ...}]), "
             "passing the row's source_type, source_origin, source_category_code, "
             "and source_subcategory_code"
+        )
+    elif status == "pending" and kind == "account_names":
+        actions.append(
+            "Ask the user what to call each account, then accounts_set(account="
+            "<account_id>, account_name=<name>): a new name renames it, the "
+            "current name keeps it, and either closes the review"
         )
     elif status == "pending" and kind == "investment_matches":
         actions.append(
@@ -1198,6 +1268,7 @@ def reviews_coarse(
         "merchant_links",
         "security_links",
         "source_categories",
+        "account_names",
     ] = "summary",
     status: ReviewStatus = "pending",
     limit: Annotated[int, Field(strict=True, ge=1)] = 100,
@@ -1299,7 +1370,9 @@ def register_review_coarse_reads(mcp: FastMCP) -> None:
         "rule deciding today and the category the refused rule wanted. "
         "kind='source_categories' holds category terms imported files carry: "
         "pending terms have no mapping yet, history holds mapped and ignored "
-        "terms; resolve either with taxonomy_set kind='source_category'.",
+        "terms; resolve either with taxonomy_set kind='source_category'. "
+        "kind='account_names' holds accounts MoneyBin named itself; settle one "
+        "with accounts_set account_name, new or unchanged.",
         privacy_actor="reviews",
     )
 
@@ -1662,21 +1735,28 @@ def _preview_identity_decisions(
             if item.changed and item.request.decision == "accept"
         ]
         links = AccountLinksService(db, actor="mcp")
-        merges = tuple(
-            # The plan, not a fresh read: it sequenced settings across the batch.
-            replace(
+        merges: list[AccountMergeFacts] = []
+        # Two merges can share a survivor, so each starts from the name the one
+        # before it leaves behind.
+        names: dict[str, str] = {}
+        for item in accepts:
+            if item.request.kind != "account_link":
+                continue
+            merge = replace(
                 links.merge_facts(
                     absorbed_account_id=item.source_id,
                     survivor_account_id=item.target_id,
+                    keep_name=item.request.keep_name,
                 ),
+                # The plan, not a fresh read: it sequenced settings already.
                 settings_moved=item.settings_moved,
                 settings_kept=item.settings_kept,
+                survivor_name=names.get(item.target_id),
             )
-            for item in accepts
-            if item.request.kind == "account_link"
-        )
+            names[item.target_id] = merge.names[0]
+            merges.append(merge)
         kinds = tuple(sorted({item.request.kind for item in accepts}))
-    return _IdentityPreview(plan=plan, merges=merges, kinds=kinds)
+    return _IdentityPreview(plan=plan, merges=tuple(merges), kinds=kinds)
 
 
 def _identity_remainder_note(plan: IdentityDecisionPlan) -> str | None:
@@ -1745,9 +1825,9 @@ def _apply_identity_decisions(
     # MEDIUM, not CRITICAL, and reviewers have asked twice, so: the one
     # genuinely CRITICAL value this prompt could once render was
     # `raw.tabular_accounts.account_name` -- a file-supplied free-text label
-    # that can be a bare account number. `fetch_display_names` no longer
+    # that can be a bare account number. `fetch_account_names` no longer
     # returns it on any path, so every label the prompt can now show is either
-    # `core.dim_accounts.display_name` or the resolver's constructed
+    # `core.dim_accounts.account_name` or the resolver's constructed
     # institution + masked last four.
     #
     # What remains is the last-four evidence line, from
@@ -1817,6 +1897,7 @@ async def identity_links_decide_coarse(
             cli_equivalent="moneybin accounts links set",
             cli_note=_identity_remainder_note(preview.plan),
         )
+    require_no_pending_input()
     live = await asyncio.to_thread(
         _apply_identity_decisions,
         decisions,

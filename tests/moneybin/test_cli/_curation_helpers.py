@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from moneybin.database import Database
-from tests.moneybin.db_helpers import create_core_tables_raw
+from tests.moneybin.db_helpers import create_core_tables_raw, link_dim_accounts
 
 
 def make_curation_db(tmp_path: Path) -> Database:
@@ -32,6 +32,7 @@ def make_curation_db(tmp_path: Path) -> Database:
     database.conn.execute(
         "INSERT INTO core.dim_accounts (account_id) VALUES (?)", ["A1"]
     )
+    link_dim_accounts(database)
     database.conn.execute(
         """
         INSERT INTO core.fct_transactions (

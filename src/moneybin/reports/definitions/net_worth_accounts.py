@@ -44,7 +44,7 @@ _COLUMNS = (
     view=REPORTS_NET_WORTH_ACCOUNTS,
     classes={
         "account_id": DataClass.RECORD_ID,
-        # dim_accounts.display_name (user-authored) → USER_NOTE; not the bank's
+        # dim_accounts.account_name (user-authored) → USER_NOTE; not the bank's
         # official_name (INSTITUTION) nor gsheet_connections.account_name.
         "account_name": DataClass.USER_NOTE,
         "currency_code": DataClass.CURRENCY,

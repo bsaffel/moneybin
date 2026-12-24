@@ -19,6 +19,7 @@ from prometheus_client import REGISTRY
 
 from moneybin import error_codes
 from moneybin.database import get_database
+from moneybin.extractors.account_identity import FirstName
 from moneybin.mcp.tools import reviews as reviews_module
 from moneybin.mcp.tools.reviews import (
     _identity_binding,  # pyright: ignore[reportPrivateUsage]
@@ -47,6 +48,7 @@ from moneybin.protocol.write_contracts import (
     RuleConflictDecisionRequest,
     SecurityLinkDecisionRequest,
 )
+from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.categorization_decisions_repo import (
     categorization_decision_id,
 )
@@ -78,6 +80,7 @@ from moneybin.services.undo_service import UndoService
 from tests.moneybin.db_helpers import (
     CORE_FCT_INVESTMENT_LOTS_DDL,
     CORE_FCT_INVESTMENT_TRANSACTIONS_DDL,
+    name_account,
     simulate_pre_refresh_fct_transactions,
 )
 
@@ -168,15 +171,15 @@ def _identity_decision_status(kind: str, decision_id: str) -> str:
     return str(row[0])
 
 
-def _seed_identity_account(account_id: str, display_name: str) -> None:
+def _seed_identity_account(account_id: str, account_name: str) -> None:
     with get_database(read_only=False) as db:
         db.execute(
             """
             INSERT INTO core.dim_accounts (
-                account_id, account_type, institution_name, display_name
+                account_id, account_type, institution_name, account_name
             ) VALUES (?, 'CHECKING', 'Test Bank', ?)
             """,
-            [account_id, display_name],
+            [account_id, account_name],
         )
 
 
@@ -203,6 +206,7 @@ def _identity_account_setup(label: str) -> dict[str, str]:
     _seed_identity_account(provisional, f"Imported {label}")
     _seed_identity_account(candidate, f"Canonical {label}")
     _seed_identity_account_link(provisional, f"link-{label}")
+    _seed_identity_account_link(candidate, f"candidate-link-{label}")
     _insert_account_link_decision(
         decision_id=decision_id,
         provisional_account_id=provisional,
@@ -423,12 +427,52 @@ def _seed_identity_merchant_transaction(
         "account_links",
         "merchant_links",
         "security_links",
+        "account_names",
     ],
 )
 async def test_review_queue_uses_one_envelope(kind: str) -> None:
     response = await reviews_coarse(kind=kind, status="pending")  # type: ignore[arg-type]
     assert response.data.kind == kind
     assert response.data.status == "pending"
+
+
+async def test_account_name_queue_is_settled_by_accounts_set() -> None:
+    """The row says which account; accounts_set with the name closes it for good."""
+    from moneybin.mcp.tools.accounts import accounts_set
+    from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
+
+    with get_database(read_only=False) as db:
+        for account_id, name in (("ACC001", "Checking"), ("ACC002", "Savings")):
+            AccountNamesRepo(db).assign_first(
+                account_id, FirstName(name, "suggested", ask=True), actor="system"
+            )
+            db.execute(
+                "UPDATE core.dim_accounts SET account_name = ? WHERE account_id = ?",
+                [name, account_id],
+            )
+            AccountNameReviewsRepo(db).open(account_id, actor="system")
+
+    first = await reviews_coarse(kind="account_names", limit=1)
+    (row,) = first.data.rows
+    assert (row.decision_id, row.status) == ("ACC001", "pending")
+    assert row.details.account_id == "ACC001"
+    assert "accounts_set(account=" in " ".join(first.actions)
+    # The action points at the field; it never repeats a name.
+    assert row.details.account_name not in " ".join(first.actions)
+    assert first.summary.total_count == 2
+
+    kept = await accounts_set(account="ACC001", account_name=row.details.account_name)
+    assert kept.error is None
+
+    # The closed row does not shift the second page.
+    second = await reviews_coarse(
+        kind="account_names", limit=1, cursor=first.next_cursor
+    )
+    assert [r.decision_id for r in second.data.rows] == ["ACC002"]
+    history = await reviews_coarse(kind="account_names", status="history")
+    assert [(r.decision_id, r.status) for r in history.data.rows] == [
+        ("ACC001", "kept")
+    ]
 
 
 async def test_categorization_queue_reports_a_pre_refresh_fact() -> None:
@@ -465,6 +509,7 @@ async def test_review_summary_returns_exact_kind_status_matrix() -> None:
             "merchant_links",
             "security_links",
             "source_categories",
+            "account_names",
         )
         for status in ("pending", "history")
     }
@@ -872,6 +917,7 @@ async def test_review_standard_registrar_renders_closed_contract() -> None:
             "merchant_links",
             "security_links",
             "source_categories",
+            "account_names",
         },
     )
     assert_literal_values(
@@ -923,8 +969,15 @@ async def test_review_standard_registrar_renders_closed_contract() -> None:
         ),
         (
             "matches",
-            "low",
-            ["aggregate", "record_id", "timestamp_observability", "txn_type"],
+            # A tabular source id starts with the file's account key.
+            "critical",
+            [
+                "account_identifier",
+                "aggregate",
+                "record_id",
+                "timestamp_observability",
+                "txn_type",
+            ],
         ),
         (
             "rule_conflicts",
@@ -939,6 +992,20 @@ async def test_review_standard_registrar_renders_closed_contract() -> None:
                 "record_id",
                 "timestamp_observability",
                 "txn_amount",
+                "txn_type",
+                "user_note",
+            ],
+        ),
+        (
+            "account_names",
+            "critical",
+            [
+                "aggregate",
+                "institution",
+                "institution_account_number",
+                "record_id",
+                "timestamp_observability",
+                "txn_date",
                 "txn_type",
                 "user_note",
             ],
@@ -3715,6 +3782,51 @@ async def test_identity_preview_describes_every_account_merge_in_the_batch(
     ]
     assert [merge.absorbed.transactions for merge in preview.merges] == [2, 3]
     assert [merge.survivor.transactions for merge in preview.merges] == [4, 5]
+
+
+async def test_identity_preview_names_a_shared_survivor_as_each_merge_leaves_it(
+    mcp_db: object,
+) -> None:
+    """The last merge's promised name is the one the batch commits."""
+    first = _identity_account_setup("shared-one")
+    second = _identity_account_setup("shared-two")
+    with get_database(read_only=False) as db:
+        db.execute(
+            "UPDATE app.account_link_decisions SET candidate_account_id = ? "
+            "WHERE decision_id = ?",
+            [first["candidate"], second["decision_id"]],
+        )
+        name_account(db, first["candidate"], "Everyday Checking")
+        name_account(db, first["provisional"], "Joint Checking")
+        name_account(db, second["provisional"], "Imported Checking")
+    decisions: list[Any] = [
+        AccountLinkDecisionRequest(
+            kind="account_link",
+            decision_id=first["decision_id"],
+            decision="accept",
+            target_id=first["candidate"],
+            keep_name="absorbed",
+        ),
+        AccountLinkDecisionRequest(
+            kind="account_link",
+            decision_id=second["decision_id"],
+            decision="accept",
+            target_id=first["candidate"],
+        ),
+    ]
+
+    preview = _preview_identity_decisions(decisions)
+
+    assert [merge.names for merge in preview.merges] == [
+        ("Joint Checking", "Everyday Checking"),
+        ("Joint Checking", "Imported Checking"),
+    ]
+    with get_database(read_only=False) as db:
+        ReviewDecisionsService(db, actor="mcp").apply_identity(
+            decisions, verify=lambda plan: None
+        )
+        committed = AccountNamesRepo(db).current_name(first["candidate"])
+    assert committed == preview.merges[-1].names[0]
 
 
 async def test_identity_preview_describes_no_merge_for_a_reject(

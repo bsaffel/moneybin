@@ -22,6 +22,7 @@ from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.privacy.sql_query import (
     ALLOWED_QUERY_SCHEMAS,
+    allow_pdf_rows,
     execute_sql_query,
     validate_read_only_query,
 )
@@ -1060,10 +1061,7 @@ def test_unknown_column_hint_does_not_echo_query_literals(
     """The hint carries the identifier head only, never the ``LINE n:`` tail.
 
     That tail echoes the submitted query verbatim, literals included. The
-    literal here (``'Dr Smith Cardiology'``) is deliberately a shape
-    ``mask_pii_shaped`` does not catch — no SSN pattern, no 8+ consecutive
-    digits — so a pass here can only be explained by the ``LINE`` split, not
-    by the PII-mask backstop also stripping it.
+    ``LINE`` split is the only thing that can remove this literal.
     """
     with pytest.raises(UserError) as ei:
         execute_sql_query(
@@ -1132,9 +1130,8 @@ def test_pivot_near_miss_hint_omits_row_derived_candidate_prefixes(
         Binder Error: Referenced column "0211" not found in FROM clause!
         Candidate bindings: "0210", "0260", "1210"
 
-    Those prefixes are read out of STORED rows, not typed by the caller, and
-    a 4-digit run passes `mask_pii_shaped`'s 8+-consecutive-digit backstop
-    clean. Only truncating at the ``Candidate `` marker keeps them out of the
+    Those prefixes are read out of STORED rows, not typed by the caller. Only
+    truncating at the ``Candidate `` marker keeps them out of the
     hint. The literal the caller DID type (``"0211"``) is expected to survive
     in the first line — it identifies which reference failed without
     revealing any account's real prefix.
@@ -1566,11 +1563,10 @@ def test_gate_admits_internal_schemas_and_still_fences_meta_and_seeds() -> None:
     assert "seeds" not in ALLOWED_QUERY_SCHEMAS
 
 
-# The digit run inside the seeded `description` below: the shape
-# `_mask_floored`'s content net exists to catch, in the kind of column no
-# declaration can enumerate. Invented digits, interpolated into the view body so
+# The digit run inside the seeded `description` below: account-shaped text in a
+# column no declaration covers, so it must come back as stored. Invented digits, interpolated into the view body so
 # the constant and the seeded value cannot drift apart — spelling them out twice
-# made every `_MEMO_DIGIT_RUN not in ...` assertion vacuous on a one-sided edit.
+# made every `_MEMO_DIGIT_RUN` assertion vacuous on a one-sided edit.
 _MEMO_DIGIT_RUN = "5555000011112222"
 
 
@@ -1581,7 +1577,7 @@ def _seed_internal_schemas(db: Database) -> None:
     own DDL, so this seeds the real table rather than redefining it: the table
     and column names are what make the ``INTERNAL_CRITICAL`` declarations apply,
     and a stand-in name would leave every column undeclared and quietly turn the
-    CRITICAL assertion below into a FLOORED one. Every VALUE is invented.
+    CRITICAL assertion below into an INTERNAL one. Every VALUE is invented.
 
     ``prep`` models are SQLMesh-built, so nothing creates one in a unit-test
     database; this one is a VIEW because that is how SQLMesh deploys them, and
@@ -1647,15 +1643,14 @@ def test_raw_declared_critical_column_masks_through_the_widened_snapshot(
     assert _ROUTING_NUMBER not in str(result.records)
 
 
-def test_undeclared_prep_column_rides_the_content_net(
+def test_undeclared_prep_column_is_returned_as_stored(
     populated_db: Database,
 ) -> None:
-    """An undeclared raw/prep column resolves FLOORED, not AGGREGATE.
+    """An undeclared raw/prep column resolves INTERNAL, not AGGREGATE.
 
-    The other half of the snapshot's load: FLOORED is what a column with no
-    declaration gets, and it is reachable only once ``_class_of_key`` is handed a
-    key the snapshot resolved. Without the widened snapshot this column answers
-    AGGREGATE and the digit run is published.
+    INTERNAL is reachable only once ``_class_of_key`` is handed a key the snapshot
+    resolved. The account-shaped digit run is not masked: a value's shape never
+    decides masking.
     """
     _seed_internal_schemas(populated_db)
 
@@ -1665,11 +1660,11 @@ def test_undeclared_prep_column_rides_the_content_net(
         max_rows=5,
     )
 
-    assert result.output_classes["description"] is DataClass.FLOORED
-    assert _MEMO_DIGIT_RUN not in str(result.records)
+    assert result.output_classes["description"] is DataClass.INTERNAL
+    assert result.records == [{"description": f"MEMO {_MEMO_DIGIT_RUN}"}]
 
 
-# Four SQL shapes that put one output position on BOTH a floored prep column and
+# Four SQL shapes that put one output position on BOTH an undeclared prep column and
 # a declared `core` column. Each is a distinct route into `_combined_class` — a
 # set operation merges positionally across branches, a COALESCE/CASE merges the
 # classes of one expression's arms — so each is its own parametrized case rather
@@ -1706,28 +1701,116 @@ _MIXED_SCHEMA_PROJECTIONS = [
     [sql for _id, sql in _MIXED_SCHEMA_PROJECTIONS],
     ids=[case_id for case_id, _sql in _MIXED_SCHEMA_PROJECTIONS],
 )
-def test_a_mixed_schema_position_keeps_the_content_net(
+def test_a_mixed_schema_position_takes_the_declared_class(
     populated_db: Database, sql: str
 ) -> None:
-    """Mixing a floored column with a `core` one must not retire the net.
-
-    ``core.fct_transactions.description`` is ``DESCRIPTION`` — MEDIUM tier, and
-    ``_passthrough`` until PR 3 wires its transform. Merging by tier alone
-    therefore answered ``DESCRIPTION`` for a position that also draws from
-    ``prep``, and the prep row's digit run came back verbatim under a class that
-    masks nothing. Seven of the classes above ``Tier.LOW`` pass through today,
-    so this was reachable from any of them.
-
-    The class assertion is the load-bearing one; the digit-run assertion is the
-    disclosure it caused, kept because a class name is not evidence a value was
-    masked.
-    """
+    """An undeclared prep column never lowers the class of the column beside it."""
     _seed_internal_schemas(populated_db)
 
     result = execute_sql_query(populated_db, sql, max_rows=5)
 
-    assert result.output_classes["description"] is DataClass.FLOORED
-    assert _MEMO_DIGIT_RUN not in str(result.records)
+    assert result.output_classes["description"] is DataClass.DESCRIPTION
+    assert _MEMO_DIGIT_RUN in str(result.records)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT x FROM (SELECT account_id AS x FROM raw.ofx_accounts)",
+        "WITH c AS (SELECT account_id AS x FROM prep.int_transactions__merged) "
+        "SELECT x FROM c",
+        "SELECT account_id AS x FROM raw.ofx_accounts "
+        "UNION ALL SELECT description FROM prep.int_transactions__merged",
+    ],
+)
+def test_a_declared_raw_column_stays_masked_through_lineage(
+    populated_db: Database, sql: str
+) -> None:
+    _seed_internal_schemas(populated_db)
+
+    result = execute_sql_query(populated_db, sql, max_rows=5)
+
+    assert result.tier is Tier.CRITICAL
+    assert "55550000111" not in str(result.records)
+
+
+def _seed_document_tables(db: Database) -> None:
+    """One sheet view and one PDF view over their real raw tables."""
+    for kind in ("gsheet", "pdf"):
+        db.execute(
+            f"CREATE VIEW raw.{kind}_budget AS "  # test fixture DDL over literals
+            "SELECT 'acct 987654321' AS note, 987654321 AS ref"
+        )
+
+
+def test_sheet_seed_rows_are_returned_as_stored(populated_db: Database) -> None:
+    _seed_document_tables(populated_db)
+
+    result = execute_sql_query(
+        populated_db, "SELECT * FROM raw.gsheet_budget", max_rows=5
+    )
+
+    assert result.records == [{"note": "acct 987654321", "ref": 987654321}]
+
+
+_PDF_ROW_QUERIES = [
+    "SELECT * FROM raw.pdf_budget",
+    "SELECT * FROM RAW.PDF_BUDGET",
+    'SELECT * FROM "raw"."pdf_budget"',
+    "SELECT data FROM raw.pdf_seeds",
+    "SELECT count(*) FROM raw.pdf_budget",
+    "SELECT (SELECT note FROM raw.pdf_budget) AS n",
+    "WITH c AS (SELECT note FROM raw.pdf_budget) SELECT note FROM c",
+    "SELECT description FROM core.fct_transactions "
+    "UNION ALL SELECT note FROM raw.pdf_budget",
+    "DESCRIBE raw.pdf_budget",
+    "DESCRIBE SELECT * FROM raw.pdf_budget",
+]
+
+
+@pytest.mark.parametrize("sql", _PDF_ROW_QUERIES)
+def test_pdf_rows_are_refused_unless_the_surface_allows_them(
+    populated_db: Database, sql: str
+) -> None:
+    _seed_document_tables(populated_db)
+
+    with pytest.raises(UserError) as caught:
+        execute_sql_query(populated_db, sql, max_rows=5)
+    assert caught.value.code == error_codes.PRIVACY_PDF_CONSENT_REQUIRED
+
+    execute_sql_query(populated_db, sql, max_rows=5, pdf_row_gate=allow_pdf_rows)
+
+
+def test_an_unqualified_pdf_table_name_is_refused_too(populated_db: Database) -> None:
+    _seed_document_tables(populated_db)
+
+    with pytest.raises(UserError) as caught:
+        execute_sql_query(populated_db, "SELECT * FROM pdf_budget", max_rows=5)
+    assert caught.value.code == error_codes.PRIVACY_PDF_CONSENT_REQUIRED
+
+
+def test_allowed_pdf_rows_are_returned_as_stored(populated_db: Database) -> None:
+    _seed_document_tables(populated_db)
+
+    result = execute_sql_query(
+        populated_db,
+        "SELECT * FROM raw.pdf_budget",
+        max_rows=5,
+        pdf_row_gate=allow_pdf_rows,
+    )
+
+    assert result.records == [{"note": "acct 987654321", "ref": 987654321}]
+
+
+def test_a_query_without_pdf_tables_never_calls_the_gate(
+    populated_db: Database,
+) -> None:
+    """A CTE merely named like a PDF table is not one."""
+    result = execute_sql_query(
+        populated_db, "WITH pdf_x AS (SELECT 1 AS n) SELECT n FROM pdf_x", max_rows=5
+    )
+
+    assert result.records == [{"n": 1}]
 
 
 def test_reports_net_worth_balance_columns_classify_high(
@@ -2454,8 +2537,7 @@ def test_unanimous_critical_class_keeps_its_own_transform(
 @pytest.mark.parametrize(
     ("case", "sql", "expected_class", "expected_tier", "expected_value"),
     [
-        # Below CRITICAL every transform is passthrough except FLOORED, which
-        # none of these ties involve, so the merge still reports the plain max
+        # Below CRITICAL every transform is passthrough, so the merge still reports the plain max
         # — unchanged by this fix. A collapse that reached below CRITICAL would
         # both mask these values and inflate their tier.
         (
@@ -2475,7 +2557,7 @@ def test_unanimous_critical_class_keeps_its_own_transform(
         ),
         (
             "medium-over-low-is-still-max",
-            "SELECT display_name || institution_name AS x FROM core.dim_accounts",
+            "SELECT account_name || institution_name AS x FROM core.dim_accounts",
             DataClass.USER_NOTE,
             Tier.MEDIUM,
             "My CheckingChase",
@@ -2490,10 +2572,10 @@ def test_below_critical_merge_behaviour_is_unchanged(
     expected_value: str,
     populated_db: Database,
 ) -> None:
-    """Ties below CRITICAL that skip FLOORED keep the max-by-tier answer, unmasked."""
+    """Ties below CRITICAL keep the max-by-tier answer, unmasked."""
     populated_db.execute(
         "INSERT INTO core.dim_accounts (account_id, routing_number, last_four, "
-        "account_type, institution_name, display_name) "
+        "account_type, institution_name, account_name) "
         "VALUES ('ACC000123456789', '021000021', '6789', 'checking', "
         "'Chase', 'My Checking')"
     )
@@ -2542,9 +2624,7 @@ def test_unresolvable_column_reference_classifies_by_scope_inputs(
     assert "unresolved projection; conservative fallback" in caplog.text
 
 
-# One free-text merchant name, chosen because no `SanitizedLogFormatter` pattern
-# can recognise it: the formatter masks SSNs, runs of 8+ digits, and dollar
-# amounts. A leak of this string reaches the log file intact.
+# One free-text merchant name, that no log filter would remove. A leak of this string reaches the log file intact.
 _MERCHANT = "ACME PLUMBING"
 
 
@@ -2579,7 +2659,7 @@ def test_unknown_table_log_names_the_error_type_not_the_query(
     An unknown *table* exercises CatalogException specifically. The unknown-
     *column* case (BinderException, same handler, same log line) has its own
     fixture in ``test_unknown_column_hint_does_not_echo_query_literals``,
-    which also pins the identifier-detail masking this handler performs.
+    which also pins the binder-error cut this handler performs.
     """
     with caplog.at_level(logging.WARNING, logger="moneybin.privacy.sql_query"):
         with pytest.raises(UserError) as ei:
@@ -2636,15 +2716,14 @@ def test_metadata_unknown_column_log_names_the_error_type_not_the_query(
             execute_sql_query(
                 populated_db,
                 "DESCRIBE SELECT nope FROM core.dim_accounts "  # noqa: S608  # `_MERCHANT` is a test constant; the query is meant to fail
-                f"WHERE display_name = '{_MERCHANT}'",
+                f"WHERE account_name = '{_MERCHANT}'",
                 max_rows=10,
             )
     assert ei.value.code == error_codes.SQL_UNKNOWN_COLUMN
     # The hint is the point of the clause, not a side effect: without these two
     # a regression passing hint=None from _fetch_metadata still passes.
     assert "nope" in (ei.value.hint or "")
-    # _MERCHANT is neither an SSN nor an 8+ digit run, so mask_pii_shaped can't
-    # catch it — only the LINE split keeps it out, which is what this pins.
+    # Only the LINE split keeps _MERCHANT out, which is what this pins.
     assert _MERCHANT not in (ei.value.hint or "")
     cause = ei.value.__cause__
     assert cause is not None

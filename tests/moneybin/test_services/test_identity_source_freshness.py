@@ -189,7 +189,7 @@ def test_second_plaid_account_merge_before_transform_refuses_atomically(
     add_account_terminal(db, "c")
     add_account_edge(db, "b", "c", status="pending")
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, currency_code) VALUES ('c', 'Third', 'USD')"
+        "INSERT INTO core.dim_accounts (account_id, account_name, currency_code) VALUES ('c', 'Third', 'USD')"
     )
     AccountLinksService(db).set("a_b_", target_account_id="b")
     links = db.execute("SELECT * FROM app.account_links ORDER BY link_id").fetchall()

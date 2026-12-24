@@ -31,6 +31,7 @@ from moneybin.protocol.write_contracts import (
     OrdinaryReviewDecisionRequest,
     SecurityLinkDecisionRequest,
 )
+from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.categorization_decisions_repo import (
     CategorizationDecisionsRepo,
 )
@@ -457,9 +458,9 @@ class ReviewDecisionsService:
     def _cash_effect_dependencies(self) -> JsonValue:
         """Bind the inputs of cash reconciliation and alias forwarding."""
         from moneybin.matching.aliasing import (
-            _relations_exist,  # pyright: ignore[reportPrivateUsage]  # Share forwarding's exact availability gate.
             _reversed_alias_edges,  # pyright: ignore[reportPrivateUsage]  # Share its audit-derived edge liveness.
         )
+        from moneybin.matching.persistence import relations_exist
 
         # Both passes are global, including stranded curation outside this batch.
         # Narrow this binding only when those passes narrow their mutation scope.
@@ -475,7 +476,7 @@ class ReviewDecisionsService:
                     ORDER BY decided_at, match_id""",  # fixed TableRef
                 [],
             ),
-            "alias_forwarding_available": _relations_exist(
+            "alias_forwarding_available": relations_exist(
                 self._db, INT_TRANSACTIONS_MATCHED, INT_TRANSACTIONS_UNIONED
             ),
         }
@@ -512,10 +513,10 @@ class ReviewDecisionsService:
                     f"SELECT {columns} FROM {table.full_name} ORDER BY {ordering}",  # fixed projection allowlist and TableRefs
                     [],
                 )
-                if _relations_exist(self._db, table)
+                if relations_exist(self._db, table)
                 else None
             )
-        if _relations_exist(self._db, FCT_TRANSACTIONS, TRANSACTION_ID_ALIASES):
+        if relations_exist(self._db, FCT_TRANSACTIONS, TRANSACTION_ID_ALIASES):
             state["reversed_alias_edges"] = sorted(_reversed_alias_edges(self._db))
         return _json_safe(state)
 
@@ -939,6 +940,12 @@ class ReviewDecisionsService:
                 if material_accept
                 else None,
                 "lot_selections": selections,
+                "names": AccountNamesRepo(self._db).current_names([
+                    source_id,
+                    target_id,
+                ])
+                if material_accept
+                else {},
                 "settings": {
                     "moved": settings.moved,
                     "kept": settings.kept,
@@ -1458,6 +1465,7 @@ class ReviewDecisionsService:
                             request.decision_id,
                             target_account_id=request.target_id,
                             decided_by=decided_by,
+                            keep_name=request.keep_name,
                             in_outer_txn=True,
                         )
                     elif isinstance(request, MerchantLinkDecisionRequest):

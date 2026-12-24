@@ -253,9 +253,7 @@ They met in one place, and B decided it, then M2O.2 revisited it: **report
 creation tracks `sql_query`'s gate exactly** — `{core, app, reports, raw, prep}`.
 A report is a durable, re-runnable, shareable artifact, so its bar is higher than
 a one-off query's; what carries the higher bar is graduation, not creation. A
-report over **floored** (undeclared) columns runs and serves rows — redaction
-re-scans live values at every execution, so a stored `FLOORED` class is an
-instruction, not a cached verdict — while `report_materialization.DERIVABLE_UPSTREAM_SCHEMAS`
+report over undeclared `raw`/`prep` columns runs and serves rows, while `report_materialization.DERIVABLE_UPSTREAM_SCHEMAS`
 still refuses to materialize it. See [`reports-dynamic.md`](reports-dynamic.md) R2.
 
 ## Origin
@@ -321,13 +319,13 @@ enumerate the *exposed* set.
   explain` already withholds above-LOW parameter values — at the cost of an agent
   no longer being able to confirm which window it queried. Lean toward A. That
   `explain` withholds while `run` echoes is a separate disagreement that outlives
-  whichever remedy wins. **Resolve before consent enforcement makes the label
-  load-bearing**: while enforcement is deferred this is an audit-label accuracy
-  gap, not a live access-control bypass.
-- ~~**Dynamic reports over floored columns**~~ — **scoped out in B, decided in
+  whichever remedy wins. This is an audit-label accuracy gap, not an
+  access-control bypass: the remote consent gate judges a report by every column
+  its SQL reads, so the filtered column counts even though the label omits it
+  ([`remote-consent-gate.md`](remote-consent-gate.md)).
+- ~~**Dynamic reports over undeclared columns**~~ — **scoped out in B, decided in
   M2O.2: yes, with graduation withheld.** `SAVE_SCHEMAS` tracks `sql_query`'s
-  gate at `{core, app, reports, raw, prep}`, so a durable report may read
-  floored columns and re-scans their values at every execution;
+  gate at `{core, app, reports, raw, prep}`, so a durable report may read undeclared columns;
   `report_materialization.DERIVABLE_UPSTREAM_SCHEMAS` (`{core, app}`) still
   refuses to materialize it, and `reports explain` names the blocker. See
   [`reports-dynamic.md`](reports-dynamic.md) R2.

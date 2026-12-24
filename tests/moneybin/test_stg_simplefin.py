@@ -9,6 +9,7 @@ import pytest
 
 from moneybin.database import Database, sqlmesh_context
 from moneybin.extractors.simplefin.extractor import SimpleFINExtractor
+from moneybin.services.account_naming_service import name_unnamed_accounts
 from tests.moneybin.db_helpers import link_raw_accounts
 from tests.moneybin.test_extractors.test_simplefin_extractor import load, source
 
@@ -37,6 +38,7 @@ def materialize(db: Database) -> None:
     link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
+    name_unnamed_accounts(db, actor="test")
 
 
 def test_v2_institution_uses_selected_account_batch_connection_name(
@@ -59,7 +61,7 @@ def test_v2_institution_uses_selected_account_batch_connection_name(
     ).fetchone() == ("Chase", "chase")
 
 
-def test_v2_institution_masks_embedded_number_without_changing_raw(
+def test_v2_institution_keeps_embedded_number_as_raw(
     db: Database,
 ) -> None:
     data = source(account_changes={"name": ""})
@@ -71,17 +73,17 @@ def test_v2_institution_masks_embedded_number_without_changing_raw(
         "SELECT original_payload ->> '$.connections[0].name' FROM raw.simplefin_responses"
     ).fetchone() == ("Bank 123456789012",)
     resolver_account = SimpleFINExtractor(db).source_accounts(data)[0]
-    assert resolver_account.institution == "Bank ****9012"
+    assert resolver_account.institution == "Bank 123456789012"
     assert resolver_account.name_facts is not None
-    assert resolver_account.name_facts.institution_name == "Bank ****9012"
+    assert resolver_account.name_facts.institution_name == "Bank 123456789012"
     bind_account(db)
     materialize(db)
     assert db.execute(
-        "SELECT institution_name, institution_slug, display_name FROM core.dim_accounts WHERE account_id='canonical'"
+        "SELECT institution_name, institution_slug, account_name FROM core.dim_accounts WHERE account_id='canonical'"
     ).fetchone() == (
-        "Bank ****9012",
-        "Bank ****9012",
-        "Bank ****9012 checking",
+        "Bank 123456789012",
+        "Bank 123456789012",
+        "Bank Checking",
     )
 
 
@@ -422,9 +424,9 @@ def test_shared_timestamps_keep_utc_aware_contract_in_non_utc_session(
 
 @pytest.mark.parametrize(
     ("institution", "expected"),
-    [("Bank 12345", "Bank ****2345"), ("Bank 123456789012", "Bank ****9012")],
+    [("Bank 12345", "Bank 12345"), ("Bank 123456789012", "Bank 123456789012")],
 )
-def test_v1_institution_masks_embedded_number_without_changing_raw(
+def test_v1_institution_keeps_embedded_number_as_raw(
     db: Database, institution: str, expected: str
 ) -> None:
     data = source(
@@ -450,8 +452,8 @@ def test_v1_institution_masks_embedded_number_without_changing_raw(
     bind_account(db)
     materialize(db)
     assert db.execute(
-        "SELECT institution_name, institution_slug, display_name FROM core.dim_accounts WHERE account_id='canonical'"
-    ).fetchone() == (expected, expected, f"{expected} checking")
+        "SELECT institution_name, institution_slug, account_name FROM core.dim_accounts WHERE account_id='canonical'"
+    ).fetchone() == (expected, expected, "Bank Checking")
 
 
 @pytest.mark.parametrize("name", ["", " ", "\t\n"])
@@ -471,7 +473,7 @@ def test_v2_whitespace_institution_is_null_without_changing_raw(
     bind_account(db)
     materialize(db)
     assert db.execute(
-        "SELECT institution_name, institution_slug, display_name FROM core.dim_accounts WHERE account_id='canonical'"
+        "SELECT institution_name, institution_slug, account_name FROM core.dim_accounts WHERE account_id='canonical'"
     ).fetchone() == (None, None, "Synthetic account")
 
 
@@ -492,7 +494,7 @@ def test_legacy_v1_missing_safe_institution_label_does_not_fall_back_to_raw(
     bind_account(db)
     materialize(db)
     row = db.execute(
-        "SELECT institution_name, institution_slug, display_name FROM core.dim_accounts WHERE account_id='canonical'"
+        "SELECT institution_name, institution_slug, account_name FROM core.dim_accounts WHERE account_id='canonical'"
     ).fetchone()
     assert row is not None and row[:2] == (None, None)
     assert "123456789012" not in str(row)

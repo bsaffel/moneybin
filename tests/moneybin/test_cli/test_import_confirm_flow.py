@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import shlex
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Any, cast
@@ -22,6 +23,7 @@ import typer
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.import_cmd import app
+from moneybin.cli.utils import get_terminal_policy
 from moneybin.database import Database
 from moneybin.extractors.confidence import Confidence
 from moneybin.services.account_resolution_types import (
@@ -48,7 +50,7 @@ from moneybin.services.ledger_overlap import LedgerOverlap
 
 runner = CliRunner()
 
-_MINTED = (CreatedAccount(account_id="acct00000001", display_name="WF Checking"),)
+_MINTED = (CreatedAccount(account_id="acct00000001", account_name="WF Checking"),)
 
 
 def test_long_confirm_receipt_never_pages(mocker: Any) -> None:
@@ -84,13 +86,13 @@ def _account_proposal_dict(
         candidates=(
             AccountCandidate(
                 account_id="cand87654321",
-                display_name="Checking",
+                account_name="Checking",
                 confidence=0.5,
                 signal="name",
                 overlap=overlap,
             ),
         ),
-    ).to_dict(proposal_ref=ref)
+    ).to_dict(proposal_ref=ref, suggested_name="Example Checking")
 
 
 def _make_import_result(**kwargs: Any) -> ImportResult:
@@ -182,7 +184,7 @@ def test_pdf_sign_recoveries_keep_the_account_pin(prior_sign: str | None) -> Non
     """A PDF sign recovery must not silently drop the caller's account identity.
 
     The sign gate fires *before* the account gate on PDF, so this is the command
-    a user actually gets back from ``import files statement.pdf --account-id
+    a user actually gets back from ``import files statement.pdf --account
     acc_existing``. The tabular branch already threads the account-identity
     options through; this branch built both strings from the file path alone, so
     pasting exactly what MoneyBin printed dropped the pin and fell back to
@@ -207,9 +209,9 @@ def test_pdf_sign_recoveries_keep_the_account_pin(prior_sign: str | None) -> Non
         "statement.pdf",
         channel="pdf",
         institution="Wells Fargo",
-        account_id="acc existing",
+        account="acc existing",
         account_bindings={"@0": "new"},
-        account_metadata={"@0": {"display_name": "Owner's Card"}},
+        account_metadata={"@0": {"account_name": "Owner's Card"}},
         proposed_sign="negative_is_income",
         prior_sign=prior_sign,
     )
@@ -217,15 +219,15 @@ def test_pdf_sign_recoveries_keep_the_account_pin(prior_sign: str | None) -> Non
     assert len(actions) == 2
     for action in actions:
         tokens = shlex.split(action.split(": ", 1)[1])
-        assert "--account-id" in tokens
-        assert tokens[tokens.index("--account-id") + 1] == "acc existing"
+        assert "--account" in tokens
+        assert tokens[tokens.index("--account") + 1] == "acc existing"
         assert "--institution" in tokens
         assert tokens[tokens.index("--institution") + 1] == "Wells Fargo"
         assert "--account-binding" in tokens
         assert tokens[tokens.index("--account-binding") + 1] == "@0=new"
         assert "--account-meta" in tokens
         assert (
-            tokens[tokens.index("--account-meta") + 1] == "@0:display_name=Owner's Card"
+            tokens[tokens.index("--account-meta") + 1] == "@0:account_name=Owner's Card"
         )
 
 
@@ -253,10 +255,10 @@ def test_pdf_sign_recoveries_drop_a_raw_source_key_but_say_so(
         "statement.pdf",
         channel="pdf",
         institution=None,
-        account_id=None,
-        account_name=None,
+        account=None,
+        new_account=None,
         account_bindings={"chase_1234": "new"},
-        account_metadata={"chase_1234": {"display_name": "Owner's Card"}},
+        account_metadata={"chase_1234": {"account_name": "Owner's Card"}},
         proposed_sign="negative_is_income",
         prior_sign=prior_sign,
     )
@@ -279,12 +281,12 @@ def test_tabular_sign_recoveries_preserve_confirmation_inputs() -> None:
         accept=False,
         mapping={"description": "Merchant Name"},
         save_format=False,
-        account_id="acct explicit",
-        account_name="Owner's Card",
+        account="acct explicit",
+        new_account="Owner's Card",
         account_bindings={"settled key": "acct existing", "minted card": "new"},
         account_metadata={
             "minted card": {
-                "display_name": "Owner's Card",
+                "account_name": "Owner's Card",
                 "last_four": "1212",
             }
         },
@@ -303,8 +305,8 @@ def test_tabular_sign_recoveries_preserve_confirmation_inputs() -> None:
         assert tokens[:4] == ["moneybin", "import", "confirm", "Owner's card.csv"]
         assert "--accept" not in tokens
         assert "--no-save-format" in tokens
-        assert tokens[tokens.index("--account-id") + 1] == "acct explicit"
-        assert tokens[tokens.index("--account-name") + 1] == "Owner's Card"
+        assert tokens[tokens.index("--account") + 1] == "acct explicit"
+        assert tokens[tokens.index("--new-account") + 1] == "Owner's Card"
         assert tokens[tokens.index("--mapping") + 1] == "description=Merchant Name"
         assert {
             tokens[i + 1] for i, arg in enumerate(tokens) if arg == "--account-binding"
@@ -312,7 +314,7 @@ def test_tabular_sign_recoveries_preserve_confirmation_inputs() -> None:
         assert {
             tokens[i + 1] for i, arg in enumerate(tokens) if arg == "--account-meta"
         } == {
-            "minted card:display_name=Owner's Card",
+            "minted card:account_name=Owner's Card",
             "minted card:last_four=1212",
         }
         assert "human_sign_confirmation" not in command
@@ -623,7 +625,7 @@ class TestImportFilesConfirmFlow:
                 "--sheet",
                 "Selected worksheet",
                 "--no-refresh",
-                "--account-name",
+                "--new-account",
                 "test",
                 "--account-binding",
                 "test=new",
@@ -663,7 +665,7 @@ class TestImportFilesConfirmFlow:
         self,
         mocker: Any,
         tmp_path: Path,
-        caplog: Any,
+        caplog: pytest.LogCaptureFixture,
         scenario: str,
     ) -> None:
         suffix = (
@@ -692,15 +694,15 @@ class TestImportFilesConfirmFlow:
         if scenario == "ofx_dat":
             assert "requires a tabular file" in result.output
         elif scenario == "unsupported":
-            assert "Unsupported file type" in caplog.text
+            assert "Unsupported file type" in result.output
         elif scenario == "missing":
             assert "File not found" in caplog.text
         else:
-            assert "denied" in caplog.text or "Permission" in caplog.text
+            assert "denied" in result.output or "Permission" in result.output
 
     @pytest.mark.parametrize("suffix", [".tab", ".pq", ".arrow", ".ipc", ".dat"])
     def test_tabular_alias_snapshot_binds_mapping_review(
-        self, db: Database, mocker: Any, tmp_path: Path, caplog: Any, suffix: str
+        self, db: Database, mocker: Any, tmp_path: Path, suffix: str
     ) -> None:
         from collections.abc import Generator
         from contextlib import contextmanager
@@ -768,7 +770,7 @@ class TestImportFilesConfirmFlow:
                 "files",
                 str(path),
                 "--no-refresh",
-                "--account-name",
+                "--new-account",
                 "test",
                 "--account-binding",
                 "test=new",
@@ -776,7 +778,7 @@ class TestImportFilesConfirmFlow:
         )
         assert "mapping confirmation" in observed, result.output
         assert result.exit_code == 1, result.output
-        assert "file changed after review" in caplog.text
+        assert "file changed after review" in result.output
         for query in (
             "SELECT count(*) FROM raw.tabular_transactions",
             "SELECT count(*) FROM app.import_log",
@@ -872,20 +874,22 @@ class TestImportFilesConfirmFlow:
         ],
     )
     def test_complete_interactive_review_keeps_one_exact_prepared_decision(
-        self, db: Database, mocker: Any, tmp_path: Path, decision: str, caplog: Any
+        self, db: Database, mocker: Any, tmp_path: Path, decision: str
     ) -> None:
         from collections.abc import Generator
         from contextlib import contextmanager
 
         from moneybin.extractors.tabular.formats import load_formats_from_db
+        from tests.moneybin.db_helpers import name_account
 
         if decision == "account_changed":
-            from tests.moneybin.db_helpers import create_core_tables
+            from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
 
             create_core_tables(db)
             db.conn.execute(
-                "INSERT INTO core.dim_accounts (account_id, display_name) VALUES ('existing1234', 'Existing account')"
+                "INSERT INTO core.dim_accounts (account_id, account_name) VALUES ('existing1234', 'Existing account')"
             )
+            link_dim_accounts(db)
 
         path = tmp_path / "geography.csv"
         path.write_text(
@@ -923,7 +927,7 @@ class TestImportFilesConfirmFlow:
             assert row is not None and row[0] == 0
             flag = kwargs["flag"]
             for query in (
-                "SELECT count(*) FROM app.account_links",
+                "SELECT count(*) FROM app.account_links WHERE source_type <> 'seed'",
                 "SELECT count(*) FROM app.import_log",
             ):
                 row = db.conn.execute(query).fetchone()
@@ -949,7 +953,7 @@ class TestImportFilesConfirmFlow:
                     path.write_text(path.read_text().replace("Example", "Changed"))
                 if decision == "account_changed":
                     db.conn.execute(
-                        "DELETE FROM core.dim_accounts WHERE account_id = 'existing1234'"
+                        "DELETE FROM app.account_links WHERE account_id = 'existing1234'"
                     )
                 answer = "cancel" if decision == "cancel_final" else "confirm"
             assert answer in [choice.value for choice in kwargs["choices"]]
@@ -958,7 +962,10 @@ class TestImportFilesConfirmFlow:
         mocker.patch(
             "moneybin.cli.commands.import_cmd.choose_required", side_effect=choose
         )
-        result = runner.invoke(app, ["files", str(path), "--no-refresh"])
+        name_account(db, "taken1234567", "Existing")
+        result = runner.invoke(
+            app, ["files", str(path), "--no-refresh"], input="Existing\nRoad Trips\n"
+        )
         required_stage = {
             "cancel_sign": "sign convention",
             "cancel_account": "--account-binding",
@@ -971,14 +978,22 @@ class TestImportFilesConfirmFlow:
         assert required_stage in observed, result.output
         assert result.exit_code == (0 if decision == "confirm" else 1), result.output
         if decision in {"source_changed", "mapping_changed"}:
-            assert "file changed after review" in caplog.text
+            assert "file changed after review" in result.output
         if decision == "account_changed":
-            assert "not an account in this database" in caplog.text
+            assert "You gave 'existing1234'" in result.stderr
         rows = db.conn.execute("SELECT status FROM raw.tabular_transactions").fetchall()
         formats = load_formats_from_db(db)
         if decision == "confirm":
             assert rows == [(None,)]
             assert "status" not in next(iter(formats.values())).field_mapping
+            # The taken name was asked about again; the second answer is settled.
+            assert "already an account" in result.output
+            assert db.conn.execute(
+                "SELECT account_name FROM app.account_names WHERE is_current ORDER BY 1"
+            ).fetchall() == [("Existing",), ("Road Trips",)]
+            assert db.conn.execute(
+                "SELECT COUNT(*) FROM app.account_name_reviews"
+            ).fetchone() == (0,)
             assert next(iter(formats.values())).sign_convention == "negative_is_income"
             assert observed[-3:] == [
                 "sign convention",
@@ -1070,14 +1085,14 @@ class TestImportFilesConfirmFlow:
         recovery = mocker.spy(import_cmd, helper)
         args = ["files", str(path), "--no-refresh"]
         if gate == "sign":
-            args.extend(["--account-name", "test", "--account-binding", "test=new"])
+            args.extend(["--new-account", "test", "--account-binding", "test=new"])
         first = runner.invoke(app, args)
         assert first.exit_code == 1, first.output
         assert recovery.call_count >= 1, first.output
         command = recovery.spy_return
         if gate == "sign":
             command = command[0].split(": ", 1)[1]
-        command = command.replace("<account_id|new>", "new")
+        command = command.replace("<account|new>", "new")
         retry = shlex.split(command)
         assert retry[:2] == ["moneybin", "import"]
         second = runner.invoke(app, retry[2:])
@@ -1186,7 +1201,7 @@ class TestImportFilesConfirmFlow:
                 "files",
                 str(path),
                 "--no-refresh",
-                "--account-name",
+                "--new-account",
                 "test",
                 "--account-binding",
                 "test=new",
@@ -1215,8 +1230,14 @@ class TestImportFilesConfirmFlow:
         ).fetchall()
         assert len(rows) == 1
         assert rows[0][1] == ("WA" if restored else None)
+        linked = db.conn.execute(
+            "SELECT account_id FROM app.account_links WHERE status = 'accepted' "
+            "AND ref_kind = 'source_native' AND ref_value = ?",
+            [rows[0][0]],
+        ).fetchone()
+        assert linked is not None
         replay = ImportService(db).import_file(
-            path, format_name=fmt.name, account_id=rows[0][0], refresh=False, force=True
+            path, format_name=fmt.name, account=linked[0], refresh=False, force=True
         )
         assert replay.field_mapping is not None
         assert ("status" in replay.field_mapping) is restored
@@ -2343,7 +2364,7 @@ class TestImportFilesConfirmFlow:
         assert result.exit_code == 0
         payload = json.loads(result.stdout)
         assert payload["data"]["files"][0]["accounts_created"] == [
-            {"account_id": "acct00000001", "display_name": "WF Checking"}
+            {"account_id": "acct00000001", "account_name": "WF Checking"}
         ]
 
     def test_a_created_account_lifts_the_batch_envelope_to_medium(
@@ -2354,7 +2375,7 @@ class TestImportFilesConfirmFlow:
     ) -> None:
         """A mint is medium-tier content, so the declaration has to say so.
 
-        ``ImportCreatedAccount.display_name`` is ``DataClass.USER_NOTE``, but the
+        ``ImportCreatedAccount.account_name`` is ``DataClass.USER_NOTE``, but the
         batch path builds a bare ``dict`` rather than the typed payload, so
         ``render_or_json`` cannot derive the tier from annotations and whatever
         ``batch_sensitivity`` says stands. A clean batch whose only notable
@@ -2410,7 +2431,7 @@ class TestImportFilesConfirmFlow:
         mocker: Any,
         tmp_path: Path,
     ) -> None:
-        """``accounts set --display-name`` takes a value, so the hint must show one.
+        """``accounts set --account-name`` takes a value, so the hint must show one.
 
         The option is declared ``str | None`` on ``accounts set``, so the
         advertised form ending at the flag exits with a missing-option-value
@@ -2426,9 +2447,9 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(csv_file), "--confirm"])
 
         hint = next(
-            line for line in result.output.splitlines() if "--display-name" in line
+            line for line in result.output.splitlines() if "--account-name" in line
         )
-        assert "--display-name <name>" in hint
+        assert "--account-name <name>" in hint
 
     def test_the_merge_hint_names_the_recovery_for_a_pair_no_signal_finds(
         self,
@@ -2505,7 +2526,7 @@ class TestImportFilesConfirmFlow:
         csv_file = tmp_path / "test.csv"
         csv_file.write_text("Date,Amount,Memo\n2025-01-01,-50.00,Coffee\n")
 
-        result = runner.invoke(app, ["files", str(csv_file), "--account-name", "Chase"])
+        result = runner.invoke(app, ["files", str(csv_file), "--new-account", "Chase"])
 
         assert result.exit_code == 0
         call_kwargs = mock_import_file.call_args.kwargs
@@ -2515,7 +2536,6 @@ class TestImportFilesConfirmFlow:
         self,
         mock_db: MagicMock,
         tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """The per-channel account-signal refusal, reached unmocked from the CLI.
 
@@ -2524,20 +2544,18 @@ class TestImportFilesConfirmFlow:
         executes ``reject_unhonored_account_signals``. The guard runs at the top
         of ``import_file`` — before any database work — so mocking
         ``get_database`` alone is enough to reach it. Without this, a CLI-side
-        regression that dropped the ``account_name`` kwarg would be caught only
+        regression that dropped the ``new_account`` kwarg would be caught only
         by the MCP suite.
         """
         ofx_file = tmp_path / "statement.ofx"
         ofx_file.write_text("OFXHEADER:100\n")
 
-        result = runner.invoke(app, ["files", str(ofx_file), "--account-name", "Chase"])
+        result = runner.invoke(app, ["files", str(ofx_file), "--new-account", "Chase"])
 
         assert result.exit_code != 0
-        # The refusal reaches the user through handle_cli_errors' logger, not
-        # stdout, so assert on the record rather than on result.output.
         # OFX names its own accounts, so its honored set is empty.
-        assert "account_name is not supported for a ofx import" in caplog.text
-        assert "account_bindings" in caplog.text
+        assert "new_account is not supported for a ofx import" in result.output
+        assert "account_bindings" in result.output
 
     def test_mapping_flag_passed_as_overrides(
         self,
@@ -2632,7 +2650,7 @@ class TestImportFilesConfirmFlow:
 
         result = runner.invoke(
             app,
-            ["files", str(csv_file), "--account-name", "Checking", "--output", "json"],
+            ["files", str(csv_file), "--new-account", "Checking", "--output", "json"],
         )
 
         assert result.exit_code == 1
@@ -2640,13 +2658,8 @@ class TestImportFilesConfirmFlow:
         data = payload["data"]
         assert data["status"] == "confirmation_required"
         assert data["reason"] == "account_confirmation"
-        # Masked even though a tabular source key is MoneyBin's own
-        # slugify(account_name), not the institution's account number. The field
-        # is declared ACCOUNT_IDENTIFIER for every channel because on OFX it is
-        # the <ACCTID> the bank issued, and one declaration cannot vary by
-        # channel. Over-masking our own slug is the fail-closed direction; the
-        # readable answer vocabulary is proposal_ref.
-        assert data["account_proposals"][0]["source_account_key"] == "****king"
+        # Local CLI JSON is unredacted; the sensitivity stamp stays.
+        assert data["account_proposals"][0]["source_account_key"] == "checking"
         assert data["account_proposals"][0]["proposal_ref"] == "@0"
         assert any("--account-binding" in a for a in payload["actions"])
         # Mapping/accept hints are gated out for account_confirmation (noise —
@@ -2711,7 +2724,7 @@ class TestImportFilesConfirmFlow:
         # nowhere in the line.
         assert "@0=acct_known01" in recovery
         assert "checking" not in json.dumps(payload["actions"])
-        assert "@1=<account_id|new>" in recovery
+        assert "@1=<account|new>" in recovery
 
     def test_interactive_account_recovery_replays_the_bindings_already_supplied(
         self,
@@ -2764,7 +2777,7 @@ class TestImportFilesConfirmFlow:
         # than a JSON pipe, but one builder serves both, so neither can drift.
         assert "@0=acct_known01" in recovery
         assert "checking" not in recovery
-        assert "@1=<account_id|new>" in recovery
+        assert "@1=<account|new>" in recovery
 
     def test_interactive_prompt_carries_read_options_on_every_retry_line(
         self,
@@ -2874,8 +2887,10 @@ class TestImportFilesConfirmFlow:
         )
 
         assert result.exit_code != 0
-        assert "@0" in caplog.text
-        assert "--account-binding" in caplog.text
+        # Stderr, not the log: a binding value can be a raw source key.
+        assert "@0" in result.stderr
+        assert "--account-binding" in result.stderr
+        assert "acct_a" not in caplog.text
 
     @pytest.mark.parametrize(
         ("argv_tail", "marker"),
@@ -2893,7 +2908,7 @@ class TestImportFilesConfirmFlow:
         ],
         ids=["duplicate-key", "malformed-arg"],
     )
-    def test_a_rejected_flag_never_logs_the_raw_source_key(
+    def test_a_rejected_flag_quotes_the_key_it_rejected(
         self,
         mock_db: MagicMock,
         tmp_path: Path,
@@ -2904,11 +2919,10 @@ class TestImportFilesConfirmFlow:
         """``--account-binding`` accepts a raw source key, so its refusals hold one.
 
         On OFX that key is the institution's ``<ACCTID>``. Both of ``_parse_kv``'s
-        refusals wrote it through ``logger.error`` — the duplicate-value one
+        refusals once wrote it through ``logger.error`` — the duplicate-value one
         quoting ``key``, the malformed-argument one quoting the whole ``raw``
         token — and a log file is the "artifact that outlives the session"
-        `.claude/rules/security.md` names as a boundary. ``SanitizedLogFormatter``
-        masks recognized shapes, not every issuer's numbering.
+        `.claude/rules/security.md` names as a boundary.
 
         The service-layer siblings were fixed earlier in this PR; this is the CLI
         entry point ahead of them, which the caller reaches *first*.
@@ -2920,9 +2934,8 @@ class TestImportFilesConfirmFlow:
 
         assert result.exit_code != 0
         emitted = result.output + caplog.text
-        assert "987654321098" not in emitted, emitted
-        # Still identifiable, and still the refusal it was.
-        assert "****1098" in emitted, emitted
+        # Labels, keys and messages are not pattern-masked; the refusal quotes it.
+        assert "987654321098" in emitted, emitted
         assert marker in emitted, emitted
 
     def test_repeating_one_ref_with_the_same_answer_is_agreement(
@@ -3024,7 +3037,7 @@ class TestImportFilesConfirmFlow:
         recovery = next(a for a in payload["actions"] if "--account-binding" in a)
         assert "moneybin import confirm" in recovery
         assert "import files" not in recovery
-        assert "@0=<account_id|new>" in recovery
+        assert "@0=<account|new>" in recovery
         # Required by the command's own guard, and what InboxService emits.
         assert "--accept" in recovery
 
@@ -3182,9 +3195,9 @@ class TestImportFilesConfirmFlow:
         payload = json.loads(result.output)
         assert acctid not in json.dumps(payload["actions"])
         recovery = next(a for a in payload["actions"] if "--account-binding" in a)
-        assert "@0=<account_id|new>" in recovery
+        assert "@0=<account|new>" in recovery
 
-    def test_the_confirmation_data_never_carries_the_account_number(
+    def test_the_confirmation_data_carries_the_account_number_unredacted(
         self,
         mock_db: MagicMock,
         mocker: Any,
@@ -3231,10 +3244,9 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(ofx_file), "--output", "json"])
 
         payload = json.loads(result.output)
-        assert acctid not in json.dumps(payload["data"])
         proposal = payload["data"]["account_proposals"][0]
-        # The institution's number: masked.
-        assert proposal["source_account_key"] == "****6789"
+        # Local CLI JSON is unredacted.
+        assert proposal["source_account_key"] == acctid
         # MoneyBin's own ids and the positional referent: readable, because
         # these are what an answer names.
         assert proposal["proposal_ref"] == "@0"
@@ -3300,7 +3312,7 @@ class TestImportFilesConfirmFlow:
         assert pending not in rendered
         recovery = next(a for a in payload["actions"] if "--account-binding" in a)
         assert "@0=acct_known01" in recovery
-        assert "@1=<account_id|new>" in recovery
+        assert "@1=<account|new>" in recovery
 
     @pytest.mark.parametrize("suffix", [".ofx", ".pdf", ".csv"])
     def test_the_account_recovery_it_prints_actually_parses(
@@ -3347,7 +3359,7 @@ class TestImportFilesConfirmFlow:
 
         # Strip the surrounding prose, then fill the placeholder as a user would.
         quoted = recovery[recovery.index("moneybin") : recovery.index("` ")]
-        argv = [a.replace("<account_id|new>", "new") for a in shlex.split(quoted)[1:]]
+        argv = [a.replace("<account|new>", "new") for a in shlex.split(quoted)[1:]]
         assert argv[0] == "import"
         gated.side_effect = None
         gated.return_value = _make_import_result()
@@ -3405,7 +3417,7 @@ class TestImportFilesConfirmFlow:
         assert "--institution chase" in recovery
 
         quoted = recovery[recovery.index("moneybin") : recovery.index("` ")]
-        argv = [a.replace("<account_id|new>", "new") for a in shlex.split(quoted)[1:]]
+        argv = [a.replace("<account|new>", "new") for a in shlex.split(quoted)[1:]]
         gated.side_effect = None
         gated.return_value = _make_import_result()
         mocker.patch(
@@ -3451,17 +3463,14 @@ class TestImportFilesConfirmFlow:
         mock_sys.stdout.isatty.return_value = True
 
         result = runner.invoke(
-            app, ["files", str(csv_file), "--account-name", "Checking"]
+            app, ["files", str(csv_file), "--new-account", "Checking"]
         )
 
         assert "Account binding required" in result.output
         assert "cand87654321" in result.output  # the candidate account id
         assert "--account-binding" in result.output
-        # Masked, for the reason the OFX twin below spells out: one
-        # ACCOUNT_IDENTIFIER declaration covers every channel, and the terminal
-        # is not exempt from it. @0 is what the user types.
         assert "@0" in result.output
-        assert "****king" in result.output
+        assert "account: checking" in result.output
 
     def test_account_confirmation_tty_renders_ledger_overlap(
         self,
@@ -3547,7 +3556,7 @@ class TestImportFilesConfirmFlow:
         assert "ledger overlap: no comparable transactions" in result.output
         assert "0/0 matched" not in result.output
 
-    def test_the_tty_prompt_never_prints_the_institutions_account_number(
+    def test_the_tty_prompt_prints_the_institutions_account_number(
         self,
         mock_db: MagicMock,
         mocker: Any,
@@ -3591,10 +3600,8 @@ class TestImportFilesConfirmFlow:
 
         result = runner.invoke(app, ["files", str(ofx_file)])
 
-        assert acctid not in result.output
-        assert "****6789" in result.output
-        # The referent survives — masking the key would be pointless if it also
-        # removed the only thing the user can answer with.
+        # Local terminal output is unredacted; the referent is what is typed.
+        assert acctid in result.output
         assert "@0" in result.output
 
     def test_sign_convention_tty_shows_evidence_and_sign_recovery(
@@ -4682,7 +4689,7 @@ class TestImportConfirmCommand:
         assert as_json.exit_code == 0
         payload = json.loads(as_json.stdout)
         assert payload["data"]["accounts_created"] == [
-            {"account_id": "acct00000001", "display_name": "WF Checking"}
+            {"account_id": "acct00000001", "account_name": "WF Checking"}
         ]
 
     def test_confirm_with_mapping_loads(
@@ -4741,12 +4748,12 @@ class TestImportConfirmCommand:
             accept=False,
             mapping={"description": "Merchant Name"},
             save_format=False,
-            account_id="acct explicit",
-            account_name="Owner's Card",
+            account="acct explicit",
+            new_account="Owner's Card",
             account_bindings={"settled key": "acct existing", "minted card": "new"},
             account_metadata={
                 "minted card": {
-                    "display_name": "Owner's Card",
+                    "account_name": "Owner's Card",
                     "last_four": "1212",
                 }
             },
@@ -4765,15 +4772,15 @@ class TestImportConfirmCommand:
             assert call_kwargs["confirm"] is False
             assert call_kwargs["overrides"] == {"description": "Merchant Name"}
             assert call_kwargs["save_format"] is False
-            assert call_kwargs["account_id"] == "acct explicit"
-            assert call_kwargs["account_name"] == "Owner's Card"
+            assert call_kwargs["account"] == "acct explicit"
+            assert call_kwargs["new_account"] == "Owner's Card"
             assert call_kwargs["account_bindings"] == {
                 "settled key": "acct existing",
                 "minted card": "new",
             }
             assert call_kwargs["account_metadata"] == {
                 "minted card": {
-                    "display_name": "Owner's Card",
+                    "account_name": "Owner's Card",
                     "last_four": "1212",
                 }
             }
@@ -5211,37 +5218,133 @@ class TestImportConfirmCommand:
         assert "--accept" not in recovery
         assert "--account-binding" not in caplog.text, caplog.text
 
+    def test_confirming_a_statement_asks_what_to_call_the_new_account(
+        self, mock_db: MagicMock, mocker: Any, tmp_path: Path
+    ) -> None:
+        """Enter takes the suggestion, and it goes back as a given name."""
+        ofx_file = tmp_path / "statement.ofx"
+        ofx_file.write_text("synthetic")
+        outcome = ConfirmationRequired(
+            channel="ofx",
+            confidence=Confidence(
+                score=1.0, tier="high", flagged=(), missing_required=()
+            ),
+            proposed=ProposedMapping(
+                field_mapping={}, sample_values={}, unmapped_columns=()
+            ),
+            reason="account_confirmation",
+            account_proposals=[_account_proposal_dict("example-key")],
+        )
+        service = mocker.patch(
+            "moneybin.services.import_service.ImportService.import_file",
+            side_effect=[
+                ImportConfirmationRequiredError(outcome),
+                ImportConfirmationRequiredError(outcome),
+            ],
+        )
+        module = "moneybin.cli.commands.import_cmd"
+        mocker.patch(
+            f"{module}.get_terminal_policy",
+            return_value=replace(get_terminal_policy(), interactive=True),
+        )
+        mocker.patch(f"{module}._choose_account_bindings", return_value={"@0": "new"})
+        mocker.patch(
+            "moneybin.services.account_service.AccountService.check_new_account_name",
+            side_effect=lambda name, **_: name.strip(),  # pyright: ignore[reportUnknownLambdaType, reportUnknownMemberType]
+        )
+
+        result = runner.invoke(app, ["confirm", str(ofx_file), "--accept"], input="\n")
+
+        assert "Name for the new account [Example Checking]" in result.output
+        retried = service.call_args_list[1].kwargs
+        assert retried["account_bindings"] == {"@0": "new"}
+        assert retried["account_metadata"] == {
+            "@0": {"account_name": "Example Checking"}
+        }
+
+    def test_a_name_given_twice_in_one_file_is_asked_again(
+        self, mock_db: MagicMock, mocker: Any, tmp_path: Path
+    ) -> None:
+        """A duplicate is caught at the prompt, not after the import restarts."""
+        ofx_file = tmp_path / "statement.ofx"
+        ofx_file.write_text("synthetic")
+        outcome = ConfirmationRequired(
+            channel="ofx",
+            confidence=Confidence(
+                score=1.0, tier="high", flagged=(), missing_required=()
+            ),
+            proposed=ProposedMapping(
+                field_mapping={}, sample_values={}, unmapped_columns=()
+            ),
+            reason="account_confirmation",
+            account_proposals=[
+                _account_proposal_dict("example-one", "@0"),
+                _account_proposal_dict("example-two", "@1"),
+            ],
+        )
+        service = mocker.patch(
+            "moneybin.services.import_service.ImportService.import_file",
+            side_effect=[
+                ImportConfirmationRequiredError(outcome),
+                ImportConfirmationRequiredError(outcome),
+            ],
+        )
+        module = "moneybin.cli.commands.import_cmd"
+        mocker.patch(
+            f"{module}.get_terminal_policy",
+            return_value=replace(get_terminal_policy(), interactive=True),
+        )
+        mocker.patch(
+            f"{module}._choose_account_bindings",
+            return_value={"@0": "new", "@1": "new"},
+        )
+        # The stored-name lookups find nothing, so only the sibling check refuses.
+        mocker.patch(
+            "moneybin.services.account_resolver.AccountResolver.knows_account_id",
+            return_value=False,
+        )
+        mocker.patch(
+            "moneybin.repositories.account_names_repo.AccountNamesRepo.find",
+            return_value=None,
+        )
+
+        result = runner.invoke(
+            app,
+            ["confirm", str(ofx_file), "--accept"],
+            input="\n\nExample Savings\n",
+        )
+
+        assert "Another account in this file was given that name" in result.output
+        assert service.call_args_list[1].kwargs["account_metadata"] == {
+            "@0": {"account_name": "Example Checking"},
+            "@1": {"account_name": "Example Savings"},
+        }
+
     def test_bridge_response_still_refuses_the_tabular_account_flags(
         self, tmp_path: Path
     ) -> None:
-        """--account-name and --account-meta stay refused; only bindings opened.
-
-        A PDF's account identity comes from the statement, not from a column,
-        and neither flag reaches the bridge service. Refusing them is the
-        contract; refusing --account-binding alongside them was the bug.
-        """
+        """--new-account stays refused: it never reaches the bridge service."""
         pdf_file = tmp_path / "statement.pdf"
         pdf_file.write_bytes(b"%PDF-1.4\n")
         response_file = tmp_path / "response.json"
         response_file.write_text('{"recipe": {}, "rows": []}')
 
-        for flag, value in (("--account-name", "Chase"), ("--account-meta", "k:a=b")):
-            result = runner.invoke(
-                app,
-                [
-                    "confirm",
-                    str(pdf_file),
-                    "--bridge-response",
-                    str(response_file),
-                    "--confirm",
-                    flag,
-                    value,
-                ],
-            )
-            assert result.exit_code != 0, flag
-            # …and the refusal advertises the one account flag that IS accepted,
-            # so a caller who reached for the wrong one is pointed at it.
-            assert "--account-binding only" in result.output, flag
+        result = runner.invoke(
+            app,
+            [
+                "confirm",
+                str(pdf_file),
+                "--bridge-response",
+                str(response_file),
+                "--confirm",
+                "--new-account",
+                "Chase",
+            ],
+        )
+        assert result.exit_code != 0
+        # …and the refusal advertises the account flags that ARE accepted, so a
+        # caller who reached for the wrong one is pointed at them.
+        assert "--account-binding and --account-meta" in result.output
 
     def test_institution_override_reaches_the_service(
         self, mock_db: MagicMock, mocker: Any, tmp_path: Path
@@ -5303,7 +5406,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code != 0
-        assert "--account-name, --account-meta, or --institution" in result.output
+        assert "do not use --new-account or --institution" in result.output
 
     def test_requires_accept_or_mapping(
         self,
@@ -5465,7 +5568,7 @@ class TestImportConfirmCommand:
                 "--account-binding",
                 "wf-checking=new",
                 "--account-meta",
-                "wf-checking:display_name=WF Checking",
+                "wf-checking:account_name=WF Checking",
                 "--account-meta",
                 "wf-checking:last_four=1212",
             ],
@@ -5474,7 +5577,7 @@ class TestImportConfirmCommand:
         assert result.exit_code == 0
         call_kwargs = mock_import_file.call_args.kwargs
         assert call_kwargs["account_metadata"] == {
-            "wf-checking": {"display_name": "WF Checking", "last_four": "1212"}
+            "wf-checking": {"account_name": "WF Checking", "last_four": "1212"}
         }
 
     def test_account_meta_invalid_format_exits(
@@ -5529,10 +5632,7 @@ class TestImportConfirmCommand:
         data = payload["data"]
         assert data["status"] == "confirmation_required"
         assert data["reason"] == "account_confirmation"
-        # Masked for the same reason as the files-level twin above: one
-        # ACCOUNT_IDENTIFIER declaration covers every channel, and on OFX this
-        # field carries the institution's own account number.
-        assert data["account_proposals"][0]["source_account_key"] == "****king"
+        assert data["account_proposals"][0]["source_account_key"] == "wf-checking"
         assert any("--account-binding" in a for a in payload["actions"])
         # Mapping/accept hints gated out for account_confirmation.
         assert not any("--mapping" in a for a in payload["actions"])
@@ -5637,12 +5737,12 @@ class TestImportConfirmCommand:
                 "--account-binding",
                 "minted=new",
                 "--account-meta",
-                "minted:display_name=Travel Card",
+                "minted:account_name=Travel Card",
                 "--account-meta",
                 "minted:last_four=1212",
-                "--account-id",
+                "--account",
                 "acct-explicit",
-                "--account-name",
+                "--new-account",
                 "Card Account",
                 "--no-save-format",
                 "--output",
@@ -5658,8 +5758,8 @@ class TestImportConfirmCommand:
         assert "--accept" in tokens
         assert "--confirm-sign" in tokens
         assert "--no-save-format" in tokens
-        assert tokens[tokens.index("--account-id") + 1] == "acct-explicit"
-        assert tokens[tokens.index("--account-name") + 1] == "Card Account"
+        assert tokens[tokens.index("--account") + 1] == "acct-explicit"
+        assert tokens[tokens.index("--new-account") + 1] == "Card Account"
         assert tokens[tokens.index("--mapping") + 1] == "description=Memo"
         # Every binding key is a ref — the two answers already given and the one
         # still open alike. The caller's own keys are absent from the line.
@@ -5668,16 +5768,13 @@ class TestImportConfirmCommand:
         } == {
             "@0=acct-123",
             "@1=new",
-            "@2=<account_id|new>",
+            "@2=<account|new>",
         }
-        # --account-meta stays source-keyed: account_metadata accepts source
-        # keys only (the gate refuses a "@0" as an unknown key), so re-keying it
-        # would print a command that fails. Teaching it the @N vocabulary is the
-        # separate change that closes this last raw key.
+        # --account-meta keeps the keys the caller sent.
         assert {
             tokens[i + 1] for i, arg in enumerate(tokens) if arg == "--account-meta"
         } == {
-            "minted:display_name=Travel Card",
+            "minted:account_name=Travel Card",
             "minted:last_four=1212",
         }
         assert "human_sign_confirmation" not in command
@@ -5718,11 +5815,7 @@ class TestImportConfirmCommand:
         # what to bind. The --account-binding hint itself is a logger.info line
         # (real stderr, not captured here under the sys mock).
         assert "Account binding required" in result.output
-        # Masked for the same reason as the files-level twin: this echo shares
-        # _echo_account_proposals with it, and one ACCOUNT_IDENTIFIER
-        # declaration covers every channel — on OFX the key is the <ACCTID> the
-        # institution issued. The ref below is the typeable half.
-        assert "****king" in result.output
+        assert "wf-checking" in result.output
         assert "cand87654321" in result.output
         # The ref is what --account-binding's help tells the user to type, so
         # the gate that demands a binding has to be where they read it.

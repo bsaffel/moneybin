@@ -54,7 +54,7 @@ from moneybin.connectors.sync_models import (
 )
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.extractors.account_identity import SourceAccount
+from moneybin.extractors.account_identity import AccountNameFacts, SourceAccount
 from moneybin.extractors.plaid import PlaidExtractor
 from moneybin.extractors.simplefin.extractor import (
     SimpleFINExtractor,
@@ -62,6 +62,7 @@ from moneybin.extractors.simplefin.extractor import (
 )
 from moneybin.extractors.simplefin.identity import source_origin
 from moneybin.investments.source_overlap import investment_source_overlap
+from moneybin.matching.reconciliation import record_pending_retirements
 from moneybin.metrics.observations import MetricObservations
 from moneybin.metrics.registry import (
     ACCOUNT_LINK_OUTCOMES_TOTAL,
@@ -86,9 +87,10 @@ from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.sync_job_state_repo import SyncJobState, SyncJobStateRepo
 from moneybin.services.account_resolver import (
     AccountResolver,
-    fetch_core_display_names,
-    fetch_display_name,
+    fetch_account_name,
+    fetch_account_names,
 )
+from moneybin.services.matching_service import MatchingService
 from moneybin.services.security_resolver import SecurityResolver
 from moneybin.tables import (
     ACCOUNT_LINK_DECISIONS,
@@ -643,6 +645,7 @@ class SyncService:
         previous_observations = self.loader.observations
         self.loader.observations = observations
         references: list[SyncJobSource] = []
+        matches_retired = 0
         self.db.begin()
         try:
             for source_index, (source, source_result) in enumerate(
@@ -790,6 +793,8 @@ class SyncService:
                         else {},
                     )
                 )
+            if result.transactions_removed:
+                matches_retired = MatchingService(self.db).retire_removed()
             # Unchanged Plaid content still advances raw metadata read by models.
             if (
                 not receipt_writes
@@ -817,6 +822,7 @@ class SyncService:
             raise
         finally:
             self.loader.observations = previous_observations
+        record_pending_retirements(matches_retired)
         if new_job:
             for name in counts:
                 SYNC_INGESTION_OUTCOMES_TOTAL.labels(
@@ -1067,7 +1073,7 @@ class SyncService:
         if row is None:
             return None, "Unresolved account"
         account_id = str(row[0])
-        return account_id, fetch_display_name(self.db, account_id) or "Account"
+        return account_id, fetch_account_name(self.db, account_id) or "Account"
 
     def _history_view(
         self,
@@ -1085,7 +1091,7 @@ class SyncService:
             accounts.append(
                 SyncHistoryAccountView(
                     account_id=account_id,
-                    display_name=name,
+                    account_name=name,
                     acknowledged_intervals=account.acknowledged_intervals,
                     history_target=account.history_target,
                 )
@@ -1144,7 +1150,7 @@ class SyncService:
                 outcomes.append(
                     SyncScopeView(
                         account_id=account_id,
-                        display_name=name,
+                        account_name=name,
                         scope_kind="account"
                         if outcome.account_id is not None
                         else "connection"
@@ -1222,8 +1228,9 @@ class SyncService:
                 accounts.extend(SimpleFINExtractor(self.db).source_accounts(restored))
             else:
                 rows = self.db.execute(
-                    f"""SELECT account_id, source_origin, name, official_name, institution_name,
-                               mask, persistent_account_id FROM {PLAID_ACCOUNTS.full_name}
+                    f"""SELECT account_id, source_origin, name, institution_name, mask,
+                               persistent_account_id,
+                               COALESCE(account_subtype, account_type) FROM {PLAID_ACCOUNTS.full_name}
                         WHERE source_origin IN (SELECT UNNEST(?::VARCHAR[])) ORDER BY source_origin, account_id""",
                     [reference.plaid_item_ids],
                 ).fetchall()
@@ -1232,13 +1239,13 @@ class SyncService:
                         source_type="plaid",
                         source_origin=row[1],
                         source_account_key=row[0],
-                        account_name=row[2]
-                        or row[3]
-                        or (f"{row[4]} account" if row[4] else row[0]),
-                        account_name_is_user_set=bool(row[2]),
-                        last_four=row[5],
-                        institution=row[4],
-                        persistent_token=row[6],
+                        source_label=row[2],
+                        last_four=row[4],
+                        institution=row[3],
+                        persistent_token=row[5],
+                        name_facts=AccountNameFacts(
+                            institution_name=row[3], category=row[6]
+                        ),
                     )
                     for row in rows
                 )
@@ -1852,7 +1859,7 @@ class SyncService:
             """,  # TableRef + parameterized values
             list(decision_ids),
         ).fetchall()
-        names = fetch_core_display_names(
+        names = fetch_account_names(
             self.db, {str(row[1]) for row in pairs} | {str(row[2]) for row in pairs}
         )
         decisions = AccountLinkDecisionsRepo(self.db)
@@ -1862,8 +1869,8 @@ class SyncService:
                 status="rejected",
                 decided_by="user",
                 actor=actor,
-                provisional_display_name=names.get(str(provisional_id), ""),
-                candidate_display_name=names.get(str(candidate_id), ""),
+                provisional_account_name=names.get(str(provisional_id), ""),
+                candidate_account_name=names.get(str(candidate_id), ""),
                 in_outer_txn=True,
             )
 

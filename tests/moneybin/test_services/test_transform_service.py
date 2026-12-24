@@ -19,7 +19,7 @@ from moneybin.services.transform_service import (
     _InitialPlan,  # pyright: ignore[reportPrivateUsage]  # direct predicate coverage
     _plan_backfills_full_models,  # pyright: ignore[reportPrivateUsage]  # direct predicate coverage
 )
-from tests.moneybin.db_helpers import record_sqlmesh_apply
+from tests.moneybin.db_helpers import link_dim_accounts, record_sqlmesh_apply
 
 # app.import_log columns required by NOT NULL constraints. The table is
 # auto-created by Database() schema init; tests only need to provide
@@ -1007,11 +1007,12 @@ def test_freshness_pending_after_a_manual_transaction_is_recorded(
         "INSERT INTO core.dim_accounts (account_id, account_type, source_type) "
         "VALUES ('A1', 'checking', 'manual')"
     )
+    link_dim_accounts(manual_db)
 
     TransactionService(manual_db).create_manual_batch(
         [
             {
-                "account_id": "A1",
+                "account": "A1",
                 "amount": Decimal("-12.34"),
                 "transaction_date": "2026-04-15",
                 "description": "Coffee Shop",
