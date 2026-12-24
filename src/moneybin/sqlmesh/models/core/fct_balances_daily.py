@@ -358,7 +358,8 @@ def _close_rank_sql(tabular_table: str) -> str:
     1. On same-day neighbours, the direction in which each balance is the previous
        one plus the amount, or minus it where the balance is an amount owed.
        Balances come before dates because some exports list days newest first but
-       each day's rows oldest first.
+       each day's rows oldest first. Rows with one missing between them don't
+       count: staging drops a row that a later file also holds.
     2. The direction in which the dates run.
     3. The balances again, counting only plus. Equal amounts match both ways when
        either sign is allowed.
@@ -368,13 +369,23 @@ def _close_rank_sql(tabular_table: str) -> str:
     a tabular observation's updated_at, and has no import_id to join on.
     """
     return f"""
-        WITH steps AS (
+        WITH numbered AS (
+            SELECT *,
+                row_number - ROW_NUMBER() OVER (
+                    PARTITION BY source_file, import_id
+                    ORDER BY row_number, transaction_id
+                ) AS rows_missing_above
+            FROM {tabular_table}
+        ), steps AS (
             SELECT account_id, source_file, import_id, transaction_date, amount,
                 balance,
                 LAG(transaction_date) OVER file_rows AS prev_date,
                 LAG(amount) OVER file_rows AS prev_amount,
-                LAG(balance) OVER file_rows AS prev_balance
-            FROM {tabular_table}
+                LAG(balance) OVER file_rows AS prev_balance,
+                rows_missing_above = LAG(rows_missing_above) OVER file_rows
+                    AND transaction_date = LAG(transaction_date) OVER file_rows
+                    AS is_day_pair
+            FROM numbered
             WINDOW file_rows AS (
                 PARTITION BY account_id, source_file, import_id
                 ORDER BY row_number, transaction_id
@@ -383,13 +394,13 @@ def _close_rank_sql(tabular_table: str) -> str:
             SELECT account_id, source_file, import_id,
                 COUNT(*) FILTER (transaction_date > prev_date)
                     - COUNT(*) FILTER (transaction_date < prev_date) AS dates_rising,
-                COUNT(*) FILTER (transaction_date = prev_date
+                COUNT(*) FILTER (is_day_pair
                     AND balance - prev_balance = amount) AS oldest_first,
-                COUNT(*) FILTER (transaction_date = prev_date
+                COUNT(*) FILTER (is_day_pair
                     AND prev_balance - balance = amount) AS oldest_first_owed,
-                COUNT(*) FILTER (transaction_date = prev_date
+                COUNT(*) FILTER (is_day_pair
                     AND prev_balance - balance = prev_amount) AS newest_first,
-                COUNT(*) FILTER (transaction_date = prev_date
+                COUNT(*) FILTER (is_day_pair
                     AND balance - prev_balance = prev_amount) AS newest_first_owed
             FROM steps
             GROUP BY account_id, source_file, import_id

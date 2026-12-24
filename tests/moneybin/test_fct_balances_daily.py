@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import typing as t
-from collections.abc import Generator, Iterable
+from collections.abc import Generator, Iterable, Sequence
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -451,10 +451,12 @@ def test_execute_preserves_cents_across_pandas_boundary(
 
 # (day of March, amount, balance after it), oldest first.
 _FileRow = tuple[int, str, str | None]
+# A row that reaches staging from another file instead, or that is another account's.
+_GapRow = t.Literal["dropped", "other account"]
 
 
 def _daily_from_files(
-    db: Database, *files: list[_FileRow], same_path: bool = False
+    db: Database, *files: Sequence[_FileRow | _GapRow], same_path: bool = False
 ) -> dict[date, Decimal]:
     """Each day's observed balance after importing the files, rows as listed."""
     db.execute("ALTER TABLE t_txn ADD COLUMN currency_code VARCHAR")
@@ -466,10 +468,15 @@ def _daily_from_files(
             loaded_at TIMESTAMP)
         """)
     for file_index, rows in enumerate(files):
-        for row_number, (day, amount, balance) in enumerate(rows, start=1):
+        for row_number, row in enumerate(rows, start=1):
+            if row == "dropped":
+                continue
+            account = "other" if row == "other account" else "cash"
+            day, amount, balance = (5, "0.00", None) if row == "other account" else row
             db.execute(
-                "INSERT INTO t_tab VALUES ('cash', ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO t_tab VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
+                    account,
                     date(2026, 3, day),
                     amount,
                     balance,
@@ -652,6 +659,30 @@ def test_imports_sharing_a_path_and_a_balance_rank_apart(
         [(5, "35.00", "1015.00"), (5, "-3.00", "980.00")],
         same_path=True,
     ) == {date(2026, 3, 5): Decimal("1015.00")}
+
+
+def test_rows_around_a_dropped_one_do_not_vote(evidence_db: Database) -> None:
+    """Staging drops a row that a later file also holds, leaving a false pair."""
+    assert _daily_from_files(
+        evidence_db,
+        [
+            (6, "-10.00", "1000.00"),
+            "dropped",
+            (6, "-20.00", "980.00"),
+            (5, "-10.00", "1000.00"),
+            (5, "10.00", "1010.00"),
+        ],
+    ) == {
+        date(2026, 3, 5): Decimal("1000.00"),
+        date(2026, 3, 6): Decimal("1000.00"),
+    }
+
+
+def test_rows_around_another_accounts_row_still_vote(evidence_db: Database) -> None:
+    assert _daily_from_files(
+        evidence_db,
+        [(5, "-20.00", "980.00"), "other account", (5, "-35.00", "945.00")],
+    ) == {date(2026, 3, 5): Decimal("945.00")}
 
 
 def test_an_undecidable_file_takes_its_first_row(evidence_db: Database) -> None:
