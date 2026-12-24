@@ -1510,6 +1510,62 @@ def test_reimport_after_account_merge_keeps_existing_pdf_transaction_ids(
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("merged", [False, True])
+def test_reimport_after_the_account_id_is_replaced_adds_nothing(
+    db: Database, tmp_path: Path, merged: bool
+) -> None:
+    from moneybin.repositories.account_links_repo import AccountLinksRepo
+    from moneybin.services.account_id_reissue import AccountIdReissueService
+    from moneybin.services.account_resolver import AccountResolver
+
+    number = "400012345678"
+    doc = _make_doc(
+        text_lines=[
+            line.replace("Account Number: 1234", "Account Number: 001234567890")
+            for line in _standard_text_lines()
+        ]
+        + ["Routing Number: 021000021"],
+        tables=[_standard_table()],
+    )
+    svc, pdf = _service_with_fake_pdf(db, doc, tmp_path)
+    with (
+        patch(
+            "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
+        ),
+        patch("moneybin.services.account_resolver.new_account_id", return_value=number),
+    ):
+        svc.import_file(pdf, refresh=False)
+    links = db.execute(
+        "SELECT link_id FROM app.account_links WHERE account_id = ?", [number]
+    ).fetchall()
+    assert links
+    if merged:
+        for (link_id,) in links:
+            AccountLinksRepo(db).repoint(
+                link_id=str(link_id),
+                new_account_id="0a1b2c3d4e5f",
+                decided_by="user",
+                actor="system",
+            )
+
+    reissue = AccountIdReissueService(db, actor="cli")
+    assert reissue.apply().replaced == 1
+    assert not AccountResolver(db, actor="system").knows_account_id(number)
+
+    copy = tmp_path / "copy.pdf"
+    copy.write_bytes(b"%PDF-1.4 regenerated rendering")
+    with patch(
+        "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
+    ):
+        assert svc.import_file(pdf, refresh=False, force=True).transactions == 0
+        assert svc.import_file(copy, refresh=False).transactions == 0
+
+    assert db.execute(
+        "SELECT COUNT(*) FROM raw.tabular_transactions WHERE source_type = 'pdf'"
+    ).fetchone() == (2,)
+
+
+@pytest.mark.integration
 def test_distinct_full_pdf_account_numbers_with_same_last_four_do_not_collide(
     db: Database, tmp_path: Path
 ) -> None:

@@ -1520,15 +1520,18 @@ one from being created, and one command replaces those already stored.
 | Has no link of its own, and one account is linked to a source key spelled the same | A later import gave that account a new id and left the curation behind. The rows join that account, which keeps its own name and settings and takes only the settings it lacks. |
 | Belongs to two possible accounts, to raw rows not linked yet, or to a bound sheet MoneyBin cannot identify | It stays and is counted, because choosing would be a guess. |
 
-Three properties keep the user's work attached:
+Four properties keep the user's work attached:
 
-- **Transaction ids do not change.** They fold the source key, not the account
+- **Transaction ids do not change.** Most fold the source key, not the account
   id. Hand-entered rows store the account id *as* that key, so their raw rows are
   left alone and a `manual` link translates the old value. The link is accepted,
   or reversed when the account was merged away before the repair: that account
   must not count as live again, and undoing the merge brings its rows back.
   `raw.*.account_id` is a masked column. A bound sheet likewise keeps stamping
   the key its link records.
+- **A PDF statement loaded before the repair is not counted twice.** A PDF
+  transaction id does hash the account id of its day. The old id stays as the key
+  of a reversed `pdf` link, where a re-import looks for rows it already loaded.
 - **Investment match decisions hold.** Accepted ones stay accepted. A rejection
   keeps suppressing its match, and can still be undone: its fingerprint covers
   the account id, so the stored row and its audit images get the new one. Ids inside match evidence and

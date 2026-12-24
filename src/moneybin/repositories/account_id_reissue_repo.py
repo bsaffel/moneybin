@@ -281,44 +281,88 @@ class AccountIdReissueRepo:
                 [source_type, source_origin, old_id],
             ).fetchone():
                 continue
-            link_id = uuid.uuid4().hex[:12]
-            self._db.execute(
-                f"""
-                INSERT INTO {ACCOUNT_LINKS.full_name} (
-                    link_id, account_id, ref_kind, ref_value, source_type,
-                    source_origin, status, decided_by, decided_at,
-                    reversed_at, reversed_by
-                ) VALUES (
-                    $link_id, $account_id, 'source_native', $old_id, $source_type,
-                    $source_origin, $status, 'system', NOW(),
-                    CASE WHEN $status = 'reversed' THEN NOW() END,
-                    CASE WHEN $status = 'reversed' THEN 'system' END
-                )
-                """,  # noqa: S608  # TableRef constant, values parameterized
-                {
-                    "link_id": link_id,
-                    "account_id": account_id,
-                    "old_id": old_id,
-                    "source_type": source_type,
-                    "source_origin": source_origin,
-                    "status": status,
-                },
-            )
-            self._audit.record_audit_event(
-                action=ALIAS_ACTION,
-                target=(ACCOUNT_LINKS.schema, ACCOUNT_LINKS.name, link_id),
-                before=None,
-                after={
-                    "link_id": link_id,
-                    "account_id": account_id,
-                    "ref_kind": "source_native",
-                    "ref_value": old_id,
-                    "source_type": source_type,
-                    "source_origin": source_origin,
-                    "status": status,
-                },
+            self._insert_alias(
+                old_id,
+                account_id,
+                source_type=source_type,
+                source_origin=source_origin,
+                status=status,
                 actor=actor,
             )
+
+    def link_pdf_rows(self, old_id: str, account_id: str, *, actor: str) -> None:
+        """Keep ``old_id`` where a PDF re-import can find it.
+
+        A PDF transaction id hashes the account id of its day, so without the old
+        one the importer cannot tell that a statement is already loaded. Always
+        reversed: the old id is not a key that any statement carries.
+        """
+        origins = self._db.execute(
+            f"""
+            SELECT DISTINCT source_origin FROM {ACCOUNT_LINKS.full_name}
+            WHERE ref_kind = 'source_native' AND source_type = 'pdf'
+              AND account_id = ?
+            """,  # noqa: S608  # TableRef constant, value parameterized
+            [account_id],
+        ).fetchall()
+        for (source_origin,) in origins:
+            self._insert_alias(
+                old_id,
+                account_id,
+                source_type="pdf",
+                source_origin=source_origin,
+                status="reversed",
+                actor=actor,
+            )
+
+    def _insert_alias(
+        self,
+        old_id: str,
+        account_id: str,
+        *,
+        source_type: str,
+        source_origin: str,
+        status: str,
+        actor: str,
+    ) -> None:
+        link_id = uuid.uuid4().hex[:12]
+        self._db.execute(
+            f"""
+            INSERT INTO {ACCOUNT_LINKS.full_name} (
+                link_id, account_id, ref_kind, ref_value, source_type,
+                source_origin, status, decided_by, decided_at,
+                reversed_at, reversed_by
+            ) VALUES (
+                $link_id, $account_id, 'source_native', $old_id, $source_type,
+                $source_origin, $status, 'system', NOW(),
+                CASE WHEN $status = 'reversed' THEN NOW() END,
+                CASE WHEN $status = 'reversed' THEN 'system' END
+            )
+            """,  # noqa: S608  # TableRef constant, values parameterized
+            {
+                "link_id": link_id,
+                "account_id": account_id,
+                "old_id": old_id,
+                "source_type": source_type,
+                "source_origin": source_origin,
+                "status": status,
+            },
+        )
+        self._audit.record_audit_event(
+            action=ALIAS_ACTION,
+            target=(ACCOUNT_LINKS.schema, ACCOUNT_LINKS.name, link_id),
+            before=None,
+            after={
+                "link_id": link_id,
+                "account_id": account_id,
+                "ref_kind": "source_native",
+                "ref_value": old_id,
+                "source_type": source_type,
+                "source_origin": source_origin,
+                "status": status,
+            },
+            actor=actor,
+        )
 
     def replace_ids(self, new_ids: Mapping[str, str]) -> None:
         """Rewrite every stored id, in rows, JSON payloads and audit history."""

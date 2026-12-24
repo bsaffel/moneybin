@@ -84,6 +84,7 @@ from moneybin.metrics.registry import (
 )
 from moneybin.orchestration.refresh import refresh as _refresh
 from moneybin.orchestration.refresh import step_outcome as _step_outcome
+from moneybin.repositories.account_id_reissue_repo import ALIAS_ACTION
 from moneybin.repositories.account_names_repo import (
     AccountNamesRepo,
     check_account_name,
@@ -120,6 +121,7 @@ from moneybin.services.import_confirmation import (
 from moneybin.services.ledger_overlap import probe_incoming_ledger_overlap
 from moneybin.services.refresh_outcome import RefreshStepOutcome
 from moneybin.tables import (
+    AUDIT_LOG,
     IMPORTS,
     OFX_TRANSACTIONS,
     SECURITY_LINKS,
@@ -6168,6 +6170,20 @@ class ImportService:
                 "WHERE source_type = 'pdf' AND account_number_masked IS NULL"
             ).fetchall()
         }
+        # `db reissue-account-ids` replaces an account's id and leaves the old one
+        # as the key of a reversed link.
+        replaced_ids: dict[str, set[str]] = {}
+        for replaced_account_id, replaced_id in self._db.execute(
+            f"SELECT links.account_id, links.ref_value "  # TableRef constants
+            f"FROM {ACCOUNT_LINKS.full_name} AS links "
+            f"JOIN {AUDIT_LOG.full_name} AS audit "
+            "ON audit.target_id = links.link_id "
+            "WHERE audit.action = ? AND links.source_type = 'pdf'",
+            [ALIAS_ACTION],
+        ).fetchall():
+            replaced_ids.setdefault(str(replaced_account_id), set()).add(
+                str(replaced_id)
+            )
         pdf_hash_namespaces: dict[tuple[str, str], set[str]] = {}
         for (
             historical_origin,
@@ -6189,6 +6205,10 @@ class ImportService:
         ).fetchall():
             source_ref = (str(historical_origin), str(historical_ref))
             legacy_key = source_account.legacy_source_account_key
+            if former_ids := replaced_ids.get(str(historical_account_id)):
+                # Every statement of the account, since a copy of one can arrive
+                # under a new key. Before the repair both hashed to one id.
+                pdf_hash_namespaces.setdefault(source_ref, set()).update(former_ids)
             if not (
                 source_ref == (identity_origin, account_id)
                 or source_ref in current_file_refs
@@ -6206,9 +6226,10 @@ class ImportService:
                 )
             ):
                 continue
-            pdf_hash_namespaces.setdefault(source_ref, {source_ref[1]}).add(
-                str(historical_account_id)
-            )
+            pdf_hash_namespaces.setdefault(source_ref, set()).update((
+                source_ref[1],
+                str(historical_account_id),
+            ))
 
         sign_conv: str = decision.recipe.sign_convention
 

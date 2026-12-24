@@ -187,6 +187,7 @@ class AccountIdReissueService:
             self._repo.link_manual_rows(
                 old, new, live=old not in merged_away, actor=self._actor
             )
+            self._repo.link_pdf_rows(old, new, actor=self._actor)
         self._repo.carry_generations(generations, new_ids)
         result = ReissueResult(len(new_ids), len(plan.held), dropped)
         self._repo.record(
