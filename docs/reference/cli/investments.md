@@ -85,7 +85,9 @@ different remedies. A position in an account whose investment ledger
 arrives from two sources at once keeps its figures, which double-count: a
 ``reconciliation`` column marks it ``unreconciled`` and a warning beneath
 the table names how many accounts are affected and the fix; ``-q`` does
-not silence it. A position is named by its ticker. ``--wide`` adds the
+not silence it. A warning also names any security your broker lists with no
+shares, or with shares that have not vested, because company stock can then
+be missing or overstated here. A position is named by its ticker. ``--wide`` adds the
 security's catalog id, the cost basis, the average cost, and the date the
 price was observed, omitting those it cannot fit the terminal and saying
 which.

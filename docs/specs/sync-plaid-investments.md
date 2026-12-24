@@ -1349,6 +1349,7 @@ contract above is its specification.
 | Cross-source investment dedup (manual + Plaid on one account) | Owned by the investment-matching child (`matching-overview.md`), as cash dedup is; this spec ships a *visible-collision* warning, not a resolver (§ Core integration) |
 | Removal / cancel reversal (`removed_investment_transactions`, `cancel` rows) | No Plaid removal mechanism for investments; no removed-array, `cancel` rows excluded and the referenced original not reversed — documented v1 limitation (§ Server contract) |
 | Options, margin/short positions | Out of scope per `investments-data-model.md`; mapped to `other` |
+| Vested and unvested shares, employer stock options | Decided in [`investments-employer-equity.md`](investments-employer-equity.md); `vested_quantity`/`vested_value` reach `core.dim_holdings_broker_positions` |
 | Multi-currency FX conversion | M1K; `currency_code` lands losslessly via the COALESCE |
 | Multi-provider holdings tiebreak on `dim_holdings` | Single provider in v1; adopt the `fct_balances_daily` precedence pattern when a second holdings source lands |
 | Webhook-based sync, offline queue | Same exclusions as `sync-plaid.md` |

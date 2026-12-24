@@ -42,10 +42,13 @@ from moneybin.privacy.payloads.investments import (
     InvestmentLotsSelectPayload,
 )
 from moneybin.protocol.envelope import build_envelope
-from moneybin.services.investment_service import InvestmentService, LotRow
+from moneybin.services.investment_service import (
+    InvestmentService,
+    LotRow,
+    security_label,
+)
 
 from ._reconciliation import with_reconciliation_column
-from .securities import security_label
 
 app = typer.Typer(
     help="Tax lots: list and specific-identification selection",
