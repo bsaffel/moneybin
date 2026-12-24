@@ -129,15 +129,15 @@ def import_labels_list(
             svc = ImportService(db)
             if import_id is not None:
                 labels = svc.list_labels(import_id)
+                render_or_json(
+                    build_envelope(
+                        data={"import_id": import_id, "labels": labels},
+                        sensitivity="low",
+                    ),
+                    output,
+                    cli_actor="import_labels_list",
+                )
                 if output == OutputFormat.JSON:
-                    render_or_json(
-                        build_envelope(
-                            data={"import_id": import_id, "labels": labels},
-                            sensitivity="low",
-                        ),
-                        output,
-                        cli_actor="import_labels_list",
-                    )
                     return
                 parts: list[object] = [
                     build_summary(
@@ -170,15 +170,15 @@ def import_labels_list(
 
             rows = svc.list_distinct_labels()
 
+    render_or_json(
+        build_envelope(
+            data=[{"label": label, "usage_count": n} for label, n in rows],
+            sensitivity="low",
+        ),
+        output,
+        cli_actor="import_labels_list",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data=[{"label": label, "usage_count": n} for label, n in rows],
-                sensitivity="low",
-            ),
-            output,
-            cli_actor="import_labels_list",
-        )
         return
     parts = [
         build_summary(

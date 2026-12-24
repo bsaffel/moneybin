@@ -1164,12 +1164,12 @@ def db_key_show(
             )
         )
 
+        render_or_json(
+            build_envelope(data={"key": key}, sensitivity="high"),
+            output,
+            cli_actor="db_key_show",
+        )
         if output == OutputFormat.JSON:
-            render_or_json(
-                build_envelope(data={"key": key}, sensitivity="high"),
-                output,
-                cli_actor="db_key_show",
-            )
             return
 
         typer.echo(key)
@@ -1417,8 +1417,8 @@ def db_key_verify(
         envelope = build_envelope(
             data={"verified": True, "profile": settings.profile}, sensitivity="low"
         )
+        render_or_json(envelope, output, cli_actor="db_key_verify")
         if output == OutputFormat.JSON:
-            render_or_json(envelope, output, cli_actor="db_key_verify")
             return
         policy = get_terminal_policy()
         emit_human_result(

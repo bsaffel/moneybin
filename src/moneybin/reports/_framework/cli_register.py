@@ -509,13 +509,13 @@ def render_report_result(
     """
     visible = list(result.columns if columns is None else columns)
 
+    render_or_json(
+        result.to_envelope(),
+        output,
+        cli_actor=cli_actor,
+        classes_returned=result.classes_returned,
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            result.to_envelope(),
-            output,
-            cli_actor=cli_actor,
-            classes_returned=result.classes_returned,
-        )
         return
     policy = get_terminal_policy(no_pager=no_pager)
     notes: list[object] = list(

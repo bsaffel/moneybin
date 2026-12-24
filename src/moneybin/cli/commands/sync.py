@@ -640,19 +640,19 @@ def sync_link_status(
         client = _build_sync_client()
         result = client.get_link_status(session_id)
 
-    if output == OutputFormat.JSON:
-        from moneybin.adapters.sync_adapters import (
-            sync_link_status_envelope,
-        )
+    from moneybin.adapters.sync_adapters import (
+        sync_link_status_envelope,
+    )
 
-        render_or_json(
-            sync_link_status_envelope(
-                result,
-                actions=sync_link_status_actions(result, cli=True),
-            ),
-            output,
-            cli_actor="sync_link_status",
-        )
+    render_or_json(
+        sync_link_status_envelope(
+            result,
+            actions=sync_link_status_actions(result, cli=True),
+        ),
+        output,
+        cli_actor="sync_link_status",
+    )
+    if output == OutputFormat.JSON:
         return
     policy = get_terminal_policy(no_pager=no_pager)
     emit_human_result(
@@ -1365,25 +1365,25 @@ def sync_status(
                     service.db
                 ).get_reporting_timezone()
 
-    if output == OutputFormat.JSON:
-        from moneybin.adapters.sync_adapters import (
-            sync_status_envelope,
-        )
+    from moneybin.adapters.sync_adapters import (
+        sync_status_envelope,
+    )
 
-        # The projection is `render_or_json`'s now, not this command's: it
-        # descends into the payload's single list field and applies the same
-        # filter, after the redaction walk rather than instead of it.
-        render_or_json(
-            sync_status_envelope(
-                connections,
-                recovery_jobs=recovery_jobs,
-                cli=True,
-                actions=["Use 'moneybin sync pull' to fetch new transactions"],
-            ),
-            output,
-            json_fields=json_fields,
-            cli_actor="sync_status",
-        )
+    # The projection is `render_or_json`'s now, not this command's: it
+    # descends into the payload's single list field and applies the same
+    # filter, after the redaction walk rather than instead of it.
+    render_or_json(
+        sync_status_envelope(
+            connections,
+            recovery_jobs=recovery_jobs,
+            cli=True,
+            actions=["Use 'moneybin sync pull' to fetch new transactions"],
+        ),
+        output,
+        json_fields=json_fields,
+        cli_actor="sync_status",
+    )
+    if output == OutputFormat.JSON:
         return
 
     from moneybin.cli.render import format_instant

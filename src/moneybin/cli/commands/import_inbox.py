@@ -491,15 +491,15 @@ def inbox_list(
     with handle_cli_errors(cli_actor="inbox_list"):
         result = InboxService.for_active_profile_no_db().enumerate()
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
-        from moneybin.protocol.envelope import build_envelope
+    from moneybin.cli.output import render_or_json
+    from moneybin.protocol.envelope import build_envelope
 
-        render_or_json(
-            build_envelope(data=dataclasses.asdict(result), sensitivity="low"),
-            output,
-            cli_actor="inbox_list",
-        )
+    render_or_json(
+        build_envelope(data=dataclasses.asdict(result), sensitivity="low"),
+        output,
+        cli_actor="inbox_list",
+    )
+    if output == OutputFormat.JSON:
         return
     from moneybin.cli.utils import get_terminal_policy
 
@@ -561,17 +561,17 @@ def inbox_path(
         # `$(moneybin import inbox path)/inbox/...` on a fresh profile.
         service.ensure_layout()
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
-        from moneybin.protocol.envelope import build_envelope
+    from moneybin.cli.output import render_or_json
+    from moneybin.protocol.envelope import build_envelope
 
-        render_or_json(
-            build_envelope(
-                data={"path": str(service.root), "inbox": str(service.inbox_dir)},
-                sensitivity="low",
-            ),
-            output,
-            cli_actor="inbox_path",
-        )
+    render_or_json(
+        build_envelope(
+            data={"path": str(service.root), "inbox": str(service.inbox_dir)},
+            sensitivity="low",
+        ),
+        output,
+        cli_actor="inbox_path",
+    )
+    if output == OutputFormat.JSON:
         return
     typer.echo(str(service.root))

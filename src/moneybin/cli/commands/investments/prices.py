@@ -484,12 +484,12 @@ def investments_prices_list(
                 source_type=source.value if source is not None else None,
             )
 
+    render_or_json(
+        build_envelope(data=InvestmentPricesPayload.from_result(result)),
+        output,
+        cli_actor="investments_prices_list",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(data=InvestmentPricesPayload.from_result(result)),
-            output,
-            cli_actor="investments_prices_list",
-        )
         return
     policy = get_terminal_policy(no_pager=no_pager)
     # A close is a per-unit price, not an amount: it is stored `DECIMAL(28, 10)`

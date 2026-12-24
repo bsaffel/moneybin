@@ -7,6 +7,7 @@ labels (per ``_validators.validate_slug``).
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 import typer
 
@@ -22,7 +23,7 @@ from moneybin.cli.render import build_rows, build_summary, compose_human_result
 from moneybin.cli.utils import abort_cli_error, get_terminal_policy, handle_cli_errors
 from moneybin.database import get_database
 from moneybin.privacy.payloads.transactions import TagRenamePayload, TagsPayload
-from moneybin.protocol.envelope import build_envelope
+from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 
 logger = logging.getLogger(__name__)
 
@@ -142,28 +143,19 @@ def transactions_tags_list(
             svc = TransactionService(db)
             if transaction_id is not None:
                 tags = svc.list_tags(transaction_id)
-                if output == OutputFormat.JSON:
-                    render_or_json(
-                        build_envelope(
-                            data=TagsPayload(transaction_id=transaction_id, tags=tags),
-                            sensitivity="low",
-                        ),
-                        output,
-                        cli_actor="transactions_tags_list",
-                    )
-                    return
+                envelope: ResponseEnvelope[Any] = build_envelope(
+                    data=TagsPayload(transaction_id=transaction_id, tags=tags),
+                    sensitivity="low",
+                )
             else:
                 rows = svc.list_distinct_tags()
+                envelope = build_envelope(
+                    data=[{"tag": t, "usage_count": n} for t, n in rows],
+                    sensitivity="low",
+                )
 
+    render_or_json(envelope, output, cli_actor="transactions_tags_list")
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data=[{"tag": t, "usage_count": n} for t, n in rows],
-                sensitivity="low",
-            ),
-            output,
-            cli_actor="transactions_tags_list",
-        )
         return
     policy = get_terminal_policy(no_pager=no_pager)
     if transaction_id is not None:

@@ -39,8 +39,8 @@ def merchants_list(
             payload = CategorizationService(db).list_merchants()
 
     envelope = build_envelope(data=payload, sensitivity="medium")
+    render_or_json(envelope, output, cli_actor="merchants_list")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="merchants_list")
         return
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [

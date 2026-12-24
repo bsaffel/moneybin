@@ -71,14 +71,14 @@ def mappings_pending(
 
     payload = CategoryMappingsPendingPayload.from_domain(terms)
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
+    from moneybin.cli.output import render_or_json
 
-        render_or_json(
-            build_envelope(data=payload, sensitivity="low"),
-            output,
-            cli_actor="categories_mappings_pending",
-        )
+    render_or_json(
+        build_envelope(data=payload, sensitivity="low"),
+        output,
+        cli_actor="categories_mappings_pending",
+    )
+    if output == OutputFormat.JSON:
         return
 
     policy = get_terminal_policy(no_pager=no_pager)

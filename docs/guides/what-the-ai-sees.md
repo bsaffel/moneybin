@@ -354,8 +354,10 @@ Rows:        3
 
 The SQL text, the account names, and the descriptions those calls returned are
 absent — the line carries the tier, the classes, and the row count and nothing
-else. On the CLI the line is written by the `--output json` path; a text-mode
-read writes none. Every MCP tool call writes one. The flags `privacy log` takes
+else. Every MCP tool call writes one, and so does every CLI read, whether it
+prints text or JSON, so your own terminal reads appear here too. The exceptions
+are the operator commands with no response envelope: `db query`, `db info`,
+`db ps`, `stats`, `logs`, and `migrate status`. The flags `privacy log` takes
 are in the [`privacy` CLI reference](../reference/cli/privacy.md).
 
 ---

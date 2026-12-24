@@ -422,22 +422,25 @@ def render_or_json(
 ) -> None:
     """Render a response envelope as text or JSON.
 
-    TEXT path: delegates to ``render_fn`` (caller owns text formatting). No
-    privacy.log event.
+    Both formats write a ``privacy.log.jsonl`` event with
+    ``actor="cli.<actor>"`` and ``action="tool_call"``: an AI host reads a
+    command's text as easily as its JSON. A command that renders its own text
+    calls this first, unguarded, then returns when ``output`` is JSON.
+    ``actor`` is ``cli_actor`` when given and the derived command path
+    otherwise, so a command cannot lose its audit row by forgetting a keyword.
+    A call with no click context writes nothing rather than falling back to
+    ``"unknown"`` the way the error path does: that path only ever runs under a
+    CLI invocation, while this one is also called directly by unit tests and
+    library code, where a row would name an invocation that never happened. The
+    context is a ``ContextVar``, so render on the thread handling the command —
+    a render dispatched to a worker thread inherits no context and would audit
+    nothing.
+
+    TEXT path: delegates to ``render_fn`` (caller owns text formatting).
 
     JSON path:
     - Serialises the payload unredacted: local CLI output is the user's own
       data on their own machine. The envelope's sensitivity is still stamped.
-    - Writes a ``privacy.log.jsonl`` event with ``actor="cli.<actor>"`` and
-      ``action="tool_call"``. ``actor`` is ``cli_actor`` when given and the
-      derived command path otherwise, so a command cannot lose its audit row
-      by forgetting a keyword. A call with no click context writes nothing
-      rather than falling back to ``"unknown"`` the way the error path does:
-      that path only ever runs under a CLI invocation, while this one is also
-      called directly by unit tests and library code, where a row would name
-      an invocation that never happened. The context is a ``ContextVar``, so
-      render on the thread handling the command — a render dispatched to a
-      worker thread inherits no context and would audit nothing.
     - ``json_fields`` field-filter (``--json-fields`` flag) runs on a bare
       ``list`` payload or on the single list-valued field of a typed payload.
       See ``_project_fields`` for why exactly one is the condition.
@@ -453,11 +456,6 @@ def render_or_json(
     SQL lineage rather than the payload type; for typed payloads leave it
     ``None`` and the classes are derived from the payload's annotations.
     """
-    if output == OutputFormat.TEXT:
-        if render_fn is not None:
-            render_fn(envelope)
-        return
-
     # Capture the payload's declared classes BEFORE the json_fields filter
     # mutates envelope.data into a bare list[dict] — otherwise the privacy
     # log records classes_returned=[] for filtered responses, losing the
@@ -489,7 +487,7 @@ def render_or_json(
         )
         envelope = dataclasses.replace(envelope, summary=updated_summary)  # pyright: ignore[reportUnknownArgumentType]
 
-    if json_fields:
+    if json_fields and output == OutputFormat.JSON:
         fields = {f.strip() for f in json_fields.split(",") if f.strip()}
         projected = _project_fields(envelope.data, fields)  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
         if projected is not None:
@@ -516,6 +514,11 @@ def render_or_json(
                 row_count=envelope.summary.returned_count,
             )
         )
+
+    if output == OutputFormat.TEXT:
+        if render_fn is not None:
+            render_fn(envelope)
+        return
 
     typer.echo(envelope.to_json())
 

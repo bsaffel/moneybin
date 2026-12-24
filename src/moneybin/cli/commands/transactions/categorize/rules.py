@@ -76,24 +76,24 @@ def rules_list(
                 if row.is_active
             ]
 
+    rules = [
+        {
+            "rule_id": row.rule_id,
+            "name": row.name,
+            "merchant_pattern": row.merchant_pattern,
+            "match_type": row.match_type,
+            "category": row.category,
+            "subcategory": row.subcategory,
+            "priority": row.priority,
+        }
+        for row in rows
+    ]
+    render_or_json(
+        build_envelope(data=rules, sensitivity="low"),
+        output,
+        cli_actor="rules_list",
+    )
     if output == OutputFormat.JSON:
-        rules = [
-            {
-                "rule_id": row.rule_id,
-                "name": row.name,
-                "merchant_pattern": row.merchant_pattern,
-                "match_type": row.match_type,
-                "category": row.category,
-                "subcategory": row.subcategory,
-                "priority": row.priority,
-            }
-            for row in rows
-        ]
-        render_or_json(
-            build_envelope(data=rules, sensitivity="low"),
-            output,
-            cli_actor="rules_list",
-        )
         return
 
     policy = get_terminal_policy(no_pager=no_pager)
@@ -539,28 +539,28 @@ def rules_list_conflicts(
         with get_database(read_only=True) as db:
             conflicts = CategorizationService(db).list_rule_conflicts()
 
+    render_or_json(
+        build_envelope(
+            data=[
+                {
+                    "conflict_id": row["conflict_id"],
+                    "merchant_pattern": row["proposed_merchant_pattern"],
+                    "match_type": row["proposed_match_type"],
+                    "existing_rule_id": row["existing_rule_id"],
+                    "existing_category": row["existing_category"],
+                    "existing_subcategory": row["existing_subcategory"],
+                    "proposed_name": row["proposed_name"],
+                    "proposed_category": row["proposed_category"],
+                    "proposed_subcategory": row["proposed_subcategory"],
+                    "proposed_priority": row["proposed_priority"],
+                }
+                for row in conflicts
+            ],
+            sensitivity="medium",
+        ),
+        output,
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data=[
-                    {
-                        "conflict_id": row["conflict_id"],
-                        "merchant_pattern": row["proposed_merchant_pattern"],
-                        "match_type": row["proposed_match_type"],
-                        "existing_rule_id": row["existing_rule_id"],
-                        "existing_category": row["existing_category"],
-                        "existing_subcategory": row["existing_subcategory"],
-                        "proposed_name": row["proposed_name"],
-                        "proposed_category": row["proposed_category"],
-                        "proposed_subcategory": row["proposed_subcategory"],
-                        "proposed_priority": row["proposed_priority"],
-                    }
-                    for row in conflicts
-                ],
-                sensitivity="medium",
-            ),
-            output,
-        )
         return
 
     policy = get_terminal_policy(no_pager=no_pager)

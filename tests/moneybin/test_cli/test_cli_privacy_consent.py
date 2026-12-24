@@ -170,7 +170,7 @@ def test_cli_privacy_log_pages_the_same_complete_answer_as_no_pager(
     for index in range(8):
         write_privacy_event(
             build_tool_call_event(
-                actor=f"tool-{index}",
+                actor="tool",
                 sensitivity="low",
                 classes_returned=[f"CLASS_{index}"],
                 row_count=index,
@@ -192,8 +192,10 @@ def test_cli_privacy_log_pages_the_same_complete_answer_as_no_pager(
         capture_page,
     )
 
-    page_result = runner.invoke(app, ["privacy", "log", "--last", "8"])
-    direct_result = runner.invoke(app, ["privacy", "log", "--last", "8", "--no-pager"])
+    # Each run logs itself, so the filter keeps the two answers the same.
+    args = ["privacy", "log", "--last", "8", "--actor", "tool"]
+    page_result = runner.invoke(app, args)
+    direct_result = runner.invoke(app, [*args, "--no-pager"])
 
     assert page_result.exit_code == 0, page_result.output
     assert direct_result.exit_code == 0, direct_result.output

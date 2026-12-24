@@ -264,7 +264,7 @@ Transfer detection extends the commands defined in `matching-same-record-dedup.m
 
 | Command | Transfer behavior |
 |---|---|
-| `moneybin transactions matches pending` | Lists dedup and transfer proposals. Side-by-side pair rendering is pending per `moneybin-cli.md` v2; `moneybin review --type matches` reports the count. |
+| `moneybin transactions matches pending` | Lists dedup and transfer proposals with the date, account, amount and description of both transactions. `moneybin review --type matches` reports the count. |
 | `moneybin transactions matches history` | `--type transfer` filter. Signal breakdown per entry. (`--status rejected` planned for tuning diagnosis.) |
 | `moneybin transactions matches undo <match_id>` | Un-matches a confirmed transfer pair, restores both transactions to independent status. |
 | `moneybin transactions matches run` | Runs dedup + transfers. `--auto-accept-transfers` skips interactive review. |

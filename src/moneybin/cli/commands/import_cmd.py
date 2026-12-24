@@ -3612,22 +3612,22 @@ def import_history(
                 limit=limit, import_id=import_id
             )
 
-    if output == OutputFormat.JSON:
-        from moneybin.privacy.payloads.imports import ImportStatusPayload
+    from moneybin.privacy.payloads.imports import ImportStatusPayload
 
-        # The same payload the MCP `import_status` tool returns: one query,
-        # one shape. `records` keeps the rows opaque by declaration — see that
-        # payload's docstring for why.
-        render_or_json(
-            build_envelope(
-                data=ImportStatusPayload(records=records),
-                actions=[
-                    "Use 'moneybin import revert <import_id>' to undo one batch",
-                ],
-            ),
-            output,
-            cli_actor="import_history",
-        )
+    # The same payload the MCP `import_status` tool returns: one query,
+    # one shape. `records` keeps the rows opaque by declaration — see that
+    # payload's docstring for why.
+    render_or_json(
+        build_envelope(
+            data=ImportStatusPayload(records=records),
+            actions=[
+                "Use 'moneybin import revert <import_id>' to undo one batch",
+            ],
+        ),
+        output,
+        cli_actor="import_history",
+    )
+    if output == OutputFormat.JSON:
         return
 
     policy = get_terminal_policy(no_pager=no_pager)
@@ -3876,37 +3876,33 @@ def _preview_pdf(
                     settle_cli_unreleased(obtained)
                 raise
         if isinstance(proposed, SignConventionProposal):
-            if output == OutputFormat.JSON:
-                payload = confirmation_payload_dict(outcome)
-                render_or_json(
-                    build_envelope(
-                        sensitivity="medium",
-                        data={
-                            "status": "confirmation_required",
-                            "channel": outcome.channel,
-                            "file": source.name,
-                            "reason": outcome.reason,
-                            "sign_convention": payload["sign_convention"],
-                            "sign_prior_convention": payload["sign_prior_convention"],
-                            "sign_evidence": payload["sign_evidence"],
-                            "sign_sample_rows": payload["sign_sample_rows"],
-                            "sign_positive_row_count": payload[
-                                "sign_positive_row_count"
-                            ],
-                            "sign_negative_row_count": payload[
-                                "sign_negative_row_count"
-                            ],
-                        },
-                        actions=_sign_recovery_commands(
-                            str(source),
-                            channel="pdf",
-                            proposed_sign=proposed.sign_convention,
-                            prior_sign=proposed.prior_sign_convention,
-                        ),
+            payload = confirmation_payload_dict(outcome)
+            render_or_json(
+                build_envelope(
+                    sensitivity="medium",
+                    data={
+                        "status": "confirmation_required",
+                        "channel": outcome.channel,
+                        "file": source.name,
+                        "reason": outcome.reason,
+                        "sign_convention": payload["sign_convention"],
+                        "sign_prior_convention": payload["sign_prior_convention"],
+                        "sign_evidence": payload["sign_evidence"],
+                        "sign_sample_rows": payload["sign_sample_rows"],
+                        "sign_positive_row_count": payload["sign_positive_row_count"],
+                        "sign_negative_row_count": payload["sign_negative_row_count"],
+                    },
+                    actions=_sign_recovery_commands(
+                        str(source),
+                        channel="pdf",
+                        proposed_sign=proposed.sign_convention,
+                        prior_sign=proposed.prior_sign_convention,
                     ),
-                    output,
-                    cli_actor="import_preview",
-                )
+                ),
+                output,
+                cli_actor="import_preview",
+            )
+            if output == OutputFormat.JSON:
                 return
             # The shared renderer, never the logger: sample rows carry
             # descriptions and bare amounts.
@@ -3920,24 +3916,24 @@ def _preview_pdf(
                 "nothing was sent."
             )
         )
+    render_or_json(
+        build_envelope(
+            sensitivity="medium",
+            data={
+                "status": "preview",
+                "file": preview.file_path,
+                "channel": "pdf",
+                "deterministic": preview.deterministic,
+                "decision_reason": preview.decision_reason,
+                "confidence": preview.confidence,
+                "row_count": preview.row_count,
+                "fingerprint": preview.fingerprint,
+            },
+        ),
+        output,
+        cli_actor="import_preview",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                sensitivity="medium",
-                data={
-                    "status": "preview",
-                    "file": preview.file_path,
-                    "channel": "pdf",
-                    "deterministic": preview.deterministic,
-                    "decision_reason": preview.decision_reason,
-                    "confidence": preview.confidence,
-                    "row_count": preview.row_count,
-                    "fingerprint": preview.fingerprint,
-                },
-            ),
-            output,
-            cli_actor="import_preview",
-        )
         return
     verdict = "deterministic" if preview.deterministic else "NOT deterministic"
     pairs = [
@@ -4617,34 +4613,34 @@ def formats_list(
     show_tabular = _type in (_FormatTypeFilter.tabular, _FormatTypeFilter.all)
     show_pdf = _type in (_FormatTypeFilter.pdf, _FormatTypeFilter.all)
 
-    if output == OutputFormat.JSON:
-        from moneybin.adapters.imports_adapters import (
-            pdf_format_row,
-            tabular_format_row,
-        )
-        from moneybin.cli.output import render_or_json
-        from moneybin.privacy.payloads.imports import (
-            ImportFormatEntry,
-            ImportFormatsPayload,
-        )
-        from moneybin.protocol.envelope import build_envelope
+    from moneybin.adapters.imports_adapters import (
+        pdf_format_row,
+        tabular_format_row,
+    )
+    from moneybin.cli.output import render_or_json
+    from moneybin.privacy.payloads.imports import (
+        ImportFormatEntry,
+        ImportFormatsPayload,
+    )
+    from moneybin.protocol.envelope import build_envelope
 
-        # One list with a 'type' discriminator per row — `--type` narrows it,
-        # and an agent filters the unnarrowed answer with
-        # jq '.data.formats | map(select(.type == "pdf"))'.
-        rows: list[ImportFormatEntry] = []
-        if show_tabular:
-            rows.extend(
-                tabular_format_row(fmt, builtin=builtin)
-                for fmt in sorted(all_formats.values(), key=lambda f: f.name)
-            )
-        if show_pdf:
-            rows.extend(pdf_format_row(pf) for pf in pdf_formats)
-        render_or_json(
-            build_envelope(data=ImportFormatsPayload(formats=rows)),
-            output,
-            cli_actor="import_formats_list",
+    # One list with a 'type' discriminator per row — `--type` narrows it,
+    # and an agent filters the unnarrowed answer with
+    # jq '.data.formats | map(select(.type == "pdf"))'.
+    rows: list[ImportFormatEntry] = []
+    if show_tabular:
+        rows.extend(
+            tabular_format_row(fmt, builtin=builtin)
+            for fmt in sorted(all_formats.values(), key=lambda f: f.name)
         )
+    if show_pdf:
+        rows.extend(pdf_format_row(pf) for pf in pdf_formats)
+    render_or_json(
+        build_envelope(data=ImportFormatsPayload(formats=rows)),
+        output,
+        cli_actor="import_formats_list",
+    )
+    if output == OutputFormat.JSON:
         return
 
     policy = get_terminal_policy(no_pager=no_pager)
@@ -4766,23 +4762,23 @@ def formats_show(
 
     # ---- Tabular format ----
     if fmt is not None:
-        if output == OutputFormat.JSON:
-            from moneybin.adapters.imports_adapters import (
-                tabular_format_detail,
-            )
-            from moneybin.cli.output import render_or_json
-            from moneybin.protocol.envelope import build_envelope
+        from moneybin.adapters.imports_adapters import (
+            tabular_format_detail,
+        )
+        from moneybin.cli.output import render_or_json
+        from moneybin.protocol.envelope import build_envelope
 
-            render_or_json(
-                # One format is one row. Stated rather than inferred: the
-                # payload's `header_signature` is a list of column names, and
-                # with `skip_trailing_patterns` unset it is the only list on
-                # the payload, so the sole-collection rule would count the
-                # signature's columns — 9, 8 and 11 for the shipped formats.
-                build_envelope(data=tabular_format_detail(fmt), returned_count=1),
-                output,
-                cli_actor="import_formats_show",
-            )
+        render_or_json(
+            # One format is one row. Stated rather than inferred: the
+            # payload's `header_signature` is a list of column names, and
+            # with `skip_trailing_patterns` unset it is the only list on
+            # the payload, so the sole-collection rule would count the
+            # signature's columns — 9, 8 and 11 for the shipped formats.
+            build_envelope(data=tabular_format_detail(fmt), returned_count=1),
+            output,
+            cli_actor="import_formats_show",
+        )
+        if output == OutputFormat.JSON:
             return
 
         pairs = [
@@ -4829,19 +4825,19 @@ def formats_show(
         if pdf_fmt.last_used_at is not None
         else None
     )
-    if output == OutputFormat.JSON:
-        from moneybin.adapters.imports_adapters import pdf_format_detail
-        from moneybin.cli.output import render_or_json
-        from moneybin.protocol.envelope import build_envelope
+    from moneybin.adapters.imports_adapters import pdf_format_detail
+    from moneybin.cli.output import render_or_json
+    from moneybin.protocol.envelope import build_envelope
 
-        render_or_json(
-            # One format is one row, stated for the same reason as the tabular
-            # branch above: this payload carries no list today, so the rule
-            # happens to agree, and a field added later must not change it.
-            build_envelope(data=pdf_format_detail(pdf_fmt), returned_count=1),
-            output,
-            cli_actor="import_formats_show",
-        )
+    render_or_json(
+        # One format is one row, stated for the same reason as the tabular
+        # branch above: this payload carries no list today, so the rule
+        # happens to agree, and a field added later must not change it.
+        build_envelope(data=pdf_format_detail(pdf_fmt), returned_count=1),
+        output,
+        cli_actor="import_formats_show",
+    )
+    if output == OutputFormat.JSON:
         return
 
     recipe = json.dumps(pdf_fmt.extraction_recipe, indent=2)
@@ -4988,31 +4984,27 @@ def import_status(
         logger.error(format_cli_failure(f"Could not open database: {e}"))
         raise typer.Exit(1) from e
 
-    if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data=ImportRawSummaryPayload(
-                    database=str(db_path),
-                    tables=[
-                        ImportRawTableRow(
-                            schema=row.schema,
-                            table=row.table,
-                            rows=row.rows,
-                            date_min=None
-                            if row.date_min is None
-                            else str(row.date_min),
-                            date_max=None
-                            if row.date_max is None
-                            else str(row.date_max),
-                        )
-                        for row in rows
-                    ],
-                    exists=True,
-                ),
+    render_or_json(
+        build_envelope(
+            data=ImportRawSummaryPayload(
+                database=str(db_path),
+                tables=[
+                    ImportRawTableRow(
+                        schema=row.schema,
+                        table=row.table,
+                        rows=row.rows,
+                        date_min=None if row.date_min is None else str(row.date_min),
+                        date_max=None if row.date_max is None else str(row.date_max),
+                    )
+                    for row in rows
+                ],
+                exists=True,
             ),
-            output,
-            cli_actor="import_status",
-        )
+        ),
+        output,
+        cli_actor="import_status",
+    )
+    if output == OutputFormat.JSON:
         return
 
     policy = get_terminal_policy(no_pager=no_pager)

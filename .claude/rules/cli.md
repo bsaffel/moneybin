@@ -47,6 +47,10 @@ def command_function(
     render_or_json(build_envelope(data=result), output, cli_actor="command_name")
 ```
 
+`render_or_json` writes the privacy-log event for text and JSON alike. A read
+that renders its own text calls it first, outside any `if output == JSON`
+guard, then returns when `output` is JSON.
+
 ## Error Handling
 
 `handle_cli_errors` is the single error boundary. It runs every exception

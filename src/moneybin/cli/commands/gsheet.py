@@ -564,12 +564,12 @@ def gsheet_list(
         with _build_connection_service() as service:
             connections = service.list_connections()
 
+    render_or_json(
+        _connections_envelope(connections),
+        output,
+        cli_actor="gsheet_list",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            _connections_envelope(connections),
-            output,
-            cli_actor="gsheet_list",
-        )
         return
 
     if not connections:
@@ -636,12 +636,12 @@ def gsheet_status(
                     )
                 connections = [conn]
 
+    render_or_json(
+        _connections_envelope(connections),
+        output,
+        cli_actor="gsheet_status",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            _connections_envelope(connections),
-            output,
-            cli_actor="gsheet_status",
-        )
         return
 
     if not connections:

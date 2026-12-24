@@ -799,19 +799,19 @@ def mcp_list_tools(
 
     sorted_tools = sorted(tools, key=lambda t: t.name)
 
+    tools_payload = [
+        {
+            "name": tool.name,
+            "description": getattr(tool, "description", "") or "",
+        }
+        for tool in sorted_tools
+    ]
+    render_or_json(
+        build_envelope(data=tools_payload, sensitivity="low"),
+        output,
+        cli_actor="mcp_list_tools",
+    )
     if output == OutputFormat.JSON:
-        tools_payload = [
-            {
-                "name": tool.name,
-                "description": getattr(tool, "description", "") or "",
-            }
-            for tool in sorted_tools
-        ]
-        render_or_json(
-            build_envelope(data=tools_payload, sensitivity="low"),
-            output,
-            cli_actor="mcp_list_tools",
-        )
         return
 
     if not sorted_tools:
@@ -862,19 +862,19 @@ def mcp_list_prompts(
 
     sorted_prompts = sorted(prompts, key=lambda p: p.name)
 
+    prompts_payload = [
+        {
+            "name": prompt.name,
+            "description": getattr(prompt, "description", None) or "",
+        }
+        for prompt in sorted_prompts
+    ]
+    render_or_json(
+        build_envelope(data=prompts_payload, sensitivity="low"),
+        output,
+        cli_actor="mcp_list_prompts",
+    )
     if output == OutputFormat.JSON:
-        prompts_payload = [
-            {
-                "name": prompt.name,
-                "description": getattr(prompt, "description", None) or "",
-            }
-            for prompt in sorted_prompts
-        ]
-        render_or_json(
-            build_envelope(data=prompts_payload, sensitivity="low"),
-            output,
-            cli_actor="mcp_list_prompts",
-        )
         return
 
     if not sorted_prompts:

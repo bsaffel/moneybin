@@ -65,16 +65,16 @@ def review(
             result = AutoRuleService(db).review(limit=limit)
 
     proposals = result.proposals
+    envelope = auto_review_envelope(
+        result,
+        # An agent reading a CLI envelope can only run commands.
+        accept_action=(
+            "Use `moneybin transactions categorize auto accept` to accept "
+            "or reject proposals"
+        ),
+    )
+    render_or_json(envelope, output, cli_actor="categorize_auto_review")
     if output == OutputFormat.JSON:
-        envelope = auto_review_envelope(
-            result,
-            # An agent reading a CLI envelope can only run commands.
-            accept_action=(
-                "Use `moneybin transactions categorize auto accept` to accept "
-                "or reject proposals"
-            ),
-        )
-        render_or_json(envelope, output, cli_actor="categorize_auto_review")
         return
 
     policy = get_terminal_policy(no_pager=no_pager)
@@ -289,18 +289,18 @@ def stats(
         with get_database(read_only=True) as db:
             result = AutoRuleService(db).stats()
 
+    render_or_json(
+        build_envelope(
+            data=AutoStatsPayload(
+                active_auto_rules=result.active_auto_rules,
+                pending_proposals=result.pending_proposals,
+                transactions_categorized=result.transactions_categorized,
+            )
+        ),
+        output,
+        cli_actor="categorize_auto_stats",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data=AutoStatsPayload(
-                    active_auto_rules=result.active_auto_rules,
-                    pending_proposals=result.pending_proposals,
-                    transactions_categorized=result.transactions_categorized,
-                )
-            ),
-            output,
-            cli_actor="categorize_auto_stats",
-        )
         return
 
     emit_human_result(
@@ -344,30 +344,30 @@ def rules(
             active_rules = svc.list_active_rules(limit=limit)
             total = svc.count_active_rules()
 
-    if output == OutputFormat.JSON:
-        # `total` was a sibling key of `rules`; the envelope already has a slot
-        # for "how many exist beyond this page", so it rides there instead.
-        render_or_json(
-            build_envelope(
-                data=AutoRulesPayload(
-                    rules=[
-                        AutoRuleRow(
-                            rule_id=cast(str, r["rule_id"]),
-                            merchant_pattern=cast(str | None, r["merchant_pattern"]),
-                            match_type=cast(str | None, r["match_type"]),
-                            category=cast(str | None, r["category"]),
-                            subcategory=cast(str | None, r["subcategory"]),
-                            priority=cast(int | None, r["priority"]),
-                        )
-                        for r in active_rules
-                    ]
-                ),
-                total_count=total,
-                returned_count=len(active_rules),
+    # `total` was a sibling key of `rules`; the envelope already has a slot
+    # for "how many exist beyond this page", so it rides there instead.
+    render_or_json(
+        build_envelope(
+            data=AutoRulesPayload(
+                rules=[
+                    AutoRuleRow(
+                        rule_id=cast(str, r["rule_id"]),
+                        merchant_pattern=cast(str | None, r["merchant_pattern"]),
+                        match_type=cast(str | None, r["match_type"]),
+                        category=cast(str | None, r["category"]),
+                        subcategory=cast(str | None, r["subcategory"]),
+                        priority=cast(int | None, r["priority"]),
+                    )
+                    for r in active_rules
+                ]
             ),
-            output,
-            cli_actor="categorize_auto_rules",
-        )
+            total_count=total,
+            returned_count=len(active_rules),
+        ),
+        output,
+        cli_actor="categorize_auto_rules",
+    )
+    if output == OutputFormat.JSON:
         return
 
     policy = get_terminal_policy(no_pager=no_pager)

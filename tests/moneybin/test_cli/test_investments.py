@@ -120,7 +120,9 @@ def _capture_page(captured: list[str]) -> _PageText:
 def _empty_warning_result(*_args: object, **_kwargs: object) -> SimpleNamespace:
     """Model a service read whose empty answer still needs a disclosure."""
     return SimpleNamespace(
-        rows=[], warnings=["investment_source_overlap: test disclosure"]
+        rows=[],
+        warnings=["investment_source_overlap: test disclosure"],
+        degraded_reason=None,
     )
 
 

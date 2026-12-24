@@ -1,5 +1,5 @@
 {
-  "sha256": "2118d0738cfed00ee15cf4cf9494705f521a4f31b3042cc591c63b2a02dfb905",
+  "sha256": "de869b38956edb7aa0bb4a67ef7af7cbb26c708c930118c00d7e715322f845be",
   "tool_count": 50,
   "tools": [
     {
@@ -2977,7 +2977,7 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "Return exact review counts or one normalized pending/history queue with deterministic cursor pagination. kind='rule_conflicts' holds categorization rules refused because an active rule already matches the same transactions under a different category; each row names the rule deciding today and the category the refused rule wanted. kind='source_categories' holds category terms imported files carry: pending terms have no mapping yet, history holds mapped and ignored terms; resolve either with taxonomy_set kind='source_category'. kind='account_names' holds accounts MoneyBin named itself; settle one with accounts_set account_name, new or unchanged.",
+        "description": "Return exact review counts or one normalized pending/history queue with deterministic cursor pagination. kind='matches' pending rows hold both transactions (account, date, amount, description; negative = expense). kind='rule_conflicts' holds categorization rules refused because an active rule already matches the same transactions under a different category; each row names the rule deciding today and the category the refused rule wanted. kind='source_categories' holds category terms imported files carry: pending terms have no mapping yet, history holds mapped and ignored terms; resolve either with taxonomy_set kind='source_category'. kind='account_names' holds accounts MoneyBin named itself; settle one with accounts_set account_name, new or unchanged.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -3028,12 +3028,12 @@
         "name": "reviews",
         "title": "Reviews"
       },
-      "description_bytes": 651,
+      "description_bytes": 760,
       "input_schema_bytes": 488,
       "name": "reviews",
       "other_bytes": 68,
       "output_schema_bytes": 0,
-      "total_bytes": 1343
+      "total_bytes": 1452
     },
     {
       "annotation_bytes": 90,
@@ -5797,5 +5797,5 @@
       "total_bytes": 642
     }
   ],
-  "total_bytes": 71437
+  "total_bytes": 71546
 }

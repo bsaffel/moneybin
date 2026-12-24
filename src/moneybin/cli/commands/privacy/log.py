@@ -33,8 +33,8 @@ def privacy_log(
     with handle_cli_errors():
         events = read_privacy_events(filters, max_rows=last)
     payload = PrivacyLogPayload(events=[PrivacyLogRow.from_event(e) for e in events])
+    render_or_json(build_envelope(data=payload), output, cli_actor="privacy_log")
     if output == OutputFormat.JSON:
-        render_or_json(build_envelope(data=payload), output, cli_actor="privacy_log")
         return
     limit = min(max(last, 0), MAX_LOG_ROWS)
     scope = f"actor={actor}" if actor is not None else "all actors"
