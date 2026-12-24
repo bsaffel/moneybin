@@ -104,6 +104,8 @@ Owned by SQLMesh. All views, all recomputed on each transform. Two naming patter
 | `prep.stg_plaid__transactions` | Normalize Plaid transactions; carry `merchant_name` and `plaid_category` |
 | `prep.stg_plaid__balances` | Normalize Plaid balance snapshots |
 | `prep.stg_manual__transactions` | Normalize manual entries |
+| `prep.int_accounts__survivors` | The surviving account for each account merged away |
+| `prep.int_balance_assertions__merged` | User-entered balances under the surviving account, one per account and date |
 | `prep.int_transactions__unioned` | `UNION ALL` of every source's transactions; one row per source row, shape-aligned |
 | `prep.int_transactions__matched` | Unioned rows annotated with accepted dedup match decisions from `app.match_decisions`; assigns a `transaction_id` shared by all rows in a match group |
 | `prep.int_transactions__merged` | One row per `transaction_id`, with per-field source-priority merge: highest-priority source wins per column, earliest `transaction_date` wins, `is_pending = OR(...)` across sources |

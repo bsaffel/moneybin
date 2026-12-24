@@ -331,6 +331,12 @@ def _install_balance_drift_sources(
     model_db.execute("""
         CREATE TABLE core.fct_investment_transactions (account_id VARCHAR)
     """)
+    model_db.execute("""
+        CREATE VIEW core.fct_balances AS
+        SELECT account_id, assertion_date AS balance_date, balance,
+               'assertion' AS source_type
+        FROM app.balance_assertions
+    """)
     model_db.execute(
         """
         INSERT INTO core.dim_accounts VALUES (?, ?, ?, ?)

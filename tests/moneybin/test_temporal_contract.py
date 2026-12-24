@@ -97,6 +97,7 @@ _PERSISTED_INSTANTS = {
 
 _DERIVED_INSTANTS = {
     "prep.int_plaid__opening_positions": "snapshot_extracted_at",
+    "prep.int_balance_assertions__merged": "created_at updated_at",
     "prep.int_transactions__matched": "source_extracted_at loaded_at",
     "prep.int_transactions__merged": "source_extracted_at loaded_at",
     "prep.int_transactions__unioned": "source_extracted_at loaded_at",

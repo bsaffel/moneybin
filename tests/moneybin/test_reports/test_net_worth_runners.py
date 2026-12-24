@@ -866,6 +866,10 @@ def test_balance_drift_resolved_filter_excludes_unrelated_held_scope(
     model_db.execute("""INSERT INTO app.balance_assertions
         (account_id, assertion_date, balance)
         VALUES ('selected', DATE '2026-09-20', 100.25)""")
+    model_db.execute("""CREATE OR REPLACE VIEW core.fct_balances AS
+        SELECT account_id, assertion_date AS balance_date, balance,
+               'assertion' AS source_type
+        FROM app.balance_assertions""")
     model_db.execute(CORE_FCT_INVESTMENT_TRANSACTIONS_DDL)
     _install_report(model_db, "balance_drift")
 
