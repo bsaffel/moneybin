@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
+
 import pytest
 
 from moneybin.database import Database
+from moneybin.synthetic.engine import GeneratorEngine
+from moneybin.tables import FCT_BALANCES_DAILY
 from tests.scenarios._runner import load_shipped_scenario, run_scenario
+from tests.scenarios._runner.loader import SetupSpec
 from tests.scenarios._tier1_backfill import tier1_backfill
 from tests.validation.assertions import (
     assert_date_continuity,
@@ -16,6 +22,51 @@ from tests.validation.result import AssertionResult
 # Per-category recall is too noisy to gate on at small support; skip
 # the assertion for categories with fewer than this many labeled rows.
 _MIN_SUPPORT_FOR_RECALL_CHECK = 5
+
+
+def _assert_daily_balances_close_the_ledger(
+    db: Database, setup: SetupSpec
+) -> AssertionResult:
+    """Every daily balance is the generated ledger's own close for that day.
+
+    The expected values come from the seed alone, so matching them on every
+    account and day also makes any two builds of one seed agree (MB-273). A card
+    with several transactions in a day states several running balances, and only
+    the last one is the close.
+    """
+    generated = GeneratorEngine(
+        setup.persona, seed=setup.seed, years=setup.years
+    ).generate()
+    moves: dict[str, dict[date, Decimal]] = {}
+    for txn in generated.transactions:
+        by_day = moves.setdefault(txn.account_name, {})
+        by_day[txn.date] = by_day.get(txn.date, Decimal(0)) + txn.amount
+
+    actual: dict[str, list[tuple[date, Decimal]]] = {}
+    for account_id, day, balance in db.execute(
+        f"""
+        SELECT account_id, balance_date, balance
+        FROM {FCT_BALANCES_DAILY.full_name}
+        ORDER BY account_id, balance_date
+        """  # noqa: S608  # TableRef constant
+    ).fetchall():
+        actual.setdefault(account_id, []).append((day, balance))
+
+    wrong: dict[str, int] = {}
+    for account in generated.accounts:
+        days = actual.get(account.account_id, [])
+        expected = account.opening_balance
+        misses = 0 if days else 1
+        for day, balance in days:
+            expected += moves[account.name].get(day, Decimal(0))
+            misses += balance != expected
+        if misses:
+            wrong[account.account_id] = misses
+    return AssertionResult(
+        name="daily_balances_close_the_ledger",
+        passed=not wrong,
+        details={"days_off_by_account": wrong},
+    )
 
 
 @pytest.mark.scenarios
@@ -45,6 +96,8 @@ def test_family_full_pipeline() -> None:
                 date_col="transaction_date",
                 account_col="account_id",
             ),
+            # Tier 4: balances against the generator's own ledger.
+            _assert_daily_balances_close_the_ledger(db, scenario.setup),
         ]
 
     result = run_scenario(scenario, extra_assertions=extra)
