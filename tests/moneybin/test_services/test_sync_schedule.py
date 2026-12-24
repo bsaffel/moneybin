@@ -1,10 +1,12 @@
 """Owned scheduling state and durable, coalesced attempt claims."""
 
 import json
-from datetime import UTC, datetime, timedelta
+import time
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 from unittest.mock import Mock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -119,6 +121,134 @@ def test_schedule_show_refuses_unreadable_os_time_zone(
         service.show()
 
     assert raised.value.code == "sync_schedule_error"
+
+
+def test_local_now_keeps_computer_zone_when_terminal_tz_differs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from moneybin.services.sync_schedule import (
+        _local_now,  # pyright: ignore[reportPrivateUsage]  # local-time boundary
+    )
+
+    monkeypatch.delenv("TZ", raising=False)
+    expected = _local_now()
+    monkeypatch.setenv("TZ", "Pacific/Kiritimati")
+    time.tzset()
+    try:
+        actual = _local_now()
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert actual.utcoffset() == expected.utcoffset()
+    assert actual - expected < timedelta(minutes=1)
+
+
+@pytest.mark.parametrize(
+    ("target", "name"),
+    [
+        ("usr/share/zoneinfo/America/New_York", "America/New_York"),
+        ("usr/share/zoneinfo.default/Etc/UTC", "Etc/UTC"),
+        ("etc/copied-localtime", None),
+    ],
+)
+def test_zone_name_comes_from_the_linked_zone_file(
+    tmp_path: Path, target: str, name: str | None
+) -> None:
+    from moneybin.services.sync_schedule import (
+        _zone_name,  # pyright: ignore[reportPrivateUsage]  # OS layout boundary
+    )
+
+    zone_file = tmp_path / target
+    zone_file.parent.mkdir(parents=True)
+    zone_file.touch()
+    link = tmp_path / "localtime"
+    link.symlink_to(zone_file)
+    assert _zone_name(link) == name
+
+
+@pytest.mark.parametrize(
+    ("terminal", "ignored"),
+    [
+        (None, False),
+        ("America/New_York", False),
+        (":US/Eastern", False),
+        ("America/Panama", True),  # same offset in winter only
+        ("Asia/Tokyo", True),
+        ("not a zone", True),
+        ("", True),
+    ],
+)
+def test_show_names_zone_in_full_and_flags_a_different_terminal_tz(
+    schedule: ScheduleFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    terminal: str | None,
+    ignored: bool,
+) -> None:
+    service, _, clock = schedule
+    clock.return_value = datetime(2026, 1, 5, 8, tzinfo=ZoneInfo("America/New_York"))
+    if terminal is None:
+        monkeypatch.delenv("TZ", raising=False)
+    else:
+        monkeypatch.setenv("TZ", terminal)
+    for result in (service.show(), service.set("09:00")):
+        assert result.timezone == "America/New_York"
+        assert result.terminal_zone_ignored is ignored
+
+
+def test_unnamed_zone_is_shown_as_an_offset(schedule: ScheduleFixture) -> None:
+    service, _, clock = schedule
+    clock.return_value = datetime(2026, 1, 5, 8, tzinfo=timezone(timedelta(hours=-5)))
+    assert service.show().timezone == "UTC-05:00"
+
+
+@pytest.mark.parametrize(
+    ("child_status", "exit_status", "outcome"),
+    [(0, 0, "completed"), (3, 3, "failed"), (-15, 143, "interrupted-or-unknown")],
+)
+@pytest.mark.parametrize("failure", ["write", "read"])
+def test_unsaved_receipt_keeps_the_sync_outcome(
+    schedule: ScheduleFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+    child_status: int,
+    exit_status: int,
+    outcome: str,
+) -> None:
+    from moneybin.metrics.registry import SYNC_SCHEDULE_ATTEMPTS_TOTAL
+
+    def count(label: str) -> float:
+        return SYNC_SCHEDULE_ATTEMPTS_TOTAL.labels(
+            mechanism="launchd", outcome=label
+        )._value.get()  # pyright: ignore[reportPrivateUsage]  # prometheus has no reader
+
+    service, _, clock = schedule
+    service.set("09:00")
+    clock.return_value += timedelta(hours=2)
+    claimed: list[bytes] = []
+
+    def finish() -> int:
+        claimed.append(service.state_path.read_bytes())
+        if failure == "write":
+            monkeypatch.setattr(
+                "moneybin.services.sync_schedule.os.replace",
+                Mock(side_effect=OSError("disk full")),
+            )
+        else:
+            service.state_path.write_text("damaged")
+        return child_status
+
+    monkeypatch.setattr(
+        "moneybin.services.sync_schedule.subprocess.Popen",
+        Mock(return_value=Mock(wait=finish)),
+    )
+    before, refused = count(outcome), count("refused")
+    assert service.run() == exit_status
+    assert count(outcome) == before + 1
+    assert count("refused") == refused
+    assert "receipt could not be saved" in caplog.text
+    service.state_path.write_bytes(claimed[0])
+    assert _latest(service).state == "interrupted-or-unknown"
 
 
 @pytest.fixture

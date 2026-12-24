@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Literal, Protocol
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
 
@@ -82,16 +82,51 @@ class ScheduleResult:
     nominal_next_run: str | None
     diagnostic_location: str
     latest_attempt: ScheduledAttempt | None = None
+    terminal_zone_ignored: bool = False
 
 
 def _local_now() -> datetime:
+    # launchd and systemd start the job on the computer's zone and never see a
+    # terminal's TZ, so honoring TZ here would show a time the job doesn't run at.
     # astimezone() without a zone returns today's fixed offset, losing DST rules.
+    path = Path("/etc/localtime")
     try:
-        with Path("/etc/localtime").open("rb") as zone_file:
-            zone = ZoneInfo.from_file(zone_file)
+        with path.open("rb") as zone_file:
+            zone = ZoneInfo.from_file(zone_file, key=_zone_name(path))
     except (OSError, ValueError):
         raise schedule_error("Could not read the OS local time zone.") from None
     return datetime.now(zone)
+
+
+def _zone_name(path: Path) -> str | None:
+    """Read the IANA name from the zoneinfo file the OS links to, if it links."""
+    # macOS resolves into directories such as zoneinfo.default.
+    match = re.search(r"/zoneinfo[^/]*/(.+)$", str(path.resolve()))
+    return match[1] if match else None
+
+
+def _zone_label(now: datetime) -> str:
+    """Name the zone in full; abbreviations such as CST mean several zones."""
+    if isinstance(now.tzinfo, ZoneInfo) and now.tzinfo.key:
+        return now.tzinfo.key
+    return f"UTC{now:%:z}"
+
+
+def _terminal_zone_ignored(now: datetime) -> bool:
+    """Whether a TZ setting names different clock rules than the computer's."""
+    name = os.environ.get("TZ")
+    if name is None:
+        return False
+    try:
+        terminal = ZoneInfo(name.removeprefix(":"))
+    except (OSError, ValueError, ZoneInfoNotFoundError):
+        return True
+    # Midwinter and midsummer together tell apart zones that match for half a year.
+    return any(
+        moment.astimezone(terminal).utcoffset()
+        != moment.astimezone(now.tzinfo).utcoffset()
+        for moment in (now, *(datetime(now.year, m, 1, tzinfo=UTC) for m in (1, 7)))
+    )
 
 
 def _occurrence(day: date, daily_time: str, now: datetime) -> datetime | None:
@@ -220,9 +255,10 @@ class SyncScheduleService:
                 "absent",
                 self.adapter.mechanism,
                 None,
-                now.tzname() or "local",
+                _zone_label(now),
                 None,
                 str(diagnostic),
+                terminal_zone_ignored=_terminal_zone_ignored(now),
             )
         job = state.definition
         status = self.adapter.inspect(job)
@@ -253,10 +289,11 @@ class SyncScheduleService:
             outcome,
             job.mechanism,
             job.time,
-            now.tzname() or "local",
+            _zone_label(now),
             candidate.isoformat(),
             str(diagnostic),
             attempt,
+            _terminal_zone_ignored(now),
         )
 
     def show(self) -> ScheduleResult:
@@ -491,20 +528,28 @@ class SyncScheduleService:
                     )
                     self._attempt("failed")
                     return 1
-            try:
-                status_code = child.wait()
-            except KeyboardInterrupt:
-                child.terminate()
-                child.wait()
-                status_code = 130
-            outcome = (
-                "completed"
-                if status_code == 0
-                else "interrupted-or-unknown"
-                if status_code < 0 or status_code == 130
-                else "failed"
+        except (OSError, ValueError, UserError):
+            self._attempt("refused")
+            logger.warning(
+                "Scheduled sync refused; inspect schedule metadata and native state"
             )
-            exit_status = 128 - status_code if status_code < 0 else status_code
+            return 1
+        try:
+            status_code = child.wait()
+        except KeyboardInterrupt:
+            child.terminate()
+            child.wait()
+            status_code = 130
+        outcome = (
+            "completed"
+            if status_code == 0
+            else "interrupted-or-unknown"
+            if status_code < 0 or status_code == 130
+            else "failed"
+        )
+        exit_status = 128 - status_code if status_code < 0 else status_code
+        # The sync already ran, so a receipt failure must not change its outcome.
+        try:
             receipt = attempt.model_copy(
                 update={
                     "state": outcome,
@@ -521,15 +566,14 @@ class SyncScheduleService:
                 current = self._read()
                 if current is not None and current.definition.revision == job.revision:
                     self._write(current.model_copy(update={"latest_attempt": receipt}))
-            self._attempt(outcome)
-            logger.info(f"Scheduled sync attempt {outcome}; exit status {exit_status}")
-            return exit_status
         except (OSError, ValueError, UserError):
-            self._attempt("refused")
             logger.warning(
-                "Scheduled sync refused; inspect schedule metadata and native state"
+                "Scheduled sync receipt could not be saved; "
+                "'sync schedule show' will report this attempt as interrupted-or-unknown"
             )
-            return 1
+        self._attempt(outcome)
+        logger.info(f"Scheduled sync attempt {outcome}; exit status {exit_status}")
+        return exit_status
 
     def _operation(self, operation: str, outcome: str) -> None:
         from moneybin.metrics.registry import SYNC_SCHEDULE_OPERATIONS_TOTAL
