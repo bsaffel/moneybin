@@ -5210,7 +5210,7 @@ class TestImportConfirmCommand:
         # caller's read options, and --sheet/--format are arbitrary user text
         # the log allowlist does not admit.
         recovery = next(
-            line for line in result.output.splitlines() if "--account-binding" in line
+            line for line in result.stderr.splitlines() if "--account-binding" in line
         )
         assert "--bridge-response" in recovery
         assert response_file.name in recovery

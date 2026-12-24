@@ -1229,8 +1229,6 @@
       "db unlock",
       "db key show",
       "db key rotate",
-      "db key export",
-      "db key import",
       "db key verify"
     ],
     "service_methods": [

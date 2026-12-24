@@ -1899,8 +1899,8 @@ class TestDeclaredDateFormatConfirmConverges:
             )
 
         assert result.exit_code == 1, result.output
-        match = re.search(r"`(moneybin import preview[^`]*)`", result.output)
-        assert match, result.output
+        match = re.search(r"`(moneybin import preview[^`]*)`", result.stderr)
+        assert match, result.stderr
         # The command carries the caller's read options, so it must not have
         # reached the log pipeline on its way to the terminal.
         assert "moneybin import preview" not in caplog.text, caplog.text

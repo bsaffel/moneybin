@@ -45,7 +45,7 @@ Counted from the map on 2026-10-30, it contains:
 - 51 non-exempt capability rows covering all 50 standard MCP tools. `reports`
   serves two capabilities — the catalog read and report execution — under one
   tool identity.
-- 208 implemented Typer paths, including hidden compatibility aliases and the
+- 207 implemented Typer paths, including hidden compatibility aliases and the
   revision-bound native schedule callback, with
   exact equality against the live command tree after explicit unimplemented
   stubs are removed.
