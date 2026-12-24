@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import logging
 import textwrap
-import time
 from pathlib import Path
 
 from fastmcp import FastMCP
@@ -56,16 +55,6 @@ mcp.add_middleware(ValidationErrorMiddleware(server=mcp))
 
 _tools_registered = False
 
-# Longest a starting server waits for another server's schema heal on the same
-# profile. Must stay under the MCP host's initialize timeout: the MCP TypeScript
-# SDK's default request timeout, which Claude Desktop uses, is 60 s. Deliberately
-# not a setting, for the reason the 10 s write-lock ceiling isn't one
-# (database-writer-coordination.md): the bound comes from the host's protocol
-# timeout rather than from anything a user tunes, so a host shipping a shorter
-# one is a change to this line, not a knob to turn.
-_PEER_HEAL_WAIT_SECONDS = 45.0
-_PEER_HEAL_POLL_SECONDS = 0.5
-
 
 def get_db_path() -> Path:
     """Get the path to the DuckDB database file."""
@@ -105,119 +94,20 @@ def init_db() -> None:
     register_core_tools()
 
 
-def _peer_heal_running(db_path: Path) -> bool:
-    """Whether another process holds the write lock for a schema heal."""
-    from moneybin.db_lock import live_writer
-
-    writer = live_writer(db_path)
-    return writer is not None and writer["operation_type"] == "transform_apply"
-
-
-def _wait_out_peer_heal(db_path: Path, deadline: float) -> bool:
-    """Poll until no peer heal holds the lock; False if ``deadline`` passes first."""
-    waiting = False
-    while _peer_heal_running(db_path):
-        if not waiting:
-            logger.info(
-                "Another MoneyBin process is updating this profile's database "
-                "schema; waiting for it to finish."
-            )
-            waiting = True
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(_PEER_HEAL_POLL_SECONDS)
-    return True
-
-
 def check_schema_at_boot() -> None:
-    """Verify core.* materialized tables aren't stale vs. EXPECTED_CORE_COLUMNS.
+    """Open the database once, so any upgrade work runs before the first tool call.
 
-    Drift detected on a read-only check triggers one synchronous
-    ``TransformService.apply()`` self-heal attempt before raising. The MCP
-    refresh_run tool is the intended recovery path but lives inside this
-    server, so users hitting drift on reconnect would otherwise be stuck
-    behind a chicken-and-egg: the server can't boot to expose the fix.
-    Re-verifies with a fresh read-only connection after the heal; raises
-    SchemaDriftError only if drift persists.
-
-    MCP hosts routinely start several servers on one profile at once, and a
-    heal holds the database read-write, which blocks the others' reads too.
-    A server that finds another one healing waits for it (up to
-    ``_PEER_HEAL_WAIT_SECONDS``) and re-checks instead of failing at the
-    default lock wait — the peer's heal usually leaves nothing to fix. Any
-    other lock holder still fails at the default wait.
+    Opening applies migrations and rebuilds outdated models. Left to the first
+    tool call, a rebuild would outlast that call's timeout.
     """
-    from moneybin.database import DatabaseLockError
-
-    db_path = get_db_path()
-    deadline = time.monotonic() + _PEER_HEAL_WAIT_SECONDS
-    while True:
-        if not _wait_out_peer_heal(db_path, deadline):
-            raise DatabaseLockError(
-                "Another MoneyBin process was still updating the database "
-                f"schema after {_PEER_HEAL_WAIT_SECONDS:.0f}s. Retry once it "
-                "finishes; run 'moneybin db ps' for details."
-            )
-        try:
-            _check_and_heal_schema()
-            return
-        except DatabaseLockError:
-            # A heal that started after the wait above blocked this open; loop
-            # back to wait it out. Any other holder fails fast.
-            if not _peer_heal_running(db_path):
-                raise
-
-
-def _check_and_heal_schema() -> None:
-    """One drift check, plus a self-heal and re-verify when drift is found."""
-    from moneybin.database import (
-        DatabaseNotInitializedError,
-        SchemaDriftError,
-        check_core_schema_drift,
-        get_database,
-    )
+    from moneybin.database import DatabaseNotInitializedError, get_database
 
     try:
-        with get_database(read_only=True) as db:
-            drift = check_core_schema_drift(db)
+        with get_database(read_only=True):
+            pass
     except DatabaseNotInitializedError:
-        # No DB yet means no drift to check. moneybin mcp serve already
-        # surfaces a clean error for this case via classify_user_error.
+        # No database yet; tools report it with setup advice.
         return
-    if not drift:
-        return
-
-    from moneybin.orchestration.refresh import refresh
-
-    logger.info(
-        f"Stale snapshots detected for {sorted(drift)}; running transform apply "
-        "to self-heal. This can take a minute after an upgrade."
-    )
-    # Plain apply (no restate_models): a regular SQLMesh plan picks up
-    # model-fingerprint changes, which is exactly the production drift
-    # trigger (code extends a core model; existing snapshot lacks the new
-    # columns). SQLMesh's restatement mode explicitly ignores local file
-    # changes (see sqlmesh.core.context.Context.plan_builder
-    # `always_include_local_changes` docstring), so it would no-op against
-    # the very drift we need to fix.
-    with get_database(read_only=False, operation_type="transform_apply") as db:
-        result = refresh(db, steps=["transform"], actor="mcp:schema_self_heal")
-    if not result.applied:
-        failure = result.error or next(
-            (f"{stage.step}: {stage.error}" for stage in result.stages if stage.error),
-            "transform did not run",
-        )
-        raise SchemaDriftError(f"Auto-heal failed: {failure}")
-    logger.info("Schema self-heal completed")
-
-    with get_database(read_only=True) as db:
-        post_heal_drift = check_core_schema_drift(db)
-    if post_heal_drift:
-        tables = ", ".join(sorted(post_heal_drift))
-        logger.error(f"Schema drift persists after auto-heal: {tables}")
-        raise SchemaDriftError(
-            f"Stale materialized snapshots persist after auto-heal: {tables}"
-        )
 
 
 def purge_expired_import_previews_at_boot() -> int:

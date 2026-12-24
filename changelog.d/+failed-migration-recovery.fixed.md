@@ -1,0 +1,1 @@
+A database update that fails partway now names the failed file and the command that retries it. `moneybin db migrate status` works on such a profile and lists the failure, and `moneybin db migrate apply` tries it again; before, both stopped with the same error as every other command.

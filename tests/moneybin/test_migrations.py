@@ -509,7 +509,7 @@ class TestMigrationRunnerStuck:
         result = runner.apply_all()
         assert result.failed is True
         assert result.applied_count == 0
-        assert result.failed_migration is None
+        assert result.failed_migration == "V001__stuck.sql"
         assert result.error_message is not None
         assert "stuck" in result.error_message.lower()
 

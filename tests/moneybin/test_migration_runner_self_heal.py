@@ -245,6 +245,27 @@ class TestCheckStuckBranching:
         with pytest.raises(MigrationError, match="no longer exists on disk"):
             runner.check_stuck()
 
+    def test_retry_keeps_a_failure_whose_file_is_gone(
+        self, db: Database, tmp_path: Path
+    ) -> None:
+        """Clearing it would hide an unfinished upgrade that nothing retries."""
+        (tmp_path / "V001__retry.sql").write_text("SELECT 1;")
+        _insert_failure_row(
+            db, version=1, filename="V001__retry.sql", content_hash="deadbeefdeadbeef"
+        )
+        _insert_failure_row(
+            db, version=2, filename="V002__gone.sql", content_hash="deadbeefdeadbeef"
+        )
+
+        runner = MigrationRunner(db, migrations_dir=tmp_path)
+        runner.clear_failures()
+
+        assert db.execute(
+            "SELECT version FROM app.schema_migrations WHERE NOT success"
+        ).fetchall() == [(2,)]
+        with pytest.raises(MigrationError, match="no longer exists on disk"):
+            runner.check_stuck()
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

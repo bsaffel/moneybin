@@ -52,6 +52,14 @@ def _pager_policy(*, no_pager: bool = False) -> TerminalPolicy:
     )
 
 
+def _get_database_mock(*, migrations_applied: int = 0) -> MagicMock:
+    """A ``get_database`` whose open applied ``migrations_applied`` migrations."""
+    get_db = MagicMock()
+    db = get_db.return_value.__enter__.return_value
+    db.migrations_applied = migrations_applied
+    return get_db
+
+
 def _compact(text: str) -> str:
     """Join renderer wrapping so assertions check content rather than width."""
     return text.replace("\n", "")
@@ -236,6 +244,7 @@ class TestMigrateApply:
             True,
         )
         mock_db = mock_get_db.return_value.__enter__.return_value
+        mock_db.migrations_applied = 0
         mock_db.repair_sqlmesh_state.return_value = True
 
         result = runner.invoke(app, ["apply"])
@@ -262,6 +271,7 @@ class TestMigrateApply:
             True,
         )
         mock_db = mock_get_db.return_value.__enter__.return_value
+        mock_db.migrations_applied = 0
         mock_db.repair_sqlmesh_state.return_value = False
 
         result = runner.invoke(app, ["apply"])
@@ -291,6 +301,7 @@ class TestMigrateApply:
             False,
         )
         mock_db = mock_get_db.return_value.__enter__.return_value
+        mock_db.migrations_applied = 0
 
         with caplog.at_level(logging.WARNING, logger="moneybin.cli.commands.migrate"):
             result = runner.invoke(app, ["apply"])
@@ -317,6 +328,7 @@ class TestMigrateApply:
             "SQLMesh state (v100) behind — run migrate."
         )
         mock_db = mock_get_db.return_value.__enter__.return_value
+        mock_db.migrations_applied = 0
 
         with caplog.at_level(logging.WARNING, logger="moneybin.cli.commands.migrate"):
             result = runner.invoke(app, ["apply", "--dry-run"])
@@ -444,7 +456,7 @@ def test_status_pages_complete_migration_state_and_no_pager_prints_it(
     """Status is a finite read; quiet retains the requested state and drift."""
     from moneybin.migrations import AppliedMigration, DriftWarning
 
-    mock_db = MagicMock()
+    mock_db = MagicMock(migrations_applied=0)
     mock_runner = MagicMock()
     mock_runner.applied_details.return_value = [
         AppliedMigration(
@@ -471,7 +483,9 @@ def test_status_pages_complete_migration_state_and_no_pager_prints_it(
         pages.append(text)
         return True
 
-    monkeypatch.setattr("moneybin.cli.commands.migrate.get_database", MagicMock())
+    monkeypatch.setattr(
+        "moneybin.cli.commands.migrate.get_database", _get_database_mock()
+    )
     monkeypatch.setattr("moneybin.cli.commands.migrate.MigrationRunner", fake_runner)
     monkeypatch.setattr(
         "moneybin.cli.commands.migrate.get_current_versions",
@@ -520,7 +534,9 @@ def test_apply_dry_run_is_an_unpaged_preview(
         pages.append(text)
         return True
 
-    monkeypatch.setattr("moneybin.cli.commands.migrate.get_database", MagicMock())
+    monkeypatch.setattr(
+        "moneybin.cli.commands.migrate.get_database", _get_database_mock()
+    )
     monkeypatch.setattr("moneybin.cli.commands.migrate.MigrationRunner", fake_runner)
     monkeypatch.setattr(
         "moneybin.cli.commands.migrate.get_terminal_policy", _pager_policy
@@ -548,7 +564,9 @@ def test_interrupted_dry_run_does_not_claim_unknown_writes(
     def fake_runner(_db: object) -> MagicMock:
         return mock_runner
 
-    monkeypatch.setattr("moneybin.cli.commands.migrate.get_database", MagicMock())
+    monkeypatch.setattr(
+        "moneybin.cli.commands.migrate.get_database", _get_database_mock()
+    )
     monkeypatch.setattr("moneybin.cli.commands.migrate.MigrationRunner", fake_runner)
     monkeypatch.setattr(
         "moneybin.cli.commands.migrate.get_terminal_policy", _pager_policy
@@ -571,7 +589,7 @@ def test_apply_repair_failure_keeps_known_applied_migrations_in_receipt(
     mock_runner = MagicMock()
     mock_runner.apply_all.return_value = MigrationResult(applied_count=2)
     mock_runner.check_drift.return_value = []
-    mock_db = MagicMock()
+    mock_db = MagicMock(migrations_applied=0)
     mock_db.repair_sqlmesh_state.return_value = False
     get_db = MagicMock()
     get_db.return_value.__enter__.return_value = mock_db
@@ -625,7 +643,9 @@ def test_apply_failure_retains_known_applied_migration_count(
     def fake_runner(_db: object) -> MagicMock:
         return mock_runner
 
-    monkeypatch.setattr("moneybin.cli.commands.migrate.get_database", MagicMock())
+    monkeypatch.setattr(
+        "moneybin.cli.commands.migrate.get_database", _get_database_mock()
+    )
     monkeypatch.setattr("moneybin.cli.commands.migrate.MigrationRunner", fake_runner)
     monkeypatch.setattr(
         "moneybin.cli.commands.migrate.get_terminal_policy", _pager_policy
@@ -650,7 +670,7 @@ def test_post_apply_classified_error_preserves_known_saved_scope(
     mock_runner = MagicMock()
     mock_runner.apply_all.return_value = MigrationResult(applied_count=2)
     mock_runner.check_drift.return_value = []
-    mock_db = MagicMock()
+    mock_db = MagicMock(migrations_applied=0)
     get_db = MagicMock()
     get_db.return_value.__enter__.return_value = mock_db
 
@@ -718,7 +738,9 @@ def test_post_failure_diagnostic_keeps_direct_migration_failure(
         pages.append(text)
         return True
 
-    monkeypatch.setattr("moneybin.cli.commands.migrate.get_database", MagicMock())
+    monkeypatch.setattr(
+        "moneybin.cli.commands.migrate.get_database", _get_database_mock()
+    )
     monkeypatch.setattr("moneybin.cli.commands.migrate.MigrationRunner", fake_runner)
     monkeypatch.setattr(
         "moneybin.cli.commands.migrate.get_terminal_policy", _pager_policy
@@ -749,7 +771,9 @@ def test_post_apply_interrupt_preserves_known_count_and_unknown_remainder(
     def fake_runner(_db: object) -> MagicMock:
         return mock_runner
 
-    monkeypatch.setattr("moneybin.cli.commands.migrate.get_database", MagicMock())
+    monkeypatch.setattr(
+        "moneybin.cli.commands.migrate.get_database", _get_database_mock()
+    )
     monkeypatch.setattr("moneybin.cli.commands.migrate.MigrationRunner", fake_runner)
     monkeypatch.setattr(
         "moneybin.cli.commands.migrate.get_terminal_policy", _pager_policy
@@ -811,3 +835,27 @@ def test_status_formats_applied_instant_with_saved_reporting_timezone(
                 result.stdout
             )
             repo_cls.assert_called_once_with(get_db.return_value.__enter__.return_value)
+
+
+def test_apply_receipt_counts_migrations_the_open_applied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Opening the database runs pending migrations before the command does."""
+    mock_runner = MagicMock()
+    mock_runner.apply_all.return_value = MagicMock(
+        failed=False, applied_count=0, applied_filenames=[]
+    )
+    mock_runner.check_drift.return_value = []
+    monkeypatch.setattr(
+        "moneybin.cli.commands.migrate.get_database",
+        _get_database_mock(migrations_applied=1),
+    )
+    monkeypatch.setattr(
+        "moneybin.cli.commands.migrate.MigrationRunner",
+        MagicMock(return_value=mock_runner),
+    )
+
+    result = runner.invoke(app, ["apply"])
+
+    assert result.exit_code == 0, result.output
+    assert "1 migration(s) applied" in _compact(result.stdout)

@@ -179,14 +179,14 @@ def test_full_transform_entries_preserve_prerequisite_failure_owner(
         )
         assert data.get("error") is None
     elif entry == "mcp":
-        from moneybin.mcp.server import check_schema_at_boot
+        from moneybin.orchestration.model_rebuild import rebuild_outdated_models
 
         def drift(_db: Database) -> set[str]:
             return {"core.dim_accounts"}
 
         monkeypatch.setattr("moneybin.database.check_core_schema_drift", drift)
         with pytest.raises(SchemaDriftError, match="investment_match"):
-            check_schema_at_boot()
+            rebuild_outdated_models()
     else:
         with pytest.raises(RuntimeError, match="investment_match"):
             ImportService(db).run_transforms()
