@@ -170,7 +170,7 @@ Excludes transactions in archived accounts.
 | Column | Type | Comment |
 |---|---|---|
 | `account_id` | `VARCHAR` | Owning account (joinable to core.dim_accounts) |
-| `account_name` | `VARCHAR` | Account display name (resolved from app.account_settings if overridden) |
+| `account_name` | `VARCHAR` | The account's one name, from core.dim_accounts |
 | `category` | `VARCHAR` | Spending category text from core.fct_transactions; NULL for uncategorized |
 | `year_month` | `VARCHAR` | Calendar month formatted as `YYYY-MM` |
 | `txn_count` | `INTEGER` | Number of non-transfer transactions in this cell |

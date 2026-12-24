@@ -3,7 +3,6 @@
    Joined by core.dim_accounts to surface as the canonical resolved view. */
 CREATE TABLE IF NOT EXISTS app.account_settings (
     account_id           VARCHAR NOT NULL PRIMARY KEY,            -- Foreign key to core.dim_accounts.account_id
-    display_name         VARCHAR,                                  -- User-supplied label override; NULL falls back to derived default
     official_name        VARCHAR,                                  -- Institution's formal account name (mirrors Plaid official_name); free text
     last_four            VARCHAR,                                  -- Last 4 digits of account number (mirrors Plaid mask); validated ^[0-9]{4}$ at service boundary
     account_subtype      VARCHAR,                                  -- Plaid-style subtype (checking, savings, credit card, mortgage, ...); open vocabulary
