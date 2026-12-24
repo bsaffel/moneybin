@@ -223,7 +223,6 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "archived_at": DataClass.TXN_DATE,
         "credit_limit": DataClass.BALANCE,
         "currency_code": DataClass.CURRENCY,
-        "display_name": DataClass.USER_NOTE,
         "holder_category": DataClass.TXN_TYPE,
         "default_cost_basis_method": DataClass.TXN_TYPE,
         "include_in_net_worth": DataClass.TXN_TYPE,
