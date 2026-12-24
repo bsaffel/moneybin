@@ -1,11 +1,15 @@
 """Tests for the top-level `moneybin review` command and deprecated `transactions review` alias."""
 
+import dataclasses
 import json
+import re
 from unittest.mock import MagicMock, patch
 
+import pytest
 from typer.testing import CliRunner
 
 from moneybin.cli.main import app
+from moneybin.services.review_service import ReviewStatus
 
 runner = CliRunner()
 
@@ -37,7 +41,7 @@ def test_review_status_flag(
 def test_review_json_output(
     mock_get_settings: MagicMock, mock_get_db: MagicMock
 ) -> None:
-    """`moneybin review --status --output json` emits a five-way envelope."""
+    """`moneybin review --status --output json` counts every queue."""
     mock_db = MagicMock()
     mock_get_db.return_value.__enter__.return_value = mock_db
     mock_get_settings.return_value = MagicMock()
@@ -47,19 +51,9 @@ def test_review_json_output(
     assert result.exit_code == 0
     envelope = json.loads(result.stdout)
     payload = envelope["data"]
-    assert "matches_pending" in payload
-    assert "categorize_pending" in payload
-    assert "account_links_pending" in payload
-    assert "merchant_links_pending" in payload
-    assert "security_links_pending" in payload
-    assert "total" in payload
-    assert payload["total"] == (
-        payload["matches_pending"]
-        + payload["categorize_pending"]
-        + payload["account_links_pending"]
-        + payload["merchant_links_pending"]
-        + payload["security_links_pending"]
-    )
+    total = payload.pop("total")
+    assert set(payload) == {field.name for field in dataclasses.fields(ReviewStatus)}
+    assert total == sum(payload.values())
 
 
 def test_review_help_includes_standard_flags() -> None:
@@ -190,3 +184,62 @@ def test_review_type_security_links_status_json(
     # Per-type JSON must NOT include the other queue fields
     assert "matches_pending" not in payload
     assert "categorize_pending" not in payload
+
+
+_STATUS = ReviewStatus(
+    matches_pending=0,
+    categorize_pending=0,
+    account_links_pending=0,
+    merchant_links_pending=0,
+    security_links_pending=0,
+    investment_matches_pending=0,
+    account_names_pending=0,
+    auto_rules_pending=2,
+    rule_conflicts_pending=3,
+    source_categories_pending=4,
+)
+_SCRIPTED_QUEUES = [
+    ("auto-rules", "auto_rules_pending", 2, "categorize auto review"),
+    ("rule-conflicts", "rule_conflicts_pending", 3, "rules list-conflicts"),
+    ("source-categories", "source_categories_pending", 4, "mappings pending"),
+]
+
+
+@patch("moneybin.cli.commands.transactions.review.get_database")
+@patch("moneybin.services.review_service.ReviewService.status", return_value=_STATUS)
+def test_review_text_names_the_command_for_queues_it_cannot_walk(
+    _status: MagicMock, _get_db: MagicMock
+) -> None:
+    result = runner.invoke(app, ["review"])
+
+    assert result.exit_code == 0, result.output
+    assert re.search(r"Total:?\s+9\b", result.output)
+    for _type, _field, _count, command in _SCRIPTED_QUEUES:
+        assert command in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("type_,field,count,command", _SCRIPTED_QUEUES)
+@patch("moneybin.cli.commands.transactions.review.get_database")
+@patch("moneybin.services.review_service.ReviewService.status", return_value=_STATUS)
+def test_review_type_filters_to_a_scripted_queue(
+    _status: MagicMock,
+    _get_db: MagicMock,
+    type_: str,
+    field: str,
+    count: int,
+    command: str,
+) -> None:
+    result = runner.invoke(app, ["review", "--type", type_, "--output", "json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["data"] == {field: count}
+
+
+@pytest.mark.parametrize("type_,field,count,command", _SCRIPTED_QUEUES)
+def test_review_interactive_points_a_scripted_queue_at_its_command(
+    type_: str, field: str, count: int, command: str
+) -> None:
+    result = runner.invoke(app, ["review", "--interactive", "--type", type_])
+
+    assert result.exit_code == 2
+    assert command in " ".join(result.output.replace("│", " ").split())

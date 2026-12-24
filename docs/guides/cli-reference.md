@@ -191,7 +191,8 @@ Commands: [`reference/cli/system.md`](../reference/cli/system.md).
 What needs your attention, across every queue that holds a pending decision.
 A bare `moneybin review` prints the counts for every queue: matches,
 investment-matches, uncategorized, account-links, merchant-links,
-security-links, account-names. `--type` narrows to one queue. `--interactive` walks pending decisions in a terminal, with
+security-links, account-names, auto-rules, rule-conflicts,
+source-categories. `--type` narrows to one queue. `--interactive` walks pending decisions in a terminal, with
 accept, reject, skip, and quit actions; `--limit` bounds the items shown.
 For scripted match decisions, use `--type matches` with `--confirm <id>`,
 `--reject <id>`, or `--confirm-all`. To reject a categorization attempt, discover
@@ -199,7 +200,10 @@ its ID with `transactions categorize pending --pending-only`, then pass
 `--type categorize --reject <decision-id>`. To inspect the queues, use
 `transactions matches pending`, `transactions categorize pending`,
 `accounts links pending`, `merchants links pending`, `investments securities
-links pending`, or `review --type account-names`. Commands: [`reference/cli/review.md`](../reference/cli/review.md).
+links pending`, or `review --type account-names`. Three queues are counted
+here and decided elsewhere: `transactions categorize auto` for suggested
+automatic rules, `transactions categorize rules resolve` for rule conflicts, and
+`categories mappings set` for imported category terms. Commands: [`reference/cli/review.md`](../reference/cli/review.md).
 
 ## Ingestion
 

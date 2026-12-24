@@ -106,8 +106,9 @@ def system_status(
         ("Accounts", str(s.accounts_count)),
         ("Transactions", transaction_range),
         ("Last import", str(s.last_import_at or "never")),
-        ("Matches pending", str(s.matches_pending)),
+        ("Matches pending", str(s.review.matches_pending)),
         ("Uncategorized", str(s.categorize_pending)),
+        ("Reviews pending", str(s.review.total)),
     ]
     for destination in exports.destinations:
         state = "ready" if destination.ready else "not ready"
