@@ -332,7 +332,7 @@ class TestSyntheticWriter:
         assert float(rows[1][0]) == pytest.approx(-80.00)  # type: ignore[reportUnknownArgumentType]  # -50 + (-30)
 
     def test_csv_rows_are_numbered_newest_first(self, db: Database) -> None:
-        """`core.fct_balances_daily` takes a day's first row in file order."""
+        """`core.fct_balances_daily` finds a day's close from file order."""
         from moneybin.synthetic.writer import SyntheticWriter
 
         acct = GeneratedAccount(

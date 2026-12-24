@@ -380,6 +380,42 @@ def test_evidence_drops_a_null_account_id(evidence_db: Database) -> None:
     assert _evidence_rows(evidence_db) == {}
 
 
+def _execute(db: Database) -> t.Any:
+    """Run the model over the fixture's t_* tables plus t_obs, for one USD account.
+
+    The frame is typed Any because pandas-stubs leaves its columns partly unknown.
+    """
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS t_sf (account_id VARCHAR, balance_date DATE,
+            source_file VARCHAR, loaded_at TIMESTAMP)
+        """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS t_tab (account_id VARCHAR, transaction_date DATE,
+            amount DECIMAL(18, 2), balance DECIMAL(18, 2), source_file VARCHAR,
+            row_number INTEGER, transaction_id VARCHAR, import_id VARCHAR)
+        """)
+    db.execute("""
+        CREATE TABLE t_accounts AS SELECT 'cash' AS account_id,
+            TRUE AS include_in_net_worth, FALSE AS archived,
+            NULL::TIMESTAMP AS archived_at, 'USD' AS currency_code
+        """)
+    tables = {
+        "core.fct_balances": "t_obs",
+        "prep.stg_simplefin__balances": "t_sf",
+        "prep.stg_tabular__transactions": "t_tab",
+        "core.fct_transactions": "t_txn",
+        "core.fct_investment_transactions": "t_inv",
+        "core.dim_holdings_broker_reported": "t_broker",
+        "prep.int_accounts__merged": "t_accounts",
+    }
+
+    def fetchdf(sql: str) -> pd.DataFrame:
+        return db.execute(sql).fetchdf()
+
+    context = SimpleNamespace(resolve_table=tables.__getitem__, fetchdf=fetchdf)
+    return next(_mod.execute(context, datetime.min, datetime.min, datetime.min))
+
+
 @pytest.mark.parametrize(
     ("balance", "amount", "expected"),
     [
@@ -405,35 +441,206 @@ def test_execute_preserves_cents_across_pandas_boundary(
         """,
         [balance],
     )
-    db.execute("""
-        CREATE TABLE t_sf (account_id VARCHAR, balance_date DATE, source_file VARCHAR,
-            loaded_at TIMESTAMP)
-        """)
-    db.execute("""
-        CREATE TABLE t_tab (account_id VARCHAR, transaction_date DATE,
-            balance DECIMAL(18, 2), source_file VARCHAR, row_number INTEGER)
-        """)
-    db.execute("""
-        CREATE TABLE t_accounts AS SELECT 'cash' AS account_id,
-            TRUE AS include_in_net_worth, FALSE AS archived,
-            NULL::TIMESTAMP AS archived_at, 'USD' AS currency_code
-        """)
-    tables = {
-        "core.fct_balances": "t_obs",
-        "prep.stg_simplefin__balances": "t_sf",
-        "prep.stg_tabular__transactions": "t_tab",
-        "core.fct_transactions": "t_txn",
-        "core.fct_investment_transactions": "t_inv",
-        "core.dim_holdings_broker_reported": "t_broker",
-        "prep.int_accounts__merged": "t_accounts",
-    }
-
-    def fetchdf(sql: str) -> pd.DataFrame:
-        return db.execute(sql).fetchdf()
-
-    context = SimpleNamespace(resolve_table=tables.__getitem__, fetchdf=fetchdf)
-    frame = next(_mod.execute(context, datetime.min, datetime.min, datetime.min))
+    frame = _execute(db)
     assert list(frame["balance"]) == [
         Decimal(balance),
         Decimal(expected),
     ]
+
+
+# (day of March, amount, balance after it), oldest first.
+_FileRow = tuple[int, str, str | None]
+
+
+def _daily_from_files(
+    db: Database, *files: list[_FileRow], same_path: bool = False
+) -> dict[date, Decimal]:
+    """Each day's observed balance after importing the files, rows as listed."""
+    db.execute("ALTER TABLE t_txn ADD COLUMN currency_code VARCHAR")
+    db.execute("ALTER TABLE t_txn ADD COLUMN amount DECIMAL(18,2)")
+    db.execute("""
+        CREATE TABLE t_tab (account_id VARCHAR, transaction_date DATE,
+            amount DECIMAL(18, 2), balance DECIMAL(18, 2), source_file VARCHAR,
+            row_number INTEGER, transaction_id VARCHAR, import_id VARCHAR)
+        """)
+    for file_index, rows in enumerate(files):
+        for row_number, (day, amount, balance) in enumerate(rows, start=1):
+            db.execute(
+                "INSERT INTO t_tab VALUES ('cash', ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    date(2026, 3, day),
+                    amount,
+                    balance,
+                    "export.csv" if same_path else f"file{file_index}.csv",
+                    row_number,
+                    f"txn-{file_index}-{len(rows) - row_number}",
+                    f"import-{file_index}",
+                ],
+            )
+    db.execute(
+        "INSERT INTO t_txn SELECT account_id, transaction_date, 'USD', amount FROM t_tab"
+    )
+    db.execute("""
+        CREATE TABLE t_obs AS SELECT account_id, transaction_date AS balance_date,
+            balance, 'tabular' AS source_type, TIMESTAMP '2026-04-01' AS updated_at,
+            'USD' AS currency_code, source_file AS source_ref
+        FROM t_tab WHERE balance IS NOT NULL
+        """)
+    frame = _execute(db)
+    observed = frame[list(frame["is_observed"])]
+    return dict(zip(observed["balance_date"], observed["balance"], strict=True))
+
+
+@pytest.mark.parametrize("newest_first", [False, True], ids=["oldest", "newest"])
+@pytest.mark.parametrize(
+    ("rows", "closes"),
+    [
+        (
+            [
+                (4, "1000.00", "1000.00"),
+                (5, "-20.00", "980.00"),
+                (5, "-35.00", "945.00"),
+                (6, "-5.00", "940.00"),
+            ],
+            {4: "1000.00", 5: "945.00", 6: "940.00"},
+        ),
+        (
+            [
+                (4, "1000.00", "1000.00"),
+                (5, "-20.00", "980.00"),
+                (5, "-35.00", "945.00"),
+            ],
+            {4: "1000.00", 5: "945.00"},
+        ),
+        (
+            [
+                (5, "-20.00", "980.00"),
+                (5, "-35.00", "945.00"),
+                (5, "10.00", "955.00"),
+            ],
+            {5: "955.00"},
+        ),
+        # The balance is the amount owed, so a purchase raises it.
+        (
+            [
+                (5, "-20.00", "120.00"),
+                (5, "-35.00", "155.00"),
+                (5, "10.00", "145.00"),
+            ],
+            {5: "145.00"},
+        ),
+        # Equal amounts chain in both directions, so only the dates can tell.
+        (
+            [
+                (4, "-10.00", "90.00"),
+                (5, "-10.00", "80.00"),
+                (5, "-10.00", "70.00"),
+            ],
+            {4: "90.00", 5: "70.00"},
+        ),
+        # Equal amounts on one day, where falling balances mean money going out.
+        (
+            [(5, "-10.00", "90.00"), (5, "-10.00", "80.00")],
+            {5: "80.00"},
+        ),
+        # The day's opening balance comes back later that day, though not last.
+        (
+            [
+                (5, "-20.00", "980.00"),
+                (5, "-35.00", "945.00"),
+                (5, "35.00", "980.00"),
+                (5, "-1.00", "979.00"),
+            ],
+            {5: "979.00"},
+        ),
+        # A day can close on a balance it already passed through.
+        (
+            [
+                (5, "-20.00", "980.00"),
+                (5, "-30.00", "950.00"),
+                (5, "-5.00", "945.00"),
+                (5, "35.00", "980.00"),
+            ],
+            {5: "980.00"},
+        ),
+        # The rows between the stated balances are blank; the dates still decide.
+        (
+            [
+                (4, "1000.00", "1000.00"),
+                (5, "-20.00", "980.00"),
+                (5, "-15.00", None),
+                (5, "-20.00", "945.00"),
+            ],
+            {4: "1000.00", 5: "945.00"},
+        ),
+    ],
+    ids=[
+        "busy-day-mid-file",
+        "busy-day-last",
+        "one-day-file",
+        "one-day-owed",
+        "equal-amounts-dates",
+        "equal-amounts-one-day",
+        "opening-repeats",
+        "close-repeats",
+        "blank-balance-between",
+    ],
+)
+def test_a_day_closes_the_same_in_either_file_order(
+    evidence_db: Database,
+    rows: list[_FileRow],
+    closes: dict[int, str],
+    newest_first: bool,
+) -> None:
+    listed = rows[::-1] if newest_first else rows
+    assert _daily_from_files(evidence_db, listed) == {
+        date(2026, 3, day): Decimal(balance) for day, balance in closes.items()
+    }
+
+
+def test_the_balances_outrank_the_dates_within_a_day(evidence_db: Database) -> None:
+    """Some exports list days newest first but each day's rows oldest first."""
+    assert _daily_from_files(
+        evidence_db,
+        [
+            (6, "-5.00", "940.00"),
+            (5, "-20.00", "980.00"),
+            (5, "-35.00", "945.00"),
+            (4, "1000.00", "1000.00"),
+        ],
+    ) == {
+        date(2026, 3, 4): Decimal("1000.00"),
+        date(2026, 3, 5): Decimal("945.00"),
+        date(2026, 3, 6): Decimal("940.00"),
+    }
+
+
+def test_each_file_is_read_in_its_own_order(evidence_db: Database) -> None:
+    assert _daily_from_files(
+        evidence_db,
+        [(5, "-20.00", "980.00"), (5, "-35.00", "945.00")],
+        [(9, "-7.00", "935.00"), (9, "-3.00", "942.00")],
+    ) == {
+        date(2026, 3, 5): Decimal("945.00"),
+        date(2026, 3, 9): Decimal("935.00"),
+    }
+
+
+def test_a_reused_file_name_keeps_its_imports_apart(evidence_db: Database) -> None:
+    """Row numbers restart per import, so one path can hold two files' rows."""
+    assert _daily_from_files(
+        evidence_db,
+        [(5, "-35.00", "945.00"), (5, "-20.00", "980.00")],
+        [(9, "-7.00", "933.00"), (9, "-5.00", "940.00")],
+        same_path=True,
+    ) == {
+        date(2026, 3, 5): Decimal("945.00"),
+        date(2026, 3, 9): Decimal("933.00"),
+    }
+
+
+def test_an_undecidable_file_takes_its_first_row(evidence_db: Database) -> None:
+    """+50 then -50 reads the same both ways, so the pick only has to be stable."""
+    assert _daily_from_files(
+        evidence_db, [(5, "50.00", "1000.00"), (5, "-50.00", "950.00")]
+    ) == {date(2026, 3, 5): Decimal("1000.00")}
