@@ -15,7 +15,7 @@ from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 from moneybin.services.account_service import AccountService
 from moneybin.services.categorization.queries import CategorizationQueries
 from moneybin.services.schema_catalog import EXAMPLES
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
 
 
 def _skip_restate(*args: object, **kwargs: object) -> None:
@@ -85,6 +85,7 @@ def test_archive_uses_saved_calendar(
 ) -> None:
     create_core_tables(db)
     db.execute("INSERT INTO core.dim_accounts (account_id) VALUES ('a')")
+    link_dim_accounts(db)
     monkeypatch.setattr("moneybin.services.restate.restate_after_write", _skip_restate)
     assert AccountService(db).archive("a").archived_at == calendar[1]
     assert db.execute("SELECT archived_at FROM app.account_settings").fetchone() == (
@@ -135,6 +136,7 @@ def test_manual_transaction_default_uses_saved_calendar(
 
     create_core_tables(db)
     db.execute("INSERT INTO core.dim_accounts (account_id) VALUES ('a')")
+    link_dim_accounts(db)
     patch_db(monkeypatch, db)
     monkeypatch.setattr("moneybin.services.restate.restate_after_write", _skip_restate)
     requested = date(2024, 2, 29) if explicit else calendar[1]

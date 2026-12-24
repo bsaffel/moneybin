@@ -20,6 +20,7 @@ from moneybin.mcp.tools.transactions_categorize import (
 )
 from tests.moneybin.db_helpers import (
     insert_three_pending_transactions,
+    link_dim_accounts,
     name_account,
     simulate_pre_refresh_fct_transactions,
 )
@@ -85,6 +86,7 @@ class TestCategorizePendingGet:
                 VALUES
                 ('A1', 'ofx', 'Alpha', false)
             """)
+            link_dim_accounts(db)
             name_account(db, "A1", "Alpha")
 
     @pytest.mark.unit

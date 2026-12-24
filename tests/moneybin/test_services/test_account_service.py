@@ -45,6 +45,7 @@ from moneybin.tables import ACCOUNT_SETTINGS
 from tests.moneybin.db_helpers import (
     create_core_tables,
     create_core_tables_raw,
+    link_dim_accounts,
     name_account,
 )
 
@@ -1714,6 +1715,7 @@ class TestResolveAccount:
         for account_id, name in (("acct_a", "Joint Checking"), ("acct_b", "Savings")):
             _insert_dim_account(extended_db, account_id, account_name=name)
             name_account(extended_db, account_id, name)
+        link_dim_accounts(extended_db)
         return extended_db
 
     @pytest.mark.unit
@@ -1786,6 +1788,7 @@ class TestResolveAccount:
         self, extended_db: Database
     ) -> None:
         _insert_dim_account(extended_db, "nameless", account_name=UNNAMED_ACCOUNT_LABEL)
+        link_dim_accounts(extended_db)
         svc = AccountService(extended_db)
         with pytest.raises(AccountNotFoundError):
             svc.resolve_account(UNNAMED_ACCOUNT_LABEL)

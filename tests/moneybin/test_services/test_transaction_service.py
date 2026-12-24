@@ -31,7 +31,7 @@ from moneybin.services.transaction_service import (
     TagRenameResult,
     TransactionService,
 )
-from tests.moneybin.db_helpers import create_core_tables_raw
+from tests.moneybin.db_helpers import create_core_tables_raw, link_dim_accounts
 
 
 @pytest.fixture()
@@ -1641,6 +1641,7 @@ class TestManualEntry:
             "INSERT INTO core.dim_accounts (account_id) VALUES (?)",
             [account_id],
         )
+        link_dim_accounts(database)
 
     @staticmethod
     def _entry(**overrides: object) -> dict[str, object]:
@@ -2434,6 +2435,7 @@ class TestCurationTransactionIdResolution:
         transaction_db.conn.execute(
             "INSERT INTO core.dim_accounts (account_id) VALUES ('A1')"
         )
+        link_dim_accounts(transaction_db)
         service = TransactionService(transaction_db)
         batch = service.create_manual_batch(
             [

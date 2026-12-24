@@ -33,7 +33,7 @@ from moneybin.reports.definitions.merchant_activity import merchant_activity
 from moneybin.reports.definitions.realized_fx import realized_fx
 from moneybin.reports.definitions.recurring_subscriptions import recurring_subscriptions
 from moneybin.reports.definitions.spending_trend import spending_trend
-from tests.moneybin.db_helpers import name_account
+from tests.moneybin.db_helpers import link_dim_accounts, name_account
 
 pytestmark = pytest.mark.unit
 
@@ -462,6 +462,7 @@ def _install_balance_drift(db: Database) -> None:
             ('A4', 'Joint', false)
         ) AS t(account_id, account_name, archived)
     """)
+    link_dim_accounts(db)
     db.execute("CREATE SCHEMA IF NOT EXISTS reports")
     db.execute("""
         CREATE OR REPLACE VIEW reports.balance_drift AS

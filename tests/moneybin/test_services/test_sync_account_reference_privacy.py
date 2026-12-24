@@ -30,7 +30,11 @@ from moneybin.extractors.simplefin.identity import source_origin
 from moneybin.mcp.tools import sync as mcp_sync
 from moneybin.services.account_resolver import AccountResolver
 from moneybin.services.sync_service import SyncService
-from tests.moneybin.db_helpers import create_core_tables, name_account
+from tests.moneybin.db_helpers import (
+    create_core_tables,
+    link_dim_accounts,
+    name_account,
+)
 from tests.moneybin.test_services.test_simplefin_sync_service import (
     _client,  # pyright: ignore[reportPrivateUsage]  # shared synthetic broker builder
     _envelope,  # pyright: ignore[reportPrivateUsage]  # shared synthetic broker builder
@@ -76,6 +80,7 @@ def prepared(db: Database, target: str | None) -> tuple[SyncService, MagicMock]:
             VALUES (?, ?, 'depository', 'checking', 'USD')""",
             [target, SAFE_NAME],
         )
+        link_dim_accounts(db)
         name_account(db, target, SAFE_NAME)
         resolver = AccountResolver(db, actor="user")
         assert resolver.knows_account_id(target)

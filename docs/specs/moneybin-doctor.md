@@ -67,6 +67,11 @@ history or agreement with a bank statement.
 Cash-flow and spending reports point here when relevant known incompleteness
 affects their totals; the reports do not repeat these diagnostic details.
 
+**`account_ids_issued`** — Warns when a stored account id was not issued by
+MoneyBin and may be an account number, and names `db reissue-account-ids`.
+Detail holds counts only; `affected_ids` stays empty because the id is the
+sensitive value.
+
 **`sync_health`** — Reads the configured broker's connection listing using the
 existing profile identity and session. It never creates an identity, launches
 login or initiates provider retrieval. Unconfigured sync is `skipped`; an

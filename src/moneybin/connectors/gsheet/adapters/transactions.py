@@ -37,7 +37,7 @@ from moneybin.extractors.tabular.transforms import (
     original_source_strings,
     transform_dataframe,
 )
-from moneybin.tables import TABULAR_ACCOUNTS, TABULAR_TRANSACTIONS
+from moneybin.tables import ACCOUNT_LINKS, TABULAR_ACCOUNTS, TABULAR_TRANSACTIONS
 
 logger = logging.getLogger(__name__)
 
@@ -417,7 +417,7 @@ def _resolve_account_ids(
     for why a label the user edits must not re-key the rows it already owns.
     """
     if connection.account_id is not None:
-        return connection.account_id
+        return _bound_account_key(connection, connection.account_id, db)
     if connection.account_name is not None:
         return _new_account_key(connection.account_name)
 
@@ -440,6 +440,24 @@ def _resolve_account_ids(
         live_keys,
     )
     return [key_by_label[label] for label in labels]
+
+
+def _bound_account_key(
+    connection: GSheetConnection, bound_id: str, db: Database
+) -> str:
+    """The key a bound connection stamps on its rows.
+
+    The bound account's id at connect time. ``db reissue-account-ids`` can change
+    that id later, and transaction ids fold this key, so the connection's own
+    link, reversed or not, says which key the account's rows already carry.
+    """
+    rows = db.execute(
+        f"SELECT DISTINCT ref_value FROM {ACCOUNT_LINKS.full_name} "  # noqa: S608  # TableRef + parameterized values
+        "WHERE ref_kind = 'source_native' AND source_type = ? "
+        "AND source_origin = ? AND account_id = ?",
+        [GSHEET_SOURCE_TYPE, connection.connection_id, bound_id],
+    ).fetchall()
+    return str(rows[0][0]) if len(rows) == 1 else bound_id
 
 
 def _new_account_key(account_name: str) -> str:
@@ -514,8 +532,8 @@ def _link_bound_account(
 ) -> None:
     """Link the account a connection is bound to, so staging keeps its rows.
 
-    Every row of a bound connection carries ``bound_id``, and staging joins that
-    to ``app.account_links``.
+    Every row of a bound connection carries ``_bound_account_key``, and staging
+    joins that to ``app.account_links``.
     """
     from moneybin.extractors.account_identity import SourceAccount
     from moneybin.services.account_resolver import AccountResolver
@@ -525,7 +543,7 @@ def _link_bound_account(
     source = SourceAccount(
         source_type=GSHEET_SOURCE_TYPE,
         source_origin=connection.connection_id,
-        source_account_key=bound_id,
+        source_account_key=_bound_account_key(connection, bound_id, db),
     )
     if resolver.accepted_native_account_id(source) is not None:
         return

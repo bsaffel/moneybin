@@ -1257,6 +1257,7 @@
       "db info",
       "db backup",
       "db restore",
+      "db reissue-account-ids",
       "db lock",
       "db ps",
       "db kill",

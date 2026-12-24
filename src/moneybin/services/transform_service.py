@@ -323,7 +323,10 @@ class TransformService:
         self._db = db
 
     def bootstrap_investment_inputs(self) -> None:
-        """Build only fresh comparison/opening inputs and their ancestors."""
+        """Build fresh comparison/opening inputs and their ancestors.
+
+        After an upgrade that changed one of them, everything is built once.
+        """
         from sqlglot import exp
 
         from moneybin import error_codes
@@ -363,6 +366,15 @@ class TransformService:
                 )
             full_models = [name for name in selected if ctx.models[name].kind.is_full]
             plan = ctx.plan(select_models=selected, no_prompts=True)
+            # A changed input also gives its unselected descendants new versions.
+            # SQLMesh points their views at tables this selection never builds,
+            # and the environment stays unfinalized, so every retry fails too.
+            changes = plan.context_diff
+            if changes.is_unfinalized_environment or any(
+                current.is_model and name not in selected
+                for name, (current, _) in changes.modified_snapshots.items()
+            ):
+                plan = ctx.plan(no_prompts=True)
             backfilled = _plan_backfills_full_models(
                 cast(_InitialPlan, plan), full_models
             )

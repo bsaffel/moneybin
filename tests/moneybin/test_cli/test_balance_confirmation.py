@@ -14,7 +14,11 @@ from moneybin.cli.main import app
 from moneybin.cli.utils import get_terminal_policy
 from moneybin.database import Database
 from moneybin.services.balance_service import BalanceService
-from tests.moneybin.db_helpers import create_core_tables, name_account
+from tests.moneybin.db_helpers import (
+    create_core_tables,
+    link_dim_accounts,
+    name_account,
+)
 
 BalanceCLI = tuple[BalanceService, list[dict[str, bool]]]
 
@@ -25,6 +29,7 @@ def balance_cli(db: Database) -> Iterator[BalanceCLI]:
     db.execute("""INSERT INTO core.dim_accounts
         (account_id, account_type, institution_name, source_type, currency_code)
         VALUES ('acct_a', 'CHECKING', 'Test Bank', 'ofx', 'USD')""")
+    link_dim_accounts(db)
     name_account(db, "acct_a", "Joint Checking")
     db.execute("UPDATE core.dim_accounts SET account_name = 'Joint Checking'")
     active: list[dict[str, bool]] = []

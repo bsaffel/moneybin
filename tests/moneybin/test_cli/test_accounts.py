@@ -1272,7 +1272,7 @@ def test_type_override_normalizes_and_clears_through_cli(
     from moneybin.orchestration.refresh import RefreshResult
     from moneybin.services.account_service import AccountService
     from moneybin.services.refresh_outcome import StageOutcome
-    from tests.moneybin.db_helpers import create_core_tables
+    from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
 
     assert isinstance(db, Database)
     create_core_tables(db)
@@ -1280,6 +1280,7 @@ def test_type_override_normalizes_and_clears_through_cli(
         "INSERT INTO core.dim_accounts (account_id, source_type) "
         "VALUES ('task8_cli', 'ofx')"
     )
+    link_dim_accounts(db)
 
     def database_context(*, read_only: bool = False) -> nullcontext[Database]:
         return nullcontext(db)

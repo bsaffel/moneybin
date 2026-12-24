@@ -44,7 +44,7 @@ from moneybin.tables import (
     PROFILE_SETTINGS,
     TableRef,
 )
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
 
 _Restatement = tuple[Database, set[str], str]
 
@@ -1269,6 +1269,7 @@ class TestUndoRefreshesPendingGauges:
         create_core_tables(db)  # materializes core.dim_accounts
         _insert_dim_account(db, "prov1", "Provisional")
         _insert_dim_account(db, "cand1", "Candidate")
+        link_dim_accounts(db, "cand1")
         _insert_source_native_link(db, "prov1")
         _insert_pending_decision(db, "dec1", "prov1", "cand1")
         refresh_account_link_pending_gauge(db)

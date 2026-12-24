@@ -37,7 +37,7 @@ from moneybin.connectors.gsheet.testing import (
 )
 from moneybin.database import Database
 from moneybin.repositories.gsheet_connections_repo import GSheetConnectionsRepo
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
 
 pytestmark = pytest.mark.e2e
 
@@ -87,6 +87,7 @@ def lifecycle_db(tmp_path: Path) -> Generator[Database, None, None]:
             "INSERT INTO core.dim_accounts (account_id, account_name) "
             "VALUES ('acct_checking', 'Checking')"
         )
+        link_dim_accounts(db)
         yield db
     finally:
         db.close()
