@@ -29,6 +29,7 @@ from moneybin.services.categorization import (
     RuleStateTarget,
     validate_rule_items,
 )
+from moneybin.services.categorization._shared import RuleAuthor
 from moneybin.services.categorization.applier import MatchApplier
 from moneybin.services.undo_dispatch import repo_for
 from tests.moneybin.db_helpers import (
@@ -285,7 +286,10 @@ class TestCreateRules:
         assert result.rule_ids == []
 
     @pytest.mark.unit
-    def test_writes_rule_row_with_defaults(self, db: Database) -> None:
+    @pytest.mark.parametrize("author", ["user", "ai"])
+    def test_writes_rule_row_with_defaults(
+        self, db: Database, author: RuleAuthor
+    ) -> None:
         items = [
             CategorizationRuleInput(
                 name="Starbucks",
@@ -293,7 +297,7 @@ class TestCreateRules:
                 category="Food & Drink",
             )
         ]
-        result = CategorizationService(db).create_rules(items, created_by="user")
+        result = CategorizationService(db).create_rules(items, created_by=author)
 
         assert result.created == 1
         assert len(result.rule_ids) == 1
@@ -317,7 +321,7 @@ class TestCreateRules:
         )
         assert (min_a, max_a, acct, prio) == (None, None, None, 100)
         assert active is True
-        assert by == "user"
+        assert by == author
 
     @pytest.mark.unit
     def test_writes_full_rule_row(self, db: Database) -> None:

@@ -23,7 +23,10 @@ from moneybin.services.categorization import (
     ConflictDecision,
     RuleStateTarget,
 )
-from moneybin.services.categorization._shared import canonical_matcher_key
+from moneybin.services.categorization._shared import (
+    RuleAuthor,
+    canonical_matcher_key,
+)
 from moneybin.services.categorization.conflicts import (
     ActiveRule,
     conflict_identity,
@@ -1029,12 +1032,15 @@ class TestQueueShowsTheLiveWinner:
 
 
 @pytest.mark.unit
-def test_refused_rule_keeps_its_author_when_later_activated(db: Database) -> None:
+@pytest.mark.parametrize("author", ["user", "ai"])
+def test_refused_rule_keeps_its_author_when_later_activated(
+    db: Database, author: RuleAuthor
+) -> None:
     """The author survives the queue, so resolving a conflict cannot relabel it."""
     service = CategorizationService(db)
     service.create_rules([_rule("Coffee")], created_by="user")
     refused = service.create_rules(
-        [_rule("Coffee travel", category="Travel")], created_by="user"
+        [_rule("Coffee travel", category="Travel")], created_by=author
     )
 
     [result] = service.resolve_rule_conflicts([
@@ -1044,4 +1050,4 @@ def test_refused_rule_keeps_its_author_when_later_activated(db: Database) -> Non
     assert db.execute(
         "SELECT created_by FROM app.categorization_rules WHERE rule_id = ?",
         [result.rule_id],
-    ).fetchone() == ("user",)
+    ).fetchone() == (author,)
