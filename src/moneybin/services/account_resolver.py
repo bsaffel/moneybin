@@ -47,6 +47,7 @@ from moneybin.tables import (
     ACCOUNT_NAMES,
     DIM_ACCOUNTS,
     INT_ACCOUNTS_MERGED,
+    PLAID_ACCOUNTS,
     TABULAR_ACCOUNTS,
     TABULAR_TRANSACTIONS,
 )
@@ -1186,7 +1187,10 @@ class AccountResolver:
     def _drop_concurrent_reissues(
         self, candidates: list[_Candidate], *, account_id: str
     ) -> list[_Candidate]:
-        """Refuse a reissue proposal whose two ledgers demonstrably ran side by side.
+        """Refuse a reissue proposal whose two accounts were demonstrably open at once.
+
+        One live pull that delivered both settles it without a ledger
+        (``_delivered_together``); the rest of this is about the ledgers.
 
         A reissue is sequential by definition — the old number stops, the
         replacement starts — and the signal never checked that. It fired on a
@@ -1220,6 +1224,15 @@ class AccountResolver:
         ]
         if not reissue_ids:
             return candidates
+        together = self._delivered_together(account_id)
+        candidates = [
+            c
+            for c in candidates
+            if c.signal != "institution_reissue" or c.account_id not in together
+        ]
+        reissue_ids = [i for i in reissue_ids if i not in together]
+        if not reissue_ids:
+            return candidates
         spans = fetch_ledger_spans(self._db, [account_id, *reissue_ids])
         own = spans.get(account_id)
         if own is None:
@@ -1238,6 +1251,41 @@ class AccountResolver:
                 continue
             kept.append(candidate)
         return kept
+
+    def _delivered_together(self, account_id: str) -> set[str]:
+        """Accounts one Plaid connection last delivered in the same pull as this one.
+
+        The bank lists both, so neither replaced the other. ``source_file``
+        names the last pull to deliver a row, and it is needed beside the
+        connection: raw keeps an account the bank stopped listing, so two rows
+        of one connection can still be an old card and its replacement.
+
+        Plaid only. SimpleFIN states no last four, which the reissue signal
+        needs, and one file or sheet can list an old card beside its replacement.
+
+        Reads raw by license (Layer Rule 2, account-identity resolver
+        exception): an arriving account is not in ``core`` yet.
+        """
+        rows = self._db.execute(
+            f"""
+            WITH delivered AS (
+                SELECT links.account_id, a.source_origin, a.source_file
+                FROM {PLAID_ACCOUNTS.full_name} AS a
+                JOIN {ACCOUNT_LINKS.full_name} AS links
+                  ON links.status = 'accepted'
+                 AND links.ref_kind = 'source_native'
+                 AND links.source_type = a.source_type
+                 AND links.source_origin = a.source_origin
+                 AND links.ref_value = a.account_id
+            )
+            SELECT DISTINCT other.account_id
+            FROM delivered AS own
+            JOIN delivered AS other USING (source_origin, source_file)
+            WHERE own.account_id = ? AND other.account_id != own.account_id
+            """,  # TableRef constants + parameterized value
+            [account_id],
+        ).fetchall()
+        return {str(row[0]) for row in rows}
 
     def _ledgers_contradict(self, account_id: str, other_account_id: str) -> bool:
         """Whether a period both ledgers cover holds none of the same transactions.

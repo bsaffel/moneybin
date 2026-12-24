@@ -472,13 +472,22 @@ signal reliability:
    differing last four is, in an established book, every pair of cards at one
    bank; without a sequence check the signal proposed pairs that ran
    concurrently for months, each carrying its own refutation in zero matched
-   transactions over a shared period. A proposal is dropped only when **both**
-   halves of that refutation hold: the ledgers overlap by more than
+   transactions over a shared period. The ledgers drop a proposal only when
+   **both** halves of that refutation hold: the ledgers overlap by more than
    `_REISSUE_MAX_CONCURRENT_DAYS` (30, roughly one statement cycle), *and*
    `probe_ledger_overlap` finds zero matched transactions across a period both
    ledgers populated. Only *positive* concurrency drops it — an account with
    no published ledger keeps its proposal, which is the import-time state the
    signal was written for.
+
+   One other fact drops a proposal without reading a ledger: a single Plaid
+   connection delivered both accounts in its latest pull (same `source_origin`
+   and `source_file` in `raw.plaid_accounts`). The bank lists both, so neither
+   replaced the other. A shared connection alone is not enough, because raw
+   keeps an account the bank stopped listing, which is what a replaced card
+   leaves behind. The rule covers Plaid only: SimpleFIN states no last four, so
+   it never raises this signal, and one file or sheet can list an old card
+   beside its replacement.
 
    The transaction half is not redundant with the date half, and dropping on
    the dates alone inverts the signal on the case that matters most. A true
