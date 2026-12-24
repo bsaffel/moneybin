@@ -49,16 +49,12 @@ New changes are collected in [changelog fragments](changelog.d/README.md).
 - `moneybin system doctor` now warns about accounts that may have been left out of net worth by the retired archive cascade rather than by your choice; `accounts set --include` or `--exclude` records the choice and clears the warning.
 - `reports.net_worth.unanchored_account_count`: `net_worth` (and `total_assets`/`total_liabilities`) is NULL on any date where an account in net worth holds value — a transaction, a trade, or a broker-reported position — but has no balance observation, the way an unpriced currency already NULLs the total. Such an account has rows in `core.fct_balances_daily` with `balance` NULL, from its first evidence to the newest evidence date, so `reports.net_worth_accounts` lists it on every one of those dates with its balance columns NULL and `is_observed = FALSE`. A new `core.*` view, `core.dim_holdings_broker_reported`, reduces each Plaid item's newest holdings snapshot to one broker-reported position per account. Two `moneybin system doctor` checks close the release gate: `net_worth_unanchored_accounts` (`fail`) flags an account in net worth with a NULL balance on the latest date on which any account counts toward net worth, the date `reports.net_worth` reports by default — a balance recorded with `accounts balance assert` clears it, and restores the total, after the next `moneybin refresh` — and `net_worth_stale_balance` (`warn`, threshold `doctor.balance_staleness_threshold_days`, default 30) flags one whose latest observed balance has aged past the threshold without blocking release. Each check sets a gauge, `moneybin_net_worth_unanchored_accounts` and `moneybin_net_worth_stale_balance_accounts`, and lists its accounts as masked `account:<id>` entries. See [`net-worth-guard-on-daily-balances.md`](docs/specs/net-worth-guard-on-daily-balances.md).
 
-- **`system doctor` now reports an account name that collides with the reserved
-  `Unnamed account` placeholder.** MoneyBin shows that exact label for an
-  account nothing could name, so a second account wearing a fold of it — a
-  case, padding, or Unicode variant — hijacks every lookup for that label:
-  `app_account_settings_reserved_display_name` finds one you stored and
-  `dim_accounts_reserved_display_name` one a source supplied, each reporting
-  the affected account ids and the rename that clears them. `moneybin import
-  --account-metadata display_name=…` now refuses such a name as `moneybin
-  accounts set --display-name` already did, so a rename survives re-importing
-  the same file. (#533)
+- **An account can no longer be given the reserved `Unnamed account` name.**
+  MoneyBin shows that exact label for an account that has no name yet, so a
+  second account wearing a fold of it — a case, padding, or Unicode variant —
+  would hijack every lookup for that label. `moneybin accounts set
+  --account-name` and the names given to new accounts at import all refuse it.
+  (#533)
 - **A Core accounting foundation for realized foreign-exchange gains.** Trusted
   accepted Transfer Decisions and the reserved single-row conversion shape now
   produce auditable Currency lots and realized gains through the existing
@@ -97,13 +93,13 @@ New changes are collected in [changelog fragments](changelog.d/README.md).
   no error, no warning, just wrong balances. Detection had recognized the
   sheet's `Account` column all along and the transform discarded it.
 
-  Omit `--account-name` / `--account-id` for such a sheet and each row is now
+  Omit `--new-account` / `--account` for such a sheet and each row is now
   attributed to the account it names, keyed the same way a CSV import keys the
   same file, so one account exported through both routes lands as one account.
   Accounts the sheet names are resolved on every pull: one seen before is
   re-adopted, a genuinely new one is created, and one resembling an account you
-  already have is queued in the account-link review queue rather than becoming
-  a silent duplicate. Naming an account still binds the whole sheet to it, so
+  already have is queued in the account-link review queue rather than becoming a
+  silent duplicate. Naming an account still binds the whole sheet to it, so
   existing connections are unchanged; sheets with no account column still
   require one. Because that column now decides where every row lands, emptying
   it marks such a connection `drift_detected` instead of quietly re-filing the
@@ -490,29 +486,23 @@ New changes are collected in [changelog fragments](changelog.d/README.md).
   debuggable without dropping to the unmasked operator CLI. `meta` and `seeds`
   stay refused, by `DESCRIBE` just as by `SELECT`.
 
-  Masking holds. 34 `raw`/`prep` columns are declared CRITICAL and masked by
+  Masking holds. 79 `raw`/`prep` columns are declared CRITICAL and masked by
   class: every institution account number, routing number, and account label
   derived from one; the account-prefixed `match_group_id` composite; plus two
   opaque loader payloads (`import_log.account_names` and
   `import_preview_snapshots.source_bytes`) that are masked whole because their
-  contents cannot be enumerated. Every other value there is scanned per run
-  and masked when it is shaped like an SSN (`***-**-****`) or holds an unbroken
-  run of eight or more digits (`****...<last four>`). The scan reads text and
-  integers only, so three shapes pass through: an account number of four to
-  seven digits, one written with separators such as `1234-5678`, and any value
-  the column types `DECIMAL` or `FLOAT`. Declare such a column in
-  `INTERNAL_CRITICAL` to mask it by class instead.
+  contents cannot be enumerated. Every other value there is returned as stored,
+  except that rows stored from a PDF reach an AI app only with a remembered PDF
+  consent.
 
   `SHOW ALL TABLES` is the discovery statement the schema catalog hands an
   agent. `duckdb_tables()` excludes views, and `prep` is entirely views — as are
   the seed views — so the older catalog query listed none of what this change
   opened.
 
-  A saved report reads the same five schemas. `reports create` names the columns
-  riding the scan rather than a declaration, beside the columns it masks whole.
-  A `raw`/`prep` report runs and exports; `reports explain` reports that it
-  cannot graduate to a materialized `reports.*` view, which still requires
-  `core`/`app` upstreams.
+  A saved report reads the same five schemas. A `raw`/`prep` report runs and
+  exports; `reports explain` reports that it cannot graduate to a materialized
+  `reports.*` view, which still requires `core`/`app` upstreams.
 - **Save your own reports (M2P.2).** `moneybin reports create <name> --sql "..."`
   turns a query into a durable report that behaves like a shipped one: it appears
   in `reports list`, runs through `reports run` or `moneybin export report`, and
@@ -584,9 +574,9 @@ New changes are collected in [changelog fragments](changelog.d/README.md).
   The same rule covers every name you choose, not only the SQL. A report's name,
   its output aliases, and its declared parameter names never enter a log record:
   each site logs the report id with a count or a class and echoes the detail to
-  the terminal, because `SanitizedLogFormatter` masks account numbers and dollar
-  amounts by pattern and cannot recognize `amazon_spend`. A test enumerates the
-  shape across the reports surface so a new log line cannot reintroduce it. (#367)
+  the terminal, because nothing filters a log line after it is written. A test
+  enumerates the shape across the reports surface so a new log line cannot
+  reintroduce it. (#367)
 - **Every report can show its work: `moneybin reports explain <handle>` (M2I).**
   Returns the query in two forms — the executed form with parameters rendered as
   literals, and the stored template — plus each output column's privacy class and
@@ -1068,17 +1058,18 @@ New changes are collected in [changelog fragments](changelog.d/README.md).
   now surfaces the account resolver's verdict at import time. When an
   interactive human imports a file whose source account resolves to weak merge
   candidate(s) (`institution+last4` / name), the import returns
-  `confirmation_required` with `confirmation_payload.{reason="account_confirmation",
-  account_proposals[]}` instead of silently minting — the column layout is
-  settled, only the account identity needs ratifying. The caller binds each
-  proposed account via `account_bindings` (MCP) / `--account-binding
-  source_key=ACCOUNT_ID|new` (CLI): adopt an existing account, or `new` to mint
-  a distinct one. A `"new"` account can capture `display_name` / `account_subtype`
-  / `last_four` / `iso_currency_code` at mint via `account_metadata` (MCP) /
-  `--account-meta source_key:field=value` (CLI). Agent / non-interactive imports
-  never gate here — they load and leave the proposal in the account-link review
-  queue (`accounts_links_pending`). The `moneybin_account_link_review_pending`
-  gauge and `moneybin_account_link_confidence` histogram now emit.
+  `confirmation_required` with
+  `confirmation_payload.{reason="account_confirmation", account_proposals[]}`
+  instead of silently minting — the column layout is settled, only the account
+  identity needs ratifying. The caller binds each proposed account via
+  `account_bindings` (MCP) / `--account-binding REF=ACCOUNT|new` (CLI): adopt an
+  existing account, or `new` to mint a distinct one. A `"new"` account can
+  capture `account_name` / `account_subtype` / `last_four` / `currency_code` at
+  mint via `account_metadata` (MCP) / `--account-meta REF:field=value` (CLI).
+  Agent / non-interactive imports never gate here — they load and leave the
+  proposal in the account-link review queue (`accounts_links_pending`). The
+  `moneybin_account_link_review_pending` gauge and
+  `moneybin_account_link_confidence` histogram now emit.
 - **Account-link review queue (M1S.5).** New `accounts_links_pending` /
   `accounts_links_set` / `accounts_links_history` / `accounts_links_run` MCP
   tools and the `moneybin accounts links` CLI subgroup surface the cross-source
@@ -1337,7 +1328,7 @@ New changes are collected in [changelog fragments](changelog.d/README.md).
 - Rebaselined database migrations at V082: new databases start from one baseline record, databases already at V082 open unchanged, and older databases are refused with recovery steps before any write.
 - Share counts in `moneybin investments list`, `holdings`, `gains`, and `lots list` text tables print without trailing zeros (`41.5`, not `41.5000000000`), so `investments holdings` fits 80 columns; nothing is rounded, per-unit prices still print as stored, and `--output json` is unchanged.
 - Shorten the homepage README around a synthetic-data demo and SQL example, with links to setup and security details. Preserve the existing logo, workflow diagram, and badges.
-- The CLI now runs on typer 0.27, which writes positional arguments in command help as `{account_id}` rather than `ACCOUNT_ID` — `moneybin accounts get [OPTIONS] {account_id}` — and the generated CLI reference follows it. Every command, argument, and option is unchanged; only how the help spells argument names moved.
+- The CLI now runs on typer 0.27, which writes positional arguments in command help as `{account}` rather than `ACCOUNT` — `moneybin accounts get [OPTIONS] {account}` — and the generated CLI reference follows it. Every command, argument, and option is unchanged; only how the help spells argument names moved.
 - The MCP server now runs on the 2026-07-28 protocol revision, via mcp 2.2.0 and fastmcp 4.0.5. Every tool now advertises a `title` alongside its name, which some hosts require in order to show the tool at all. The tool surface is unchanged otherwise — the same 50 tools, with the same names, descriptions, and arguments — and the recorded surface size moves from 62,356 to 63,711 bytes to account for those titles and for a one-byte-per-tool metadata key that the previous serialization had been dropping.
 - The `gsheet_connect` tool description explains which arguments connect a sheet, reconnect an existing connection, or authenticate only. It also identifies the conflict when both selectors are supplied.
 - `--account-name` is now `--new-account` in `import` and `gsheet connect` (`new_account` in MCP): it names an account that does not exist yet, and a name that is already an account is refused with a pointer to `--account`. `gsheet connect --new-account` now creates the account on the first pull.
@@ -1494,11 +1485,12 @@ New changes are collected in [changelog fragments](changelog.d/README.md).
   public release and builds on its successor if that has reached 1.0 by then.
   (#516)
 
-- **`accounts list` and `transactions list` now name the account in a column
-  you can quote back.** `accounts list` had glued the id onto the display name
+- **`accounts list` and `transactions list` now name the account in a column you
+  can quote back.** `accounts list` had glued the id onto the display name
   (`Checking (acct_a1b2)`) and `transactions list` headed its id column
-  `account`; both now render an `account_id` column, so the two tables visibly
-  join and `--output json` is unchanged. (#515)
+  `account`; both now show the account's name, and `--wide` adds an `account_id`
+  column to each, so the two tables visibly join and `--output json` is
+  unchanged. (#515)
 
 - **A truncated `transactions list` page says how much it left behind instead
   of printing a cursor.** `Next page: --cursor <token>` is replaced by
@@ -1820,9 +1812,8 @@ New changes are collected in [changelog fragments](changelog.d/README.md).
   summaries have no way to be silenced — neither renderer accepts a quiet flag.
 
   No value is ever elided to make a row fit: a name too wide for the terminal
-  wraps, because a resolved account name ends in the masked last four and
-  clipping it removes exactly the digits that tell two candidates apart
-  (#470).
+  wraps, because clipping an account name can remove exactly the part that tells
+  two candidates apart (#470).
 
 - **Amounts print with thousands separators and a sign that means something.**
   Every money column now declares what its number *is* — a signed flow, a
@@ -1866,29 +1857,16 @@ New changes are collected in [changelog fragments](changelog.d/README.md).
   it were your MoneyBin version. The profile banner names the single source
   that actually resolved your profile instead of listing candidates (#457).
 - **Your file's own account name is now what MoneyBin calls the account.** A
-  spreadsheet's Account column, `--account-name`, and Plaid's per-account name
-  were read for matching and then discarded before the account was named, so a
-  sheet whose Account column named the account produced one called
-  `Unnamed account`, and a named account fell through to a bare last four. That
-  name now outranks the institution and account type MoneyBin would otherwise
-  assemble a label from — the account list already prints both in their own
-  columns, so the name is where the part it cannot show belongs — and keeps the
-  last four beside it (`Vacation Fund …1111`), because a name you chose is not
-  necessarily unique: two of a household's accounts are routinely given the
-  same product name by their bank. A name that already shows four digits of its own is left
-  exactly as it is, so nothing ever prints two separate pieces of one account
-  number. Account numbers embedded in the label are masked,
-  and one that ends the label becomes that account's last four in the form
-  every surface uses (`Checking 987654321098` → `Checking …1098`). A label
-  holding no letters at all is treated as an account number rather than a
-  name, so it keeps the assembled label instead.
-  A connected account takes the new name on the next `moneybin refresh`, since
-  its name was already in the raw table. A spreadsheet-sourced one takes it on
-  the next import of that file: the new column is deliberately not backfilled,
-  because the masking and last-four rules live in Python and a SQL backfill
-  would be a second copy of them. Refresh alone leaves those accounts named as
-  they are today. An explicit `moneybin accounts set --display-name` still
-  wins over everything (#446).
+  spreadsheet's Account column, the name given at import, and Plaid's
+  per-account name were read for matching and then discarded before the account
+  was named, so a sheet whose Account column named the account produced one
+  called `Unnamed account`, and a named account fell through to a bare last
+  four. That name is now the first choice when MoneyBin names a new account,
+  ahead of a suggestion built from the institution and account type. Anything in
+  it that could be an account number is dropped (`Checking 987654321098` →
+  `Checking`), and a label holding no letters at all is treated as an account
+  number rather than a name. The last four is shown in its own column. A name
+  you set with `moneybin accounts set --account-name` always wins (#446).
 - **Account-merge candidates carry measured ledger overlap instead of a
   constant `confidence`.** An import that offers to merge a file into an
   account you already have returned a `confidence` on every candidate — a
@@ -2023,18 +2001,17 @@ New changes are collected in [changelog fragments](changelog.d/README.md).
   degrades to the token path it already had for clients that cannot prompt —
   still gated, still finishable. An unanswered export-redaction prompt refuses
   instead, rather than falling back to a policy nobody chose.
-- **Breaking:** **Every import now stops before it merges a file into an
-  account you already have (#378).** Previously only CSV/Excel stopped to ask;
-  OFX and PDF resolved and bound the account on their own, so the one moment
-  MoneyBin could be wrong about *whose* transactions these are went by unseen.
-  All three channels now stop when a file could plausibly be an existing
-  account — showing which ones — and load nothing until you answer. Answer
-  with `--account-binding REF=ACCOUNT_ID` (or `=new` to keep it separate) on
-  `moneybin import files`, or the `account_bindings` parameter on the
-  `import_files` and `import_confirm` tools. Pinning up front with
-  `--account-id` / `--account-name` still skips the question entirely, and a
-  statement for an account you have already confirmed is still silent — you
-  answer once per account, not once per file.
+- **Breaking:** **Every import now stops before it merges a file into an account
+  you already have (#378).** Previously only CSV/Excel stopped to ask; OFX and
+  PDF resolved and bound the account on their own, so the one moment MoneyBin
+  could be wrong about *whose* transactions these are went by unseen. All three
+  channels now stop when a file could plausibly be an existing account — showing
+  which ones — and load nothing until you answer. Answer with `--account-binding
+  REF=ACCOUNT` (or `=new` to keep it separate) on `moneybin import files`, or
+  the `account_bindings` parameter on the `import_files` and `import_confirm`
+  tools. Pinning up front with `--account` / `--new-account` still skips the
+  question entirely, and a statement for an account you have already confirmed
+  is still silent — you answer once per account, not once per file.
 
   **A file that matches nothing is not a question, so it is not asked.** Its
   account is created and named back to you instead: `👀 Created account:
@@ -2065,22 +2042,22 @@ New changes are collected in [changelog fragments](changelog.d/README.md).
   arrive while you are importing instead of accumulating for later. That
   queue still exists and is still filled by account sync.
 
-  *Upgrading:* nothing to migrate, and no re-import is needed. Scripted
-  imports of OFX or PDF files that resemble an account you already have will
-  now stop and ask; add `--account-binding` (or an `--account-id` pin) to
-  those calls. A known account, and a genuinely new one, keep importing
-  unattended. `--account-binding` answers one file, so `moneybin import files`
-  refuses it alongside several paths rather than dropping it: run those calls
-  one file at a time. It also cannot contradict an `--account-id` pin on the
-  same account — send whichever one you mean.
+  *Upgrading:* nothing to migrate, and no re-import is needed. Scripted imports
+  of OFX or PDF files that resemble an account you already have will now stop
+  and ask; add `--account-binding` (or an `--account` pin) to those calls. A
+  known account, and a genuinely new one, keep importing unattended.
+  `--account-binding` answers one file, so `moneybin import files` refuses it
+  alongside several paths rather than dropping it: run those calls one file at a
+  time. It also cannot contradict an `--account` pin on the same account — send
+  whichever one you mean.
 - **Breaking:** **An account you named on a file type that cannot use it is now
-  an error instead of silence (#378).** `--account-name` and `--account-meta`
-  reached only spreadsheet imports, and `--account-id` only spreadsheets and
-  PDFs; passing one with any other file type was accepted and discarded, so the
-  import bound whatever it worked out for itself while you believed you had
-  chosen. Each of those combinations now refuses before anything loads and
-  points at `--account-binding`, which every file type honors. The MCP tools
-  refuse the same combinations, from the same table. (Error code
+  an error instead of silence (#378).** `--new-account` and `--account-meta`
+  reached only spreadsheet imports, and `--account` only spreadsheets and PDFs;
+  passing one with any other file type was accepted and discarded, so the import
+  bound whatever it worked out for itself while you believed you had chosen.
+  Each of those combinations now refuses before anything loads and points at
+  `--account-binding`, which every file type honors. The MCP tools refuse the
+  same combinations, from the same table. (Error code
   `import_pdf_account_signal_unsupported` is replaced by
   `import_account_signal_unsupported`, since the refusal is no longer PDF-only.)
 - **`moneybin import confirm` takes `--institution` (#378).** An OFX whose
@@ -2412,17 +2389,20 @@ M2 closing out and M3 underway. M2A curator state shipped (transaction notes, ta
 - **Error code taxonomy renamed under prefix-grouped namespaces** (M2D PR 2 — data-recovery-contract foundation). Bare-string codes emitted by `classify_user_error` and the `@mcp_tool` decorator now use prefixed forms via the new `moneybin.error_codes` module. Renames an agent might be branching on: `database_not_initialized` → `infra_database_not_initialized`, `database_locked` → `infra_database_locked`, `wrong_key` → `infra_wrong_key`, `schema_drift` → `infra_schema_drift`, `file_not_found` → `infra_file_not_found`, `io_error` → `infra_io_error`, `invalid_input` → `infra_invalid_input` (read-path default; write callers should `raise UserError(code=MUTATION_INVALID_INPUT)` directly per the in-tree migration in PRs 9a–N), `not_found` → `infra_not_found` (read-path; same write-site override applies for `MUTATION_NOT_FOUND`), `too_many_items` → `infra_too_many_items`, `timed_out` → `infra_timed_out`, `sync_error` → `sync_error` (already prefixed). Agents matching code literals against the old strings must update to the new constants. The six recovery-contract prefixes (`import_*`, `mutation_*`, `audit_*`, `refresh_*`, `undo_*`, `recovery_*`) plus `infra_*` and `sync_*` for absorbed legacy codes are documented in `src/moneybin/error_codes.py` and `docs/specs/data-recovery-contract.md` Req 3.
 - **AI Code Review now emits tiered findings.** Every inline comment and summary bullet starts with 🔴 **MUST FIX** (correctness / security / breaking / missing tests, gates merge), 🟡 **CONSIDER** (substantive quality: design, refactoring, potential bugs), or 🔵 **NIT** (small consistency issues: docstring formatting, naming drift). Contributors get a scannable severity signal; agent consumers (the `fix-review` skill) can dispatch by tier — fixing all tiers on early review iterations and recording lower-priority work for a later follow-up to avoid endless docstring-rewording cycles. See `CONTRIBUTING.md` § "Reading the AI review".
 - **Metrics persistence: 5-minute background flush timer removed.** MCP sessions flush inside `close_db()`; CLI sessions continue to flush via `atexit` (registered conditionally on `stream="cli"` in `setup_observability`). The in-process Prometheus registry and `moneybin stats` CLI are unchanged. Future PRs will wire persistence into write transactions instead of polling.
-- **Tabular CSV import: `--format chase_credit`, `--format citi_credit`, and `--format maybe` are no longer accepted** — those built-in format YAMLs were retired in favor of auto-detection, which handles the same shapes. Omit `--format` to let the detector run. As a consequence, `source_origin` for Chase/Citi/"Maybe" imports is now derived from `slugify(account_name)` instead of the format name; to preserve a stable origin across re-imports, pass `--account-name` explicitly (flows that rely only on `--account-id` will record `source_origin="unknown"`). Existing imports keep their historical `source_origin` values. (#181)
+- **Tabular CSV import: `--format chase_credit`, `--format citi_credit`, and `--format maybe` are no longer accepted** — those built-in format YAMLs were retired in favor of auto-detection, which handles the same shapes. Omit `--format` to let the detector run. As a consequence, `source_origin` for Chase/Citi/"Maybe" imports is now derived from `slugify(account_name)` instead of the format name; to preserve a stable origin across re-imports, pass `--new-account` explicitly (flows that rely only on `--account` will record `source_origin="unknown"`). Existing imports keep their historical `source_origin` values. (#181)
 - **`transactions_categorize_stats` gains `include_auto: bool = False`.** Pass `include_auto=True` to get auto-rule health metrics (`active_auto_rules`, `pending_proposals`, `transactions_categorized`) alongside the base coverage stats in a single call. The standalone `transactions_categorize_auto_stats` MCP tool is retired; `moneybin transactions categorize auto stats` CLI remains.
 - **`transactions_categorize_pending` absorbs `reports_uncategorized`.** New parameters: `sort: Literal["date","impact"] = "date"` (sorts by `ABS(amount) × age_days` when `"impact"`), `min_amount: Decimal = Decimal("0")`, `account: str | None = None` (accepts account ID or display name). Response is now richer — includes `age_days`, `priority_score`, `merchant_id`, `merchant_normalized`, `account_name`, `source_type`, `source_id` from `reports.uncategorized_queue`.
 - **`reports_balance_drift` description** now leads with the question it answers: categorical drift-status view, one row per assertion. `accounts_balance_reconcile` description leads with threshold-filtered mismatch-by-day. Mutual disambiguation prose removed.
 - **Reports surface: `merchant_id` propagated through `core.fct_transactions` and four `reports.*` views** (`merchant_activity`, `recurring_subscriptions`, `large_transactions`, `uncategorized_queue`). Views project `merchant_id` alongside `merchant_normalized`; aggregations GROUP/PARTITION on the FK. Transactions without a canonical merchant collapse into a single `(uncategorized)` bucket — same shape as the prior `(unknown)` text bucket, but FK-keyed. Closes the identifier-hygiene gap where a merchant rename in `app.user_merchants.canonical_name` silently re-bucketed historical aggregations.
-- **`reports_uncategorized` and `reports_balance_drift` accept `display_name` or `account_id` for the `account` filter.** Resolution happens at the service boundary via the new `AccountService.resolve_strict`; ambiguous display-name matches raise `AmbiguousAccountError` (new `account_ambiguous` error code) and unknown references raise `AccountNotFoundError` (new `account_not_found` error code) instead of silently returning doubled or empty results. CLI `--account` help and MCP tool descriptions updated.
+- **`reports_uncategorized` and `reports_balance_drift` accept an account's
+  name, handle or id for the `account` filter.** An unknown reference raises an
+  `account_not_found` error instead of silently returning doubled or empty
+  results. CLI `--account` help and MCP tool descriptions updated.
 - **`app.proposed_rules.rule_id` now links proposal→active-rule** (V016 migration with one-time backfill from `app.categorization_rules` via `merchant_pattern` for approved 1:1 active-rule matches; inactive duplicates from prior override cycles are skipped so the active replacement wins, and genuinely ambiguous matches remain NULL). `approve()` writes the minted rule_id back to its source proposal; `check_overrides()` supersedes via `WHERE rule_id = ?` instead of `LOWER(merchant_pattern)`. Closes a latent bug where two approved proposals sharing a merchant_pattern would both be marked superseded.
 - **Renamed MCP tool `transactions_categorize_apply` → `transactions_categorize_commit`** (and matching CLI subcommand `apply` → `commit`, `apply-from-file` → `commit-from-file`). The verb now matches the propose→review→commit workflow vocabulary documented in `transactions_categorize_assist` — the LLM proposes via `_assist`, the user reviews, and the LLM persists via `_commit`. `_apply` was historically overloaded with refresh-domain "apply transforms" (since retired in favor of `refresh_run`); the rename closes that ambiguity. Pre-launch posture: clean rename, no deprecation alias. Prometheus metric names retain the historical `apply` prefix (renaming would break downstream dashboards).
 - **MCP read tools dropped the `_list` suffix** to match the noun-only convention for collection / summary / aggregate / time-series reads (shape 5 of `.claude/rules/surface-design.md`). Renames: `categories_list` → `categories`, `merchants_list` → `merchants`, `import_formats_list` → `import_formats`, `import_inbox_list` → `import_inbox_pending` (disambiguated from the CLI bare-callable `moneybin import inbox` drain), `system_audit_list` → `system_audit`, `accounts_list` → `accounts`, `accounts_balance_list` → `accounts_balances` (plural), `accounts_balance_assertions_list` → `accounts_balance_assertions`, `transactions_categorize_rules_list` → `transactions_categorize_rules`, `transactions_categorize_pending_list` → `transactions_categorize_pending`. Hard cut, no deprecation aliases (pre-launch posture per `design-principles.md`). CLI subcommands (`moneybin <group> list`) are unchanged — surface-idiom divergence is intentional. MCP clients with cached tool lists must call the new names.
 - **`category_id` FK introduced across seven `app.*` tables** (`transaction_categories`, `budgets`, `user_merchants`, `transaction_splits`, `categorization_rules`, `proposed_rules`, `rule_deactivations`) referencing `core.dim_categories.category_id`. Writers dual-write FK + text; readers (`core.fct_transactions`, `core.fct_transaction_lines`, `core.dim_merchants`) prefer the FK-resolved name and fall back to the text snapshot for orphans. `categories_delete` now cascades across all six writer tables via FK; audit-trail rows in `rule_deactivations` retain unresolvable FKs intentionally. Migrations V014 (backfill all seven tables) and V015 (drop `UNIQUE (category, subcategory)` on `user_categories`). The text-column drop is tracked as Phase 2 follow-up work.
-- **Accounts CRUD-to-set collapse.** `accounts_set` (MCP) and `moneybin accounts set` (CLI) now cover every settings field on an account. Three behavioral fields fold in: `display_name` (replaces `accounts_rename`), `include_in_net_worth` (replaces `accounts_include` / `accounts set --include/--exclude`), and `is_archived` (replaces `accounts_archive` and `accounts_unarchive` / `accounts set --archive/--unarchive`). Archiving still cascades `include_in_net_worth=False` atomically; unarchiving does NOT auto-restore include. Service-layer `archive`/`unarchive`/`rename`/`set_include_in_net_worth` survive as thin deprecation delegates for internal callers. Hard cut on the public surfaces — no deprecation aliases (pre-launch posture per `design-principles.md`).
+- **Accounts CRUD-to-set collapse.** `accounts_set` (MCP) and `moneybin accounts set` (CLI) now cover every settings field on an account. Three behavioral fields fold in: `account_name` (replaces `accounts_rename`), `include_in_net_worth` (replaces `accounts_include` / `accounts set --include/--exclude`), and `is_archived` (replaces `accounts_archive` and `accounts_unarchive` / `accounts set --archive/--unarchive`). Archiving still cascades `include_in_net_worth=False` atomically; unarchiving does NOT auto-restore include. Service-layer `archive`/`unarchive`/`rename`/`set_include_in_net_worth` survive as thin deprecation delegates for internal callers. Hard cut on the public surfaces — no deprecation aliases (pre-launch posture per `design-principles.md`).
 - **MCP tool renamed:** `categories_toggle` → `categories_set`. Matches the `_set` verb established by `budget_set` and `accounts_set` for shape-1b partial-update tools. Same behavior (flip `is_active`); only the verb changes. CLI command renamed in lockstep: `moneybin categories toggle` → `moneybin categories set`. Pre-launch, no deprecation alias.
 - **Tool descriptions updated** to document defended exceptions inline: `accounts_balance_assert` (shape-1b upsert despite verb-shaped name), `transactions_tags_rename` (multi-row global mutation despite singular-shaped signature), `transactions_notes_*` (lifecycle-with-id triad), `accounts_balance_reconcile` vs `reports_balance_drift` (per-day numeric threshold filter vs per-assertion-date categorical drift series).
 - **MCP money amounts are now JSON numbers, not quoted strings.** `Decimal` fields in the response envelope serialize as JSON numbers (`219584.05`) instead of strings (`"219584.05"`). Internal `Decimal` precision is preserved; the wire format matches what agents and JSON tooling expect by default. `DECIMAL(18,2)` (amounts) and `DECIMAL(18,8)` (prices/quantities/FX) both fit inside float64.
@@ -2514,7 +2494,7 @@ M2 closing out and M3 underway. M2A curator state shipped (transaction notes, ta
 - **MCP tool `transactions_categorize_auto_stats`** — folded into `transactions_categorize_stats(include_auto=True)`. CLI `moneybin transactions categorize auto stats` is unaffected.
 - **MCP tool `reports_uncategorized` and CLI `moneybin reports uncategorized`** — folded into `transactions_categorize_pending` with `sort`, `min_amount`, and `account` parameters. `ReportsService.uncategorized_queue` removed; `CategorizationService.list_uncategorized_transactions` is the canonical path. **Migration note:** the previous tool always sorted by impact (`priority_score DESC`); the replacement defaults to `sort="date"` — pass `sort="impact"` to preserve the prior impact-ranked order.
 - **MCP tools `accounts_rename`, `accounts_include`, `accounts_archive`, `accounts_unarchive`** — folded into `accounts_set`.
-- **CLI commands `moneybin accounts rename`, `accounts include`, `accounts archive`, `accounts unarchive`** — folded into `moneybin accounts set` with new flags (`--display-name`, `--include/--exclude`, `--archive/--unarchive`, `--clear-display-name`).
+- **CLI commands `moneybin accounts rename`, `accounts include`, `accounts archive`, `accounts unarchive`** — folded into `moneybin accounts set` with new flags (`--account-name`, `--include/--exclude`, `--archive/--unarchive`).
 - **Client-driven progressive disclosure retired.** Removed the `moneybin_discover` MCP meta-tool, the `MoneyBinSettings.mcp.progressive_disclosure` setting, and the `Visibility(False, tags=...)` server transform. The full registered tool surface is now visible at connect, with orientation delivered through the FastMCP `instructions` field and prefix-grouped tool names. Rationale: `tools/list_changed` client support is too uneven (Claude Desktop unreliable, most generic clients ignore) to design a portable disclosure mechanism around. The `@mcp_tool(domain=...)` decorator argument is preserved as dormant metadata. `moneybin://tools` resource shape simplified from `{core, extended, discover_tool}` to a flat `{namespaces}` list. Server `instructions` text trimmed from ~750 to ~180 tokens by dropping per-tool subsections already covered by tool descriptions. See `docs/specs/mcp-architecture.md` §3 "Tool disclosure: full surface, taxonomy-led".
 - **MCP tools `budget_set`, `tax_w2`, `tax_deductions` and the `tax_prep` prompt de-registered** under the new stub-gating rule in `.claude/rules/mcp-server.md`. `budget-tracking.md` is `draft` (the former `budget_set` was only a partial slice of the planned set/status/delete + rollovers feature); there is no backing tax spec at all. The partial budget MCP adapter was removed rather than retained as a decorated or manually registerable dormant callback; `BudgetService` and `moneybin budget set` remain implementation foundations. Re-admit the complete budget lifecycle only when its backing spec reaches `in-progress` or `implemented`. Tracked in `moneybin-mcp.md` §17 "Dependency tracker".
 - **W-2 PDF extraction removed entirely.** The `moneybin tax w2` CLI command, `tax_w2` MCP tool, W-2 extractor and loader, `raw.w2_forms` schema table, and `TaxService` are deleted. PDF parsing dependencies (`pdfplumber`, `pytesseract`, `pdf2image`, `pillow`) dropped from the package. The IRS form layout changes annually and LLM-mediated PDF parsing is likely a better primitive than pdfplumber/tesseract for tax data; architecture will be revisited in a future brainstorm. The `docs/specs/archived/w2-extraction.md` spec documents the removed design.
@@ -2952,25 +2932,19 @@ M2 closing out and M3 underway. M2A curator state shipped (transaction notes, ta
   `reviews` MCP tools accepted such a cursor, and a date or timestamp written
   in a different-but-valid ISO spelling could slip one past the other paged
   views too; cursors MoneyBin mints are unaffected. (#498)
-- **Account merge proposals no longer fire on a shared generated label alone,
-  on either side of the comparison.** Two unrelated accounts whose *display
-  name* was never set by a person or a source — both resolving to a bare
-  `checking`, or to the same `institution + subtype + last four` shape — read
-  as a name match and queued a merge proposal with no real evidence behind it.
-  This applied to `accounts links run`'s backfill sweep and to every live
+- **Account merge proposals no longer fire on a generated label alone.** Two
+  unrelated accounts that no person or source had named — both resolving to a
+  bare `checking`, or to the same `institution + subtype + last four` shape —
+  read as a name match and queued a merge proposal with no real evidence behind
+  it. This applied to `accounts links run`'s backfill sweep and to every live
   import: OFX has no account-name field, so every OFX-sourced account name is
   generated, and a same-institution pair could still be proposed as a merge
-  purely because their generated descriptors happened to coincide.
-  `core.dim_accounts` now carries a `display_name_is_user_set` provenance
-  flag, `SourceAccount` carries the equivalent `account_name_is_user_set` for
-  a source account presented at import time, and the resolver's weak name
-  signal requires the applicable flag on both sides of a match. A PDF
-  statement's captured account nickname is now also persisted to
-  `raw.tabular_accounts.account_label` (previously only held in memory for
-  the current import), so a genuinely person-named PDF account keeps reading
-  as named on the next import or backfill sweep. Every source channel sets
-  this flag — OFX, tabular (four import branches), PDF, Plaid, and Google
-  Sheets. (#493)
+  purely because their generated descriptors happened to coincide. The
+  resolver's weak name signal now runs only for an account whose source wrote a
+  label for it. A PDF statement's captured account nickname is now also
+  persisted to `raw.tabular_accounts.account_label` (previously only held in
+  memory for the current import), so a PDF account with a nickname keeps its
+  label on the next import or backfill sweep. (#493)
 
 - **Transforming fresh data no longer repeats a full rebuild when the initial
   SQLMesh plan already scheduled every FULL model.** A view-only model change
@@ -3084,9 +3058,9 @@ M2 closing out and M3 underway. M2A curator state shipped (transaction notes, ta
   the account list showed a resolved institution, a normalized type and a last
   four; two accounts at one institution each collapsed onto one string, so the
   label could not tell apart the accounts it described.
-  `accounts_created[].display_name` — on the CLI, in `import_files` per-file
-  rows, and in `import_confirm` — is now the same resolved label
-  `moneybin accounts` shows, on every channel (#446).
+  `accounts_created[].account_name` — on the CLI, in `import_files` per-file
+  rows, and in `import_confirm` — is now the same name `moneybin accounts`
+  shows, on every channel (#446).
 
   Putting those two readers on one string meant trimming a setting on the way
   in, and MoneyBin now judges a value *after* that trim rather than before.
@@ -3098,18 +3072,6 @@ M2 closing out and M3 underway. M2A curator state shipped (transaction notes, ta
   mutator loads the row first, and the row now failed the length check it had
   passed when it was written. A stored blank loads as the absent value it
   always meant (#446).
-
-  The name a person wrote is masked before it can become a display name, and
-  two gaps let that mask publish more of an account number than the four digits
-  every masked surface already shows. A label carrying *two* long identifiers
-  masked both and then kept both — eight digits, drawn from two distinct
-  numbers — because the guard asked only whether a digit had survived outside a
-  mask, never how many masks there were. Separately, a four-digit run written
-  in a non-Latin script was invisible to the "this label already shows four
-  digits" test, so MoneyBin appended its own last four beside one and published
-  eight again. Both are closed, the second across all three encodings of the
-  name ladder: the SQL model, its Python mirror, and the raw fallback that
-  answers before the first refresh (#446).
 
 - **`sql_query` no longer refuses a read-only `SELECT` for a write keyword
   that isn't actually a write.** `SELECT 'export' AS probe` was rejected as
@@ -3193,19 +3155,16 @@ M2 closing out and M3 underway. M2A curator state shipped (transaction notes, ta
   client secret, which MoneyBin does not ship; see the #456 entry above.
   (#452)
 - **An account with nothing to identify it now reads `Unnamed account`, not
-  `Account <id>`.** `core.dim_accounts.display_name` ended its fallback chain
-  with the account's grain key, which for an account imported before the
-  identity resolver is the institution's own account number — so a column
-  declared to hold user notes could surface one, including through the
-  `reports.*` models that project it as `account_name`. The id is dropped from
-  that fallback entirely rather than shown only where it is safe, because the
-  staging layer resolves the key before `dim_accounts` sees it and the model
-  cannot tell the two cases apart. `accounts links pending`, `accounts links
-  history` and the MCP `reviews` summaries render the same phrase for an
-  account whose name is absent, so one state no longer reads two ways in one
-  table. An account that has only a last four is now named by it — `…4521`, or
-  `checking …4521` — rather than falling to the placeholder, so accounts that
-  differ still read differently in account lists and reports. Because that
+  `Account <id>`.** The account's name ended its fallback chain with the
+  account's grain key, which for an account imported before the identity
+  resolver is the institution's own account number — so a column declared to
+  hold user notes could surface one, including through the `reports.*` models
+  that project it as `account_name`. The id is dropped from that fallback
+  entirely rather than shown only where it is safe, because the staging layer
+  resolves the key before `dim_accounts` sees it and the model cannot tell the
+  two cases apart. `accounts links pending`, `accounts links history` and the
+  MCP `reviews` summaries render the same phrase for an account whose name is
+  absent, so one state no longer reads two ways in one table. Because that
   placeholder is one shared string, matching on it is refused everywhere a name
   identifies an account: it no longer proposes a merge between two unnameable
   accounts, `accounts` resolve no longer returns them at full confidence to
@@ -3214,13 +3173,10 @@ M2 closing out and M3 underway. M2A curator state shipped (transaction notes, ta
   `investments` tools binds it to whichever account happens to wear it — which
   had let a categorization, an investment write, a balance assertion or a sheet
   connection land on an account the caller never chose. Such an account offers
-  no name to match rather than offering its id: an account with no resolver
-  link carries the institution's own account number as its id, and the
-  not-found error lists every candidate's name into a message the CLI writes to
-  its durable log. It is still addressable by that id, which `moneybin accounts
-  list` now prints beside the placeholder — the listing had been the one place
-  the id was legible, and `accounts set` takes nothing else. Setting that
-  placeholder as an account's *own* name is now refused, which nothing had
+  no name to match rather than offering its id: an account with no resolver link
+  carries the institution's own account number as its id. It is still
+  addressable by that id, which `moneybin accounts list --wide` prints. Setting
+  that placeholder as an account's *own* name is now refused, which nothing had
   stopped: once set, an account MoneyBin could perfectly well name dropped out
   of the same lookups the generated placeholder is filtered from, silently. The
   refusal folds the name with the same `normalize_reference` the resolver's
@@ -3233,9 +3189,9 @@ M2 closing out and M3 underway. M2A curator state shipped (transaction notes, ta
   the write path, not in `AccountSettings.__post_init__`, so a row that already
   carries the label still loads rather than raising on read (#435).
 
-- **Pinning an import with `--account-id` no longer renames the account the
-  file describes** — the raw row keeps the source's own key on every path, a
-  pin reuses the key its account already answers to so a statement your bank
+- **Pinning an import with `--account` no longer renames the account the file
+  describes** — the raw row keeps the source's own key on every path, a pin
+  reuses the key its account already answers to so a statement your bank
   regenerated is not imported twice, and pinning a statement already bound to
   another account now errors. If a file was imported under the old scheme,
   delete its previous import batch before re-importing it or it will be counted
@@ -3625,14 +3581,12 @@ M2 closing out and M3 underway. M2A curator state shipped (transaction notes, ta
   weak-match review as before. Accounts synced before this change hold no value
   for it — nothing retained a copy, so there is nothing to backfill — and pick
   one up on their next sync (#395).
-- **Two accounts sharing one product name no longer match on it.**
-  MoneyBin named a Plaid account after `official_name`, which is the product's
-  marketing label rather than the account's: two different Chase cards both
-  read "Ultimate Rewards®" in name matching. The account's own `name` now leads
-  that fallback, with `official_name` behind it and the institution name behind
-  that. The review queue is unaffected — both sides of a merge proposal are
-  already labelled from `core.dim_accounts.display_name`, which is built from
-  institution, subtype, and last four (#395).
+- **Two accounts sharing one product name no longer match on it.** MoneyBin
+  named a Plaid account after `official_name`, which is the product's marketing
+  label rather than the account's: two different Chase cards both read "Ultimate
+  Rewards®" in name matching. The account's own `name` now leads that fallback,
+  with `official_name` behind it and the institution name behind that. The
+  review queue is unaffected (#395).
 - **Undoing a decision puts it back in the review queue, and the queue count now
   says so.** `system audit undo` restores a link decision to pending, but the
   counter that reports how many decisions await review was refreshed only by the
@@ -4282,13 +4236,13 @@ M2 closing out and M3 underway. M2A curator state shipped (transaction notes, ta
   OAuth + MFA no longer aborts the link. (#282)
 - **Bare single-account imports now elicit account confirmation instead of
   erroring (M1S.4 extension).** A single-account tabular file (CSV/TSV/Excel)
-  imported with no account identifier — no `--account-name`/`--account-id`, no
+  imported with no account identifier — no `--new-account`/`--account`, no
   `account_bindings`, and no account-name column — previously failed with a
   `ValueError` (inbox: `failed/` with `needs_account_name`). It now returns the
   M1S.4 `confirmation_required` envelope (`reason="account_confirmation"`)
   carrying an account proposal, answered through the existing `import_confirm`
-  account-binding channel (`account_bindings={source_key: account_id|"new"}` /
-  `--account-binding`) or `--account-name`/`--account-id`. Inbox sync routes the
+  account-binding channel (`account_bindings={source_key: account|"new"}` /
+  `--account-binding`) or `--new-account`/`--account`. Inbox sync routes the
   file to `pending/` (recoverable) with an account-binding sidecar; the
   `needs_account_name` error code is retired.
 - **Bare-import account gate now offers a pick-list instead of a dead end.** When
@@ -4314,10 +4268,9 @@ M2 closing out and M3 underway. M2A curator state shipped (transaction notes, ta
   review-only: an interactive import surfaces a confirmation, an agent import
   leaves a `pending` proposal in the account-link queue, and two accounts sharing
   a last 4 both surface for review rather than auto-merging. (#257)
-- **Account display names now include the last 4 again (M1S.7).** File-imported
-  accounts rendered as `Institution Type` with the last-4 fragment dropped
-  because `last_four` was NULL; `core.dim_accounts.display_name` now shows the
-  derived last 4 (`Institution Type …NNNN`). (#257)
+- **File-imported accounts show their last 4 again (M1S.7).** The last-4
+  fragment was dropped because `last_four` was NULL; `accounts list` now shows
+  the derived last 4 in its own column. (#257)
 - **Multi-account (Tiller-style) imports record each account's own institution
   (M1S.9).** For a multi-account exporter format with a per-row Institution
   column, every account now gets its own institution (which the cross-source
@@ -4325,8 +4278,8 @@ M2 closing out and M3 underway. M2A curator state shipped (transaction notes, ta
   them. (#258)
 - **Saved tabular formats no longer store an account label as their institution
   (M1S.8).** An auto-saved format records its resolved (filename/format)
-  institution or `unknown`, never the per-account `--account-name` — a format
-  describes a column layout, not an account. (#258)
+  institution or `unknown`, never the per-account `--new-account` name — a
+  format describes a column layout, not an account. (#258)
 - **`refresh` now rebuilds materialized models after a data-only load.** A
   second import or sync pull (new `raw.*` rows, unchanged model SQL) left
   `core.dim_accounts` — the only `FULL` model — stale and `transforms_pending`
