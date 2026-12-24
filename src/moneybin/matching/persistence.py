@@ -15,7 +15,12 @@ from typing import Any, Literal, get_args
 import duckdb
 
 from moneybin.database import Database
-from moneybin.tables import INT_TRANSACTIONS_UNIONED, MATCH_DECISIONS, TableRef
+from moneybin.tables import (
+    DIM_ACCOUNTS,
+    INT_TRANSACTIONS_UNIONED,
+    MATCH_DECISIONS,
+    TableRef,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +57,8 @@ _MATCH_DECISION_SELECT = ", ".join(_MATCH_DECISION_COLUMNS)
 
 
 # Both sides still exist in the matcher's own input. Keyed as
-# `MatchingService.get_source_observation` keys its lookup, so a row this admits
-# always has evidence to show.
+# `get_match_sides` keys its lookup, so a row this admits always has evidence
+# to show.
 _SOURCES_PRESENT = " AND ".join(
     f"""EXISTS (
         SELECT 1 FROM {INT_TRANSACTIONS_UNIONED.full_name} AS tx
@@ -162,6 +167,51 @@ def get_pending_matches(
         params,
     ).fetchall()
     return [dict(zip(_MATCH_DECISION_COLUMNS, row, strict=True)) for row in rows]
+
+
+def get_match_sides(
+    db: Database, match_ids: Sequence[str]
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Both transactions of each match, as the matcher saw them, in one query.
+
+    Keyed by ``(match_id, "a" | "b")``. Reads the matcher's own input, so a
+    duplicate that dedup later folds away still has a row here. A side whose
+    source row is gone has no entry, and neither does any side before the first
+    transform builds the source view.
+    """
+    if not match_ids or not relations_exist(db, INT_TRANSACTIONS_UNIONED):
+        return {}
+    result = db.execute(
+        f"""
+        WITH sides AS (
+            SELECT match_id, 'a' AS side, source_type_a AS source_type,
+                   source_transaction_id_a AS source_transaction_id, account_id
+            FROM {MATCH_DECISIONS.full_name}
+            UNION ALL
+            SELECT match_id, 'b', source_type_b, source_transaction_id_b,
+                   COALESCE(account_id_b, account_id)
+            FROM {MATCH_DECISIONS.full_name}
+        )
+        SELECT sides.match_id, sides.side, tx.account_id, accounts.account_name,
+               tx.transaction_date, tx.amount,
+               COALESCE(tx.currency_code, accounts.currency_code) AS currency_code,
+               tx.description
+        FROM sides
+        JOIN {INT_TRANSACTIONS_UNIONED.full_name} AS tx
+          ON tx.source_type = sides.source_type
+         AND tx.source_transaction_id = sides.source_transaction_id
+         AND tx.account_id = sides.account_id
+        LEFT JOIN {DIM_ACCOUNTS.full_name} AS accounts
+          ON accounts.account_id = tx.account_id
+        WHERE sides.match_id IN (SELECT UNNEST(?::VARCHAR[]))
+        """,  # noqa: S608  # TableRef constants; match ids are parameterized
+        [list(match_ids)],
+    )
+    columns = [column[0] for column in result.description][2:]
+    return {
+        (row[0], row[1]): dict(zip(columns, row[2:], strict=True))
+        for row in result.fetchall()
+    }
 
 
 def count_pending_matches(db: Database, *, match_type: str | None = None) -> int:

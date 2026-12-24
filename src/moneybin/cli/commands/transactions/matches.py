@@ -8,13 +8,20 @@ import typer
 
 from moneybin.cli.output import (
     OutputFormat,
+    currency_label,
     emit_human_result,
     no_pager_option,
     output_option,
     quiet_option,
     render_or_json,
 )
-from moneybin.cli.render import build_rows, build_summary, compose_human_result
+from moneybin.cli.render import (
+    Money,
+    MoneyWithCurrency,
+    build_rows,
+    build_summary,
+    compose_human_result,
+)
 from moneybin.cli.utils import (
     confidence_cell,
     get_terminal_policy,
@@ -74,6 +81,67 @@ def _score(row: dict[str, Any]) -> float | None:
     return None if value is None else float(value)
 
 
+def _pending_table(rows: list[dict[str, Any]]) -> object:
+    """Both transactions of each match, side A above side B.
+
+    Stacked rather than spread across eight columns, so the two amounts and
+    dates line up for comparison and fit an 80-column terminal. Only the first
+    line of a pair names the match.
+    """
+    columns = (
+        "match id",
+        "type",
+        "score",
+        "source",
+        "date",
+        "account",
+        "amount",
+        "description",
+    )
+    lines: list[tuple[object, ...]] = []
+    for row in rows:
+        head = (
+            row["match_id"],
+            row.get("match_type") or "dedup",
+            confidence_cell(_score(row)),
+        )
+        for side in ("a", "b"):
+            source = row[f"source_type_{side}"]
+            transaction = row[f"transaction_{side}"]
+            evidence = (
+                ("-", "-", None, "Transaction not loaded")
+                if transaction is None
+                else (
+                    transaction["transaction_date"],
+                    transaction["account_name"],
+                    MoneyWithCurrency(
+                        transaction["amount"],
+                        currency_label(transaction["currency_code"]),
+                    ),
+                    transaction["description"],
+                )
+            )
+            lines.append((
+                *(head if side == "a" else (None,) * len(head)),
+                source,
+                *evidence,
+            ))
+    shown = [
+        at
+        for at in range(len(columns))
+        if any(line[at] not in (None, "-") for line in lines)
+    ]
+    names = [columns[at] for at in shown]
+    return build_rows(
+        names,
+        [[line[at] for at in shown] for line in lines],
+        money={"amount": Money("flow")} if "amount" in names else None,
+        numeric=[name for name in ("score",) if name in names],
+        nowrap=[name for name in ("match id", "date") if name in names],
+        optional=[name for name in ("type", "score", "source") if name in names],
+    )
+
+
 _NO_TRANSFORMS_MSG = (
     "No transaction data available — run 'moneybin transform apply' first"
 )
@@ -89,7 +157,7 @@ def matches_pending(
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
 ) -> None:
-    """List pending matches, grouped by component (copies of the same transaction cluster together)."""
+    """List pending matches with both transactions of each, one above the other."""
     if match_type and match_type not in VALID_MATCH_TYPES:
         logger.error("--type must be 'dedup' or 'transfer'")
         raise typer.Exit(2)
@@ -152,12 +220,13 @@ def matches_pending(
             )
             return
 
-        # Group by component_key so N-way clusters surface as one block.
-        # Insertion order in dict preserves first-seen component ordering.
-        # get_pending always sets component_key on every row.
+        # Only a cluster of duplicates earns its own heading; insertion order
+        # keeps the queue's confidence order.
         groups: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
             groups.setdefault(str(row["component_key"]), []).append(row)
+        single = [group[0] for group in groups.values() if len(group) == 1]
+        clusters = [group for group in groups.values() if len(group) > 1]
 
         parts: list[object] = [
             build_summary(
@@ -165,27 +234,14 @@ def matches_pending(
                 title="Pending matches",
             )
         ]
-        for component_key, group_rows in groups.items():
+        if single:
+            parts.append(_pending_table(single))
+        for cluster in clusters:
             parts.extend((
                 build_summary([
-                    ("Component", f"{component_key} ({len(group_rows)} edge(s))")
+                    ("Possible copies of one transaction", f"{len(cluster)} matches")
                 ]),
-                build_rows(
-                    ["match id", "type", "tier", "score", "type a", "type b"],
-                    [
-                        (
-                            str(row["match_id"]),
-                            str(row.get("match_type", "dedup")),
-                            str(row.get("match_tier") or "-"),
-                            confidence_cell(_score(row)),
-                            str(row["source_type_a"]),
-                            str(row["source_type_b"]),
-                        )
-                        for row in group_rows
-                    ],
-                    numeric=("score",),
-                    fit=True,
-                ),
+                _pending_table(cluster),
             ))
         disclosures = [
             "Use 'moneybin transactions matches set <match-id> --status accepted|rejected' to decide a match."

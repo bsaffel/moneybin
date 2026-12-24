@@ -3,6 +3,7 @@
 import re
 from collections.abc import Generator
 from dataclasses import replace
+from itertools import chain, repeat
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -653,12 +654,13 @@ def test_match_load_and_render_show_both_actual_source_observations(
     database.execute("""
         INSERT INTO prep.int_transactions__unioned VALUES
         ('shared-id', 'first', 'manual', DATE '2026-10-01', -12.34, 'USD', 'First source purchase'),
-        ('shared-id', 'second', 'csv', DATE '2026-10-02', 12.34, 'USD', 'Second source receipt'),
+        ('shared-id', 'second', 'csv', DATE '2026-10-02', 12.34, NULL, 'Second source receipt'),
         ('shared-id', 'wrong', 'manual', DATE '2026-10-03', 999.00, 'EUR', 'Wrong account decoy')
     """)
     database.execute("""
-        INSERT INTO core.dim_accounts (account_id, account_name)
-        VALUES ('first', 'Synthetic checking'), ('second', 'Synthetic savings')
+        INSERT INTO core.dim_accounts (account_id, account_name, currency_code)
+        VALUES ('first', 'Synthetic checking', 'USD'),
+               ('second', 'Synthetic savings', 'CAD')
     """)
     MatchDecisionsRepo(database).insert(
         match_id="pair",
@@ -695,6 +697,7 @@ def test_match_load_and_render_show_both_actual_source_observations(
         "Second source receipt",
         "12.34",
         "USD",
+        "CAD",  # the source states none, so the account's applies
         "2026-10-01",
         "2026-10-02",
         "Synthetic checking",
@@ -724,19 +727,9 @@ def test_unavailable_match_observations_never_authorize_writes(
         "currency_code": "USD",
         "description": "Synthetic observation",
     }
-    observation_options: dict[str, list[dict[str, str] | None]] = {
-        "initial": [None, None],
-        "after_display": [observation, observation, None, None],
-        "before_write": [
-            observation,
-            observation,
-            observation,
-            observation,
-            None,
-            None,
-        ],
-    }
-    observations = observation_options[missing_at]
+    present = {**row, "transaction_a": observation, "transaction_b": observation}
+    missing = {**row, "transaction_a": observation, "transaction_b": None}
+    reads = {"initial": 0, "after_display": 1, "before_write": 2}[missing_at]
     with (
         patch("moneybin.cli.commands.interactive_review.get_database") as database,
         patch("moneybin.services.matching_service.MatchingService") as service,
@@ -745,14 +738,9 @@ def test_unavailable_match_observations_never_authorize_writes(
             return_value="accept",
         ),
     ):
-        service.return_value.get_pending.return_value = [row]
-
-        def source_observation(
-            *, source_type: str, source_transaction_id: str, account_id: str
-        ) -> dict[str, str] | None:
-            return observations.pop(0) if observations else None
-
-        service.return_value.get_source_observation.side_effect = source_observation
+        service.return_value.get_pending.side_effect = chain(
+            [[present]] * reads, repeat([missing])
+        )
         service.return_value.set_status.return_value = MatchDecisionOutcome(
             "accepted", 0
         )

@@ -41,6 +41,7 @@ from moneybin.matching.persistence import (
     count_unavailable_pending_matches,
     get_active_dedup_edges,
     get_match_log,
+    get_match_sides,
     get_pending_matches,
 )
 from moneybin.matching.priority import seed_source_priority
@@ -48,7 +49,7 @@ from moneybin.matching.reconciliation import (
     record_pending_retirements,
     retire_pending_matches_removed_by_plaid,
 )
-from moneybin.tables import DIM_ACCOUNTS, INT_TRANSACTIONS_UNIONED, MATCH_DECISIONS
+from moneybin.tables import MATCH_DECISIONS
 
 if TYPE_CHECKING:
     from moneybin.matching.engine import MatchResult
@@ -571,7 +572,11 @@ class MatchingService:
         limit: int | None = None,
         match_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Return pending match decisions awaiting review, enriched with component_key.
+        """Return pending match decisions with both transactions and a component_key.
+
+        ``transaction_a`` and ``transaction_b`` hold each side's account, date,
+        amount, currency and description, or None when that source row is not
+        loaded. They are read for the whole page at once.
 
         Dedup rows share a ``component_key`` when they belong to the same
         connected component of active+pending dedup edges, so the reviewer can
@@ -591,6 +596,7 @@ class MatchingService:
 
         # Build component keys once for all pending dedup rows in this call
         comp_keys = self._compute_component_keys()
+        sides = get_match_sides(self._db, [str(row["match_id"]) for row in rows])
 
         enriched: list[dict[str, Any]] = []
         for row in rows:
@@ -599,31 +605,14 @@ class MatchingService:
             else:
                 # Transfers are ungrouped; each edge is its own cluster
                 component_key = row["match_id"]
-            enriched.append({**row, "component_key": component_key})
+            enriched.append({
+                **row,
+                "component_key": component_key,
+                "transaction_a": sides.get((row["match_id"], "a")),
+                "transaction_b": sides.get((row["match_id"], "b")),
+            })
 
         return enriched
-
-    def get_source_observation(
-        self, *, source_type: str, source_transaction_id: str, account_id: str
-    ) -> dict[str, Any] | None:
-        """Read one exact matcher observation, before dedup loses either side."""
-        result = self._db.execute(
-            f"""
-            SELECT tx.source_type, tx.source_transaction_id, tx.account_id,
-                   accounts.account_name, tx.transaction_date,
-                   tx.amount, tx.currency_code, tx.description
-            FROM {INT_TRANSACTIONS_UNIONED.full_name} AS tx
-            LEFT JOIN {DIM_ACCOUNTS.full_name} AS accounts
-              ON accounts.account_id = tx.account_id
-            WHERE tx.source_type = ? AND tx.source_transaction_id = ?
-              AND tx.account_id = ?
-            """,  # TableRef constants and parameterized source/account keys
-            [source_type, source_transaction_id, account_id],
-        )
-        row = result.fetchone()
-        if row is None:
-            return None
-        return dict(zip([column[0] for column in result.description], row, strict=True))
 
     def count_pending_dedup_groups(self, *, match_type: str | None = None) -> int:
         """Distinct dedup components across the FULL pending queue (not one page).

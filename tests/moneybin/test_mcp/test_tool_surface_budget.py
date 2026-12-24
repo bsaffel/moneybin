@@ -172,7 +172,9 @@ _CANONICAL_CARRYING_WEIGHT_BYTES = {
     # cannot tell that queue resolves through a write tool, not a decide tool.
     # Plus 136 for the account_names queue, which also resolves through a write
     # tool rather than a decide tool.
-    "reviews": (1_343, 8_698),
+    # Plus 109 so an agent knows a pending match already carries both transactions
+    # and need not look each one up, and which way their amounts are signed.
+    "reviews": (1_452, 8_698),
     "taxonomy": (689, 622),
     "import_status": (667, 1_239),
     "gsheet": (459, 1_018),
