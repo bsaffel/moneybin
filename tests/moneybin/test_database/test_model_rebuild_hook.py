@@ -11,7 +11,12 @@ import pytest
 
 import moneybin.database as db_module
 from moneybin import sqlmesh_registry
-from moneybin.database import Database, SchemaDriftError, get_database
+from moneybin.database import (
+    Database,
+    MigrationMode,
+    SchemaDriftError,
+    get_database,
+)
 from moneybin.errors import classify_user_error
 from moneybin.migrations import (
     TRANSFORMS_COMPONENT,
@@ -154,3 +159,27 @@ def test_failed_migration_can_be_read_and_retried(configured_db: MagicMock) -> N
         assert db.execute(
             "SELECT success FROM app.schema_migrations WHERE version = 83"
         ).fetchone() == (True,)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("migrations", ["auto", "retry_failed"])
+def test_failure_whose_file_is_gone_does_not_suggest_a_retry(
+    configured_db: MagicMock, migrations: MigrationMode
+) -> None:
+    """`db migrate apply` cannot run a file this install does not have."""
+    with get_database(read_only=False) as db:
+        db.execute(
+            "INSERT INTO app.schema_migrations "
+            "(version, filename, checksum, success, content_hash) "
+            "VALUES (999, 'V999__gone.sql', 'abc', FALSE, 'deadbeefdeadbeef')"
+        )
+    db_module._migration_check_done.clear()  # pyright: ignore[reportPrivateUsage]
+
+    with pytest.raises(MigrationError) as caught:
+        get_database(read_only=False, migrations=migrations)
+
+    error = classify_user_error(caught.value)
+    assert error is not None
+    assert "V999__gone.sql" in error.message
+    assert "migrate apply" not in (error.hint or "")
+    assert "newest version" in (error.hint or "")

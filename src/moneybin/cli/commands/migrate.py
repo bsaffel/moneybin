@@ -278,10 +278,15 @@ def migrate_status(
                 ("Pending", f"{migration.filename} ({migration.file_type})")
                 for migration in pending
             )
-            failed = [m.filename for m in applied if not m.success]
-            pairs.extend(("Failed", filename) for filename in failed)
+            failed = [m for m in applied if not m.success]
+            pairs.extend(("Failed", m.filename) for m in failed)
             if failed:
-                pairs.append(("Next step", "moneybin db migrate apply"))
+                pairs.append((
+                    "Next step",
+                    "moneybin db migrate apply"
+                    if all(runner.can_retry(m.version) for m in failed)
+                    else "Install the newest version of MoneyBin",
+                ))
             pairs.extend(("Migration drift", warning.reason) for warning in drift)
             if sqlmesh_drift is not None:
                 pairs.append(("Transform state", sqlmesh_drift))

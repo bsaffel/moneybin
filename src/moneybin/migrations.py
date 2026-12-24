@@ -151,13 +151,17 @@ class MigrationError(Exception):
     """Raised when a migration fails to apply.
 
     ``migration`` is the file that failed. ``str()`` can carry engine text, so
-    a user-facing surface builds its message from the filename.
+    a user-facing surface builds its message from the filename. ``retryable`` is
+    False when this install has no such file, so only another version can help.
     """
 
-    def __init__(self, message: str, *, migration: str | None = None) -> None:
-        """Store the message and the failed file's name."""
+    def __init__(
+        self, message: str, *, migration: str | None = None, retryable: bool = True
+    ) -> None:
+        """Store the message, the failed file's name and whether it can be retried."""
         super().__init__(message)
         self.migration = migration
+        self.retryable = retryable
 
 
 BaselineOrigin = Literal["fresh-baseline", "absorbed-ladder"]
@@ -292,12 +296,14 @@ class MigrationResult:
         error_message: Human-readable details for display to the user. Can
             carry engine error text, so it is never logged.
         log_message: The same failure in a form that is safe to log.
+        retryable: False when this install lacks the failed migration's file.
     """
 
     applied_count: int = 0
     failed_migration: str | None = None
     error_message: str | None = None
     log_message: str | None = None
+    retryable: bool = True
 
     @property
     def failed(self) -> bool:
@@ -500,6 +506,7 @@ class MigrationRunner:
                 f"previously and the migration file no longer exists on disk. "
                 f"Delete the row from app.schema_migrations or restore the file.",
                 migration=filename,
+                retryable=False,
             )
         if stored_hash is None:
             return MigrationError(
@@ -553,6 +560,10 @@ class MigrationRunner:
             "WHERE success = FALSE AND list_contains(?, version)",
             [[m.version for m in self._migrations]],
         )
+
+    def can_retry(self, version: int) -> bool:
+        """Whether this install has the file for migration *version*."""
+        return any(m.version == version for m in self._migrations)
 
     def has_failed_rows(self) -> bool:
         """Whether a failed attempt must be surfaced or healed on this open."""
@@ -758,6 +769,7 @@ class MigrationRunner:
                 failed_migration=exc.migration,
                 error_message=str(exc),
                 log_message=str(exc),
+                retryable=exc.retryable,
             )
 
         pending = self.pending()

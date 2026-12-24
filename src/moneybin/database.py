@@ -900,6 +900,7 @@ class Database:
                             f"Migration failed: {result.failed_migration or 'stuck migration'}. "
                             f"See logs for details.",
                             migration=result.failed_migration,
+                            retryable=result.retryable,
                         )
 
                     self.migrations_applied = result.applied_count

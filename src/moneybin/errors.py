@@ -327,6 +327,14 @@ def classify_user_error(exc: BaseException) -> UserError | None:
             hint="Keep the original file until a restored or upgraded copy opens.",
         )
     if isinstance(exc, MigrationError):
+        if not exc.retryable:
+            return UserError(
+                f"An earlier database update did not finish: "
+                f"{exc.migration or 'unknown'}. This version of MoneyBin does not "
+                "include it.",
+                code=error_codes.INFRA_MIGRATION_FAILED,
+                hint="Install the newest version of MoneyBin, then run the command again.",
+            )
         # Never str(exc): it can carry engine text.
         return UserError(
             f"A database update did not finish: {exc.migration or 'unknown'}. "
