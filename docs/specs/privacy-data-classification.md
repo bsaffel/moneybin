@@ -145,9 +145,9 @@ compares `duckdb_columns()` against `CLASSIFICATION` in both directions.
 | (schema, table) | column | class | justification |
 |---|---|---|---|
 | (app, account_link_decisions) | match_signals | COMPOSITE_IDENTIFIER | JSON weak-signal payload that may embed account digits (`institution_last4`). ACCOUNT_IDENTIFIER's partial mask would publish the tail of the *serialized JSON text* — whichever key sorts last — not the tail of a real value; COMPOSITE_IDENTIFIER masks WHOLE instead (issue #451). |
+| (app, account_names) | account_name | USER_NOTE | user-supplied free-text label; treat as user input rather than institution-supplied metadata. Same on `core.dim_accounts`. |
 | (app, account_settings) | archived, include_in_net_worth | TXN_TYPE | account-level state flags; no `BOOLEAN_FLAG` class exists, TXN_TYPE is the closest LOW-tier categorical bucket. Same applies to the mirror columns on `core.dim_accounts`. |
 | (app, account_settings) | archived_at | TXN_DATE | the date the account stopped being part of the position — a user-authored decision date about the account's lifecycle, not "when was this recorded" pipeline observability. Same rationale as `trade_date`/`balance_date` (see `dim_holdings.price_date`'s entry below, which draws the opposite distinction for a *market* date). Same on `core.dim_accounts`. |
-| (app, account_settings) | display_name | USER_NOTE | user-supplied free-text label; treat as user input rather than institution-supplied metadata. Same on `core.dim_accounts`. |
 | (app, account_settings) | holder_category | TXN_TYPE | `'personal' / 'business' / 'joint'` — low-cardinality categorical classifier. Same on `core.dim_accounts`. |
 | (app, account_settings) | last_four | INSTITUTION_ACCOUNT_NUMBER | last four digits of the account number; protecting the visible portion of the account number under the account-number class is the conservative read. Same on `core.dim_accounts`. |
 | (app, account_settings) | official_name | INSTITUTION | mirrors Plaid `official_name` (e.g. "Adv Plus Banking") — institution-side branding for the account, not a number; not actionable as an account-lookup key. |

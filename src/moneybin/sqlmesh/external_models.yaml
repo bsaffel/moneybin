@@ -39,7 +39,6 @@
 - name: '"moneybin"."app"."account_settings"'
   columns:
     account_id: TEXT
-    display_name: TEXT
     official_name: TEXT
     last_four: TEXT
     account_subtype: TEXT
