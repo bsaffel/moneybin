@@ -356,7 +356,7 @@ $ uv run moneybin db ps
 Processes: No other processes have moneybin.duckdb open
 ```
 
-`db shell`, `db query`, and `db ui` build a short-lived, key-free init script (`0600` permissions) that runs `ATTACH '<path>' (..., ENCRYPTION_KEY getenv('MONEYBIN_DATABASE__ENCRYPTION_KEY'))` and then `USE moneybin`. MoneyBin first resolves the profile-specific key, then supplies it through this private DuckDB CLI child process variable, and removes the init script in a `finally` block. The DuckDB CLI binary must be installed separately (see [duckdb.org/docs/installation](https://duckdb.org/docs/installation/)) — `db shell` exits with a hint if it's missing. `db ui` provides browser-based read-only exploration with the same attach pattern.
+`db shell`, `db query`, and `db ui` pass the DuckDB CLI a key-free startup command that runs `ATTACH '<path>' (..., ENCRYPTION_KEY getenv('MONEYBIN_DATABASE__ENCRYPTION_KEY'))` and then `USE moneybin`. MoneyBin first resolves the profile-specific key, then supplies it through this private DuckDB CLI child process variable, so the key appears in neither the command line nor a file. The DuckDB CLI binary must be installed separately (see [duckdb.org/docs/installation](https://duckdb.org/docs/installation/)) — `db shell` exits with a hint if it's missing. `db ui` provides browser-based read-only exploration with the same attach pattern.
 
 ## What's intentionally not protected
 

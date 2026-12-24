@@ -10,7 +10,6 @@ import os
 import shutil
 import subprocess  # noqa: S404  # subprocess used with static args for DuckDB CLI invocation and lsof/ps process inspection
 import sys
-import tempfile
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -152,46 +151,25 @@ def _check_duckdb_cli() -> str | None:
     return shutil.which("duckdb")
 
 
-def _create_init_script(db_path: Path) -> Path:
-    """Create a temporary SQL init script for DuckDB CLI with encrypted attach.
+def _attach_sql(db_path: Path) -> str:
+    """SQL that opens the encrypted database in a DuckDB CLI session.
 
-    The script installs+loads httpfs, attaches the encrypted database, and
-    sets USE. Created with 0600 permissions. Caller is responsible for
-    cleanup.
-
-    Args:
-        db_path: Path to the encrypted DuckDB database file.
-
-    Returns:
-        Path to the temporary init script.
+    Passed as a command argument, so it must stay free of the key itself: the
+    child reads that from its own environment through ``getenv``.
     """
     from moneybin.database import escape_sql_literal
 
     safe_path = escape_sql_literal(str(db_path))
-    attach_sql = (
+    return (
+        "SET GLOBAL TimeZone = 'UTC'; "
+        # The DuckDB CLI does not auto-install httpfs on LOAD, so the first run
+        # on a fresh CLI cache needs the explicit INSTALL; later ones are no-ops.
+        "INSTALL httpfs; "
+        "LOAD httpfs; "
         f"ATTACH '{safe_path}' AS \"moneybin\" "
-        f"(TYPE DUCKDB, ENCRYPTION_KEY getenv('{_CLI_ENCRYPTION_KEY_ENV_VAR}'))"
+        f"(TYPE DUCKDB, ENCRYPTION_KEY getenv('{_CLI_ENCRYPTION_KEY_ENV_VAR}')); "
+        "USE moneybin;"
     )
-
-    # Write temp script with restrictive permissions
-    fd, script_path = tempfile.mkstemp(suffix=".sql", prefix="moneybin_init_")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write("SET GLOBAL TimeZone = 'UTC';\n")
-            # DuckDB CLI 1.5.3+ no longer auto-installs httpfs on LOAD; the
-            # explicit INSTALL is required for first run on a fresh CLI cache.
-            # Subsequent runs are no-ops.
-            f.write("INSTALL httpfs;\n")
-            f.write("LOAD httpfs;\n")
-            f.write(f"{attach_sql};\n")
-            f.write("USE moneybin;\n")
-        if sys.platform != "win32":
-            os.chmod(script_path, 0o600)
-    except OSError:
-        os.unlink(script_path)
-        raise
-
-    return Path(script_path)
 
 
 def _duckdb_cli_environment() -> dict[str, str]:
@@ -341,8 +319,8 @@ def _run_duckdb_cli(
     """Run DuckDB CLI with encrypted database attached.
 
     Handles the common preamble shared by shell, ui, and query commands:
-    db existence check, CLI availability check, init script lifecycle,
-    and subprocess error handling.
+    db existence check, CLI availability check, database attach, and
+    subprocess error handling.
 
     Args:
         db_path: Path to the encrypted DuckDB database file.
@@ -366,8 +344,6 @@ def _run_duckdb_cli(
     from moneybin.database import database_key_error_hint
     from moneybin.secrets import SecretNotFoundError, SecretUnavailableError
 
-    init_script = _create_init_script(db_path)
-
     try:
         try:
             child_environment = _duckdb_cli_environment()
@@ -389,21 +365,24 @@ def _run_duckdb_cli(
             emit_cli_commentary(start_msg)
         if hint_msg:
             emit_cli_commentary(hint_msg)
-        cmd = [duckdb_path, "-init", str(init_script)]
+        # `-init <file>` would announce the file ("-- Loading resources from
+        # ...") around the result; `-no-init` also skips the user's ~/.duckdbrc.
+        cmd = [duckdb_path, "-no-init", "-cmd", _attach_sql(db_path)]
         if extra_args:
             cmd.extend(extra_args)
         subprocess.run(  # noqa: S603  # cmd built from static args and validated flags
             cmd, check=True, env=child_environment
         )
     except subprocess.CalledProcessError as e:
-        logger.error(format_cli_failure(f"{error_noun} failed: {e}"))
+        # Never str(e): it quotes the whole command line, the caller's SQL included.
+        logger.error(
+            format_cli_failure(f"{error_noun} failed (exit status {e.returncode})")
+        )
         raise typer.Exit(1) from e
     except KeyboardInterrupt:
         if exit_msg:
             emit_cli_outcome(exit_msg)
         raise typer.Exit(130) from None
-    finally:
-        init_script.unlink(missing_ok=True)
 
 
 @app.command("shell")

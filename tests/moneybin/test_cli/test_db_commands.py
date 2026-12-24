@@ -81,64 +81,83 @@ class TestDuckDBCLIInitialization:
     """Tests for DuckDB CLI encryption setup."""
 
     @pytest.mark.integration
-    def test_init_script_sets_utc_before_database_use(self, tmp_path: Path) -> None:
+    def test_attach_sql_sets_utc_before_database_use(self, tmp_path: Path) -> None:
         """Standalone CLI reads and naive instant writes use the warehouse clock."""
         duckdb_path = shutil.which("duckdb")
         assert duckdb_path is not None, (
             "DuckDB CLI is required for this integration test"
         )
-        script_path = db_commands._create_init_script(  # pyright: ignore[reportPrivateUsage]  # exercise the generated CLI setup
+        attach_sql = db_commands._attach_sql(  # pyright: ignore[reportPrivateUsage]  # exercise the generated CLI setup
             tmp_path / "test.duckdb"
         )
         environment = os.environ.copy()
         environment["MONEYBIN_DATABASE__ENCRYPTION_KEY"] = "synthetic-cli-key"
-        try:
-            # Exercise startup with the preinstalled extension; never install in tests.
-            script = script_path.read_text().replace("INSTALL httpfs;\n", "")
-            script_path.write_text(
-                "SET autoinstall_known_extensions = false;\n"
-                "SET GLOBAL TimeZone = 'Asia/Tokyo';\n" + script
-            )
-            result = subprocess.run(  # noqa: S603  # installed CLI with synthetic database and static query
-                [
-                    duckdb_path,
-                    "-json",
-                    "-init",
-                    str(script_path),
-                    "-c",
-                    "CREATE TABLE clock (instant TIMESTAMPTZ); "
-                    "INSERT INTO clock VALUES (TIMESTAMP '2026-10-20 00:30:00'); "
-                    "SELECT current_setting('TimeZone') AS zone, "
-                    "epoch(instant) = epoch(TIMESTAMPTZ '2026-10-20 00:30:00+00') "
-                    "AS writes_utc, "
-                    "TIMESTAMPTZ '2026-10-19 16:00:00+00'::DATE::VARCHAR AS day "
-                    "FROM clock;",
-                ],
-                check=False,
-                capture_output=True,
-                text=True,
-                env=environment,
-            )
-        finally:
-            script_path.unlink(missing_ok=True)
+        # Exercise startup with the preinstalled extension; never install in tests.
+        setup = (
+            "SET autoinstall_known_extensions = false; "
+            "SET GLOBAL TimeZone = 'Asia/Tokyo'; "
+        ) + attach_sql.replace("INSTALL httpfs; ", "")
+        result = subprocess.run(  # noqa: S603  # installed CLI with synthetic database and static query
+            [
+                duckdb_path,
+                "-no-init",
+                "-cmd",
+                setup,
+                "-json",
+                "-c",
+                "CREATE TABLE clock (instant TIMESTAMPTZ); "
+                "INSERT INTO clock VALUES (TIMESTAMP '2026-10-20 00:30:00'); "
+                "SELECT current_setting('TimeZone') AS zone, "
+                "epoch(instant) = epoch(TIMESTAMPTZ '2026-10-20 00:30:00+00') "
+                "AS writes_utc, "
+                "TIMESTAMPTZ '2026-10-19 16:00:00+00'::DATE::VARCHAR AS day "
+                "FROM clock;",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=environment,
+        )
 
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout) == [
             {"zone": "UTC", "writes_utc": True, "day": "2026-10-19"}
         ]
+        # The CLI announces a `-init` file; nothing but the result may print.
+        assert result.stderr == ""
 
-    def test_init_script_uses_duckdb_environment_lookup(self, tmp_path: Path) -> None:
-        """The init script must not persist the encryption key it uses."""
-        script_path = db_commands._create_init_script(  # pyright: ignore[reportPrivateUsage]  # unit test covers init script content
+    def test_attach_sql_uses_duckdb_environment_lookup(self, tmp_path: Path) -> None:
+        """The SQL is visible in the process list, so it must not carry the key."""
+        attach_sql = db_commands._attach_sql(  # pyright: ignore[reportPrivateUsage]  # unit test covers setup SQL content
             tmp_path / "test.duckdb"
         )
-        try:
-            script = script_path.read_text()
-        finally:
-            script_path.unlink(missing_ok=True)
 
-        assert "getenv('MONEYBIN_DATABASE__ENCRYPTION_KEY')" in script
-        assert "ENCRYPTION_KEY '" not in script
+        assert "getenv('MONEYBIN_DATABASE__ENCRYPTION_KEY')" in attach_sql
+        assert "ENCRYPTION_KEY '" not in attach_sql
+
+    def test_failed_query_reports_status_without_quoting_the_sql(
+        self, mocker: Any, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The failure line reaches the log file, so it must not carry the query."""
+        database = tmp_path / "test.duckdb"
+        database.touch()
+        mocker.patch("moneybin.cli.commands.db.shutil.which", return_value="duckdb")
+        mocker.patch(
+            "moneybin.cli.commands.db._duckdb_cli_environment", return_value={}
+        )
+        mocker.patch(
+            "moneybin.cli.commands.db.subprocess.run",
+            side_effect=subprocess.CalledProcessError(1, ["duckdb", "-c", "SELECT 42"]),
+        )
+
+        with caplog.at_level("ERROR"), pytest.raises(typer.Exit) as exit_info:
+            db_commands._run_duckdb_cli(  # pyright: ignore[reportPrivateUsage]
+                database, start_msg="", hint_msg="", error_noun="Query"
+            )
+
+        assert exit_info.value.exit_code == 1
+        assert "Query failed (exit status 1)" in caplog.text
+        assert "SELECT 42" not in caplog.text
 
     @pytest.mark.integration
     def test_duckdb_cli_supports_environment_lookup(self) -> None:
@@ -197,7 +216,7 @@ class TestDuckDBCLIInitialization:
         assert observed["kwargs"] == {"check": True, "env": child_environment}
         command = observed["command"]
         assert isinstance(command, list)
-        assert not Path(cast(str, command[2])).exists()
+        assert synthetic_key not in " ".join(cast(list[str], command))
 
     @pytest.mark.parametrize(
         "error_type",
@@ -206,32 +225,28 @@ class TestDuckDBCLIInitialization:
             pytest.param(SecretUnavailableError, id="denied-keychain"),
         ],
     )
-    def test_cli_removes_init_script_when_child_environment_cannot_load_key(
+    def test_cli_does_not_launch_when_the_key_cannot_be_read(
         self,
         mocker: Any,
         tmp_path: Path,
         error_type: type[SecretNotFoundError],
     ) -> None:
-        """A key read failure cannot leave the generated init script behind."""
+        """A key read failure stops before any DuckDB process starts."""
         test_db = tmp_path / "test.duckdb"
         test_db.touch()
-        init_script = tmp_path / "init.sql"
-        init_script.touch()
         mocker.patch("moneybin.cli.commands.db.shutil.which", return_value="duckdb")
-        mocker.patch(
-            "moneybin.cli.commands.db._create_init_script", return_value=init_script
-        )
+        launched = mocker.patch("moneybin.cli.commands.db.subprocess.run")
         mocker.patch(
             "moneybin.cli.commands.db._duckdb_cli_environment",
             side_effect=error_type("key lookup failed"),
         )
 
         with pytest.raises(typer.Exit):
-            db_commands._run_duckdb_cli(  # pyright: ignore[reportPrivateUsage]  # unit test covers child-environment failure cleanup
+            db_commands._run_duckdb_cli(  # pyright: ignore[reportPrivateUsage]  # unit test covers child-environment failure
                 test_db, start_msg="", hint_msg=""
             )
 
-        assert not init_script.exists()
+        launched.assert_not_called()
 
     def test_launcher_presents_start_and_cancelled_outcome_on_stderr(
         self, mocker: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -361,29 +376,23 @@ class TestShellCommand:
         return mocker.patch("moneybin.cli.commands.db.shutil.which", return_value=None)
 
     @pytest.fixture
-    def mock_create_init_script(self, mocker: Any, tmp_path: Path) -> MagicMock:
-        """Mock _create_init_script to avoid hitting SecretStore."""
-        script = tmp_path / "init.sql"
-        script.touch()
-        mocker.patch(
+    def mock_cli_environment(self, mocker: Any) -> MagicMock:
+        """Stand in for the key lookup so no test touches SecretStore."""
+        return mocker.patch(
             "moneybin.cli.commands.db._duckdb_cli_environment",
             return_value=os.environ.copy(),
         )
-        return mocker.patch(
-            "moneybin.cli.commands.db._create_init_script",
-            return_value=script,
-        )
 
-    def test_shell_opens_with_init_flag(
+    def test_shell_attaches_through_a_startup_command(
         self,
         runner: CliRunner,
         mocker: Any,
         mock_subprocess_run: MagicMock,
         mock_duckdb_cli: MagicMock,
-        mock_create_init_script: MagicMock,
+        mock_cli_environment: MagicMock,
         tmp_path: Path,
     ) -> None:
-        """Shell command passes -init flag with temp script."""
+        """Shell attaches with -cmd; -init would print a notice naming its file."""
         test_db = tmp_path / "test.duckdb"
         test_db.touch()
         _make_settings_mock(test_db, mocker)
@@ -393,7 +402,8 @@ class TestShellCommand:
 
         call_args = mock_subprocess_run.call_args[0][0]
         assert call_args[0] == "/usr/local/bin/duckdb"
-        assert "-init" in call_args
+        assert "-init" not in call_args
+        assert "ATTACH" in call_args[call_args.index("-cmd") + 1]
         assert "-c" not in call_args
         assert "-ui" not in call_args
 
@@ -402,7 +412,7 @@ class TestShellCommand:
         runner: CliRunner,
         mock_subprocess_run: MagicMock,
         mock_duckdb_cli: MagicMock,
-        mock_create_init_script: MagicMock,
+        mock_cli_environment: MagicMock,
         tmp_path: Path,
     ) -> None:
         """Shell command accepts --database option."""
@@ -412,7 +422,8 @@ class TestShellCommand:
         result = runner.invoke(app, ["shell", "--database", str(custom_db)])
         assert result.exit_code == 0
 
-        mock_create_init_script.assert_called_once_with(custom_db)
+        call_args = mock_subprocess_run.call_args[0][0]
+        assert str(custom_db) in call_args[call_args.index("-cmd") + 1]
 
     def test_shell_database_not_found(
         self,
@@ -468,7 +479,7 @@ class TestShellCommand:
         mocker: Any,
         mock_subprocess_run: MagicMock,
         mock_duckdb_cli: MagicMock,
-        mock_create_init_script: MagicMock,
+        mock_cli_environment: MagicMock,
         tmp_path: Path,
     ) -> None:
         """Shell command handles Ctrl+C gracefully."""
@@ -504,16 +515,11 @@ class TestUiCommand:
         return mocker.patch("moneybin.cli.commands.db.shutil.which", return_value=None)
 
     @pytest.fixture
-    def mock_create_init_script(self, mocker: Any, tmp_path: Path) -> MagicMock:
-        script = tmp_path / "init.sql"
-        script.touch()
-        mocker.patch(
+    def mock_cli_environment(self, mocker: Any) -> MagicMock:
+        """Stand in for the key lookup so no test touches SecretStore."""
+        return mocker.patch(
             "moneybin.cli.commands.db._duckdb_cli_environment",
             return_value=os.environ.copy(),
-        )
-        return mocker.patch(
-            "moneybin.cli.commands.db._create_init_script",
-            return_value=script,
         )
 
     def test_ui_uses_config_database(
@@ -522,7 +528,7 @@ class TestUiCommand:
         mocker: Any,
         mock_subprocess_run: MagicMock,
         mock_duckdb_cli: MagicMock,
-        mock_create_init_script: MagicMock,
+        mock_cli_environment: MagicMock,
         tmp_path: Path,
     ) -> None:
         """UI command uses database from config by default."""
@@ -543,7 +549,7 @@ class TestUiCommand:
         runner: CliRunner,
         mock_subprocess_run: MagicMock,
         mock_duckdb_cli: MagicMock,
-        mock_create_init_script: MagicMock,
+        mock_cli_environment: MagicMock,
         tmp_path: Path,
     ) -> None:
         """UI command accepts --database option."""
@@ -610,7 +616,7 @@ class TestUiCommand:
         mocker: Any,
         mock_subprocess_run: MagicMock,
         mock_duckdb_cli: MagicMock,
-        mock_create_init_script: MagicMock,
+        mock_cli_environment: MagicMock,
         tmp_path: Path,
     ) -> None:
         """UI command handles Ctrl+C gracefully."""
@@ -646,16 +652,11 @@ class TestQueryCommand:
         return mocker.patch("moneybin.cli.commands.db.shutil.which", return_value=None)
 
     @pytest.fixture
-    def mock_create_init_script(self, mocker: Any, tmp_path: Path) -> MagicMock:
-        script = tmp_path / "init.sql"
-        script.touch()
-        mocker.patch(
+    def mock_cli_environment(self, mocker: Any) -> MagicMock:
+        """Stand in for the key lookup so no test touches SecretStore."""
+        return mocker.patch(
             "moneybin.cli.commands.db._duckdb_cli_environment",
             return_value=os.environ.copy(),
-        )
-        return mocker.patch(
-            "moneybin.cli.commands.db._create_init_script",
-            return_value=script,
         )
 
     def test_query_builds_correct_command(
@@ -664,7 +665,7 @@ class TestQueryCommand:
         mocker: Any,
         mock_subprocess_run: MagicMock,
         mock_duckdb_cli: MagicMock,
-        mock_create_init_script: MagicMock,
+        mock_cli_environment: MagicMock,
         tmp_path: Path,
     ) -> None:
         """Query command includes -c and the SQL in the command."""
@@ -686,7 +687,7 @@ class TestQueryCommand:
         mocker: Any,
         mock_subprocess_run: MagicMock,
         mock_duckdb_cli: MagicMock,
-        mock_create_init_script: MagicMock,
+        mock_cli_environment: MagicMock,
         tmp_path: Path,
     ) -> None:
         """Query command passes correct format flags for -o text|json|csv|markdown|box."""
@@ -716,7 +717,7 @@ class TestQueryCommand:
         runner: CliRunner,
         mock_subprocess_run: MagicMock,
         mock_duckdb_cli: MagicMock,
-        mock_create_init_script: MagicMock,
+        mock_cli_environment: MagicMock,
         tmp_path: Path,
     ) -> None:
         """Query command accepts --database option."""
@@ -728,7 +729,8 @@ class TestQueryCommand:
             ["query", "SELECT 1", "--database", str(custom_db)],
         )
         assert result.exit_code == 0
-        mock_create_init_script.assert_called_once_with(custom_db)
+        call_args = mock_subprocess_run.call_args[0][0]
+        assert str(custom_db) in call_args[call_args.index("-cmd") + 1]
 
     def test_query_database_not_found(
         self,

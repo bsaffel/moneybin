@@ -66,8 +66,6 @@ $ uv run moneybin db query "SELECT year_month, total_spend FROM reports.spending
 {"year_month":"2025-01","total_spend":"876.71"}]
 ```
 
-One line is trimmed above: the DuckDB CLI's own `-- Loading resources from <path>` notice, which names the generated init script's temporary path on stderr.
-
 `DECIMAL` columns — MoneyBin's money type, `DECIMAL(18,2)` on every amount — serialize as JSON **strings**, not numbers: DuckDB's `-json` formatter preserves exact decimal precision rather than risk a double-precision float rounding a cent away. Plain `INTEGER`/`DOUBLE` columns serialize as ordinary JSON numbers. `jq` consumers need `tonumber` before arithmetic on a money column. Dates serialize as `"2026-04-15"`; timestamps serialize space-separated, not `T`-separated (`"2026-04-15 10:23:00"`, not ISO 8601's `"2026-04-15T10:23:00"`). SQL `NULL` serializes as JSON `null` with the key still present. The whole result is buffered before any byte hits stdout — large result sets allocate memory on both DuckDB's side and yours; add an explicit `LIMIT` or stream via `COPY ... TO '/tmp/out.parquet'` from `db shell` for big extracts.
 
 This is **not** the same envelope as MoneyBin's higher-level CLI commands or MCP tools. Those return `{"status", "summary", "data", "actions"}`; `db query --output json` is raw rows. For envelope parity with MCP, use the higher-level read commands listed in [`cli-reference.md`](cli-reference.md).
@@ -197,7 +195,7 @@ Then point the downstream tool at the Parquet file. **Never share the live encry
 
 DuckDB is single-writer, multi-reader. Multiple read-only connections coexist with each other; they coexist with a MoneyBin writer only between its write operations — a read-only open *through the `Database` helper* that lands during an active write retries on the same backoff as writers (start 50 ms, ×1.5, cap 500 ms, 10 s budget) before raising a lock error. Which paths get that helper is the distinction the bullets below draw.
 
-- **`db query` and `db shell` do not retry either.** They shell out to the DuckDB CLI with a generated init script that attaches the encrypted file, so the project's `Database` helper — and its backoff — is never in the path. If the subprocess hits a lock error, the command converts it straight to exit 1. Treat these two like the external attaches below, not like other `moneybin` commands: on a race, retry in your own script.
+- **`db query` and `db shell` do not retry either.** They shell out to the DuckDB CLI with a startup command that attaches the encrypted file, so the project's `Database` helper — and its backoff — is never in the path. If the subprocess hits a lock error, the command converts it straight to exit 1. Treat these two like the external attaches below, not like other `moneybin` commands: on a race, retry in your own script.
 - **Other `moneybin` commands do retry.** Everything that goes through the `Database` helper backs off on lock contention (start 50 ms, ×1.5, cap 500 ms) until the write-lock wait budget expires (10 s, fixed at build time). Read paths don't contend with each other; only a concurrent active write makes a read retry.
 - **External read-only attaches do not retry.** If your client races a moneybin write and DuckDB returns a lock error, your client sees it immediately. Wait a few seconds and retry — moneybin's exclusive lock windows are short (typically sub-second per imported batch).
 - **`moneybin db ps`** shows which processes have the file open; **`moneybin db kill`** sends SIGTERM. Use these if a stale process is blocking a write.

@@ -1,6 +1,7 @@
 """Tests for centralized logging configuration."""
 
 import logging
+import re
 import sys
 from collections.abc import Generator
 from datetime import datetime
@@ -157,6 +158,32 @@ class TestSetupLogging(_LoggingSetupTestBase):
 
         written = "".join(p.read_text() for p in tmp_path.glob("*.log"))
         assert "batch 987654321 took $12.50" in written
+
+    @pytest.mark.unit
+    def test_cli_files_carry_the_prefix_the_console_omits(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """`moneybin logs` filters by timestamp and level, so files must hold both."""
+        sqlmesh_logger = logging.getLogger("sqlmesh")
+        for handler in list(sqlmesh_logger.handlers):
+            sqlmesh_logger.removeHandler(handler)
+            handler.close()
+        setup_logging(
+            stream="cli", log_to_file=True, log_file_path=tmp_path / "moneybin.log"
+        )
+        logging.getLogger("moneybin.probe").warning("cli line")
+        sqlmesh_logger.warning("engine line")
+
+        prefix = r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} - "
+        cli_file = next(tmp_path.glob("cli_*.log")).read_text()
+        sqlmesh_file = next(tmp_path.glob("sqlmesh_*.log")).read_text()
+        assert re.search(
+            prefix + "moneybin.probe - WARNING - cli line$", cli_file, re.M
+        )
+        assert re.search(
+            prefix + "sqlmesh - WARNING - engine line$", sqlmesh_file, re.M
+        )
+        assert capsys.readouterr().err == "cli line\nengine line\n"
 
     @pytest.mark.unit
     def test_file_handler_is_catch_all(self, tmp_path: Path) -> None:
