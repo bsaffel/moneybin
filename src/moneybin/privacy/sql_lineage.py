@@ -1108,8 +1108,12 @@ class _ResolveCtx:
     placeholder_classes: Mapping[str, DataClass]
 
 
-def _output_index(source: Scope, name: str) -> int | None:
-    """Position of output column ``name`` within nested scope ``source``.
+def _output_indexes(source: Scope, name: str) -> list[int]:
+    """Every position of output column ``name`` within nested scope ``source``.
+
+    A name can sit at several: ``*`` over a ``NATURAL`` or ``SEMI`` join expands
+    to both sides' ``x`` where DuckDB returns one, so the caller must combine
+    them rather than let either side answer alone.
 
     Resolution is positional rather than by-name because a set operation takes
     its output NAMES from the first branch while drawing VALUES from every
@@ -1119,7 +1123,7 @@ def _output_index(source: Scope, name: str) -> int | None:
     Unwraps ``exp.Union`` only — deliberately narrower than
     ``_union_select_branches``, which must handle ``exp.SetOperation`` because
     nothing above it can supply a fallback. Here an ``EXCEPT`` / ``INTERSECT``
-    scope falls out of the loop as a non-Select and returns None, which the
+    scope falls out of the loop as a non-Select and returns nothing, which the
     caller turns into the conservative floor. That is safe (a floor is never
     lower than the per-position answer), so widening this to ``SetOperation``
     would only trade over-redaction for precision — not a correctness fix, and
@@ -1130,11 +1134,8 @@ def _output_index(source: Scope, name: str) -> int | None:
     while isinstance(select, exp.Union):
         select = select.left
     if not isinstance(select, exp.Select):
-        return None
-    for i, proj in enumerate(select.selects):
-        if proj.alias_or_name == name:
-            return i
-    return None
+        return []
+    return [i for i, p in enumerate(select.selects) if p.alias_or_name == name]
 
 
 def _class_at_index(source: Scope, index: int, ctx: _ResolveCtx) -> DataClass | None:
@@ -1259,6 +1260,47 @@ def _source_scope_of(col: exp.Column, scope: Scope | None) -> Scope | None:
     return source if isinstance(source, Scope) else None
 
 
+# What a literal parses to, sign and type included (``-7``, ``DATE '2026-01-01'``).
+# An allow-list, so a column, subquery, function or placeholder is never literal.
+_LITERAL_NODES: tuple[type[exp.Expr], ...] = (
+    exp.Literal,
+    exp.Boolean,
+    exp.Null,
+    exp.Neg,
+    exp.Paren,
+    exp.Cast,
+    exp.DataType,
+    exp.DataTypeParam,
+)
+
+
+def _reads_literal_values(col: exp.Column, scope: Scope | None) -> bool:
+    """True if ``col`` reads a ``VALUES`` position that is a literal in every row.
+
+    Such a column holds only what the query's author typed. Without this it took
+    ``_conservative_floor``, the class of whatever table shared the ``FROM``.
+    The source is found through ``_binding_scope``, never by name, and any doubt
+    (a pivot, a repeated or missing column name) leaves the floor in place: a row
+    may hold ``a.routing_number``, one position from a literal.
+    """
+    binding = _binding_scope(col, scope) if scope is not None else None
+    if binding is None:
+        return False
+    node = binding.selected_sources[col.table][0]
+    if not isinstance(node, exp.Values) or node.args.get("pivots"):
+        return False
+    names = [name.lower() for name in node.alias_column_names]
+    if names.count(col.name.lower()) != 1:
+        return False
+    index = names.index(col.name.lower())
+    return all(
+        isinstance(row, exp.Tuple)
+        and len(row.expressions) == len(names)
+        and all(isinstance(n, _LITERAL_NODES) for n in row.expressions[index].walk())
+        for row in node.expressions
+    )
+
+
 def _class_in_source_scope(
     col: exp.Column, source: Scope, ctx: _ResolveCtx
 ) -> DataClass | None:
@@ -1267,10 +1309,13 @@ def _class_in_source_scope(
     None means "this scope could not answer" — never "look somewhere else". See
     ``_source_scope_of`` for the invariant that makes the difference load-bearing.
     """
-    index = _output_index(source, col.name)
-    if index is None:
-        return None
-    return _class_at_index(source, index, ctx)
+    found: list[DataClass] = []
+    for index in _output_indexes(source, col.name):
+        dc = _class_at_index(source, index, ctx)
+        if dc is None:
+            return None
+        found.append(dc)
+    return _combined_class(found) if found else None
 
 
 def _subquery_scopes_by_select(scope: Scope) -> dict[int, Scope]:
@@ -1720,6 +1765,9 @@ def _resolve_projection(
     classes: list[DataClass] = []
     for col in cols:
         col_scope = _scope_of_column(col, inner, scope, subscopes)
+        if _reads_literal_values(col, col_scope):
+            classes.append(DataClass.AGGREGATE)  # as a projected literal is
+            continue
         source_scope = _source_scope_of(col, col_scope)
         if source_scope is not None:
             # INVARIANT: a CTE / derived-table column resolves INSIDE that
@@ -1902,7 +1950,11 @@ def resolve_output_classes(
         # `_combined_class`, not `max`: this output position receives rows from
         # every branch, so branches carrying different CRITICAL classes leave it
         # with no representative — see that helper.
-        out[name] = _combined_class(candidates) if candidates else DataClass.AGGREGATE
+        dc = _combined_class(candidates) if candidates else DataClass.AGGREGATE
+        # A repeated name combines too. `*` over a NATURAL or SEMI join expands to
+        # both sides' `x` where DuckDB returns one, so letting the last one answer
+        # published a routing number under a joined literal's class.
+        out[name] = _combined_class([out[name], dc]) if name in out else dc
     return out
 
 

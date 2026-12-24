@@ -475,6 +475,10 @@ The binding scope is the nearest one whose `FROM` reads the name. It is found by
 
 The cost is that a column read through a pivot or a column-list alias always takes the conservative fallback, even where the rename or pivot happens to leave its value unchanged. Columns read from an ordinary table next to a pivot still resolve.
 
+One non-catalog source resolves on its own evidence. A `VALUES` column that holds a literal in every row holds only what the query's author typed, so it is `AGGREGATE` (LOW) even beside a catalog table: `v.n` in `FROM core.dim_accounts a, (VALUES (7)) AS v(n)`. The test is per position and allows only literals, signed or cast. A single row holding a column, subquery, function or placeholder there, or a repeated column name, keeps the conservative fallback.
+
+An output name that lineage sees more than once takes the combined class of every occurrence. `*` over a `NATURAL`, `SEMI` or `ANTI` join expands to both sides' column where DuckDB returns only one, so neither side may answer for the name alone.
+
 ### Conservative fallback
 
 When `resolve_output_classes` cannot resolve a projection (unresolvable alias, correlated subquery residual, opaque construct, or column absent from the snapshot), it takes the higher of two floors:

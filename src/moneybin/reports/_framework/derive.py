@@ -61,7 +61,7 @@ logger = logging.getLogger(__name__)
 #: *inputs*, so a change to the algorithm moves no tuple: without this term a
 #: fix that raises a computed column from LOW to HIGH would leave every saved
 #: report on the match branch, serving the old class indefinitely.
-DERIVATION_VERSION: Final = 2
+DERIVATION_VERSION: Final = 3
 
 #: Report creation tracks the ``sql_query`` gate exactly. M2O.2 answered the
 #: question this constant used to defer: a durable report MAY read raw/prep.
