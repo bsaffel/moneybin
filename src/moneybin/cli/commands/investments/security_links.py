@@ -91,7 +91,7 @@ def links_pending(
 
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [
-        build_summary([("Pending decisions", str(n_pending))], title="Security links")
+        build_summary([("Pending decisions", n_pending)], title="Security links")
     ]
     if not groups:
         parts.append(build_summary([("Result", "No pending security-link decisions.")]))
@@ -104,7 +104,7 @@ def links_pending(
                     f"{group.provider_ticker or '-'} / {group.provider_name or '-'}",
                 ),
                 ("Source", group.source_type),
-                ("Candidates", str(len(group.candidates))),
+                ("Candidates", len(group.candidates)),
             ]),
             build_rows(
                 ["decision id", "candidate id", "ticker", "conf", "reason", "name"],
@@ -273,7 +273,7 @@ def links_history(
 
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [
-        build_summary([("Maximum records", str(limit))], title="Security-link history")
+        build_summary([("Maximum records", limit)], title="Security-link history")
     ]
     if rows:
         parts.append(

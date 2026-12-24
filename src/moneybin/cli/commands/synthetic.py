@@ -69,20 +69,20 @@ def _render_generation_receipt(
         ("Persona", receipt.persona),
         ("Seed", str(receipt.seed)),
         ("History", f"{receipt.start_date} through {receipt.end_date}"),
-        ("Accounts saved", str(receipt.accounts_saved)),
-        ("Transactions saved", str(receipt.transactions_saved)),
-        ("Ground-truth labels", str(receipt.ground_truth_saved)),
-        ("Transfer pairs", str(receipt.transfer_pairs)),
+        ("Accounts saved", receipt.accounts_saved),
+        ("Transactions saved", receipt.transactions_saved),
+        ("Ground-truth labels", receipt.ground_truth_saved),
+        ("Transfer pairs", receipt.transfer_pairs),
         ("Transforms", receipt.transforms),
     ]
     disclosures: list[str] = []
     if receipt.accounts_saved != receipt.expected_accounts:
         disclosures.append(
-            f"Only {receipt.accounts_saved} of {receipt.expected_accounts} generated accounts were saved."
+            f"Only {receipt.accounts_saved:,} of {receipt.expected_accounts:,} generated accounts were saved."
         )
     if receipt.transactions_saved != receipt.expected_transactions:
         disclosures.append(
-            f"Only {receipt.transactions_saved} of {receipt.expected_transactions} generated transactions were saved."
+            f"Only {receipt.transactions_saved:,} of {receipt.expected_transactions:,} generated transactions were saved."
         )
     if receipt.partial:
         disclosures.append(
@@ -231,7 +231,7 @@ def _run_generate(
                     existing_count = 0
                 if existing_count > 0:
                     raise UserError(
-                        f"Profile {profile!r} already has data ({existing_count} transactions).",
+                        f"Profile {profile!r} already has data ({existing_count:,} transactions).",
                         code=error_codes.MUTATION_INVALID_INPUT,
                         hint=(
                             f"Use 'moneybin synthetic reset --persona={persona}' "

@@ -397,7 +397,7 @@ def _review_matches_noninteractive(
 
                     render_summary(
                         [
-                            ("Scope", f"{len(selection.ids)} pending match(es)"),
+                            ("Scope", f"{len(selection.ids):,} pending match(es)"),
                             ("Effect", "Accept the exact matches below"),
                             *[
                                 (
@@ -458,8 +458,8 @@ def _review_matches_noninteractive(
                             [
                                 build_summary(
                                     [
-                                        ("Requested", str(len(selection.ids))),
-                                        ("Accepted", str(bulk.accepted)),
+                                        ("Requested", len(selection.ids)),
+                                        ("Accepted", bulk.accepted),
                                         (
                                             "Review scope",
                                             f"First {selection.limit} in review order",
@@ -709,9 +709,9 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
         "account-names": ("Account names to confirm", s.account_names_pending),
     }
     selected = labels.items() if type_ == "all" else ((type_, labels[type_]),)
-    pairs = [(label, str(count)) for _, (label, count) in selected]
+    pairs = [(label, count) for _, (label, count) in selected]
     if type_ == "all":
-        pairs.append(("Total", str(s.total)))
+        pairs.append(("Total", s.total))
     if type_ == "matches" and s.matches_pending == 0:
         action = "Run 'moneybin transactions matches run' to find new matches."
     elif type_ == "all" and s.total == 0:

@@ -628,9 +628,9 @@ def db_info(
                 )[:limit]
                 truncated = True
             tables_summary = (
-                f"{len(shown_rows)} of {len(table_rows)} shown, largest first"
+                f"{len(shown_rows):,} of {len(table_rows):,} shown, largest first"
                 if truncated
-                else str(len(table_rows))
+                else f"{len(table_rows):,}"
             )
             pairs = [
                 ("Database", str(payload["database"])),
@@ -947,7 +947,7 @@ def db_reissue_account_ids(
             typer.echo("No account ids to replace.")
             return
         typer.echo(
-            f"{plan.replaceable} account id(s) will be replaced with new random "
+            f"{plan.replaceable:,} account id(s) will be replaced with new random "
             "ids, everywhere they are used."
         )
         typer.echo(
@@ -982,10 +982,10 @@ def db_reissue_account_ids(
             report(ProgressEvent("Rebuilding accounts and reports"))
             rebuilt = refresh(db, steps=["transform"], actor="cli").applied
 
-    typer.echo(f"Replaced {result.replaced} account id(s).")
+    typer.echo(f"Replaced {result.replaced:,} account id(s).")
     if result.assertions_dropped:
         typer.echo(
-            f"Left out {result.assertions_dropped} recorded balance(s): the account "
+            f"Left out {result.assertions_dropped:,} recorded balance(s): the account "
             "already had one for the same date."
         )
     typer.echo(

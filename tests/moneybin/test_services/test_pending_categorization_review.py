@@ -223,7 +223,7 @@ def test_limit_one_fetches_bounded_rows_and_revalidates_exact_target(
         selected = load_items("categorize", 1)
     assert len(selected) == 1
     assert sizes and max(sizes) <= 1, sizes
-    target = dict(selected[0].evidence)["transaction id"]
+    target = str(dict(selected[0].evidence)["transaction id"])
     sizes.clear()
 
     def new_import_then_reject(*_args: object, **_kwargs: object) -> str:

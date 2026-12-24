@@ -18,6 +18,7 @@ import re
 import sys
 import time
 from collections.abc import Iterator, Sequence
+from datetime import date
 from decimal import Decimal
 from itertools import product
 from pathlib import Path
@@ -41,11 +42,13 @@ from moneybin.cli.render import (
     color_enabled,
     format_money,
     format_percent,
+    infer_columns,
     render_human_text,
     render_note,
     render_rows,
     render_summary,
 )
+from moneybin.privacy.taxonomy import DataClass
 
 CLI_ROOT = Path(moneybin.cli.__file__).parent
 RENDERER = CLI_ROOT / "render.py"
@@ -1558,15 +1561,15 @@ def test_render_summary_honors_the_supplied_terminal_width(
     assert "value" in output, "the single-token value was split mid-token"
 
 
-def test_a_summary_value_wider_than_the_terminal_folds_whole(
+def test_a_summary_path_wider_than_the_terminal_stays_one_line(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Requirement 10: a path wider than the terminal folds, never truncates.
+    """Requirement 10: a path wider than the terminal is never cut or broken.
 
     `db info`'s ``Database:`` and `import files`' ``Saved:`` are exactly this
-    shape — one unbroken token that no line could hold. Folding keeps every
-    character, so joining the lines gives the path back; an `…` would discard
-    the filename, which is the part the reader needs.
+    shape — one unbroken token that no line could hold. The terminal wraps it
+    without inserting a character, so it still copies and greps as one path; an
+    `…` would discard the filename, which is the part the reader needs.
     """
     from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
 
@@ -1590,13 +1593,10 @@ def test_a_summary_value_wider_than_the_terminal_folds_whole(
         terminal=terminal,
     )
 
-    lines = capsys.readouterr().out.splitlines()
-    assert len(lines) > 1
-    assert lines[0].startswith("Database:")
-    joined = "".join(line.strip() for line in lines)
-    assert joined.endswith("/very/long/single/token/path/that/exceeds/twenty/columns")
-    assert "…" not in joined
-    assert all(len(line) <= terminal.width for line in lines)
+    assert capsys.readouterr().out.splitlines() == [
+        "Database:",
+        "/very/long/single/token/path/that/exceeds/twenty/columns",
+    ]
 
 
 def test_render_rows_uses_ascii_borders_for_an_ascii_terminal(
@@ -1860,6 +1860,36 @@ def test_only_presentation_helpers_import_rich() -> None:
         "these modules import Rich directly instead of calling "
         f"moneybin.cli presentation helpers: {offenders}"
     )
+
+
+def test_no_command_stringifies_a_count_for_a_receipt() -> None:
+    """A receipt's count reaches `build_summary` as an int, which groups it.
+
+    `("Rows", str(len(rows)))` prints `2886` beside a receipt that says
+    `2,886`. Only the shape a guard can prove is a count is banned: `len(...)`,
+    and the `*_count` / `count_*` / `total*` names.
+    """
+    count_name = re.compile(r"(?:^|_)(?:count|total)(?:_|$)")
+
+    def is_count(node: ast.expr) -> bool:
+        if isinstance(node, ast.Call):
+            return isinstance(node.func, ast.Name) and node.func.id == "len"
+        name = getattr(node, "attr", None) or getattr(node, "id", "")
+        return bool(count_name.search(name))
+
+    offenders = [
+        f"{module.relative_to(CLI_ROOT)}:{node.lineno}"
+        for module in _cli_modules()
+        for node in ast.walk(ast.parse(module.read_text()))
+        if isinstance(node, ast.Tuple)
+        and len(node.elts) == 2
+        and isinstance(value := node.elts[1], ast.Call)
+        and isinstance(value.func, ast.Name)
+        and value.func.id == "str"
+        and value.args
+        and is_count(value.args[0])
+    ]
+    assert offenders == [], f"pass these counts as ints, not str(...): {offenders}"
 
 
 def test_no_command_hand_formats_an_aligned_column() -> None:
@@ -2215,3 +2245,154 @@ def test_human_instant_and_percentage_render_together() -> None:
     )
     assert "2026-02-28 19:30:00-05:00 [America/New_York]" in rendered
     assert "+9.4%" in rendered
+
+
+# --------------------------------------------------------------------------- #
+# Numbers that carry no money declaration
+# --------------------------------------------------------------------------- #
+
+
+def _human(result: Any, width: int = 120) -> str:
+    """Render one built result as text at ``width`` columns."""
+    from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
+
+    return render_human_text(
+        result,
+        terminal=TerminalPolicy(
+            output="text",
+            interactive=False,
+            page=False,
+            color=False,
+            style=False,
+            animate_progress=False,
+            stage_chatter=True,
+            ascii=False,
+            width=width,
+            height=24,
+            symbols=TerminalSymbols(
+                success="✓", attention="!", failure="×", action="›"
+            ),
+            minus=MINUS,
+        ),
+    )
+
+
+def _render_undeclared(
+    records: list[dict[str, object]], classes: dict[str, DataClass]
+) -> str:
+    """Render records the way `sql query` and a saved report do."""
+    columns = list(records[0])
+    inferred = infer_columns(columns, records, classes)
+    return _human(
+        build_rows(
+            columns,
+            [tuple(record[name] for name in columns) for record in records],
+            money=inferred.money,
+            numeric=inferred.numeric,
+            grouped=inferred.grouped,
+            framing=inferred.framing,
+        )
+    )
+
+
+def test_a_quantity_and_the_amount_beside_it_share_one_minus_sign() -> None:
+    """`-120` beside `−4,200.00` reads as two different marks in one row."""
+    out = _human(
+        build_rows(
+            ["quantity", "amount"],
+            [(Decimal("-120"), Decimal("-4200"))],
+            money={"amount": Money("flow")},
+            numeric=("quantity",),
+        )
+    )
+    assert f"{MINUS}120 " in out
+    assert f"{MINUS}4,200.00" in out
+    assert "-120" not in out
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (Decimal("0E-10"), "0.0000000000"),
+        (Decimal("0.0000012300"), "0.0000012300"),
+        (1.5e-07, "0.00000015"),
+        ("-3", f"{MINUS}3"),
+        ("-", "-"),
+        ("n/a", "n/a"),
+        (True, "True"),
+        (float("nan"), "nan"),
+    ],
+)
+def test_a_numeric_cell_keeps_every_digit_and_never_an_exponent(
+    value: object, expected: str
+) -> None:
+    out = _human(
+        build_rows(
+            ["x"],
+            [(value,)],
+            numeric=("x",),
+        )
+    )
+    assert expected in out.split()
+
+
+def test_undeclared_amounts_format_as_money_and_name_the_missing_currency() -> None:
+    """The class derived from the SQL is what says a column is an amount."""
+    out = _render_undeclared(
+        [{"category": "Dining", "spend": Decimal("1234.5"), "n": 1381}],
+        {
+            "category": DataClass.CATEGORY,
+            "spend": DataClass.TXN_AMOUNT,
+            "n": DataClass.AGGREGATE,
+        },
+    )
+    assert "1,234.50" in out
+    assert "+1,234.50" not in out
+    assert "1,381" in out
+    assert "currency not selected; add currency_code to name it" in out
+
+
+def test_undeclared_amounts_beside_their_currency_need_no_note() -> None:
+    out = _render_undeclared(
+        [{"currency_code": "USD", "spend": Decimal("-9.90")}],
+        {"currency_code": DataClass.CURRENCY, "spend": DataClass.TXN_AMOUNT},
+    )
+    assert f"{MINUS}9.90" in out
+    assert "currency not selected" not in out
+
+
+def test_an_undeclared_price_finer_than_cents_is_not_rounded() -> None:
+    """A price shares the amount class; two places would print it as 0.00."""
+    out = _render_undeclared(
+        [{"close": Decimal("0.0012340000")}, {"close": Decimal("2.0000000000")}],
+        {"close": DataClass.TXN_AMOUNT},
+    )
+    assert "0.0012340000" in out
+    assert "2.0000000000" in out
+
+
+def test_an_undeclared_year_is_not_grouped() -> None:
+    out = _render_undeclared([{"year": 2025}], {"year": DataClass.TXN_DATE})
+    assert "2025" in out
+    assert "2,025" not in out
+
+
+def test_a_date_never_folds_in_a_squeezed_table() -> None:
+    """`2025-0` above `6-10` is two tokens; the text beside it yields instead."""
+    out = _human(
+        build_rows(
+            ["posted", "description"],
+            [(date(2025, 6, 10), "A long payee name that has room to wrap")],
+        )
+    )
+    assert "2025-06-10" in out
+
+
+def test_a_summary_groups_an_int_and_leaves_text_alone() -> None:
+    out = _human(
+        build_summary(
+            [("Rows", 2886), ("Seed", "2886")],
+        )
+    )
+    assert re.search(r"Rows:\s+2,886", out)
+    assert re.search(r"Seed:\s+2886", out)

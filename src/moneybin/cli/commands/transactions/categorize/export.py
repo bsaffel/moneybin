@@ -93,7 +93,7 @@ def categorize_export_uncategorized(
         emit_human_result(
             compose_human_result([
                 build_summary(
-                    [("Transactions", str(len(payload))), ("File", str(output))],
+                    [("Transactions", len(payload)), ("File", str(output))],
                     title="Uncategorized transactions exported",
                     terminal=get_terminal_policy(),
                 )

@@ -415,11 +415,11 @@ def rules_create(
         else:
             # Every proposed rule was refused, or the batch was empty.
             title = f"{policy.symbols.failure} No rules created"
-        summary_pairs = [
-            ("Created", str(result.created)),
-            ("Existing", str(result.existing)),
-            ("Skipped", str(result.skipped)),
-            ("Conflicts", str(result.conflicts)),
+        summary_pairs: list[tuple[str, str | int]] = [
+            ("Created", result.created),
+            ("Existing", result.existing),
+            ("Skipped", result.skipped),
+            ("Conflicts", result.conflicts),
         ]
         if result.recategorized is not None:
             summary_pairs.append((
@@ -848,9 +848,9 @@ def rules_resolve(
         compose_human_result([
             build_summary(
                 [
-                    ("Resolved", str(len(results))),
-                    ("Activated", str(activated)),
-                    ("Superseded", str(superseded)),
+                    ("Resolved", len(results)),
+                    ("Activated", activated),
+                    ("Superseded", superseded),
                 ],
                 title="Rule conflicts resolved",
             )

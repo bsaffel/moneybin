@@ -58,14 +58,14 @@ def system_status(
 
     min_d, max_d = s.transactions_date_range
     transaction_range = (
-        f"{s.transactions_count} ({min_d} – {max_d})" if s.transactions_count else "0"
+        f"{s.transactions_count:,} ({min_d} – {max_d})" if s.transactions_count else "0"
     )
     pairs = [
-        ("Accounts", str(s.accounts_count)),
+        ("Accounts", s.accounts_count),
         ("Transactions", transaction_range),
         ("Last import", str(s.last_import_at or "never")),
-        ("Matches pending", str(s.matches_pending)),
-        ("Uncategorized", str(s.categorize_pending)),
+        ("Matches pending", s.matches_pending),
+        ("Uncategorized", s.categorize_pending),
     ]
     for destination in exports.destinations:
         state = "ready" if destination.ready else "not ready"

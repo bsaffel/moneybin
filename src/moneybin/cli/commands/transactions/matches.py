@@ -161,14 +161,19 @@ def matches_pending(
 
         parts: list[object] = [
             build_summary(
-                [("Scope", f"Showing {len(rows)} of {total_count} pending matches")],
+                [
+                    (
+                        "Scope",
+                        f"Showing {len(rows):,} of {total_count:,} pending matches",
+                    )
+                ],
                 title="Pending matches",
             )
         ]
         for component_key, group_rows in groups.items():
             parts.extend((
                 build_summary([
-                    ("Component", f"{component_key} ({len(group_rows)} edge(s))")
+                    ("Component", f"{component_key} ({len(group_rows):,} edge(s))")
                 ]),
                 build_rows(
                     ["match id", "type", "tier", "score", "type a", "type b"],

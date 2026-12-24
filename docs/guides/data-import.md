@@ -315,13 +315,13 @@ $ moneybin sql query "SELECT transaction_date, description, amount FROM raw.tabu
 ┏━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━┓
 ┃ transaction_date ┃ description      ┃    amount ┃
 ┡━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━┩
-│ 2026-01-04       │ COFFEE STAND     │     -4.75 │
-│ 2026-01-06       │ GROCERY MARKET   │    -82.40 │
+│ 2026-01-04       │ COFFEE STAND     │     −4.75 │
+│ 2026-01-06       │ GROCERY MARKET   │    −82.40 │
 │ 2026-01-10       │ PAYROLL DEPOSIT  │  2,400.00 │
-│ 2026-01-14       │ ELECTRIC UTILITY │   -118.60 │
-│ 2026-01-19       │ BOOKSHOP         │    -26.10 │
-│ 2026-01-23       │ PHARMACY         │    -41.05 │
-│ 2026-01-28       │ RENT PAYMENT     │ -1,450.00 │
+│ 2026-01-14       │ ELECTRIC UTILITY │   −118.60 │
+│ 2026-01-19       │ BOOKSHOP         │    −26.10 │
+│ 2026-01-23       │ PHARMACY         │    −41.05 │
+│ 2026-01-28       │ RENT PAYMENT     │ −1,450.00 │
 └──────────────────┴──────────────────┴───────────┘
 ```
 

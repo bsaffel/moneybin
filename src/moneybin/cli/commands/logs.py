@@ -244,18 +244,18 @@ def _render_prune_outcome(outcome: _PruneOutcome, *, dry_run: bool) -> None:
         lines = [action]
         if outcome.regular_file_count:
             verb = "Selected" if dry_run else "Removed"
-            lines.append(f"{verb} regular files: {outcome.regular_file_count}")
+            lines.append(f"{verb} regular files: {outcome.regular_file_count:,}")
             lines.append(
                 f"Removed file sizes: {outcome.regular_file_bytes} bytes "
                 "(logical sizes; not reclaimed disk space)"
             )
         if outcome.symlink_count:
             verb = "Selected" if dry_run else "Removed"
-            lines.append(f"{verb} symlinks: {outcome.symlink_count}")
+            lines.append(f"{verb} symlinks: {outcome.symlink_count:,}")
         for path, _ in outcome.removed:
             lines.append(f"  {path.name}")
         if outcome.failures:
-            lines.append(f"Failed: {len(outcome.failures)} file(s)")
+            lines.append(f"Failed: {len(outcome.failures):,} file(s)")
             lines.extend(
                 f"  {path.name}: {reason}" for path, reason in outcome.failures
             )
