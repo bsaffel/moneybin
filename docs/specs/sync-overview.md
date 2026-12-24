@@ -374,7 +374,9 @@ spec's earlier Linux cron proposal. Scheduling remains CLI-only.
   lock, sleep, network availability, and credential availability are distinct
   conditions. Credential-store refusal always prevents authenticated work.
 - The daily time follows the computer's local wall clock. The OS owns calendar
-  triggering, including daylight-saving and clock changes. The displayed next
+  triggering, including daylight-saving and clock changes. A terminal's `TZ`
+  never reaches the native scheduler, so it is not used; output names the
+  computer's zone in full and warns when a different `TZ` is ignored. The displayed next
   run is nominal, not a promise that the machine, session, network, or secrets
   will be available at that instant.
 - Missed occurrences coalesce into one attempt after the session becomes
@@ -522,7 +524,9 @@ when recovery or cleanup fails. Unknown native evidence refuses recovery.
 `show` compares owned configuration with live OS state and distinguishes
 absent, installed, inactive-session, running, stale, and partially installed
 jobs. Report the mechanism, local time zone, nominal next run when known, latest
-attempt outcome, and diagnostic log location. A stale running receipt
+attempt outcome, and diagnostic log location. When a finished sync's receipt
+cannot be saved, the run still returns and counts the sync's own outcome;
+"refused" means the sync never started. A stale running receipt
 with no live process is interrupted-or-unknown, never completed. Keep text and
 JSON outcomes consistent with existing CLI result/error conventions.
 

@@ -37,6 +37,7 @@ from moneybin.cli.render import (
 from moneybin.cli.terminal import TerminalPolicy
 from moneybin.cli.utils import (
     emit_json_failure,
+    format_cli_attention,
     get_terminal_policy,
     handle_cli_errors,
     terminal_safe_text,
@@ -1602,11 +1603,21 @@ def _emit_schedule_result(result: "ScheduleResult", output: OutputFormat) -> Non
                 ("Recovery code", attempt.recovery_code or "none"),
             ])
         _emit_sync_receipt("Sync schedule", pairs)
+    if result.terminal_zone_ignored:
+        typer.echo(
+            format_cli_attention(
+                "This terminal's TZ setting is not used. Scheduled times follow "
+                f"this computer's time zone, {result.timezone}."
+            ),
+            err=True,
+        )
 
 
 @schedule_app.command("set")
 def sync_schedule_set(
-    time: str = typer.Option(..., "--time", help="Daily local time, HH:MM (24-hour)."),
+    time: str = typer.Option(
+        ..., "--time", help="Daily time on this computer's clock, HH:MM (24-hour)."
+    ),
     output: OutputFormat = output_option,
 ) -> None:
     """Install daily sync schedule."""

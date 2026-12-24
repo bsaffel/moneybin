@@ -261,7 +261,11 @@ job per MoneyBin home and profile. Scheduling is in progress: native desktop
 lifecycle acceptance remains incomplete.
 The current checkpoint is not ready for unattended financial work.
 
-The job follows local wall-clock time in a logged-in desktop session. macOS uses
+The daily time follows this computer's clock and time zone, not a `TZ` setting in
+your terminal, because the operating system starts the job and never sees that
+setting. Output names the zone in full, such as `America/New_York`, or gives its UTC
+offset when the system doesn't record a name, and says so when it ignores a different
+`TZ`. The job runs only in a logged-in desktop session. macOS uses
 an Aqua LaunchAgent; Linux uses a systemd user timer and service tied to
 `graphical-session.target`. No wake, cron fallback, or automatic retry is added.
 The nominal next run does not promise session, credential, or network availability.
