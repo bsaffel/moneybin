@@ -545,10 +545,13 @@ class MigrationRunner:
     def clear_failures(self) -> None:
         """Forget recorded failures so the next run retries them.
 
-        Safe because a failed migration rolled back: the row is all it left.
+        Safe because a failed migration rolled back: the row is all it left. A
+        failure whose file is gone keeps its row, since nothing would retry it.
         """
         self._db.execute(
-            f"DELETE FROM {SCHEMA_MIGRATIONS.full_name} WHERE success = FALSE"  # noqa: S608  # TableRef constant
+            f"DELETE FROM {SCHEMA_MIGRATIONS.full_name} "  # noqa: S608  # TableRef constant
+            "WHERE success = FALSE AND list_contains(?, version)",
+            [[m.version for m in self._migrations]],
         )
 
     def has_failed_rows(self) -> bool:
