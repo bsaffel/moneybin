@@ -195,6 +195,16 @@ def test_show_names_zone_in_full_and_flags_a_different_terminal_tz(
         assert result.terminal_zone_ignored is ignored
 
 
+def test_terminal_tz_with_other_daylight_saving_dates_is_flagged(
+    schedule: ScheduleFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, _, clock = schedule
+    # Same winter and summer offsets; Beirut switches weeks before Cairo.
+    clock.return_value = datetime(2026, 12, 24, 8, tzinfo=ZoneInfo("Africa/Cairo"))
+    monkeypatch.setenv("TZ", "Asia/Beirut")
+    assert service.show().terminal_zone_ignored is True
+
+
 def test_unnamed_zone_is_shown_as_an_offset(schedule: ScheduleFixture) -> None:
     service, _, clock = schedule
     clock.return_value = datetime(2026, 1, 5, 8, tzinfo=timezone(timedelta(hours=-5)))

@@ -121,11 +121,12 @@ def _terminal_zone_ignored(now: datetime) -> bool:
         terminal = ZoneInfo(name.removeprefix(":"))
     except (OSError, ValueError, ZoneInfoNotFoundError):
         return True
-    # Midwinter and midsummer together tell apart zones that match for half a year.
+    # Every day of the coming year, since zones can share offsets but switch to
+    # daylight saving on different dates.
+    days = (now.astimezone(UTC) + timedelta(days=n) for n in range(366))
     return any(
-        moment.astimezone(terminal).utcoffset()
-        != moment.astimezone(now.tzinfo).utcoffset()
-        for moment in (now, *(datetime(now.year, m, 1, tzinfo=UTC) for m in (1, 7)))
+        day.astimezone(terminal).utcoffset() != day.astimezone(now.tzinfo).utcoffset()
+        for day in days
     )
 
 
