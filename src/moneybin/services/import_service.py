@@ -1207,7 +1207,7 @@ def _require_distinct_account_keys(cells: Sequence[object], keys: list[str]) -> 
     # drops account numbers; the row still says which name is meant.
     listed = "; ".join(
         " and ".join(
-            f"{written_label(name) or 'unnamed'!r} (row {row})"
+            f"{written_label(name) or 'unnamed'!r} (data row {row})"
             for name, row in names.values()
         )
         for names in collisions

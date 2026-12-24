@@ -1851,9 +1851,9 @@ def test_a_file_whose_account_names_derive_one_key_is_refused(
     assert refused.value.code == error_codes.IMPORT_ACCOUNT_NAMES_COLLIDE
     assert first not in refused.value.message
     assert refused.value.hint is not None
-    assert f"'{first}' (row 2)" in refused.value.hint
-    assert f"'{second}' (row 3)" in refused.value.hint
-    assert "Checking' (row 1)" not in refused.value.hint
+    assert f"'{first}' (data row 2)" in refused.value.hint
+    assert f"'{second}' (data row 3)" in refused.value.hint
+    assert "Checking' (data row 1)" not in refused.value.hint
     loaded = db.execute("SELECT COUNT(*) FROM raw.tabular_transactions").fetchone()
     assert loaded == (0,)
 
