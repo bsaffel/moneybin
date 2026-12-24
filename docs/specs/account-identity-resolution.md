@@ -366,6 +366,10 @@ are absent from `prep` and `core`.
 - **Manual transactions** store the canonical id directly and carry no link of
   their own. Staging accepts one when that id appears in `app.account_links`,
   under any status.
+  A merge has no link to move for them, so staging follows the
+  accepted merge decisions from the stored id to the surviving account. The raw
+  row and its `source_account_key` stay as they are: the `transaction_id` holds,
+  and undoing the merge puts the row back.
 - **Plaid investment events** stay in `prep.stg_plaid__investment_revisions` with
   a NULL `account_id`, because matching needs that evidence to retire an event
   whose link was reversed. Such an event is unresolved and never reaches `core`.
