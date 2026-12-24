@@ -79,8 +79,9 @@ No schema changes. Two configuration fields:
   revert, account-settings, audit-undo, and investment-recording workflows use
   180 seconds in their decorators; overrides are code constants, not
   user-configurable registry sprawl. Account classification changes and their
-  reversals rebuild the account projection before local matching, transforms,
-  and categorization. The explicit
+  reversals rebuild the models that read the setting, then run local matching
+  and categorization. A second rebuild runs only if matching accepts or retires
+  a decision. The explicit
   sync pull allows the broker's bounded synchronous retrieval before local ingestion and
   refresh; it does not guarantee arbitrary local processing finishes within 180
   seconds. Committed job/phase recovery remains available after a timeout.

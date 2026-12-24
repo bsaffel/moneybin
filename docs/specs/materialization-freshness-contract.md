@@ -246,6 +246,17 @@ matching passes `MatchingService.run(restate=False)`: refresh's match step does
 when the transform step follows, and `transactions matches run --skip-transform`
 does on request.
 
+An account type or subtype change, or its undo, restates
+`app.account_settings` and then runs `refresh(match, categorize)`: matching
+reads the new eligibility, and restates `app.match_decisions` only when it
+accepted or retired a decision.
+
+A refresh that runs both the transform and rates steps stores new exchange
+rates after its apply. It then restates `raw.exchange_rates` and
+`raw.exchange_rate_coverage`, which rebuilds only the models downstream of
+them, instead of applying everything again. If that fails, the refresh reports
+`applied=false` and the error on its transform step.
+
 Writes that touch only pending decisions — the account-link backfill, a
 proposed pair, a standalone reject — restate nothing, because no model reads a
 pending decision. A purge or revert that deleted no row and reversed no link
