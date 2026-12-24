@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Mapping, Sequence
+from decimal import Decimal
 from typing import Any, cast
 
 from moneybin.database import Database
@@ -103,6 +104,19 @@ def _swap_text(text: str, new_ids: Mapping[str, str]) -> str:
         return text
     after = _swap(before, new_ids)
     return text if after == before else json.dumps(after)
+
+
+def _typed_amounts(leg: Mapping[str, Any]) -> dict[str, Any]:
+    """A stored proposal leg with the decimals its fingerprint was made from.
+
+    JSON holds them as text, which the fingerprint hashes differently.
+    """
+    return {
+        key: Decimal(value)
+        if key in ("quantity", "price", "amount", "fees") and value is not None
+        else value
+        for key, value in leg.items()
+    }
 
 
 class AccountIdReissueRepo:
@@ -316,8 +330,10 @@ class AccountIdReissueRepo:
                     [new, old],
                 )
         self._replace_in_members(new_ids)
-        self._replace_in_proposals(new_ids)
+        fingerprints = self._replace_in_proposals(new_ids)
         self._replace_in_audit(new_ids)
+        # Undoing a rejection needs the audited row to equal the stored one.
+        self._replace_text_in_audit(INVESTMENT_MATCH_DECISIONS, fingerprints)
 
     def _replace_in_members(self, new_ids: Mapping[str, str]) -> None:
         for membership_id, evidence in self._db.execute(
@@ -333,21 +349,25 @@ class AccountIdReissueRepo:
                     [swapped, membership_id],
                 )
 
-    def _replace_in_proposals(self, new_ids: Mapping[str, str]) -> None:
-        """Keep each stored match decision describing the same investment events."""
+    def _replace_in_proposals(self, new_ids: Mapping[str, str]) -> dict[str, str]:
+        """Keep each stored match decision describing the same investment events.
+
+        Returns the fingerprints that changed, old to new.
+        """
+        fingerprints: dict[str, str] = {}
         for proposal_id, text, stored in self._db.execute(
             f"SELECT proposal_id, proposal::VARCHAR, relationship_fingerprint "  # noqa: S608  # TableRef constant
             f"FROM {INVESTMENT_MATCH_DECISIONS.full_name}"
         ).fetchall():
-            before = json.loads(text)
-            after = _swap(before, new_ids)
-            if after == before:
+            swapped = _swap_text(text, new_ids)
+            if swapped == text:
                 continue
+            before, after = json.loads(text), json.loads(swapped)
 
             def fingerprint(proposal: dict[str, Any]) -> str:
                 return relationship_fingerprint(
                     proposal["members"],
-                    proposal["legs"],
+                    [_typed_amounts(leg) for leg in proposal["legs"]],
                     proposal["evidence"],
                     proposal.get("supersession") or (),
                 )
@@ -357,13 +377,17 @@ class AccountIdReissueRepo:
             new_fingerprint = (
                 fingerprint(after) if fingerprint(before) == stored else stored
             )
-            if "relationship_fingerprint" in after:
-                after["relationship_fingerprint"] = new_fingerprint
+            fingerprints[stored] = new_fingerprint
             self._db.execute(
                 f"UPDATE {INVESTMENT_MATCH_DECISIONS.full_name} "  # noqa: S608  # TableRef constant
                 "SET proposal = ?, relationship_fingerprint = ? WHERE proposal_id = ?",
-                [json.dumps(after, sort_keys=True), new_fingerprint, proposal_id],
+                [
+                    swapped.replace(stored, new_fingerprint),
+                    new_fingerprint,
+                    proposal_id,
+                ],
             )
+        return fingerprints
 
     def _replace_in_audit(self, new_ids: Mapping[str, str]) -> None:
         rows = self._db.execute(
@@ -401,7 +425,14 @@ class AccountIdReissueRepo:
                 f"UPDATE {LOT_SELECTIONS.full_name} SET lot_id = ? WHERE lot_id = ?",  # noqa: S608  # TableRef constant
                 [new, old],
             )
-            # Undoing a past choice writes these images back.
+        # Undoing a past choice writes these images back.
+        self._replace_text_in_audit(LOT_SELECTIONS, lot_ids)
+
+    def _replace_text_in_audit(
+        self, table: TableRef, replacements: Mapping[str, str]
+    ) -> None:
+        """Replace hashes, which nothing else can spell, in a table's audit images."""
+        for old, new in replacements.items():
             self._db.execute(
                 f"""
                 UPDATE {AUDIT_LOG.full_name}
@@ -410,7 +441,7 @@ class AccountIdReissueRepo:
                 WHERE target_table = $table AND contains(
                     CONCAT_WS(' ', before_value::VARCHAR, after_value::VARCHAR), $old)
                 """,  # noqa: S608  # TableRef constant, values parameterized
-                {"old": old, "new": new, "table": LOT_SELECTIONS.name},
+                {"old": old, "new": new, "table": table.name},
             )
 
     def carry_generations(

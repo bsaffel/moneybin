@@ -1529,7 +1529,9 @@ Three properties keep the user's work attached:
   must not count as live again, and undoing the merge brings its rows back.
   `raw.*.account_id` is a masked column. A bound sheet likewise keeps stamping
   the key its link records.
-- **Accepted investment matches stay accepted.** Ids inside match evidence and
+- **Investment match decisions hold.** Accepted ones stay accepted. A rejection
+  keeps suppressing its match, and can still be undone: its fingerprint covers
+  the account id, so the stored row and its audit images get the new one. Ids inside match evidence and
   audit history change together, so identity generations still agree. The
   translating link's audit action, `account_link.alias`, is not an identity
   change, and `prep.int_manual__investment_identity` skips it.
