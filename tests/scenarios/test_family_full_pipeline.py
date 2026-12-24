@@ -42,6 +42,8 @@ def _assert_daily_balances_close_the_ledger(
         by_day = moves.setdefault(txn.account_name, {})
         by_day[txn.date] = by_day.get(txn.date, Decimal(0)) + txn.amount
 
+    last_day = max(txn.date for txn in generated.transactions)
+
     actual: dict[str, list[tuple[date, Decimal]]] = {}
     for account_id, day, balance in db.execute(
         f"""
@@ -56,7 +58,8 @@ def _assert_daily_balances_close_the_ledger(
     for account in generated.accounts:
         days = actual.get(account.account_id, [])
         expected = account.opening_balance
-        misses = 0 if days else 1
+        # Rows that stop early would drop the account from later net-worth totals.
+        misses = 0 if days and days[-1][0] == last_day else 1
         for day, balance in days:
             expected += moves[account.name].get(day, Decimal(0))
             misses += balance != expected
