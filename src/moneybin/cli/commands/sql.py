@@ -97,14 +97,14 @@ def sql_query_command(
             classes_returned=result.classes_returned,
         )
 
+        render_or_json(
+            envelope,
+            output,
+            json_fields=json_fields,
+            cli_actor="sql_query",
+            classes_returned=result.classes_returned,
+        )
         if output == OutputFormat.JSON:
-            render_or_json(
-                envelope,
-                output,
-                json_fields=json_fields,
-                cli_actor="sql_query",
-                classes_returned=result.classes_returned,
-            )
             return
         if not result.columns:
             return

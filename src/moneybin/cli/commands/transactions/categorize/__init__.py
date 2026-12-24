@@ -754,12 +754,12 @@ def stats(
             # the same numbers, so both surfaces report one shape.
             coverage = CategorizationService(db).stats()
 
+    render_or_json(
+        build_envelope(data=coverage.to_payload()),
+        output,
+        cli_actor="categorize_stats",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(data=coverage.to_payload()),
-            output,
-            cli_actor="categorize_stats",
-        )
         return
 
     # The scope belongs in the header, not left for the reader to infer from a

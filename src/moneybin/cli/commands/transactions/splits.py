@@ -136,14 +136,14 @@ def transactions_splits_list(
         with get_database(read_only=True) as db:
             splits = TransactionService(db).list_splits(transaction_id)
 
+    render_or_json(
+        build_envelope(
+            data=SplitsPayload(splits=[_split_row(s) for s in splits]),
+        ),
+        output,
+        cli_actor="transactions_splits_list",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data=SplitsPayload(splits=[_split_row(s) for s in splits]),
-            ),
-            output,
-            cli_actor="transactions_splits_list",
-        )
         return
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [

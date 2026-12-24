@@ -554,7 +554,7 @@ Access: read-only, idempotent. Sensitivity: up to `critical`.
 
 ### reviews
 
-Return exact review counts or one normalized pending/history queue with deterministic cursor pagination. kind='rule_conflicts' holds categorization rules refused because an active rule already matches the same transactions under a different category; each row names the rule deciding today and the category the refused rule wanted. kind='source_categories' holds category terms imported files carry: pending terms have no mapping yet, history holds mapped and ignored terms; resolve either with taxonomy_set kind='source_category'. kind='account_names' holds accounts MoneyBin named itself; settle one with accounts_set account_name, new or unchanged.
+Return exact review counts or one normalized pending/history queue with deterministic cursor pagination. kind='matches' pending rows hold both transactions (account, date, amount, description; negative = expense). kind='rule_conflicts' holds categorization rules refused because an active rule already matches the same transactions under a different category; each row names the rule deciding today and the category the refused rule wanted. kind='source_categories' holds category terms imported files carry: pending terms have no mapping yet, history holds mapped and ignored terms; resolve either with taxonomy_set kind='source_category'. kind='account_names' holds accounts MoneyBin named itself; settle one with accounts_set account_name, new or unchanged.
 
 Access: read-only, idempotent. Sensitivity: up to `critical`.
 

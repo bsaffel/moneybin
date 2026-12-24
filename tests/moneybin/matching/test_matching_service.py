@@ -309,6 +309,16 @@ def test_get_pending_returns_only_pending(db: Database) -> None:
     assert ids == {"p1"}
 
 
+def test_get_pending_reports_unloaded_sides_before_the_first_transform(
+    db: Database,
+) -> None:
+    """With no source view yet, a pending match still lists, without evidence."""
+    _seed(db, "p1", "pending")
+    row = MatchingService(db).get_pending()[0]
+    assert row["transaction_a"] is None
+    assert row["transaction_b"] is None
+
+
 def test_accept_all_pending_accepts_and_counts(db: Database) -> None:
     _seed(db, "q1", "pending")
     _seed(db, "q2", "pending")

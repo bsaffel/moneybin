@@ -727,11 +727,12 @@ def transactions_matches_pending(
 ) -> ResponseEnvelope[MatchesPendingPayload]:
     """List pending transaction matches awaiting accept/reject.
 
-    Returns pair decisions (match_id, type, confidence, the two source ids).
-    app.match_decisions carries no descriptions/amounts; the confidence score
-    and match type are the decision signal. Use transactions_matches_set to
-    accept or reject one. ``summary.has_more`` indicates whether more pending
-    matches exist beyond ``limit``.
+    Each pair carries the account, date, amount and description of both
+    transactions, which are what to decide from; a null side is not loaded.
+    Amounts use the accounting convention: negative = expense, positive =
+    income. Use transactions_matches_set to accept or reject one.
+    ``summary.has_more`` indicates whether more pending matches exist beyond
+    ``limit``.
 
     Args:
         match_type: Filter to 'dedup' or 'transfer'. Default None returns both.
