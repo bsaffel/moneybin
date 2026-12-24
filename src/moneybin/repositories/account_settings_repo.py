@@ -23,8 +23,6 @@ from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import ACCOUNT_SETTINGS
 from moneybin.temporal import as_utc, format_utc, parse_utc
 
-#: Not ``display_name``: names live in ``app.account_names`` now, and the old
-#: column is kept only until a later migration drops it.
 _ACCOUNT_SETTINGS_COLUMNS = (
     "account_id",
     "official_name",

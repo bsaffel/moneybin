@@ -62,7 +62,7 @@ This spec establishes two cross-cutting patterns that future specs reference. Bo
 - Consumers read one row per real-world entity with all curation context inline; **they never join `app.*` directly**.
 - Convenience views (`core.vw_*`) flatten via `UNNEST` when consumers want a per-child grain — but they read from `core.fct_*`, not from `app.*`. *If it's not resolved into the fact, it didn't happen.*
 
-This extends the existing "Core Dimensions Are the Single Source of Truth" rule (`.claude/rules/database.md`) from scalar overrides (`app.account_settings.display_name`) to nested-type aggregates (`app.transaction_tags` → `tags LIST(VARCHAR)` on `core.fct_transactions`).
+This extends the existing "Core Dimensions Are the Single Source of Truth" rule (`.claude/rules/database.md`) from scalar overrides (`app.account_settings.official_name`) to nested-type aggregates (`app.transaction_tags` → `tags LIST(VARCHAR)` on `core.fct_transactions`).
 
 When write volume is low (e.g., import labels — once per batch, rarely edited), the LIST column may live directly on the `app.*` row instead of a sibling M:N table — read-modify-write is acceptable at low volume, and consolidating user-state into one row per entity prevents `app.*` table sprawl.
 
