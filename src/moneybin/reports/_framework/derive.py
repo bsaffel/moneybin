@@ -47,6 +47,7 @@ from moneybin.privacy.sql_lineage import (
 )
 from moneybin.privacy.sql_query import (
     classes_by_result_column,
+    is_missing_column,
     validate_read_only_query,
 )
 from moneybin.privacy.taxonomy import DataClass
@@ -542,7 +543,10 @@ def _qualified_or_refuse(
             f"(sql sha256={sql_digest(query_sql)})"
         )
         raise UserError(
-            "Unknown table or column.", code=error_codes.SQL_UNKNOWN_TABLE
+            "Unknown table or column.",
+            code=error_codes.SQL_UNKNOWN_COLUMN
+            if is_missing_column(e)
+            else error_codes.SQL_UNKNOWN_TABLE,
         ) from e
 
     disallowed = tables_outside_schemas(qualified, snapshot, SAVE_SCHEMAS)
