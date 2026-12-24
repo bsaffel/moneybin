@@ -41,6 +41,7 @@ from moneybin.extractors.account_identity import (
     SourceAccount,
     account_handle,
     first_name_for,
+    written_label,
 )
 from moneybin.extractors.confidence import Confidence
 from moneybin.extractors.institution_resolution import resolve_institution_tabular
@@ -1183,6 +1184,44 @@ def label_account_key(account_name: str) -> str:
         return slug
     digest = hashlib.sha256(account_name.encode("utf-8")).hexdigest()
     return f"label-{digest[:12]}"
+
+
+def _require_distinct_account_keys(cells: Sequence[object], keys: list[str]) -> None:
+    """Refuse a file whose different account names derive one key.
+
+    Loading it would file both accounts' transactions under the first one, with
+    nothing to show for it. Case and spacing do not make names different: that
+    is one name typed twice, and it keeps loading as one account.
+    """
+    names_by_key: dict[str, dict[str, tuple[str, int]]] = {}
+    for row, (cell, key) in enumerate(zip(cells, keys, strict=True), start=1):
+        if cell is None:
+            continue
+        name = str(cell)
+        folded = " ".join(name.casefold().split())
+        names_by_key.setdefault(key, {}).setdefault(folded, (name, row))
+    collisions = [names for names in names_by_key.values() if len(names) > 1]
+    if not collisions:
+        return
+    # The hint reaches an AI app, so a name goes through `written_label`, which
+    # drops account numbers; the row still says which name is meant.
+    listed = "; ".join(
+        " and ".join(
+            f"{written_label(name) or 'unnamed'!r} (data row {row})"
+            for name, row in names.values()
+        )
+        for names in collisions
+    )
+    raise UserError(
+        "This file has different account names that MoneyBin cannot tell apart, "
+        "so nothing was imported.",
+        code=error_codes.IMPORT_ACCOUNT_NAMES_COLLIDE,
+        hint=(
+            f"{listed}. MoneyBin tells a file's accounts apart by the letters "
+            "a-z and digits in their names. Edit the file so different accounts "
+            "differ in those, and one account is spelled the same way throughout."
+        ),
+    )
 
 
 def _reusable_pinned_keys(
@@ -4139,6 +4178,7 @@ class ImportService:
             account_cells = df[acct_name_col].to_list()
             raw_names = [str(v) if v is not None else "unknown" for v in account_cells]
             account_ids = [slugify(name) for name in raw_names]
+            _require_distinct_account_keys(account_cells, account_ids)
             # Keys the file actually named. A blank cell arrives as NULL and is
             # filled with "unknown" above so those rows still have a key to
             # group on — but that filler reads exactly like a name someone
