@@ -62,13 +62,12 @@ raises the bar slightly (attacker must keylog the passphrase or extract from key
 but auto-key mode offers no additional protection here. This is documented, not
 engineered around.
 
-**DuckDB CLI shell history:** The `db shell`, `db ui`, and `db query` commands build a
-key-free `-init` temp script. The script reads the encryption key with DuckDB CLI's
+**DuckDB CLI shell history:** The `db shell`, `db ui`, and `db query` commands pass
+a key-free `-cmd` startup command. It reads the encryption key with DuckDB CLI's
 `getenv` function; MoneyBin supplies that value only in the child process environment.
-DuckDB only records lines typed interactively in `~/.duckdb/history` — commands
-executed from `-init` files are not written to history. The init script itself is
-deleted in a `finally` block, including when preparing the child environment fails.
-MoneyBin does not write the encryption key into the init script or command arguments.
+DuckDB only records lines typed interactively in its history file — `-cmd` commands
+are not written to history. MoneyBin does not write the encryption key into a file or
+the command arguments.
 
 ## Requirements
 
@@ -339,7 +338,7 @@ Key export/import and passphrase policy are outside this verification slice.
   `DatabaseConfig`; add `backup_path` default resolution to `MoneyBinSettings.__init__`;
   use `SecretStore.get_env()` for sensitive config values instead of raw `os.getenv()`
 - `src/moneybin/cli/commands/db.py` — rewrite `init`, `shell`, `ui`, `query` to use
-  `Database` class and `-init` temp script approach for DuckDB CLI/UI launch; add
+  `Database` class and `-cmd` startup command approach for DuckDB CLI/UI launch; add
   `info`, `backup`, `restore` commands
 - `src/moneybin/schema.py` — `init_schemas` receives a connection from `Database`,
   no longer opens its own
@@ -386,11 +385,11 @@ Key export/import and passphrase policy are outside this verification slice.
 - **`keyring` library for OS keychain:** Abstracts macOS Keychain, Linux Secret
   Service, Windows Credential Manager. Well-maintained, widely used. Accessed
   exclusively through `SecretStore`.
-- **`-init` temp script for CLI/UI launch:** DuckDB CLI supports `-init <file>` to run
+- **`-cmd` startup command for CLI/UI launch:** DuckDB CLI supports `-cmd <sql>` to run
   SQL on startup. Combined with `-ui`, this enables seamless encrypted database access
-  in the DuckDB web UI without manual paste. Temp script created with `0600`, deleted
-  after launch. Falls back to printing `ATTACH` statement if `-init` + `-ui`
-  combination doesn't work (validated during implementation).
+  in the DuckDB web UI without manual paste. The SQL names the key's environment
+  variable, never its value. An `-init <file>` script would also work, but the CLI
+  announces its path around every result. `-no-init` keeps `~/.duckdbrc` out.
 - **Backup = verified encrypted snapshot:** Preserve the whole database under a
   quiescent-source lease, validate the copy with the original key, and publish
   complete bytes atomically. Report exports do not preserve recovery state.
@@ -438,18 +437,18 @@ files, updates keychain. Warns that existing backups remain encrypted with the o
 ```
 moneybin db shell [--database PATH]
 ```
-Opens interactive DuckDB CLI with auto-attach via `-init` temp script.
+Opens interactive DuckDB CLI with auto-attach via a `-cmd` startup command.
 
 ```
 moneybin db ui [--database PATH]
 ```
-Opens DuckDB web UI with auto-attach via `-init` temp script. If DuckDB CLI is not
+Opens DuckDB web UI with auto-attach via a `-cmd` startup command. If DuckDB CLI is not
 installed, prints installation instructions.
 
 ```
 moneybin db query <SQL> [--database PATH] [--format table|csv|json|markdown|box]
 ```
-One-shot SQL execution with auto-attach via `-init` temp script.
+One-shot SQL execution with auto-attach via a `-cmd` startup command.
 
 ### Database Management
 
@@ -575,7 +574,7 @@ this spec — the CLI is the primary interface for infrastructure concerns.
 
 The `keyring` library supports Windows Credential Manager out of the box. Auto-key and
 passphrase modes work identically. The env var fallback works on all platforms. The
-DuckDB CLI/UI `-init` approach is platform-independent.
+DuckDB CLI/UI `-cmd` approach is platform-independent.
 
 File permission enforcement (`chmod 0600`, permission validation on open) is
 macOS/Linux-specific. Windows uses ACLs via a completely different API (`icacls` or

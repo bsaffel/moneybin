@@ -20,7 +20,7 @@ What MoneyBin records about itself, how to read it, and what's intentionally NOT
 2026-04-21 14:30:00,123 - moneybin.orchestration.refresh - INFO - Refresh complete in 4.21s
 ```
 
-The prefix follows the invoking process, not the file. A `moneybin mcp serve` process writes the full prefix above. A CLI invocation uses a message-only variant — no timestamp, logger, or level — on the console *and* in the files it writes, including the `sqlmesh` file it fills during a transform, so `cli_YYYY-MM-DD.log` after a CLI run reads as a transcript of what the terminal showed. Which prefix a file carries decides what `moneybin logs` can filter on it — see "Reading and managing logs".
+Every file line carries this prefix, whichever process wrote it. The CLI console is the one exception: warnings and `--verbose` diagnostics print there message-only, with no timestamp, logger, or level.
 
 **JSON format** (`MONEYBIN_LOGGING__FORMAT=json`, file output only):
 
@@ -38,21 +38,21 @@ The stream argument, the follow and prune flags, and `--print-path` are in the g
 $ uv run moneybin logs cli -n 5
 Logs · cli · requested line cap 5
 
-Profile resolved from config.yaml
-Using profile: demo
-Profile resolved from config.yaml
-Using profile: demo
-Profile resolved from config.yaml
+2026-12-24 18:12:23,383 - moneybin.services.account_service - INFO - Listed 4 accounts
+2026-12-24 18:12:24,336 - moneybin.cli.utils - INFO - Using profile: demo
+2026-12-24 18:12:24,336 - moneybin.cli.utils.profile_source - INFO - Profile resolved from config.yaml
+2026-12-24 18:12:25,442 - moneybin.cli.utils - INFO - Using profile: demo
+2026-12-24 18:12:25,442 - moneybin.cli.utils.profile_source - INFO - Profile resolved from config.yaml
 
 ```
 
-Five lines, message-only, because a CLI run wrote them (see "Log-line shapes" above). The header names the stream and the cap that was requested, not the number of lines found.
+The header names the stream and the cap that was requested, not the number of lines found.
 
 Three behaviours the flag list does not carry:
 
 - **`moneybin logs` is a leaf command.** A bare invocation exits `2` with a usage error.
 - **`--since` and `--until` accept a duration** (`5m`, `1h`, `7d`) or an ISO-8601 timestamp.
-- **`--level`, `--grep`, `--since`, `--until`, and `--output json` read only lines carrying the `timestamp - logger - level - message` prefix.** A CLI-written line has no prefix, so it is dropped: on a profile whose logs came from CLI runs, `moneybin logs cli --grep "Refresh complete"` prints nothing and `moneybin logs cli --output json` returns `[]`, even with the matching line sitting in the file. Filter those streams with `moneybin logs cli -n 200` piped into `grep`, or read the file directly; the filters work as documented against an `mcp` stream written by `moneybin mcp serve`.
+- **`--level`, `--grep`, `--since`, `--until`, and `--output json` work on every stream**, in either log format. They read the newest file only. A line with no prefix, such as a traceback, belongs to the record above it.
 
 ### Log rotation
 
@@ -289,7 +289,7 @@ For consolidated CLI exit-code and MCP error-envelope taxonomy, see [`cli-refere
 Lifetime counters survive restarts; freshness gauges don't. To answer "when did X last succeed," combine three sources:
 
 - **Per-institution sync state**: `moneybin sync status --output json | jq '.data.connections[] | {institution_name, last_sync, error_code}'`. Look for rows where `error_code` is non-null or `last_sync` is older than your alert threshold.
-- **Refresh log**: `moneybin logs cli -n 500 | grep "Refresh complete"` — no match means no successful refresh in the file being read. The `--grep` and `--output json` forms of this read return nothing on a CLI-written stream whether or not a refresh ran; the reason is under "Reading and managing logs".
+- **Refresh log**: `moneybin logs cli -n 500 --grep "Refresh complete"` — no match means no successful refresh in the lines searched.
 - **Metric snapshot recency**: query `app.metrics` for the latest `recorded_at` per metric — a successful pipeline writes there at every flush.
 
 ```sql
@@ -330,7 +330,7 @@ count=$(moneybin logs mcp --since 1h --output json \
 [ "$count" -gt 5 ] && /usr/local/bin/alert "moneybin: $count lock errors in last hour"
 ```
 
-That recipe reads the `mcp` stream because `--since` and `--output json` drop the unprefixed lines a CLI run writes. Against the `cli` stream, count with `moneybin logs cli -n 500 | grep -c DatabaseLockError` instead, and bound the window by line count rather than by time.
+Run it once per stream: `mcp` for the server, `cli` for command-line runs. `--since` filters the last `-n` lines (20 by default), so raise `-n` to cover the window.
 
 Recipes use `message` substring matching because stable event names are not yet a code convention (see "Log-line shapes" above).
 

@@ -279,8 +279,13 @@ class TestDBReadOnlyCommands:
         result.assert_success()
 
     def test_db_query(self, e2e_profile: dict[str, str]) -> None:
-        result = run_cli("db", "query", "SELECT 1 AS ok", env=e2e_profile)
+        result = run_cli(
+            "db", "query", "SELECT 1 AS ok", "--output", "json", env=e2e_profile
+        )
         result.assert_success()
+        assert json.loads(result.stdout) == [{"ok": 1}]
+        # DuckDB announces a startup file on whichever stream its version picks.
+        assert "Loading resources" not in result.output
 
     def test_sql_query(self, e2e_profile: dict[str, str]) -> None:
         # Privacy-safe ad-hoc SQL exercises the full data path (read-only gate

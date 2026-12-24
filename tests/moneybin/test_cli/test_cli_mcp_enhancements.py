@@ -562,6 +562,10 @@ class TestMCPInstall:
         assert result.exit_code == 0
         assert str(main) in result.output
         assert str(worktree) not in result.output
+        # The advisory about the anchor is a diagnostic: `--print > file` must
+        # still produce a config.
+        assert "linked worktree" in result.stderr
+        assert "mcpServers" in json.loads(result.stdout)
 
     def test_install_claude_code_launch_hint_keeps_other_mcp_servers(self) -> None:
         """The hint must not pass --strict-mcp-config.
