@@ -27,7 +27,7 @@ Database configuration settings.
 | `MONEYBIN_DATABASE__ARGON2_MEMORY_COST` | int (≥ 8192) | `65536` | Argon2id memory cost in KiB |
 | `MONEYBIN_DATABASE__ARGON2_PARALLELISM` | int (≥ 1) | `4` | Argon2id degree of parallelism |
 | `MONEYBIN_DATABASE__ARGON2_HASH_LEN` | int (≥ 16) | `32` | Argon2id output hash length in bytes |
-| `MONEYBIN_DATABASE__NO_AUTO_UPGRADE` | bool | `false` | Skip versioned migrations and SQLMesh migrate on startup. Encryption and schema init still run. |
+| `MONEYBIN_DATABASE__NO_AUTO_UPGRADE` | bool | `false` | Skip versioned migrations, SQLMesh migrate, and the rebuild of calculated tables after an update. Encryption and schema init still run. |
 
 ## data
 

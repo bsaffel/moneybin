@@ -65,7 +65,7 @@ def restate(mocker: MockerFixture) -> MagicMock:
 def live_restate(mocker: MockerFixture, restate: MagicMock) -> None:
     """Exercise the real post-commit failure path against a built warehouse seam."""
     mocker.stop(restate)
-    mocker.patch("moneybin.services.restate._has_prod_environment", return_value=True)
+    mocker.patch("moneybin.services.restate.has_prod_environment", return_value=True)
 
 
 def _assert_restated_settings(restate: MagicMock, db: Database) -> None:

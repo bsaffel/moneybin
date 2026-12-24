@@ -312,7 +312,7 @@ def classify_user_error(exc: BaseException) -> UserError | None:
         SchemaDriftError,
         database_key_error_hint,
     )
-    from moneybin.migrations import UnsupportedDatabaseError
+    from moneybin.migrations import MigrationError, UnsupportedDatabaseError
     from moneybin.secrets import (  # keeps errors.py import-light
         SecretNotFoundError,
         SecretStorageUnavailableError,
@@ -325,6 +325,25 @@ def classify_user_error(exc: BaseException) -> UserError | None:
             str(exc),
             code=error_codes.INFRA_DATABASE_BASELINE_UNSUPPORTED,
             hint="Keep the original file until a restored or upgraded copy opens.",
+        )
+    if isinstance(exc, MigrationError):
+        if not exc.retryable:
+            return UserError(
+                f"An earlier database update did not finish: "
+                f"{exc.migration or 'unknown'}. This version of MoneyBin does not "
+                "include it.",
+                code=error_codes.INFRA_MIGRATION_FAILED,
+                hint="Install the newest version of MoneyBin, then run the command again.",
+            )
+        # Never str(exc): it can carry engine text.
+        return UserError(
+            f"A database update did not finish: {exc.migration or 'unknown'}. "
+            "Its changes were rolled back.",
+            code=error_codes.INFRA_MIGRATION_FAILED,
+            hint=(
+                "Run 'moneybin db migrate apply' to try again. If it fails "
+                "again, update MoneyBin, then report the failure from the log."
+            ),
         )
     if isinstance(exc, UTCUpgradeRequiredError):
         return UserError(
@@ -415,7 +434,7 @@ def classify_user_error(exc: BaseException) -> UserError | None:
         return UserError(
             str(exc),
             code=error_codes.INFRA_SCHEMA_DRIFT,
-            hint="💡 Run 'moneybin transform apply' to rebuild stale models",
+            hint="💡 Run 'moneybin refresh' to rebuild the tables",
         )
     if isinstance(exc, SecretUnavailableError):
         # Above its SecretNotFoundError base on purpose: the keychain reported
