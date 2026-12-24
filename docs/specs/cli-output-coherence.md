@@ -374,7 +374,9 @@ Numbered, each independently testable.
     arbitrary SQL. `infer_columns` reads their derived privacy class: an amount
     class whose values all hold cents renders as `balance` money, a finer value
     (a unit price) keeps its stored places, and a table with an amount column
-    and no currency column says so on the framing line. An extension report that
+    and no currency column says so on the framing line. A computed `DOUBLE`
+    such as `AVG(amount)` rounds to two places and the framing line names the
+    column, because an averaged unit price looks identical. An extension report that
     declares nothing still prints as stored, because its author could declare.
 
     **Resolved by the percent declaration.** A report column storing a ratio

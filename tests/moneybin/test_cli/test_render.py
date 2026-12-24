@@ -2371,6 +2371,16 @@ def test_an_undeclared_price_finer_than_cents_is_not_rounded() -> None:
     assert "2.0000000000" in out
 
 
+def test_a_computed_average_says_when_its_digits_were_rounded() -> None:
+    """`AVG(amount)` and `AVG(close)` are both a DOUBLE of the amount class."""
+    classes = {"mean": DataClass.TXN_AMOUNT}
+    note = "mean rounded to 2 places; --output json has every digit"
+    rounded = _render_undeclared([{"mean": 1234.234567}], classes)
+    assert "1,234.23" in rounded
+    assert note in rounded
+    assert note not in _render_undeclared([{"mean": 0.1 + 0.2}], classes)
+
+
 def test_an_undeclared_year_is_not_grouped() -> None:
     out = _render_undeclared([{"year": 2025}], {"year": DataClass.TXN_DATE})
     assert "2025" in out

@@ -282,6 +282,7 @@ def infer_columns(
     money: dict[str, Money] = {}
     numeric: list[str] = []
     grouped: list[str] = []
+    rounded: list[str] = []
     names_currency = False
     for name in columns:
         values = [v for record in records if (v := record.get(name)) is not None]
@@ -297,6 +298,10 @@ def infer_columns(
             continue
         if data_class in MONEY_CLASSES and all(_holds_cents(v) for v in values):
             money[name] = Money("balance")
+            if any(
+                isinstance(v, float) and abs(v - round(v, 2)) > 1e-6 for v in values
+            ):
+                rounded.append(name)
             continue
         numeric.append(name)
         if data_class not in (DataClass.TXN_DATE, DataClass.RECORD_ID):
@@ -305,12 +310,23 @@ def infer_columns(
         money=money,
         numeric=tuple(numeric),
         grouped=tuple(grouped),
-        # Said rather than guessed: the SQL may have summed several currencies,
-        # and nothing in the result can tell.
+        # Both said rather than guessed. The SQL may have summed several
+        # currencies, and an averaged unit price is indistinguishable from an
+        # averaged amount: DuckDB returns both as a DOUBLE of the same class.
         framing=(
-            ("currency not selected; add currency_code to name it",)
-            if money and not names_currency
-            else ()
+            *(
+                ("currency not selected; add currency_code to name it",)
+                if money and not names_currency
+                else ()
+            ),
+            *(
+                (
+                    f"{', '.join(rounded)} rounded to 2 places; "
+                    "--output json has every digit",
+                )
+                if rounded
+                else ()
+            ),
         ),
     )
 
