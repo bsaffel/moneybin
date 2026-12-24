@@ -20,9 +20,11 @@ from moneybin import sqlmesh_registry
 from moneybin.database import Database, sqlmesh_context
 from moneybin.errors import exception_origin
 from moneybin.metrics.registry import SQLMESH_RUN_DURATION_SECONDS
+from moneybin.migrations import TRANSFORMS_COMPONENT, record_version
 from moneybin.seeds import refresh_views
 from moneybin.services.matching_service import MatchingService
 from moneybin.services.refresh_outcome import StageOutcome
+from moneybin.sqlmesh_registry import project_fingerprint
 from moneybin.tables import DIM_ACCOUNTS, IMPORT_LOG, MODEL_FRESHNESS
 
 logger = logging.getLogger(__name__)
@@ -542,6 +544,7 @@ class TransformService:
                         )
                 # Full plan rebuilds seeds.* too, so refresh views that read them.
                 refresh_views(self._db)
+                record_version(self._db, TRANSFORMS_COMPONENT, project_fingerprint())
             except Exception as e:  # surface SQLMesh failure as structured result
                 elapsed = time.monotonic() - t0
                 error_type = type(e).__name__

@@ -117,7 +117,7 @@ def test_derivation_rejects_star_in_a_cte_body(tmp_path: Path) -> None:
     """``SELECT *`` is rejected anywhere, not just in the final projection.
 
     A star in a CTE body is equally underivable — nothing expands it, so
-    ``_output_index`` cannot name-match through it and the column degrades to a
+    ``_output_indexes`` cannot name-match through it and the column degrades to a
     silent fallback instead of the hard error this check exists to raise.
     """
     model = """

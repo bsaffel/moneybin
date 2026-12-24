@@ -67,8 +67,12 @@ def _split_row(s: Split) -> SplitRow:
 def transactions_splits_add(
     transaction_id: str = typer.Argument(..., help="Parent transaction ID"),
     amount: str = typer.Argument(..., help="Signed decimal amount"),
-    category: str | None = typer.Option(None, "--category", help="Category"),
-    subcategory: str | None = typer.Option(None, "--subcategory", help="Subcategory"),
+    category: str | None = typer.Option(
+        None, "--category", help="Existing category name (see categories list)"
+    ),
+    subcategory: str | None = typer.Option(
+        None, "--subcategory", help="Existing subcategory of --category"
+    ),
     note: str | None = typer.Option(None, "--note", help="Optional split note"),
     output: OutputFormat = output_option,
 ) -> None:

@@ -421,6 +421,44 @@ def test_accounts_named_in_a_non_latin_script_stay_distinct(
     assert keys[0] != keys[1]
 
 
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("Savings!", "Savings?"), ("Joint-Checking", "Joint Checking"), ("", "Unknown")],
+)
+def test_labels_that_derive_one_key_stay_separate_from_the_first_pull(
+    in_memory_db: Database,
+    sample_connection: GSheetConnection,
+    first: str,
+    second: str,
+) -> None:
+    """Two labels never share an account, and the next pull changes nothing.
+
+    Sharing one on the first pull filed both accounts' transactions together,
+    and the second pull then split them under new transaction ids, which
+    orphans the notes and splits keyed to the old ones.
+    """
+    adapter = TransactionsAdapter()
+    conn = _unbound(sample_connection)
+    df = _multi_account_df().with_columns(pl.Series("Account", [first, second, first]))
+
+    pulled = adapter.transform(df, conn, in_memory_db)
+    adapter.load(pulled, conn, in_memory_db, import_id="imp1", source_df=df)
+    keys = pulled["account_id"].to_list()
+    assert keys[0] == keys[2]
+    assert keys[0] != keys[1]
+    registered = in_memory_db.execute(
+        "SELECT account_id, account_name FROM raw.tabular_accounts "
+        "WHERE source_origin = ? ORDER BY account_id",
+        [conn.connection_id],
+    ).fetchall()
+    assert registered == [(keys[0], first or "unknown"), (keys[1], second)]
+
+    again = adapter.transform(df, conn, in_memory_db)
+    result = adapter.load(again, conn, in_memory_db, import_id="imp2", source_df=df)
+    assert again["transaction_id"].to_list() == pulled["transaction_id"].to_list()
+    assert result.rows_soft_deleted == 0
+
+
 def test_a_filler_label_is_not_recorded_as_an_authored_account_label(
     in_memory_db: Database, sample_connection: GSheetConnection
 ) -> None:
@@ -450,7 +488,7 @@ def test_a_filler_label_is_not_recorded_as_an_authored_account_label(
 def test_an_authored_name_outranks_a_filler_that_reached_the_key_first(
     in_memory_db: Database, sample_connection: GSheetConnection
 ) -> None:
-    """A blank cell and a typed "Unknown" share a key; the typed name wins.
+    """A blank cell and a typed "unknown" share a key; the typed name wins.
 
     First-label-wins would otherwise record the synthesized filler as the
     account's authored label — the exact promotion the filler is flagged to
@@ -459,7 +497,7 @@ def test_an_authored_name_outranks_a_filler_that_reached_the_key_first(
     adapter = TransactionsAdapter()
     conn = _unbound(sample_connection)
     df = _multi_account_df().with_columns(
-        pl.Series("Account", ["", "Unknown", "Unknown"])
+        pl.Series("Account", ["", "unknown", "unknown"])
     )
 
     transformed = adapter.transform(df, conn, in_memory_db)
@@ -470,7 +508,7 @@ def test_an_authored_name_outranks_a_filler_that_reached_the_key_first(
         "FROM raw.tabular_accounts WHERE source_origin = ?",
         [conn.connection_id],
     ).fetchall()
-    assert rows == [("unknown", "Unknown", "Unknown")]
+    assert rows == [("unknown", "unknown", "unknown")]
 
 
 def test_a_filler_label_is_not_a_name_the_resolver_matches(

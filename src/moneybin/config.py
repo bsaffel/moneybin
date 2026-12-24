@@ -226,7 +226,8 @@ class DatabaseConfig(BaseModel):
     )
     no_auto_upgrade: bool = Field(
         default=False,
-        description="Skip versioned migrations and SQLMesh migrate on startup. "
+        description="Skip versioned migrations, SQLMesh migrate, and the rebuild "
+        "of calculated tables after an update. "
         "Encryption and schema init still run.",
     )
 

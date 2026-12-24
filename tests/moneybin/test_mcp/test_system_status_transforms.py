@@ -127,9 +127,11 @@ async def test_system_status_action_hint_for_schema_drift(mcp_db: object) -> Non
 
 
 @pytest.mark.unit
-def test_check_schema_at_boot_self_heals_drift(mcp_db: object, mocker: object) -> None:
+def test_rebuild_outdated_models_self_heals_drift(
+    mcp_db: object, mocker: object
+) -> None:
     """Drift triggers one apply() attempt and boot completes when it resolves."""
-    from moneybin.mcp.server import check_schema_at_boot
+    from moneybin.orchestration.model_rebuild import rebuild_outdated_models
     from moneybin.orchestration.refresh import RefreshResult
 
     with get_database(read_only=False) as db:
@@ -142,16 +144,16 @@ def test_check_schema_at_boot_self_heals_drift(mcp_db: object, mocker: object) -
 
     mocker.patch("moneybin.orchestration.refresh.refresh", _fake_apply)  # type: ignore[attr-defined]
 
-    check_schema_at_boot()
+    rebuild_outdated_models()
 
 
 @pytest.mark.unit
-def test_check_schema_at_boot_raises_when_heal_does_not_resolve(
+def test_rebuild_outdated_models_raises_when_heal_does_not_resolve(
     mcp_db: object, mocker: object
 ) -> None:
     """apply() succeeds but post-verify still finds drift → SchemaDriftError."""
     from moneybin.database import SchemaDriftError
-    from moneybin.mcp.server import check_schema_at_boot
+    from moneybin.orchestration.model_rebuild import rebuild_outdated_models
     from moneybin.orchestration.refresh import RefreshResult
 
     with get_database(read_only=False) as db:
@@ -162,17 +164,17 @@ def test_check_schema_at_boot_raises_when_heal_does_not_resolve(
 
     mocker.patch("moneybin.orchestration.refresh.refresh", _fake_apply)  # type: ignore[attr-defined]
 
-    with pytest.raises(SchemaDriftError, match="persist after auto-heal"):
-        check_schema_at_boot()
+    with pytest.raises(SchemaDriftError, match="still outdated after a rebuild"):
+        rebuild_outdated_models()
 
 
 @pytest.mark.unit
-def test_check_schema_at_boot_propagates_apply_failure(
+def test_rebuild_outdated_models_propagates_apply_failure(
     mcp_db: object, mocker: object
 ) -> None:
     """apply() soft-fails (applied=False) → SchemaDriftError mentions the apply error."""
     from moneybin.database import SchemaDriftError
-    from moneybin.mcp.server import check_schema_at_boot
+    from moneybin.orchestration.model_rebuild import rebuild_outdated_models
     from moneybin.orchestration.refresh import RefreshResult
 
     with get_database(read_only=False) as db:
@@ -183,16 +185,16 @@ def test_check_schema_at_boot_propagates_apply_failure(
 
     mocker.patch("moneybin.orchestration.refresh.refresh", _failing_apply)  # type: ignore[attr-defined]
 
-    with pytest.raises(SchemaDriftError, match="Auto-heal failed.*PlanError"):
-        check_schema_at_boot()
+    with pytest.raises(SchemaDriftError, match="failed.*PlanError"):
+        rebuild_outdated_models()
 
 
 @pytest.mark.unit
-def test_check_schema_at_boot_silent_on_healthy(mcp_db: object) -> None:
-    """check_schema_at_boot returns silently when no drift detected."""
-    from moneybin.mcp.server import check_schema_at_boot
+def test_rebuild_outdated_models_silent_on_healthy(mcp_db: object) -> None:
+    """rebuild_outdated_models returns silently when no drift detected."""
+    from moneybin.orchestration.model_rebuild import rebuild_outdated_models
 
-    check_schema_at_boot()
+    rebuild_outdated_models()
 
 
 @pytest.mark.unit

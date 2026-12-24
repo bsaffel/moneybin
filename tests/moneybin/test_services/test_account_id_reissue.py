@@ -506,9 +506,10 @@ def test_a_merged_away_number_keeps_its_rows_on_the_surviving_account(
     assert db.execute("SELECT account_id FROM core.dim_accounts").fetchall() == [
         (survivor,)
     ]
-    assert db.execute(
-        "SELECT DISTINCT account_id FROM core.fct_investment_transactions"
-    ).fetchall() == [(survivor,)]
+    for table in ("core.fct_investment_transactions", "core.fct_transactions"):
+        assert db.execute(
+            f"SELECT DISTINCT account_id FROM {table}"  # noqa: S608  # literal table names
+        ).fetchall() == [(survivor,)]
     decision = db.execute(
         "SELECT provisional_account_id, status FROM app.account_link_decisions"
     ).fetchone()

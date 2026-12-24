@@ -492,6 +492,41 @@ def test_every_save_refusal_keeps_author_chosen_names_out_of_the_message(
     assert raised.value.details[details_key] == [_MERCHANT_IDENT]
 
 
+@pytest.mark.parametrize(
+    "query_sql",
+    [
+        "SELECT a.nope FROM core.dim_accounts a",
+        "SELECT t.nope FROM (SELECT account_id FROM core.dim_accounts) t",
+        "SELECT a.account_id FROM core.dim_accounts a "
+        "JOIN core.dim_accounts b USING (nope)",
+    ],
+    ids=["qualified", "derived-table", "join-using"],
+)
+def test_a_missing_column_is_refused_with_the_column_code(
+    dynamic_db: Database, query_sql: str
+) -> None:
+    """A column typo must not send an agent looking for a different table."""
+    with pytest.raises(UserError) as raised:
+        derive_classification(dynamic_db, query_sql=query_sql, params=())
+    assert raised.value.code == error_codes.SQL_UNKNOWN_COLUMN
+
+
+def test_a_qualify_failure_that_names_no_column_keeps_the_table_code(
+    dynamic_db: Database,
+) -> None:
+    """Only a column miss gets the column code; a reused alias is not one."""
+    with pytest.raises(UserError) as raised:
+        derive_classification(
+            dynamic_db,
+            query_sql=(
+                "SELECT a.account_id FROM core.dim_accounts a "
+                "JOIN core.dim_accounts a ON true"
+            ),
+            params=(),
+        )
+    assert raised.value.code == error_codes.SQL_UNKNOWN_TABLE
+
+
 def test_a_failed_qualification_logs_no_query_text(
     dynamic_db: Database,
     caplog: pytest.LogCaptureFixture,
@@ -504,13 +539,9 @@ def test_a_failed_qualification_logs_no_query_text(
     carry an inline merchant name or description, and
     ``.claude/rules/security.md`` forbids either in a log file.
 
-    ``expand_star`` is forced to raise rather than provoked into it, because on
-    this path nothing provokes it: ``expand_star`` qualifies with
-    ``validate_qualify_columns=False``, so an unknown table, an unknown column,
-    and an ambiguous one all survive it and are rejected by DuckDB at DESCRIBE
-    (the next test's site). sqlglot still owns the arm — a future release that
-    validates more eagerly would route real saves through it — and the arm's
-    message is what this asserts.
+    ``expand_star`` is forced to raise rather than provoked into it, because
+    the messages sqlglot raises here today quote only a column or alias name.
+    A future release could quote the statement, so the forced message does.
     """
     from moneybin.reports._framework import derive as derive_module
 

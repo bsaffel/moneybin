@@ -681,13 +681,13 @@ def write_lock(
   strand the `fcntl` lock on the old, unlinked inode — a second writer
   opening the path would then bind a fresh inode and acquire its own lock.
   Two readers share that payload through `live_writer()`: `system_status`
-  reports it, and `check_schema_at_boot` asks it whether a peer's heal is in
-  flight before waiting the heal out. Either may observe the brief
+  reports it, and the rebuild after an upgrade asks it whether a
+  peer's rebuild is in flight before waiting it out. Either may observe the brief
   partial-write window between the `ftruncate(0)` and the following
   `write(payload)` (an empty or truncated read); that is acceptable because
   lock authority is the held `fcntl`, not the file contents, and the reader
   re-reads a few times to ride out that window (`_read_writer_metadata`). An
-  unreadable payload reads as "no writer", so a misread costs the boot check
+  unreadable payload reads as "no writer", so a misread costs that check
   its wait and drops it back to the ordinary write-lock wait — it never grants
   one. The file is created once at `0o600` and never replaced, so its mode is
   not downgraded by a rename.

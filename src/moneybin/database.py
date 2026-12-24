@@ -85,6 +85,8 @@ warnings.filterwarnings(
 
 _DATABASE_ALIAS = "moneybin"
 
+MigrationMode = Literal["auto", "skip", "retry_failed"]
+
 _cached_encryption_key: tuple[str | None, str] | None = None
 
 _active_write_conn: "Database | None" = None
@@ -110,6 +112,32 @@ _call_conn_holder: ContextVar[list[Any] | None] = ContextVar(
 )
 
 _migration_check_done: set[Path] = set()
+
+# Rebuilds models an upgrade left outdated. Registered by the CLI rather than
+# imported, so this module stays below the orchestration layer.
+_model_rebuild_hook: Callable[[], None] | None = None
+_model_check_done: set[Path] = set()
+
+
+def register_model_rebuild_hook(fn: Callable[[], None] | None) -> None:
+    """Run *fn* before each database this process opens for the first time."""
+    global _model_rebuild_hook
+    _model_rebuild_hook = fn
+    _model_check_done.clear()
+
+
+def _run_model_rebuild_hook(db_path: Path) -> None:
+    if _model_rebuild_hook is None or db_path in _model_check_done:
+        return
+    # Marked first: the hook opens this database itself.
+    _model_check_done.add(db_path)
+    try:
+        _model_rebuild_hook()
+    except BaseException:
+        _model_check_done.discard(db_path)
+        raise
+
+
 _database_written: bool = False
 
 # --- Extension seal ---------------------------------------------------------
@@ -378,11 +406,7 @@ class DatabaseNotInitializedError(Exception):
 
 
 class SchemaDriftError(Exception):
-    """Raised when materialized core.* tables lack expected columns.
-
-    Indicates a stale SQLMesh snapshot vs. the current model definition.
-    Remediation: ``moneybin transform apply`` to rebuild affected models.
-    """
+    """Raised when the built models are older than the code and cannot be rebuilt."""
 
 
 # Captured from the final SELECT of the core SQLMesh models consumers read
@@ -622,6 +646,7 @@ class Database:
         secret_store: SecretStore | None = None,
         no_auto_upgrade: bool | None = None,
         assume_initialized: bool = False,
+        retry_failed_migrations: bool = False,
     ) -> None:
         """Initialize and open the encrypted database connection.
 
@@ -640,6 +665,8 @@ class Database:
                 fully-initialized template DB. Default ``False``; production
                 opens always leave this ``False`` and run the full sequence.
                 Intended only for the test template-copy fixture.
+            retry_failed_migrations: If True, forget recorded migration
+                failures first, so this open runs them again.
 
         Raises:
             DatabaseKeyError: If the encryption key cannot be retrieved.
@@ -654,6 +681,8 @@ class Database:
         self._conn: duckdb.DuckDBPyConnection | None = None
         self._closed = False
         self._read_only = read_only
+        # What this open applied, so `db migrate apply` can report it.
+        self.migrations_applied = 0
         # Populated by get_database() for write-mode opens — releases the
         # process file lock acquired in front of the connection. None on
         # read-mode opens and on direct Database() construction in tests.
@@ -819,6 +848,8 @@ class Database:
             stored_versions = get_current_versions(self)
             stored_pkg_version = stored_versions.get("moneybin")
             runner = MigrationRunner(self)
+            if retry_failed_migrations and not skip_upgrade:
+                runner.clear_failures()
             pending = runner.pending()
             # pending() hides a failed row with unchanged code; apply_all reports it.
             needs_upgrade = (
@@ -867,9 +898,12 @@ class Database:
                         result.log_failure()
                         raise MigrationError(
                             f"Migration failed: {result.failed_migration or 'stuck migration'}. "
-                            f"See logs for details."
+                            f"See logs for details.",
+                            migration=result.failed_migration,
+                            retryable=result.retryable,
                         )
 
+                    self.migrations_applied = result.applied_count
                     if result.applied_count > 0:
                         logger.info(f"  ✅ {result.applied_count} migration(s) applied")
 
@@ -1547,6 +1581,7 @@ def get_database(
     max_wait: float = DEFAULT_WRITE_LOCK_MAX_WAIT_SECONDS,
     operation_type: OperationType = "interactive",
     require_existing: bool = False,
+    migrations: MigrationMode = "auto",
 ) -> "Database":
     """Create and return a new short-lived Database connection.
 
@@ -1580,6 +1615,10 @@ def get_database(
     initializing a missing database. The path is checked both before and after
     acquiring the writer lock so a concurrent deletion cannot turn maintenance
     into implicit database creation.
+
+    ``migrations`` is for the ``db migrate`` commands, which must work on a
+    database whose migration failed: ``"skip"`` reads it as it stands, and
+    ``"retry_failed"`` forgets the recorded failure and runs it again.
     """
     settings = get_settings()
     db_path = settings.database.path
@@ -1589,6 +1628,12 @@ def get_database(
             f"Run 'moneybin db init' to initialize it first.",
             profile_registered=_active_profile_is_registered(),
         )
+    if (
+        migrations == "auto"
+        and not settings.database.no_auto_upgrade
+        and db_path.exists()
+    ):
+        _run_model_rebuild_hook(db_path)
     deadline = time.monotonic() + max_wait
     skip_upgrade = (
         read_only
@@ -1604,7 +1649,7 @@ def get_database(
             deadline=deadline,
             max_wait=max_wait,
         )
-        if _read_only_ladder_is_behind(db):
+        if migrations != "skip" and _read_only_ladder_is_behind(db):
             db.close()
             db = _upgrade_then_reopen_read_only(
                 db_path=db_path, deadline=deadline, max_wait=max_wait
@@ -1626,6 +1671,7 @@ def get_database(
         max_wait=max_wait,
         operation_type=operation_type,
         require_existing=require_existing,
+        retry_failed_migrations=migrations == "retry_failed",
     )
 
 
@@ -1637,6 +1683,7 @@ def _open_write_locked(
     max_wait: float,
     operation_type: OperationType,
     require_existing: bool,
+    retry_failed_migrations: bool = False,
 ) -> "Database":
     """Acquire the write lock and open a write-mode ``Database`` inside it.
 
@@ -1685,6 +1732,7 @@ def _open_write_locked(
             skip_upgrade=skip_upgrade,
             deadline=deadline,
             max_wait=max_wait,
+            retry_failed_migrations=retry_failed_migrations,
         )
         # get_database() is the sole site that supplies the lock-release
         # callable; the field is "private" only in that no external caller
@@ -1824,6 +1872,7 @@ def _open_with_attach_retry(
     skip_upgrade: bool,
     deadline: float,
     max_wait: float,
+    retry_failed_migrations: bool = False,
 ) -> "Database":
     """Open a ``Database`` with the existing ATTACH-retry loop.
 
@@ -1840,6 +1889,7 @@ def _open_with_attach_retry(
                 db_path,
                 read_only=read_only,
                 no_auto_upgrade=skip_upgrade,
+                retry_failed_migrations=retry_failed_migrations,
             )
             return db
         except DatabaseNotInitializedError as exc:

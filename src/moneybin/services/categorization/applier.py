@@ -569,6 +569,7 @@ class MatchApplier:
         categorized_by: Literal["user"] = "user",
         actor: str,
         resolve_transaction_id: bool = True,
+        category_id: str | None = None,
     ) -> None:
         """``set_category`` body without txn boundaries.
 
@@ -597,10 +598,15 @@ class MatchApplier:
         would be exactly the per-row cost
         :func:`resolve_curation_transaction_id`'s own docstring calls
         disqualifying at batch scale, for zero benefit.
+
+        ``category_id`` is the id the caller already resolved the names to
+        (:func:`require_category_id`). Without it the names resolve
+        permissively, so an unknown one is stored as text with no id.
         """
         if resolve_transaction_id:
             transaction_id = resolve_curation_transaction_id(self._db, transaction_id)
-        category_id = resolve_category_id(self._db, category, subcategory)
+        if category_id is None:
+            category_id = resolve_category_id(self._db, category, subcategory)
         # Routes through the repo (paired audit, full before/after — Req 4).
         # in_outer_txn=True: the caller already owns the transaction.
         self._tx_categories.set(
