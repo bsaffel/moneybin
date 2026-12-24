@@ -275,7 +275,7 @@ On failure (exit `1`), the top-level `status` flips to `"error"`, an `error` obj
 
 For agents and watchdog scripts driving MoneyBin directly:
 
-- **Tail logs**: `moneybin logs <stream> --output json | your-event-handler`, polled on a timer. JSON keys are fixed (`timestamp`, `logger`, `level`, `message`); `message` substring matching is the current contract for event detection. Two limits: `--output json` applies only to the backfill — a bare JSON array rather than the standard envelope, and once `-f` starts following, every new line is echoed as raw text, so a follow loop and a JSON parser cannot be combined. And the array holds only prefix-carrying lines, so a stream written by CLI runs returns `[]` (see "Reading and managing logs"); pipe `moneybin logs <stream> -n <N>` into your own matcher for those.
+- **Tail logs**: `moneybin logs <stream> --output json | your-event-handler`, polled on a timer. JSON keys are fixed (`timestamp`, `logger`, `level`, `message`); `message` substring matching is the current contract for event detection. One limit: `--output json` applies only to the backfill — a bare JSON array rather than the standard envelope, and once `-f` starts following, every new line is echoed as raw text, so a follow loop and a JSON parser cannot be combined.
 - **Poll metrics**: `moneybin stats --output json` on a timer. Reads the latest snapshot per `(metric_name, labels)` from `app.metrics`.
 - **Poll health**: `moneybin system doctor --output json` (CLI) or `system_status(sections=['doctor'], detail='full')` (agent surface). Match on `data.invariants[].status` or top-level `status`.
 - **Cost signals**: MoneyBin does not call hosted LLMs and does not track token cost. If your agent (Claude Code, Codex, etc.) drives MoneyBin via MCP, cost tracking is your client's responsibility.
@@ -387,4 +387,3 @@ The threat model is the source of truth for what crosses each boundary; this gui
 - **No interval flush.** Metrics are written once per session, at exit, and only when the session took a write lock. A long-lived `mcp serve` process writes nothing until it stops. ([Metrics](#metrics))
 - **No event subscription, webhook, or push notification.** Every access pattern is a pull on a timer you set. ([Programmatic monitoring](#programmatic-monitoring))
 - **No stable event names in log records.** `message` substring matching is the contract for detecting an event. ([Log-line shapes](#log-line-shapes))
-- **`moneybin logs` filters skip CLI-written lines.** `--level`, `--grep`, `--since`, `--until`, and `--output json` read only prefixed lines, which a CLI run does not write; pipe `logs <stream> -n <N>` into `grep` for those streams. ([Reading and managing logs](#reading-and-managing-logs))

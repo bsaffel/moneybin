@@ -74,16 +74,16 @@ def investments_securities_list(
     ):
         with get_database(read_only=True) as db:
             result = InvestmentService(db).list_securities(security_type=type_)
+    # No explicit sensitivity: render_or_json derives the tier from the
+    # typed payload's Annotated metadata (resolves to "low" — reference
+    # data only) instead of a hardcoded literal that bypasses the
+    # audit-trail classes_returned walk (cli.md).
+    render_or_json(
+        build_envelope(data=InvestmentSecuritiesPayload.from_result(result)),
+        output,
+        cli_actor="investments_securities_list",
+    )
     if output == OutputFormat.JSON:
-        # No explicit sensitivity: render_or_json derives the tier from the
-        # typed payload's Annotated metadata (resolves to "low" — reference
-        # data only) instead of a hardcoded literal that bypasses the
-        # audit-trail classes_returned walk (cli.md).
-        render_or_json(
-            build_envelope(data=InvestmentSecuritiesPayload.from_result(result)),
-            output,
-            cli_actor="investments_securities_list",
-        )
         return
     policy = get_terminal_policy(no_pager=no_pager)
     scope = f"type {type_}" if type_ else "the catalog"

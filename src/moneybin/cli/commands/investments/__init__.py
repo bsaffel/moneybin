@@ -258,15 +258,15 @@ def investments_list(
                 date_from=_parse_date(from_),
                 date_to=_parse_date(to),
             )
+    # No explicit sensitivity: InvestmentEventsPayload carries TXN_AMOUNT
+    # (HIGH) fields; render_or_json derives the tier from the typed
+    # payload's Annotated metadata — identical to the MCP tool.
+    render_or_json(
+        build_envelope(data=InvestmentEventsPayload.from_result(result)),
+        output,
+        cli_actor="investments_list",
+    )
     if output == OutputFormat.JSON:
-        # No explicit sensitivity: InvestmentEventsPayload carries TXN_AMOUNT
-        # (HIGH) fields; render_or_json derives the tier from the typed
-        # payload's Annotated metadata — identical to the MCP tool.
-        render_or_json(
-            build_envelope(data=InvestmentEventsPayload.from_result(result)),
-            output,
-            cli_actor="investments_list",
-        )
         return
     if result.rows:
         view = column_view(
@@ -420,19 +420,19 @@ def investments_holdings(
     ):
         with get_database(read_only=True) as db:
             result = InvestmentService(db).holdings(account_ref=account)
+    # No explicit sensitivity: InvestmentHoldingsPayload carries BALANCE
+    # (HIGH) fields; render_or_json derives the tier from the typed
+    # payload's Annotated metadata — identical to the MCP tool.
+    render_or_json(
+        build_envelope(
+            data=InvestmentHoldingsPayload.from_result(result),
+            degraded=result.degraded_reason is not None,
+            degraded_reason=result.degraded_reason,
+        ),
+        output,
+        cli_actor="investments_holdings",
+    )
     if output == OutputFormat.JSON:
-        # No explicit sensitivity: InvestmentHoldingsPayload carries BALANCE
-        # (HIGH) fields; render_or_json derives the tier from the typed
-        # payload's Annotated metadata — identical to the MCP tool.
-        render_or_json(
-            build_envelope(
-                data=InvestmentHoldingsPayload.from_result(result),
-                degraded=result.degraded_reason is not None,
-                degraded_reason=result.degraded_reason,
-            ),
-            output,
-            cli_actor="investments_holdings",
-        )
         return
     if result.rows:
         columns, default = with_reconciliation_column(
@@ -644,19 +644,19 @@ def investments_gains(
                 date_to=_parse_date(to),
                 term=term,
             )
+    # No explicit sensitivity: InvestmentGainsPayload carries BALANCE
+    # (HIGH) fields; render_or_json derives the tier from the typed
+    # payload's Annotated metadata — identical to the MCP tool.
+    render_or_json(
+        build_envelope(
+            data=InvestmentGainsPayload.from_result(result),
+            degraded=result.degraded_reason is not None,
+            degraded_reason=result.degraded_reason,
+        ),
+        output,
+        cli_actor="investments_gains",
+    )
     if output == OutputFormat.JSON:
-        # No explicit sensitivity: InvestmentGainsPayload carries BALANCE
-        # (HIGH) fields; render_or_json derives the tier from the typed
-        # payload's Annotated metadata — identical to the MCP tool.
-        render_or_json(
-            build_envelope(
-                data=InvestmentGainsPayload.from_result(result),
-                degraded=result.degraded_reason is not None,
-                degraded_reason=result.degraded_reason,
-            ),
-            output,
-            cli_actor="investments_gains",
-        )
         return
     if result.rows:
         columns, default = with_reconciliation_column(

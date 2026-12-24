@@ -99,40 +99,39 @@ def matches_pending(
             service = MatchingService(db)
             rows = service.get_pending(match_type=match_type, limit=limit)
 
-            if output == OutputFormat.JSON:
-                from moneybin.adapters.matching_adapters import (
-                    matches_pending_envelope,
-                )
+            from moneybin.adapters.matching_adapters import (
+                matches_pending_envelope,
+            )
 
-                # Both counts span the whole queue, not this page: an agent
-                # that sees `has_more` needs to know how much is behind it,
-                # and a page-local group count would understate the review
-                # still to do. Computed inside the JSON branch because the
-                # text branch below renders neither, and
-                # `count_pending_dedup_groups` reloads the entire pending
-                # queue and rebuilds the component graph `get_pending` just
-                # walked.
-                render_or_json(
-                    matches_pending_envelope(
-                        rows,
-                        total_count=service.count_pending(match_type=match_type),
-                        n_dedup_groups=service.count_pending_dedup_groups(
-                            match_type=match_type
-                        ),
-                        actions=[
-                            "Use 'moneybin transactions matches set <id> --status "
-                            "accepted|rejected' to decide one match",
-                            "Rows sharing a component_key are copies of one "
-                            "transaction — decide the whole cluster together with "
-                            "'moneybin transactions matches set'",
-                        ],
-                    ),
-                    output,
-                    cli_actor="matches_pending",
-                )
-                return
-
+            # Both counts span the whole queue, not this page: an agent
+            # that sees `has_more` needs to know how much is behind it,
+            # and a page-local group count would understate the review
+            # still to do.
             total_count = service.count_pending(match_type=match_type)
+            render_or_json(
+                matches_pending_envelope(
+                    rows,
+                    total_count=total_count,
+                    # Text prints no group count, and this one reloads the
+                    # whole queue and rebuilds the component graph.
+                    n_dedup_groups=(
+                        service.count_pending_dedup_groups(match_type=match_type)
+                        if output == OutputFormat.JSON
+                        else 0
+                    ),
+                    actions=[
+                        "Use 'moneybin transactions matches set <id> --status "
+                        "accepted|rejected' to decide one match",
+                        "Rows sharing a component_key are copies of one "
+                        "transaction — decide the whole cluster together with "
+                        "'moneybin transactions matches set'",
+                    ],
+                ),
+                output,
+                cli_actor="matches_pending",
+            )
+            if output == OutputFormat.JSON:
+                return
 
         if not rows:
             scope = f" {match_type}" if match_type else ""
@@ -278,24 +277,24 @@ def matches_history(
         with get_database(read_only=True) as db:
             entries = MatchingService(db).get_log(limit=limit, match_type=match_type)
 
-            if output == OutputFormat.JSON:
-                from moneybin.adapters.matching_adapters import (
-                    matches_history_envelope,
-                )
+            from moneybin.adapters.matching_adapters import (
+                matches_history_envelope,
+            )
 
-                render_or_json(
-                    matches_history_envelope(
-                        entries,
-                        actions=[
-                            "Use 'moneybin transactions matches pending' for "
-                            "the active queue",
-                            "Use 'moneybin transactions matches undo <id>' to "
-                            "reverse an accepted decision",
-                        ],
-                    ),
-                    output,
-                    cli_actor="matches_history",
-                )
+            render_or_json(
+                matches_history_envelope(
+                    entries,
+                    actions=[
+                        "Use 'moneybin transactions matches pending' for "
+                        "the active queue",
+                        "Use 'moneybin transactions matches undo <id>' to "
+                        "reverse an accepted decision",
+                    ],
+                ),
+                output,
+                cli_actor="matches_history",
+            )
+            if output == OutputFormat.JSON:
                 return
 
             if not entries:

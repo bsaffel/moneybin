@@ -649,51 +649,51 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
                 else []
             )
 
-    if output == OutputFormat.JSON:
-        from moneybin.privacy.payloads.transactions import ReviewStatusPayload
+    from moneybin.privacy.payloads.transactions import ReviewStatusPayload
 
-        # Subset the typed payload per --type filter so the JSON shape
-        # matches the documented per-type contract.
-        if type_ == "all":
-            data: object = ReviewStatusPayload(
-                matches_pending=s.matches_pending,
-                categorize_pending=s.categorize_pending,
-                account_links_pending=s.account_links_pending,
-                merchant_links_pending=s.merchant_links_pending,
-                security_links_pending=s.security_links_pending,
-                total=s.total,
-                investment_matches_pending=s.investment_matches_pending,
-                account_names_pending=s.account_names_pending,
-            )
-        elif type_ == "matches":
-            data = {"matches_pending": s.matches_pending}
-        elif type_ == "investment-matches":
-            data = {"investment_matches_pending": s.investment_matches_pending}
-        elif type_ == "categorize":
-            data = {"categorize_pending": s.categorize_pending}
-        elif type_ == "account-links":
-            data = {"account_links_pending": s.account_links_pending}
-        elif type_ == "merchant-links":
-            data = {"merchant_links_pending": s.merchant_links_pending}
-        elif type_ == "account-names":
-            from moneybin.privacy.payloads.reviews import (
-                AccountNamePendingDetails,
-                AccountNamesPendingPayload,
-            )
-
-            data = AccountNamesPendingPayload(
-                account_names_pending=s.account_names_pending,
-                accounts=[AccountNamePendingDetails.from_domain(a) for a in to_name],
-            )
-        else:  # type_ == "security-links"
-            data = {"security_links_pending": s.security_links_pending}
-        render_or_json(
-            build_envelope(data=data)
-            if type_ == "account-names"
-            else build_envelope(data=data, sensitivity="low"),
-            output,
-            cli_actor="review",
+    # Subset the typed payload per --type filter so the JSON shape
+    # matches the documented per-type contract.
+    if type_ == "all":
+        data: object = ReviewStatusPayload(
+            matches_pending=s.matches_pending,
+            categorize_pending=s.categorize_pending,
+            account_links_pending=s.account_links_pending,
+            merchant_links_pending=s.merchant_links_pending,
+            security_links_pending=s.security_links_pending,
+            total=s.total,
+            investment_matches_pending=s.investment_matches_pending,
+            account_names_pending=s.account_names_pending,
         )
+    elif type_ == "matches":
+        data = {"matches_pending": s.matches_pending}
+    elif type_ == "investment-matches":
+        data = {"investment_matches_pending": s.investment_matches_pending}
+    elif type_ == "categorize":
+        data = {"categorize_pending": s.categorize_pending}
+    elif type_ == "account-links":
+        data = {"account_links_pending": s.account_links_pending}
+    elif type_ == "merchant-links":
+        data = {"merchant_links_pending": s.merchant_links_pending}
+    elif type_ == "account-names":
+        from moneybin.privacy.payloads.reviews import (
+            AccountNamePendingDetails,
+            AccountNamesPendingPayload,
+        )
+
+        data = AccountNamesPendingPayload(
+            account_names_pending=s.account_names_pending,
+            accounts=[AccountNamePendingDetails.from_domain(a) for a in to_name],
+        )
+    else:  # type_ == "security-links"
+        data = {"security_links_pending": s.security_links_pending}
+    render_or_json(
+        build_envelope(data=data)
+        if type_ == "account-names"
+        else build_envelope(data=data, sensitivity="low"),
+        output,
+        cli_actor="review",
+    )
+    if output == OutputFormat.JSON:
         return
 
     labels = {

@@ -297,8 +297,8 @@ def transactions_list(
             terminal=policy,
         )
 
+    render_or_json(envelope, output, cli_actor="transactions_list")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="transactions_list")
         return
     human = _human_result()
     if human is None:

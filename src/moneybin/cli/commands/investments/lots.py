@@ -177,19 +177,19 @@ def investments_lots_list(
             result = InvestmentService(db).lots(
                 account_ref=account, security_ref=security, open_only=open_only
             )
+    # No explicit sensitivity: InvestmentLotsPayload carries TXN_AMOUNT/
+    # BALANCE (HIGH) fields; render_or_json derives the tier from the
+    # typed payload's Annotated metadata — identical to the MCP tool.
+    render_or_json(
+        build_envelope(
+            data=InvestmentLotsPayload.from_result(result),
+            degraded=result.degraded_reason is not None,
+            degraded_reason=result.degraded_reason,
+        ),
+        output,
+        cli_actor="investments_lots_list",
+    )
     if output == OutputFormat.JSON:
-        # No explicit sensitivity: InvestmentLotsPayload carries TXN_AMOUNT/
-        # BALANCE (HIGH) fields; render_or_json derives the tier from the
-        # typed payload's Annotated metadata — identical to the MCP tool.
-        render_or_json(
-            build_envelope(
-                data=InvestmentLotsPayload.from_result(result),
-                degraded=result.degraded_reason is not None,
-                degraded_reason=result.degraded_reason,
-            ),
-            output,
-            cli_actor="investments_lots_list",
-        )
         return
     if result.rows:
         columns, default = with_reconciliation_column(
