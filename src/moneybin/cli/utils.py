@@ -625,6 +625,14 @@ def get_terminal_policy(
     )
 
 
+def rebuild_outdated_models_hook() -> None:
+    """Load the rebuild check only once a command opens a database."""
+    from moneybin.orchestration.model_rebuild import rebuild_outdated_models
+
+    # stderr, so JSON on stdout stays valid.
+    rebuild_outdated_models(announce=lambda message: typer.echo(message, err=True))
+
+
 def resolve_profile(*, read_only: bool = False) -> None:
     """Resolve the active profile and finish CLI setup.
 

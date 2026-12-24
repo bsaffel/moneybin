@@ -148,7 +148,16 @@ def discover_migrations(migrations_dir: Path | None = None) -> list[Migration]:
 
 
 class MigrationError(Exception):
-    """Raised when a migration fails to apply."""
+    """Raised when a migration fails to apply.
+
+    ``migration`` is the file that failed. ``str()`` can carry engine text, so
+    a user-facing surface builds its message from the filename.
+    """
+
+    def __init__(self, message: str, *, migration: str | None = None) -> None:
+        """Store the message and the failed file's name."""
+        super().__init__(message)
+        self.migration = migration
 
 
 BaselineOrigin = Literal["fresh-baseline", "absorbed-ladder"]
@@ -489,20 +498,22 @@ class MigrationRunner:
             return MigrationError(
                 f"Stuck migration: {filename} (version {version}) failed "
                 f"previously and the migration file no longer exists on disk. "
-                f"Delete the row from app.schema_migrations or restore the file."
+                f"Delete the row from app.schema_migrations or restore the file.",
+                migration=filename,
             )
         if stored_hash is None:
             return MigrationError(
                 f"Stuck migration: {filename} (version {version}) failed "
                 f"previously (existing row has no content_hash; pre-dates "
-                f"self-heal). Manually clear the row if the code has been fixed."
+                f"self-heal). Manually clear the row if the code has been fixed.",
+                migration=filename,
             )
         if stored_hash == short_hash(migration.content):
             return MigrationError(
                 f"Stuck migration: {filename} (version {version}) failed "
-                f"previously with the same code (hash {stored_hash}). Fix the "
-                f"issue and re-run; the runner will auto-clear the failure row "
-                f"once the migration body changes."
+                f"previously with the same code (hash {stored_hash}). Run "
+                "'moneybin db migrate apply' to try it again.",
+                migration=filename,
             )
         return None
 
@@ -530,6 +541,15 @@ class MigrationRunner:
             )
             if blocker is not None:
                 raise blocker
+
+    def clear_failures(self) -> None:
+        """Forget recorded failures so the next run retries them.
+
+        Safe because a failed migration rolled back: the row is all it left.
+        """
+        self._db.execute(
+            f"DELETE FROM {SCHEMA_MIGRATIONS.full_name} WHERE success = FALSE"  # noqa: S608  # TableRef constant
+        )
 
     def has_failed_rows(self) -> bool:
         """Whether a failed attempt must be surfaced or healed on this open."""
@@ -731,7 +751,11 @@ class MigrationRunner:
             self.check_stuck()
         except MigrationError as exc:
             # Stuck-row messages are written here and carry no engine text.
-            return MigrationResult(error_message=str(exc), log_message=str(exc))
+            return MigrationResult(
+                failed_migration=exc.migration,
+                error_message=str(exc),
+                log_message=str(exc),
+            )
 
         pending = self.pending()
         if not pending:
@@ -779,6 +803,10 @@ class MigrationRunner:
                 f"Python migration {migration.filename} has no migrate() function"
             )
         migrate_fn(self._db.conn)
+
+
+# app.versions component holding the model definitions last built in full.
+TRANSFORMS_COMPONENT = "transforms"
 
 
 def get_current_versions(db: Database) -> dict[str, str]:

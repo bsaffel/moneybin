@@ -80,7 +80,11 @@ def migrate_apply(
     try:
         with (
             handle_cli_errors(),
-            get_database(read_only=False, operation_type="migration") as db,
+            get_database(
+                read_only=False,
+                operation_type="migration",
+                migrations="auto" if dry_run else "retry_failed",
+            ) as db,
         ):
             runner = MigrationRunner(db)
             if dry_run:
@@ -106,6 +110,8 @@ def migrate_apply(
             with operation_progress(terminal) as report:
                 report(ProgressEvent("Applying migrations"))
                 result = runner.apply_all()
+                # Opening the database already ran whatever was pending.
+                result.applied_count += db.migrations_applied
                 try:
                     drift_warnings = runner.check_drift()
                     if not result.failed:
@@ -219,7 +225,7 @@ def migrate_status(
 ) -> None:
     """Show migration state — applied, pending, and drift warnings."""
     with handle_cli_errors():
-        with get_database(read_only=True) as db:
+        with get_database(read_only=True, migrations="skip") as db:
             runner = MigrationRunner(db)
             applied = runner.applied_details()
             pending = runner.pending()
@@ -265,13 +271,17 @@ def migrate_status(
                     "Baseline",
                     f"V{baseline.version:03d} ({baseline_state['origin']})",
                 ),
-                ("Applied migrations", len(applied)),
+                ("Applied migrations", sum(m.success for m in applied)),
                 ("Pending migrations", len(pending)),
             ]
             pairs.extend(
                 ("Pending", f"{migration.filename} ({migration.file_type})")
                 for migration in pending
             )
+            failed = [m.filename for m in applied if not m.success]
+            pairs.extend(("Failed", filename) for filename in failed)
+            if failed:
+                pairs.append(("Next step", "moneybin db migrate apply"))
             pairs.extend(("Migration drift", warning.reason) for warning in drift)
             if sqlmesh_drift is not None:
                 pairs.append(("Transform state", sqlmesh_drift))

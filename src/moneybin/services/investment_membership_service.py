@@ -223,9 +223,9 @@ class InvestmentMembershipService:
                 code=error_codes.MUTATION_INVALID_INPUT,
             )
         from moneybin.investments.freshness import require_current_relations
-        from moneybin.services.restate import _has_prod_environment  # pyright: ignore[reportPrivateUsage]  # same established SQLMesh presence boundary as freshness
+        from moneybin.services.restate import has_prod_environment
 
-        if _has_prod_environment(self._db):
+        if has_prod_environment(self._db):
             require_current_relations(self._db, [FCT_INVESTMENT_TRANSACTIONS.full_name])
         active = self._members.active_members() if self._members.has_history() else []
         if not active:

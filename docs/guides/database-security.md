@@ -315,7 +315,7 @@ The full treatment (malware, AI-vendor data flow, the forgotten-passphrase trap)
 
 MoneyBin applies schema migrations automatically on first open after a package update. You don't normally invoke the migration system; the power-user commands are there when you want to.
 
-`db migrate status` reports applied, pending, and drift state; `db migrate apply` runs what is pending, and `--dry-run` previews it. The flags are in the [`db` CLI reference](../reference/cli/db.md). Status on a new profile:
+`db migrate status` reports applied, failed, and pending migrations and drift; `db migrate apply` runs what is pending and retries what failed, and `--dry-run` previews it. The flags are in the [`db` CLI reference](../reference/cli/db.md). Status on a new profile:
 
 ```console
 $ uv run moneybin db migrate status
@@ -340,8 +340,8 @@ Behavior:
 - **Baseline.** V001–V082 are absorbed into the schema files. A database that did not reach V082 is refused before any write, and the message names the revision that can bring a copy forward.
 - **Forward-only.** Migrations apply in version order; there is no down-migration. Recovery from a bad migration is "restore from backup, fix the code, re-apply".
 - **Atomic per step.** Each migration runs inside a transaction; a failure rolls back that step. Subsequent migrations don't run until the failure is resolved.
-- **Self-heal on body changes.** If a previously-failed migration's body has changed since the failure (e.g. you pulled a fix), the runner clears the stale failure row and retries automatically — no manual cleanup required.
-- **Drift detection.** `migrate status` reports if materialized `core.*` tables are missing columns the current models expect; fix with `moneybin transform apply` to rebuild affected SQLMesh models.
+- **Self-heal on body changes.** If a previously-failed migration's body has changed since the failure (e.g. you pulled a fix), the runner clears the stale failure row and retries automatically — no manual cleanup required. To retry the same body, run `moneybin db migrate apply`.
+- **Drift detection.** `migrate status` reports if materialized `core.*` tables are missing columns the current models expect; the next command rebuilds them, or run `moneybin transform apply`.
 
 After a schema change, downstream views and reports are refreshed by the data pipeline; see the [Data Pipeline guide](data-pipeline.md) for what gets re-derived and when.
 

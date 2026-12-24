@@ -14,6 +14,7 @@ design does not permit under the MCP timeout guard.
 from __future__ import annotations
 
 import ast
+import hashlib
 import logging
 import re
 from dataclasses import dataclass
@@ -32,7 +33,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_MODELS_DIR = Path(__file__).parent / "sqlmesh" / "models"
+_PACKAGE_DIR = Path(__file__).parent
+_MODELS_DIR = _PACKAGE_DIR / "sqlmesh" / "models"
+# The project plus the packages its Python models and macros compute with.
+_DEFINITION_DIRS = tuple(
+    _PACKAGE_DIR / name for name in ("sqlmesh", "investments", "currency_lots")
+)
+_DEFINITION_SUFFIXES = frozenset({".sql", ".py", ".csv", ".yaml"})
 _EXTERNAL_MODELS = Path(__file__).parent / "sqlmesh" / "external_models.yaml"
 
 # `MODEL (` header in .sql models: `name <schema>.<model>,` on its own line.
@@ -77,6 +84,24 @@ class _ModelNode:
 
     reads: frozenset[str]
     kind: str
+
+
+@lru_cache(maxsize=1)
+def project_fingerprint() -> str:
+    """Hash of every file that decides what the models compute.
+
+    Cached per process on purpose: a long-lived server that outlives an upgrade
+    keeps running its old helper code, so it must keep recording the old hash.
+    """
+    digest = hashlib.sha256()
+    for root in _DEFINITION_DIRS:
+        for path in sorted(root.rglob("*")):
+            if path.suffix in _DEFINITION_SUFFIXES:
+                digest.update(path.relative_to(_PACKAGE_DIR).as_posix().encode())
+                digest.update(b"\0")
+                digest.update(path.read_bytes())
+                digest.update(b"\0")
+    return digest.hexdigest()[:16]
 
 
 @lru_cache(maxsize=1)

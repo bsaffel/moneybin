@@ -625,8 +625,9 @@ ps` lists the processes holding the database file and `db kill` ends them. `db
 key show` prints the key to stderr and `db key rotate` re-encrypts under a new
 one. `db key verify` checks the effective credential against the existing
 database without changing it; `db key export` and `import` remain hidden stubs.
-`db migrate apply` runs pending schema migrations (`--dry-run` previews) and
-`db migrate status` lists applied and pending ones. Commands:
+`db migrate apply` runs pending schema migrations and retries failed ones
+(`--dry-run` previews), and `db migrate status` lists applied, failed, and
+pending ones. Commands:
 [`reference/cli/db.md`](../reference/cli/db.md).
 
 **Related guides:** [`database-security.md`](database-security.md), [`threat-model.md`](threat-model.md).
