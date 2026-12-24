@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -848,6 +849,25 @@ async def test_system_doctor_returns_envelope(mcp_db: object) -> None:
     parsed = result.to_dict()
     assert "summary" in parsed
     assert "data" in parsed
+
+
+@pytest.mark.unit
+async def test_system_doctor_reads_only_and_does_not_load_sqlmesh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A health check must not take the write lock or pay for SQLMesh."""
+    from moneybin import database
+    from moneybin.mcp.tools.system import system_doctor
+
+    for name in [m for m in sys.modules if m.partition(".")[0] == "sqlmesh"]:
+        monkeypatch.delitem(sys.modules, name)
+    spy = MagicMock(side_effect=database.get_database)
+    monkeypatch.setattr(database, "get_database", spy)
+
+    system_doctor()
+
+    assert [call.kwargs for call in spy.call_args_list] == [{"read_only": True}]
+    assert "sqlmesh" not in sys.modules
 
 
 @pytest.mark.unit
