@@ -2832,6 +2832,136 @@ def test_a_reissue_survives_while_the_provisional_has_no_ledger_yet(
     assert row == ("reissued_old", "institution_reissue")
 
 
+def _seed_plaid_account(
+    db: Database,
+    *,
+    account_id: str,
+    last_four: str,
+    name: str,
+    pull: str,
+    connection: str = "item_chase",
+    in_core: bool = True,
+) -> None:
+    """One Plaid account as its last pull left it, linked and published in core."""
+    db.execute(
+        "INSERT INTO raw.plaid_accounts (account_id, institution_name, name, mask, "
+        "source_file, source_origin) VALUES (?, 'Chase', ?, ?, ?, ?)",
+        [f"plaid_{account_id}", name, last_four, f"sync_{pull}", connection],
+    )
+    if not in_core:
+        return
+    AccountLinksRepo(db).insert(
+        link_id=f"link_{account_id}",
+        account_id=account_id,
+        ref_kind="source_native",
+        ref_value=f"plaid_{account_id}",
+        source_type="plaid",
+        source_origin=connection,
+        decided_by="auto",
+        actor="system",
+    )
+    _seed_dim_account(
+        db,
+        account_id=account_id,
+        account_name=name,
+        institution_name="chase",
+        last_four=last_four,
+    )
+
+
+def test_two_accounts_one_pull_delivered_are_not_proposed_as_a_reissue(
+    db: Database,
+) -> None:
+    """The bank listing both numbers at once refutes "one replaced the other".
+
+    Neither account has a ledger, so the sequence check has nothing to measure
+    and only the shared pull can drop the pair.
+    """
+    create_core_tables(db)
+    _seed_plaid_account(
+        db, account_id="checking", last_four="1234", name="Everyday", pull="job2"
+    )
+    _seed_plaid_account(
+        db, account_id="savings", last_four="5678", name="Everyday", pull="job2"
+    )
+
+    assert AccountResolver(db, actor="system").propose_existing("checking") is None
+
+
+@pytest.mark.parametrize(
+    ("old_pull", "old_connection"),
+    [
+        pytest.param("job1", "item_chase", id="dropped-from-the-latest-pull"),
+        pytest.param("job2", "item_chase_old", id="on-another-connection"),
+    ],
+)
+def test_accounts_not_delivered_together_still_propose_the_reissue(
+    db: Database, old_pull: str, old_connection: str
+) -> None:
+    """Raw keeps a replaced card's row, so a shared connection alone proves nothing."""
+    create_core_tables(db)
+    _seed_plaid_account(
+        db,
+        account_id="old_card",
+        last_four="1234",
+        name="Everyday",
+        pull=old_pull,
+        connection=old_connection,
+    )
+    _seed_plaid_account(
+        db, account_id="new_card", last_four="5678", name="Everyday", pull="job2"
+    )
+
+    proposal = AccountResolver(db, actor="system").propose_existing("old_card")
+
+    assert proposal is not None
+    assert [(c.account_id, c.signal) for c in proposal.candidates] == [
+        ("new_card", "institution_reissue")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("existing_pull", "outcome"),
+    [
+        pytest.param("job2", "minted_new", id="existing-still-delivered"),
+        pytest.param("job1", "pending_review", id="existing-gone"),
+    ],
+)
+def test_an_arriving_plaid_account_is_a_reissue_only_if_the_old_one_stopped(
+    db: Database, existing_pull: str, outcome: str
+) -> None:
+    """The same-institution sweep, which runs only for an arriving account."""
+    create_core_tables(db)
+    _seed_plaid_account(
+        db,
+        account_id="existing",
+        last_four="1234",
+        name="Rewards Card",
+        pull=existing_pull,
+    )
+    _seed_plaid_account(
+        db,
+        account_id="arriving",
+        last_four="5678",
+        name="Holiday Savings",
+        pull="job2",
+        in_core=False,
+    )
+
+    resolved = AccountResolver(db, actor="system").resolve(
+        _src(
+            source_type="plaid",
+            source_origin="item_chase",
+            source_account_key="plaid_arriving",
+            source_label="Holiday Savings",
+            last_four="5678",
+            institution="Chase",
+        )
+    )
+
+    assert resolved.outcome == outcome
+
+
 def test_untaught_key_warning_does_not_log_either_account_id(
     db: Database, caplog: pytest.LogCaptureFixture
 ) -> None:
