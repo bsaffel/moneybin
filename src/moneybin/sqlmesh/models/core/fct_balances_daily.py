@@ -363,6 +363,9 @@ def _close_rank_sql(tabular_table: str) -> str:
     3. The balances again, counting only plus. Equal amounts match both ways when
        either sign is allowed.
     4. Newest first, as most exports are.
+
+    loaded_at stands in for import_id in the result: core.fct_balances carries it as
+    a tabular observation's updated_at, and has no import_id to join on.
     """
     return f"""
         WITH steps AS (
@@ -401,11 +404,13 @@ def _close_rank_sql(tabular_table: str) -> str:
             FROM votes
         )
         SELECT t.account_id, t.transaction_date, t.balance, t.source_file,
+            t.loaded_at,
             MIN(CASE WHEN d.is_oldest_first THEN -t.row_number
                 ELSE t.row_number END) AS close_rank
         FROM {tabular_table} AS t
         JOIN directions AS d USING (account_id, source_file, import_id)
-        GROUP BY t.account_id, t.transaction_date, t.balance, t.source_file
+        GROUP BY t.account_id, t.transaction_date, t.balance, t.source_file,
+            t.loaded_at
     """  # noqa: S608  # table name from context.resolve_table(), not user input
 
 
@@ -503,6 +508,7 @@ def execute(
             AND tab.transaction_date = b.balance_date
             AND tab.balance = b.balance
             AND tab.source_file = b.source_ref
+            AND tab.loaded_at = b.updated_at
         ORDER BY b.account_id, b.balance_date, b.source_ref, tab.close_rank,
             b.balance, b.currency_code
         """  # noqa: S608  # table name from context.resolve_table(), not user input

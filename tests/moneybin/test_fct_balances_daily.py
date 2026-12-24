@@ -392,7 +392,8 @@ def _execute(db: Database) -> t.Any:
     db.execute("""
         CREATE TABLE IF NOT EXISTS t_tab (account_id VARCHAR, transaction_date DATE,
             amount DECIMAL(18, 2), balance DECIMAL(18, 2), source_file VARCHAR,
-            row_number INTEGER, transaction_id VARCHAR, import_id VARCHAR)
+            row_number INTEGER, transaction_id VARCHAR, import_id VARCHAR,
+            loaded_at TIMESTAMP)
         """)
     db.execute("""
         CREATE TABLE t_accounts AS SELECT 'cash' AS account_id,
@@ -461,12 +462,13 @@ def _daily_from_files(
     db.execute("""
         CREATE TABLE t_tab (account_id VARCHAR, transaction_date DATE,
             amount DECIMAL(18, 2), balance DECIMAL(18, 2), source_file VARCHAR,
-            row_number INTEGER, transaction_id VARCHAR, import_id VARCHAR)
+            row_number INTEGER, transaction_id VARCHAR, import_id VARCHAR,
+            loaded_at TIMESTAMP)
         """)
     for file_index, rows in enumerate(files):
         for row_number, (day, amount, balance) in enumerate(rows, start=1):
             db.execute(
-                "INSERT INTO t_tab VALUES ('cash', ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO t_tab VALUES ('cash', ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     date(2026, 3, day),
                     amount,
@@ -475,6 +477,7 @@ def _daily_from_files(
                     row_number,
                     f"txn-{file_index}-{len(rows) - row_number}",
                     f"import-{file_index}",
+                    datetime(2026, 4, 1 + file_index),
                 ],
             )
     db.execute(
@@ -482,7 +485,7 @@ def _daily_from_files(
     )
     db.execute("""
         CREATE TABLE t_obs AS SELECT account_id, transaction_date AS balance_date,
-            balance, 'tabular' AS source_type, TIMESTAMP '2026-04-01' AS updated_at,
+            balance, 'tabular' AS source_type, loaded_at AS updated_at,
             'USD' AS currency_code, source_file AS source_ref
         FROM t_tab WHERE balance IS NOT NULL
         """)
@@ -637,6 +640,18 @@ def test_a_reused_file_name_keeps_its_imports_apart(evidence_db: Database) -> No
         date(2026, 3, 5): Decimal("945.00"),
         date(2026, 3, 9): Decimal("933.00"),
     }
+
+
+def test_imports_sharing_a_path_and_a_balance_rank_apart(
+    evidence_db: Database,
+) -> None:
+    """The later import's close wins, though the earlier one closed on 980 too."""
+    assert _daily_from_files(
+        evidence_db,
+        [(5, "-10.00", "1000.00"), (5, "-20.00", "980.00")],
+        [(5, "35.00", "1015.00"), (5, "-3.00", "980.00")],
+        same_path=True,
+    ) == {date(2026, 3, 5): Decimal("1015.00")}
 
 
 def test_an_undecidable_file_takes_its_first_row(evidence_db: Database) -> None:
