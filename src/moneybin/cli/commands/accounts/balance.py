@@ -112,6 +112,11 @@ def _confirm_assertion_change(
         ),
         ("After notes", "absent" if balance is None else repr(notes)),
     ]
+    if balance is None and before.superseded_count:
+        pairs.append((
+            "Also deleted",
+            f"{before.superseded_count} for this date from merged accounts",
+        ))
     emit_human_result(
         build_summary(pairs, title="Balance assertion change", terminal=policy),
         policy=policy,

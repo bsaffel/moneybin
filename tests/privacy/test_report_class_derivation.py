@@ -75,8 +75,8 @@ def test_counting_aggregate_is_not_over_classified() -> None:
     assert derived[("reports", "net_worth")]["account_count"] is DataClass.AGGREGATE
 
 
-def test_balance_columns_derive_from_app_schema() -> None:
-    """balance_drift reads app.balance_assertions, which has no SQLMesh model.
+def test_asserted_balance_derives_as_a_balance() -> None:
+    """balance_drift reads its asserted balances from core.fct_balances.
 
     Asserts the CLASS, not the tier: BALANCE shares Tier.HIGH with TXN_AMOUNT,
     so a tier-only assertion passed even if the column derived as a transaction

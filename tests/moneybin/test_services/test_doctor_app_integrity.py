@@ -66,6 +66,7 @@ from moneybin.tables import (
 from tests.moneybin.db_helpers import (
     create_core_dim_stub_views,
     create_core_tables,
+    install_prep_view,
     name_account,
 )
 
@@ -841,6 +842,8 @@ def test_dim_accounts_current_name_flags_an_account_without_one(db: Database) ->
 
 def test_balance_assertions_account_fk_flags_orphan(db: Database) -> None:
     create_core_tables(db)  # dim_accounts exists but empty
+    install_prep_view(db, "int_accounts__survivors")
+    install_prep_view(db, "int_balance_assertions__merged")
     BalanceAssertionsRepo(db).set(
         "ghost_acct", date(2026, 5, 1), balance=Decimal("9.00"), notes=None, actor="cli"
     )

@@ -26,14 +26,24 @@ from moneybin.privacy.payloads.balances import (
 from moneybin.protocol.envelope import resolve_display_currency
 from moneybin.services.account_service import assert_account_exists
 from moneybin.services.audit_service import AuditService
-from moneybin.tables import BALANCE_ASSERTIONS, DIM_ACCOUNTS, FCT_BALANCES_DAILY
+from moneybin.tables import (
+    BALANCE_ASSERTIONS,
+    DIM_ACCOUNTS,
+    FCT_BALANCES_DAILY,
+    INT_ACCOUNTS_SURVIVORS,
+    INT_BALANCE_ASSERTIONS_MERGED,
+)
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
 class BalanceAssertionSnapshot:
-    """Exact persisted assertion state used for pre-mutation verification."""
+    """Exact assertion state used for pre-mutation verification.
+
+    ``superseded_count`` is how many other balances accounts merged into this
+    one hold for the same date. A delete removes those too.
+    """
 
     account_id: str
     assertion_date: date
@@ -41,6 +51,7 @@ class BalanceAssertionSnapshot:
     notes: str | None
     created_at: str
     updated_at: str
+    superseded_count: int = 0
 
 
 def balances_display_currency(payload: BalanceObservationListPayload) -> str | None:
@@ -88,11 +99,11 @@ def _assertion_row_from_db(row: tuple[object, ...]) -> BalanceAssertionRow:
     )
 
 
-def _assertion_sql(tail: str, *, with_currency: bool) -> str:
+def _assertion_sql(source: str, tail: str, *, with_currency: bool) -> str:
     """The assertion SELECT, with the ``dim_accounts`` currency join optional.
 
-    ``tail`` is literal WHERE/ORDER text carrying ``?`` placeholders; every
-    value stays parameterized at the call site.
+    ``source`` is a ``TableRef`` name and ``tail`` literal WHERE/ORDER text
+    carrying ``?`` placeholders; every value stays parameterized at the call site.
     """
     join = (
         f"LEFT JOIN {DIM_ACCOUNTS.full_name} d USING (account_id)"
@@ -102,7 +113,7 @@ def _assertion_sql(tail: str, *, with_currency: bool) -> str:
     return f"""
         SELECT a.account_id, a.assertion_date, a.balance, a.notes, a.created_at,
                {"d.currency_code" if with_currency else "NULL"}
-        FROM {BALANCE_ASSERTIONS.full_name} a
+        FROM {source} a
         {join}
         {tail}
     """  # tail is literal SQL; values bound via the params list
@@ -119,6 +130,7 @@ def _assertion_snapshot_from_db(
         notes=row[3],  # type: ignore[arg-type]
         created_at=str(row[4]),
         updated_at=str(row[5]),
+        superseded_count=row[6],  # type: ignore[arg-type]
     )
 
 
@@ -214,6 +226,9 @@ class BalanceService:
     ) -> bool:
         """Delete the assertion for (account_id, assertion_date).
 
+        Balances that merged-in accounts hold for the same date go with it, or one
+        of them would take its place. One undo restores them all.
+
         A date with no assertion is a silent no-op. ``account_id`` is not checked
         against ``dim_accounts`` here: callers resolve what the user typed first.
 
@@ -226,22 +241,17 @@ class BalanceService:
             assertion = self._find_assertion_snapshot(account_id, assertion_date)
             if assertion is not None and verify is not None:
                 verify(assertion)
-            deleted = (
+            stored_ids = self._stored_account_ids(account_id, assertion_date)
+            for stored_id in stored_ids:
                 self._assertions_repo.delete(
-                    account_id,
-                    assertion_date,
-                    actor=actor,
-                    in_outer_txn=True,
+                    stored_id, assertion_date, actor=actor, in_outer_txn=True
                 )
-                if assertion is not None
-                else None
-            )
             self._db.commit()
         except BaseException:
             self._db.rollback()
             raise
 
-        if deleted is None:
+        if not stored_ids:
             logger.info(f"No balance assertion to delete on {assertion_date}")
             return False
         else:
@@ -257,6 +267,53 @@ class BalanceService:
             self._db, [BALANCE_ASSERTIONS], committed_change="balance assertion"
         )
 
+    def _follows_merges(self) -> bool:
+        """Whether the views that carry balances through merges are built.
+
+        They are SQLMesh outputs, so a profile that has never run ``transform``
+        lacks them. It has no merged accounts either.
+        """
+        row = self._db.execute(
+            """
+            SELECT COUNT(*) FROM information_schema.tables
+            WHERE table_schema = ? AND table_name IN (?, ?)
+            """,
+            [
+                INT_ACCOUNTS_SURVIVORS.schema,
+                INT_ACCOUNTS_SURVIVORS.name,
+                INT_BALANCE_ASSERTIONS_MERGED.name,
+            ],
+        ).fetchone()
+        return row is not None and row[0] == 2
+
+    def _assertions_source(self) -> str:
+        """Assertions under the surviving account, else as stored."""
+        return (
+            INT_BALANCE_ASSERTIONS_MERGED.full_name
+            if self._follows_merges()
+            else BALANCE_ASSERTIONS.full_name
+        )
+
+    def _stored_account_ids(self, account_id: str, assertion_date: date) -> list[str]:
+        """Accounts whose stored assertion counts for this account and date."""
+        if not self._follows_merges():
+            sql = f"""
+                SELECT account_id FROM {BALANCE_ASSERTIONS.full_name}
+                WHERE account_id = ? AND assertion_date = ?
+            """  # TableRef constant, values parameterized
+        else:
+            sql = f"""
+                SELECT ba.account_id
+                FROM {BALANCE_ASSERTIONS.full_name} AS ba
+                LEFT JOIN {INT_ACCOUNTS_SURVIVORS.full_name} AS s
+                  ON s.absorbed_id = ba.account_id
+                WHERE COALESCE(s.account_id, ba.account_id) = ?
+                  AND ba.assertion_date = ?
+                ORDER BY ba.account_id
+            """  # TableRef constants, values parameterized
+        rows = self._db.execute(sql, [account_id, assertion_date]).fetchall()
+        return [str(row[0]) for row in rows]
+
     def _fetch_assertions(
         self, tail: str, params: list[object]
     ) -> list[tuple[object, ...]]:
@@ -269,13 +326,14 @@ class BalanceService:
         profile into an unclassified catalog error the CLI renders as a
         traceback.
         """
+        source = self._assertions_source()
         try:
             return self._db.execute(
-                _assertion_sql(tail, with_currency=True), params
+                _assertion_sql(source, tail, with_currency=True), params
             ).fetchall()
         except duckdb.CatalogException:
             return self._db.execute(
-                _assertion_sql(tail, with_currency=False), params
+                _assertion_sql(source, tail, with_currency=False), params
             ).fetchall()
 
     def list_assertions(
@@ -331,12 +389,19 @@ class BalanceService:
     def _find_assertion_snapshot(
         self, account_id: str, assertion_date: date
     ) -> BalanceAssertionSnapshot | None:
-        """Return the exact persisted row, including mutable metadata."""
+        """Return the assertion in effect, including mutable metadata."""
+        source = self._assertions_source()
+        superseded = (
+            "superseded_count"
+            if source == INT_BALANCE_ASSERTIONS_MERGED.full_name
+            else "0"
+        )
         row = self._db.execute(
             f"""
             SELECT
-                account_id, assertion_date, balance, notes, created_at, updated_at
-            FROM {BALANCE_ASSERTIONS.full_name}
+                account_id, assertion_date, balance, notes, created_at, updated_at,
+                {superseded}
+            FROM {source}
             WHERE account_id = ? AND assertion_date = ?
             """,
             [account_id, assertion_date],

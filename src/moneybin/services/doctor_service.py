@@ -72,6 +72,7 @@ from moneybin.tables import (
     GSHEET_CONNECTIONS,
     IMPORT_PREVIEWS,
     IMPORTS,
+    INT_BALANCE_ASSERTIONS_MERGED,
     INT_TRANSACTIONS_MATCHED,
     INT_TRANSACTIONS_UNIONED,
     INVESTMENT_EVENT_LEGS,
@@ -2652,14 +2653,15 @@ class DoctorService:
         """Flag ``balance_assertions.account_id`` with no ``core.dim_accounts`` row.
 
         Reports distinct violating ``account_id`` values (one account may have
-        assertions across many dates). Skipped before ``core.dim_accounts`` exists.
+        assertions across many dates). An assertion on a merged account counts
+        under the survivor. Skipped before the first transform.
         """
         name = "app_balance_assertions_account_fk"
         try:
             rows = self._db.execute(
                 f"""
                 SELECT DISTINCT b.account_id
-                FROM {BALANCE_ASSERTIONS.full_name} b
+                FROM {INT_BALANCE_ASSERTIONS_MERGED.full_name} b
                 WHERE NOT EXISTS (
                     SELECT 1 FROM {DIM_ACCOUNTS.full_name} a
                     WHERE a.account_id = b.account_id
@@ -2667,7 +2669,7 @@ class DoctorService:
                 ORDER BY b.account_id
                 """  # TableRef constants, no user input
             ).fetchall()
-        except Exception as e:  # core.dim_accounts may not exist yet
+        except Exception as e:  # the views may not exist yet
             return _query_failed(name, "FK check", e)
         if rows:
             affected = [str(r[0]) for r in rows]

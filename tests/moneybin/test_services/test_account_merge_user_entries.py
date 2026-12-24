@@ -1,4 +1,4 @@
-"""Transactions entered by hand follow their account through a merge."""
+"""What a user typed in follows its account through a merge."""
 
 from __future__ import annotations
 
@@ -12,12 +12,14 @@ from moneybin.database import SQLMESH_ROOT, Database
 from moneybin.orchestration.refresh import refresh
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.services.account_links_service import AccountLinksService
+from moneybin.services.balance_service import BalanceAssertionSnapshot, BalanceService
 from moneybin.services.categorization import CategorizationService
 from moneybin.services.doctor_service import DoctorService
 from moneybin.services.import_service import ImportService
 from moneybin.services.mutation_context import operation
 from moneybin.services.transaction_service import TransactionService
 from moneybin.services.undo_service import UndoService
+from tests.moneybin.db_helpers import install_prep_view
 
 _MODEL = SQLMESH_ROOT / "models" / "prep" / "stg_manual__transactions.sql"
 _FIXTURE = Path(__file__).parents[2] / "fixtures" / "ofx" / "sample_minimal.ofx"
@@ -83,12 +85,14 @@ def _curation(db: Database) -> tuple[object, ...]:
     return row
 
 
-def _orphan_check(db: Database) -> str:
+def _doctor(db: Database, name: str) -> str:
     return next(
-        r.status
-        for r in DoctorService(db).run_all().invariants
-        if r.name == "fct_transactions_fk_integrity"
+        r.status for r in DoctorService(db).run_all().invariants if r.name == name
     )
+
+
+def _orphan_check(db: Database) -> str:
+    return _doctor(db, "fct_transactions_fk_integrity")
 
 
 @pytest.fixture()
@@ -205,7 +209,154 @@ def test_staging_follows_only_settled_merges(
                 'imp1', 'cli')
         """
     )
+    install_prep_view(db, "int_accounts__survivors")
     query = _MODEL.read_text().split(";", 1)[1]
     assert db.execute(
         f"SELECT account_id, source_account_key FROM ({query})"  # noqa: S608  # packaged model query
     ).fetchall() == [(expected, "a")]
+
+
+def _balances(db: Database) -> dict[str, dict[date, Decimal]]:
+    """Typed-in balances by account, checked to agree on every surface."""
+    listed: dict[str, dict[date, Decimal]] = {}
+    for row in BalanceService(db).list_assertions().assertions:
+        listed.setdefault(row.account_id, {})[row.assertion_date] = row.balance
+    flat = sorted((a, d, b) for a, days in listed.items() for d, b in days.items())
+    for relation, columns, only in (
+        ("core.fct_balances", "balance_date, balance", "source_type = 'assertion'"),
+        ("reports.balance_drift", "assertion_date, asserted_balance", "TRUE"),
+    ):
+        assert (
+            db.execute(
+                f"SELECT account_id, {columns} FROM {relation} WHERE {only} ORDER BY ALL"  # noqa: S608  # literals above
+            ).fetchall()
+            == flat
+        )
+    for account_id, day, balance in flat:
+        assert db.execute(
+            """
+            SELECT balance FROM core.fct_balances_daily
+            WHERE account_id = ? AND balance_date = ?
+            """,
+            [account_id, day],
+        ).fetchall() == [(balance,)]
+    return listed
+
+
+@pytest.mark.integration
+@pytest.mark.slow
+def test_typed_in_balances_follow_two_merges_and_their_undo(
+    db: Database, tmp_path: Path
+) -> None:
+    first, second, third = (
+        _import_account(db, tmp_path, n) for n in ("1111", "2222", "3333")
+    )
+    _transform(db)
+    alone, shared = date(2026, 3, 1), date(2026, 3, 5)
+    service = BalanceService(db)
+    for account, day, amount in (
+        (first, alone, "10.00"),
+        (first, shared, "11.00"),
+        (second, shared, "22.00"),
+    ):
+        service.assert_balance(account, day, Decimal(amount), actor="cli")
+    before = {
+        first: {alone: Decimal("10.00"), shared: Decimal("11.00")},
+        second: {shared: Decimal("22.00")},
+    }
+    joined = {alone: Decimal("10.00"), shared: Decimal("22.00")}
+    stored = db.execute("SELECT * FROM app.balance_assertions ORDER BY ALL").fetchall()
+    fk = "app_balance_assertions_account_fk"
+    assert _balances(db) == before
+
+    merge_one = _merge(db, first, second)
+    assert _balances(db) == {second: joined}
+    assert _doctor(db, fk) == "pass"
+    merge_two = _merge(db, second, third)
+    assert _balances(db) == {third: joined}
+    assert _doctor(db, fk) == "pass"
+    assert (
+        db.execute("SELECT * FROM app.balance_assertions ORDER BY ALL").fetchall()
+        == stored
+    )
+
+    with operation() as deletion:
+        assert service.delete_assertion(third, shared, actor="cli")
+    assert _balances(db) == {third: {alone: Decimal("10.00")}}
+    UndoService(db).undo(deletion, actor="cli")
+    assert _balances(db) == {third: joined}
+
+    UndoService(db).undo(merge_two, actor="cli")
+    assert _balances(db) == {second: joined}
+    UndoService(db).undo(merge_one, actor="cli")
+    assert _balances(db) == before
+    assert _doctor(db, fk) == "pass"
+
+
+@pytest.fixture()
+def merged_balances(db: Database) -> Database:
+    """``near`` and ``far`` are merged into ``kept``, ``far`` through ``near``."""
+    for name in ("int_accounts__survivors", "int_balance_assertions__merged"):
+        install_prep_view(db, name)
+    for absorbed, survivor in (("far", "near"), ("near", "kept"), ("twin", "kept")):
+        db.execute(
+            """
+            INSERT INTO app.account_link_decisions
+                (decision_id, provisional_account_id, candidate_account_id,
+                 status, decided_by, decided_at)
+            VALUES (?, ?, ?, 'accepted', 'user', NOW())
+            """,
+            [f"dec_{absorbed}", absorbed, survivor],
+        )
+    return db
+
+
+@pytest.mark.parametrize(
+    ("typed", "winner"),
+    [
+        pytest.param(["far", "near", "kept"], "kept", id="the survivor's own"),
+        pytest.param(["near", "far"], "near", id="then the nearest merge"),
+        pytest.param(["near", "twin"], "twin", id="then the latest edit"),
+        pytest.param(["twin", "near"], "near", id="latest edit, other order"),
+        pytest.param(["far"], "far", id="the only one"),
+    ],
+)
+def test_one_balance_is_used_per_date(
+    merged_balances: Database, typed: list[str], winner: str
+) -> None:
+    for minute, account in enumerate(typed):
+        merged_balances.execute(
+            """
+            INSERT INTO app.balance_assertions
+                (account_id, assertion_date, balance, updated_at)
+            VALUES (?, DATE '2026-03-05', 1,
+                    TIMESTAMPTZ '2026-03-05 00:00:00+00' + INTERVAL (?) MINUTE)
+            """,
+            [account, minute],
+        )
+    assert merged_balances.execute(
+        """
+        SELECT account_id, stored_account_id, superseded_count
+        FROM prep.int_balance_assertions__merged
+        """
+    ).fetchall() == [("kept", winner, len(typed) - 1)]
+
+
+def test_deleting_a_balance_shows_and_removes_the_ones_behind_it(
+    merged_balances: Database,
+) -> None:
+    day = date(2026, 3, 5)
+    for account in ("far", "near"):
+        merged_balances.execute(
+            "INSERT INTO app.balance_assertions (account_id, assertion_date, balance) "
+            "VALUES (?, ?, 1), (?, ?, 1)",
+            [account, day, account, date(2026, 3, 6)],
+        )
+    service = BalanceService(merged_balances)
+    seen: list[BalanceAssertionSnapshot] = []
+    assert service.delete_assertion("kept", day, actor="cli", verify=seen.append)
+    assert [(s.account_id, s.superseded_count) for s in seen] == [("kept", 1)]
+    assert service.get_assertion("kept", day) is None
+    assert merged_balances.execute(
+        "SELECT account_id FROM app.balance_assertions ORDER BY ALL"
+    ).fetchall() == [("far",), ("near",)]

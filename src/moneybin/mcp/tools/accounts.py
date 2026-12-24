@@ -1629,6 +1629,7 @@ def _balance_assertion_remove_binding(
                 "notes": snapshot.notes,
                 "created_at": snapshot.created_at,
                 "updated_at": snapshot.updated_at,
+                "superseded_count": snapshot.superseded_count,
             },
         },
         resolved_ids=(snapshot.account_id, snapshot.assertion_date.isoformat()),
@@ -1636,7 +1637,7 @@ def _balance_assertion_remove_binding(
         profile=get_settings().profile,
         authorization_context="local-profile",
         operation_kind="balance_assertion_remove",
-        blast_radius={"assertions": 1},
+        blast_radius={"assertions": 1 + snapshot.superseded_count},
     )
 
 
@@ -1734,10 +1735,16 @@ async def accounts_balance_assert_coarse(
                     code=error_codes.MUTATION_NOTHING_TO_DO,
                 )
             binding = _balance_assertion_remove_binding(snapshot)
+            merged = (
+                f" and {snapshot.superseded_count} more for that date from "
+                "accounts merged into it"
+                if snapshot.superseded_count
+                else ""
+            )
             message = (
                 "Remove the manual balance assertion for account "
-                f"{account_id} on {as_of.isoformat()}? This hard-deletes the "
-                "assertion; recover it with system_audit_undo(operation_id)."
+                f"{account_id} on {as_of.isoformat()}{merged}? This hard-deletes "
+                "the assertion; recover it with system_audit_undo(operation_id)."
             )
         else:
             binding = None
