@@ -2904,7 +2904,10 @@ def _complete_import_confirmation(
         bindings: dict[str, str] | None,
         metadata: dict[str, dict[str, str]] | None,
     ) -> tuple[ImportResult | None, BridgeApplyResult | None]:
-        from moneybin.services.import_service import ImportRefreshError
+        from moneybin.services.import_service import (
+            ImportRefreshError,
+            per_file_failure,
+        )
 
         with get_database(read_only=False) as db:
             if (
@@ -2933,6 +2936,13 @@ def _complete_import_confirmation(
                         service.refresh_import(loaded)
                     except ImportRefreshError:
                         pass  # refresh_import recorded the outcome on `loaded`
+                    except (
+                        Exception
+                    ) as exc:  # the import committed; report, don't lose it
+                        logger.warning(
+                            f"Refresh failed after import: {type(exc).__name__}"
+                        )
+                        loaded.transforms_error = per_file_failure(exc)[0]
                 return None, bridge_result
             else:
                 confirm_kwargs: dict[str, Any] = {

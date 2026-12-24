@@ -383,7 +383,9 @@ def test_bridge_apply_round_trip_persists_and_replays(tmp_path: Path) -> None:
             "moneybin.extractors.pdf.routing.route_pdf_import",
             side_effect=_capturing,
         ):
-            replay_result = import_answering_gate(svc, pdf_replay, refresh=False)
+            replay_result = import_answering_gate(
+                svc, pdf_replay, refresh=False, force=True
+            )
 
         assert replay_result.import_id is not None
         assert len(captured) == 1

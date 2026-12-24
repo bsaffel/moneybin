@@ -5062,6 +5062,54 @@ class TestImportConfirmCommand:
         assert not any("--force" in a for a in previews)
         assert all("--force" in a for a in confirms)
 
+    def test_confirm_bridge_keeps_the_import_when_its_refresh_crashes(
+        self, mock_db: MagicMock, mocker: Any, tmp_path: Path
+    ) -> None:
+        pdf_file = tmp_path / "statement.pdf"
+        pdf_file.write_bytes(b"%PDF")
+        response_file = tmp_path / "response.json"
+        response_file.write_text('{"recipe": {}, "rows": []}')
+        service = "moneybin.services.import_service.ImportService"
+        mocker.patch(
+            f"{service}.apply_pdf_bridge_response",
+            return_value=BridgeApplyResult(
+                outcome="applied",
+                import_id="bridge123",
+                rows_loaded=2,
+                format_name=None,
+                expected_row_count=2,
+                actual_row_count=2,
+                rows_diverged=False,
+                import_result=_make_import_result(
+                    import_id="bridge123",
+                    file_type="pdf",
+                    transactions=2,
+                    details={"transactions_extracted": 2},
+                ),
+            ),
+        )
+        mocker.patch(f"{service}.refresh_import", side_effect=RuntimeError("boom"))
+        mocker.patch(
+            "moneybin.services.inbox_service.InboxService.for_active_profile_no_db"
+        )
+        result = runner.invoke(
+            app,
+            [
+                "confirm",
+                str(pdf_file),
+                "--bridge-response",
+                str(response_file),
+                "--confirm",
+                "--output",
+                "json",
+            ],
+        )
+        assert result.exit_code == 1
+        data = json.loads(result.stdout)["data"]
+        assert data["import_id"] == "bridge123"
+        assert data["transforms_applied"] is False
+        assert data["transforms_error"]
+
     def test_confirm_bridge_applied_text_quiet_keeps_receipt(
         self, mock_db: MagicMock, mocker: Any, tmp_path: Path
     ) -> None:
