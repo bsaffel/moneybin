@@ -207,6 +207,7 @@ def test_rule_overrides_provider_native_across_runs(
             )
         ],
         actor="test",
+        created_by="user",
     )
 
     # The always-on snowball re-evaluates the provider_native row.
@@ -479,16 +480,19 @@ def test_deactivate_rule_with_reapply_re_evaluates_categorized_rows(
     the only matcher, the row should remain uncategorized afterward.
     """
     cat_svc = CategorizationService(real_db)
-    creation = cat_svc.create_rules([
-        CategorizationRuleInput(
-            name="Starbucks",
-            merchant_pattern="STARBUCKS",
-            match_type="contains",
-            category="Food & Dining",
-            subcategory="Coffee Shops",
-            priority=100,
-        ),
-    ])
+    creation = cat_svc.create_rules(
+        [
+            CategorizationRuleInput(
+                name="Starbucks",
+                merchant_pattern="STARBUCKS",
+                match_type="contains",
+                category="Food & Dining",
+                subcategory="Coffee Shops",
+                priority=100,
+            ),
+        ],
+        created_by="user",
+    )
     assert creation.created == 1
     rule_id = creation.rule_ids[0]
 
@@ -524,16 +528,19 @@ def test_deactivate_rule_with_reapply_preserves_user_writes(
     write that happens to reference this ``rule_id`` is left intact.
     """
     cat_svc = CategorizationService(real_db)
-    creation = cat_svc.create_rules([
-        CategorizationRuleInput(
-            name="Starbucks",
-            merchant_pattern="STARBUCKS",
-            match_type="contains",
-            category="Food & Dining",
-            subcategory="Coffee Shops",
-            priority=100,
-        ),
-    ])
+    creation = cat_svc.create_rules(
+        [
+            CategorizationRuleInput(
+                name="Starbucks",
+                merchant_pattern="STARBUCKS",
+                match_type="contains",
+                category="Food & Dining",
+                subcategory="Coffee Shops",
+                priority=100,
+            ),
+        ],
+        created_by="user",
+    )
     rule_id = creation.rule_ids[0]
     cat_svc.apply_rules()
 

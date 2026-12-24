@@ -352,7 +352,11 @@ def rules_create(
         validated, parse_errors = validate_rule_items(rules)
         with get_database(read_only=False) as db:
             result = CategorizationService(db).create_rules(
-                validated, reapply=reapply, actor="cli", allow_broad=allow_broad
+                validated,
+                reapply=reapply,
+                created_by="user",
+                actor="cli",
+                allow_broad=allow_broad,
             )
         result.merge_parse_errors(parse_errors)
         # The command-level flag a refused rule's exact-match rerun keeps. Its

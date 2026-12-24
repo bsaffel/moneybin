@@ -51,6 +51,9 @@ MatchType = CategorizationMatchType
 # Internal match types — adds `oneOf` for the exemplar accumulator. Used by
 # the in-memory matcher pipeline (`_match_exemplar`, `_fetch_merchants`) and
 # the exemplar-merchant creation path in `_categorize_items_inner`.
+# Who authored a categorization rule: a person, or an AI proposing it.
+RuleAuthor = Literal["user", "ai"]
+
 InternalMatchType = Literal["exact", "contains", "regex", "oneOf"]
 
 _VALID_MATCH_TYPES: frozenset[MatchType] = CATEGORIZATION_MATCH_TYPES
