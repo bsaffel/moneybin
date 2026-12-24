@@ -83,6 +83,8 @@ class NextStep:
     """'Run' or 'Rerun' — used by the MCP text only."""
     required: bool = False
     """Required terminal recovery remains visible under quiet; never a wire field."""
+    when: Literal["always", "rows", "empty"] = "always"
+    """Offer the step on any result, only beside rows, or only on an empty one."""
 
     def for_mcp(self) -> str:
         """The MCP envelope's ``actions[]`` string."""

@@ -1401,11 +1401,7 @@ def db_key_export(
 ) -> None:
     """Export the encryption key to an encrypted envelope (not yet implemented)."""
     del out
-    # Exits 1, unlike the stubs that exit 0: this command shipped that way and
-    # the milestone preserves exit codes. The message is shared so both stub
-    # families read identically.
     _not_implemented("encryption key export")
-    raise typer.Exit(1)
 
 
 @key_app.command("import", hidden=True)
@@ -1418,7 +1414,6 @@ def db_key_import(
     """Import an encryption key from an envelope (not yet implemented)."""
     del envelope
     _not_implemented("encryption key import")
-    raise typer.Exit(1)
 
 
 @key_app.command("verify")

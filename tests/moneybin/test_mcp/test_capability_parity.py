@@ -46,28 +46,21 @@ from tests.moneybin.db_helpers import create_core_dim_stub_views
 OUTCOME_MAP_PATH = (
     Path(__file__).parents[2] / "fixtures" / "mcp_capabilities" / "outcome-map.json"
 )
+# The single enumeration of the CLI's whole-command stubs.
+# `test_message_hygiene.py` imports it rather than restating it: a stub added
+# here but not there would otherwise keep its parity mapping while escaping
+# every exit-code, message-shape, and repo-path assertion.
 UNIMPLEMENTED_CLI_INVOCATIONS = {
     "budget delete": ("Food",),
     "budget set": ("Food", "100"),
+    "db key export": (),
+    "db key import": ("envelope.bin",),
     "sync key rotate": (),
     "transactions categorize ml apply": (),
     "transactions categorize ml status": (),
     "transactions categorize ml train": (),
 }
 UNIMPLEMENTED_CLI_PATHS = set(UNIMPLEMENTED_CLI_INVOCATIONS)
-# Whole-command stubs that exit 1 rather than 0. Kept out of the map above
-# because that one drives the exit-0 / shared-message assertions; these
-# predate that policy and MB-37 preserves their exit code.
-#
-# These two maps are the single enumeration of the CLI's whole-command stubs.
-# `test_message_hygiene.py` imports them rather than restating them: a stub
-# added here but not there would otherwise keep its parity mapping while
-# escaping every exit-code, message-shape, and repo-path assertion.
-UNIMPLEMENTED_EXIT_ONE_CLI_INVOCATIONS = {
-    "db key export": (),
-    "db key import": ("envelope.bin",),
-}
-UNIMPLEMENTED_EXIT_ONE_CLI_PATHS = set(UNIMPLEMENTED_EXIT_ONE_CLI_INVOCATIONS)
 HIDDEN_COMPATIBILITY_ALIASES = {
     "sync connect": "sync link",
     "sync connect-status": "sync link-status",
@@ -221,7 +214,7 @@ def test_unimplemented_cli_exclusions_execute_as_explicit_stubs(
 ) -> None:
     result = CliRunner().invoke(app, [*path.split(), *arguments])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     assert "This command is not yet implemented." in result.stderr
     assert "moneybin --help" in result.stderr
 
@@ -240,7 +233,6 @@ def test_hidden_cli_paths_are_aliases_stubs_or_internal_entries() -> None:
     assert hidden == (
         set(HIDDEN_COMPATIBILITY_ALIASES)
         | UNIMPLEMENTED_CLI_PATHS
-        | UNIMPLEMENTED_EXIT_ONE_CLI_PATHS
         | INTERNAL_CLI_ENTRY_POINTS
     )
     assert set(HIDDEN_COMPATIBILITY_ALIASES) <= mapped

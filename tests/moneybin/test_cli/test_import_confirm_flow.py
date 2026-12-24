@@ -4957,7 +4957,7 @@ class TestImportConfirmCommand:
             app, ["confirm", str(csv_file), "--accept", "--output", "text"]
         )
         assert result.exit_code == 1
-        assert "Import needs confirmation" in result.stdout
+        assert "! Import needs confirmation" in result.stdout
         assert not result.stdout.lstrip().startswith("{")
         assert "Re-run" in result.stdout
         choose.assert_not_called()

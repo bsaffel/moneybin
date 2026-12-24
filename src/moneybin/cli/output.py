@@ -105,6 +105,9 @@ def emit_human_result(
         if page_text(answer, color=policy.color, wide=wide):
             return
     sys.stdout.write(text)
+    # A redirected stdout is block-buffered, so notes a command writes to stderr
+    # next would otherwise land above the outcome they explain.
+    sys.stdout.flush()
 
 
 # DEPRECATED: direct-human-output — migrate this text path through the shared

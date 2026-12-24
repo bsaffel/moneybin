@@ -68,14 +68,15 @@ def _render_demo_receipt(result: DemoResult, *, quiet: bool) -> None:
             )
             for segment in demo_result.per_currency
         )
-    if demo_result.doctor_failing:
-        doctor = (
-            f"{demo_result.doctor_failing} failing: "
-            f"{', '.join(demo_result.doctor_failing_names)}"
+    findings = [
+        f"{len(names)} {status}: {', '.join(names)}"
+        for status, names in (
+            ("failing", demo_result.doctor_failing_names),
+            ("warning", demo_result.doctor_warning_names),
         )
-    else:
-        doctor = "Clean"
-    facts.append(("Doctor", doctor))
+        if names
+    ]
+    facts.append(("Doctor", "; ".join(findings) or "Clean"))
     if demo_result.inbox_dir is not None:
         facts.append(("Import inbox", str(demo_result.inbox_dir)))
 
@@ -90,6 +91,8 @@ def _render_demo_receipt(result: DemoResult, *, quiet: bool) -> None:
                 "Default profile is now demo. Switch back with: "
                 f"moneybin profile switch {demo_result.previous_default}"
             )
+        if findings:
+            disclosures.append("Doctor details: moneybin system doctor")
         disclosures.append(_NEXT_STEPS.strip())
 
     outcome = (
@@ -212,6 +215,7 @@ def demo_command(
                         "categorized_count": result.categorized_count,
                         "doctor_failing": result.doctor_failing,
                         "doctor_failing_names": result.doctor_failing_names,
+                        "doctor_warning_names": result.doctor_warning_names,
                         # null, never "None": a multi-currency profile has no
                         # single total, and a consumer must be able to tell that
                         # from a string that happens to spell it.

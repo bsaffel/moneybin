@@ -1186,6 +1186,11 @@ def _batch_sign_assumed_notice(files: list[tuple[str, str | None]]) -> str:
     )
 
 
+# The longest label a successful receipt prints, so a receipt that omits the row
+# still lines up with one that has it.
+_RECEIPT_LABEL_WIDTH = len("Derived data")
+
+
 def _batch_receipt(data: Mapping[str, Any]) -> object:
     """Build the complete unpaged text receipt for ``import files``.
 
@@ -1198,15 +1203,14 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
     pending = int(data["confirmation_required_count"])
     total = int(data["total_count"])
     transforms_error = data.get("transforms_error")
+    symbols = get_terminal_policy().symbols
     if pending and not failed and not transforms_error and not imported:
-        title = "Import needs confirmation"
+        title = f"{symbols.attention} Import needs confirmation"
+    elif (failed or pending or transforms_error) and imported:
+        title = f"{symbols.attention} Import partially completed"
     elif failed or pending or transforms_error:
-        title = "Import partially completed" if imported else "Import incomplete"
+        title = f"{symbols.failure} Import incomplete"
     else:
-        # Checkmark only on the fully-complete outcome (rule 29: partial
-        # failure gets no overall success checkmark) — every other branch
-        # above states its own outcome in words instead.
-        symbols = get_terminal_policy().symbols
         title = f"{symbols.success} Import complete"
 
     details: list[tuple[str, str]] = [("Files", f"{imported} of {total} imported")]
@@ -1244,7 +1248,9 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
             "Core tables were not rebuilt; reports may remain stale",
         ))
         details.append(("Transform error", str(transforms_error)))
-    return compose_human_result((build_summary(details, title=title),))
+    return compose_human_result((
+        build_summary(details, title=title, min_label_width=_RECEIPT_LABEL_WIDTH),
+    ))
 
 
 def _confirm_receipt(title: str, pairs: Sequence[tuple[str, str]]) -> None:
@@ -2336,15 +2342,20 @@ def _render_confirmation_prompt(
     read_args_str = opts.cli_fragment() + tabular_omission_fragment(omitted_fields)
     tier = outcome.confidence.tier
     symbols = get_terminal_policy().symbols
-    tier_icon = {
-        "high": symbols.success,
-        "medium": symbols.attention,
-        "low": symbols.attention,
-    }.get(tier, symbols.attention)
 
-    typer.echo(f"\n{tier_icon}  Confirmation required ({tier} confidence)")
-    typer.echo(f"   File: {file_path_str}")
-    typer.echo(f"   Reason: {outcome.reason}")
+    typer.echo()
+    # The tier rates the detected mapping. It never makes this a success: the
+    # file has not been imported.
+    emit_human_result(
+        build_summary(
+            [("File", file_path_str), ("Reason", outcome.reason)],
+            title=f"{symbols.attention} Confirmation required ({tier} confidence)",
+            min_label_width=_RECEIPT_LABEL_WIDTH,
+        ),
+        policy=get_terminal_policy(),
+        finite_read=False,
+        receipt=True,
+    )
     # No-op for every reason but header_position_ambiguous, whose evidence
     # this is: a caller ratifying with --confirm must see the disputed row.
     # Only a ProposedMapping proposal names a field_mapping to resolve
@@ -3204,7 +3215,7 @@ def _complete_import_confirmation(
             return
         # Interactive path: human-readable summary + exit code 1.
         _confirm_receipt(
-            "Import needs confirmation",
+            f"{get_terminal_policy().symbols.attention} Import needs confirmation",
             [("File", str(file_path)), ("Reason", outcome.reason)]
             + [("Recovery", action) for action in confirm_actions],
         )
@@ -3348,7 +3359,7 @@ def _complete_import_confirmation(
                 render_or_json(envelope, output, cli_actor=cli_actor)
             else:
                 _confirm_receipt(
-                    "Import failed",
+                    f"{get_terminal_policy().symbols.failure} Import failed",
                     [
                         ("File", str(file_path)),
                         (
@@ -3418,7 +3429,7 @@ def _complete_import_confirmation(
 
     if refresh_failed:
         _confirm_receipt(
-            "Import saved; refresh failed",
+            f"{get_terminal_policy().symbols.attention} Import saved; refresh failed",
             [
                 ("File", str(file_path)),
                 ("Saved", f"{result.rows_loaded} rows"),
@@ -3500,7 +3511,7 @@ def _complete_import_confirmation(
                 )
                 recovery.append(f"Run '{command}'; do not repeat the import.")
         _confirm_receipt(
-            "Import saved; refresh blocked",
+            f"{get_terminal_policy().symbols.attention} Import saved; refresh blocked",
             [
                 ("File", str(file_path)),
                 ("Saved", f"{result.rows_loaded} rows"),

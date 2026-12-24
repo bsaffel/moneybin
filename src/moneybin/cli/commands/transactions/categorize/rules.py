@@ -359,11 +359,12 @@ def rules_create(
         # scoping (account, amounts, priority) rides on the refused row itself,
         # so a --from-file batch keeps each rule's own.
         carry: list[str] = ["--reapply"] if reapply else []
-        if result.conflicts > 0 and result.created == 0:
+        if output == OutputFormat.JSON and result.conflicts > 0 and result.created == 0:
             # An error promises the call changed nothing. This batch routes
             # each row independently, so one call can create a rule *and*
             # refuse another; only a batch that wrote nothing fails, and
-            # `data.conflicts` reports the refusals either way.
+            # `data.conflicts` reports the refusals either way. Text mode prints
+            # the receipt below instead, the same one a short-pattern refusal gets.
             #
             # The notes go out first: the refusal below names no rule — a rule
             # name is its author's text —
@@ -412,9 +413,7 @@ def rules_create(
             # failure, and the command exits 0.
             title = f"{policy.symbols.success} Rules already exist"
         else:
-            # A conflict-only zero-created batch already raised UserError
-            # above, so reaching here means every proposed rule was refused
-            # (or the batch was empty).
+            # Every proposed rule was refused, or the batch was empty.
             title = f"{policy.symbols.failure} No rules created"
         summary_pairs = [
             ("Created", str(result.created)),
@@ -436,7 +435,7 @@ def rules_create(
 
     _warn_rule_create_rows(result, carry=carry)
 
-    if result.skipped > 0:
+    if result.skipped > 0 or result.conflicts > 0:
         raise typer.Exit(1)
 
 

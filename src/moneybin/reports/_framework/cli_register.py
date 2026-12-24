@@ -178,6 +178,11 @@ def _empty_result_scope(result: CatalogReportResult) -> str:
     ]
     if result.period:
         scope.insert(0, result.period)
+    if getattr(result, "default_scope", False):
+        # The caller chose no filter, so there is none for the rows to miss.
+        if not scope:
+            return f"{report_label} has no rows."
+        return f"{report_label} has no rows with its defaults ({', '.join(scope)})."
     if not scope:
         return f"No rows matched {report_label}."
     return f"No rows matched {report_label} ({', '.join(scope)})."

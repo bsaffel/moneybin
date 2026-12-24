@@ -239,7 +239,7 @@ class TestNoDBCommands:
 
 
 class TestStubCommands:
-    """Stubs should print a message and exit 0, not crash.
+    """Stubs should print a message and exit 1, not crash.
 
     Run in-process via CliRunner: stub bodies are pure log + return, with
     no env, DB, or filesystem access — subprocess isolation adds cost
@@ -256,9 +256,9 @@ class TestStubCommands:
         ],
         ids=lambda c: " ".join(c),
     )
-    def test_stub_exits_cleanly(self, cmd: list[str]) -> None:
+    def test_stub_exits_one_with_a_message(self, cmd: list[str]) -> None:
         result = _runner.invoke(app, cmd)
-        assert result.exit_code == 0, (
+        assert result.exit_code == 1, (
             f"stub {cmd} exited {result.exit_code}\noutput: {result.output}"
         )
         assert "not yet implemented" in result.output.lower()

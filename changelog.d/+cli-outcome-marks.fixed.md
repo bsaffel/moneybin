@@ -1,0 +1,1 @@
+`import files`, `import confirm`, `transactions categorize rules create`, `demo`, and `stats` now report what happened: `✓` appears only on a complete outcome, a refused rule prints its receipt first and exits `1`, and the demo receipt names the checks `system doctor` warns about.

@@ -75,14 +75,13 @@ No named format profile. `--format maybe` is refused, naming what does exist:
 
 ```console
 $ moneybin import files checking.csv --format maybe
-Import incomplete
-Files:  0 of 1 imported
-Failed: checking.csv — Unknown format 'maybe'. Available: ['everyday-checking', 'mint', 'tiller',
-'ynab']
+× Import incomplete
+Files:        0 of 1 imported
+Failed:       checking.csv — Unknown format 'maybe'. Available: ['mint', 'tiller', 'ynab']
 Import failed for one file: ValueError
 ```
 
-Nothing is trimmed; the `Failed:` line wraps at this width. `everyday-checking` is a user-saved format this profile picked up earlier in the guide, not a built-in. The last line is the only one on stderr. Maybe Finance's CSV export goes through the generic tabular path below — omit `--format` and confirm the detected mapping once.
+Nothing is trimmed. A format you saved yourself is listed beside the built-ins. The last line is the only one on stderr. Maybe Finance's CSV export goes through the generic tabular path below — omit `--format` and confirm the detected mapping once.
 
 ### Lunch Money
 
@@ -217,9 +216,9 @@ You almost never need step 4 — only if your bank uses a non-standard FID the i
 
 ```console
 $ moneybin import files savings.ofx
-Import incomplete
-Files:  0 of 1 imported
-Failed: savings.ofx — File already imported (import_id d73d7107...). Use --force to re-import.
+× Import incomplete
+Files:        0 of 1 imported
+Failed:       savings.ofx — File already imported (import_id d636ef06...). Use --force to re-import.
 Import failed for one file: ValueError
 ```
 

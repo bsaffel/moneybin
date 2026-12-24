@@ -9,7 +9,7 @@ The table and receipt excerpts below come from the family demo persona, trimmed 
 uv run moneybin demo --persona family
 ```
 
-That build ends with a `Demo profile ready` receipt: profile `demo`, persona `family`, seed 42, history 2023-01-01 through 2025-12-31, 4 accounts saved, 2886 transactions saved, 2473 categorized, net worth 420,080.77, doctor clean — two bank accounts and two credit cards, no investments. The guide adds a brokerage account by hand and records seven events into it, so every number on this page is traceable to a command above it. A brokerage connected through [Plaid sync](data-import.md#live-banking-sync-plaid) lands in the same ledger with no manual step; everything from [Positions and lots](#positions-and-lots) down applies to both.
+That build ends with a `Demo profile ready` receipt: profile `demo`, persona `family`, seed 42, history 2023-01-01 through 2025-12-31, 4 accounts saved, 2886 transactions saved, 2473 categorized, net worth 420,080.77, one doctor warning because the balances are more than 30 days old — two bank accounts and two credit cards, no investments. The guide adds a brokerage account by hand and records seven events into it, so every number on this page is traceable to a command above it. A brokerage connected through [Plaid sync](data-import.md#live-banking-sync-plaid) lands in the same ledger with no manual step; everything from [Positions and lots](#positions-and-lots) down applies to both.
 
 ## Get a brokerage account
 

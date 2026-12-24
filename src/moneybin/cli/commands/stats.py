@@ -305,7 +305,7 @@ def stats_command(
                 [
                     ("Scope", _scope_description(since, metric)),
                     (
-                        "Metrics",
+                        "Recorded",
                         f"{metric_count} across "
                         f"{len(grouped)} domain{'s' if len(grouped) != 1 else ''}",
                     ),

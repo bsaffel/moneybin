@@ -318,14 +318,34 @@ def balance_drift(
             mcp="reports(report_id='core:balance_drift', "
             "parameters={'account': '<name or id>'})",
             verb="Rerun",
+            when="rows",
         ),
         NextStep(
             reason="showing drift rows",
             cli=("reports", "balance-drift", "--status", "drift"),
             mcp="reports(report_id='core:balance_drift', parameters={'status': 'drift'})",
             verb="Rerun",
+            when="rows",
         ),
     ]
+    if account is None and status == "all" and since is None:
+        # Unfiltered and empty means no balance was ever asserted.
+        actions.append(
+            NextStep(
+                reason="recording a balance to check against",
+                cli=(
+                    "accounts",
+                    "balance",
+                    "assert",
+                    "<account>",
+                    "<YYYY-MM-DD>",
+                    "<amount>",
+                ),
+                mcp="accounts_balance_assert(account='<name or id>', "
+                "as_of='<YYYY-MM-DD>', amount='<amount>')",
+                when="empty",
+            )
+        )
     return ReportQuery(
         sql,
         params,
