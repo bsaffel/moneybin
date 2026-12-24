@@ -87,10 +87,10 @@ arrives from two sources at once keeps its figures, which double-count: a
 the table names how many accounts are affected and the fix; ``-q`` does
 not silence it. A warning also names any security your broker lists with no
 shares, or with shares that have not vested, because company stock can then
-be missing or overstated here. A position is named by its ticker. ``--wide`` adds the
-security's catalog id, the cost basis, the average cost, and the date the
-price was observed, omitting those it cannot fit the terminal and saying
-which.
+be missing or overstated here. A position is named by its ticker.
+``--wide`` adds the security's catalog id, the cost basis, the average
+cost, and the date the price was observed, omitting those it cannot fit
+the terminal and saying which.
 
 The closing portfolio line reports ``max_days_since_observed``: the age in
 days of the stalest close behind any figure above, or ``-`` when no
