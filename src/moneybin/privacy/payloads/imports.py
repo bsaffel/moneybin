@@ -1005,6 +1005,7 @@ class ImportLabelsSetPayload:
     labels: Annotated[list[str], DataClass.USER_NOTE]
 
 
+@row_set(NO_ROW_SET)
 class _ImportConfirmRefreshFields(BaseModel):
     """The confirmed import's own refresh, named as ``ImportFilesPayload`` names it."""
 
