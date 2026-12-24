@@ -41,16 +41,17 @@ def models_outdated(db: Database) -> bool:
     """Whether the built models predate the definitions this install ships.
 
     A profile that was never built is not outdated: its first refresh builds it.
+    Creating a profile plans the seeds, so a prod environment alone is no build.
     """
     from moneybin.migrations import TRANSFORMS_COMPONENT, get_current_versions
     from moneybin.services.restate import has_prod_environment
-    from moneybin.sqlmesh_registry import project_fingerprint
+    from moneybin.sqlmesh_registry import model_presence, project_fingerprint
 
     if database.check_core_schema_drift(db):
         return True
-    if not has_prod_environment(db):
+    if get_current_versions(db).get(TRANSFORMS_COMPONENT) == project_fingerprint():
         return False
-    return get_current_versions(db).get(TRANSFORMS_COMPONENT) != project_fingerprint()
+    return has_prod_environment(db) and not model_presence(db).never_built
 
 
 def rebuild_outdated_models(*, announce: Callable[[str], None] = logger.info) -> None:

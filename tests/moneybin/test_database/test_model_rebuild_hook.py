@@ -89,6 +89,9 @@ def test_models_are_outdated_only_when_built_from_other_definitions(
         assert not models_outdated(db)  # never built
 
         db.execute("INSERT INTO sqlmesh._environments (name) VALUES ('prod')")
+        assert not models_outdated(db)  # only the seeds, as `profile create` leaves it
+
+        db.execute("CREATE TABLE core.fct_transactions (transaction_id VARCHAR)")
         assert models_outdated(db)  # built before the definitions were recorded
 
         record_version(db, TRANSFORMS_COMPONENT, sqlmesh_registry.project_fingerprint())

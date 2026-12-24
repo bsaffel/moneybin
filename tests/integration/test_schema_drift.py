@@ -83,7 +83,7 @@ def test_rebuild_that_cannot_resolve_drift_raises(
     ) -> ApplyResult:
         nonlocal apply_calls
         apply_calls += 1
-        assert actor == "system"
+        assert actor == "system:model_rebuild"
         return original_apply(self, actor=actor)
 
     def _counting_sqlmesh(self: TransformService) -> ApplyResult:
