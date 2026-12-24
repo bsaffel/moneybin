@@ -131,7 +131,7 @@ def _check_and_rebuild(announce: Callable[[str], None]) -> None:
             "⚙️  MoneyBin was updated. Rebuilding your calculated tables; "
             "this can take a minute."
         )
-        result = refresh(db, steps=["transform"])
+        result = refresh(db, steps=["transform"], actor="system:model_rebuild")
     if not result.applied:
         failure = result.error or next(
             (f"{stage.step}: {stage.error}" for stage in result.stages if stage.error),

@@ -98,25 +98,64 @@ def test_models_are_outdated_only_when_built_from_other_definitions(
         assert models_outdated(db)
 
 
+def _runtime_imports(path: Path, source_root: Path) -> Generator[Path]:
+    """Files of the ``moneybin`` modules *path* imports outside TYPE_CHECKING."""
+    pending: list[ast.AST] = [ast.parse(path.read_text())]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.If) and "TYPE_CHECKING" in ast.unparse(node.test):
+            continue
+        pending.extend(ast.iter_child_nodes(node))
+        names: list[str] = []
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0, f"{path} uses a relative import"
+            names = [f"{node.module}.{alias.name}" for alias in node.names]
+            names.append(node.module or "")
+        for name in names:
+            module = source_root / name.replace(".", "/")
+            if name.startswith("moneybin.") and module.with_suffix(".py").exists():
+                yield module.with_suffix(".py")
+
+
 @pytest.mark.unit
 def test_fingerprint_covers_the_code_python_models_compute_with() -> None:
-    """A model importing a package outside the hash could change unnoticed."""
-    # Neither decides a computed value: metrics, and the engine's own settings.
-    exempt = {"metrics", "config"}
+    """A model taking values from an unhashed module could change unnoticed.
+
+    Follows imports from the SQLMesh project through every hashed module, so it
+    stops one step past them: what those outside modules import is not checked.
+    """
     package = Path(sqlmesh_registry.__file__).parent
-    covered = {
-        root.name
-        for root in sqlmesh_registry._DEFINITION_DIRS  # pyright: ignore[reportPrivateUsage]
+    # None decides a computed value: metrics, settings, table names, error text.
+    exempt = {
+        package / name
+        for name in (
+            "metrics/registry.py",
+            "config.py",
+            "tables.py",
+            "errors.py",
+            "error_codes.py",
+        )
     }
-    imported: set[str] = set()
-    for path in (package / "sqlmesh").rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
-                "moneybin."
-            ):
-                imported.add((node.module or "").split(".")[1])
-    assert imported
-    assert imported <= covered | exempt
+    dirs = sqlmesh_registry._DEFINITION_DIRS  # pyright: ignore[reportPrivateUsage]
+    files = set(sqlmesh_registry._DEFINITION_FILES)  # pyright: ignore[reportPrivateUsage]
+
+    reached: set[Path] = set()
+    unhashed: set[str] = set()
+    pending = list((package / "sqlmesh").rglob("*.py"))
+    while pending:
+        path = pending.pop()
+        if path in reached or path in exempt:
+            continue
+        reached.add(path)
+        if any(path.is_relative_to(root) for root in dirs):
+            pending.extend(_runtime_imports(path, package.parent))
+        elif path not in files:
+            unhashed.add(path.relative_to(package).as_posix())
+
+    assert not unhashed
+    assert files <= reached, "a listed module is no longer used by any model"
 
 
 def _fail_migration() -> str:
