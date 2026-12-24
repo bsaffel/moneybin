@@ -18,7 +18,6 @@ from collections.abc import Set
 from typing import Any
 
 from moneybin import error_codes
-from moneybin.database import has_column
 from moneybin.errors import UserError
 from moneybin.privacy.consent import ConsentMode, GrantInfo
 from moneybin.repositories.base import BaseRepo, quote_ident
@@ -38,14 +37,6 @@ _COLUMNS = (
     "approved_via",
     "redaction_policy_version",
 )
-
-# V081 columns and their legacy values, for reads before V081 applies.
-_V081_DEFAULTS = {
-    "recipient_kind": "'ai_backend'",
-    "terms_version": "NULL",
-    "approved_via": "NULL",
-    "redaction_policy_version": "NULL",
-}
 
 _RECIPIENT_KINDS = frozenset({"ai_backend", "ai_host"})  # no CHECK: DuckDB ADD COLUMN
 
@@ -86,38 +77,6 @@ class ConsentRepo(BaseRepo):
 
     def _fetch_row(self, grant_id: str) -> dict[str, Any] | None:
         return self._fetch_one(AI_CONSENT_GRANTS, _COLUMNS, "grant_id", grant_id)
-
-    def _table_exists(self) -> bool:
-        """True if app.ai_consent_grants is present in the catalog.
-
-        Read tools open the DB read-only, which skips init_schemas/migrations
-        (database.py). On a profile upgraded to this version, a read before any
-        write-mode open would otherwise hit a catalog error; the list methods
-        short-circuit to empty instead. Mutations always run write-mode (the
-        table is created there), so they need no guard.
-        """
-        row = self._db.execute(
-            "SELECT 1 FROM duckdb_tables() WHERE schema_name = ? AND table_name = ?",
-            [AI_CONSENT_GRANTS.schema, AI_CONSENT_GRANTS.name],
-        ).fetchone()
-        return row is not None
-
-    def _read_projection(self) -> str:
-        """Select list that supplies V081 defaults when the columns are absent.
-
-        A read-only open skips migrations, so an upgraded profile can still
-        hold the V022 shape until the next write-mode open.
-        """
-        parts: list[str] = []
-        for column in _COLUMNS:
-            default = _V081_DEFAULTS.get(column)
-            if default is not None and not has_column(
-                self._db, AI_CONSENT_GRANTS, column
-            ):
-                parts.append(f"{default} AS {quote_ident(column)}")
-            else:
-                parts.append(quote_ident(column))
-        return ", ".join(parts)
 
     def _active_for(
         self,
@@ -283,22 +242,18 @@ class ConsentRepo(BaseRepo):
 
     def list_active(self) -> list[GrantInfo]:
         """Return all active (non-revoked) grants, newest first."""
-        if not self._table_exists():
-            return []
-        cols = self._read_projection()
+        cols = ", ".join(quote_ident(c) for c in _COLUMNS)
         rows = self._db.execute(
-            f"SELECT {cols} FROM {AI_CONSENT_GRANTS.full_name} "  # noqa: S608  # TableRef + quoted cols / constant defaults
+            f"SELECT {cols} FROM {AI_CONSENT_GRANTS.full_name} "  # noqa: S608  # TableRef + sqlglot-quoted cols
             "WHERE revoked_at IS NULL ORDER BY granted_at DESC"
         ).fetchall()
         return [_row_to_grant(dict(zip(_COLUMNS, r, strict=True))) for r in rows]
 
     def list_all(self) -> list[GrantInfo]:
         """Return all grants including revoked, newest first (audit history)."""
-        if not self._table_exists():
-            return []
-        cols = self._read_projection()
+        cols = ", ".join(quote_ident(c) for c in _COLUMNS)
         rows = self._db.execute(
-            f"SELECT {cols} FROM {AI_CONSENT_GRANTS.full_name} "  # noqa: S608  # TableRef + quoted cols / constant defaults
+            f"SELECT {cols} FROM {AI_CONSENT_GRANTS.full_name} "  # noqa: S608  # TableRef + sqlglot-quoted cols
             "ORDER BY granted_at DESC"
         ).fetchall()
         return [_row_to_grant(dict(zip(_COLUMNS, r, strict=True))) for r in rows]

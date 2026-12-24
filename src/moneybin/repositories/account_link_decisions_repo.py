@@ -36,16 +36,6 @@ _ACCOUNT_LINK_DECISIONS_COLUMNS = (
     "reversed_by",
 )
 
-# The frozen display names arrived in V051, and `get_database(read_only=True)`
-# skips migrations — so the first read after an upgrade can land on a table that
-# never got them. The same list with literal NULLs in their place, positions
-# preserved so `_decode_row`'s strict zip still lines up.
-_V051_COLUMNS = frozenset({"provisional_account_name", "candidate_account_name"})
-_PRE_V051_COLS = ", ".join(
-    f'NULL AS "{c}"' if c in _V051_COLUMNS else f'"{c}"'
-    for c in _ACCOUNT_LINK_DECISIONS_COLUMNS
-)
-
 
 def _refresh_account_link_pending_gauge(db: Database) -> None:
     """Avoid a repository-to-service import cycle until the gauge is needed."""
@@ -76,41 +66,6 @@ class AccountLinkDecisionsRepo(LinkDecisionsRepoBase):
     pending_gauge_hook: ClassVar[Callable[[Database], None] | None] = (
         _refresh_account_link_pending_gauge
     )
-
-    # Resolved on first read, then cached for the connection's lifetime.
-    _has_v051_columns: bool | None = None
-
-    def _columns_sql(self) -> str:
-        """SELECT column list, degrading to NULLs on a pre-V051 table.
-
-        A read-only open skips migrations, so an upgraded database whose first
-        operation is a read still has the old shape. NULL is the honest answer
-        and the one callers already handle: it means "never frozen", which
-        sends them back to resolving the name live. The sibling
-        ``CatalogException`` guards cannot cover this — DuckDB raises
-        ``BinderException`` for a missing column and reserves
-        ``CatalogException`` for a missing table. Mirrors
-        ``AuditService._undo_columns_sql``.
-        """
-        if self._has_v051_columns is None:
-            row = self._db.conn.execute(
-                "SELECT 1 FROM information_schema.columns "
-                "WHERE table_schema = 'app' "
-                "AND table_name = 'account_link_decisions' "
-                "AND column_name = 'provisional_account_name'"
-            ).fetchone()
-            self._has_v051_columns = row is not None
-        return super()._columns_sql() if self._has_v051_columns else _PRE_V051_COLS
-
-    def _fetch_row(self, decision_id: str) -> dict[str, Any] | None:
-        # Not BaseRepo._fetch_one: it quotes every column as an identifier, and
-        # the pre-V051 projection carries `NULL AS ...` expressions instead.
-        row = self._db.execute(
-            f"SELECT {self._columns_sql()} FROM {ACCOUNT_LINK_DECISIONS.full_name} "  # noqa: S608  # constant column list + TableRef
-            'WHERE "decision_id" = ?',
-            [decision_id],
-        ).fetchone()
-        return None if row is None else self._decode_row(row)
 
     def insert(
         self,

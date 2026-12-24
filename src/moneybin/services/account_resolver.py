@@ -110,10 +110,7 @@ def fetch_account_names(db: Database, account_ids: Iterable[str]) -> dict[str, s
     Not from ``core.dim_accounts``, which lacks an account until the refresh
     after its import. An account with no name is absent from the result.
     """
-    try:
-        return AccountNamesRepo(db).current_names(account_ids)
-    except duckdb.CatalogException:  # opened read-only before the table existed
-        return {}
+    return AccountNamesRepo(db).current_names(account_ids)
 
 
 def _institution_key(institution: str | None) -> str | None:
