@@ -140,6 +140,8 @@ SELECT account_id, balance_date, balance, source_type, source_ref FROM user_asse
 
 **Source precedence within a day:** When multiple observations exist for the same account on the same date, `fct_balances_daily` uses the most authoritative source. Precedence (highest first): user assertion > institution snapshot (OFX/Plaid) > tabular running balance.
 
+**Several running balances on one day:** A file with a running balance states one per transaction, so a busy day has several, and the day's close is one of them. `fct_balances_daily` works out for each account and imported file whether a day's rows run oldest first or newest first: from the direction in which each balance follows from the one before it and the amount, then from the direction of the dates. When neither decides, it assumes newest first.
+
 ### SQLMesh model: `core.fct_balances_daily` (TABLE)
 
 One row per account per day. Materialized as a FULL table — recomputed on every `sqlmesh run`.

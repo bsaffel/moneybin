@@ -317,9 +317,9 @@ class SyntheticWriter:
                     "extracted_at": now,
                 })
 
-        # Newest first, like a bank export: core.fct_balances_daily takes a day's
-        # first row in file order as its close, and without a row number falls
-        # back to the day's lowest balance.
+        # Newest first, like a bank export: core.fct_balances_daily finds a day's
+        # close from file order, and without a row number falls back to the day's
+        # lowest balance.
         rows.sort(
             key=lambda r: (r["transaction_date"], r["transaction_id"]), reverse=True
         )
