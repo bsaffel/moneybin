@@ -23,6 +23,10 @@ from moneybin.reports._framework.contract import (
     bound_class,
     bound_value,
 )
+from moneybin.reports._framework.execute import (
+    execute_catalog_report,
+    redact_catalog_execution,
+)
 from moneybin.reports._framework.registry import spec_of
 from moneybin.reports.definitions import ALL_REPORTS
 from moneybin.reports.definitions._shared import CASHFLOW_GROUPINGS
@@ -1239,3 +1243,31 @@ def test_spending_prior_year_window_includes_leap_month_end(db: Database) -> Non
     query = spending_trend(db, from_month="2025-02", to_month="2025-02")
     assert query.sync_scope is not None
     assert (date(2024, 2, 1), date(2024, 2, 29)) in query.sync_scope.transaction_windows
+
+
+def test_an_empty_balance_drift_offers_an_assertion_not_a_narrower_filter(
+    db: Database,
+) -> None:
+    """Narrowing an empty report cannot help; recording a balance can."""
+    _install_balance_drift(db)
+    spec = spec_of(balance_drift)
+
+    def reasons(**params: Any) -> set[str]:
+        result = execute_catalog_report(spec, db, max_rows=10, **params)
+        redacted = redact_catalog_execution(spec, result)
+        return {a.reason for a in redacted.actions if isinstance(a, NextStep)}
+
+    record = "recording a balance to check against"
+    assert "showing drift rows" in reasons()
+    assert record not in reasons()
+
+    db.execute(
+        "CREATE TABLE drift_shape AS SELECT * FROM reports.balance_drift WHERE false"
+    )
+    db.execute(
+        "CREATE OR REPLACE VIEW reports.balance_drift AS SELECT * FROM drift_shape"
+    )
+    assert record in reasons()
+    assert "showing drift rows" not in reasons()
+    # A filter may be what emptied it, so the advice would be a guess.
+    assert record not in reasons(status="drift")

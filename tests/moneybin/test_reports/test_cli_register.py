@@ -1633,3 +1633,21 @@ def test_report_human_instants_and_machine_dates_use_separate_formats(
     machine = json.loads(capsys.readouterr().out)
     assert machine["data"][0]["observed_at"] == "2026-03-01T00:30:00.000000Z"
     assert machine["data"][0]["posting_date"] == "2026-03-01"
+
+
+def test_an_empty_result_at_the_defaults_is_not_called_a_filter_miss() -> None:
+    """The caller filtered nothing, so nothing failed to match."""
+    empty = replace(_money_result(), records=[], total_count=0, default_scope=True)
+    with (
+        patch(
+            "moneybin.reports._framework.cli_register.get_database",
+            return_value=no_profile_database(),
+        ),
+        patch("moneybin.reports._framework.catalog.get_report_catalog") as mock_catalog,
+    ):
+        mock_catalog.return_value.execute.return_value = empty
+        result = _runner_cli.invoke(_money_app(), ["money"])
+
+    assert result.exit_code == 0, result.output
+    assert "money has no rows with its defaults (top=5)." in result.output
+    assert "matched" not in result.output

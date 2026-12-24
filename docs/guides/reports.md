@@ -14,7 +14,7 @@ The table and receipt excerpts below come from the family demo persona at a 100-
 uv run moneybin demo --persona family
 ```
 
-That build ends with a `Demo profile ready` receipt: 4 accounts saved, 2886 transactions saved, 2473 categorized, net worth 420,080.77, doctor clean — three calendar years ending on the last complete one, two bank accounts and two credit cards, seed 42. The seed fixes the figures within one calendar year: the window ends on the last complete year and `demo` has no option to pin it, so a rerun after January 1 shifts every date-bound number a year forward while the shapes hold.
+That build ends with a `Demo profile ready` receipt: 4 accounts saved, 2886 transactions saved, 2473 categorized, net worth 420,080.77, one doctor warning because the balances are more than 30 days old — three calendar years ending on the last complete one, two bank accounts and two credit cards, seed 42. The seed fixes the figures within one calendar year: the window ends on the last complete year and `demo` has no option to pin it, so a rerun after January 1 shifts every date-bound number a year forward while the shapes hold.
 
 ## The ten built-in reports
 
@@ -171,10 +171,10 @@ Six months is 64 rows; July through November are trimmed here. Cash flow is sign
 
 ```console
 $ uv run moneybin reports recurring-subscriptions
-No rows matched recurring_subscriptions (min_confidence=0.5, status=active).
+recurring_subscriptions has no rows with its defaults (min_confidence=0.5, status=active).
 ```
 
-No rows, and the command names the filters it searched. `--status` defaults to `active`, and a stream counts as active while its last charge is within 60 days or two cadence intervals, whichever is longer; the demo's data ends on the last December 31, and this transcript was captured in September, when every stream had lapsed — rerun the demo in January and the same command lists them as active. On live data the default is what you want. Here, ask for everything:
+No rows, and the command names the defaults it searched with. `--status` defaults to `active`, and a stream counts as active while its last charge is within 60 days or two cadence intervals, whichever is longer; the demo's data ends on the last December 31, and this transcript was captured in December, when every stream had lapsed — rerun the demo in January and the same command lists them as active. On live data the default is what you want. Here, ask for everything:
 
 ```console
 $ uv run moneybin reports recurring-subscriptions --status all
@@ -262,9 +262,9 @@ Twenty-five rows come back on this persona (the default `--top`); twenty are tri
 
 ```console
 $ uv run moneybin reports balance-drift
-No rows matched balance_drift (status=all).
-› Filtering to one account: moneybin reports balance-drift --account '<name or id>'
-› Showing drift rows: moneybin reports balance-drift --status drift
+balance_drift has no rows with its defaults (status=all).
+› Recording a balance to check against:
+moneybin accounts balance assert '<account>' '<YYYY-MM-DD>' '<amount>'
 ```
 
 No rows on the demo, because drift needs an assertion: a balance you typed from a statement, recorded with `accounts balance assert`. Each assertion becomes one row comparing the asserted figure to the balance the transactions imply on that date, bucketed `clean`, `warning`, `drift`, `no-data`, or `currency-mismatch`. It is the report that tells you an import is missing rows.
@@ -372,7 +372,7 @@ $ uv run moneybin reports run core:recurring_subscriptions --param status=all --
 {
   "status": "ok",
   "summary": {
-    "total_count": 3,
+    "total_count": 9,
     "returned_count": 2,
     "has_more": true,
     "sensitivity": "high",
@@ -380,17 +380,17 @@ $ uv run moneybin reports run core:recurring_subscriptions --param status=all --
   },
   "data": [
     {
-      "merchant_id": "189ee82b6fbe",
+      "merchant_id": "08120b42996c",
       "merchant_normalized": "Mortgage Payment",
       "currency_code": "USD",
       "cadence": "monthly",
       "status": "inactive",
-      "first_seen": "2025-04-01",
+      "first_seen": "2025-07-01",
       "last_seen": "2025-12-01",
-      "interval_days_avg": 30.5,
-      "interval_days_stddev": 0.5345224838248488,
-      "confidence": 0.9618198225839394,
-      "occurrence_count": 9,
+      "interval_days_avg": 30.6,
+      "interval_days_stddev": 0.5477225575051665,
+      "confidence": 0.9608769601782023,
+      "occurrence_count": 6,
       "avg_amount": 2100.0,
       "annualized_cost": 25200.0
     },
@@ -400,12 +400,12 @@ $ uv run moneybin reports run core:recurring_subscriptions --param status=all --
       "currency_code": "USD",
       "cadence": "monthly",
       "status": "inactive",
-      "first_seen": "2025-04-05",
+      "first_seen": "2025-07-05",
       "last_seen": "2025-12-05",
-      "interval_days_avg": 30.5,
-      "interval_days_stddev": 0.5345224838248488,
-      "confidence": 0.9618198225839394,
-      "occurrence_count": 9,
+      "interval_days_avg": 30.6,
+      "interval_days_stddev": 0.5477225575051665,
+      "confidence": 0.9608769601782023,
+      "occurrence_count": 6,
       "avg_amount": 500.0,
       "annualized_cost": 6000.0
     }
@@ -414,7 +414,7 @@ $ uv run moneybin reports run core:recurring_subscriptions --param status=all --
 }
 ```
 
-`has_more` says the `--limit` cut the result, and while it is true `total_count` is a lower bound rather than the total: execution fetches one row past the cap and reports that, so the `3` above means at least three — the uncapped `--status all` run earlier on this page shows nine — and the exact count means a `--limit` above it (`reports run` caps at 1,000,000 rows even with no flag) or a `COUNT(*)` through `moneybin sql query`. Every column carries a privacy class — what it reveals: a merchant, an amount, an account id — that decides what is masked when the value leaves the machine through MCP or an export; `sensitivity` is the highest class among the returned columns, and the [MCP server guide](mcp-server.md) says what the server does with it. `display_currency` names the currency the amounts are in, and a converted read adds `applied_rates` and, when a row could not be priced, `degraded_reason`. The `›` lines become `actions`. The envelope's full contract is in the [CLI reference](cli-reference.md#output-envelopes).
+`has_more` says the `--limit` cut the result, and `total_count` is every row the report matches: `9` here, the same nine the uncapped `--status all` run earlier on this page shows. `reports run` caps at 1,000,000 rows even with no flag. Every column carries a privacy class — what it reveals: a merchant, an amount, an account id — that decides what is masked when the value leaves the machine through MCP or an export; `sensitivity` is the highest class among the returned columns, and the [MCP server guide](mcp-server.md) says what the server does with it. `display_currency` names the currency the amounts are in, and a converted read adds `applied_rates` and, when a row could not be priced, `degraded_reason`. The `›` lines become `actions`. The envelope's full contract is in the [CLI reference](cli-reference.md#output-envelopes).
 
 ## Save your own report
 

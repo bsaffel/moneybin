@@ -864,7 +864,7 @@ class TestImportFilesCommand:
         # need the same nonzero partial-outcome signal as JSON callers while
         # retaining both rows' facts in the receipt.
         assert result.exit_code == 1, result.output
-        assert "Import partially completed" in result.stdout
+        assert "! Import partially completed" in result.stdout
         rendered = " ".join(result.stdout.split())
         assert "Operation not permitted" in rendered
         assert "Grant Full Disk Access" in rendered
@@ -1100,7 +1100,9 @@ class TestImportFilesCommand:
         result = runner.invoke(app, ["files", str(test_file)])
 
         assert result.exit_code == 1, result.output
-        assert "Import incomplete" in result.stdout
+        assert "× Import incomplete" in result.stdout
+        # Aligned with the success receipt, whose longest label this one lacks.
+        assert "Files:        0 of 1 imported" in result.stdout
         assert "Recovery" in result.stdout
 
     def test_clean_batch_stays_low_sensitivity(

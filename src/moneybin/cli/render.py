@@ -885,8 +885,12 @@ def build_summary(
     *,
     title: str | None = None,
     terminal: TerminalPolicy | None = None,
+    min_label_width: int = 0,
 ) -> RenderableType:
     """Build labelled scalars for composition with rows in one answer (requirement 10).
+
+    ``min_label_width`` holds the value column still across receipts whose
+    longest label differs by outcome.
 
     A long single-token value (an id, a path) that does not fit beside its
     label moves to a line of its own, whole, the moment that line is wide
@@ -911,7 +915,7 @@ def build_summary(
         from moneybin.cli.utils import get_terminal_policy
 
         terminal = get_terminal_policy()
-    width = max(len(label) for label, _ in pairs) + 1
+    width = max(min_label_width, *(len(label) for label, _ in pairs)) + 1
     lines: list[RenderableType] = []
     if title is not None:
         title_line = Text()

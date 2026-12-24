@@ -11,7 +11,7 @@ MoneyBin's CLI covers everything its MCP server does. Read commands return text 
 
 This page covers the full user-facing surface. Per-command flag detail lives in `moneybin <cmd> --help`. `--help` is always side-effect free — it does not touch profiles, open the database, or hit the network.
 
-**Eight commands are stubs hidden from `--help`**, so the CLI never advertises what it cannot do: `budget set`/`delete`, `sync key rotate`, `transactions categorize ml train`/`status`/`apply`, and `db key export`/`import`. Each stays invocable, so a script that already calls one keeps working; the first six exit `0` and the two `db key` names exit `1`.
+**Eight commands are stubs hidden from `--help`**, so the CLI never advertises what it cannot do: `budget set`/`delete`, `sync key rotate`, `transactions categorize ml train`/`status`/`apply`, and `db key export`/`import`. Each stays invocable, so a script that calls one learns from the exit code that nothing happened: all eight exit `1`.
 
 ## Standard flags
 
@@ -39,7 +39,7 @@ These flags appear on commands across every group. They are not repeated in the 
 | Code | Meaning |
 |---|---|
 | `0` | Success. |
-| `1` | Runtime error: the operation ran and failed (file not found, database locked, upstream API 5xx, validation error on data already accepted, partial-batch error). `transactions categorize commit` also exits `1` when any row fails or is skipped; `import files` exits `1` only when every file in the batch fails, so a partial batch exits `0` (see [Data import](data-import.md#for-scripts-and-agents)). |
+| `1` | Runtime error: the operation ran and failed (file not found, database locked, upstream API 5xx, validation error on data already accepted, partial-batch error). A batch that finishes only part of its work also exits `1`, and keeps what it saved: `import files` when any file fails or needs confirmation (see [Data import](data-import.md#for-scripts-and-agents)), `transactions categorize commit` when any row fails or is skipped, and `transactions categorize rules create` when any rule is skipped or refused. The JSON `status` stays `ok` on such a batch; read the per-item results for what was left out. Commands that are not implemented yet exit `1` too. |
 | `2` | Usage error: missing argument, invalid flag value, unknown subcommand, bad combination of flags. |
 
 Diagnostic output goes to stderr (fd 2). Data output goes to stdout (fd 1). Pipes (`| jq`, `| less`) are safe in both modes.

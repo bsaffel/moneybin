@@ -4957,7 +4957,7 @@ class TestImportConfirmCommand:
             app, ["confirm", str(csv_file), "--accept", "--output", "text"]
         )
         assert result.exit_code == 1
-        assert "Import needs confirmation" in result.stdout
+        assert "! Import needs confirmation" in result.stdout
         assert not result.stdout.lstrip().startswith("{")
         assert "Re-run" in result.stdout
         choose.assert_not_called()
@@ -5210,7 +5210,7 @@ class TestImportConfirmCommand:
         # caller's read options, and --sheet/--format are arbitrary user text
         # the log allowlist does not admit.
         recovery = next(
-            line for line in result.output.splitlines() if "--account-binding" in line
+            line for line in result.stderr.splitlines() if "--account-binding" in line
         )
         assert "--bridge-response" in recovery
         assert response_file.name in recovery

@@ -447,10 +447,14 @@ def test_list_conflicts_keeps_merchant_text_out_of_the_log(
 
 @patch("moneybin.services.categorization.CategorizationService")
 @patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
-def test_rules_create_partial_write_is_not_a_failure(
+def test_rules_create_partial_write_keeps_its_data_and_exits_one(
     mock_get_db: MagicMock, mock_svc_cls: MagicMock
 ) -> None:
-    """An error promises nothing changed; one row was created."""
+    """An error envelope promises nothing changed, and one row was created.
+
+    The exit code still says a requested rule was refused, as it does when a
+    row is skipped.
+    """
     mock_get_db.return_value.__enter__.return_value = MagicMock()
     svc = mock_svc_cls.return_value
     svc.create_rules.return_value = RuleCreationResult(
@@ -473,7 +477,7 @@ def test_rules_create_partial_write_is_not_a_failure(
 
     result = runner.invoke(app, [*_ARGS, "--output", "json"])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     payload = json.loads(result.stdout)
     assert payload["status"] == "ok"
     assert payload["data"]["created"] == 1
@@ -553,7 +557,7 @@ def test_rules_create_conflict_hint_is_three_runnable_commands(
 
     result = runner.invoke(app, _ARGS)
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     assert "|" not in result.stderr
     resolve_cmd = "moneybin transactions categorize rules resolve conf_aaaaaaaaaaaaaaaa"
     assert f"› Decide it: {resolve_cmd} --replace" in result.stderr
@@ -900,3 +904,41 @@ def test_rules_resolve_batch_file_refuses_a_boolean_priority(
 
     assert result.exit_code == 2, result.output
     mock_svc_cls.return_value.resolve_rule_conflicts.assert_not_called()
+
+
+@patch("moneybin.services.categorization.CategorizationService")
+@patch("moneybin.cli.commands.transactions.categorize.rules.get_database")
+def test_rules_create_conflict_prints_the_same_receipt_as_a_short_pattern(
+    mock_get_db: MagicMock, mock_svc_cls: MagicMock
+) -> None:
+    """Both refusals lead with the outcome and print the same counts block."""
+    mock_get_db.return_value.__enter__.return_value = MagicMock()
+    mock_svc_cls.return_value.create_rules.return_value = RuleCreationResult(
+        created=0,
+        existing=0,
+        skipped=0,
+        error_details=[],
+        rule_ids=[],
+        conflicts=1,
+        conflict_ids=["conf_aaaaaaaaaaaaaaaa"],
+        conflict_details=[
+            RuleConflictDetail(
+                conflict_id="conf_aaaaaaaaaaaaaaaa",
+                name="Transfer TO",
+                existing_rule_id="r1",
+                reason="Rule r1 already matches this pattern.",
+            )
+        ],
+    )
+
+    result = runner.invoke(app, _ARGS)
+
+    assert result.exit_code == 1, result.output
+    assert [line.split() for line in result.output.splitlines()[:5]] == [
+        ["×", "No", "rules", "created"],
+        ["Created:", "0"],
+        ["Existing:", "0"],
+        ["Skipped:", "0"],
+        ["Conflicts:", "1"],
+    ]
+    assert "Attention: Transfer TO: Rule r1 already matches" in result.stderr

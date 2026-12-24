@@ -130,7 +130,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |     [--yes]                    Non-interactive mode
 |   |     [--output text|json]       JSON emits the full ResponseEnvelope (incl. confirmation_required)
 |   |   On TTY with an unknown layout: interactive confirmation prompt.
-|   |   Non-TTY / --output json: returns confirmation_required envelope + exit 0.
+|   |   Non-TTY / --output json: returns confirmation_required envelope + exit 1.
 |   +-- confirm <file>             -- Terminal step of the propose→review→confirm workflow
 |   |     --accept                   Accept the detected mapping as-is
 |   |     [--mapping field=column]   Partial-merge override (repeatable)

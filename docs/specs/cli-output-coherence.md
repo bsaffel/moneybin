@@ -939,13 +939,10 @@ and `--wide` adds `account_id`.
      The cost is that stub invocations no longer reach the log file —
      `.claude/rules/cli.md` already accepts that for a line a `typer.echo`
      carries.
-33. Exit codes are unchanged. The tree carries **two** policies, and this spec
-    records rather than unifies them: stubs routed through `stubs.py` exit `0`
-    (the reasoning is in its docstring — `1` means "ran and failed"), while the
-    three `db key` stubs exit `1` because they shipped that way. Unifying them
-    would be a public-contract change to a published command, which the
-    milestone's "preserve exit codes" boundary excludes. Revisit only behind an
-    explicit stub-exit-code decision.
+33. Every stub exits `1`. The command did not do what it was asked, and a script
+    reads only the code. This spec first shipped with two policies, `0` through
+    `stubs.py` and `1` from `db key`, and left unifying them to an explicit
+    decision; that decision is this one (2026-12).
 
 **Pagination (F10)**
 
@@ -1116,7 +1113,7 @@ removed field and costs a `stats` surface that cannot label nine of its metrics.
 | `src/moneybin/cli/utils.py` | Profile banner (19); **retire `render_rich_table`** into `render_rows` — it is the shared `rich.Table` builder req 1 supersedes |
 | `src/moneybin/cli/commands/stubs.py` | Message copy (32); the parameter carries a user-facing feature name, never a spec filename |
 | `src/moneybin/cli/main.py` + group modules | `hidden=True` on stub registrations, and on the four groups whose every command is a stub (31) |
-| `src/moneybin/cli/commands/db.py` | Route the three `db key` stubs through `_not_implemented` and hide them, keeping their `typer.Exit(1)` (31–33). Also the `ps` process roll, printed twice from one format string — one renderer serves `ps` and `kill`'s preamble (1) |
+| `src/moneybin/cli/commands/db.py` | Route the three `db key` stubs through `_not_implemented` and hide them (31–33). Also the `ps` process roll, printed twice from one format string — one renderer serves `ps` and `kill`'s preamble (1) |
 | `src/moneybin/cli/commands/demo.py`, `fx.py`, `import_cmd.py`, `investments/{__init__,lots,prices,securities}.py` | The eight modules the audit's file list did not name, found by the guard rather than by the audit. All migrated; `_AWAITING_RENDER_ROWS` is empty and the guard that policed it is retired (1) |
 | `src/moneybin/cli/commands/accounts/__init__.py`, `reports/networth.py` | The only two already-migrated commands that still rendered an empty result as a header box. Not part of the eight, but the empty-result rule holds tree-wide or not at all (1) |
 | `src/moneybin/metrics/registry.py` | Add the `HISTOGRAM_UNITS` (24) and `METRIC_DOMAINS` (25) tables beside the declarations, both keyed by the persisted metric name; add the three counters in Observability below |
