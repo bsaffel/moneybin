@@ -36,6 +36,7 @@ that branches on it; treat as one-way per .claude/rules/design-principles.md.
 # Import — loading raw data
 # ---------------------------------------------------------------------------
 
+IMPORT_ACCOUNT_NAMES_COLLIDE = "import_account_names_collide"
 IMPORT_ACCOUNT_SIGNAL_UNSUPPORTED = "import_account_signal_unsupported"
 IMPORT_CURSOR_INVALID = "import_cursor_invalid"
 IMPORT_FILE_NOT_FOUND = "import_file_not_found"

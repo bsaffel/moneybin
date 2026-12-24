@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.account_identity import SourceAccount
@@ -1817,6 +1818,68 @@ def _two_account_csv(tmp_path: Path) -> Path:
         "2026-01-17,Groceries,-85.30,Savings\n"
     )
     return path
+
+
+def _csv_naming_accounts(tmp_path: Path, *names: str) -> Path:
+    """A CSV with one transaction per account name, in order."""
+    path = tmp_path / "named_accounts.csv"
+    rows = [
+        f"2026-01-{day},Coffee Shop {day},-12.50,{name}\n"
+        for day, name in enumerate(names, start=11)
+    ]
+    path.write_text("Date,Description,Amount,Account Name\n" + "".join(rows))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Savings!", "Savings?"),
+        ("Joint-Checking", "Joint Checking"),
+        ("貯金口座", "普通預金"),
+    ],
+)
+def test_a_file_whose_account_names_derive_one_key_is_refused(
+    db: Database, tmp_path: Path, first: str, second: str
+) -> None:
+    """Two accounts are never loaded as one; the refusal names both."""
+    path = _csv_naming_accounts(tmp_path, "Checking", first, second)
+
+    with pytest.raises(UserError) as refused:
+        ImportService(db).import_file(path, refresh=False, confirm=True)
+
+    assert refused.value.code == error_codes.IMPORT_ACCOUNT_NAMES_COLLIDE
+    assert first not in refused.value.message
+    assert refused.value.hint is not None
+    assert f"'{first}' (row 2)" in refused.value.hint
+    assert f"'{second}' (row 3)" in refused.value.hint
+    assert "Checking' (row 1)" not in refused.value.hint
+    loaded = db.execute("SELECT COUNT(*) FROM raw.tabular_transactions").fetchone()
+    assert loaded == (0,)
+
+
+def test_a_colliding_account_name_holding_a_number_is_not_repeated(
+    db: Database, tmp_path: Path
+) -> None:
+    """The refusal reaches an AI app, so a number in a name stays out of it."""
+    path = _csv_naming_accounts(tmp_path, "Savings 99887766!", "Savings 99887766?")
+
+    with pytest.raises(UserError) as refused:
+        ImportService(db).import_file(path, refresh=False, confirm=True)
+
+    assert "99887766" not in f"{refused.value.message} {refused.value.hint}"
+
+
+def test_one_account_name_in_two_letter_cases_is_still_one_account(
+    db: Database, tmp_path: Path
+) -> None:
+    """Case and spacing are how one name gets typed twice, not two accounts."""
+    path = _csv_naming_accounts(tmp_path, "Savings", "SAVINGS", "Savings ")
+
+    ImportService(db).import_file(path, refresh=False, confirm=True)
+
+    accounts = db.execute("SELECT account_id FROM raw.tabular_accounts").fetchall()
+    assert accounts == [("savings",)]
 
 
 def test_the_ref_indexes_the_files_accounts_in_order(

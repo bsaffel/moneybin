@@ -284,16 +284,14 @@ def _carries_the_history_of(
 
 
 def _key_not_already_owned(label: str, taken: set[str]) -> str:
-    """A native key for ``label`` that no stored account already answers to.
+    """A native key for ``label`` that no other account already answers to.
 
     ``label_account_key`` is a pure function of the label, so a label reused for
     a second account derives the exact key the first one owns. Minting it would
     hand the new account every transaction the old one holds -- the merge this
-    path exists to refuse -- so a key that is spoken for is stepped past.
-
-    The derivation stays the single source of a key; this only declines to
-    collide with a stored account. Two *live* labels that slugify alike still
-    share a key, which is a separate known defect and not this one.
+    path exists to refuse -- so a key that is spoken for is stepped past. Two
+    labels in one pull that differ only in characters the derivation drops
+    (``Savings!``, ``Savings?``) are kept apart the same way.
     """
     from moneybin.services.import_service import (
         label_account_key,
@@ -380,6 +378,9 @@ def _account_key_by_label(
         resolved[label] = (
             keys[0] if unambiguous else _key_not_already_owned(label, owned)
         )
+        # The next pull finds each label remembered under its own key, so a key
+        # shared now would split then, under new transaction ids.
+        owned.add(resolved[label])
     return resolved
 
 
@@ -625,11 +626,9 @@ def _register_sheet_accounts(
     if not account_col or account_col not in source_df.columns:
         return
 
-    # First label seen wins per key, matching the tabular path — later rows
-    # spelling the same account differently must not re-key it. An authored
-    # name is the exception: a blank cell and a typed "Unknown" share a key,
-    # and letting the filler hold it purely by arriving first would record the
-    # synthesized label as one a person wrote.
+    # A blank cell's filler and a typed "unknown" are the same label, so they
+    # share a key. The typed one wins: letting the filler hold the key purely by
+    # arriving first would record a synthesized label as one a person wrote.
     labels = _account_labels_from(source_df, account_col)
     # Read before this pull's rows are written, so both this and the transform
     # that keyed them decide identity from the same state of the store.
