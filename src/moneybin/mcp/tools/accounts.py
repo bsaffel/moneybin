@@ -36,7 +36,7 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal, cast
 
 from fastmcp import FastMCP
-from pydantic import Field, StrictBool
+from pydantic import Field, JsonValue, StrictBool
 
 from moneybin import error_codes
 from moneybin.adapters.rematch_report import (
@@ -1618,26 +1618,31 @@ def _load_balance_assertion_snapshot(
 def _balance_assertion_remove_binding(
     snapshot: BalanceAssertionSnapshot,
 ) -> ConfirmationBinding:
-    """Bind approval to the exact live assertion about to be removed."""
+    """Bind approval to every stored assertion about to be removed."""
+
+    def state(row: BalanceAssertionSnapshot) -> dict[str, JsonValue]:
+        return {
+            "stored_account_id": row.stored_account_id,
+            "amount": str(row.balance),
+            "notes": row.notes,
+            "created_at": row.created_at,
+            "updated_at": row.updated_at,
+        }
+
     return ConfirmationBinding(
         arguments={
             "account_id": snapshot.account_id,
             "as_of": snapshot.assertion_date.isoformat(),
             "state": "absent",
-            "assertion": {
-                "amount": str(snapshot.balance),
-                "notes": snapshot.notes,
-                "created_at": snapshot.created_at,
-                "updated_at": snapshot.updated_at,
-                "superseded_count": snapshot.superseded_count,
-            },
+            "assertion": state(snapshot),
+            "superseded": [state(row) for row in snapshot.superseded],
         },
         resolved_ids=(snapshot.account_id, snapshot.assertion_date.isoformat()),
         actor="mcp",
         profile=get_settings().profile,
         authorization_context="local-profile",
         operation_kind="balance_assertion_remove",
-        blast_radius={"assertions": 1 + snapshot.superseded_count},
+        blast_radius={"assertions": 1 + len(snapshot.superseded)},
     )
 
 
@@ -1736,9 +1741,9 @@ async def accounts_balance_assert_coarse(
                 )
             binding = _balance_assertion_remove_binding(snapshot)
             merged = (
-                f" and {snapshot.superseded_count} more for that date from "
+                f" and {len(snapshot.superseded)} more for that date from "
                 "accounts merged into it"
-                if snapshot.superseded_count
+                if snapshot.superseded
                 else ""
             )
             message = (

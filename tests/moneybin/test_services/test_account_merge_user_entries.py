@@ -9,6 +9,9 @@ from pathlib import Path
 import pytest
 
 from moneybin.database import SQLMESH_ROOT, Database
+from moneybin.mcp.tools.accounts import (
+    _balance_assertion_remove_binding,  # pyright: ignore[reportPrivateUsage]  # the binding is the contract under test
+)
 from moneybin.orchestration.refresh import refresh
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.services.account_links_service import AccountLinksService
@@ -336,10 +339,10 @@ def test_one_balance_is_used_per_date(
         )
     assert merged_balances.execute(
         """
-        SELECT account_id, stored_account_id, superseded_count
+        SELECT account_id, stored_account_id
         FROM prep.int_balance_assertions__merged
         """
-    ).fetchall() == [("kept", winner, len(typed) - 1)]
+    ).fetchall() == [("kept", winner)]
 
 
 def test_deleting_a_balance_shows_and_removes_the_ones_behind_it(
@@ -355,8 +358,33 @@ def test_deleting_a_balance_shows_and_removes_the_ones_behind_it(
     service = BalanceService(merged_balances)
     seen: list[BalanceAssertionSnapshot] = []
     assert service.delete_assertion("kept", day, actor="cli", verify=seen.append)
-    assert [(s.account_id, s.superseded_count) for s in seen] == [("kept", 1)]
+    assert [s.account_id for s in seen] == ["kept"]
+    rows = (seen[0], *seen[0].superseded)
+    assert [r.stored_account_id for r in rows] == ["near", "far"]
     assert service.get_assertion("kept", day) is None
     assert merged_balances.execute(
         "SELECT account_id FROM app.balance_assertions ORDER BY ALL"
     ).fetchall() == [("far",), ("near",)]
+
+
+def test_an_edit_to_a_hidden_balance_stales_an_approved_delete(
+    merged_balances: Database,
+) -> None:
+    day = date(2026, 3, 5)
+    for account in ("far", "kept"):
+        merged_balances.execute(
+            "INSERT INTO app.balance_assertions (account_id, assertion_date, balance) "
+            "VALUES (?, ?, 1)",
+            [account, day],
+        )
+    service = BalanceService(merged_balances)
+    approved = service.get_assertion_snapshot("kept", day)
+    assert approved is not None
+    merged_balances.execute(
+        "UPDATE app.balance_assertions SET balance = 2 WHERE account_id = 'far'"
+    )
+    current = service.get_assertion_snapshot("kept", day)
+    assert current is not None and current != approved
+    assert _balance_assertion_remove_binding(
+        current
+    ) != _balance_assertion_remove_binding(approved)

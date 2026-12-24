@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from typing import cast
@@ -41,8 +41,9 @@ logger = logging.getLogger(__name__)
 class BalanceAssertionSnapshot:
     """Exact assertion state used for pre-mutation verification.
 
-    ``superseded_count`` is how many other balances accounts merged into this
-    one hold for the same date. A delete removes those too.
+    ``stored_account_id`` is the account the row was entered for, which differs
+    from ``account_id`` after a merge. ``superseded`` holds the other stored
+    assertions for the same date, which a delete removes too.
     """
 
     account_id: str
@@ -51,7 +52,8 @@ class BalanceAssertionSnapshot:
     notes: str | None
     created_at: str
     updated_at: str
-    superseded_count: int = 0
+    stored_account_id: str
+    superseded: tuple[BalanceAssertionSnapshot, ...] = ()
 
 
 def balances_display_currency(payload: BalanceObservationListPayload) -> str | None:
@@ -130,7 +132,7 @@ def _assertion_snapshot_from_db(
         notes=row[3],  # type: ignore[arg-type]
         created_at=str(row[4]),
         updated_at=str(row[5]),
-        superseded_count=row[6],  # type: ignore[arg-type]
+        stored_account_id=row[6],  # type: ignore[arg-type]
     )
 
 
@@ -239,19 +241,22 @@ class BalanceService:
         self._db.begin()
         try:
             assertion = self._find_assertion_snapshot(account_id, assertion_date)
-            if assertion is not None and verify is not None:
-                verify(assertion)
-            stored_ids = self._stored_account_ids(account_id, assertion_date)
-            for stored_id in stored_ids:
-                self._assertions_repo.delete(
-                    stored_id, assertion_date, actor=actor, in_outer_txn=True
-                )
+            if assertion is not None:
+                if verify is not None:
+                    verify(assertion)
+                for stored in (assertion, *assertion.superseded):
+                    self._assertions_repo.delete(
+                        stored.stored_account_id,
+                        assertion_date,
+                        actor=actor,
+                        in_outer_txn=True,
+                    )
             self._db.commit()
         except BaseException:
             self._db.rollback()
             raise
 
-        if not stored_ids:
+        if assertion is None:
             logger.info(f"No balance assertion to delete on {assertion_date}")
             return False
         else:
@@ -293,26 +298,6 @@ class BalanceService:
             if self._follows_merges()
             else BALANCE_ASSERTIONS.full_name
         )
-
-    def _stored_account_ids(self, account_id: str, assertion_date: date) -> list[str]:
-        """Accounts whose stored assertion counts for this account and date."""
-        if not self._follows_merges():
-            sql = f"""
-                SELECT account_id FROM {BALANCE_ASSERTIONS.full_name}
-                WHERE account_id = ? AND assertion_date = ?
-            """  # TableRef constant, values parameterized
-        else:
-            sql = f"""
-                SELECT ba.account_id
-                FROM {BALANCE_ASSERTIONS.full_name} AS ba
-                LEFT JOIN {INT_ACCOUNTS_SURVIVORS.full_name} AS s
-                  ON s.absorbed_id = ba.account_id
-                WHERE COALESCE(s.account_id, ba.account_id) = ?
-                  AND ba.assertion_date = ?
-                ORDER BY ba.account_id
-            """  # TableRef constants, values parameterized
-        rows = self._db.execute(sql, [account_id, assertion_date]).fetchall()
-        return [str(row[0]) for row in rows]
 
     def _fetch_assertions(
         self, tail: str, params: list[object]
@@ -389,26 +374,40 @@ class BalanceService:
     def _find_assertion_snapshot(
         self, account_id: str, assertion_date: date
     ) -> BalanceAssertionSnapshot | None:
-        """Return the assertion in effect, including mutable metadata."""
-        source = self._assertions_source()
-        superseded = (
-            "superseded_count"
-            if source == INT_BALANCE_ASSERTIONS_MERGED.full_name
-            else "0"
-        )
+        """Return the assertion in effect and any it is used over."""
+        columns = "assertion_date, balance, notes, created_at, updated_at"
+        follows_merges = self._follows_merges()
         row = self._db.execute(
             f"""
-            SELECT
-                account_id, assertion_date, balance, notes, created_at, updated_at,
-                {superseded}
-            FROM {source}
+            SELECT account_id, {columns},
+                   {"stored_account_id" if follows_merges else "account_id"}
+            FROM {self._assertions_source()}
             WHERE account_id = ? AND assertion_date = ?
-            """,
+            """,  # literal columns, TableRef constant
             [account_id, assertion_date],
         ).fetchone()
         if row is None:
             return None
-        return _assertion_snapshot_from_db(row)
+        snapshot = _assertion_snapshot_from_db(row)
+        if not follows_merges:
+            return snapshot
+        superseded = self._db.execute(
+            f"""
+            SELECT account_id, {columns}, account_id
+            FROM {BALANCE_ASSERTIONS.full_name}
+            WHERE assertion_date = ? AND account_id <> ?
+              AND (account_id = ? OR account_id IN (
+                  SELECT absorbed_id FROM {INT_ACCOUNTS_SURVIVORS.full_name}
+                  WHERE account_id = ?
+              ))
+            ORDER BY account_id
+            """,  # literal columns, TableRef constants
+            [assertion_date, snapshot.stored_account_id, account_id, account_id],
+        ).fetchall()
+        return replace(
+            snapshot,
+            superseded=tuple(_assertion_snapshot_from_db(r) for r in superseded),
+        )
 
     # --- Reads ---
 
