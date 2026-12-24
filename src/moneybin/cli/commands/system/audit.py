@@ -22,7 +22,11 @@ from moneybin.cli.output import (
     render_or_json,
 )
 from moneybin.cli.render import build_rows, build_summary, compose_human_result
-from moneybin.cli.utils import get_terminal_policy, handle_cli_errors
+from moneybin.cli.utils import (
+    get_terminal_policy,
+    handle_cli_errors,
+    parse_cli_timestamp,
+)
 from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.orchestration.account_mutations import undo_operation
@@ -113,6 +117,10 @@ def system_audit_list(
     """List audit events with filters."""
     from moneybin.services.audit_service import AuditService
 
+    if from_ts is not None:
+        from_ts = parse_cli_timestamp(from_ts, "--from").isoformat()
+    if to_ts is not None:
+        to_ts = parse_cli_timestamp(to_ts, "--to").isoformat()
     with handle_cli_errors():
         with get_database(read_only=True) as db:
             events = AuditService(db).list_events(
@@ -341,6 +349,8 @@ def system_audit_history(
     """
     from moneybin.services.undo_service import UndoService
 
+    if since is not None:
+        since = parse_cli_timestamp(since, "--since").isoformat()
     with handle_cli_errors():
         with get_database(read_only=True) as db:
             operations = UndoService(db).history(

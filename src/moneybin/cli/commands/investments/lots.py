@@ -33,6 +33,7 @@ from moneybin.cli.utils import (
     generated_cli_command,
     get_terminal_policy,
     handle_cli_errors,
+    parse_cli_decimal,
 )
 from moneybin.database import get_database
 from moneybin.errors import UserError
@@ -258,7 +259,7 @@ def _parse_lot_selection(entry: str) -> tuple[str, Decimal]:
     lot_id, sep, qty_str = entry.partition(":")
     if not sep or not lot_id:
         raise ValueError(f"--lot must be LOT_ID:QUANTITY, got {entry!r}")
-    return lot_id, Decimal(qty_str)
+    return lot_id, parse_cli_decimal(qty_str, "--lot")
 
 
 @app.command("select")

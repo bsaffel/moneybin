@@ -31,6 +31,7 @@ from moneybin.cli.utils import (
     generated_cli_command,
     get_terminal_policy,
     handle_cli_errors,
+    parse_cli_decimal,
 )
 from moneybin.database import get_database
 from moneybin.errors import UserError
@@ -236,8 +237,12 @@ def rules_create(
     priority: int | None = typer.Option(
         None, "--priority", help="Lower runs first (default: 100)"
     ),
-    min_amount: float | None = typer.Option(None, "--min-amount"),
-    max_amount: float | None = typer.Option(None, "--max-amount"),
+    min_amount: str | None = typer.Option(
+        None, "--min-amount", help="Match only amounts at or above this decimal"
+    ),
+    max_amount: str | None = typer.Option(
+        None, "--max-amount", help="Match only amounts at or below this decimal"
+    ),
     account: str | None = typer.Option(
         None, "--account", help="Restrict to one account: name, handle or id"
     ),
@@ -342,8 +347,16 @@ def rules_create(
                 "subcategory": subcategory,
                 "match_type": (match_type or MatchTypeChoice.CONTAINS).value,
                 "priority": priority if priority is not None else 100,
-                "min_amount": min_amount,
-                "max_amount": max_amount,
+                "min_amount": parse_cli_decimal(
+                    min_amount, "--min-amount", cli_actor="rules_create"
+                )
+                if min_amount is not None
+                else None,
+                "max_amount": parse_cli_decimal(
+                    max_amount, "--max-amount", cli_actor="rules_create"
+                )
+                if max_amount is not None
+                else None,
                 "account": account,
             }
         ]

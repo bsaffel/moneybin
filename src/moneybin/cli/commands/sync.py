@@ -40,6 +40,7 @@ from moneybin.cli.utils import (
     format_cli_attention,
     get_terminal_policy,
     handle_cli_errors,
+    parse_cli_date,
     terminal_safe_text,
     warn_refresh_steps,
     warn_transfers_retired,
@@ -1219,6 +1220,11 @@ def sync_pull(
                 if scheduled:
                     terminal = get_terminal_policy()
                 from moneybin.services.sync_service import validate_pull_selectors
+
+                if history_start:
+                    history_start = parse_cli_date(
+                        history_start, "--history-start"
+                    ).isoformat()
 
                 history = validate_pull_selectors(
                     institution=institution,

@@ -25,6 +25,7 @@ from moneybin.cli.utils import (
     emit_json_failure,
     get_terminal_policy,
     handle_cli_errors,
+    parse_cli_date,
     sqlmesh_command,
 )
 from moneybin.database import sqlmesh_context
@@ -381,6 +382,8 @@ def transform_audit(
     from moneybin.protocol.envelope import build_envelope
     from moneybin.services.transform_service import TransformService
 
+    start = parse_cli_date(start, "--start").isoformat()
+    end = parse_cli_date(end, "--end").isoformat()
     with handle_cli_errors(), get_database(read_only=False) as db:
         result = TransformService(db).audit(start, end)
 
@@ -425,10 +428,15 @@ def transform_restate(
     start: str = typer.Option(
         ..., "--start", help="Start date for restatement (YYYY-MM-DD)"
     ),
-    end: str | None = typer.Option(None, "--end", help="End date (defaults to today)"),
+    end: str | None = typer.Option(
+        None, "--end", help="End date YYYY-MM-DD (defaults to today)"
+    ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
 ) -> None:
     """Force recompute a model for a date range."""
+    start = parse_cli_date(start, "--start").isoformat()
+    if end is not None:
+        end = parse_cli_date(end, "--end").isoformat()
     if not yes and not get_terminal_policy().interactive:
         message = "Restate requires an interactive confirmation or --yes."
         typer.echo(message, err=True)
