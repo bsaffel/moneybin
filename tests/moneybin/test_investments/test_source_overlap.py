@@ -177,7 +177,7 @@ def test_chosen_account_is_not_reported(db: Database) -> None:
 def test_unchosen_settings_row_does_not_hide_the_overlap(db: Database) -> None:
     _overlapping_account(db)
     db.execute(
-        "INSERT INTO app.account_settings (account_id, display_name) "
+        "INSERT INTO app.account_settings (account_id, official_name) "
         "VALUES ('canonical_x', 'Choice Brokerage')"
     )
 

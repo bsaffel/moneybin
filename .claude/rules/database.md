@@ -86,8 +86,7 @@ A column name — especially identifiers — must contain the same logical value
 ## Core Dimensions Are the Single Source of Truth
 
 When app-layer metadata refines or overrides a `core.dim_*` entity (e.g.,
-`app.account_settings.display_name` overriding `dim_accounts.account_id`-derived
-display), join the metadata into the dim model itself — do NOT duplicate the
+`app.account_settings.official_name` overriding the name the source reported), join the metadata into the dim model itself — do NOT duplicate the
 join in every consumer (CLI, MCP, agg models, services).
 
 The dim's job is to present one canonical resolved view per entity. Consumers
