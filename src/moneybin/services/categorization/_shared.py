@@ -20,8 +20,10 @@ from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from moneybin import error_codes
 from moneybin.config import get_settings
 from moneybin.database import Database
+from moneybin.errors import UserError
 from moneybin.limits import (
     ACCOUNT_REFERENCE_MAX_LEN,
     CATEGORY_NAME_MAX_LEN,
@@ -565,6 +567,10 @@ def plaid_confidence_to_numeric(level: str | None) -> float | None:
     return _PLAID_CONFIDENCE.get(level.upper())
 
 
+#: Most close matches a refused category name lists.
+_CLOSE_CATEGORIES_CAP = 5
+
+
 def resolve_category_id(
     db: Database, category: str | None, subcategory: str | None
 ) -> str | None:
@@ -590,3 +596,95 @@ def resolve_category_id(
         [category, subcategory],
     ).fetchone()
     return row[0] if row else None
+
+
+def _close_categories(
+    db: Database, category: str, subcategory: str | None
+) -> list[tuple[str, str | None]]:
+    """Return active categories whose name resembles the one that did not match.
+
+    The narrowest name given is compared with category and subcategory names
+    alike, because a subcategory passed as the category is a common miss.
+    """
+    rows: list[tuple[str, str | None]] = [
+        (str(row[0]), str(row[1]) if row[1] is not None else None)
+        for row in db.execute(
+            f"SELECT category, subcategory FROM {CATEGORIES.full_name} "  # TableRef constant
+            "WHERE is_active ORDER BY category, subcategory NULLS FIRST"
+        ).fetchall()
+    ]
+    top_level = {name for name, child in rows if child is None}
+    by_name: dict[str, list[tuple[str, str | None]]] = {}
+    for name, child in rows:
+        by_name.setdefault((child or name).lower(), []).append((name, child))
+        # A parent with no row of its own is only reachable through a child.
+        if child is not None and name not in top_level:
+            by_name.setdefault(name.lower(), []).append((name, child))
+    matches = did_you_mean(subcategory or category, list(by_name))
+    pairs = [pair for match in matches for pair in by_name[match]]
+    return list(dict.fromkeys(pairs))[:_CLOSE_CATEGORIES_CAP]
+
+
+def require_category_id(
+    db: Database, category: str, subcategory: str | None, *, field: str = "category"
+) -> str:
+    """Resolve a category a person named to its id, or refuse.
+
+    The strict counterpart of :func:`resolve_category_id`, for a write that
+    ranks as the user's own choice: storing a name that matches nothing would
+    leave a category outside the taxonomy that no rule may replace and that
+    never reads as uncategorized.
+
+    Args:
+        db: Open database.
+        category: Category name, matched exactly.
+        subcategory: Subcategory name, or ``None`` for the top-level category.
+        field: Input the name came from, so a batch refusal says which one.
+
+    Raises:
+        UserError(code=error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND): no
+            active category has the name; ``details`` lists close matches.
+        UserError(code=error_codes.MUTATION_AMBIGUOUS): several active
+            categories share the name; ``details`` lists their ids.
+    """
+    rows = db.execute(
+        f"SELECT category_id, is_active FROM {CATEGORIES.full_name} "  # TableRef constant
+        "WHERE category = ? AND subcategory IS NOT DISTINCT FROM ? "
+        "ORDER BY category_id",
+        [category, subcategory],
+    ).fetchall()
+    active = [str(row[0]) for row in rows if row[1]]
+    if len(active) == 1:
+        return active[0]
+    if active:
+        raise UserError(
+            f"{field} matches more than one category: {', '.join(active)}",
+            code=error_codes.MUTATION_AMBIGUOUS,
+            hint="Deactivate the duplicate, then try again.",
+            details={"candidate_ids": active},
+        )
+    # The name rides the hint, which is never logged: it is free text.
+    given = f"{category} / {subcategory}" if subcategory else category
+    if rows:
+        raise UserError(
+            f"{field} names an inactive category",
+            code=error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND,
+            hint=f"You gave {given!r}. Reactivate it or use an active category.",
+            details={"candidate_ids": [str(row[0]) for row in rows]},
+        )
+    close = _close_categories(db, category, subcategory)
+    labels = ", ".join(f"{name} / {sub}" if sub else name for name, sub in close)
+    raise UserError(
+        f"{field} matches no category."
+        + (f" Close matches (category / subcategory): {labels}" if labels else ""),
+        code=error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND,
+        hint=(
+            f"You gave {given!r}. Run 'moneybin categories list' to see every "
+            "category, or 'moneybin categories create' to add one."
+        ),
+        details={
+            "close_matches": [
+                {"category": name, "subcategory": sub} for name, sub in close
+            ]
+        },
+    )

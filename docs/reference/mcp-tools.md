@@ -967,7 +967,7 @@ Access: write, idempotent. Sensitivity: at least `low`.
 
 ### transactions_create
 
-Create manual transactions as a validated batch. Amounts use the accounting convention: negative = expense, positive = income; transfers exempt. Reverse with system_audit_undo(operation_id=...).
+Create manual transactions as a validated batch. Amounts use the accounting convention: negative = expense, positive = income; transfers exempt. A category must already exist in taxonomy. Reverse with system_audit_undo(operation_id=...).
 
 Access: write, not idempotent. Sensitivity: at least `low`.
 

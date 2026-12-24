@@ -64,8 +64,8 @@ Usage: `moneybin transactions create [OPTIONS] {amount} {description}`
 |---|---|---|---|
 | `--account` | text |  | Required. Account name, handle or id |
 | `--date` | text |  | Transaction date YYYY-MM-DD (defaults to today) |
-| `--category` | text |  | Category name |
-| `--subcategory` | text |  | Subcategory |
+| `--category` | text |  | Existing category name (see categories list) |
+| `--subcategory` | text |  | Existing subcategory of --category |
 | `--merchant` | text |  | Merchant name |
 | `--memo` | text |  | Memo text |
 | `--note` | text |  | Free-form note (created as a separate note row) |
@@ -909,8 +909,8 @@ Usage: `moneybin transactions splits add [OPTIONS] {transaction_id} {amount}`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--category` | text |  | Category |
-| `--subcategory` | text |  | Subcategory |
+| `--category` | text |  | Existing category name (see categories list) |
+| `--subcategory` | text |  | Existing subcategory of --category |
 | `--note` | text |  | Optional split note |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 

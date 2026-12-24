@@ -41,8 +41,12 @@ def transactions_create(
     date: str | None = typer.Option(
         None, "--date", help="Transaction date YYYY-MM-DD (defaults to today)"
     ),
-    category: str | None = typer.Option(None, "--category", help="Category name"),
-    subcategory: str | None = typer.Option(None, "--subcategory", help="Subcategory"),
+    category: str | None = typer.Option(
+        None, "--category", help="Existing category name (see categories list)"
+    ),
+    subcategory: str | None = typer.Option(
+        None, "--subcategory", help="Existing subcategory of --category"
+    ),
     merchant: str | None = typer.Option(None, "--merchant", help="Merchant name"),
     memo: str | None = typer.Option(None, "--memo", help="Memo text"),
     note: str | None = typer.Option(

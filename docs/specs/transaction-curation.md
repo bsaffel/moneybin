@@ -88,7 +88,7 @@ An MCP-vocabulary audit pass on the existing surface (Out-of-Scope §Follow-ups)
 5. Manual transactions enter the standard pipeline: transform → match → categorize. They are reversible via the existing `import revert <import_id>` flow.
 6. Manual transactions are excluded from cross-source dedup (Tier 3) candidate selection. They are never proposed as matches against imported rows in either direction. Explicit user merge via `transactions matches confirm` is the only path that pairs them.
 7. Manual transactions are excluded from the auto-rule generator's training set. Auto-rules continue to learn from user category edits made *to imported* rows.
-8. Manual transactions written with `--category` get an `app.transaction_categories` row with `categorized_by='user'` (same priority tier as any user override).
+8. Manual transactions written with `--category` get an `app.transaction_categories` row with `categorized_by='user'` (same priority tier as any user override). The name must match one active category in `core.dim_categories`; an unknown, inactive or ambiguous one is refused before anything is written. Splits follow the same rule.
 
 ### Notes
 

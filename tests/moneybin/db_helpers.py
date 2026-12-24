@@ -756,6 +756,20 @@ def link_dim_accounts(
     )
 
 
+def add_user_categories(db: Database, *names: str | tuple[str, str]) -> None:
+    """Add user categories, each a name or a (category, subcategory) pair.
+
+    A raw insert, so tests that count audit events see only their own.
+    """
+    for name in names:
+        category, subcategory = (name, None) if isinstance(name, str) else name
+        db.execute(
+            "INSERT INTO app.user_categories (category_id, category, subcategory) "
+            "VALUES (?, ?, ?)",
+            [uuid.uuid4().hex[:12], category, subcategory],
+        )
+
+
 def seed_categories_view(db: Database) -> None:
     """Seed seeds.categories with a single default row + refresh dim views.
 

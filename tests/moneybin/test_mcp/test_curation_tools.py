@@ -30,6 +30,7 @@ from moneybin.mcp.tools.curation import (
     transactions_tags_set,
 )
 from moneybin.services.audit_service import AuditService
+from tests.moneybin.db_helpers import add_user_categories
 
 pytestmark = pytest.mark.usefixtures("mcp_db")
 
@@ -238,6 +239,8 @@ class TestSplitsSet:
     @pytest.mark.unit
     async def test_set_splits_replaces_atomically(self, mcp_db: Path) -> None:
         _seed_transaction("TXN_SPLIT_1", amount="-30.00")
+        with get_database(read_only=False) as db:
+            add_user_categories(db, "Food", "Travel")
 
         env = (
             transactions_splits_set(
