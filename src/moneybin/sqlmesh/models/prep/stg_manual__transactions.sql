@@ -30,12 +30,10 @@ MODEL (
    account was already merged away, so its status is not a filter here.
 
    A merge moves the absorbed account's links and cannot move a row that has
-   none, so the entry follows the accepted merge decisions to the account that
-   survives. Undoing the merge takes its decision out of the walk, which puts the
-   entry back. source_account_key stays the stored id, so the transaction_id does
-   not change. int_manual__investment_identity walks the same decisions, but
-   withholds a row it cannot settle; this one keeps the last account reached. */
-WITH RECURSIVE aliases AS (
+   none, so the entry follows the accepted merges in prep.int_accounts__survivors.
+   source_account_key stays the stored id, so the transaction_id does not
+   change. */
+WITH aliases AS (
   SELECT
     account_id,
     source_type,
@@ -49,40 +47,6 @@ WITH RECURSIVE aliases AS (
       PARTITION BY source_type, source_origin, ref_value
       ORDER BY status = 'accepted' DESC, decided_at DESC, link_id
     ) = 1
-), merges AS (
-  SELECT
-    provisional_account_id AS absorbed_id,
-    MIN(candidate_account_id) AS survivor_id
-  FROM app.account_link_decisions
-  WHERE
-    status = 'accepted' AND reversed_at IS NULL
-  GROUP BY
-    provisional_account_id
-  HAVING
-    COUNT(DISTINCT candidate_account_id) = 1
-), walk AS (
-  SELECT
-    absorbed_id,
-    survivor_id,
-    [absorbed_id, survivor_id] AS path
-  FROM merges
-  UNION ALL
-  SELECT
-    w.absorbed_id,
-    m.survivor_id,
-    LIST_APPEND(w.path, m.survivor_id)
-  FROM walk AS w
-  JOIN merges AS m
-    ON m.absorbed_id = w.survivor_id
-  WHERE
-    NOT ARRAY_CONTAINS(w.path, m.survivor_id)
-), survivors AS (
-  SELECT
-    absorbed_id,
-    ARG_MAX(survivor_id, LENGTH(path)) AS account_id
-  FROM walk
-  GROUP BY
-    absorbed_id
 ), cleaned AS (
   SELECT
     account_id,
@@ -140,7 +104,7 @@ LEFT JOIN aliases AS links
   ON links.source_type = t.source_type
   AND links.source_origin = t.source_origin
   AND links.ref_value = t.account_id
-LEFT JOIN survivors
+LEFT JOIN prep.int_accounts__survivors AS survivors
   ON survivors.absorbed_id = COALESCE(links.account_id, t.account_id)
 WHERE
   NOT links.account_id IS NULL

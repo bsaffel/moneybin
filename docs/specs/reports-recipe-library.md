@@ -364,9 +364,9 @@ dynamically classified under the generic tool's `critical` maximum.
 
 **Purpose:** Per-(account, assertion_date) reconciliation deltas: asserted vs computed balance. Feeds `moneybin doctor` (next spec) directly via the `status` column traffic-light.
 
-**Grain:** One row per `(account_id, assertion_date)` from `app.balance_assertions`.
+**Grain:** One row per `(account_id, assertion_date)`: the user-entered balances in `core.fct_balances`.
 
-**Source:** `app.balance_assertions` left-joined with
+**Source:** `core.fct_balances` rows with `source_type = 'assertion'`, left-joined with
 `core.fct_balances_daily` on `(account_id, assertion_date)`. The daily model's
 winning `balance` is not an independent comparison when the user assertion
 wins same-date precedence. The independent transaction-derived position is

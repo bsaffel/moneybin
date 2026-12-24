@@ -370,6 +370,12 @@ are absent from `prep` and `core`.
   accepted merge decisions from the stored id to the surviving account. The raw
   row and its `source_account_key` stay as they are: the `transaction_id` holds,
   and undoing the merge puts the row back.
+- **User-entered balances** (`app.balance_assertions`) store the canonical id too
+  and follow a merge the same way, through `prep.int_accounts__survivors`. When
+  both accounts have a balance for one date, the survivor's own is used, then the
+  nearest merge, then the latest edit. The others stay stored, so undoing the
+  merge restores every one. Deleting a date's balance deletes the ones behind it
+  too, after the confirmation says how many; one undo restores them all.
 - **Plaid investment events** stay in `prep.stg_plaid__investment_revisions` with
   a NULL `account_id`, because matching needs that evidence to retire an event
   whose link was reversed. Such an event is unresolved and never reaches `core`.
