@@ -22,6 +22,7 @@ from types import MappingProxyType
 from typing import Any, Protocol, cast
 
 import duckdb
+import sqlglot
 from pydantic import JsonValue
 
 from moneybin import error_codes
@@ -726,6 +727,18 @@ def redact_catalog_execution(
     )
 
 
+def _as_subquery(sql: str) -> str:
+    """``sql`` without its terminator or anything after it.
+
+    Tokenized because a saved report may end ``; -- note``: a plain strip leaves
+    that semicolon in, and the comment would swallow the closing parenthesis.
+    """
+    tokens = sqlglot.tokenize(sql, read="duckdb")
+    while tokens and tokens[-1].token_type.name == "SEMICOLON":
+        tokens.pop()
+    return sql[: tokens[-1].end + 1] if tokens else sql
+
+
 def execute_catalog_report(
     spec: ReportSpec,
     db: Database,
@@ -786,8 +799,7 @@ def execute_catalog_report(
     total_count = len(records)
     if max_rows is not None and total_count > max_rows:
         counted = db.execute(
-            # The newline keeps a trailing line comment from swallowing the ")".
-            f"SELECT COUNT(*) FROM ({rq.sql.rstrip().rstrip(';')}\n)",  # noqa: S608  # the report query that just ran, with the same bindings
+            f"SELECT COUNT(*) FROM ({_as_subquery(rq.sql)})",  # noqa: S608  # the report query that just ran, with the same bindings
             bindings,
         ).fetchone()
         if counted is not None:

@@ -91,12 +91,24 @@ def test_run_report_truncates(reports_db: Database) -> None:
     assert result.total_count == 2
 
 
-def test_a_capped_report_counts_every_matching_row(db: Database) -> None:
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "",
+        ";",
+        " WHERE ';' = ';'",
+        " -- all",
+        "; -- all",
+        ";; /* all; */",
+        " -- it's; all",
+    ],
+)
+def test_a_capped_report_counts_every_matching_row(db: Database, ending: str) -> None:
     """``total_count`` is the true total, not the one row past the cap."""
 
     def many(db: Database) -> ReportQuery:
-        """Ten rows, ending in a line comment."""
-        return ReportQuery("SELECT i AS txn_count FROM range(10) t(i) -- all", [])
+        """Ten rows, however the statement ends."""
+        return ReportQuery(f"SELECT i AS txn_count FROM range(10) t(i){ending}", [])  # noqa: S608  # building test input string
 
     classes = {"txn_count": DataClass.AGGREGATE}
     spec = build_spec(
