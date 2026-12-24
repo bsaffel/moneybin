@@ -15,11 +15,15 @@ from unittest.mock import MagicMock
 import pytest
 
 from moneybin.database import Database
-from tests.moneybin.db_helpers import create_core_tables_raw, link_dim_accounts
+from tests.moneybin.db_helpers import (
+    add_user_categories,
+    create_core_tables_raw,
+    link_dim_accounts,
+)
 
 
 def make_curation_db(tmp_path: Path) -> Database:
-    """Build a curation Database with core tables, A1 account, and T1 txn."""
+    """Build a curation Database with core tables, A1 account, T1 txn, and Food."""
     mock_store = MagicMock()
     mock_store.get_key.return_value = "test-encryption-key-256bit-placeholder"
     database = Database(
@@ -33,6 +37,7 @@ def make_curation_db(tmp_path: Path) -> Database:
         "INSERT INTO core.dim_accounts (account_id) VALUES (?)", ["A1"]
     )
     link_dim_accounts(database)
+    add_user_categories(database, "Food")
     database.conn.execute(
         """
         INSERT INTO core.fct_transactions (

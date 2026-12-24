@@ -144,7 +144,7 @@ class TestNotesTagsSplitsGoldenPath:
             "splits",
             "add",
             "--category",
-            "Meals",
+            "Food & Drink",
             "--",
             txn_id,
             "-40.00",

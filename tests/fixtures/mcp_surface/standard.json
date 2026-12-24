@@ -1,5 +1,5 @@
 {
-  "sha256": "26d33b3e7956c319bcf1662273f3e34db0f4d44fb960eb227c6a99ae9fa9916c",
+  "sha256": "2118d0738cfed00ee15cf4cf9494705f521a4f31b3042cc591c63b2a02dfb905",
   "tool_count": 50,
   "tools": [
     {
@@ -5769,7 +5769,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Create manual transactions as a validated batch. Amounts use the accounting convention: negative = expense, positive = income; transfers exempt. Reverse with system_audit_undo(operation_id=...).",
+        "description": "Create manual transactions as a validated batch. Amounts use the accounting convention: negative = expense, positive = income; transfers exempt. A category must already exist in taxonomy. Reverse with system_audit_undo(operation_id=...).",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -5789,13 +5789,13 @@
         "name": "transactions_create",
         "title": "Transactions Create"
       },
-      "description_bytes": 194,
+      "description_bytes": 237,
       "input_schema_bytes": 175,
       "name": "transactions_create",
       "other_bytes": 92,
       "output_schema_bytes": 0,
-      "total_bytes": 599
+      "total_bytes": 642
     }
   ],
-  "total_bytes": 71394
+  "total_bytes": 71437
 }
