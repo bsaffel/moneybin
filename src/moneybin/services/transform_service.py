@@ -10,14 +10,20 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Collection
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Protocol, cast
+from types import TracebackType
+from typing import Any, Protocol, cast
 
 import duckdb
 
 from moneybin import sqlmesh_registry
-from moneybin.database import Database, sqlmesh_context
+from moneybin.database import (
+    Database,
+    release_sqlmesh_cursor,
+    sqlmesh_context,
+)
 from moneybin.errors import exception_origin
 from moneybin.metrics.registry import SQLMESH_RUN_DURATION_SECONDS
 from moneybin.migrations import TRANSFORMS_COMPONENT, record_version
@@ -311,6 +317,36 @@ class AuditResult:
     audits: list[dict[str, str | None]]
 
 
+class _SQLMeshSession:
+    """One SQLMesh project load, opened on first use and shared by later steps.
+
+    Leaving the ``with`` block closes it; closing twice is harmless.
+    """
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+        self._stack = ExitStack()
+        self._context: Any = None
+
+    def context(self) -> Any:
+        """The open SQLMesh ``Context``, loading the project if nothing has yet."""
+        if self._context is None:
+            self._context = self._stack.enter_context(sqlmesh_context(self._db))
+        return self._context
+
+    def __enter__(self) -> _SQLMeshSession:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self._context = None
+        self._stack.__exit__(exc_type, exc, traceback)
+
+
 class TransformService:
     """SQLMesh interaction layer.
 
@@ -324,11 +360,19 @@ class TransformService:
         """Bind to an open Database connection."""
         self._db = db
 
-    def bootstrap_investment_inputs(self) -> None:
+    def bootstrap_investment_inputs(
+        self, session: _SQLMeshSession | None = None
+    ) -> None:
         """Build fresh comparison/opening inputs and their ancestors.
 
         After an upgrade that changed one of them, everything is built once.
+        A caller's ``session`` stays open for its next step.
         """
+        if session is None:
+            with _SQLMeshSession(self._db) as own_session:
+                self.bootstrap_investment_inputs(own_session)
+            return
+
         from sqlglot import exp
 
         from moneybin import error_codes
@@ -343,58 +387,63 @@ class TransformService:
             "prep.stg_plaid__opening_lots",
         }
         MatchingService(self._db).seed_priority()
-        with sqlmesh_context(self._db) as ctx:
-            by_relation = {
-                f"{table.db}.{table.name}": name
-                for name in ctx.models
-                for table in [exp.to_table(name)]
-            }
-            if roots - by_relation.keys():
-                raise UserError(
-                    "Required investment comparison models are missing from configuration.",
-                    code=error_codes.MUTATION_CONSTRAINT_VIOLATION,
-                )
-            selected: set[str] = set()
-            for relation in roots:
-                name = by_relation[relation]
-                selected.add(name)
-                selected.update(ctx.dag.upstream(name))
-            selected.intersection_update(ctx.models)
-            golden = by_relation.get("core.fct_investment_transactions")
-            if golden is not None and selected & {golden, *ctx.dag.downstream(golden)}:
-                raise UserError(
-                    "Comparison bootstrap depends on Golden investment models.",
-                    code=error_codes.MUTATION_CONSTRAINT_VIOLATION,
-                )
-            full_models = [name for name in selected if ctx.models[name].kind.is_full]
-            plan = ctx.plan(select_models=selected, no_prompts=True)
-            # A changed input also gives its unselected descendants new versions.
-            # SQLMesh points their views at tables this selection never builds,
-            # and the environment stays unfinalized, so every retry fails too.
-            changes = plan.context_diff
-            if changes.is_unfinalized_environment or any(
-                current.is_model and name not in selected
-                for name, (current, _) in changes.modified_snapshots.items()
-            ):
-                plan = ctx.plan(no_prompts=True)
-            backfilled = _plan_backfills_full_models(
-                cast(_InitialPlan, plan), full_models
+        ctx = session.context()
+        by_relation = {
+            f"{table.db}.{table.name}": name
+            for name in ctx.models
+            for table in [exp.to_table(name)]
+        }
+        if roots - by_relation.keys():
+            raise UserError(
+                "Required investment comparison models are missing from configuration.",
+                code=error_codes.MUTATION_CONSTRAINT_VIOLATION,
             )
-            ctx.apply(plan)
-            status = ctx.run(select_models=selected, ignore_cron=True)
-            if status.is_failure:
-                raise RuntimeError("Investment input bootstrap run failed")
-            if full_models and not backfilled:
-                ctx.plan(
-                    select_models=selected,
-                    restate_models=full_models,
-                    start=_RESTATE_START,
-                    no_prompts=True,
-                    auto_apply=True,
-                )
+        selected: set[str] = set()
+        for relation in roots:
+            name = by_relation[relation]
+            selected.add(name)
+            selected.update(ctx.dag.upstream(name))
+        selected.intersection_update(ctx.models)
+        golden = by_relation.get("core.fct_investment_transactions")
+        if golden is not None and selected & {golden, *ctx.dag.downstream(golden)}:
+            raise UserError(
+                "Comparison bootstrap depends on Golden investment models.",
+                code=error_codes.MUTATION_CONSTRAINT_VIOLATION,
+            )
+        full_models = [name for name in selected if ctx.models[name].kind.is_full]
+        plan = ctx.plan(select_models=selected, no_prompts=True)
+        # A changed input also gives its unselected descendants new versions.
+        # SQLMesh points their views at tables this selection never builds,
+        # and the environment stays unfinalized, so every retry fails too.
+        changes = plan.context_diff
+        if changes.is_unfinalized_environment or any(
+            current.is_model and name not in selected
+            for name, (current, _) in changes.modified_snapshots.items()
+        ):
+            plan = ctx.plan(no_prompts=True)
+        backfilled = _plan_backfills_full_models(cast(_InitialPlan, plan), full_models)
+        ctx.apply(plan)
+        status = ctx.run(select_models=selected, ignore_cron=True)
+        if status.is_failure:
+            raise RuntimeError("Investment input bootstrap run failed")
+        if full_models and not backfilled:
+            ctx.plan(
+                select_models=selected,
+                restate_models=full_models,
+                start=_RESTATE_START,
+                no_prompts=True,
+                auto_apply=True,
+            )
+        # MoneyBin writes next, and an unread SQLMesh result would hold its
+        # transaction open across those writes. SQLMesh reopens on demand.
+        release_sqlmesh_cursor(ctx.engine_adapter)
 
     def prepare_investments(
-        self, *, actor: str = "system", reconcile_membership: bool = False
+        self,
+        *,
+        actor: str = "system",
+        reconcile_membership: bool = False,
+        session: _SQLMeshSession | None = None,
     ) -> StageOutcome:
         """Bootstrap comparison inputs and plan before any membership reconciliation."""
         from moneybin.errors import classify_user_error
@@ -406,7 +455,7 @@ class TransformService:
         )
 
         try:
-            self.bootstrap_investment_inputs()
+            self.bootstrap_investment_inputs(session)
             result = InvestmentMatchingService(self._db).run(actor=actor)
             if reconcile_membership:
                 InvestmentMembershipService(self._db).reconcile(actor=actor)
@@ -437,17 +486,19 @@ class TransformService:
 
     def apply(self, *, actor: str = "system") -> ApplyResult:
         """Reconcile exact investment membership before rebuilding Golden models."""
-        investment_match = self.prepare_investments(
-            actor=actor, reconcile_membership=True
-        )
-        if investment_match.error is not None:
-            return ApplyResult(
-                applied=False,
-                duration_seconds=0.0,
-                error=investment_match.error,
-                investment_match=investment_match,
+        # Loading the project costs seconds, so both steps share one load.
+        with _SQLMeshSession(self._db) as session:
+            investment_match = self.prepare_investments(
+                actor=actor, reconcile_membership=True, session=session
             )
-        result = self._apply_sqlmesh()
+            if investment_match.error is not None:
+                return ApplyResult(
+                    applied=False,
+                    duration_seconds=0.0,
+                    error=investment_match.error,
+                    investment_match=investment_match,
+                )
+            result = self._apply_sqlmesh(session)
         if result.applied:
             self._name_accounts(actor)
         return ApplyResult(
@@ -469,8 +520,8 @@ class TransformService:
                 f"{exception_origin(e.__cause__ or e)}"
             )
 
-    def _apply_sqlmesh(self) -> ApplyResult:
-        """Apply pending SQLMesh changes.
+    def _apply_sqlmesh(self, session: _SQLMeshSession | None = None) -> ApplyResult:
+        """Apply pending SQLMesh changes, then close ``session`` if one was given.
 
         Seeds ``app.seed_source_priority`` before running so
         ``int_transactions__merged`` can resolve per-field winners. Without
@@ -497,7 +548,8 @@ class TransformService:
                 # stale catalog) returns the structured ApplyResult envelope
                 # instead of propagating raw to MCP/CLI callers.
                 MatchingService(self._db).seed_priority()
-                with sqlmesh_context(self._db) as ctx:
+                with session or _SQLMeshSession(self._db) as open_session:
+                    ctx = open_session.context()
                     # raw.* tables are loaded by Python OUTSIDE SQLMesh, so SQLMesh
                     # gets no signal that data changed. Three steps cover every
                     # model kind after an import/pull:

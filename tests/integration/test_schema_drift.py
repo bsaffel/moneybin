@@ -14,6 +14,7 @@ divergence.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -86,10 +87,10 @@ def test_rebuild_that_cannot_resolve_drift_raises(
         assert actor == "system:model_rebuild"
         return original_apply(self, actor=actor)
 
-    def _counting_sqlmesh(self: TransformService) -> ApplyResult:
+    def _counting_sqlmesh(self: TransformService, session: Any = None) -> ApplyResult:
         nonlocal sqlmesh_calls
         sqlmesh_calls += 1
-        return original_sqlmesh(self)
+        return original_sqlmesh(self, session)
 
     monkeypatch.setattr(TransformService, "apply", _counting_apply)
     monkeypatch.setattr(TransformService, "_apply_sqlmesh", _counting_sqlmesh)

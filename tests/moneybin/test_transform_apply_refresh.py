@@ -20,11 +20,17 @@ from typing import Any
 
 import pytest
 from sqlmesh import Context
+from sqlmesh.core.config.connection import BaseDuckDBConnectionConfig
 
 from moneybin.database import Database, sqlmesh_context
+from moneybin.orchestration.refresh import refresh
+from moneybin.services.investment_matching_service import InvestmentMatchingService
 from moneybin.services.transform_service import TransformService
 
 pytestmark = pytest.mark.integration
+
+# Every refresh step that needs no network or connected sheet.
+_LOCAL_STEPS = ["match", "transform", "categorize", "identity"]
 
 
 @pytest.mark.slow
@@ -252,6 +258,74 @@ def test_apply_reflects_second_data_load(db: Database) -> None:
         "second apply() did not surface the newly-pulled institution; "
         f"core.dim_accounts shows {institutions_after_second}"
     )
+
+
+@pytest.fixture
+def project_loads(monkeypatch: pytest.MonkeyPatch) -> list[None]:
+    """One entry per SQLMesh project load, recorded where the seconds are spent."""
+    loads: list[None] = []
+    original_load = Context.load
+
+    def record_load(self: Context, *args: Any, **kwargs: Any) -> Any:
+        loads.append(None)
+        return original_load(self, *args, **kwargs)
+
+    monkeypatch.setattr(Context, "load", record_load)
+    return loads
+
+
+@pytest.mark.slow
+def test_refresh_loads_the_sqlmesh_project_once(
+    db: Database, project_loads: list[None]
+) -> None:
+    """Investment preparation and the rebuild share one project load."""
+    _insert_plaid_account(
+        db,
+        native_key="a-native-checking",
+        canonical_id="canonA00000001",
+        institution_name="Bank A",
+        account_type="depository",
+        mask="0000",
+        source_origin="item_a",
+        extracted_at="2026-06-01 12:00:00",
+    )
+    assert refresh(db, steps=_LOCAL_STEPS).applied
+    project_loads.clear()
+
+    assert refresh(db, steps=_LOCAL_STEPS).applied
+
+    assert len(project_loads) == 1
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("failing_step", ["matching", "rebuild"])
+def test_failed_step_closes_the_shared_context_and_leaves_the_database_usable(
+    db: Database, monkeypatch: pytest.MonkeyPatch, failing_step: str
+) -> None:
+    """A failure on either side of the shared load must not strand its cursor."""
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("injected")
+
+    with monkeypatch.context() as broken:
+        if failing_step == "matching":
+            broken.setattr(InvestmentMatchingService, "run", fail)
+        else:
+            # Bootstrap runs a selection; only the rebuild runs everything.
+            original_run = Context.run
+
+            def fail_rebuild(self: Context, *args: Any, **kwargs: Any) -> Any:
+                if "select_models" not in kwargs:
+                    fail()
+                return original_run(self, *args, **kwargs)
+
+            broken.setattr(Context, "run", fail_rebuild)
+        assert not TransformService(db).apply().applied
+
+    assert BaseDuckDBConnectionConfig._data_file_to_adapter == {}  # pyright: ignore[reportPrivateUsage]  # where the context registers its adapter
+    db.execute("CREATE TABLE app.after_failure (id INTEGER)")
+    db.checkpoint("post_transform")
+    assert TransformService(db).apply().applied
 
 
 def _write_demotion_models(root: Path, *, include_view: bool) -> None:
