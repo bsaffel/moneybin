@@ -1,0 +1,1 @@
+Demo and synthetic profiles now show each credit card's closing balance on days with several transactions. Before, some of those days showed an earlier balance from the same day, which could shift net worth between month ends.
