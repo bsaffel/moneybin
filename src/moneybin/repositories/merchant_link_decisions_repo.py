@@ -45,6 +45,7 @@ class MerchantLinkDecisionsRepo(LinkDecisionsRepoBase):
     repository: ClassVar[str] = "merchant_link_decisions"
     table_ref: ClassVar[TableRef] = MERCHANT_LINK_DECISIONS
     pk_columns: ClassVar[tuple[str, ...]] = ("decision_id",)
+    watermark_columns: ClassVar[tuple[str, ...]] = ("decided_at", "reversed_at")
     columns: ClassVar[tuple[str, ...]] = _MERCHANT_LINK_DECISIONS_COLUMNS
     json_columns: ClassVar[frozenset[str]] = frozenset({"match_signals"})
     action_prefix: ClassVar[str] = "merchant_link_decision"

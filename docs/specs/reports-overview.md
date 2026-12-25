@@ -175,7 +175,7 @@ DuckDB computed, so there is nothing to lower.
 
 **D6 — Materialization mechanically carries the classes forward.** The tool that
 materializes a dynamic report can trace that report's column classes, so
-it writes the `classes=` map itself. **You cannot materialize without declaring,
+it writes each column's class itself. **You cannot materialize without declaring,
 because the thing that materializes derives the declaration.** This is the
 structural fix for the [#330 failure mode](#origin) — the authoring rule stops
 being documentation a contributor might skip and becomes a step they cannot.

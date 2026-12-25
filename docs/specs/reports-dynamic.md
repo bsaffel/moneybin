@@ -134,8 +134,8 @@ Under [Invariant 10](app-integrity-invariant.md), all mutation routes through
 `UserReportsRepo(BaseRepo)` in `src/moneybin/repositories/` — `create`, `set`,
 `delete`, each capturing the **full** pre-mutation row in `before_value` per
 Req 4, each returning an `AuditEvent`. Services compose the repo; no service
-issues raw DML against this table. `doctor_service` `_run_app_integrity` gains
-one `_run_app_audit_coverage(USER_REPORTS, "report_id")` call.
+issues raw DML against this table. The doctor's audit-coverage check covers it
+because the repository class exists.
 
 `name` is the handle every operation in R5 takes; the service layer resolves it
 to `report_id` before touching the repo, per identifiers.md Guard 2. `report_id`
@@ -190,11 +190,11 @@ letter-led property directly rather than sampling a few generated ids.
 
 #### The required no-default fields, and how the constructor produces each
 
-`ReportSpec` has four required fields with no default that the second
-constructor must produce: `runner`, `classes`, `columns`, and `semantics`
-(`_framework/contract.py`). `classes` and `columns` are empty for a saved report:
-nothing masks by them, and the columns to list are read from the live schema when
-a listing or an explanation asks for them.
+`ReportSpec` has three required fields with no default that the second
+constructor must produce: `runner`, `columns`, and `semantics`
+(`_framework/contract.py`). `columns` is empty for a saved report: nothing masks
+by it, and the columns to list are read from the live schema when a listing or an
+explanation asks for them.
 
 `runner` is the executable mechanism, and it is a synthesized closure, not a
 stored artifact. `Runner = Callable[..., ReportQuery]`, and `run_report` calls

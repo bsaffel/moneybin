@@ -37,6 +37,7 @@ class LinksRepoBase(BaseRepo):
 
     abstract: ClassVar[bool] = True
     pk_columns: ClassVar[tuple[str, ...]] = ("link_id",)
+    watermark_columns: ClassVar[tuple[str, ...]] = ("decided_at", "reversed_at")
     columns: ClassVar[tuple[str, ...]]
     action_prefix: ClassVar[str]
 

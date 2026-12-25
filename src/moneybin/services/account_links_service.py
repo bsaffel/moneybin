@@ -3,7 +3,7 @@
 Mirrors :mod:`moneybin.services.matching_service`: a thin service that composes
 two Invariant-10 repos (``AccountLinksRepo`` and ``AccountLinkDecisionsRepo``)
 and coordinates multi-write atomic operations using the same
-``db.begin() / db.commit() / db.rollback()`` pattern.
+``Database.transaction()`` pattern.
 
 ``actor`` is the audit surface (``cli``/``mcp``); ``decided_by`` is the domain
 column (``user``/``system``/``auto``). The caller supplies both.
@@ -201,8 +201,8 @@ class AccountLinksService:
 
     Composes ``AccountLinkDecisionsRepo`` and ``AccountLinksRepo`` for all
     mutations (Invariant 10). Multi-step atomic operations use
-    ``db.begin()`` / ``db.commit()`` / ``db.rollback()`` with each repo method
-    called via ``in_outer_txn=True`` — the same pattern as
+    ``Database.transaction()`` with each repo method called via
+    ``in_outer_txn=True`` — the same pattern as
     :class:`~moneybin.services.matching_service.MatchingService.set_status`.
     """
 
@@ -666,8 +666,7 @@ class AccountLinksService:
         # Track unordered pairs written this run to avoid A→B + B→A double-writes.
         seen_pairs: set[frozenset[str]] = set()
 
-        self._db.begin()
-        try:
+        with self._db.transaction():
             for account_id in account_ids:
                 if account_id not in mergeable:
                     continue
@@ -715,10 +714,6 @@ class AccountLinksService:
                         in_outer_txn=True,
                     )
                     new_count += 1
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
 
         self._decisions.refresh_pending_gauge()
         logger.info(f"Account-link backfill wrote {new_count} new pending decisions")
@@ -876,7 +871,7 @@ class AccountLinksService:
           Rejects every pending, non-reversed decision for the provisional
           account. No repoint — the provisional stays its own canonical account.
 
-        All writes run inside one ``db.begin()`` / ``db.commit()`` transaction
+        All writes run inside one ``Database.transaction()``
         (matching :meth:`MatchingService.set_status`). Each repo method is
         called with ``in_outer_txn=True`` so it joins the enclosing transaction
         instead of opening a nested one.
@@ -890,9 +885,7 @@ class AccountLinksService:
           uses (MUTATION_CONSTRAINT_VIOLATION). It can still be rejected.
         """
         collapsed = 0
-        if not in_outer_txn:
-            self._db.begin()
-        try:
+        with self._db.transaction(join=in_outer_txn):
             from moneybin.investments.dependency_publication import (
                 dependency_publication,
                 record_equivalence,
@@ -1115,12 +1108,6 @@ class AccountLinksService:
                             in_outer_txn=True,
                         )
 
-            if not in_outer_txn:
-                self._db.commit()
-        except BaseException:
-            if not in_outer_txn:
-                self._db.rollback()
-            raise
         # Only a merge that survived every write owes the disclosure. DuckDB
         # rolls a failed one back; a counter already folded into the instance
         # would not roll back with it, and the next merge here would report a

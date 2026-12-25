@@ -47,6 +47,7 @@ class SecurityLinkDecisionsRepo(LinkDecisionsRepoBase):
     repository: ClassVar[str] = "security_link_decisions"
     table_ref: ClassVar[TableRef] = SECURITY_LINK_DECISIONS
     pk_columns: ClassVar[tuple[str, ...]] = ("decision_id",)
+    watermark_columns: ClassVar[tuple[str, ...]] = ("decided_at", "reversed_at")
     columns: ClassVar[tuple[str, ...]] = _SECURITY_LINK_DECISIONS_COLUMNS
     json_columns: ClassVar[frozenset[str]] = frozenset({"match_signals"})
     action_prefix: ClassVar[str] = "security_link_decision"

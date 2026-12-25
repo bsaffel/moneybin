@@ -42,32 +42,13 @@ _COLUMNS = (
     report_id=_REPORT_ID,
     name="net_worth_accounts",
     view=REPORTS_NET_WORTH_ACCOUNTS,
-    classes={
-        "account_id": DataClass.RECORD_ID,
-        # dim_accounts.account_name (user-authored) → USER_NOTE; not the bank's
-        # official_name (INSTITUTION) nor gsheet_connections.account_name.
-        "account_name": DataClass.USER_NOTE,
-        "currency_code": DataClass.CURRENCY,
-        "home_currency_code": DataClass.CURRENCY,
-        # Matches dim_accounts.account_type's own CLASSIFICATION entry
-        # (taxonomy.py) — a closed depository/credit/loan/investment/other
-        # vocabulary, not a user-authored CATEGORY.
-        "account_type": DataClass.TXN_TYPE,
-        "is_observed": DataClass.TXN_TYPE,
-        "observation_source": DataClass.TXN_TYPE,
-        "rate_source": DataClass.TXN_TYPE,
-        "balance_date": DataClass.TXN_DATE,
-        "rate_published_date": DataClass.TXN_DATE,
-        "days_since_observed": DataClass.AGGREGATE,
-        "reconciliation_delta": DataClass.BALANCE,
-        "account_balance": DataClass.BALANCE,
-        "account_balance_home": DataClass.BALANCE,
-    },
     parameter_classes={"from_date": DataClass.TXN_DATE, "to_date": DataClass.TXN_DATE},
     columns=(
         OutputColumn(
             "account_id", "Owning account identifier; grain key.", DataClass.RECORD_ID
         ),
+        # dim_accounts.account_name (user-authored) → USER_NOTE; not the bank's
+        # official_name (INSTITUTION) nor gsheet_connections.account_name.
         OutputColumn("account_name", "Account display name.", DataClass.USER_NOTE),
         OutputColumn(
             "currency_code",
@@ -82,6 +63,8 @@ _COLUMNS = (
         OutputColumn(
             "account_type",
             "Canonical classification: depository, credit, loan, investment, other.",
+            # Matches dim_accounts.account_type's own CLASSIFICATION entry
+            # (taxonomy.py) — a closed vocabulary, not a user-authored CATEGORY.
             DataClass.TXN_TYPE,
         ),
         OutputColumn(

@@ -264,16 +264,8 @@ class AccountResolver:
         composes succeed today, proving no enclosing transaction), so the
         composed writes pass in_outer_txn=True to join this one.
         """
-        if in_outer_txn:
+        with self._db.transaction(join=in_outer_txn):
             return self._run_ladder(src)
-        self._db.begin()
-        try:
-            result = self._run_ladder(src)
-        except BaseException:
-            self._db.rollback()
-            raise
-        self._db.commit()
-        return result
 
     def _name_new_account(self, src: SourceAccount, account_id: str) -> str:
         """Store the account's first name, in the transaction that mints it."""

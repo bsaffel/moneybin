@@ -13,10 +13,11 @@ from pytest_mock import MockerFixture
 from moneybin.database import Database
 from moneybin.services.account_service import AccountService
 from moneybin.services.audit_service import AuditService
-from moneybin.services.doctor_service import DoctorService, InvariantResult
+from moneybin.services.doctor_service import InvariantResult
 from moneybin.services.mutation_context import operation
 from moneybin.services.undo_service import UndoService
 from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.doctor_helpers import run_row_check
 
 _NAME = "account_archive_intent_ambiguous"
 _TARGET = ("app", "account_settings")
@@ -81,7 +82,7 @@ def _cascade_archive(db: Database, account_id: str) -> None:
 
 
 def _result(db: Database) -> InvariantResult:
-    return DoctorService(db)._run_account_archive_intent_ambiguous()  # pyright: ignore[reportPrivateUsage]
+    return run_row_check(db, "account_archive_intent_ambiguous")
 
 
 @pytest.mark.unit
