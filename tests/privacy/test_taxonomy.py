@@ -1,7 +1,5 @@
 """Tests for the DataClass taxonomy and tier mapping."""
 
-import pytest
-
 from moneybin.privacy.taxonomy import DataClass, Tier
 
 
@@ -30,7 +28,6 @@ def test_composite_identifier_is_critical() -> None:
 
 def test_internal_is_low() -> None:
     assert DataClass.INTERNAL.tier is Tier.LOW
-
 
 
 def test_dataclass_values_are_lowercase_snake() -> None:
