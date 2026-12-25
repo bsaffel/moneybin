@@ -176,8 +176,7 @@ class InvestmentMatchingService:
         """Plan against one transaction snapshot and commit only pending/stale rows."""
         started = perf_counter()
         dispositions: list[tuple[str, str]] = []
-        self._db.begin()
-        try:
+        with self._db.transaction():
             from moneybin.services.investment_membership_service import (
                 InvestmentMembershipService,
             )
@@ -263,10 +262,6 @@ class InvestmentMatchingService:
                 sum(p.is_competing for p in proposals),
                 unchanged,
             )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         try:
             for band, outcome in dispositions:
                 INVESTMENT_MATCH_PROPOSALS_TOTAL.labels(
@@ -607,8 +602,7 @@ class InvestmentMatchingService:
     ) -> None:
         """Commit a whole-Proposal rejection and affected stale rows atomically."""
         started = perf_counter()
-        self._db.begin()
-        try:
+        with self._db.transaction():
             proposal = self.prepare_decision(
                 decision_id, decision=decision, field_choices=field_choices
             )
@@ -628,10 +622,6 @@ class InvestmentMatchingService:
                 prepared=proposal,
             )
             self.invalidate_pending(actor=actor, parent_audit_id=event.audit_id)
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         outcomes: list[tuple[Literal["accepted", "rejected", "reversed"], bool]] = [
             (
                 "accepted" if decision == "accept" else "rejected",

@@ -58,8 +58,7 @@ def name_unnamed_accounts(db: Database, *, actor: str) -> int:
 def _assign_names(db: Database, rows: list[tuple[Any, ...]], *, actor: str) -> None:
     names = AccountNamesRepo(db)
     reviews = AccountNameReviewsRepo(db)
-    db.begin()
-    try:
+    with db.transaction():
         for account_id, label, institution, category in rows:
             _, ask = names.assign_first(
                 str(account_id),
@@ -73,8 +72,4 @@ def _assign_names(db: Database, rows: list[tuple[Any, ...]], *, actor: str) -> N
             )
             if ask:
                 reviews.open(str(account_id), actor=actor, in_outer_txn=True)
-        db.commit()
-    except BaseException:
-        db.rollback()
-        raise
     reviews.refresh_pending_gauge()

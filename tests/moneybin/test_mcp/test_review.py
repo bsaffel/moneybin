@@ -87,6 +87,7 @@ from moneybin.services.undo_service import UndoService
 from tests.moneybin.db_helpers import (
     CORE_FCT_INVESTMENT_LOTS_DDL,
     CORE_FCT_INVESTMENT_TRANSACTIONS_DDL,
+    mock_database,
     name_account,
     simulate_pre_refresh_fct_transactions,
 )
@@ -3225,7 +3226,7 @@ def test_identity_batch_rolls_back_before_outcome_metrics_on_late_failure() -> N
         ),
     ]
     plan = _identity_plan(decisions)
-    db = MagicMock()
+    db = mock_database()
     service = ReviewDecisionsService(db, actor="mcp")
 
     with (
@@ -3274,7 +3275,7 @@ def test_identity_batch_reruns_the_matcher_after_an_accepted_merge() -> None:
         ),
     ]
     plan = _identity_plan(decisions)
-    db = MagicMock()
+    db = mock_database()
     service = ReviewDecisionsService(db, actor="mcp")
 
     with (
@@ -3552,7 +3553,7 @@ def test_identity_batch_emits_each_domain_metric_only_after_commit() -> None:
         ),
     ]
     plan = _identity_plan(decisions)
-    db = MagicMock()
+    db = mock_database()
     service = ReviewDecisionsService(db, actor="mcp")
 
     with (
