@@ -45,6 +45,7 @@ from moneybin.privacy.sql_lineage import (
     is_pdf_seed_table,
     parse_cached,
     reads_pdf_seeds,
+    resolve_output_classes,
     tables_in_scope,
     tables_outside_schemas,
 )
@@ -525,6 +526,25 @@ def query_read_tier(db: Database, sql: str) -> Tier:
     # sqlglot asserts, rather than raises, on shapes qualify() cannot scope.
     except (SqlParseError, SqlSchemaError, AssertionError):
         return Tier.CRITICAL
+
+
+def display_classes(
+    db: Database, query: str, result: SqlQueryResult
+) -> dict[str, DataClass]:
+    """The class of each result column, for choosing how a terminal prints it.
+
+    Never for masking: the views already did that, and lineage can miss a column.
+    """
+    if result.is_metadata:
+        return {}
+    snapshot = get_current_schema_snapshot(db)
+    classes = resolve_output_classes(
+        expand_star(parse_cached(query), snapshot), snapshot, query
+    )
+    if len(classes) == len(result.columns):
+        # DuckDB and sqlglot name an unaliased expression differently.
+        return dict(zip(result.columns, classes.values(), strict=True))
+    return {name: classes[name] for name in result.columns if name in classes}
 
 
 def _columns_read(

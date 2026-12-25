@@ -82,6 +82,7 @@ def sql_query_command(
     from moneybin.privacy.sql_query import (
         STAND_IN_NOTE,
         allow_pdf_rows,
+        display_classes,
         execute_sql_query,
     )
 
@@ -92,6 +93,11 @@ def sql_query_command(
         with get_database(read_only=True) as db:
             result = execute_sql_query(
                 db, query, max_rows=get_max_rows(), pdf_row_gate=allow_pdf_rows
+            )
+            classes = (
+                {}
+                if output == OutputFormat.JSON
+                else display_classes(db, query, result)
             )
         hint = (
             f"{STAND_IN_NOTE} To find an account by its number, run "
@@ -119,7 +125,7 @@ def sql_query_command(
             typer.echo(f"💡 {hint}", err=True)
         if not result.columns:
             return
-        inferred = infer_columns(result.columns, result.records, result.output_classes)
+        inferred = infer_columns(result.columns, result.records, classes)
         human = build_rows(
             result.columns,
             [

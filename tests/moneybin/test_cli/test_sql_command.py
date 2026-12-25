@@ -290,3 +290,21 @@ def test_import_preview_snapshot_masked(seeded_db: Database, output: str) -> Non
     assert result.exit_code == 0, result.output
     assert "*****" in result.output
     assert "000123456789" not in result.output
+
+
+@pytest.mark.usefixtures("_patched")
+def test_query_text_formats_a_money_column_it_did_not_mask(
+    seeded_db: Database,
+) -> None:
+    """The classes that pick a column's format come from the query, not the mask."""
+    seeded_db.execute(
+        "INSERT INTO core.fct_transactions (transaction_id, account_id, "
+        "transaction_date, amount, source_type) "
+        "VALUES ('txn_1', 'acct_1', DATE '2026-01-02', -1234.50, 'csv')"
+    )
+    result = runner.invoke(
+        app, ["query", "SELECT SUM(amount) FROM core.fct_transactions"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "1,234.50" in result.output
+    assert "currency not selected" in result.output

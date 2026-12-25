@@ -1856,8 +1856,7 @@ def test_mixed_schema_columns_report_every_class_read(
     "sql",
     [
         "SELECT x FROM (SELECT account_id AS x FROM raw.ofx_accounts)",
-        "WITH c AS (SELECT account_id AS x FROM raw.ofx_accounts) "
-        "SELECT x FROM c",
+        "WITH c AS (SELECT account_id AS x FROM raw.ofx_accounts) SELECT x FROM c",
         "SELECT account_id AS x FROM raw.ofx_accounts "
         "UNION ALL SELECT description FROM prep.int_transactions__merged",
     ],

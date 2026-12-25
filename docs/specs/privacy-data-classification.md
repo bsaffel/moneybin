@@ -448,7 +448,8 @@ an `INTERNAL` (as stored) fallback.
 `src/moneybin/privacy/sql_lineage.py` resolves each output column of a query to a
 `DataClass`. It classifies the columns of saved reports and backs the CI check of
 built-in reports' declared classes. `sql_query` used it to mask answers until
-MB-392 and now takes only its schema snapshot and the set of columns read. In this
+MB-392 and now takes only its schema snapshot and the set of columns read;
+`moneybin sql query` also asks it which result columns are money, to format them. In this
 section, "masks" and "returns" describe a saved report's columns.
 
 ### Approach
