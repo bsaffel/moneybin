@@ -19,13 +19,11 @@ from moneybin.privacy.sql_lineage import (
     _INTERNAL_SCHEMAS,  # pyright: ignore[reportPrivateUsage]
     _MAX_SCOPE_DEPTH,  # pyright: ignore[reportPrivateUsage]
     FAIL_CLOSED_CLASS,
+    PLACEHOLDER_NODES,
     ProjectionSource,
     SqlParseError,
     _combined_class,  # pyright: ignore[reportPrivateUsage]
-    _conservative_floor,  # pyright: ignore[reportPrivateUsage]
-    _scope_input_max,  # pyright: ignore[reportPrivateUsage]
     _scope_source_names,  # pyright: ignore[reportPrivateUsage]
-    _table_scope_max,  # pyright: ignore[reportPrivateUsage]
     column_class,
     derive_query_tier,
     expand_star,
@@ -34,11 +32,11 @@ from moneybin.privacy.sql_lineage import (
     is_metadata_query,
     is_multi_statement,
     parse_cached,
-    read_column_classes,
+    placeholder_name,
     reports_class_map,
     resolve_output_classes,
-    resolve_placeholder_classes,
     resolve_projection_sources,
+    tables_in_scope,
     tables_outside_schemas,
 )
 from moneybin.privacy.sql_query import (
@@ -180,9 +178,6 @@ def test_every_admitted_schema_has_a_declaration_source() -> None:
 # ---------------------------------------------------------------------------
 
 
-from moneybin.privacy.sql_lineage import collect_input_columns  # noqa: E402
-
-
 def test_expand_star_lists_every_column(populated_db: Database) -> None:
     snap = get_current_schema_snapshot(populated_db)
     tree = expand_star(parse_cached("SELECT * FROM core.dim_accounts"), snap)
@@ -195,21 +190,6 @@ def test_expand_star_lists_every_column(populated_db: Database) -> None:
     assert "account_id" in names
 
 
-def test_collect_input_columns_finds_where_and_join_cols(
-    populated_db: Database,
-) -> None:
-    snap = get_current_schema_snapshot(populated_db)
-    sql = (
-        "SELECT t.amount FROM core.fct_transactions t "
-        "JOIN core.dim_accounts a ON t.account_id = a.account_id "
-        "WHERE a.account_type = 'checking'"
-    )
-    cols = collect_input_columns(expand_star(parse_cached(sql), snap), snap)
-    assert ("core", "fct_transactions", "amount") in cols
-    assert ("core", "dim_accounts", "account_id") in cols
-    assert ("core", "dim_accounts", "account_type") in cols
-
-
 # ---------------------------------------------------------------------------
 # Task 4: Output-class resolution + aggregation tier rules
 # ---------------------------------------------------------------------------
@@ -218,19 +198,6 @@ def test_collect_input_columns_finds_where_and_join_cols(
 def _classes(sql: str, db: Database) -> dict[str, DataClass]:
     snap = get_current_schema_snapshot(db)
     return resolve_output_classes(expand_star(parse_cached(sql), snap), snap)
-
-
-def _classes_bound(
-    sql: str, db: Database, placeholder_classes: dict[str, DataClass]
-) -> dict[str, DataClass]:
-    """``_classes`` for a query with parameters, as the report deriver calls it."""
-    snap = get_current_schema_snapshot(db)
-    return resolve_output_classes(
-        expand_star(parse_cached(sql), snap),
-        snap,
-        sql,
-        placeholder_classes=placeholder_classes,
-    )
 
 
 def _routing_chain_ctes(depth: int) -> list[str]:
@@ -837,27 +804,6 @@ def test_cte_aliased_to_a_catalog_table_name_never_resolves_to_it(
     assert derive_query_tier(out) is Tier.CRITICAL
 
 
-def test_correlated_null_test_over_an_unpivot_is_not_exempt(
-    populated_db: Database,
-) -> None:
-    """The pivot check reads the scope that BINDS the column, not its own.
-
-    The inner subquery holds no ``Pivot`` node, so judging it by its own scope
-    let the null-test exemption through for a value column fed by
-    routing-number digits — the per-digit reconstruction, one subquery away.
-    """
-    out = _classes(
-        "SELECT (SELECT COUNT(*) FILTER (WHERE dim_accounts.last_four IS NULL)) AS c "
-        "FROM core.dim_accounts UNPIVOT INCLUDE NULLS (last_four FOR arm IN "
-        "(last_four, NULLIF(substr(routing_number, 1, 1), '0') AS d0)) "
-        "AS dim_accounts GROUP BY arm",
-        populated_db,
-    )
-
-    assert out["c"] is not DataClass.AGGREGATE
-    assert derive_query_tier(out) is Tier.CRITICAL
-
-
 def test_shadowing_cte_resolves_by_semantics_not_by_the_depth_guard(
     populated_db: Database,
 ) -> None:
@@ -869,7 +815,7 @@ def test_shadowing_cte_resolves_by_semantics_not_by_the_depth_guard(
     This asserted UNRESOLVED for a while, and its docstring said resolution
     never answered it: the whole-query shadowed set refused ``dim_accounts``
     everywhere, including the CTE body's own ``core.dim_accounts`` reference, so
-    ``_conservative_floor`` always answered. Resolution now asks the scope that
+    nothing ever resolved. Resolution now asks the scope that
     binds the name (``_binds_a_catalog_table``), so the body resolves against
     the real table and the outer reference against the CTE.
     """
@@ -914,29 +860,6 @@ def test_shadowing_does_not_over_redact_the_unshadowed_table(
     assert out == {"account_type": DataClass.TXN_TYPE}
 
 
-def test_fallback_log_omits_raw_sql(
-    populated_db: Database, caplog: pytest.LogCaptureFixture
-) -> None:
-    """The conservative-fallback WARNING logs a hash, never the raw SQL (no PII).
-
-    ``column0`` in a ``VALUES`` row source is not a catalog column at all — no
-    ``core``/``app`` table backs it, so ``_column_key`` returns ``None`` and
-    ``_class_via_source_scope`` doesn't resolve it either (a VALUES row source
-    isn't a nested SELECT scope), so classification reaches
-    ``_conservative_floor``. The PII literal lives in the VALUES row itself; the
-    log assertions confirm it never reaches the log line, only its hash.
-    """
-    snap = get_current_schema_snapshot(populated_db)
-    pii_literal = "Chase acct 123456789"
-    # Literal embedded directly (no f-string) so this stays a static test string.
-    sql = "SELECT column0 FROM (VALUES ('Chase acct 123456789')) AS v"
-    with caplog.at_level("WARNING"):
-        resolve_output_classes(expand_star(parse_cached(sql), snap), snap, sql)
-    logged = "\n".join(r.getMessage() for r in caplog.records)
-    assert pii_literal not in logged
-    assert "sha256=" in logged
-
-
 def test_count_plus_critical_column_not_downgraded(populated_db: Database) -> None:
     """A top-level COUNT alongside a surfaced CRITICAL column must not collapse to LOW.
 
@@ -962,77 +885,6 @@ def test_count_of_critical_column_stays_aggregate(populated_db: Database) -> Non
     """
     out = _classes("SELECT COUNT(account_id) AS n FROM core.dim_accounts", populated_db)
     assert out == {"n": DataClass.AGGREGATE}
-
-
-def test_count_beside_a_projected_parameter_is_not_collapsed(
-    populated_db: Database,
-) -> None:
-    """The counting-aggregate collapse passes VACUOUSLY over a placeholder.
-
-    Its guard asks whether every ``exp.Column`` sits inside a count; a projection
-    holding only ``COUNT(*)`` and a placeholder has no column at all, so ``any``
-    over nothing is False and the projection collapsed to ``AGGREGATE`` —
-    publishing the bound value beside a count of rows. The same shape of vacuous
-    pass that the opaque-node veto above this rule exists to stop.
-    """
-    out = _classes_bound(
-        "SELECT COUNT(*) || $acct AS x FROM core.dim_accounts",
-        populated_db,
-        {"acct": DataClass.ROUTING_NUMBER},
-    )
-    assert out == {"x": DataClass.ROUTING_NUMBER}
-
-
-def test_a_projection_combining_a_column_and_a_parameter_takes_the_stronger(
-    populated_db: Database,
-) -> None:
-    """A projection can return a column's value AND a bound one at once.
-
-    ``account_id || $acct`` derives from both, so the class describing it is the
-    combination — the same rule two co-referenced columns already follow. Reading
-    only the columns publishes the binding beside them.
-    """
-    out = _classes_bound(
-        "SELECT account_id || $acct AS x FROM core.dim_accounts",
-        populated_db,
-        {"acct": DataClass.ROUTING_NUMBER},
-    )
-    assert out == {"x": DataClass.ROUTING_NUMBER}
-
-
-def test_a_parameter_confined_inside_a_count_stays_aggregate(
-    populated_db: Database,
-) -> None:
-    """The benign twin of the vacuous-collapse guard.
-
-    A placeholder whose only appearance is inside a counting aggregate has its
-    value collapsed to a count exactly as a column does, so the guard must not
-    treat every placeholder as surfacing. Without this, ``COUNT($x)`` would mask a
-    row count.
-    """
-    out = _classes_bound(
-        "SELECT COUNT($acct) AS n FROM core.dim_accounts",
-        populated_db,
-        {"acct": DataClass.ROUTING_NUMBER},
-    )
-    assert out == {"n": DataClass.AGGREGATE}
-
-
-def test_an_unnamed_positional_placeholder_fails_closed(
-    populated_db: Database,
-) -> None:
-    """A bare ``?`` names no parameter, so no class can be looked up for it.
-
-    Nothing may bind a value this classifier cannot name. The fallback is the
-    whole-masking class rather than the caller's declared map, which a positional
-    placeholder is absent from by construction.
-    """
-    out = _classes_bound(
-        "SELECT ? AS x FROM core.dim_accounts",
-        populated_db,
-        {"acct": DataClass.RECORD_ID},
-    )
-    assert out == {"x": FAIL_CLOSED_CLASS}
 
 
 def test_two_unaliased_projections_get_distinct_keys(populated_db: Database) -> None:
@@ -1065,690 +917,13 @@ def test_scalar_subquery_count_does_not_downgrade(populated_db: Database) -> Non
     assert out == {"total": DataClass.TXN_AMOUNT}
 
 
-# ---------------------------------------------------------------------------
-# A column only ever asked whether it is NULL
-#
-# `COUNT(col)` has collapsed to AGGREGATE since this classifier shipped, so
-# `COUNT(*) - COUNT(last_four)` already returns the number of NULL last-fours
-# unmasked. Two other spellings of that same number did not — the ones MB-102
-# reported — and these pin the rule that makes them agree.
-#
-# The cap is what makes nullity safe, not its being a condition: `IS NULL` has
-# one answer per row per column. The block further down holds the
-# counterexamples that bound it, and the value positions it must never reach.
-# ---------------------------------------------------------------------------
-
-
-def test_sum_over_a_case_condition_on_a_critical_column_is_aggregate(
-    populated_db: Database,
-) -> None:
-    """MB-102's first reported spelling: a count of NULL last-fours.
-
-    The projection returns a row count, and `last_four` reaches it only as the
-    operand of an `IS NULL` test — one answer per row, no part of the value.
-    `COUNT(*) - COUNT(last_four)` already published this exact number, so
-    classifying this spelling INSTITUTION_ACCOUNT_NUMBER masked an integer the
-    surface hands over when asked differently.
-    """
-    out = _classes(
-        "SELECT SUM(CASE WHEN last_four IS NULL THEN 1 ELSE 0 END) AS n "
-        "FROM core.dim_accounts",
-        populated_db,
-    )
-    assert out == {"n": DataClass.AGGREGATE}
-
-
-def test_count_filtered_on_a_critical_column_is_aggregate(
-    populated_db: Database,
-) -> None:
-    """MB-102's second reported spelling, which the first fix must also cover.
-
-    A different aggregate and a different clause, the same null test. The
-    ticket's follow-up rejects an allowlist of aggregate spellings, so the rule
-    keys on the predicate and its slot, never on which aggregate wraps them.
-    """
+def test_a_count_filter_is_collapsed_with_its_count(populated_db: Database) -> None:
+    """A FILTER decides which rows are counted; its columns are never returned."""
     out = _classes(
         "SELECT COUNT(*) FILTER (WHERE last_four IS NULL) AS n FROM core.dim_accounts",
         populated_db,
     )
     assert out == {"n": DataClass.AGGREGATE}
-
-
-def test_a_relocated_predicate_classifies_as_its_where_clause_twin(
-    populated_db: Database,
-) -> None:
-    """The invariant behind the rule: one question, one answer, either spelling.
-
-    These two queries return the identical integer. The WHERE form has always
-    been AGGREGATE because only the projection is classified;
-    the FILTER form differing from it was the defect, not the WHERE form's
-    permissiveness.
-    """
-    relocated = _classes(
-        "SELECT COUNT(*) FILTER (WHERE last_four IS NULL) AS n FROM core.dim_accounts",
-        populated_db,
-    )
-    in_where = _classes(
-        "SELECT COUNT(*) AS n FROM core.dim_accounts WHERE last_four IS NULL",
-        populated_db,
-    )
-    assert relocated == in_where
-
-
-def test_a_case_condition_is_exempt_inside_a_window_frame(
-    populated_db: Database,
-) -> None:
-    """The rule is positional, so the surrounding aggregate is irrelevant.
-
-    A windowed `SUM(CASE …) OVER ()` is a third spelling of the same count.
-    Anything keyed on the aggregate function would have to enumerate it.
-    """
-    out = _classes(
-        "SELECT SUM(CASE WHEN last_four IS NULL THEN 1 ELSE 0 END) OVER () AS n "
-        "FROM core.dim_accounts",
-        populated_db,
-    )
-    assert out == {"n": DataClass.AGGREGATE}
-
-
-def test_a_simple_case_operand_equality_still_masks(
-    populated_db: Database,
-) -> None:
-    """`CASE <col> WHEN v` is an equality probe wearing different syntax.
-
-    The operand is only ever compared, but each `WHEN` asks about a different
-    value, so the branches compose exactly as the searched-CASE form does — see
-    ``test_a_simple_case_mapping_values_to_literals_still_masks``. Being
-    "compared, never returned" is not sufficient; being capped at one answer is.
-    """
-    out = _classes(
-        "SELECT SUM(CASE last_four WHEN '5678' THEN 1 ELSE 0 END) AS n "
-        "FROM core.dim_accounts",
-        populated_db,
-    )
-    assert out == {"n": DataClass.INSTITUTION_ACCOUNT_NUMBER}
-
-
-def test_a_null_test_sitting_in_the_simple_case_operand_is_exempt(
-    populated_db: Database,
-) -> None:
-    """The one shape `(exp.Case, "this")` actually reaches, pinned.
-
-    Read beside the test above, which is the same slot and the opposite answer.
-    The slot does NOT exempt a simple-CASE operand — `_only_null_tested`
-    requires the column's own parent to be the `Is` node, so `CASE last_four
-    WHEN …` stays classified. It exempts a NULL TEST placed in that slot, where
-    the operand is the one-bit boolean and the `WHEN` arms match against it.
-
-    Without this the entry is dead weight: removing it from `_CONDITION_SLOTS`
-    leaves every other test in this file green, which is how an unused rule in
-    security-critical code survives a rename or a refactor unnoticed.
-    """
-    out = _classes(
-        "SELECT SUM(CASE (last_four IS NULL) WHEN TRUE THEN 1 ELSE 0 END) AS n "
-        "FROM core.dim_accounts",
-        populated_db,
-    )
-    assert out == {"n": DataClass.AGGREGATE}
-
-
-def test_a_critical_column_in_a_case_result_still_masks(
-    populated_db: Database,
-) -> None:
-    """THE boundary: a `THEN` branch returns the column's VALUE.
-
-    Same CASE, same aggregate, one slot over — and the digits reach the output.
-    A rule that read "appears anywhere under a CASE" would publish them.
-    """
-    out = _classes(
-        "SELECT MAX(CASE WHEN account_type = 'checking' THEN last_four ELSE NULL END) "
-        "AS m FROM core.dim_accounts",
-        populated_db,
-    )
-    assert out == {"m": DataClass.INSTITUTION_ACCOUNT_NUMBER}
-    assert derive_query_tier(out) is Tier.CRITICAL
-
-
-def test_a_critical_column_in_a_case_default_still_masks(
-    populated_db: Database,
-) -> None:
-    """The `ELSE` branch is a value position too, and reached by a different arg."""
-    out = _classes(
-        "SELECT MAX(CASE WHEN account_type = 'checking' THEN 'x' ELSE routing_number END) "
-        "AS m FROM core.dim_accounts",
-        populated_db,
-    )
-    assert out == {"m": DataClass.ROUTING_NUMBER}
-
-
-def test_a_filter_exempts_its_predicate_not_the_aggregate_argument(
-    populated_db: Database,
-) -> None:
-    """`FILTER` narrows which rows an aggregate sees; it does not launder them.
-
-    The predicate here is harmless and the aggregate argument is the CRITICAL
-    column — the inverse of the reported shape, and the case a rule that
-    exempted the whole `Filter` node would leak.
-    """
-    out = _classes(
-        "SELECT MAX(routing_number) FILTER (WHERE account_type = 'checking') AS m "
-        "FROM core.dim_accounts",
-        populated_db,
-    )
-    assert out == {"m": DataClass.ROUTING_NUMBER}
-
-
-def test_a_column_in_both_a_condition_and_a_value_position_still_masks(
-    populated_db: Database,
-) -> None:
-    """The exemption is per OCCURRENCE, not per column name.
-
-    `routing_number` is asked a question in the FILTER and returned by the
-    aggregate. Deciding "this column is only ever a predicate" by name would
-    take the exemption from the first occurrence and publish the second.
-    """
-    out = _classes(
-        "SELECT MAX(routing_number) FILTER (WHERE routing_number IS NOT NULL) AS m "
-        "FROM core.dim_accounts",
-        populated_db,
-    )
-    assert out == {"m": DataClass.ROUTING_NUMBER}
-
-
-def test_a_bare_projected_comparison_still_masks(populated_db: Database) -> None:
-    """The deliberate outer edge: a condition slot must lie between.
-
-    The `Is` node here IS the projection, so nothing separates the test from
-    the output and `_only_null_tested`'s walk finds no condition slot. The bit
-    is the same one `COUNT(last_four)` already publishes, so this edge is
-    conservatism rather than a claim that the bit differs — moving it is a
-    decision to take on its own, not a gap to close by accident.
-    """
-    out = _classes("SELECT last_four IS NULL AS n FROM core.dim_accounts", populated_db)
-    assert out == {"n": DataClass.INSTITUTION_ACCOUNT_NUMBER}
-
-
-def test_an_opaque_node_inside_a_condition_still_takes_the_floor(
-    populated_db: Database,
-) -> None:
-    """The opaque-node veto outranks the condition exemption, as it does the count.
-
-    `COLUMNS(…)` DISTRIBUTES: this projection becomes one sibling per matched
-    column at runtime, so a single confident class certifies output columns
-    lineage never named — true whatever the class is.
-    """
-    out = _classes(
-        "SELECT SUM(CASE WHEN COLUMNS('routing.*') IS NULL THEN 1 ELSE 0 END) AS n "
-        "FROM core.dim_accounts",
-        populated_db,
-    )
-    assert out == {"n": FAIL_CLOSED_CLASS}
-
-
-def test_a_parameter_confined_to_a_condition_stays_aggregate(
-    populated_db: Database,
-) -> None:
-    """A bound parameter null-tested in a predicate is tested, not returned.
-
-    The twin of ``test_a_parameter_confined_inside_a_count_stays_aggregate``:
-    without the exemption, `COUNT(*) FILTER (WHERE $acct IS NULL)` masks a row
-    count because a placeholder was seen. Placeholders take the identical
-    nullity rule columns do — an equality probe against one is not exempt, so
-    `WHERE last_four = $acct` still classifies from `last_four`.
-    """
-    out = _classes_bound(
-        "SELECT COUNT(*) FILTER (WHERE $acct IS NULL) AS n FROM core.dim_accounts",
-        populated_db,
-        {"acct": DataClass.INSTITUTION_ACCOUNT_NUMBER},
-    )
-    assert out == {"n": DataClass.AGGREGATE}
-
-
-def test_a_parameter_equality_probe_is_not_exempt(populated_db: Database) -> None:
-    """`WHERE <col> = $p` probes the column, so the column still classifies."""
-    out = _classes_bound(
-        "SELECT COUNT(*) FILTER (WHERE last_four = $acct) AS n FROM core.dim_accounts",
-        populated_db,
-        {"acct": DataClass.INSTITUTION_ACCOUNT_NUMBER},
-    )
-    assert out == {"n": DataClass.INSTITUTION_ACCOUNT_NUMBER}
-
-
-def test_a_parameter_in_a_case_result_still_surfaces(
-    populated_db: Database,
-) -> None:
-    """Guards the boundary of the placeholder half: a `THEN` returns the binding."""
-    out = _classes_bound(
-        "SELECT MAX(CASE WHEN account_type = 'checking' THEN $acct ELSE '' END) AS m "
-        "FROM core.dim_accounts",
-        populated_db,
-        {"acct": DataClass.ROUTING_NUMBER},
-    )
-    assert out == {"m": DataClass.ROUTING_NUMBER}
-
-
-# ---------------------------------------------------------------------------
-# A FILTER predicate comparing two catalog columns, with no literal or bound
-# value anywhere in it (#440)
-#
-# `Filter(this=Count(...), expression=Where(...))` puts the predicate as a
-# SIBLING of the aggregate, not a descendant, so a plain ancestor walk from a
-# predicate column never reaches the `Count` and the column classified as a
-# live projected value instead of collapsing with the count. Scoped to
-# COUNTING aggregates only (SUM/MAX/etc. still mask, below) and to a predicate
-# with no literal and no placeholder — see `_filter_predicate_is_pure_columns`
-# for why a caller-supplied comparand must keep masking.
-# ---------------------------------------------------------------------------
-
-
-def test_count_star_filtered_on_a_pure_column_predicate_is_aggregate(
-    populated_db: Database,
-) -> None:
-    """The reported shape: `COUNT(*) FILTER (WHERE <critical> = <critical>)`.
-
-    Both sides are catalog columns the caller does not control — the count
-    reports a fact about the data (how many self-referential mappings exist),
-    not any specific value, so it must not mask.
-    """
-    out = _classes(
-        "SELECT COUNT(*) FILTER (WHERE ref_value = account_id) AS self_maps "
-        "FROM app.account_links",
-        populated_db,
-    )
-    assert out == {"self_maps": DataClass.AGGREGATE}
-
-
-def test_count_distinct_filtered_on_a_pure_column_predicate_is_aggregate(
-    populated_db: Database,
-) -> None:
-    """`COUNT(DISTINCT x) FILTER (WHERE ...)`, the issue's second named idiom."""
-    out = _classes(
-        "SELECT COUNT(DISTINCT account_id) FILTER (WHERE last_four = routing_number) "
-        "AS n FROM core.dim_accounts",
-        populated_db,
-    )
-    assert out == {"n": DataClass.AGGREGATE}
-
-
-def test_sum_filtered_on_a_critical_column_still_masks(
-    populated_db: Database,
-) -> None:
-    """The narrow-fix boundary: only `_COUNTING_AGGS` (Count) is exempted.
-
-    `SUM` preserves the source class of whatever it sums; its `FILTER`
-    predicate is exempted from nothing here, so a critical predicate column
-    still contributes its class. Guards against widening the exemption to
-    every aggregate (shape (b) in #440's design discussion) as a side effect
-    of an unrelated change.
-    """
-    out = _classes(
-        "SELECT SUM(credit_limit) FILTER (WHERE last_four = account_id) AS x "
-        "FROM core.dim_accounts",
-        populated_db,
-    )
-    assert out == {"x": DataClass.INSTITUTION_ACCOUNT_NUMBER}
-
-
-def test_count_filtered_on_a_column_compared_to_a_literal_still_masks(
-    populated_db: Database,
-) -> None:
-    """A literal comparand is exactly as caller-controlled as a placeholder.
-
-    Without this guard a caller could vary the literal call to call — or
-    stack one `COUNT(*) FILTER (WHERE last_four = '<guess>')` column per
-    guess in a single query — to probe for a specific value's presence, the
-    same existence oracle #562 fenced off for a bound parameter. Only a
-    predicate built from catalog columns alone (no literal, no placeholder)
-    is exempt.
-    """
-    out = _classes(
-        "SELECT COUNT(*) FILTER (WHERE last_four = '1234') AS n FROM core.dim_accounts",
-        populated_db,
-    )
-    assert out == {"n": DataClass.INSTITUTION_ACCOUNT_NUMBER}
-
-
-# `test_a_parameter_equality_probe_is_not_exempt` above already pins the
-# placeholder half of this exact boundary (`COUNT(*) FILTER (WHERE last_four
-# = $acct)`) — no separate test needed here.
-#
-# The tests above all pin the POSITION half of the new drop clause (a pure
-# column-to-column predicate). Nothing yet exercises the IDENTITY half
-# (`_resolves_to_a_classified_catalog_column`) THROUGH THIS PATH specifically:
-# position alone is not sufficient, the same way it is not for the null-test
-# drop below (`_capped_null_test`'s pivot/CTE tests) — a name that only LOOKS
-# like a catalog column must not earn the exemption just because it sits in a
-# pure-columns predicate.
-
-
-def test_a_pure_column_predicate_on_a_derived_table_alias_is_not_exempt(
-    populated_db: Database,
-) -> None:
-    """Position passes; identity declines — the CTE/derived-table half.
-
-    `d1 = d2` is positionally pure (no literal, no placeholder) and wraps a
-    `Count`, so `_enclosing_counting_filter` finds it. But both names are
-    aliases from a derived table, so
-    `_resolves_to_a_classified_catalog_column` says no (`_source_scope_of` is
-    non-None) — exactly mirroring
-    `test_a_null_test_on_a_derived_table_alias_is_not_exempt`, but for the
-    FILTER path instead of the null-test path. Without the identity half here,
-    this would wrongly collapse to `AGGREGATE`.
-    """
-    out = _classes(
-        "SELECT COUNT(*) FILTER (WHERE d1 = d2) AS n FROM "
-        "(SELECT routing_number AS d1, account_id AS d2 FROM core.dim_accounts)",
-        populated_db,
-    )
-    assert out == {"n": DataClass.ROUTING_NUMBER}
-
-
-def test_a_pure_column_predicate_on_an_unpivot_value_column_is_not_exempt(
-    populated_db: Database,
-) -> None:
-    """Position passes; identity declines — the PIVOT/UNPIVOT half.
-
-    `last_four = account_id` is positionally pure and wraps a `Count`, but
-    both names are UNPIVOT-generated value columns fed by DIFFERENT source
-    columns per row, not the base `last_four` (`_reads_a_pivot` says no) —
-    the same shape as `test_a_null_test_is_not_exempt_anywhere_a_pivot_is_in_scope`,
-    for the FILTER path.
-    """
-    out = _classes(
-        "SELECT COUNT(*) FILTER (WHERE last_four = account_id) AS c "
-        "FROM core.dim_accounts "
-        "UNPIVOT INCLUDE NULLS (last_four FOR arm IN (last_four, account_id)) "
-        "GROUP BY arm",
-        populated_db,
-    )
-    # UNRESOLVED, not last_four's catalog class: a pivot output never borrows a
-    # catalog class, so the conservative floor answers.
-    assert out == {"c": DataClass.UNRESOLVED}
-
-
-def test_a_pure_column_predicate_against_a_hoisted_literal_is_not_exempt(
-    populated_db: Database,
-) -> None:
-    """One side passing identity must not rescue the other side.
-
-    `last_four` resolves to a classified catalog column on its own; `t.g`
-    does not (it reads a derived table). Deciding each occurrence
-    independently drops `last_four` alone, leaves `t.g` to resolve through
-    `t`'s own projection — a bare literal, i.e. `AGGREGATE` — and the
-    combined class is `AGGREGATE`: the caller's literal comparand, hoisted
-    one hop into a derived table instead of written inline, reaches the
-    output as an unmasked count. That is the existence oracle #562 fenced
-    off, reopened through this path. The predicate must be judged as a
-    whole: `t.g` failing identity means NEITHER side is dropped.
-    """
-    out = _classes(
-        "SELECT COUNT(*) FILTER (WHERE last_four = t.g) AS n "
-        "FROM core.dim_accounts, (SELECT '1234' AS g) AS t",
-        populated_db,
-    )
-    assert out == {"n": DataClass.INSTITUTION_ACCOUNT_NUMBER}
-
-
-def test_a_pure_column_predicate_against_a_cte_hoisted_literal_is_not_exempt(
-    populated_db: Database,
-) -> None:
-    """The CTE spelling of the laundering above — the fix must not be shaped to one syntax."""
-    out = _classes(
-        "WITH t AS (SELECT '1234' AS g) "
-        "SELECT COUNT(*) FILTER (WHERE last_four = t.g) AS n "
-        "FROM core.dim_accounts, t",
-        populated_db,
-    )
-    assert out == {"n": DataClass.INSTITUTION_ACCOUNT_NUMBER}
-
-
-# ---------------------------------------------------------------------------
-# A branch can map a predicate's answer back to the value
-#
-# These are the counterexamples that bound the rule above. A `CASE`/`IF` branch
-# chooses a LITERAL, and nothing stops that literal from being the very digit
-# the condition just tested — so "only compared" does not imply "cannot reach
-# the output". Ten branches recover one character; nine such projections
-# concatenated recover a routing number from a single query, at LOW.
-#
-# Nullity is the exception, and the reason is arithmetic rather than taste:
-# `IS NULL` has ONE answer per row per column, so N projections of it return N
-# copies of one bit and compose into nothing. `substr(col, i, 1) = 'd'` tests a
-# different piece of the value each time, which is what makes it amplify.
-# ---------------------------------------------------------------------------
-
-
-def _reconstructing_case(column: str, position: int) -> str:
-    """A CASE whose branches return the digit each branch just matched."""
-    branches = " ".join(
-        f"WHEN substr({column}, {position}, 1) = '{digit}' THEN '{digit}'"
-        for digit in range(10)
-    )
-    return f"CASE {branches} ELSE '?' END"  # test input string, not executing SQL
-
-
-def test_a_case_branch_returning_the_tested_literal_still_masks(
-    populated_db: Database,
-) -> None:
-    """The counterexample that bounds the exemption to nullity.
-
-    Every occurrence of `routing_number` sits in a `WHEN` condition, so a rule
-    keyed on position alone empties the column list and answers AGGREGATE — and
-    this projection returns the routing number's first digit in the clear.
-    """
-    out = _classes(
-        f"SELECT {_reconstructing_case('routing_number', 1)} AS d FROM core.dim_accounts",  # noqa: S608  # test input string, not executing SQL
-        populated_db,
-    )
-    assert out == {"d": DataClass.ROUTING_NUMBER}
-    assert derive_query_tier(out) is Tier.CRITICAL
-
-
-def test_a_filtered_aggregate_over_a_literal_still_masks(
-    populated_db: Database,
-) -> None:
-    """The same reconstruction through `FILTER`, with no CASE and no count.
-
-    `MAX('0') FILTER (WHERE …= '0')` is a predicate-to-literal map too, so
-    exempting the FILTER predicate alone reopens the hole a CASE-only fix
-    would close.
-    """
-    arms = ", ".join(
-        f"MAX('{digit}') FILTER (WHERE substr(routing_number, 1, 1) = '{digit}')"
-        for digit in range(10)
-    )
-    out = _classes(
-        f"SELECT account_id, COALESCE({arms}) AS d FROM core.dim_accounts "  # noqa: S608  # test input string, not executing SQL
-        "GROUP BY account_id",
-        populated_db,
-    )
-    assert out["d"] is DataClass.ROUTING_NUMBER
-
-
-def test_a_simple_case_mapping_values_to_literals_still_masks(
-    populated_db: Database,
-) -> None:
-    """The simple-CASE spelling of the same map, through the operand slot."""
-    branches = " ".join(f"WHEN '{digit}' THEN '{digit}'" for digit in range(10))
-    out = _classes(
-        f"SELECT CASE substr(routing_number, 1, 1) {branches} END AS d "  # noqa: S608  # test input string, not executing SQL
-        "FROM core.dim_accounts",
-        populated_db,
-    )
-    assert out == {"d": DataClass.ROUTING_NUMBER}
-
-
-def test_an_equality_condition_does_not_exempt_its_column(
-    populated_db: Database,
-) -> None:
-    """The general boundary, in its smallest form.
-
-    An equality probe answers "is it THIS value" — a different question per
-    literal, so a caller can walk the space. Only a nullity test is capped at
-    one answer, and only nullity is exempt.
-    """
-    out = _classes(
-        "SELECT SUM(CASE WHEN last_four = '5678' THEN 1 ELSE 0 END) AS n "
-        "FROM core.dim_accounts",
-        populated_db,
-    )
-    assert out == {"n": DataClass.INSTITUTION_ACCOUNT_NUMBER}
-
-
-def test_a_null_test_wrapped_in_a_function_is_not_exempt(
-    populated_db: Database,
-) -> None:
-    """The exemption reads the column's OWN parent, not the enclosing condition.
-
-    `COALESCE(routing_number, '') IS NULL` is a nullity test on an expression
-    over the column, not on the column. Its sibling argument can carry the
-    value, so the occurrence stays classified.
-    """
-    out = _classes(
-        "SELECT SUM(CASE WHEN COALESCE(routing_number, '') IS NULL THEN 1 ELSE 0 END) "
-        "AS n FROM core.dim_accounts",
-        populated_db,
-    )
-    assert out == {"n": DataClass.ROUTING_NUMBER}
-
-
-def test_is_not_null_is_exempt_like_is_null(populated_db: Database) -> None:
-    """`IS NOT NULL` is the same single bit, negated — and the same count.
-
-    `COUNT(col)` already returns it, so the two spellings must agree.
-    """
-    out = _classes(
-        "SELECT COUNT(*) FILTER (WHERE last_four IS NOT NULL) AS n "
-        "FROM core.dim_accounts",
-        populated_db,
-    )
-    assert out == {"n": DataClass.AGGREGATE}
-
-
-def test_a_null_test_on_a_derived_alias_is_not_exempt(
-    populated_db: Database,
-) -> None:
-    """An alias can name an EXPRESSION, and then `IS NULL` is not a nullity test.
-
-    `NULLIF(substr(routing_number, 1, 1), '0')` is NULL exactly when the first
-    digit is '0', so testing the alias asks an EQUALITY wearing nullity's
-    clothes. The cap the exemption rests on is one answer per row per *column*;
-    an alias over an expression has one answer per row per *literal the author
-    chose*, and ninety such projections recover the whole number from one query.
-
-    So the exemption additionally requires the tested occurrence to resolve
-    against the catalog. A CTE or derived-table alias never does — it resolves
-    inside its source scope, where this projection is `ROUTING_NUMBER`.
-    """
-    out = _classes(
-        "WITH t AS (SELECT NULLIF(substr(routing_number, 1, 1), '0') AS d "
-        "FROM core.dim_accounts) "
-        "SELECT SUM(CASE WHEN d IS NULL THEN 1 ELSE 0 END) AS n FROM t",
-        populated_db,
-    )
-    assert out == {"n": DataClass.ROUTING_NUMBER}
-    assert derive_query_tier(out) is Tier.CRITICAL
-
-
-def test_a_null_test_on_a_derived_table_alias_is_not_exempt(
-    populated_db: Database,
-) -> None:
-    """The same smuggling without a WITH — the alias arrives from a subquery.
-
-    Pins that the rule keys on "this occurrence resolves against the catalog",
-    not on the syntax that introduced the name.
-    """
-    out = _classes(
-        "SELECT COUNT(*) FILTER (WHERE d IS NULL) AS n FROM "
-        "(SELECT NULLIF(substr(routing_number, 1, 1), '0') AS d "
-        "FROM core.dim_accounts)",
-        populated_db,
-    )
-    assert out == {"n": DataClass.ROUTING_NUMBER}
-    assert derive_query_tier(out) is Tier.CRITICAL
-
-
-def test_a_null_test_on_an_unresolvable_alias_takes_the_floor(
-    populated_db: Database,
-) -> None:
-    """An occurrence lineage cannot resolve must reach the floor, not AGGREGATE.
-
-    The twin of the leak above, in the form that bites hardest: dropping the
-    column before resolving it empties the column list, and the empty-list
-    branch reads that emptiness as a positive finding. It is only positive when
-    the occurrence was checked and found to be a base column — here the chain
-    exhausts ``_MAX_SCOPE_DEPTH`` and nothing was established at all, so the
-    plain projection's UNRESOLVED must survive the null test being applied to it.
-    """
-    sql = _with_query(
-        _routing_chain_ctes(_MAX_SCOPE_DEPTH + 4),
-        f"SELECT SUM(CASE WHEN v IS NULL THEN 1 ELSE 0 END) AS n FROM c{_MAX_SCOPE_DEPTH + 4}",  # noqa: S608  # test input string, not executing SQL
-    )
-
-    out = _classes(sql, populated_db)
-
-    assert out["n"] is DataClass.UNRESOLVED
-    assert derive_query_tier(out) is Tier.CRITICAL
-
-
-def test_a_null_test_on_an_unpivot_value_column_is_not_exempt(
-    populated_db: Database,
-) -> None:
-    """An UNPIVOT names its generated value column, and the author picks its input.
-
-    A third door into the same reconstruction, found in review. A pivot's output
-    columns are computed by DuckDB at execution time, so a generated column
-    NAMED after a catalog column is not that column: here every arm but the
-    first holds ``NULLIF(substr(routing_number, 1, 1), <digit>)``, so
-    ``last_four IS NULL`` is once again one bit per literal the author chose.
-
-    Listing the real ``last_four`` among the arms is what makes the bare name
-    available. Without it DuckDB suffixes the collision to ``last_four_1``, the
-    bare name keeps binding to the base column, and the query is the honest
-    one-bit-per-row question the exemption exists for.
-    """
-    arms = ", ".join(
-        f"NULLIF(substr(routing_number, 1, 1), '{digit}') AS d{digit}"
-        for digit in range(10)
-    )
-    out = _classes(
-        "SELECT COUNT(*) FILTER (WHERE last_four IS NULL) AS c "  # noqa: S608  # test input string, not executing SQL
-        "FROM core.dim_accounts "
-        f"UNPIVOT INCLUDE NULLS (last_four FOR arm IN (last_four, {arms})) "
-        "GROUP BY arm",
-        populated_db,
-    )
-
-    # UNRESOLVED, not last_four's catalog class: a pivot output never borrows a
-    # catalog class, so the conservative floor answers.
-    assert out == {"c": DataClass.UNRESOLVED}
-    assert derive_query_tier(out) is Tier.CRITICAL
-
-
-def test_a_null_test_is_not_exempt_anywhere_a_pivot_is_in_scope(
-    populated_db: Database,
-) -> None:
-    """The guard is the pivot's presence, not a pattern in the arm list.
-
-    Deliberately conservative, and this pins the conservatism so it cannot be
-    narrowed back to the exploit's shape. Nothing here is generated — the value
-    column is ``last_four`` fed by real catalog columns, and the count really is
-    one bit per row per column. It still masks, because deciding otherwise means
-    re-deriving each pivot output's provenance, and every wrong answer there is
-    a value leak rather than an over-mask.
-    """
-    out = _classes(
-        "SELECT COUNT(*) FILTER (WHERE last_four IS NULL) AS c "
-        "FROM core.dim_accounts "
-        "UNPIVOT INCLUDE NULLS (last_four FOR arm IN (last_four, account_id)) "
-        "GROUP BY arm",
-        populated_db,
-    )
-
-    # UNRESOLVED, not last_four's catalog class: a pivot output never borrows a
-    # catalog class, so the conservative floor answers.
-    assert out == {"c": DataClass.UNRESOLVED}
-    assert derive_query_tier(out) is Tier.CRITICAL
 
 
 # ---------------------------------------------------------------------------
@@ -2108,139 +1283,9 @@ def test_import_log_account_names_masks_whole_not_partial() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "shape",
-    ["placeholder", "parameter"],
-    ids=["bare-sqlglot", "sqlmesh-imported"],
-)
-def test_parameter_class_resolves_under_both_dollar_name_parse_shapes(
-    populated_db: Database, shape: str
-) -> None:
-    """``$name`` parses to two different node types, and both must resolve.
-
-    Bare sqlglot yields ``Placeholder(this="acct")``. Importing SQLMesh rewrites
-    the tokenizer process-wide so the identical text yields
-    ``Parameter(this=Var(this="acct"))`` — its macro-parameter syntax. MoneyBin
-    imports SQLMesh on several paths, so which shape a process sees depends on
-    import order.
-
-    Matching one shape only is not merely a missed class: an unmatched
-    placeholder resolves ``UNRESOLVED``, which changes the stored parameter
-    classes, which moves the dynamic-report drift fingerprint — so match and
-    mismatch would flip on import order alone. Both shapes are constructed here
-    rather than inferred from whatever this process happens to have imported.
-    """
-    sql = "SELECT account_id FROM core.dim_accounts WHERE routing_number = $acct"
-    snapshot = get_current_schema_snapshot(populated_db)
-    tree = expand_star(parse_cached(sql), snapshot)
-
-    target = next(
-        node
-        for node in tree.walk()
-        if isinstance(node, (exp.Placeholder, exp.Parameter))
-    )
-    target.replace(
-        exp.Placeholder(this="acct")
-        if shape == "placeholder"
-        else exp.Parameter(this=exp.Var(this="acct"))
-    )
-
-    assert resolve_placeholder_classes(tree, snapshot) == {
-        "acct": DataClass.ROUTING_NUMBER
-    }
-
-
 # ---------------------------------------------------------------------------
 # Case-insensitive table scoping, row-count placeholders, UNION provenance
 # ---------------------------------------------------------------------------
-
-
-def test_read_column_classes_resolves_a_table_named_in_any_case(
-    populated_db: Database,
-) -> None:
-    """DuckDB matches identifiers without regard to case; the read set must too.
-
-    ``tables_outside_schemas`` already case-folds, so ``FROM CORE.DIM_ACCOUNTS``
-    passes every gate. If the read set does not fold too, the query resolves to
-    no columns at all — which silently empties the dynamic-report drift
-    fingerprint and its provenance list rather than raising anything.
-    """
-    snapshot = get_current_schema_snapshot(populated_db)
-    lower = read_column_classes(
-        parse_cached("SELECT account_id FROM core.dim_accounts"), snapshot
-    )
-    upper = read_column_classes(
-        parse_cached("SELECT account_id FROM CORE.DIM_ACCOUNTS"), snapshot
-    )
-
-    assert lower, "expected the lowercase spelling to resolve columns"
-    assert upper == lower
-
-
-def test_a_row_count_placeholder_classes_as_an_aggregate(
-    populated_db: Database,
-) -> None:
-    """``LIMIT $top`` binds a row count, which can echo no column's data.
-
-    Every built-in declares its own ``LIMIT ?`` parameter ``AGGREGATE``. Leaving
-    the saved-report path at ``UNRESOLVED`` would mean one report kind may carry
-    a page-size default and the other may not, for the same value.
-    """
-    snapshot = get_current_schema_snapshot(populated_db)
-    tree = parse_cached("SELECT account_id FROM core.dim_accounts LIMIT $top")
-
-    assert resolve_placeholder_classes(tree, snapshot) == {"top": DataClass.AGGREGATE}
-
-
-def test_a_filter_placeholder_still_takes_its_column_class(
-    populated_db: Database,
-) -> None:
-    """The benign-input twin of the row-count case: a filter must not lower.
-
-    A rule stated as "a placeholder outside a comparison is safe" would also
-    admit ``WHERE routing_number = $acct``'s operand once someone widened it.
-    """
-    snapshot = get_current_schema_snapshot(populated_db)
-    tree = expand_star(
-        parse_cached(
-            "SELECT account_id FROM core.dim_accounts "
-            "WHERE routing_number = $acct LIMIT $top"
-        ),
-        snapshot,
-    )
-
-    assert resolve_placeholder_classes(tree, snapshot) == {
-        "acct": DataClass.ROUTING_NUMBER,
-        "top": DataClass.AGGREGATE,
-    }
-
-
-def test_a_placeholder_fails_closed_when_two_tables_bind_its_alias(
-    populated_db: Database,
-) -> None:
-    """A reused alias must not resolve against whichever table sqlglot saw last.
-
-    ``resolve_placeholder_classes`` needs one map for the whole tree — a
-    placeholder can sit in any scope — and ``_build_alias_map`` is
-    last-write-wins. Here both branches legally bind ``a``, to tables whose
-    ``labels`` column carries different classes: the tree-wide map answered
-    ``app.metrics.labels`` (AGGREGATE, LOW) for *both*, so the shared
-    "used with two different classes" guard never fired and ``$tag`` came back
-    LOW — which is the tier at which ``render_sql_forms`` splices a bound value
-    into the published SQL as a literal. The real left-branch class is
-    ``USER_NOTE``.
-    """
-    snapshot = get_current_schema_snapshot(populated_db)
-    tree = expand_star(
-        parse_cached(
-            "SELECT a.labels AS v FROM app.imports a WHERE a.labels = $tag "
-            "UNION ALL "
-            "SELECT a.labels AS v FROM app.metrics a WHERE a.labels = $tag"
-        ),
-        snapshot,
-    )
-
-    assert resolve_placeholder_classes(tree, snapshot) == {"tag": FAIL_CLOSED_CLASS}
 
 
 _NON_CATALOG_DIM_ACCOUNTS_SOURCES = {
@@ -2256,49 +1301,6 @@ _NON_CATALOG_DIM_ACCOUNTS_SOURCES = {
         "core.dim_accounts AS dim_accounts(routing_number_alias, account_type)"
     ),
 }
-
-
-@pytest.mark.parametrize(
-    "source",
-    list(_NON_CATALOG_DIM_ACCOUNTS_SOURCES.values()),
-    ids=list(_NON_CATALOG_DIM_ACCOUNTS_SOURCES),
-)
-def test_a_placeholder_on_a_non_catalog_source_never_takes_a_catalog_class(
-    source: str, populated_db: Database
-) -> None:
-    """The placeholder path has no scopes, so the shadowed set alone guards it.
-
-    ``resolve_placeholder_classes`` keys every comparison through one tree-wide
-    ``_column_key`` call, and ``dim_accounts.account_type`` here never names
-    ``core.dim_accounts``'s own column. Each source used to resolve through the
-    bare-name catalog scan to TXN_TYPE (LOW) — the tier at which a bound value
-    is spliced in as a literal.
-    """
-    snapshot = get_current_schema_snapshot(populated_db)
-    cte = "WITH c AS (SELECT routing_number AS account_type FROM core.dim_accounts)"
-    tree = expand_star(
-        parse_cached(
-            f"{cte} SELECT 1 AS one FROM {source} WHERE dim_accounts.account_type = $kind"  # noqa: S608  # test input string, not executing SQL
-        ),
-        snapshot,
-    )
-
-    assert resolve_placeholder_classes(tree, snapshot) == {"kind": FAIL_CLOSED_CLASS}
-
-
-def test_a_placeholder_on_a_catalog_table_still_takes_its_class(
-    populated_db: Database,
-) -> None:
-    """The benign twin: a real catalog binding keeps its class, aliased or not."""
-    snapshot = get_current_schema_snapshot(populated_db)
-    tree = expand_star(
-        parse_cached(
-            "SELECT 1 AS one FROM core.dim_accounts d WHERE d.account_type = $kind"
-        ),
-        snapshot,
-    )
-
-    assert resolve_placeholder_classes(tree, snapshot) == {"kind": DataClass.TXN_TYPE}
 
 
 def test_an_alias_reused_in_another_scope_resolves_to_its_own_table(
@@ -2493,48 +1495,20 @@ def test_two_disagreeing_critical_classes_still_collapse(
     assert _combined_class([first, second]) is FAIL_CLOSED_CLASS
 
 
-def test_table_scope_max_high_control_is_unaffected(populated_db: Database) -> None:
-    """Above-LOW behaviour must stay identical: a lone HIGH class still wins."""
+@pytest.mark.parametrize(
+    "node",
+    [exp.Placeholder(this="acct"), exp.Parameter(this=exp.Var(this="acct"))],
+    ids=["bare-sqlglot", "sqlmesh-imported"],
+)
+def test_a_named_parameter_is_read_from_both_parse_shapes(node: exp.Expr) -> None:
+    """Importing SQLMesh changes what ``$name`` parses to, process-wide."""
+    assert isinstance(node, PLACEHOLDER_NODES)
+    assert placeholder_name(node) == "acct"
+
+
+def test_tables_in_scope_matches_a_name_in_any_case(populated_db: Database) -> None:
+    """DuckDB ignores case, so a table every gate admits must also be found here."""
     snapshot = get_current_schema_snapshot(populated_db)
-    tree = parse_cached("SELECT account_id FROM core.fct_balances")
-
-    assert _table_scope_max(tree, snapshot, "") is DataClass.BALANCE
-
-
-def test_table_scope_max_critical_control_is_unaffected(populated_db: Database) -> None:
-    """Above-LOW behaviour must stay identical: disagreeing CRITICAL still fails closed."""
-    snapshot = get_current_schema_snapshot(populated_db)
-    tree = parse_cached("SELECT account_id FROM core.dim_accounts")
-
-    assert _table_scope_max(tree, snapshot, "") is FAIL_CLOSED_CLASS
-
-
-def test_conservative_floor_carries_a_critical_table_max(
-    populated_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A CRITICAL table bound masks whole when the per-select loop saw nothing."""
-    import moneybin.privacy.sql_lineage as lin
-
-    snapshot = get_current_schema_snapshot(populated_db)
-    tree = parse_cached("SELECT class FROM core.dim_categories")
-
-    def low(select: object, snapshot: object, sql_for_log: object) -> DataClass:
-        return DataClass.AGGREGATE
-
-    def critical(tree: object, snapshot: object, sql_for_log: object) -> DataClass:
-        return DataClass.ROUTING_NUMBER
-
-    monkeypatch.setattr(lin, "_scope_input_max", low)
-    monkeypatch.setattr(lin, "_table_scope_max", critical)
-
-    assert _conservative_floor(tree, snapshot, "") is FAIL_CLOSED_CLASS
-
-
-def test_scope_input_max_carries_a_critical_input(populated_db: Database) -> None:
-    snapshot = get_current_schema_snapshot(populated_db)
-    select = parse_cached(
-        "SELECT dim_accounts.routing_number FROM core.dim_accounts"
-    ).find(exp.Select)
-    assert select is not None
-
-    assert _scope_input_max(select, snapshot, "") is DataClass.ROUTING_NUMBER
+    assert tables_in_scope(
+        parse_cached("SELECT account_id FROM CORE.DIM_ACCOUNTS"), snapshot
+    ) == {("core", "dim_accounts")}

@@ -718,6 +718,49 @@ Set a batch's full label state with `import_labels_set(import_id=..., labels=[..
 
 `moneybin import confirm <path>` is the recovery command for a `confirmation_required` response — pass `--accept`, `--mapping <field>=<column>` (repeatable), `--confirm-sign`, or `--account-binding` depending on what's pending; see its `--help` for the full set. Mapping and sign proposals are tabular; an **account** confirmation reaches it from any of the three channels — tabular, OFX, or PDF. Carry `--institution` back when the original `import files` call needed one: institution resolution runs before the account gate, so an OFX whose issuer is underivable never reaches the gate on a re-run without it. `import confirm` also accepts the same eight file-reading options as `import files` — `--format`, `--date-format`, `--number-format`, `--sheet`, `--delimiter`, `--encoding`, `--no-row-limit`, `--no-size-limit` — and so does `import preview`, so all three read a file the same way. The last two carry the most weight on the files that need them: a file above the row or size threshold reaches a confirmation only because the caller lifted the limit, so a retry that drops the flag is refused before it reaches the confirmation it answers. MoneyBin's own printed recovery commands always carry whichever of these the original call used, which is what makes a copy-pasted retry — or a copy-pasted preview — agree with the import it came from. A **PDF** sign-ratification proposal takes a different path: `import confirm` accepts `--confirm` only alongside `--bridge-response`, so re-run `moneybin import files <path>.pdf --confirm` to ratify one.
 
+### Answering account questions over MCP
+
+When `import_files` returns `confirmation_required` with reason
+`account_confirmation`, ask the person which account each proposal belongs to.
+Use the full `data.files[].path` and that file's `proposal_ref` values.
+For example, these two files have the same name and each has a first account
+called `@0`. The person chose an existing account for one and a new account
+for the other.
+
+```json
+{
+  "paths": ["/home/example/a/jan.ofx", "/home/example/b/jan.ofx"],
+  "account_bindings_by_path": {
+    "/home/example/a/jan.ofx": {"@0": "ACC001"},
+    "/home/example/b/jan.ofx": {"@0": "new"}
+  }
+}
+```
+
+Identify an existing account by name, handle or ID. Matching last four digits
+alone cannot establish identity. Use the same account twice only when the
+person confirms both files belong to that account. Use `"new"` to keep
+an unresolved account separate. If MoneyBin
+already has an accepted link for that source account, it reuses the link
+even with `"new"`. For one file you can still use
+`account_bindings={"@0": "ACC001"}`. To name a new account, use
+`account_bindings={"@0": "new"}` with `account_metadata` for that file alone.
+Combining either single-file argument with the path map, naming a file
+outside `paths`, or listing the same file twice under different paths with
+batch answers stops the call before any file loads.
+
+Retry only pending files, repeating every answer for those files. If a file
+changed, request fresh proposals first. An invalid target fails that file.
+Other files can load, with one refresh at the end by default. Check
+`import_status` after a lost response. Already imported bytes return
+`already_imported` with the original import ID. A retry applies no new
+binding to those bytes. Use `force=true` only for an intentional reload.
+See [Re-importing and dedup](#re-importing-and-dedup).
+On direct-input connections, handle PDFs individually with `import_preview`
+so a disclosure prompt cannot replay a batch.
+For an account question on a staged preview, use `import_confirm` with the
+same `preview_id` and `account_bindings`.
+
 ### Approving import signs over MCP
 
 When a tabular file or PDF needs a sign decision, call `import_confirm` with

@@ -419,7 +419,7 @@ def test_the_text_path_says_why_a_drifted_report_is_masked() -> None:
     drifted = replace(
         _result(),
         degraded=True,
-        degraded_reason="stale_classification: account_id moved upward",
+        degraded_reason="unreadable_row: ParseError",
     )
     with (
         patch(
@@ -432,7 +432,7 @@ def test_the_text_path_says_why_a_drifted_report_is_masked() -> None:
         result = _runner_cli.invoke(app, ["balance-drift", "--top", "5"])
 
     assert result.exit_code == 0, result.output
-    assert "stale_classification" in result.output
+    assert "unreadable_row" in result.output
 
 
 def test_the_text_path_says_when_rows_were_cut() -> None:

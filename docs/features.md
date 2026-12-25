@@ -13,7 +13,7 @@ Capabilities below are shipped and exercised end-to-end. Work that has not shipp
 - **Cross-source merchant identity** — One real merchant = one canonical `merchant_id`, resolved by Plaid's stable `merchant_entity_id` before name matching. Strong signals (remembered binding, exact name) adopt silently; a fuzzy match is surfaced, never silently merged. Proposals queue under `merchants links pending` and are accepted or declined via `merchants links set`; `merchants links run` backfills over existing Plaid history. `moneybin review --type merchant-links --status` reports their pending count alongside the other review queues. -> [CLI reference](guides/cli-reference.md)
 - **Plaid bank sync** — Connect accounts through Plaid Hosted Link via `moneybin-sync`, the Plaid integration backend you self-host. Cursor-based incremental sync by default; `--force` for a full re-fetch. Plaid data lands alongside OFX and CSV in the same canonical tables. Cash and credit-card accounts get full transaction history; investment, loan, mortgage, and HSA accounts load too, and their balances count toward net worth as soon as Plaid reports one. The same `sync pull` also pulls securities, investment transactions, and holdings straight into the investment ledger (see [Investments](#investments) below) — no separate command. -> [CLI reference](guides/cli-reference.md)
 - **Google Sheets sync** — Connect a Google Sheet as a live tabular source via direct OAuth — no setup beyond approving the consent screen, with your own Google Desktop client optional for a private API quota. Two adapters: `transactions` (Tiller-style ledgers participate in the full matching and categorization pipeline) and `seed` (any other sheet lands in `raw.gsheet_seeds` as JSON plus an auto-generated typed view, queryable via SQL and MCP). Every `moneybin refresh` re-pulls the latest sheet state; soft-delete preserves audit history; per-connection drift detection refuses pulls on structural change until you reconnect. -> [Google Sheets guide](guides/connect-gsheet.md)
-- **Batch imports** — `moneybin import files PATHS...` (and `import_files` on MCP) ingests multiple files in a single call; per-file failures don't abort the batch. -> [Data import guide](guides/data-import.md)
+- **Batch imports** — `moneybin import files PATHS...` and MCP `import_files` load multiple files in one call. Per-file failures leave the rest of the batch running. MCP can [answer account questions for several files at once](guides/data-import.md#answering-account-questions-over-mcp).
 - **Watched-folder inbox** — Drop files into `~/Documents/MoneyBin/<profile>/inbox/`. `moneybin import inbox` drains successes to `processed/YYYY-MM/` and failures to `failed/YYYY-MM/` with YAML error sidecars. Per-profile lockfile with crash recovery. -> [Data import guide](guides/data-import.md)
 - **Manual transaction entry** — Add transactions by hand via `moneybin transactions create` (CLI). On MCP, `transactions_create` accepts a validated batch of 1–100 transactions. Use manual entry for cash, gifts, and anything that doesn't come from a file or sync. -> [CLI reference](guides/cli-reference.md)
 
@@ -131,22 +131,13 @@ them into the same one.
 `moneybin reports create <name> --sql "SELECT ..."` saves a query as a durable
 report alongside the ten above. It appears in `reports list`, runs through
 `reports run`, and exports through `moneybin export report` — the same catalog,
-the same response envelope, the same masking. You never declare privacy classes:
-MoneyBin derives them from the SQL at save time and stores them, so a routing
-number in a column MoneyBin classifies is masked exactly as in a built-in one.
-A report reading `raw.*` or `prep.*` is the one place that parity does not
-hold: those columns are largely undeclared, so a routing number there comes
-back as `****...NNNN` — last four retained — where a declared one returns
-`*****`. The scan behind that covers strings and integers, so an account number
-of 4 to 7 digits, one written with separators (`1234-5678`), or one stored as
-`DECIMAL` or `FLOAT` passes through in full. `reports create` names those
-columns when it saves, so which columns ride the scan is on the receipt rather
-than something to work out later. If an upstream column is later reclassified
-as more sensitive, the saved report masks that column instead of serving the
-class it captured. `reports set` re-derives on any SQL or parameter change,
-`reports delete` is undoable via `system audit undo`,
-and `reports reclassify` lowers one column's masking floor on an explicit human
-confirmation — audited, and the only path that does so.
+the same response envelope. You never declare privacy classes: its SQL runs
+against views that already hide account and routing numbers, the way `sql_query`
+does, so you see a stand-in such as `****5678~a3b54a21` where a full number is
+stored, and counts, sums and scores are the real answers. `reports create` names
+the hidden columns your query reads. A filter on a full number finds nothing;
+`moneybin accounts resolve` finds an account by its number.
+`reports delete` is undoable via `system audit undo`.
 
 Parameters are declared and bound by name: `--param month:str` at create,
 `--param month=2026-01` at run. Reads are limited to `core.*`, `app.*`,
@@ -159,7 +150,7 @@ blocker.
 - **`moneybin reports explain <handle>`** — Any report, any tier, states its
   work: the query in both an executed and a stored-template form, each output
   column's privacy class and the upstream column it descends from, the tables it
-  reads, when its classification was derived, and whether it can be promoted to a
+  reads, and whether it can be promoted to a
   materialized view. Runs nothing. -> [CLI reference](guides/cli-reference.md)
 
 ## Data export

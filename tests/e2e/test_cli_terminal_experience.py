@@ -168,7 +168,7 @@ def test_registration_inventory_keeps_generated_reports_aliases_and_no_assets_le
     root = get_command(app)
     leaves = set(_leaves(root))
 
-    assert len(leaves) == 213
+    assert len(leaves) == 215
     assert ("assets",) not in leaves
     assert {
         ("sync", "connect"),
@@ -299,6 +299,7 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             fx rate
             db key show
             db key verify
+            sync key status
             system doctor
             mcp config path
             import inbox path
@@ -400,7 +401,6 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             refresh
             reports create
             reports delete
-            reports reclassify
             reports set
             sync connect
             sync disconnect
@@ -408,6 +408,8 @@ def test_every_declared_finite_read_keeps_the_shared_human_and_agent_controls() 
             sync login
             sync logout
             sync pull
+            sync key setup
+            sync key recover
             sync schedule remove
             sync schedule set
             sync schedule show

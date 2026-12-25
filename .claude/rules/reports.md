@@ -68,21 +68,20 @@ see "Runner-less views" below.
 
 ## User-created reports declare nothing, and that is the point
 
-A user-created report is a row: name, SQL, declared parameters. Its privacy
-contract is **derived from the SQL at save time** and stored
-(`reports/_framework/derive.py`), and `spec_from_row` rebuilds a `ReportSpec`
-from that row on every read. Nothing about authoring one belongs in this file —
-there is no file to author. What a contributor touching that path must know:
+A user-created report is a row: name, SQL, declared parameters. `spec_from_row`
+rebuilds a `ReportSpec` from it on every read, and its SQL runs against the same
+masked views as `sql_query`. Nothing about privacy is declared or stored, and
+nothing about authoring one belongs in this file — there is no file to author.
+What a contributor touching that path must know:
 
-- **Never let a user-supplied class into the map.** A parameter's class comes
-  from the column it is compared against; an output column's from lineage. A
-  declared class would be a user widening their own masking floor.
-- **The stored map is authoritative at run time, and drift-checked.** A
-  `class_fingerprint` over derivation's inputs decides whether the stored map is
-  still current; a mismatch re-derives and fails closed on any column that moved
-  upward (`docs/specs/reports-dynamic.md` R4).
-- **`reports reclassify` is the only path that lowers a stored floor**, it
-  requires a human confirmation, and it is audited. Do not add a second one.
+- **Plan the views on every run.** `plan_saved_query`
+  (`reports/_framework/derive.py`) repeats every refusal and picks the views from
+  the live schema. A stored copy of either would go stale.
+- **Never store a privacy decision on the row.** A class map, a drift key and a
+  command to lower a floor existed and were removed
+  (`docs/specs/reports-dynamic.md` R4).
+- **A class shown for a saved report's column is a label**, for reading and money
+  formatting. `unresolved` there means untraced, not hidden.
 - **Not every saved report can graduate** into the materialized form above:
   `report_materialization.py::materialization_blockers` answers why not, and
   `reports explain` reports it.
@@ -92,9 +91,8 @@ Full contract: [`reports-dynamic.md`](../../docs/specs/reports-dynamic.md).
 ## Classes are declared, then mechanically verified — never hand-waved
 
 Everything in this section is about the one kind where a human writes the class
-map — materialized, SQL-backed. The user tier inverts it — derivation *is* the
-author there, so there is no declaration to verify against, and the equivalent
-guard is the drift fingerprint.
+map — materialized, SQL-backed. The user tier has no map: its account numbers are
+hidden before its SQL runs.
 
 The declaration is the **runtime authority** (ADR-013:
 [`013-report-classification-declared.md`](../../docs/decisions/013-report-classification-declared.md)

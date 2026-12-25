@@ -3860,7 +3860,7 @@
   ]
  },
  "sql/schema/app_user_reports.sql": {
-  "sha256": "d292e8197545cd3dde877e6d679c1f9656e29703f87878cb4e8274ee5b5b053b",
+  "sha256": "d63743c4b96bad1321a073dab382937e05c00ec5f649d3d7f8a00b7008c92664",
   "plan": [
    {
     "schema_name": "app",
@@ -3886,23 +3886,11 @@
      ],
      [
       "params",
-      "Declared ParamSpec list; data_class is derived at save, never declared by the author"
-     ],
-     [
-      "classes",
-      "Derived output-column privacy map, keyed by DuckDB result column name"
+      "Declared ParamSpec list: name, annotation, optional default and help"
      ],
      [
       "semantics",
       "ReportSemantics fields, explicitly unknown for an arbitrary user query"
-     ],
-     [
-      "class_downgrades",
-      "Approved downgrades as {column: {from, to, reason}}; 'from' is the derived class the approval was granted against"
-     ],
-     [
-      "class_fingerprint",
-      "Hash over the derivation inputs; a mismatch forces re-resolution before the run rather than trusting the stored map"
      ],
      [
       "is_active",

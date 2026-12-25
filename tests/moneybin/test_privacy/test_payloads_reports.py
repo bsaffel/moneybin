@@ -140,7 +140,7 @@ def test_reports_payload_is_a_tagged_union() -> None:
 
 
 def test_catalog_entry_includes_complete_static_metadata() -> None:
-    payload = catalog_to_payload(ReportCatalog((_SPEC,)))
+    payload = catalog_to_payload(ReportCatalog((_SPEC,)), None)
 
     assert isinstance(payload, ReportCatalogPayload)
     entry = payload.reports[0]
@@ -190,7 +190,9 @@ def test_catalog_unannotated_parameter_accepts_any_json_value() -> None:
         ),
     )
 
-    schema = catalog_to_payload(ReportCatalog((spec,))).reports[0].parameter_schema
+    schema = (
+        catalog_to_payload(ReportCatalog((spec,)), None).reports[0].parameter_schema
+    )
     properties = cast(dict[str, dict[str, JsonValue]], schema["properties"])
 
     assert schema["additionalProperties"] is False
@@ -201,7 +203,7 @@ def test_catalog_unannotated_parameter_accepts_any_json_value() -> None:
 
 
 def test_catalog_entry_rejects_output_class_mismatch() -> None:
-    semantics = catalog_to_payload(ReportCatalog((_SPEC,))).reports[0].semantics
+    semantics = catalog_to_payload(ReportCatalog((_SPEC,)), None).reports[0].semantics
 
     with pytest.raises(ValidationError, match="columns and output_classes"):
         ReportCatalogEntry(
@@ -225,7 +227,7 @@ def test_catalog_entry_rejects_output_class_mismatch() -> None:
 
 
 def test_catalog_entry_rejects_duplicate_output_columns() -> None:
-    semantics = catalog_to_payload(ReportCatalog((_SPEC,))).reports[0].semantics
+    semantics = catalog_to_payload(ReportCatalog((_SPEC,)), None).reports[0].semantics
 
     with pytest.raises(ValidationError, match="duplicate output column"):
         ReportCatalogEntry(
