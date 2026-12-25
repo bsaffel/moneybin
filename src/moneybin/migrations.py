@@ -533,6 +533,9 @@ class MigrationRunner:
         file is unchanged. ``fresh`` means the database has no history yet, so
         only the baseline it is about to be stamped with counts as applied.
 
+        The startup snapshot covers the shipped directory only, so a custom
+        ``migrations_dir`` with files of its own is always refused.
+
         Raises:
             MigrationRestartRequiredError: A migration without a success row was
                 added or changed after startup.
