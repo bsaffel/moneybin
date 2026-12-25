@@ -46,8 +46,8 @@ from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.protocol.pagination import (
     KeysetPosition,
-    decode_keyset_cursor,
     encode_keyset_cursor,
+    read_cursor,
 )
 from moneybin.services.consent_service import (
     ConsentService,
@@ -59,41 +59,42 @@ from moneybin.temporal import format_utc
 from moneybin.vocabulary import ConsentFeatureCategory
 
 
+def _check_privacy_position(position: KeysetPosition) -> KeysetPosition:
+    """Reject a position that is not a pair of event ids over one log digest."""
+    if len(position.snapshot) != 2 or not all(
+        isinstance(value, str) for value in (*position.snapshot, *position.after)
+    ):
+        raise ValueError("invalid privacy keyset shape")
+    snapshot = cast(str, position.snapshot[0])
+    after = cast(str, position.after[0])
+    snapshot_digest = cast(str, position.snapshot[1])
+    after_digest = cast(str, position.after[1])
+    if (
+        len(snapshot) != 32
+        or len(after) != 32
+        or any(character not in "0123456789abcdef" for character in snapshot)
+        or any(character not in "0123456789abcdef" for character in after)
+        or after > snapshot
+        or len(snapshot_digest) != 64
+        or snapshot_digest != after_digest
+        or any(character not in "0123456789abcdef" for character in snapshot_digest)
+    ):
+        raise ValueError("invalid privacy event identity")
+    return position
+
+
 def _privacy_position(cursor: str | None) -> KeysetPosition | None:
     """Decode and type-check one log-view cursor before reading JSONL data."""
-    if cursor is None:
-        return None
-    try:
-        position = decode_keyset_cursor(
-            cursor,
-            namespace="privacy.log",
-            scope={"filters": {}, "view": "log"},
-        )
-        if len(position.snapshot) != 2 or not all(
-            isinstance(value, str) for value in (*position.snapshot, *position.after)
-        ):
-            raise ValueError("invalid privacy keyset shape")
-        snapshot = cast(str, position.snapshot[0])
-        after = cast(str, position.after[0])
-        snapshot_digest = cast(str, position.snapshot[1])
-        after_digest = cast(str, position.after[1])
-        if (
-            len(snapshot) != 32
-            or len(after) != 32
-            or any(character not in "0123456789abcdef" for character in snapshot)
-            or any(character not in "0123456789abcdef" for character in after)
-            or after > snapshot
-            or len(snapshot_digest) != 64
-            or snapshot_digest != after_digest
-            or any(character not in "0123456789abcdef" for character in snapshot_digest)
-        ):
-            raise ValueError("invalid privacy event identity")
-        return position
-    except ValueError as exc:
-        raise UserError(
+    return read_cursor(
+        cursor,
+        namespace="privacy.log",
+        scope={"filters": {}, "view": "log"},
+        invalid=UserError(
             "Invalid privacy pagination cursor.",
             code=error_codes.PRIVACY_CURSOR_INVALID,
-        ) from exc
+        ),
+        check=_check_privacy_position,
+    )
 
 
 @mcp_tool(

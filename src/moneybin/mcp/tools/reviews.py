@@ -119,8 +119,8 @@ from moneybin.protocol.pagination import (
     canonical_iso_date,
     canonical_iso_timestamp,
     canonicalize_keyset_element,
-    decode_keyset_cursor,
     paginate_keyset,
+    read_cursor,
     reject_inverted_keyset,
     validate_keyset_shape,
 )
@@ -189,24 +189,24 @@ def _review_position(
     status: ReviewStatus,
 ) -> KeysetPosition | None:
     """Decode a keyset cursor and reject cross-queue or cross-status reuse."""
-    if cursor is None:
-        return None
     order = _review_order(kind, status)
-    try:
-        position = decode_keyset_cursor(
-            cursor,
-            namespace="reviews",
-            scope=_review_scope(kind, status),
-        )
+
+    def check(position: KeysetPosition) -> KeysetPosition:
         validate_keyset_shape(position, key_types=order.types)
         canonical = _canonical_review_position(position, order.leading)
         reject_inverted_keyset(canonical, order.directions)
-    except ValueError as exc:
-        raise UserError(
+        return canonical
+
+    return read_cursor(
+        cursor,
+        namespace="reviews",
+        scope=_review_scope(kind, status),
+        invalid=UserError(
             "Invalid review pagination cursor. Restart pagination without a cursor.",
             code=error_codes.REVIEW_CURSOR_INVALID,
-        ) from exc
-    return canonical
+        ),
+        check=check,
+    )
 
 
 def _canonical_review_position(

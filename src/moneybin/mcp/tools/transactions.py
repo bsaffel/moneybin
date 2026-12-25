@@ -31,11 +31,11 @@ from moneybin.privacy.payloads.transactions import (
     TransactionGetPayload,
     TransactionRow,
 )
-from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
+from moneybin.protocol.envelope import ResponseEnvelope, build_envelope, render_period
 from moneybin.protocol.pagination import (
     KeysetPosition,
     build_keyset_page,
-    decode_keyset_cursor,
+    read_cursor,
 )
 from moneybin.protocol.write_contracts import AnnotationRequest
 from moneybin.services.account_service import AccountService
@@ -150,19 +150,14 @@ def _transaction_position(
     filters: dict[str, object],
 ) -> KeysetPosition | None:
     """Decode a transaction keyset cursor and reject cross-filter reuse."""
-    if cursor is None:
-        return None
-    try:
-        return decode_keyset_cursor(
-            cursor,
-            namespace="transactions",
-            scope=filters,
-        )
-    except ValueError as exc:
-        raise UserError(
-            "Invalid pagination cursor.",
-            code=error_codes.TRANSACTION_CURSOR_INVALID,
-        ) from exc
+    return read_cursor(
+        cursor,
+        namespace="transactions",
+        scope=filters,
+        invalid=UserError(
+            "Invalid pagination cursor.", code=error_codes.TRANSACTION_CURSOR_INVALID
+        ),
+    )
 
 
 def _transaction_bounds(
@@ -178,17 +173,6 @@ def _transaction_bounds(
             "Invalid pagination cursor.",
             code=error_codes.TRANSACTION_CURSOR_INVALID,
         ) from exc
-
-
-def _transaction_period(start: date | None, end: date | None) -> str | None:
-    """Render the selected transaction date window."""
-    if start is not None and end is not None:
-        return f"{start.isoformat()} to {end.isoformat()}"
-    if start is not None:
-        return f"from {start.isoformat()}"
-    if end is not None:
-        return f"through {end.isoformat()}"
-    return None
 
 
 def _transaction_actions(
@@ -316,7 +300,7 @@ def transactions_coarse(
         total_count=stable_total,
         returned_count=len(page_transactions),
         next_cursor=next_cursor,
-        period=_transaction_period(start, end),
+        period=render_period(start, end),
         actions=_transaction_actions(
             account=account,
             start=start,

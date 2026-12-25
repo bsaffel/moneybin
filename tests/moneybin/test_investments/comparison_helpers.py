@@ -4,13 +4,11 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from sqlglot import exp
-from sqlmesh.core.dialect import parse
-
 from moneybin.connectors.sync_models import SyncInvestmentTransaction
 from moneybin.database import Database
 from moneybin.extractors.plaid.extractor import PlaidExtractor
 from moneybin.repositories.account_links_repo import AccountLinksRepo
+from tests.moneybin.sqlmesh_model_helpers import rendered_model_sql
 
 
 def seed_account_metadata(
@@ -78,13 +76,8 @@ def install_comparison_models(db: Database) -> None:
     ]:
         path = Path("src/moneybin/sqlmesh/models/prep") / f"{name}.sql"
         assert path.exists(), f"Missing comparison model: {name}"
-        query = next(
-            node
-            for node in parse(path.read_text(), default_dialect="duckdb")
-            if isinstance(node, exp.Query)
-        )
         db.execute(
-            f"CREATE OR REPLACE VIEW prep.{name} AS {query.sql(dialect='duckdb')}"
+            f"CREATE OR REPLACE VIEW prep.{name} AS {rendered_model_sql(path)}"
         )  # fixed local test model names
 
 

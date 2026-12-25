@@ -6318,6 +6318,39 @@ class ImportService:
         )
         logger.info(f"PDF statement not read: reason={reason}")
 
+    def _fail_pdf_import(
+        self,
+        import_id: str,
+        *,
+        outcome: ImportOutcome,
+        rung: Literal["deterministic", "bridge"],
+        emit_metrics: bool,
+        observations: MetricObservations | None,
+    ) -> None:
+        """Log and count a PDF import as failed; the caller re-raises its error."""
+        from moneybin.metrics.registry import PDF_IMPORT_TOTAL
+
+        try:
+            self._import_log.finalize_import(
+                import_id,
+                status="failed",
+                rows_total=0,
+                rows_imported=0,
+                outcome=outcome,
+            )
+        except Exception as e:  # never masks the error the caller is raising
+            logger.warning(
+                f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...: "
+                f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
+            )
+        record_counter(
+            PDF_IMPORT_TOTAL,
+            labels={"outcome": "failed", "rung": rung},
+            emit_metrics=emit_metrics,
+            observations=observations,
+            disposition="rollback",
+        )
+
     def _import_pdf(
         self,
         file_path: Path,
@@ -6653,25 +6686,12 @@ class ImportService:
                 file_sha256=file_sha256,
                 outcome=seed_outcome,
             )
-            try:
-                self._import_log.finalize_import(
-                    import_id,
-                    status="failed",
-                    rows_total=0,
-                    rows_imported=0,
-                    outcome=seed_outcome,
-                )
-            except Exception as e:  # failure-path finalize is best-effort
-                logger.warning(
-                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...: "
-                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
-                )
-            record_counter(
-                PDF_IMPORT_TOTAL,
-                labels={"outcome": "failed", "rung": "deterministic"},
+            self._fail_pdf_import(
+                import_id,
+                outcome=seed_outcome,
+                rung="deterministic",
                 emit_metrics=emit_metrics,
                 observations=observations,
-                disposition="rollback",
             )
             raise
 
@@ -6804,25 +6824,12 @@ class ImportService:
                 resolved_account, account_metadata, in_outer_txn=in_outer_txn
             )
         except Exception:
-            try:
-                self._import_log.finalize_import(
-                    import_id,
-                    status="failed",
-                    rows_total=0,
-                    rows_imported=0,
-                    outcome="needs_help",
-                )
-            except Exception as e:  # failure-path finalize is best-effort
-                logger.warning(
-                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...: "
-                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
-                )
-            record_counter(
-                PDF_IMPORT_TOTAL,
-                labels={"outcome": "failed", "rung": rung},
+            self._fail_pdf_import(
+                import_id,
+                outcome="needs_help",
+                rung=rung,
                 emit_metrics=emit_metrics,
                 observations=observations,
-                disposition="rollback",
             )
             raise
         # Every other resolve() call site records this; the spec's observability
@@ -7184,25 +7191,12 @@ class ImportService:
                         f"for import_id={import_id[:8]}...: "
                         f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
                     )
-            try:
-                self._import_log.finalize_import(
-                    import_id,
-                    status="failed",
-                    rows_total=0,
-                    rows_imported=0,
-                    outcome="needs_help",
-                )
-            except Exception as e:  # failure-path finalize is best-effort
-                logger.warning(
-                    f"PDF finalize_import(failed) raised for import_id={import_id[:8]}...: "
-                    f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
-                )
-            record_counter(
-                PDF_IMPORT_TOTAL,
-                labels={"outcome": "failed", "rung": rung},
+            self._fail_pdf_import(
+                import_id,
+                outcome="needs_help",
+                rung=rung,
                 emit_metrics=emit_metrics,
                 observations=observations,
-                disposition="rollback",
             )
             raise
 

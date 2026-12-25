@@ -130,8 +130,8 @@ from moneybin.protocol.pagination import (
     KeysetPosition,
     SortDirection,
     canonical_iso_timestamp,
-    decode_keyset_cursor,
     encode_keyset_cursor,
+    read_cursor,
     reject_inverted_keyset,
     validate_keyset_shape,
 )
@@ -1711,56 +1711,57 @@ def import_formats() -> ResponseEnvelope[ImportFormatsPayload]:
     )
 
 
+def _check_import_status_position(position: KeysetPosition) -> KeysetPosition:
+    """Validate one imports-view position and canonicalize its timestamps."""
+    # Validates arity first, so the indexing below is safe. The third key
+    # element is the frozen imports-section total rather than a sort
+    # column; a cursor whose two totals disagree is rejected outright
+    # below, so it never reaches a page having steered the comparison.
+    validate_keyset_shape(position, key_types=(str, str, int))
+    if (
+        not position.snapshot[1]
+        or not position.after[1]
+        or position.snapshot[2] != position.after[2]
+        or cast(int, position.snapshot[2]) < 0
+        or cast(int, position.snapshot[2]) > position.total
+    ):
+        raise ValueError("invalid import keyset shape")
+    # Canonicalize before ordering: two valid ISO spellings of one instant
+    # do not sort against each other the way the timestamps do, so a
+    # forged pair mixing them would otherwise pass the guard inverted.
+    canonical = KeysetPosition(
+        snapshot=(
+            canonical_iso_timestamp(cast(str, position.snapshot[0])),
+            position.snapshot[1],
+            position.snapshot[2],
+        ),
+        after=(
+            canonical_iso_timestamp(cast(str, position.after[0])),
+            position.after[1],
+            position.after[2],
+        ),
+        total=position.total,
+    )
+    reject_inverted_keyset(canonical, _IMPORT_KEY_DIRECTIONS)
+    return canonical
+
+
 def _import_status_position(
     cursor: str | None,
     *,
     sections: list[Literal["imports", "formats", "inbox"]],
 ) -> KeysetPosition | None:
     """Decode and type-check one imports-view keyset before data access."""
-    if cursor is None:
-        return None
-    try:
-        position = decode_keyset_cursor(
-            cursor,
-            namespace="import_status.imports",
-            scope={"import_id": None, "sections": sections, "temporal_contract": 2},
-        )
-        # Validates arity first, so the indexing below is safe. The third key
-        # element is the frozen imports-section total rather than a sort
-        # column; a cursor whose two totals disagree is rejected outright
-        # below, so it never reaches a page having steered the comparison.
-        validate_keyset_shape(position, key_types=(str, str, int))
-        if (
-            not position.snapshot[1]
-            or not position.after[1]
-            or position.snapshot[2] != position.after[2]
-            or cast(int, position.snapshot[2]) < 0
-            or cast(int, position.snapshot[2]) > position.total
-        ):
-            raise ValueError("invalid import keyset shape")
-        # Canonicalize before ordering: two valid ISO spellings of one instant
-        # do not sort against each other the way the timestamps do, so a
-        # forged pair mixing them would otherwise pass the guard inverted.
-        canonical = KeysetPosition(
-            snapshot=(
-                canonical_iso_timestamp(cast(str, position.snapshot[0])),
-                position.snapshot[1],
-                position.snapshot[2],
-            ),
-            after=(
-                canonical_iso_timestamp(cast(str, position.after[0])),
-                position.after[1],
-                position.after[2],
-            ),
-            total=position.total,
-        )
-        reject_inverted_keyset(canonical, _IMPORT_KEY_DIRECTIONS)
-        return canonical
-    except ValueError as exc:
-        raise UserError(
+    return read_cursor(
+        cursor,
+        namespace="import_status.imports",
+        scope={"import_id": None, "sections": sections, "temporal_contract": 2},
+        invalid=UserError(
             "Invalid import pagination cursor. Restart pagination without a cursor.",
             code=error_codes.IMPORT_CURSOR_INVALID,
-        ) from exc
+        ),
+        check=_check_import_status_position,
+    )
 
 
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.MEDIUM)

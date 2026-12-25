@@ -7,10 +7,11 @@ import hashlib
 import os
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, cast
 
 from moneybin.services.request_lifetime import RequestLifetime
 
@@ -71,6 +72,22 @@ def _release(key: Path, pid: int, thread_id: int) -> None:
             fcntl.flock(holder.fd, fcntl.LOCK_UN)
         finally:
             os.close(holder.fd)
+
+
+def audited_workbook_ids(
+    before: Mapping[str, Any] | None,
+    after: Mapping[str, Any] | None,
+) -> tuple[str, ...]:
+    """Every workbook whose role an audited row change affects, in lease order."""
+    return tuple(
+        sorted({
+            spreadsheet_id
+            for image in (before, after)
+            if image is not None
+            for spreadsheet_id in [cast(str | None, image.get("spreadsheet_id"))]
+            if spreadsheet_id is not None
+        })
+    )
 
 
 @contextmanager

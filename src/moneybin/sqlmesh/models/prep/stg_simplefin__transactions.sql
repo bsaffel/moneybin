@@ -67,11 +67,7 @@ SELECT
   t.loaded_at
 FROM latest AS t
 JOIN app.account_links AS links
-  ON links.status = 'accepted'
-  AND links.ref_kind = 'source_native'
-  AND links.source_type = t.source_type
-  AND links.source_origin = t.source_origin
-  AND links.ref_value = t.account_id
+  ON @accepted_account_link(links, t.source_type, t.source_origin, t.account_id)
 JOIN prep.int_accounts__merged AS a
   ON a.account_id = links.account_id
 JOIN seeds.iso_currencies AS c
