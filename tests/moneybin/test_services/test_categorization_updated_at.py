@@ -21,7 +21,7 @@ class TestUserCategoriesUpdatedAt:
 
     @pytest.mark.unit
     def test_create_category_sets_updated_at(self, db: Database) -> None:
-        cat_id = CategorizationService(db).create_category("Childcare")
+        cat_id = CategorizationService(db).applier.create_category("Childcare")
         row = db.execute(
             "SELECT updated_at FROM app.user_categories WHERE category_id = ?",
             [cat_id],
@@ -32,7 +32,7 @@ class TestUserCategoriesUpdatedAt:
     @pytest.mark.unit
     def test_toggle_category_advances_updated_at(self, db: Database) -> None:
         svc = CategorizationService(db)
-        cat_id = svc.create_category("Childcare")
+        cat_id = svc.applier.create_category("Childcare")
         before = db.execute(
             "SELECT updated_at FROM app.user_categories WHERE category_id = ?",
             [cat_id],
@@ -40,7 +40,7 @@ class TestUserCategoriesUpdatedAt:
         assert before is not None
         # Ensure timestamp resolution actually advances between create and update.
         time.sleep(0.01)
-        svc.toggle_category(cat_id, is_active=False)
+        svc.applier.toggle_category(cat_id, is_active=False)
         after = db.execute(
             "SELECT updated_at FROM app.user_categories WHERE category_id = ?",
             [cat_id],
@@ -85,7 +85,7 @@ class TestUserMerchantsUpdatedAt:
         # _append_exemplar is an internal write site exercised here directly
         # so the updated_at refresh is pinned at the service boundary, not
         # several layers up through a categorization batch.
-        svc._applier.append_exemplar(merchant_id, "STARBUCKS #5678")  # pyright: ignore[reportPrivateUsage]
+        svc.applier.append_exemplar(merchant_id, "STARBUCKS #5678")
         after = db.execute(
             "SELECT updated_at FROM app.user_merchants WHERE merchant_id = ?",
             [merchant_id],
@@ -116,7 +116,7 @@ class TestUserMerchantsUpdatedAt:
         ).fetchone()
         assert before is not None
         time.sleep(0.01)
-        svc._applier.append_exemplar(merchant_id, "STARBUCKS #1234")  # pyright: ignore[reportPrivateUsage]
+        svc.applier.append_exemplar(merchant_id, "STARBUCKS #1234")
         after = db.execute(
             "SELECT updated_at FROM app.user_merchants WHERE merchant_id = ?",
             [merchant_id],
@@ -142,7 +142,7 @@ class TestCategoryOverridesUpdatedAt:
         seed_categories_view(db)
         svc = CategorizationService(db)
         # First toggle inserts the override row.
-        svc.toggle_category("FND", is_active=False)
+        svc.applier.toggle_category("FND", is_active=False)
         before = db.execute(
             "SELECT updated_at FROM app.category_overrides WHERE category_id = ?",
             ["FND"],
@@ -151,7 +151,7 @@ class TestCategoryOverridesUpdatedAt:
         assert before[0] is not None
         time.sleep(0.01)
         # Second toggle takes the ON CONFLICT DO UPDATE branch.
-        svc.toggle_category("FND", is_active=True)
+        svc.applier.toggle_category("FND", is_active=True)
         after = db.execute(
             "SELECT updated_at FROM app.category_overrides WHERE category_id = ?",
             ["FND"],

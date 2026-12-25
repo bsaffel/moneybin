@@ -159,14 +159,14 @@ def test_imported_term_maps_to_a_new_category(
 def test_imported_term_maps_to_the_chosen_category(
     review_db: Database, policy: TerminalPolicy
 ) -> None:
-    category_id = CategorizationService(review_db).create_category(
+    category_id = CategorizationService(review_db).applier.create_category(
         "Coffee", actor="test"
     )
     item = _term(review_db)
     with _choosing(category_id):
         assert apply_decision(item, "map", policy)
 
-    (mapping,) = CategorizationService(review_db).list_source_term_mappings()
+    (mapping,) = CategorizationService(review_db).queries.list_source_term_mappings()
     assert mapping.category_id == category_id
 
 
@@ -176,7 +176,7 @@ def test_ignored_term_leaves_the_queue(
     item = _term(review_db)
     assert apply_decision(item, "ignore", policy)
 
-    (mapping,) = CategorizationService(review_db).list_source_term_mappings()
+    (mapping,) = CategorizationService(review_db).queries.list_source_term_mappings()
     assert mapping.category_id is None
     assert load_items("source-categories") == []
 
@@ -184,7 +184,7 @@ def test_ignored_term_leaves_the_queue(
 def test_taken_category_name_leaves_the_term_pending(
     review_db: Database, policy: TerminalPolicy, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    CategorizationService(review_db).create_category("Coffee", actor="test")
+    CategorizationService(review_db).applier.create_category("Coffee", actor="test")
     item = _term(review_db)
     with (
         patch.object(interactive_review.typer, "prompt", return_value="Coffee"),

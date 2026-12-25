@@ -539,7 +539,7 @@ CATEGORIZE_ITEMS_TOTAL = Counter(
 
 CATEGORIZE_DURATION_SECONDS = Histogram(
     "moneybin_categorize_duration_seconds",
-    "Wall-clock duration of CategorizationService.categorize_items calls",
+    "Wall-clock duration of CategorizationOrchestrator.categorize_items calls",
 )
 
 CATEGORIZE_ERRORS_TOTAL = Counter(

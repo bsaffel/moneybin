@@ -165,7 +165,7 @@ A refused proposal is not rejected — it stays `pending` and counts toward `ski
 
 Direct rule creation (`transactions categorize rules create`, service `CategorizationService.create_rules`) enforces only the specificity floor — its own `--allow-broad` overrides that check the same way, but there is no blast-radius check on this path: a hand-authored rule has no `trigger_count` evidence to compare a match count against (`src/moneybin/services/categorization/applier.py:636-644`).
 
-`transactions_categorize_rules_set`, the MCP tool for declaring rule target state, resolves targets through `CategorizationService.plan_rule_targets` rather than `create_rules_core`. That path enforces the specificity floor unconditionally — it takes no `allow_broad` parameter, so a short `contains` pattern is refused with no override (`src/moneybin/services/categorization/applier.py:800-813`).
+`transactions_categorize_rules_set`, the MCP tool for declaring rule target state, resolves targets through `MatchApplier.plan_rule_targets` rather than `create_rules_core`. That path enforces the specificity floor unconditionally — it takes no `allow_broad` parameter, so a short `contains` pattern is refused with no override (`src/moneybin/services/categorization/applier.py:800-813`).
 
 ### Back-fill respects priority
 

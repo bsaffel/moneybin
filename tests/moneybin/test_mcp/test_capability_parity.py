@@ -310,7 +310,7 @@ def test_flagged_routes_map_their_actual_owners() -> None:
 
     assert (
         "transactions categorize stats" in rows["system.status"].cli_commands
-        and "moneybin.services.categorization.CategorizationService.categorization_stats"
+        and "moneybin.services.categorization.queries.CategorizationQueries.categorization_stats"
         in rows["system.status"].service_methods
     )
     assert (
@@ -322,12 +322,12 @@ def test_flagged_routes_map_their_actual_owners() -> None:
     assert (
         "transactions categorize rules list"
         in rows["transactions.categorize.rules.read"].cli_commands
-        and "moneybin.services.categorization.CategorizationService.list_rules"
+        and "moneybin.services.categorization.queries.CategorizationQueries.list_rules"
         in rows["transactions.categorize.rules.read"].service_methods
     )
     assert (
         "categories delete" in rows["taxonomy.set"].cli_commands
-        and "moneybin.services.categorization.CategorizationService.delete_category"
+        and "moneybin.services.categorization.applier.MatchApplier.delete_category"
         in rows["taxonomy.set"].service_methods
     )
     assert {"import formats list", "import formats show"} <= set(
@@ -380,7 +380,7 @@ def test_flagged_cli_routes_execute_the_mapped_owner(
     db_context = MagicMock()
     db_context.__enter__.return_value = db
     categorization_service = MagicMock()
-    categorization_service.stats.return_value = CategorizationStats(
+    categorization_service.queries.stats.return_value = CategorizationStats(
         total=3,
         categorized=2,
         uncategorized=1,
@@ -406,14 +406,14 @@ def test_flagged_cli_routes_execute_the_mapped_owner(
         ["transactions", "categorize", "stats", "--output", "json"],
     )
     assert stats.exit_code == 0, stats.output
-    categorization_service.stats.assert_called_once_with()
-    categorization_service.list_rules.return_value.rules = []
+    categorization_service.queries.stats.assert_called_once_with()
+    categorization_service.queries.list_rules.return_value.rules = []
     listed_rules = CliRunner().invoke(
         app,
         ["transactions", "categorize", "rules", "list", "--output", "json"],
     )
     assert listed_rules.exit_code == 0, listed_rules.output
-    categorization_service.list_rules.assert_called_once_with()
+    categorization_service.queries.list_rules.assert_called_once_with()
 
     delete_service = MagicMock()
 
@@ -430,7 +430,7 @@ def test_flagged_cli_routes_execute_the_mapped_owner(
         ["categories", "delete", "category_parity", "--output", "json"],
     )
     assert deleted.exit_code == 0, deleted.output
-    delete_service.delete_category.assert_called_once_with(
+    delete_service.applier.delete_category.assert_called_once_with(
         "category_parity",
         force=False,
         actor="cli",

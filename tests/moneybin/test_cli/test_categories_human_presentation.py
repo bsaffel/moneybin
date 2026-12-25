@@ -41,8 +41,8 @@ def test_categories_list_empty_explains_the_scope(
     expected_action: str,
 ) -> None:
     database.return_value = MagicMock()
-    service_class.return_value.get_all_categories.return_value = CategoriesPayload(
-        categories=[]
+    service_class.return_value.queries.get_all_categories.return_value = (
+        CategoriesPayload(categories=[])
     )
 
     result = CliRunner().invoke(app, args)
@@ -66,8 +66,8 @@ def test_categories_list_renders_labeled_rows(
         is_default=True,
         is_active=True,
     )
-    service_class.return_value.get_all_categories.return_value = CategoriesPayload(
-        categories=[category]
+    service_class.return_value.queries.get_all_categories.return_value = (
+        CategoriesPayload(categories=[category])
     )
     database.return_value = MagicMock()
 
@@ -86,7 +86,7 @@ def test_categories_create_prints_an_outcome_receipt(
 ) -> None:
     """A successful create identifies the saved category instead of printing an id alone."""
     database.return_value = MagicMock()
-    service_class.return_value.create_category.return_value = "cat_food"
+    service_class.return_value.applier.create_category.return_value = "cat_food"
 
     result = CliRunner().invoke(app, ["categories", "create", "Food"])
 

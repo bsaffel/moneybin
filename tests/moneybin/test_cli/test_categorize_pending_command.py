@@ -62,7 +62,7 @@ def test_categorize_pending_nonempty_result_does_not_crash(
     """A non-empty pending queue renders instead of raising TypeError."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
     svc = mock_svc_cls.return_value
-    svc.list_uncategorized_transactions.return_value = [_ROW]
+    svc.queries.list_uncategorized_transactions.return_value = [_ROW]
 
     result = runner.invoke(app, ["pending"])
 
@@ -77,7 +77,7 @@ def test_categorize_pending_json_includes_pending_transfer_match(
     """`--output json` threads `pending_transfer_match` through, matching MCP."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
     svc = mock_svc_cls.return_value
-    svc.list_uncategorized_transactions.return_value = [_ROW]
+    svc.queries.list_uncategorized_transactions.return_value = [_ROW]
 
     result = runner.invoke(app, ["pending", "--output", "json"])
 
@@ -93,7 +93,7 @@ def test_categorize_pending_empty_result(
     """An empty pending queue still renders cleanly (pre-existing behavior)."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
     svc = mock_svc_cls.return_value
-    svc.list_uncategorized_transactions.return_value = []
+    svc.queries.list_uncategorized_transactions.return_value = []
 
     result = runner.invoke(app, ["pending"])
 
@@ -115,7 +115,7 @@ def test_categorize_pending_renders_amount_as_a_signed_flow(
     """
     mock_get_db.return_value.__enter__.return_value = MagicMock()
     svc = mock_svc_cls.return_value
-    svc.list_uncategorized_transactions.return_value = [_ROW]
+    svc.queries.list_uncategorized_transactions.return_value = [_ROW]
 
     result = runner.invoke(app, ["pending"], env={"COLUMNS": "250"})
 
@@ -131,7 +131,7 @@ def test_categorize_pending_empty_queue_explains_scope_and_next_action(
 ) -> None:
     """A clear queue must distinguish no work from a failed lookup."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
-    mock_svc_cls.return_value.list_uncategorized_transactions.return_value = []
+    mock_svc_cls.return_value.queries.list_uncategorized_transactions.return_value = []
 
     result = runner.invoke(app, ["pending", "--no-pager"])
 
@@ -155,7 +155,9 @@ def test_categorize_pending_at_limit_discloses_unknown_total_under_quiet(
 ) -> None:
     """A bounded queue must not claim its first batch is the whole queue."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
-    mock_svc_cls.return_value.list_uncategorized_transactions.return_value = [_ROW] * 2
+    mock_svc_cls.return_value.queries.list_uncategorized_transactions.return_value = [
+        _ROW
+    ] * 2
 
     result = runner.invoke(app, ["pending", "--limit", "2", "--quiet", "--no-pager"])
 
@@ -174,7 +176,7 @@ def test_categorize_pending_filtered_empty_state_names_effective_scope(
     mock_accounts.return_value.resolve_account.return_value = (
         "acct-12345678901234567890"
     )
-    mock_svc_cls.return_value.list_uncategorized_transactions.return_value = []
+    mock_svc_cls.return_value.queries.list_uncategorized_transactions.return_value = []
 
     with patch(
         "moneybin.services.account_resolver.fetch_account_names",
@@ -209,7 +211,7 @@ def test_categorize_pending_pager_and_no_pager_receive_the_same_complete_answer(
     """Paging consumes the rendered answer; bypass prints that exact answer."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
     long_row = {**_ROW, "transaction_id": "txn_123456789012345678901234567890"}
-    mock_svc_cls.return_value.list_uncategorized_transactions.return_value = [
+    mock_svc_cls.return_value.queries.list_uncategorized_transactions.return_value = [
         long_row
     ] * 4
     captured: list[str] = []
@@ -246,7 +248,7 @@ def test_categorize_pending_narrow_layout_keeps_identity_and_money_facts(
     """Mandatory selection and financial facts survive terminal widths."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
     transaction_id = "txn_123456789012345678901234567890"
-    mock_svc_cls.return_value.list_uncategorized_transactions.return_value = [
+    mock_svc_cls.return_value.queries.list_uncategorized_transactions.return_value = [
         {
             **_ROW,
             "transaction_id": transaction_id,
@@ -279,7 +281,9 @@ def test_categorize_pending_stacked_amount_uses_the_ascii_minus(
 ) -> None:
     """The stack must honor the same terminal minus as shared money tables."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
-    mock_svc_cls.return_value.list_uncategorized_transactions.return_value = [_ROW]
+    mock_svc_cls.return_value.queries.list_uncategorized_transactions.return_value = [
+        _ROW
+    ]
     monkeypatch.setattr(
         "moneybin.cli.commands.transactions.categorize.get_terminal_policy",
         lambda *, no_pager=False: _pager_policy(page=False),
@@ -311,9 +315,11 @@ def test_categorize_pending_uses_a_table_only_when_complete_rows_fit(
     )
 
     mock_get_db.return_value.__enter__.return_value = MagicMock()
-    mock_svc_cls.return_value.list_uncategorized_transactions.return_value = [_ROW]
+    mock_svc_cls.return_value.queries.list_uncategorized_transactions.return_value = [
+        _ROW
+    ]
     decision_id = categorization_decision_id("txn_1", attempt_number=2)
-    mock_svc_cls.return_value.project_pending_review_attempts.return_value = {
+    mock_svc_cls.return_value.review_decisions.project_pending_attempts.return_value = {
         "txn_1": {"decision_id": decision_id}
     }
     monkeypatch.setattr(
@@ -343,7 +349,7 @@ def test_categorize_pending_wide_fitting_queue_keeps_one_row_per_transaction(
 ) -> None:
     """A normal terminal keeps a short multi-row queue scannable."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
-    mock_svc_cls.return_value.list_uncategorized_transactions.return_value = [
+    mock_svc_cls.return_value.queries.list_uncategorized_transactions.return_value = [
         {**_ROW, "transaction_id": "txn_a", "description": "Coffee"},
         {**_ROW, "transaction_id": "txn_b", "description": "Groceries"},
     ]

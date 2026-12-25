@@ -93,8 +93,7 @@ class AssistBridge:
     """Shapes uncategorized transactions into LLM-safe ``RedactedTransaction``s.
 
     Self-contained: does not call the matcher or applier collaborators. The
-    facade owns construction and exposes ``categorize_assist`` as a thin
-    pass-through. The redaction contract is owned by :class:`RedactedTransaction`.
+    facade owns construction; callers reach it as ``service.assist``. The redaction contract is owned by :class:`RedactedTransaction`.
     """
 
     def __init__(self, db: Database) -> None:

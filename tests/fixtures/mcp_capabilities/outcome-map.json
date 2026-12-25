@@ -12,7 +12,7 @@
     "service_methods": [
       "moneybin.services.system_service.SystemService.status",
       "moneybin.services.doctor_service.DoctorService.run_all",
-      "moneybin.services.categorization.CategorizationService.categorization_stats"
+      "moneybin.services.categorization.queries.CategorizationQueries.categorization_stats"
     ],
     "observable_outcomes": [
       "typed system section status, categorization coverage, and health-check result counts"
@@ -545,7 +545,7 @@
       "transactions categorize export-uncategorized"
     ],
     "service_methods": [
-      "moneybin.services.categorization.CategorizationService.categorize_assist"
+      "moneybin.services.categorization.assist.AssistBridge.categorize_assist"
     ],
     "observable_outcomes": [
       "the same PII-scrubbed uncategorized batch and structural matcher signals"
@@ -562,7 +562,7 @@
       "transactions categorize commit-from-file"
     ],
     "service_methods": [
-      "moneybin.services.categorization.CategorizationService.categorize_items"
+      "moneybin.services.categorization.orchestrator.CategorizationOrchestrator.categorize_items"
     ],
     "observable_outcomes": [
       "accepted categorization decisions persist with identical category, subcategory, merchant, applied, skipped, and error counts"
@@ -581,7 +581,7 @@
     ],
     "service_methods": [
       "moneybin.services.categorization.CategorizationService.categorize_run",
-      "moneybin.services.categorization.CategorizationService.improve_ai_categories"
+      "moneybin.services.categorization.orchestrator.CategorizationOrchestrator.improve_ai_categories"
     ],
     "observable_outcomes": [
       "categorize mode reports applied counts by deterministic engine",
@@ -600,8 +600,8 @@
       "transactions categorize auto stats"
     ],
     "service_methods": [
-      "moneybin.services.categorization.CategorizationService.list_rules",
-      "moneybin.services.categorization.CategorizationService.list_rule_snapshots",
+      "moneybin.services.categorization.queries.CategorizationQueries.list_rules",
+      "moneybin.services.categorization.queries.CategorizationQueries.list_rule_snapshots",
       "moneybin.services.categorization.CategorizationService.list_rule_history",
       "moneybin.services.auto_rule_service.AutoRuleService.list_active_rules",
       "moneybin.services.auto_rule_service.AutoRuleService.stats"
@@ -621,8 +621,8 @@
       "transactions categorize rules delete"
     ],
     "service_methods": [
-      "moneybin.services.categorization.CategorizationService.plan_rule_targets",
-      "moneybin.services.categorization.CategorizationService.apply_rule_targets"
+      "moneybin.services.categorization.applier.MatchApplier.plan_rule_targets",
+      "moneybin.services.categorization.applier.MatchApplier.apply_rule_targets"
     ],
     "observable_outcomes": [
       "rule target states are applied atomically with duplicate/no-op handling and audited removal recovery"
@@ -654,10 +654,10 @@
     "service_methods": [
       "moneybin.services.review_service.ReviewService.status",
       "moneybin.services.matching_service.MatchingService.get_log",
-      "moneybin.services.categorization.CategorizationService.list_uncategorized_transactions",
+      "moneybin.services.categorization.queries.CategorizationQueries.list_uncategorized_transactions",
       "moneybin.services.auto_rule_service.AutoRuleService.review",
       "moneybin.services.auto_rule_service.AutoRuleService.list_proposal_history",
-      "moneybin.services.categorization.CategorizationService.list_rule_conflicts",
+      "moneybin.services.categorization.conflicts.RuleConflictsService.list_pending",
       "moneybin.services.investment_matching_service.InvestmentMatchingService.pending",
       "moneybin.services.investment_matching_service.InvestmentMatchingService.history"
     ],
@@ -683,7 +683,7 @@
       "moneybin.services.review_decisions_service.ReviewDecisionsService.apply_ordinary",
       "moneybin.services.auto_rule_service.AutoRuleService.accept",
       "moneybin.services.auto_rule_service.AutoRuleService.decide",
-      "moneybin.services.categorization.CategorizationService.resolve_rule_conflicts"
+      "moneybin.services.categorization.conflicts.RuleConflictsService.decide"
     ],
     "observable_outcomes": [
       "ordinary match or auto-rule decisions reach the same accepted/rejected state and audit operation",
@@ -738,8 +738,8 @@
       "merchants list"
     ],
     "service_methods": [
-      "moneybin.services.categorization.CategorizationService.get_all_categories",
-      "moneybin.services.categorization.CategorizationService.list_merchants"
+      "moneybin.services.categorization.queries.CategorizationQueries.get_all_categories",
+      "moneybin.services.categorization.queries.CategorizationQueries.list_merchants"
     ],
     "observable_outcomes": [
       "identical category and merchant taxonomy rows, active state, and usage"
@@ -758,11 +758,11 @@
       "merchants create"
     ],
     "service_methods": [
-      "moneybin.services.categorization.CategorizationService.plan_taxonomy_targets",
+      "moneybin.services.categorization.applier.MatchApplier.plan_taxonomy_targets",
       "moneybin.services.categorization.CategorizationService.apply_taxonomy_targets",
-      "moneybin.services.categorization.CategorizationService.create_category",
-      "moneybin.services.categorization.CategorizationService.toggle_category",
-      "moneybin.services.categorization.CategorizationService.delete_category",
+      "moneybin.services.categorization.applier.MatchApplier.create_category",
+      "moneybin.services.categorization.applier.MatchApplier.toggle_category",
+      "moneybin.services.categorization.applier.MatchApplier.delete_category",
       "moneybin.services.categorization.CategorizationService.create_merchant"
     ],
     "observable_outcomes": [
@@ -782,8 +782,8 @@
       "categories mappings set"
     ],
     "service_methods": [
-      "moneybin.services.categorization.CategorizationService.list_unmapped_source_terms",
-      "moneybin.services.categorization.CategorizationService.list_source_term_mappings",
+      "moneybin.services.categorization.queries.CategorizationQueries.list_unmapped_source_terms",
+      "moneybin.services.categorization.queries.CategorizationQueries.list_source_term_mappings",
       "moneybin.services.categorization.CategorizationService.resolve_source_term",
       "moneybin.services.categorization.CategorizationService.remove_source_term",
       "moneybin.services.categorization.CategorizationService.apply_taxonomy_targets"
