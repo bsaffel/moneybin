@@ -15,6 +15,7 @@ from moneybin.adapters.refresh_adapters import (
 from moneybin.adapters.rematch_report import retired_transfers_action
 from moneybin.database import get_database
 from moneybin.privacy.payloads.imports import (
+    ImportInboxFailedEntry,
     ImportInboxPendingEntry,
     ImportInboxPendingPayload,
     ImportInboxProcessedEntry,
@@ -85,7 +86,12 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
 
     # `transactions`, not `transactions.search` — the latter is not a registered
     # tool and never was, so an agent following it called nothing.
-    actions: list[str] = ["Use transactions to view newly imported transactions"]
+    actions: list[str] = []
+    if any(
+        entry.get("row_kind") == "transactions" and entry.get("row_count")
+        for entry in sync_result.processed
+    ):
+        actions.append("Use transactions to view newly imported transactions")
     # The drain mints accounts under exactly the conditions import_files does,
     # and the same "gate the merge, not the mint" bargain applies: no confirm, so
     # the surface has to name what it created. Same helper as import_files —
@@ -93,7 +99,9 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
     # noticed, not where a weaker hint is acceptable.
     from moneybin.mcp.tools.import_tools import accounts_created_action
 
-    if minted_action := accounts_created_action(_minted_count(sync_result.processed)):
+    if minted_action := accounts_created_action(
+        _minted_count([*sync_result.processed, *sync_result.failed])
+    ):
         actions.insert(0, minted_action)
     # Same reasoning as the minted-accounts hint above, one step stronger: the
     # drain's closing refresh can reverse a transfer the user accepted, and an
@@ -108,7 +116,7 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
     ]
     if account_pending:
         # The subfolder move is offered only when a tabular file is actually
-        # waiting on one: `account_name` is tabular-only, so on OFX and PDF the
+        # waiting on one: `new_account` is tabular-only, so on OFX and PDF the
         # inbox drops the folder hint and the move returns the file to the same
         # gate. Advertising it there costs an agent a full drain to disprove.
         subfolder_alternative = (
@@ -123,8 +131,10 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
             # referent an agent reading this response can act on.
             "Some pending files need an account identity — run `moneybin import "
             "confirm <pending-path> --accept --account-binding "
-            "@N=<account_id|new>` (--accept ratifies the settled mapping; @N is "
-            "the proposal_ref on each data.pending[].account_proposals[] entry)"
+            "@N=<account|new>` (--accept ratifies the settled mapping; @N is "
+            "the proposal_ref on each data.pending[].account_proposals[] entry; "
+            "to name a new account, show the person its suggested_name and add "
+            "--account-meta '@N:account_name=<name>')"
             f"{subfolder_alternative}",
         )
     # Mapping confirmations only — account_confirmation entries are handled
@@ -179,7 +189,7 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
     return build_envelope(
         # The service returns loosely-typed per-file dicts; declaring their shape
         # is this adapter's job, and it is what lets the redaction walk reach
-        # `display_name` (USER_NOTE) and `source_account_key`
+        # `account_name` (USER_NOTE) and `source_account_key`
         # (ACCOUNT_IDENTIFIER) instead of classing each row as a single opaque
         # value. cast, not copy: the shapes already match key for key.
         data=ImportInboxSyncPayload(
@@ -187,7 +197,7 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
                 "list[ImportInboxProcessedEntry]",
                 sync_result.processed,
             ),
-            failed=sync_result.failed,
+            failed=cast("list[ImportInboxFailedEntry]", sync_result.failed),
             pending=cast("list[ImportInboxPendingEntry]", sync_result.pending),
             skipped=sync_result.skipped,
             ignored=sync_result.ignored,

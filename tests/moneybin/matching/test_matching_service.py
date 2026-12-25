@@ -309,6 +309,16 @@ def test_get_pending_returns_only_pending(db: Database) -> None:
     assert ids == {"p1"}
 
 
+def test_get_pending_reports_unloaded_sides_before_the_first_transform(
+    db: Database,
+) -> None:
+    """With no source view yet, a pending match still lists, without evidence."""
+    _seed(db, "p1", "pending")
+    row = MatchingService(db).get_pending()[0]
+    assert row["transaction_a"] is None
+    assert row["transaction_b"] is None
+
+
 def test_accept_all_pending_accepts_and_counts(db: Database) -> None:
     _seed(db, "q1", "pending")
     _seed(db, "q2", "pending")
@@ -790,11 +800,8 @@ def test_get_pending_assigns_component_key(db: Database) -> None:
     Both pending edges share a component; their component_key must match.
     Unrelated edge m_zz (different account) is its own component.
 
-    component_key = account_id prefixed onto
-    MIN(source_type||'|'||source_transaction_id) over the component's members —
-    same account-prefixed rule as the prep fold's group_id.
-    On acct1: members are ("csv","t1"), ("ofx","t2"), ("tiller","t3").
-    Packed: "csv|t1", "ofx|t2", "tiller|t3" → MIN = "csv|t1" → "acct1|csv|t1".
+    component_key is the MIN match_id over the component's edges. A key built
+    from member ids would carry the account number a tabular id can hold.
     """
     # 3-copy dedup cluster on acct1: T1-T2-T3
     _seed_dedup(
@@ -838,10 +845,7 @@ def test_get_pending_assigns_component_key(db: Database) -> None:
     assert keys["m_zz"] != keys["m_ab"], (
         f"Expected m_zz to have a different component_key from m_ab, got {keys}"
     )
-    # Sanity: the shared key should be the MIN packed node key in the component.
-    # Members of the acct1 component: "csv|t1", "ofx|t2", "tiller|t3";
-    # account-prefixed → "acct1|csv|t1".
-    assert keys["m_ab"] == "acct1|csv|t1"
+    assert keys["m_ab"] == "m_ab"
 
 
 class TestForwardingNeverMasksTheMatchersError:

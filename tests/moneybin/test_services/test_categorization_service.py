@@ -139,7 +139,7 @@ def db_with_transactions(db: Database) -> Database:
     # `NOT is_transfer`). The fixture defaults the column to TRUE, so rows count
     # either way; the accounts and explicit is_transfer keep the data realistic.
     db.conn.execute("""
-        INSERT INTO core.dim_accounts (account_id, display_name, archived)
+        INSERT INTO core.dim_accounts (account_id, account_name, archived)
         VALUES ('ACC001', 'Checking', false), ('ACC002', 'Savings', false)
     """)
     db.conn.execute("""
@@ -801,7 +801,7 @@ class TestGetCategorizationStats:
         # population that needs categorizing, so a categorization with no
         # surviving transaction is not counted as coverage at all.
         db.execute(
-            "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+            "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
             "VALUES ('acct', 'Checking', false)"
         )
         _insert_coverage_txn(db, "t_1", account_id="acct")
@@ -880,7 +880,7 @@ def db_with_coverage_population(db: Database) -> Database:
     for account_id, archived in (("ACC_OPEN", False), ("ACC_ARCHIVED", True)):
         db.execute(
             "INSERT INTO core.dim_accounts "
-            "(account_id, display_name, currency_code, archived) "
+            "(account_id, account_name, currency_code, archived) "
             "VALUES (?, ?, 'USD', ?)",
             [account_id, f"Account {account_id}", archived],
         )
@@ -1542,6 +1542,57 @@ def test_categorize_items_uses_constant_number_of_db_calls(
         "Expected exactly 1 batched description fetch, got "
         f"{len(description_queries)}:\n" + "\n".join(description_queries)
     )
+
+
+def test_categorize_items_looks_up_each_category_once(
+    monkeypatch: pytest.MonkeyPatch, real_db: Database
+) -> None:
+    """The write, the auto-rule proposal, and the new merchant share one lookup."""
+    pairs = [("Food & Dining", "Coffee Shops"), ("Shopping", None)]
+    service = CategorizationService(real_db)
+    for category, subcategory in pairs:
+        service.create_category(category, subcategory=subcategory)
+    items: list[CategorizationItem] = []
+    for index in range(6):
+        real_db.execute(
+            """
+            INSERT INTO core.fct_transactions
+            (transaction_id, account_id, transaction_date, amount,
+             description, source_type, is_transfer)
+            VALUES (?, 'acct_test', '2026-05-10', -10.00, ?, 'ofx', false)
+            """,  # test input, not executing SQL
+            [f"t{index}", f"SYNTHETIC STORE {'ABCDEF'[index]}"],
+        )
+        category, subcategory = pairs[index % 2]
+        items.append(
+            CategorizationItem(
+                transaction_id=f"t{index}", category=category, subcategory=subcategory
+            )
+        )
+    lookups: list[list[Any]] = []
+    real_execute = real_db.execute
+
+    def counting_execute(query: str, params: list[Any] | None = None) -> object:
+        if query.startswith("SELECT category_id FROM core.dim_categories"):
+            lookups.append(list(params or []))
+        return real_execute(query, params)
+
+    monkeypatch.setattr(real_db, "execute", counting_execute)
+
+    result = service.categorize_items(items)
+
+    assert (result.applied, result.merchants_created) == (6, 6)
+    assert sorted(lookups, key=str) == sorted((list(p) for p in pairs), key=str)
+    stored = real_execute(
+        "SELECT category, COUNT(*), COUNT(category_id), COUNT(DISTINCT category_id) "
+        "FROM app.transaction_categories GROUP BY category ORDER BY category"
+    ).fetchall()
+    assert stored == [("Food & Dining", 3, 3, 1), ("Shopping", 3, 3, 1)]
+    proposals = real_execute(
+        "SELECT COUNT(*), COUNT(category_id) FROM app.proposed_rules"
+    ).fetchone()
+    assert proposals is not None
+    assert proposals[0] == proposals[1] > 0
 
 
 def test_categorize_items_dedupes_merchant_creation_within_batch(
@@ -4231,7 +4282,7 @@ class TestPlaidCategorizerObservability:
         # `_insert_plaid_txn` means by "callers pass the same value used for
         # the matching core.fct_transactions row".
         db.execute(
-            "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+            "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
             "VALUES ('acct', 'Checking', false)"
         )
         _insert_coverage_txn(db, "t1", account_id="acct")
@@ -4662,7 +4713,7 @@ def test_count_uncategorized_counts_exactly_the_pending_queue(db: Database) -> N
     app.transaction_categories would have counted.
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_open', 'Checking', false), "
         "('acct_archived', 'Closed Card', true)"
     )
@@ -4703,7 +4754,7 @@ def test_pending_queue_names_each_row_currency(db: Database) -> None:
     happens to be" (`multi-currency.md` Requirement 5).
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_eu', 'Euro Card', false), ('acct_us', 'Checking', false)"
     )
     db.execute(
@@ -4747,7 +4798,7 @@ def test_pending_queue_flags_rows_with_an_unresolved_transfer_match(
     ``COALESCE(account_id_b, account_id)`` rather than a bare ``account_id``.
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_checking', 'Checking', false), "
         "('acct_savings', 'Savings', false)"
     )
@@ -4823,7 +4874,7 @@ def test_pending_queue_ignores_dedup_decisions_for_transfer_flag(
     both halves of the UNION independently.
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_checking', 'Checking', false)"
     )
     db.execute(
@@ -4922,7 +4973,7 @@ def test_pending_queue_degrades_when_matched_view_predates_a_column(
     to "nothing flagged."
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_checking', 'Checking', false)"
     )
     db.execute(
@@ -4958,7 +5009,7 @@ def test_impact_queue_spans_currencies_under_cap(db: Database) -> None:
     the bug.
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_jp', 'Tokyo Card', false), ('acct_us', 'Checking', false)"
     )
     db.execute(
@@ -5009,7 +5060,7 @@ _PENDING_KEYS = [
 def test_pending_list_keeps_the_queue_columns_in_order(db: Database) -> None:
     """The MCP and CLI payloads read these keys; the view's removal changes none."""
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_open', 'Checking', false)"
     )
     db.execute(

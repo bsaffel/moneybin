@@ -88,7 +88,7 @@ DuckDB version: v2.0.1
 › Show all tables: moneybin db info --limit 0
 ```
 
-Three lines are cut: the `Database:` label and the two lines its path wrapped onto (`<base>/profiles/demo/moneybin.duckdb`). No table rows are cut. `db info` lists the 20 largest tables and discloses the cap on the `Tables:` line; `--limit 0` prints all 81, `--limit N` prints the N largest.
+Two lines are cut: the `Database:` label and the path under it (`<base>/profiles/demo/moneybin.duckdb`). No table rows are cut. `db info` lists the 20 largest tables and discloses the cap on the `Tables:` line; `--limit 0` prints all 81, `--limit N` prints the N largest.
 
 `db key show` prints the warning on stderr and the key on stdout. The 64-character hex key line is cut from the block below; the warning is what the block shows:
 
@@ -209,6 +209,20 @@ moneybin db restore --from /path/to/snapshot.duckdb --yes
 
 Before overwriting the live database, MoneyBin takes an automatic safety backup (`moneybin_<timestamp>_pre_restore.duckdb`) so you can roll back. After the copy, it tries to open the restored file with the current key. If the open fails, the most likely cause is a backup taken before a key rotation — MoneyBin tells you so and points at `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY` plus `db key rotate` for recovery.
 
+### Replacing account ids that are account numbers
+
+Older versions could store a source's account number as an account id, which is
+shown unmasked. `moneybin system doctor` warns when a profile has one.
+
+```bash
+moneybin db reissue-account-ids
+```
+
+It shows how many ids it will replace, asks, makes a backup, and gives each
+account a new random id. Balances, settings, investments and transactions stay
+with the account. The change cannot be undone, and the backup still holds the
+old ids: delete it, and older ones, once you have checked your accounts.
+
 ### Backup automation
 
 `db backup` is a one-shot snapshot. **MoneyBin does not manage retention** — old snapshots accumulate until you prune them. A working cron pattern:
@@ -301,7 +315,7 @@ The full treatment (malware, AI-vendor data flow, the forgotten-passphrase trap)
 
 MoneyBin applies schema migrations automatically on first open after a package update. You don't normally invoke the migration system; the power-user commands are there when you want to.
 
-`db migrate status` reports applied, pending, and drift state; `db migrate apply` runs what is pending, and `--dry-run` previews it. The flags are in the [`db` CLI reference](../reference/cli/db.md). Status on a new profile:
+`db migrate status` reports applied, failed, and pending migrations and drift; `db migrate apply` runs what is pending and retries what failed, and `--dry-run` previews it. The flags are in the [`db` CLI reference](../reference/cli/db.md). Status on a new profile:
 
 ```console
 $ uv run moneybin db migrate status
@@ -326,8 +340,8 @@ Behavior:
 - **Baseline.** V001–V082 are absorbed into the schema files. A database that did not reach V082 is refused before any write, and the message names the revision that can bring a copy forward.
 - **Forward-only.** Migrations apply in version order; there is no down-migration. Recovery from a bad migration is "restore from backup, fix the code, re-apply".
 - **Atomic per step.** Each migration runs inside a transaction; a failure rolls back that step. Subsequent migrations don't run until the failure is resolved.
-- **Self-heal on body changes.** If a previously-failed migration's body has changed since the failure (e.g. you pulled a fix), the runner clears the stale failure row and retries automatically — no manual cleanup required.
-- **Drift detection.** `migrate status` reports if materialized `core.*` tables are missing columns the current models expect; fix with `moneybin transform apply` to rebuild affected SQLMesh models.
+- **Self-heal on body changes.** If a previously-failed migration's body has changed since the failure (e.g. you pulled a fix), the runner clears the stale failure row and retries automatically — no manual cleanup required. To retry the same body, run `moneybin db migrate apply`.
+- **Drift detection.** `migrate status` reports if materialized `core.*` tables are missing columns the current models expect; the next command rebuilds them, or run `moneybin transform apply`.
 
 After a schema change, downstream views and reports are refreshed by the data pipeline; see the [Data Pipeline guide](data-pipeline.md) for what gets re-derived and when.
 
@@ -342,12 +356,12 @@ $ uv run moneybin db ps
 Processes: No other processes have moneybin.duckdb open
 ```
 
-`db shell`, `db query`, and `db ui` build a short-lived, key-free init script (`0600` permissions) that runs `ATTACH '<path>' (..., ENCRYPTION_KEY getenv('MONEYBIN_DATABASE__ENCRYPTION_KEY'))` and then `USE moneybin`. MoneyBin first resolves the profile-specific key, then supplies it through this private DuckDB CLI child process variable, and removes the init script in a `finally` block. The DuckDB CLI binary must be installed separately (see [duckdb.org/docs/installation](https://duckdb.org/docs/installation/)) — `db shell` exits with a hint if it's missing. `db ui` provides browser-based read-only exploration with the same attach pattern.
+`db shell`, `db query`, and `db ui` pass the DuckDB CLI a key-free startup command that runs `ATTACH '<path>' (..., ENCRYPTION_KEY getenv('MONEYBIN_DATABASE__ENCRYPTION_KEY'))` and then `USE moneybin`. MoneyBin first resolves the profile-specific key, then supplies it through this private DuckDB CLI child process variable, so the key appears in neither the command line nor a file. The DuckDB CLI binary must be installed separately (see [duckdb.org/docs/installation](https://duckdb.org/docs/installation/)) — `db shell` exits with a hint if it's missing. `db ui` provides browser-based read-only exploration with the same attach pattern.
 
 ## What's intentionally not protected
 
 - **Memory of running MoneyBin processes.** While the database is unlocked, the encryption key lives unmasked in the moneybin process's memory. A debugger or memory dump on the live process recovers it. The defense is OS-level.
-- **Tool results sent to a hosted LLM.** If you connect Claude Desktop, ChatGPT, Cursor, or another MCP client and ask a question, the data needed to answer that question goes to the model provider, per the MCP host's privacy policy. This is the entire point of the AI integration — see [MCP Server](mcp-server.md) for the trust model and what each surface sends. Account and routing numbers are masked before a result leaves the process when they sit in a field typed as one — on every typed surface masking follows a field's declared class, not a content scan, so an account number embedded in a description or a note is not caught. `sql_query` also reads `raw` and `prep`, which declare 71 columns built to hold an account identifier; every other value there is returned as stored, and rows stored from a PDF only after you consent. Amounts, balances, descriptions, merchant names, and dates are not masked today. The consent gate that would withhold `medium` and `high` sensitivity results is on the roadmap. [What the AI Provider Sees](what-the-ai-sees.md) is the per-tool account.
+- **Tool results sent to a hosted LLM.** If you connect Claude Desktop, ChatGPT, Cursor, or another MCP client and ask a question, the data needed to answer that question goes to the model provider, per the MCP host's privacy policy. This is the entire point of the AI integration — see [MCP Server](mcp-server.md) for the trust model and what each surface sends. Account and routing numbers are masked before a result leaves the process when they sit in a field typed as one — on every typed surface masking follows a field's declared class, not a content scan, so an account number embedded in a description or a note is not caught. `sql_query` also reads `raw` and `prep`, which declare 68 columns built to hold an account identifier; every other value there is returned as stored, and rows stored from a PDF only after you consent. Amounts, balances, descriptions, merchant names, and dates are not masked today. The consent gate that would withhold `medium` and `high` sensitivity results is on the roadmap. [What the AI Provider Sees](what-the-ai-sees.md) is the per-tool account.
 - **Logs.** MoneyBin's log statements record counts, ids, and status codes, not amounts, descriptions, or account numbers. Nothing filters a line after it is written, so a statement that got this wrong would reach disk. Treat the log directory (`<base>/profiles/<profile>/logs/`) as semi-trusted: don't paste log files into public bug reports without skimming them first.
 - **Anyone with a live unlocked keychain session on the same machine.** Encryption at rest is a defense against snapshots of your data — disk images, sync replicas, backup tapes. It is not a defense against an attacker who can already act as you on a machine that's unlocked and running. Use a screen lock and `db lock` when you walk away.
 
@@ -372,7 +386,11 @@ Processes: No other processes have moneybin.duckdb open
 - **No `db restore --dry-run`.** Restore into a scratch profile instead — the sequence is in [Restore verification](#restore-verification-without-clobbering-live-data).
 - **No in-place conversion between auto-key and passphrase mode.** `db key rotate` always mints a fresh random key and `db init --passphrase` fails on an existing database. The backup-and-reinit workaround is in [Switching modes](#switching-modes-auto-key--passphrase); it leaves the restored bytes under the old key until `db key rotate` runs.
 - **No backup retention.** `db backup` is a one-shot copy; snapshots accumulate until you prune them. Use the `find -mtime` line in the cron pattern above, or your backup tool's own retention.
-- **The consent gate is not enforced.** Grants are recorded in `app.ai_consent_grants` and can be granted and revoked, but no tool withholds a `medium` or `high` sensitivity result for a missing grant. Control the exposure at the client: connect only the MCP hosts you accept sending data to, and read [What the AI Provider Sees](what-the-ai-sees.md) per tool.
+- **Local AI apps are not consent-gated.** A client on your computer gets
+  amounts, balances, descriptions, and dates with no consent step; only account
+  and routing numbers are masked, and PDF content needs consent. Treat every
+  answer as sent to that client's model provider, and read
+  [What the AI Provider Sees](what-the-ai-sees.md) before you connect real data.
 
 ## See also
 

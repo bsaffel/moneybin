@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Generator
 from pathlib import Path
 
@@ -169,7 +170,7 @@ def test_cli_privacy_log_pages_the_same_complete_answer_as_no_pager(
     for index in range(8):
         write_privacy_event(
             build_tool_call_event(
-                actor=f"tool-{index}",
+                actor="tool",
                 sensitivity="low",
                 classes_returned=[f"CLASS_{index}"],
                 row_count=index,
@@ -191,8 +192,10 @@ def test_cli_privacy_log_pages_the_same_complete_answer_as_no_pager(
         capture_page,
     )
 
-    page_result = runner.invoke(app, ["privacy", "log", "--last", "8"])
-    direct_result = runner.invoke(app, ["privacy", "log", "--last", "8", "--no-pager"])
+    # Each run logs itself, so the filter keeps the two answers the same.
+    args = ["privacy", "log", "--last", "8", "--actor", "tool"]
+    page_result = runner.invoke(app, args)
+    direct_result = runner.invoke(app, [*args, "--no-pager"])
 
     assert page_result.exit_code == 0, page_result.output
     assert direct_result.exit_code == 0, direct_result.output
@@ -240,19 +243,26 @@ def test_cli_privacy_log_caps_limit_keeps_tool_call_details_and_names_filtered_e
 ) -> None:
     """The text log preserves complete tool-call facts without inventing totals.
 
-    Width pinned to 100 columns — the terminal width `privacy log`'s wrapping
-    defect was reported against. `When`, `Action`, and `Actor` are now
-    declared `nowrap=`, so `Details` (the comma-joined class list included) is
-    the only column that yields, and at this width it never has to: no
-    `key=value` segment splits mid-token the way `TXN_A` / `MOUNT` used to.
+    Width pinned to 80 columns, the narrowest the log is read at. A class name
+    is a word the reader looks up, so none may split across lines the way
+    `TXN_A` / `MOUNT` used to in a table column.
     """
-    monkeypatch.setenv("COLUMNS", "100")
+    monkeypatch.setenv("COLUMNS", "80")
+    classes = [
+        "ACCOUNT_ID",
+        "TXN_AMOUNT",
+        "MERCHANT_NAME",
+        "CATEGORY",
+        "TXN_DATE",
+        "CURRENCY",
+        "INSTITUTION",
+    ]
     write_privacy_event(
         build_tool_call_event(
             actor="tool-actor",
             sensitivity="critical",
-            classes_returned=["ACCOUNT_ID", "TXN_AMOUNT"],
-            row_count=17,
+            classes_returned=classes,
+            row_count=1234,
         )
     )
 
@@ -262,11 +272,11 @@ def test_cli_privacy_log_caps_limit_keeps_tool_call_details_and_names_filtered_e
     )
 
     assert detailed.exit_code == 0, detailed.output
-    assert "Showing last 1000 events" in detailed.output
-    assert "sensitivity=critical" in detailed.output
-    assert "classes=ACCOUNT_ID,TXN_AMOUNT" in detailed.output
-    assert "rows=17" in detailed.output
-    assert "rows=17" in detailed.output
+    assert "Showing last 1,000 events" in detailed.output
+    words = detailed.output.replace(",", " ").split()
+    assert all(name in words for name in classes)
+    assert re.search(r"Sensitivity:\s+critical", detailed.output)
+    assert re.search(r"Rows:\s+1,234", detailed.output)
     assert "total matching events unknown" in detailed.output
     assert empty.exit_code == 0, empty.output
     assert "No events matched actor=no-such-actor." in empty.output
@@ -509,21 +519,61 @@ def test_cli_grant_recipient_refused_inside_agent_shell(
     assert db.execute("SELECT COUNT(*) FROM app.ai_consent_grants").fetchone() == (0,)
 
 
-def test_cli_revoke_recipient_rejects_other_category(
-    runner: CliRunner, db: Database
+@pytest.mark.parametrize("verb", ["grant", "revoke"])
+def test_cli_recipient_rejects_a_category_no_app_grant_governs(
+    runner: CliRunner, db: Database, verb: str
 ) -> None:
     result = runner.invoke(
         app,
-        [
-            "privacy",
-            "revoke",
-            "mcp-data-sharing",
-            "--recipient",
-            "claude-code",
-            "--yes",
-        ],
+        ["privacy", verb, "ml-categorization", "--recipient", "claude-code", "--yes"],
     )
     assert result.exit_code == 2, result.output
+    assert "mcp-data-sharing" in result.output
+
+
+def test_cli_sharing_consent_names_the_app_over_a_network(
+    runner: CliRunner, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "moneybin.cli.commands.privacy.grant._stdin_is_tty", lambda: True
+    )
+    active = (
+        "SELECT feature_category, recipient_kind, backend FROM app.ai_consent_grants "
+        "WHERE revoked_at IS NULL"
+    )
+    granted = runner.invoke(
+        app,
+        ["privacy", "grant", "mcp-data-sharing", "--recipient", "claude-ai"],
+        input="y\n",
+    )
+    assert granted.exit_code == 0, granted.output
+    assert "amounts, balances, dates, merchants" in granted.output
+    assert "cannot pull it back" in granted.output
+    # This consent never opens stored PDF rows, so it must not claim to.
+    assert "raw.pdf_" not in granted.output
+    assert db.execute(active).fetchall() == [
+        ("mcp-data-sharing", "ai_host", "remote:claude-ai")
+    ]
+
+    revoked = runner.invoke(
+        app,
+        ["privacy", "revoke", "mcp-data-sharing", "--recipient", "claude-ai", "--yes"],
+    )
+    assert revoked.exit_code == 0, revoked.output
+    assert db.execute(active).fetchall() == []
+
+
+@pytest.mark.parametrize("extra", [[], ["--yes"], ["--output", "json"]])
+def test_cli_sharing_consent_needs_a_person_at_a_terminal(
+    runner: CliRunner, db: Database, extra: list[str]
+) -> None:
+    result = runner.invoke(
+        app,
+        ["privacy", "grant", "mcp-data-sharing", "--recipient", "claude-ai", *extra],
+        input="y\n",
+    )
+    assert result.exit_code == 2, result.output
+    assert db.execute("SELECT COUNT(*) FROM app.ai_consent_grants").fetchone() == (0,)
 
 
 def test_cli_revoke_recipient_and_backend_exclusive(

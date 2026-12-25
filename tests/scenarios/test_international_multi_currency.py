@@ -20,6 +20,7 @@ currency capture, `core.fct_balances_daily`, and the
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -27,6 +28,8 @@ from decimal import Decimal
 import pytest
 
 from moneybin.database import Database, sqlmesh_context
+from moneybin.privacy.sql_query import execute_sql_query
+from moneybin.privacy.taxonomy import Tier
 from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 from moneybin.synthetic.engine import GeneratorEngine
 from moneybin.synthetic.models import GenerationResult
@@ -241,6 +244,19 @@ def test_international_realized_fx_ground_truth() -> None:
             for row in report_rows
         )
         assert sum(row[6] for row in report_rows) == Decimal(completed_months * 5)
+        source_ids = ("from_source_transaction_id", "to_source_transaction_id")
+        shown = execute_sql_query(
+            db,
+            f"SELECT {', '.join(source_ids)} FROM reports.realized_fx",  # noqa: S608  # literal column names
+            max_rows=completed_months,
+        )
+        assert len(shown.records) == completed_months
+        assert shown.tier is Tier.CRITICAL
+        assert all(
+            re.fullmatch(r"\*{4}.{4}~[0-9a-f]{8}", str(row[column]))
+            for row in shown.records
+            for column in source_ids
+        )
 
         as_of = _report_as_of(db)
         expected_positions = _expected_positions(generated, as_of)

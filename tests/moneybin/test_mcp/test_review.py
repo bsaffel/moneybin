@@ -19,6 +19,7 @@ from prometheus_client import REGISTRY
 
 from moneybin import error_codes
 from moneybin.database import get_database
+from moneybin.extractors.account_identity import FirstName
 from moneybin.mcp.tools import reviews as reviews_module
 from moneybin.mcp.tools.reviews import (
     _identity_binding,  # pyright: ignore[reportPrivateUsage]
@@ -75,6 +76,7 @@ from moneybin.services.review_decisions_service import (
     IdentityDecisionPlanItem,
     ReviewDecisionsService,
 )
+from moneybin.services.review_queues import REVIEW_QUEUES, ReviewQueue
 from moneybin.services.undo_service import UndoService
 from tests.moneybin.db_helpers import (
     CORE_FCT_INVESTMENT_LOTS_DDL,
@@ -170,15 +172,15 @@ def _identity_decision_status(kind: str, decision_id: str) -> str:
     return str(row[0])
 
 
-def _seed_identity_account(account_id: str, display_name: str) -> None:
+def _seed_identity_account(account_id: str, account_name: str) -> None:
     with get_database(read_only=False) as db:
         db.execute(
             """
             INSERT INTO core.dim_accounts (
-                account_id, account_type, institution_name, display_name
+                account_id, account_type, institution_name, account_name
             ) VALUES (?, 'CHECKING', 'Test Bank', ?)
             """,
-            [account_id, display_name],
+            [account_id, account_name],
         )
 
 
@@ -205,6 +207,7 @@ def _identity_account_setup(label: str) -> dict[str, str]:
     _seed_identity_account(provisional, f"Imported {label}")
     _seed_identity_account(candidate, f"Canonical {label}")
     _seed_identity_account_link(provisional, f"link-{label}")
+    _seed_identity_account_link(candidate, f"candidate-link-{label}")
     _insert_account_link_decision(
         decision_id=decision_id,
         provisional_account_id=provisional,
@@ -425,12 +428,52 @@ def _seed_identity_merchant_transaction(
         "account_links",
         "merchant_links",
         "security_links",
+        "account_names",
     ],
 )
 async def test_review_queue_uses_one_envelope(kind: str) -> None:
     response = await reviews_coarse(kind=kind, status="pending")  # type: ignore[arg-type]
     assert response.data.kind == kind
     assert response.data.status == "pending"
+
+
+async def test_account_name_queue_is_settled_by_accounts_set() -> None:
+    """The row says which account; accounts_set with the name closes it for good."""
+    from moneybin.mcp.tools.accounts import accounts_set
+    from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
+
+    with get_database(read_only=False) as db:
+        for account_id, name in (("ACC001", "Checking"), ("ACC002", "Savings")):
+            AccountNamesRepo(db).assign_first(
+                account_id, FirstName(name, "suggested", ask=True), actor="system"
+            )
+            db.execute(
+                "UPDATE core.dim_accounts SET account_name = ? WHERE account_id = ?",
+                [name, account_id],
+            )
+            AccountNameReviewsRepo(db).open(account_id, actor="system")
+
+    first = await reviews_coarse(kind="account_names", limit=1)
+    (row,) = first.data.rows
+    assert (row.decision_id, row.status) == ("ACC001", "pending")
+    assert row.details.account_id == "ACC001"
+    assert "accounts_set(account=" in " ".join(first.actions)
+    # The action points at the field; it never repeats a name.
+    assert row.details.account_name not in " ".join(first.actions)
+    assert first.summary.total_count == 2
+
+    kept = await accounts_set(account="ACC001", account_name=row.details.account_name)
+    assert kept.error is None
+
+    # The closed row does not shift the second page.
+    second = await reviews_coarse(
+        kind="account_names", limit=1, cursor=first.next_cursor
+    )
+    assert [r.decision_id for r in second.data.rows] == ["ACC002"]
+    history = await reviews_coarse(kind="account_names", status="history")
+    assert [(r.decision_id, r.status) for r in history.data.rows] == [
+        ("ACC001", "kept")
+    ]
 
 
 async def test_categorization_queue_reports_a_pre_refresh_fact() -> None:
@@ -467,6 +510,7 @@ async def test_review_summary_returns_exact_kind_status_matrix() -> None:
             "merchant_links",
             "security_links",
             "source_categories",
+            "account_names",
         )
         for status in ("pending", "history")
     }
@@ -485,12 +529,12 @@ async def test_review_summary_degrades_when_one_queue_is_unavailable(
     """
     real_count = reviews_module._review_count  # pyright: ignore[reportPrivateUsage]
 
-    def count_or_fail(db: object, *, kind: str, status: str) -> int:
-        if kind == "categorization":
+    def count_or_fail(db: object, queue: ReviewQueue, status: str) -> int:
+        if queue.kind == "categorization":
             raise duckdb.CatalogException(
                 "Table with name fct_transactions does not exist"
             )
-        return real_count(db, kind=kind, status=status)  # pyright: ignore[reportArgumentType]
+        return real_count(db, queue, status)  # pyright: ignore[reportArgumentType]
 
     monkeypatch.setattr(reviews_module, "_review_count", count_or_fail)
 
@@ -710,9 +754,36 @@ def _pending_match(match_id: str) -> dict[str, Any]:
         "source_transaction_id_b": f"{match_id}-b",
         "match_status": "pending",
         "component_key": match_id,
+        "transaction_a": None,
+        "transaction_b": None,
         "decided_by": "auto",
         "decided_at": "2026-07-18T12:00:00",
     }
+
+
+async def test_pending_match_rows_carry_both_transactions() -> None:
+    side = {
+        "account_id": "acct-1",
+        "account_name": "Everyday",
+        "transaction_date": date(2026, 3, 1),
+        "amount": Decimal("-500.00"),
+        "currency_code": "USD",
+        "description": "To savings",
+    }
+    with patch(
+        "moneybin.mcp.tools.reviews.MatchingService.get_pending",
+        return_value=[{**_pending_match("match-a"), "transaction_a": side}],
+    ):
+        response = await reviews_coarse(kind="matches", status="pending")
+
+    assert response.summary.display_currency == "USD"
+    match = response.to_dict()["data"]["rows"][0]["details"]["match"]
+    assert match["transaction_a"] == {
+        **side,
+        "transaction_date": "2026-03-01",
+        "amount": -500.0,
+    }
+    assert match["transaction_b"] is None
 
 
 async def test_review_pagination_is_stable_filter_bound_and_executable() -> None:
@@ -874,6 +945,7 @@ async def test_review_standard_registrar_renders_closed_contract() -> None:
             "merchant_links",
             "security_links",
             "source_categories",
+            "account_names",
         },
     )
     assert_literal_values(
@@ -925,8 +997,20 @@ async def test_review_standard_registrar_renders_closed_contract() -> None:
         ),
         (
             "matches",
-            "low",
-            ["aggregate", "record_id", "timestamp_observability", "txn_type"],
+            # A tabular source id starts with the file's account key.
+            "critical",
+            [
+                "account_identifier",
+                "aggregate",
+                "currency",
+                "description",
+                "record_id",
+                "timestamp_observability",
+                "txn_amount",
+                "txn_date",
+                "txn_type",
+                "user_note",
+            ],
         ),
         (
             "rule_conflicts",
@@ -941,6 +1025,20 @@ async def test_review_standard_registrar_renders_closed_contract() -> None:
                 "record_id",
                 "timestamp_observability",
                 "txn_amount",
+                "txn_type",
+                "user_note",
+            ],
+        ),
+        (
+            "account_names",
+            "critical",
+            [
+                "aggregate",
+                "institution",
+                "institution_account_number",
+                "record_id",
+                "timestamp_observability",
+                "txn_date",
                 "txn_type",
                 "user_note",
             ],
@@ -3800,20 +3898,26 @@ def _seed_rule_conflict() -> tuple[str, str]:
 
     with get_database(read_only=False) as db:
         service = CategorizationService(db)
-        created = service.create_rules([
-            CategorizationRuleInput(
-                name="Coffee",
-                merchant_pattern="STARBUCKS",
-                category="Food & Drink",
-            )
-        ])
-        refused = service.create_rules([
-            CategorizationRuleInput(
-                name="Coffee travel",
-                merchant_pattern="STARBUCKS",
-                category="Travel",
-            )
-        ])
+        created = service.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="Coffee",
+                    merchant_pattern="STARBUCKS",
+                    category="Food & Drink",
+                )
+            ],
+            created_by="user",
+        )
+        refused = service.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="Coffee travel",
+                    merchant_pattern="STARBUCKS",
+                    category="Travel",
+                )
+            ],
+            created_by="user",
+        )
     return created.rule_ids[0], refused.conflict_ids[0]
 
 
@@ -3952,22 +4056,44 @@ async def test_rule_conflict_decision_reprioritizes_beside_the_existing_rule() -
 def test_every_history_queue_offers_the_way_back_to_pending(kind: str) -> None:
     """No kind may lose the only navigation a settled queue can offer.
 
-    ``investment_matches`` used to be matched before ``status``, so its history
-    view answered with the review-only note and nothing else — the one kind an
-    agent could reach and then not leave. Decisions are unavailable over every
-    kind's history, so that note belongs to the pending branch alone.
+    Only a mapped imported term can still be edited there; every other kind's
+    decision hint belongs to the pending view alone.
     """
     actions = _review_actions(
         kind=cast(Any, kind), status="history", limit=10, next_cursor=None
     )
     assert f"reviews(kind={kind!r}, status='pending')" in " ".join(actions)
-    assert not any("review-only" in action for action in actions)
+    assert not any("_decide" in action for action in actions)
 
 
-def test_investment_matches_still_declares_review_only_while_pending() -> None:
-    """The note the reorder moved off history has to survive where it applies."""
+def test_pending_investment_matches_name_the_tool_that_decides_them() -> None:
     actions = _review_actions(
         kind="investment_matches", status="pending", limit=10, next_cursor=None
     )
-    assert any("review-only" in action for action in actions)
-    assert not any("reviews_decide" in action for action in actions)
+    assert any("reviews_decide" in action for action in actions)
+    assert not any("review-only" in action for action in actions)
+
+
+def test_every_declared_queue_can_be_read() -> None:
+    assert set(reviews_module._QUEUE_READS) == {  # pyright: ignore[reportPrivateUsage]
+        queue.kind for queue in REVIEW_QUEUES
+    }
+
+
+async def test_review_summary_counts_suggestions_apart() -> None:
+    with (
+        patch.object(AutoRuleService, "count_pending_proposals", return_value=2),
+        patch.object(AutoRuleService, "count_proposal_history", return_value=9),
+        patch.object(InvestmentMatchingService, "count_pending", return_value=3),
+        patch.object(InvestmentMatchingService, "count_history", return_value=0),
+    ):
+        response = await reviews_coarse()
+
+    needed = sum(
+        item.count
+        for item in response.data.counts
+        if item.status == "pending" and item.kind != "auto_rules"
+    )
+    assert needed >= 3
+    assert response.data.pending_review == needed
+    assert response.data.suggestions == 2

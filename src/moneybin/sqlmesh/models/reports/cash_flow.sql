@@ -7,7 +7,7 @@ MODEL (
 
 SELECT
   t.account_id, /* Owning account (joinable to core.dim_accounts) */
-  a.display_name AS account_name, /* Account display name (resolved from app.account_settings if overridden) */
+  a.account_name, /* The account's one name, from core.dim_accounts */
   t.category, /* Spending category text from core.fct_transactions; NULL for uncategorized */
   t.currency_code, /* ISO 4217 currency this cell's sums are denominated in; NULL is the unknown-currency segment, never resolved to the home currency (multi-currency.md Requirement 5) */
   STRFTIME(DATE_TRUNC('MONTH', t.transaction_date), '%Y-%m') AS year_month, /* Calendar month as 'YYYY-MM' */
@@ -23,6 +23,6 @@ WHERE
 GROUP BY
   DATE_TRUNC('MONTH', t.transaction_date),
   t.account_id,
-  a.display_name,
+  a.account_name,
   t.category,
   t.currency_code

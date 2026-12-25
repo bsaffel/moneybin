@@ -121,7 +121,7 @@ def test_fingerprints_ignore_input_order_and_display_metadata() -> None:
     before = build_plan(*inputs)[0]
     inputs[0].reverse()
     inputs[1].reverse()
-    inputs[1][0]["account_display_name"] = "Changed label"
+    inputs[1][0]["account_account_name"] = "Changed label"
     inputs[1][0]["account_updated_at"] = "later"
     after = build_plan(*inputs)[0]
     assert before.relationship_fingerprint == after.relationship_fingerprint

@@ -57,12 +57,12 @@ def _account_proposal_dict() -> AccountProposalDict:
         candidates=(
             AccountCandidate(
                 account_id="cand87654321",
-                display_name="WF Checking",
+                account_name="WF Checking",
                 confidence=0.5,
                 signal="institution_last4",
             ),
         ),
-    ).to_dict(proposal_ref="@0")
+    ).to_dict(proposal_ref="@0", suggested_name="Example Checking")
 
 
 class TestProposedMapping:

@@ -90,36 +90,42 @@ the MCP tools and the CLI `--output json` surface alike:
 - **Account identifiers** → `****1234` (last four kept).
 - **Routing numbers** → `*****` (fully masked).
 
+In `sql_query` each hidden value also carries a short code, `****1234~a3b54a21`,
+so two accounts that share a last four stay apart. The code comes from a random
+key that is never sent, so it can't be turned back into the number.
+
 Read the accounts table on the demo profile and the masking is in the payload,
 not in the renderer:
 
 ```console
-$ uv run moneybin sql query "SELECT display_name, institution_name, last_four, routing_number FROM core.dim_accounts ORDER BY display_name LIMIT 3" --output json
-{"status": "ok", "summary": {"total_count": 3, "returned_count": 3, "has_more": false, "sensitivity": "critical", "display_currency": null}, "data": [{"display_name": "Ally Bank Savings", "institution_name": "Ally Bank", "last_four": "****0002", "routing_number": null}, {"display_name": "Chase Bank Checking", "institution_name": "Chase Bank", "last_four": "****0001", "routing_number": null}, {"display_name": "Chase Bank Credit Card", "institution_name": "Chase Bank", "last_four": null, "routing_number": null}], "actions": []}
+$ uv run moneybin sql query "SELECT account_name, institution_name, last_four, routing_number FROM core.dim_accounts ORDER BY account_name LIMIT 3" --output json
+{"status": "ok", "summary": {"total_count": 3, "returned_count": 3, "has_more": false, "sensitivity": "critical", "display_currency": null}, "data": [{"account_name": "Ally Bank Savings", "institution_name": "Ally Bank", "last_four": "0002", "routing_number": null}, {"account_name": "Chase Bank Checking", "institution_name": "Chase Bank", "last_four": "0001", "routing_number": null}, {"account_name": "Chase Bank Credit Card", "institution_name": "Chase Bank", "last_four": null, "routing_number": null}], "actions": []}
 ```
 
-`institution_name` and `display_name` come back whole, `last_four` comes back
-masked, and an MCP client receives the same object for the same query.
+`institution_name` and `account_name` come back whole, `last_four` is all that
+shows of the number, and an MCP client receives the same object for the same query.
 
 This is enforced by **field classification**, not convention. Every tool in
 MoneyBin's 50-tool standard registry must declare the privacy class of each field it
 returns, or it fails to register at startup; a field **typed as** an account or
 routing number is always masked. The two dynamic surfaces reach the same result
-two different ways: `sql_query` traces each output column back to its source
-column through the SQL and masks by the resolved class (a column it can't resolve
-**fails closed** to the most-sensitive treatment), while the report views mask by a **declared
+two different ways: `sql_query` runs your query on views where declared columns are
+already hidden, so no query can reach the number behind one, while the report views mask by a **declared
 per-report column→class map** — lineage tracing is deliberately *not* used there
 (a `reports.*` view is `SELECT * FROM <internal table>`, so tracing would classify
 the pointer and leak; per ADR-013). Where a column carries a declared class,
-raw SQL is not a bypass: `SELECT last_four FROM core.dim_accounts` comes back
-masked, and an undeclared report column fails closed. `raw`/`prep` columns
-mostly carry no declaration, and there the floor is a value scan — weaker, and
-named [below](#what-the-agent-gets-is-scoped-to-what-it-asked-for).
+raw SQL is not a bypass: a filter on a full number matches nothing, and an
+undeclared report column is hidden. `raw`/`prep` columns mostly carry no
+declaration and come back as stored, as described
+[below](#what-the-agent-gets-is-scoped-to-what-it-asked-for).
 
-**On every typed surface the masking follows a field's declared class, not a
-content scan — so a raw account number that rides *inside* a field classified as
-something else is not caught.** (`sql_query` reads of `raw`/`prep` are the one
-exception, and they scan values; see [below](#what-the-agent-gets-is-scoped-to-what-it-asked-for).)
+You can still give the AI an account number and ask which account it is. The
+account search matches it and answers with the account's name, never the number;
+the number you typed has of course already gone to the provider.
+
+**The masking follows a field's declared class, not a content scan — so a raw
+account number that rides *inside* a field classified as something else is not
+caught.**
 Three real cases, disclosed rather than hidden:
 
 - **Free-text notes and descriptions** — an account number you typed into a note,
@@ -228,7 +234,7 @@ The provider sees the *results of the queries the agent ran*, not your database:
   the document.
 - **`raw` and `prep` are readable, and few of their columns are masked.** An
   agent can read what an importer produced — the point is answering "did my
-  import land correctly?" without an operator shell. 71 columns across 34 tables
+  import land correctly?" without an operator shell. 68 columns across 34 tables
   carry an explicit CRITICAL declaration and are masked; every other value is
   returned as stored. MoneyBin never masks a value because of what it looks like.
 - **A sheet you connect is readable as you typed it.** `raw.gsheet_<alias>` views
@@ -242,7 +248,7 @@ The provider sees the *results of the queries the agent ran*, not your database:
   <host>` closes them again.
 - **Saved PDF layouts follow the same consent.** `app.pdf_formats` keeps
   statement headers and lines in `layout_fingerprint` and `extraction_recipe`;
-  `sql_query` returns `*****` for them until that consent exists.
+  `sql_query` hides them until that consent exists.
 - Typed reads return the rows matching the filter the agent chose, capped and
   paginated.
 
@@ -336,26 +342,28 @@ each:
 $ uv run moneybin privacy log --last 2
 Showing last 2 events (all actors; total matching events unknown)
 Returned: 2
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ When                             ┃ Action    ┃ Actor                 ┃ Details                   ┃
-┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ 2026-09-27T16:05:10.573911+00:00 │ tool_call │ cli.categorize_assist │ sensitivity=medium        │
-│                                  │           │                       │ classes=description,recor │
-│                                  │           │                       │ d_id,txn_type rows=2      │
-│ 2026-09-27T16:05:03.347128+00:00 │ tool_call │ cli.sql_query         │ sensitivity=critical      │
-│                                  │           │                       │ classes=institution,insti │
-│                                  │           │                       │ tution_account_number,rou │
-│                                  │           │                       │ ting_number,user_note     │
-│                                  │           │                       │ rows=3                    │
-└──────────────────────────────────┴───────────┴───────────────────────┴───────────────────────────┘
-```
 
-Each timestamp renders whole at this 100-column width. The class lists still wrap mid-token: `classes=institution,institution_account_number,routing_number,user_note` is one value split across three rows.
+2026-12-24T20:23:14.837048+00:00
+Action:      tool_call
+Actor:       cli.categorize_assist
+Sensitivity: medium
+Classes:     description, record_id, txn_type
+Rows:        2
+
+2026-12-24T20:23:13.905549+00:00
+Action:      tool_call
+Actor:       cli.sql_query
+Sensitivity: critical
+Classes:     institution, institution_account_number, routing_number, user_note
+Rows:        3
+```
 
 The SQL text, the account names, and the descriptions those calls returned are
 absent — the line carries the tier, the classes, and the row count and nothing
-else. On the CLI the line is written by the `--output json` path; a text-mode
-read writes none. Every MCP tool call writes one. The flags `privacy log` takes
+else. Every MCP tool call writes one, and so does every CLI read, whether it
+prints text or JSON, so your own terminal reads appear here too. The exceptions
+are the operator commands with no response envelope: `db query`, `db info`,
+`db ps`, `stats`, `logs`, and `migrate status`. The flags `privacy log` takes
 are in the [`privacy` CLI reference](../reference/cli/privacy.md).
 
 ---
@@ -433,9 +441,12 @@ governs.
 
 ## What is not built yet
 
-- **Consent gating.** The consent ledger records grants and revocations; no
-  tool's output changes with consent state. To see what a session actually
-  pulled, read `moneybin privacy log`.
+- **Consent for local AI apps.** An app on your own computer gets Medium and
+  High data with no consent step; installing MoneyBin into it is the decision.
+  To see what a session actually pulled, read `moneybin privacy log`.
+- **Sign-in for apps connected over a network.** MoneyBin cannot yet verify which
+  app is calling over a network, so those apps get Low data only, even after
+  `moneybin privacy grant mcp-data-sharing --recipient <app>`.
 - **One-time grant expiry.** A grant taken as one-time persists until you revoke
   it. Revoke it yourself with `moneybin privacy revoke <category>`.
 - **Verified-local mode.** CRITICAL fields stay masked whatever model the client

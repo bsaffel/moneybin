@@ -143,8 +143,7 @@ per-column registry — chosen because the only property `sql_query`
 protects is CRITICAL masking. Everything else in `raw`/`prep` is returned as stored (D5).
 
 **D5 — Undeclared columns pass through.** An undeclared `raw`/`prep` column
-resolves to `INTERNAL` (LOW). `core`/`app` keep their fail-closed fallback, and
-an output column lineage cannot resolve still masks whole. The two kinds of
+resolves to `INTERNAL` (LOW). `core`/`app` keep their fail-closed fallback. The two kinds of
 seed rows differ by who chose to share them:
 
 - A person connects a Google Sheet deliberately, so its rows are readable.
@@ -197,19 +196,19 @@ by **preserving** the account-number property, not trading it:
 
 - `reports` columns are fully declared (ADR-013) — masking is as sound as
   the typed report tools today.
-- `raw`/`prep` CRITICAL columns are declared (D4) — 71 columns across 34
+- `raw`/`prep` CRITICAL columns are declared (D4) — 68 columns across 34
   tables; everything else is returned as stored (D5). A column built to hold an account
   identifier must therefore be declared, and
   `tests/moneybin/test_privacy/test_prep_identifier_columns_declared.py` fails
   when a `prep` model projects one undeclared.
 - Pre-launch posture: iterate freely on the exact declarations; lock at the launch trigger.
 
-### Tier reporting, and the consent gate that will read it
+### Tier reporting, and the consent gate
 
-`sql_lineage._combined_class` reports `Tier.LOW` for an undeclared `raw`/`prep`
-column, because nothing states what it holds. No general consent gate reads that
-tier today. Whoever implements one must decide what an undeclared column's tier
-means to it rather than inherit this by default.
+`sql_query` reports `Tier.LOW` for an undeclared `raw`/`prep`
+column, because nothing states what it holds. The remote consent gate does not
+inherit that: it counts an undeclared `raw`/`prep` column as High
+([`remote-consent-gate.md`](remote-consent-gate.md), Requirement 15).
 
 ## Amendments to existing specs
 - **`privacy-data-classification.md`** — its scope note ("the registry
@@ -224,7 +223,7 @@ means to it rather than inherit this by default.
 - `sql_query` against `reports.*` masks CRITICAL exactly as the typed
   report tools do; a query that reads `account_id` from a report returns
   it masked.
-- `sql_query` against `raw`/`prep` masks declared CRITICAL columns, through lineage too; an account-shaped value in
+- `sql_query` against `raw`/`prep` masks declared CRITICAL columns, before the query runs (`privacy-data-classification.md`, "SQL surface"); an account-shaped value in
   an undeclared seed-view column comes back as stored.
 - Gate: `meta`/`seeds` still refused; write statements still refused.
 - Steering: tool description / `beyond_the_interface` / `actions[]` assert
@@ -247,7 +246,7 @@ means to it rather than inherit this by default.
   Extending `CLASSIFICATION` would have pulled every `raw`/`prep` table
   into its completeness test, which requires a class for *every* column —
   the full per-column registry this spec explicitly defers.
-  `sql_lineage._class_of_key` consults `CLASSIFICATION` first, then the sibling map, then answers `INTERNAL`.
+  `sql_lineage.column_class` consults `CLASSIFICATION` first, then the sibling map, then answers `INTERNAL`.
 - ~~**Exact address (M2O)** — reconcile with the roadmap taxonomy.~~
   Resolved: `docs/roadmap.md` carries an **M2O** row (both phases shipped).
 

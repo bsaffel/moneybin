@@ -50,8 +50,8 @@ def test_account_decision_undo_guards_only_accepted_identity(
             status=status,
             decided_by="user",
             actor="cli",
-            provisional_display_name="First",
-            candidate_display_name="Second",
+            provisional_account_name="First",
+            candidate_account_name="Second",
         )
     selections = _later_selection(db)
     if status == "accepted":

@@ -246,14 +246,27 @@ matching passes `MatchingService.run(restate=False)`: refresh's match step does
 when the transform step follows, and `transactions matches run --skip-transform`
 does on request.
 
+An account type or subtype change, or its undo, restates
+`app.account_settings` and then runs `refresh(match, categorize)`: matching
+reads the new eligibility, and restates `app.match_decisions` only when it
+accepted or retired a decision.
+
+A refresh that runs both the transform and rates steps stores new exchange
+rates after its apply. It then restates `raw.exchange_rates` and
+`raw.exchange_rate_coverage`, which rebuilds only the models downstream of
+them, instead of applying everything again. If that fails, the refresh reports
+`applied=false` and the error on its transform step. The `transforms.pending`
+flag therefore compares those two tables' landings with the models that read
+them, and every other raw landing with the whole warehouse.
+
 Writes that touch only pending decisions — the account-link backfill, a
 proposed pair, a standalone reject — restate nothing, because no model reads a
 pending decision. A purge or revert that deleted no row and reversed no link
 restates nothing either, for the same reason. The behavioural guard confirms
 each write it covers.
 
-An import or sync run with `refresh=False`, `import confirm`, and MCP
-`gsheet_pull` write raw rows together with the links and settings that describe
+An import, confirmation, or sync run with `refresh=False`, and MCP
+`gsheet_pull`, write raw rows together with the links and settings that describe
 them, and leave the warehouse pending exactly as any unrefreshed raw load does.
 
 Migrations run at database open, before any transform. V075 adds the two

@@ -21,10 +21,12 @@ from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.metrics.registry import ACCOUNT_LINK_REVIEW_PENDING
+from moneybin.privacy.consent import ConsentMode
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.account_settings_repo import AccountSettingsRepo
 from moneybin.repositories.base import BaseRepo
+from moneybin.repositories.consent_repo import ConsentRepo
 from moneybin.repositories.exchange_rate_repo import ExchangeRateOverridesRepo
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
@@ -42,7 +44,7 @@ from moneybin.tables import (
     PROFILE_SETTINGS,
     TableRef,
 )
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
 
 _Restatement = tuple[Database, set[str], str]
 
@@ -69,11 +71,11 @@ def _pending_gauge() -> int:
     return int(ACCOUNT_LINK_REVIEW_PENDING._value.get())  # type: ignore[reportPrivateUsage] — testing prometheus internals
 
 
-def _insert_dim_account(db: Database, account_id: str, display_name: str) -> None:
+def _insert_dim_account(db: Database, account_id: str, account_name: str) -> None:
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, source_type) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, source_type) "
         "VALUES (?, ?, ?)",
-        [account_id, display_name, "csv"],
+        [account_id, account_name, "csv"],
     )
 
 
@@ -1267,6 +1269,7 @@ class TestUndoRefreshesPendingGauges:
         create_core_tables(db)  # materializes core.dim_accounts
         _insert_dim_account(db, "prov1", "Provisional")
         _insert_dim_account(db, "cand1", "Candidate")
+        link_dim_accounts(db, "cand1")
         _insert_source_native_link(db, "prov1")
         _insert_pending_decision(db, "dec1", "prov1", "cand1")
         refresh_account_link_pending_gauge(db)
@@ -1365,3 +1368,49 @@ def test_undo_history_emits_canonical_utc_and_pages_offset_ties(db: Database) ->
     assert rows[0].occurred_at == "2026-10-01T13:00:00.000000Z"
     assert service.history_count(snapshot=("2026-10-01T13:00:00Z", op)) == 1
     assert service.history(after=("2026-10-01T13:00:00Z", op)) == []
+
+
+class TestAppConsentIsNeverRestored:
+    """Undo is open to agents, so it must not give an AI app its consent back."""
+
+    @staticmethod
+    def _revoked(db: Database, recipient_kind: str) -> str:
+        repo = ConsentRepo(db)
+        grant: dict[str, Any] = {
+            "feature_category": "mcp-data-sharing",
+            "backend": "remote:claude-ai",
+            "actor": "test",
+            "recipient_kind": recipient_kind,
+        }
+        repo.grant(consent_mode=ConsentMode.PERSISTENT, grant_prompt="p", **grant)
+        with operation() as op:
+            repo.revoke(**grant)
+        return op
+
+    def test_undoing_an_app_revocation_is_refused(self, db: Database) -> None:
+        op = self._revoked(db, "ai_host")
+
+        summary = UndoService(db).get(op)
+        with pytest.raises(UserError):
+            UndoService(db).undo(op, actor="mcp")
+
+        assert summary.can_undo is False
+        assert ConsentRepo(db).list_active() == []
+
+    def test_the_repo_refuses_on_its_own(self, db: Database) -> None:
+        """The service refusal is a preview; this is the guard every caller meets."""
+        op = self._revoked(db, "ai_host")
+        event = AuditService(db).events_for_operation(op)[0]
+
+        with pytest.raises(UserError) as refused:
+            ConsentRepo(db).undo_event(event, actor="mcp")
+
+        assert refused.value.code == error_codes.PRIVACY_CONSENT_GRANT_NOT_ALLOWED
+        assert ConsentRepo(db).list_active() == []
+
+    def test_a_backend_revocation_can_still_be_undone(self, db: Database) -> None:
+        op = self._revoked(db, "ai_backend")
+
+        UndoService(db).undo(op, actor="cli")
+
+        assert len(ConsentRepo(db).list_active()) == 1

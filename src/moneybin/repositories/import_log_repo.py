@@ -144,6 +144,7 @@ class ImportLogRepo:
         format_name: str | None = None,
         format_source: str | None = None,
         file_sha256: str | None = None,
+        source_sheet: str | None = None,
     ) -> str:
         """Create an import_log row in 'importing' state. Returns the new import_id (UUID).
 
@@ -160,6 +161,7 @@ class ImportLogRepo:
                 ``moneybin.utils.file.file_sha256``. Lets ``find_existing_import``
                 recognize the same document under a different path. None only for
                 callers with no file on disk.
+            source_sheet: Worksheet read from an Excel workbook; None otherwise.
 
         Returns:
             UUID import_id for this batch.
@@ -176,14 +178,15 @@ class ImportLogRepo:
         self._db.execute(
             f"""
             INSERT INTO {IMPORT_LOG.full_name} (
-                import_id, source_file, file_sha256, source_type, source_origin,
-                format_name, format_source, account_names, status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'importing')
+                import_id, source_file, file_sha256, source_sheet, source_type,
+                source_origin, format_name, format_source, account_names, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'importing')
             """,
             [
                 import_id,
                 source_file,
                 file_sha256,
+                source_sheet,
                 source_type,
                 source_origin,
                 format_name,
@@ -272,6 +275,22 @@ class ImportLogRepo:
             WHERE import_id = ?
             """,
             [import_id],
+        )
+
+    def mark_reverted_under(self, source_prefix: str) -> None:
+        """Stamp every live batch whose ``source_file`` starts with the prefix.
+
+        For the synthetic generator, whose batches share a ``synthetic://`` path
+        and whose raw rows it deletes or rewrites as a set.
+        """
+        self._db.execute(
+            f"""
+            UPDATE {IMPORT_LOG.full_name} SET
+                status = 'reverted',
+                reverted_at = CURRENT_TIMESTAMP
+            WHERE starts_with(source_file, ?) AND status <> 'reverted'
+            """,
+            [source_prefix],
         )
 
     def update_format(
@@ -490,11 +509,26 @@ class ImportLogRepo:
             has_more=len(rows) > limit,
         )
 
+    def get_source_outcomes(
+        self, source_files: tuple[str, str]
+    ) -> dict[str, tuple[ImportOutcome | None, int]]:
+        """Map each import_id logged for either path spelling to (outcome, rows)."""
+        rows = self._db.execute(
+            f"""
+            SELECT import_id, outcome, rows_imported
+            FROM {IMPORT_LOG.full_name}
+            WHERE source_file IN (?, ?)
+            """,
+            list(source_files),
+        ).fetchall()
+        return {row[0]: (row[1], row[2] or 0) for row in rows}
+
     def find_existing_import(
         self,
         source_file: str,
         *,
         file_sha256: str | None = None,
+        source_sheet: str | None = None,
     ) -> tuple[str, str] | None:
         """Return (import_id, status) for the most recent live batch, or None.
 
@@ -518,6 +552,10 @@ class ImportLogRepo:
         A NULL is a wildcard in neither direction: a caller with no digest never
         collapses two legacy rows at different paths.
 
+        ``source_sheet`` narrows a digest match to one worksheet, since a workbook
+        can hold several and an import reads one. ``""`` matches a batch that
+        recorded none; None matches any.
+
         Excludes 'reverted' and 'failed' rows. Returns 'importing' batches too
         so callers can distinguish a successful prior import from a crashed
         in-progress one in their error messages.
@@ -538,13 +576,24 @@ class ImportLogRepo:
                           AND digested.status NOT IN ('reverted', 'failed')
                       )
                     )
-                 OR (? IS NOT NULL AND file_sha256 = ?)
+                 OR (
+                      ? IS NOT NULL
+                      AND file_sha256 = ?
+                      AND (? IS NULL OR COALESCE(source_sheet, '') = ?)
+                    )
               )
               AND status NOT IN ('reverted', 'failed')
             ORDER BY started_at DESC
             LIMIT 1
             """,
-            [source_file, source_file, file_sha256, file_sha256],
+            [
+                source_file,
+                source_file,
+                file_sha256,
+                file_sha256,
+                source_sheet,
+                source_sheet,
+            ],
         ).fetchone()
         if row is None:
             return None

@@ -799,19 +799,19 @@ def mcp_list_tools(
 
     sorted_tools = sorted(tools, key=lambda t: t.name)
 
+    tools_payload = [
+        {
+            "name": tool.name,
+            "description": getattr(tool, "description", "") or "",
+        }
+        for tool in sorted_tools
+    ]
+    render_or_json(
+        build_envelope(data=tools_payload, sensitivity="low"),
+        output,
+        cli_actor="mcp_list_tools",
+    )
     if output == OutputFormat.JSON:
-        tools_payload = [
-            {
-                "name": tool.name,
-                "description": getattr(tool, "description", "") or "",
-            }
-            for tool in sorted_tools
-        ]
-        render_or_json(
-            build_envelope(data=tools_payload, sensitivity="low"),
-            output,
-            cli_actor="mcp_list_tools",
-        )
         return
 
     if not sorted_tools:
@@ -862,19 +862,19 @@ def mcp_list_prompts(
 
     sorted_prompts = sorted(prompts, key=lambda p: p.name)
 
+    prompts_payload = [
+        {
+            "name": prompt.name,
+            "description": getattr(prompt, "description", None) or "",
+        }
+        for prompt in sorted_prompts
+    ]
+    render_or_json(
+        build_envelope(data=prompts_payload, sensitivity="low"),
+        output,
+        cli_actor="mcp_list_prompts",
+    )
     if output == OutputFormat.JSON:
-        prompts_payload = [
-            {
-                "name": prompt.name,
-                "description": getattr(prompt, "description", None) or "",
-            }
-            for prompt in sorted_prompts
-        ]
-        render_or_json(
-            build_envelope(data=prompts_payload, sensitivity="low"),
-            output,
-            cli_actor="mcp_list_prompts",
-        )
         return
 
     if not sorted_prompts:
@@ -912,8 +912,8 @@ def _gate_network_transport(transport: str, *, insecure: bool) -> None:
 
     stdio is local-only and always allowed. Every other transport (sse,
     streamable-http) binds a network-reachable port, and MoneyBin has no HTTP
-    authentication yet — so an unauthenticated listener exposes all financial
-    data to anyone who can reach the port. Without --insecure, exit with a usage
+    authentication yet — so anyone who can reach the port can change the
+    person's data (the consent gate withholds Medium and High reads). Without --insecure, exit with a usage
     error that names the risk; with it, emit a loud stderr warning and return so
     the caller can start the server. Keep this gate until authenticated HTTP
     transport ships.
@@ -924,8 +924,8 @@ def _gate_network_transport(transport: str, *, insecure: bool) -> None:
         _emit_diagnostic(
             f"Refusing to start the MCP server on transport '{transport}' "
             "without authentication. This opens a network-reachable MCP server "
-            "with NO authentication — anyone who can reach the port can read and "
-            "write your financial data. MoneyBin has no HTTP authentication yet; "
+            "with NO authentication — anyone who can reach the port can "
+            "change your financial data. MoneyBin has no HTTP authentication yet; "
             "use the default stdio transport (`moneybin mcp serve`) for local AI "
             "clients. To override on a trusted, localhost-only network, re-run "
             "with --insecure.",
@@ -934,8 +934,9 @@ def _gate_network_transport(transport: str, *, insecure: bool) -> None:
         raise typer.Exit(2)
     _emit_diagnostic(
         f"Starting the MCP server on transport '{transport}' with NO "
-        "authentication (--insecure). Anyone who can reach this port can read "
-        "and write your financial data. Bind to localhost only and never expose "
+        "authentication (--insecure). Anyone who can reach this port can "
+        "change your financial data. MoneyBin withholds amounts, balances, "
+        "descriptions and dates from every app on it. Bind to localhost only and never expose "
         "this port to an untrusted network.",
         level="warning",
     )
@@ -977,7 +978,8 @@ def serve(
             help=(
                 "Allow an UNAUTHENTICATED network transport (sse/streamable-http). "
                 "Opens a port with no authentication — anyone who can reach it can "
-                "read and write your financial data. Localhost-only, trusted "
+                "change your financial data; amounts, descriptions and dates are "
+                "withheld. Localhost-only, trusted "
                 "networks only. Ignored for stdio."
             ),
         ),

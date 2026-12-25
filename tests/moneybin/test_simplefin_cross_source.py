@@ -46,12 +46,13 @@ def test_distinct_native_events_do_not_become_within_source_candidates(
     db: Database,
 ) -> None:
     db.execute("""CREATE TABLE native_events (
-        source_transaction_id VARCHAR, account_id VARCHAR, transaction_date DATE,
+        source_transaction_id VARCHAR, account_id VARCHAR,
+        source_account_key VARCHAR, transaction_date DATE,
         amount DECIMAL(18,2), description VARCHAR, source_type VARCHAR,
         source_origin VARCHAR, source_file VARCHAR, currency_code VARCHAR)""")
     for event, batch in [("native-one", "batch-one"), ("native-two", "batch-two")]:
         db.execute(
-            """INSERT INTO native_events VALUES (?, 'canonical', '2026-09-20',
+            """INSERT INTO native_events VALUES (?, 'canonical', 'key', '2026-09-20',
             -12.30, 'Synthetic purchase', 'simplefin', 'grant', ?, 'EUR')""",
             [event, batch],
         )
@@ -187,7 +188,8 @@ def test_confirmed_native_account_aliases_can_match_inside_one_delivery(
     load(db, data)
     db.execute("""CREATE TABLE native_aliases AS
         SELECT transaction_reference AS source_transaction_id,
-            'canonical' AS account_id, CAST(posted_at AS DATE) AS transaction_date,
+            'canonical' AS account_id, account_id AS source_account_key,
+            CAST(posted_at AS DATE) AS transaction_date,
             amount, description, source_type, source_origin, source_file,
             currency AS currency_code FROM raw.simplefin_transactions""")
     candidates = get_candidates_within_source(db, table="main.native_aliases")
@@ -206,7 +208,7 @@ def test_weak_v1_institution_and_native_id_collision_need_account_review(
 
     create_core_tables(db)
     db.execute("""INSERT INTO core.dim_accounts
-        (account_id, display_name, institution_name, institution_slug)
+        (account_id, account_name, institution_name, institution_slug)
         VALUES ('existing', 'Synthetic', 'Synthetic', 'synthetic')""")
     resolved_ids: list[str] = []
     for number in (1, 2):

@@ -62,7 +62,6 @@ from moneybin.protocol.pagination import (
     decode_keyset_cursor,
 )
 from moneybin.protocol.write_contracts import AnnotationRequest
-from moneybin.services.account_resolution_types import matchable_account_name
 from moneybin.services.account_service import AccountService
 from moneybin.services.categorization import CategorizationService
 from moneybin.services.entity_reference import (
@@ -197,57 +196,24 @@ def transactions_get(
     )
 
 
-def _resolve_transaction_reference(
-    reference: str,
-    candidates: list[EntityCandidate],
-    *,
-    noun: Literal["account", "merchant"],
+def _resolve_transaction_merchant(
+    reference: str, candidates: list[EntityCandidate]
 ) -> str:
-    """Resolve one transaction filter without echoing it in errors."""
+    """Resolve one merchant filter without echoing it in errors."""
     resolution = resolve_entity_reference(reference, candidates)
     if isinstance(resolution, AmbiguousEntity):
         raise UserError(
-            f"The {noun} reference matches multiple {noun}s.",
+            "The merchant reference matches multiple merchants.",
             code=error_codes.ENTITY_REFERENCE_AMBIGUOUS,
             details={"candidate_ids": list(resolution.candidate_ids)},
         )
     if isinstance(resolution, MissingEntity):
         raise UserError(
-            f"The {noun} reference did not match a {noun}.",
+            "The merchant reference did not match a merchant.",
             code=error_codes.ENTITY_REFERENCE_NOT_FOUND,
             details={"candidate_ids": []},
         )
     return resolution.entity_id
-
-
-def _resolve_transaction_account(reference: str, service: AccountService) -> str:
-    """Resolve exact account IDs across history and names among active accounts."""
-    rows = service.list_accounts(
-        include_archived=True,
-        type_filter=None,
-    ).rows
-    for row in rows:
-        if row.account_id == reference:
-            return row.account_id
-
-    candidates = [
-        EntityCandidate(
-            entity_id=row.account_id,
-            display_name=matchable_account_name(row.display_name),
-            aliases=tuple(
-                value
-                for value in (
-                    row.institution_name,
-                    row.account_type,
-                    row.account_subtype,
-                )
-                if value is not None
-            ),
-        )
-        for row in rows
-        if not row.archived
-    ]
-    return _resolve_transaction_reference(reference, candidates, noun="account")
 
 
 def _transaction_merchant_candidates(
@@ -392,18 +358,12 @@ def transactions_coarse(
 
     with get_database(read_only=True) as db:
         account_id = (
-            _resolve_transaction_account(
-                account,
-                AccountService(db),
-            )
-            if account is not None
-            else None
+            AccountService(db).resolve_account(account) if account is not None else None
         )
         merchant_id = (
-            _resolve_transaction_reference(
+            _resolve_transaction_merchant(
                 merchant,
                 _transaction_merchant_candidates(CategorizationService(db)),
-                noun="merchant",
             )
             if merchant is not None
             else None
@@ -615,52 +575,31 @@ def _build_review_envelope() -> ResponseEnvelope[ReviewStatusPayload]:
     """Shared impl for the `review` tool and the deprecated `transactions_review` alias.
 
     Opens a short-lived read-only DB connection, calls ReviewService.status()
-    (which queries all four review queues), and returns the envelope.
+    (which counts every review queue), and returns the envelope.
     """
-    from moneybin.services.account_links_service import AccountLinksService
-    from moneybin.services.categorization import CategorizationService
-    from moneybin.services.investment_matching_service import InvestmentMatchingService
-    from moneybin.services.merchant_links_service import MerchantLinksService
     from moneybin.services.review_service import ReviewService
-    from moneybin.services.security_links_service import SecurityLinksService
 
     with get_database(read_only=True) as db:
-        status = ReviewService(
-            match_service=MatchingService(db=db),
-            categorize_service=CategorizationService(db=db),
-            account_links_service=AccountLinksService(db=db),
-            merchant_links_service=MerchantLinksService(db=db),
-            security_links_service=SecurityLinksService(db=db),
-            investment_matching_service=InvestmentMatchingService(db=db),
-        ).status()
+        status = ReviewService(db).status()
 
     return build_envelope(
-        data=ReviewStatusPayload(
-            matches_pending=status.matches_pending,
-            categorize_pending=status.categorize_pending,
-            account_links_pending=status.account_links_pending,
-            merchant_links_pending=status.merchant_links_pending,
-            security_links_pending=status.security_links_pending,
-            total=status.total,
-            investment_matches_pending=status.investment_matches_pending,
-        ),
+        data=ReviewStatusPayload(**status.by_field(), total=status.total),
         actions=[
             "Use reviews(kind='categorization') for the categorization queue",
             "Use reviews(kind='matches') for the matches queue",
             "Use reviews(kind='account_links') for the account-link queue",
             "Use reviews(kind='merchant_links') for the merchant-link queue",
             "Use reviews(kind='security_links') for the security-link queue",
+            "Use reviews(kind='account_names') for accounts to name",
         ],
     )
 
 
 def review() -> ResponseEnvelope[ReviewStatusPayload]:
-    """Return counts of pending reviews across all five queues.
+    """Return counts of pending reviews across every queue.
 
     Orientation tool: call this to answer "what needs my attention?" in one call.
-    Surfaces matches_pending, categorize_pending, account_links_pending,
-    merchant_links_pending, and security_links_pending so the agent can decide
-    which queue to drain first.
+    Returns one count per queue so the agent can decide which to drain first.
     For categorize, fetch items via ``transactions_categorize_pending``.
     For matches, fetch the queue via ``transactions_matches_pending`` and
     decide each pair with ``transactions_matches_set``.
@@ -678,7 +617,7 @@ def review() -> ResponseEnvelope[ReviewStatusPayload]:
 def transactions_review() -> ResponseEnvelope[ReviewStatusPayload]:
     """DEPRECATED: use `review` — removed after one minor release.
 
-    Return counts of pending reviews across all four queues.
+    Return counts of pending reviews across every queue.
     Orientation tool: call this to decide which queue to drain first.
     Prefer the top-level ``review`` tool going forward.
     """
@@ -763,11 +702,12 @@ def transactions_matches_pending(
 ) -> ResponseEnvelope[MatchesPendingPayload]:
     """List pending transaction matches awaiting accept/reject.
 
-    Returns pair decisions (match_id, type, confidence, the two source ids).
-    app.match_decisions carries no descriptions/amounts; the confidence score
-    and match type are the decision signal. Use transactions_matches_set to
-    accept or reject one. ``summary.has_more`` indicates whether more pending
-    matches exist beyond ``limit``.
+    Each pair carries the account, date, amount and description of both
+    transactions, which are what to decide from; a null side is not loaded.
+    Amounts use the accounting convention: negative = expense, positive =
+    income. Use transactions_matches_set to accept or reject one.
+    ``summary.has_more`` indicates whether more pending matches exist beyond
+    ``limit``.
 
     Args:
         match_type: Filter to 'dedup' or 'transfer'. Default None returns both.

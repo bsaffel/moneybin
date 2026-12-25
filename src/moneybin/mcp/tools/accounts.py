@@ -36,7 +36,7 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal, cast
 
 from fastmcp import FastMCP
-from pydantic import Field, StrictBool
+from pydantic import Field, JsonValue, StrictBool
 
 from moneybin import error_codes
 from moneybin.adapters.rematch_report import (
@@ -109,18 +109,11 @@ from moneybin.services.account_links_service import (
     AccountLinkAcceptImpact,
     AccountLinksService,
 )
-from moneybin.services.account_resolution_types import matchable_account_name
 from moneybin.services.account_service import CLEAR, AccountService
 from moneybin.services.balance_service import (
     BalanceAssertionSnapshot,
     BalanceService,
     balances_display_currency,
-)
-from moneybin.services.entity_reference import (
-    AmbiguousEntity,
-    EntityCandidate,
-    MissingEntity,
-    resolve_entity_reference,
 )
 from moneybin.services.identity_confirmation import (
     AccountMergeFacts,
@@ -161,7 +154,7 @@ def accounts(
         include_archived: Include archived accounts (default: hide them)
         type_filter: Match account_type (canonical: depository, credit, loan, investment, other) or account_subtype (source detail: checking, savings, credit card, ...), case-insensitive
 
-    Returns the resolved view from core.dim_accounts including display_name,
+    Returns the resolved view from core.dim_accounts including account_name,
     institution_name, account_type, account_subtype, holder_category,
     currency_code, archived, include_in_net_worth, last_four, and
     credit_limit. CRITICAL-tier fields (last_four) are masked by the
@@ -236,7 +229,7 @@ _CLEARABLE_FIELDS: frozenset[str] = frozenset({
 
 @mcp_tool(read_only=False, timeout_seconds=180.0)
 async def accounts_set(
-    account_id: str,
+    account: str,
     official_name: str | None = None,
     last_four: str | None = None,
     account_subtype: str | None = None,
@@ -244,7 +237,7 @@ async def accounts_set(
     holder_category: str | None = None,
     currency_code: str | None = None,
     credit_limit: float | None = None,
-    display_name: str | None = None,
+    account_name: str | None = None,
     default_cost_basis_method: str | None = None,
     investment_source_type: Literal["manual", "plaid"] | None = None,
     include_in_net_worth: bool | None = None,
@@ -265,7 +258,7 @@ async def accounts_set(
       source evidence; clear it to restore that evidence.
 
     Behavioral fields:
-      ``display_name`` — the account's name, 1-80 characters. The old name
+      ``account_name`` — the account's name, 1-80 characters. The old name
         still finds the account, and no other account can take either. A name
         that is taken or reserved raises ``mutation_invalid_input`` with one
         that is free. It cannot be cleared.
@@ -314,7 +307,7 @@ async def accounts_set(
         "credit_limit": Decimal(str(credit_limit))
         if credit_limit is not None
         else None,
-        "display_name": display_name,
+        "account_name": account_name,
         "default_cost_basis_method": default_cost_basis_method,
         "investment_source_type": investment_source_type,
         "include_in_net_worth": include_in_net_worth,
@@ -330,6 +323,7 @@ async def accounts_set(
             )
         for field in clear_fields:
             kwargs[field] = CLEAR
+    account_id = await asyncio.to_thread(_resolve_account_id, account)
     from moneybin.investments.source_choice import SourceChoicePreview
     from moneybin.services.investment_membership_service import (
         InvestmentMembershipService,
@@ -410,7 +404,7 @@ async def accounts_set(
     d = settings.to_dict()
     payload = AccountSettingsPayload(
         account_id=str(d["account_id"]),
-        display_name=d.get("display_name"),  # type: ignore[arg-type]
+        account_name=d.get("account_name"),  # type: ignore[arg-type]
         official_name=d.get("official_name"),  # type: ignore[arg-type]
         last_four=d.get("last_four"),  # type: ignore[arg-type]
         account_subtype=d.get("account_subtype"),  # type: ignore[arg-type]
@@ -423,6 +417,7 @@ async def accounts_set(
         include_in_net_worth=bool(d["include_in_net_worth"]),
         archived=bool(d["archived"]),
         archived_at=d.get("archived_at"),  # type: ignore[arg-type]
+        handle=settings.handle,
         warnings=[w.get("message", str(w)) for w in warnings] if warnings else [],
     )
     return build_envelope(
@@ -559,7 +554,7 @@ def accounts_resolve(
 ) -> ResponseEnvelope[AccountResolvePayload]:
     """Resolve a free-text account reference to an account_id.
 
-    Fuzzy-matches against display_name, account_subtype, and institution_name
+    Fuzzy-matches against account_name, account_subtype, and institution_name
     from core.dim_accounts. Use this to convert natural-language references
     ("my Chase account", "checking", "Schwab brokerage") into an account_id
     before calling tools that require one.
@@ -588,7 +583,13 @@ def _resolve_accounts(
     actions: list[str] = []
     if not payload.matches:
         actions.append(
-            "No accounts matched the query. Try a broader query or call the `accounts` tool."
+            "No accounts matched the query. Check the name or number, or call "
+            "accounts(view='list')."
+        )
+    elif payload.matches[0].matched_on == "last_four":
+        actions.append(
+            "Matched on the last four digits only, which several accounts can "
+            "share; confirm with the user."
         )
     elif payload.matches[0].confidence < threshold:
         actions.append(
@@ -624,7 +625,7 @@ def accounts_links_pending() -> ResponseEnvelope[AccountLinksPendingPayload]:
     manual (a caller asserted this pair; no signal fired).
 
     Decide each group via accounts_links_set. Propose a pair no signal found
-    with accounts_links_run(account_id=..., candidate_account_id=...).
+    with accounts_links_run(account=..., candidate_account=...).
     accounts links undo is not yet registered — deferred to M1L.
     """
     with get_database(read_only=True) as db:
@@ -1026,10 +1027,10 @@ def accounts_links_history(
 
 @mcp_tool(read_only=False, idempotent=False)
 def accounts_links_run(
-    account_id: str | None = None,
-    candidate_account_id: str | None = None,
+    account: str | None = None,
+    candidate_account: str | None = None,
 ) -> ResponseEnvelope[AccountLinksRunPayload]:
-    """Propose account merges: sweep for duplicates, or link two accounts by id.
+    """Propose account merges: sweep for duplicates, or link two named accounts.
 
     With no arguments, surfaces weak-signal merge proposals for accounts that
     already exist but have no pending proposal yet — cross-source twins minted
@@ -1037,24 +1038,24 @@ def accounts_links_run(
     Skips pairs already decided in either direction and never double-proposes an
     unordered pair within one sweep.
 
-    With both ids, proposes exactly that pair under signal ``manual`` and no
+    With both accounts, proposes exactly that pair under signal ``manual`` and no
     confidence score. This is the escape hatch for a duplicate no signal
     reaches — different last four, different institution, nothing in common but
     the user's knowledge that it is one account. Order is direction: the first
-    id is the account absorbed and the second the one kept, whenever both sides
+    is the account absorbed and the second the one kept, whenever both sides
     are absorbable. When only one holds the accepted ``source_native`` link a
     merge re-points, that one is absorbed whichever way round it was passed.
-    Passing one id is an error, not a sweep: silently backfilling the whole
-    book because the second id was forgotten writes proposals nobody asked for.
+    Passing one is an error, not a sweep: silently backfilling the whole
+    book because the second was forgotten writes proposals nobody asked for.
 
     Neither form merges anything. Both write ``pending``
     ``app.account_link_decisions`` rows that still clear the same confirmation
     gate; revert is via ``app.audit_log`` (no undo tool yet; deferred to M1L).
 
     Args:
-        account_id: The account to absorb — merged away if the proposal is
-            accepted. Requires candidate_account_id.
-        candidate_account_id: The account to keep. Requires account_id.
+        account: The account to absorb, by name, handle or id — merged away if
+            the proposal is accepted. Requires candidate_account.
+        candidate_account: The account to keep. Requires account.
 
     Returns:
         Envelope with ``data.new_proposals`` (pending decisions written) and
@@ -1064,21 +1065,25 @@ def accounts_links_run(
     # error, and taking the single writer lock first turns it into a lock
     # timeout that tells the caller nothing about what it actually got wrong.
     # The CLI twin validates in this same order.
-    if (account_id is None) != (candidate_account_id is None):
+    if (account is None) != (candidate_account is None):
         raise UserError(
-            "Naming one account is ambiguous: pass both account_id and "
-            "candidate_account_id to propose that pair, or neither to sweep "
+            "Naming one account is ambiguous: pass both account and "
+            "candidate_account to propose that pair, or neither to sweep "
             "every account for duplicates.",
             code=error_codes.MUTATION_INVALID_INPUT,
         )
     with get_database(read_only=False) as db:
         svc = AccountLinksService(db, actor="mcp")
-        if account_id is None or candidate_account_id is None:
+        if account is None or candidate_account is None:
             return build_envelope(
                 data=AccountLinksRunPayload(new_proposals=svc.run()),
                 actions=["Use reviews(kind='account_links') to review proposed merges"],
             )
-        decision_id = svc.propose_pair(account_id, candidate_account_id)
+        accounts_service = AccountService(db)
+        decision_id = svc.propose_pair(
+            accounts_service.resolve_account(account),
+            accounts_service.resolve_account(candidate_account),
+        )
     return build_envelope(
         data=AccountLinksRunPayload(new_proposals=1, decision_id=decision_id),
         actions=[
@@ -1197,72 +1202,10 @@ def _keyset_page[T](
         raise UserError("Invalid pagination cursor.", code=code) from exc
 
 
-def _account_candidates(payload: AccountListPayload) -> list[EntityCandidate]:
-    """Project account rows into the shared deterministic resolver contract."""
-    candidates: list[EntityCandidate] = []
-    for account in payload.rows:
-        display_name = matchable_account_name(account.display_name)
-        aliases = tuple(
-            dict.fromkeys(
-                value
-                for value in (
-                    account.institution_name,
-                    account.account_type,
-                    account.account_subtype,
-                )
-                if value is not None and value != display_name
-            )
-        )
-        candidates.append(
-            EntityCandidate(
-                entity_id=account.account_id,
-                display_name=display_name,
-                aliases=aliases,
-            )
-        )
-    return candidates
-
-
-async def _resolve_account_reference(
-    reference: str,
-    *,
-    include_closed: bool,
-) -> str:
-    """Resolve a user-facing account reference through the shared ladder."""
-    response = await _run_account_read(
-        accounts,
-        include_archived=True,
-        type_filter=None,
-    )
-    for account in response.data.rows:
-        if account.account_id == reference:
-            return account.account_id
-    candidates = _account_candidates(
-        AccountListPayload(
-            rows=[
-                account
-                for account in response.data.rows
-                if include_closed or not account.archived
-            ]
-        )
-    )
-    resolution = resolve_entity_reference(
-        reference,
-        candidates,
-    )
-    if isinstance(resolution, AmbiguousEntity):
-        raise UserError(
-            "The account reference matches multiple accounts.",
-            code=error_codes.ENTITY_REFERENCE_AMBIGUOUS,
-            details={"candidate_ids": list(resolution.candidate_ids)},
-        )
-    if isinstance(resolution, MissingEntity):
-        raise UserError(
-            "The account reference did not match an account.",
-            code=error_codes.ENTITY_REFERENCE_NOT_FOUND,
-            details={"candidate_ids": []},
-        )
-    return resolution.entity_id
+def _resolve_account_id(account: str) -> str:
+    """Resolve an account name, handle or id to its ``account_id``."""
+    with get_database(read_only=True) as db:
+        return AccountService(db).resolve_account(account)
 
 
 def _account_actions(
@@ -1286,7 +1229,7 @@ def _account_actions(
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.CRITICAL)
 async def accounts_coarse(
     view: Literal["list", "detail", "summary", "resolve"] = "list",
-    reference: str | None = None,
+    account: str | None = None,
     query: str | None = None,
     include_closed: StrictBool = False,
     limit: Annotated[int, Field(strict=True, ge=1)] = 100,
@@ -1294,9 +1237,9 @@ async def accounts_coarse(
 ) -> ResponseEnvelope[AccountsCoarsePayload]:
     """List, inspect, summarize, or resolve accounts through one read contract."""
     if view in ("list", "summary"):
-        if reference is not None:
+        if account is not None:
             raise UserError(
-                "reference is not valid for this account view.",
+                "account is not valid for this account view.",
                 code=error_codes.ACCOUNT_REFERENCE_NOT_ALLOWED,
             )
         if query is not None:
@@ -1305,9 +1248,9 @@ async def accounts_coarse(
                 code=error_codes.ACCOUNT_QUERY_NOT_ALLOWED,
             )
     elif view == "detail":
-        if reference is None:
+        if account is None:
             raise UserError(
-                "Account detail requires a reference.",
+                "Account detail requires an account.",
                 code=error_codes.ACCOUNT_REFERENCE_REQUIRED,
             )
         if query is not None:
@@ -1321,9 +1264,9 @@ async def accounts_coarse(
                 "Account resolution requires a query.",
                 code=error_codes.ACCOUNT_QUERY_REQUIRED,
             )
-        if reference is not None:
+        if account is not None:
             raise UserError(
-                "reference is not valid for account resolution.",
+                "account is not valid for account resolution.",
                 code=error_codes.ACCOUNT_REFERENCE_NOT_ALLOWED,
             )
 
@@ -1384,10 +1327,7 @@ async def accounts_coarse(
         )
 
     if view == "detail":
-        account_id = await _resolve_account_reference(
-            cast(str, reference),
-            include_closed=bool(include_closed),
-        )
+        account_id = await asyncio.to_thread(_resolve_account_id, cast(str, account))
         response = await _run_account_read(accounts_get, account_id)
         payload = AccountsDetailView(account=response.data)
         return _coarse_envelope(
@@ -1453,7 +1393,7 @@ def _balance_actions(
     view: Literal["latest", "history", "assertions", "reconcile"],
     limit: int,
     next_cursor: str | None,
-    reference: str | None,
+    account: str | None,
     start: _date | None,
     end: _date | None,
     as_of: _date | None,
@@ -1463,8 +1403,8 @@ def _balance_actions(
     selected = list(actions)
     if next_cursor is not None:
         arguments = [f"view='{view}'"]
-        if reference is not None:
-            arguments.append(f"reference={reference!r}")
+        if account is not None:
+            arguments.append(f"account={account!r}")
         if start is not None:
             arguments.append(f"start={start.isoformat()!r}")
         if end is not None:
@@ -1481,7 +1421,7 @@ def _balance_actions(
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
 async def accounts_balances_coarse(
     view: Literal["latest", "history", "assertions", "reconcile"] = "latest",
-    reference: str | None = None,
+    account: str | None = None,
     start: _date | None = None,
     end: _date | None = None,
     as_of: _date | None = None,
@@ -1505,9 +1445,9 @@ async def accounts_balances_coarse(
             "threshold is only valid for balance reconciliation.",
             code=error_codes.ACCOUNT_BALANCE_THRESHOLD_NOT_ALLOWED,
         )
-    if view == "history" and reference is None:
+    if view == "history" and account is None:
         raise UserError(
-            "Balance history requires an account reference.",
+            "Balance history requires an account.",
             code=error_codes.ACCOUNT_REFERENCE_REQUIRED,
         )
     if start is not None and end is not None and start > end:
@@ -1519,7 +1459,7 @@ async def accounts_balances_coarse(
     filters: dict[str, object] = {
         "as_of": as_of.isoformat() if as_of is not None else None,
         "end": end.isoformat() if end is not None else None,
-        "reference": reference.casefold().strip() if reference is not None else None,
+        "account": account.casefold().strip() if account is not None else None,
         "start": start.isoformat() if start is not None else None,
         "threshold": str(threshold) if threshold is not None else None,
     }
@@ -1533,8 +1473,8 @@ async def accounts_balances_coarse(
         date_index=_BALANCE_DATE_INDEX[view],
     )
     account_id = (
-        await _resolve_account_reference(reference, include_closed=True)
-        if reference is not None
+        await asyncio.to_thread(_resolve_account_id, account)
+        if account is not None
         else None
     )
 
@@ -1624,7 +1564,7 @@ async def accounts_balances_coarse(
             view=view,
             limit=limit,
             next_cursor=next_cursor,
-            reference=reference,
+            account=account,
             start=start,
             end=end,
             as_of=as_of,
@@ -1639,8 +1579,9 @@ def register_accounts_coarse_reads(mcp: FastMCP) -> None:
         mcp,
         accounts_coarse,
         "accounts",
-        "List accounts, inspect one deterministic reference, summarize the "
-        "portfolio, or return resolution candidates. Amounts are in "
+        "List accounts, inspect one (name, handle or id), summarize the "
+        "portfolio, or resolve a name or account number. A number is matched "
+        "but never returned. Amounts are in "
         "the currency named by summary.display_currency.",
         privacy_actor="accounts",
     )
@@ -1649,7 +1590,7 @@ def register_accounts_coarse_reads(mcp: FastMCP) -> None:
         accounts_balances_coarse,
         "accounts_balances",
         "Return balances by date, history, assertions, or reconciliation deltas. "
-        "Resolve one account by reference; amounts are positions in "
+        "account takes a name, handle or id; amounts are positions in "
         "summary.display_currency. `balance` is null for an account that "
         "holds value but has no recorded balance.",
         privacy_actor="accounts_balances",
@@ -1684,25 +1625,31 @@ def _load_balance_assertion_snapshot(
 def _balance_assertion_remove_binding(
     snapshot: BalanceAssertionSnapshot,
 ) -> ConfirmationBinding:
-    """Bind approval to the exact live assertion about to be removed."""
+    """Bind approval to every stored assertion about to be removed."""
+
+    def state(row: BalanceAssertionSnapshot) -> dict[str, JsonValue]:
+        return {
+            "stored_account_id": row.stored_account_id,
+            "amount": str(row.balance),
+            "notes": row.notes,
+            "created_at": row.created_at,
+            "updated_at": row.updated_at,
+        }
+
     return ConfirmationBinding(
         arguments={
             "account_id": snapshot.account_id,
             "as_of": snapshot.assertion_date.isoformat(),
             "state": "absent",
-            "assertion": {
-                "amount": str(snapshot.balance),
-                "notes": snapshot.notes,
-                "created_at": snapshot.created_at,
-                "updated_at": snapshot.updated_at,
-            },
+            "assertion": state(snapshot),
+            "superseded": [state(row) for row in snapshot.superseded],
         },
         resolved_ids=(snapshot.account_id, snapshot.assertion_date.isoformat()),
         actor="mcp",
         profile=get_settings().profile,
         authorization_context="local-profile",
         operation_kind="balance_assertion_remove",
-        blast_radius={"assertions": 1},
+        blast_radius={"assertions": 1 + len(snapshot.superseded)},
     )
 
 
@@ -1754,7 +1701,7 @@ def _remove_balance_assertion(
         )
 
 
-@mcp_tool(read_only=False, destructive=True, idempotent=True)
+@mcp_tool(read_only=False, destructive=True, idempotent=True, timeout_seconds=180.0)
 async def accounts_balance_assert_coarse(
     account: str,
     as_of: _date,
@@ -1779,7 +1726,7 @@ async def accounts_balance_assert_coarse(
             code=error_codes.MUTATION_INVALID_INPUT,
         )
 
-    account_id = await _resolve_account_reference(account, include_closed=True)
+    account_id = await asyncio.to_thread(_resolve_account_id, account)
     if state == "present":
         prior_state = await asyncio.to_thread(
             _assert_balance_present,
@@ -1800,10 +1747,16 @@ async def accounts_balance_assert_coarse(
                     code=error_codes.MUTATION_NOTHING_TO_DO,
                 )
             binding = _balance_assertion_remove_binding(snapshot)
+            merged = (
+                f" and {len(snapshot.superseded)} more for that date from "
+                "accounts merged into it"
+                if snapshot.superseded
+                else ""
+            )
             message = (
                 "Remove the manual balance assertion for account "
-                f"{account_id} on {as_of.isoformat()}? This hard-deletes the "
-                "assertion; recover it with system_audit_undo(operation_id)."
+                f"{account_id} on {as_of.isoformat()}{merged}? This hard-deletes "
+                "the assertion; recover it with system_audit_undo(operation_id)."
             )
         else:
             binding = None
@@ -1914,7 +1867,7 @@ def register_accounts_tools(mcp: FastMCP) -> None:
         mcp,
         accounts_set,
         "accounts_set",
-        "Update account settings. None leaves fields unchanged; clear_fields resets "
+        "Update one account's settings; account is its name, handle or id. None leaves fields unchanged; clear_fields resets "
         "nullable fields, never booleans. account_type: depository/credit/loan/investment/other; "
         "clear restores source evidence. Noncanonical subtype/holder values warn; invalid "
         "types or cost-basis methods fail. default_cost_basis_method: fifo/hifo/specific/average. "
@@ -1929,14 +1882,14 @@ def register_accounts_tools(mcp: FastMCP) -> None:
         accounts_links_run,
         "accounts_links_run",
         "Propose account merges: sweep for duplicates, or link two "
-        "accounts by id. With no arguments, writes weak-signal merge proposals "
+        "accounts. With no arguments, writes weak-signal merge proposals "
         "for every account in core.dim_accounts that has no pending proposal "
         "yet — cross-source twins minted separately — skipping pairs already "
-        "decided in either direction. With both account_id and "
-        "candidate_account_id, proposes exactly that pair under signal "
+        "decided in either direction. With both account and "
+        "candidate_account (name, handle or id), proposes exactly that pair under signal "
         "'manual' with no confidence score: the escape hatch for a duplicate "
         "no signal reaches (different last four, different institution). "
-        "Passing only one id is an error, not a sweep. Merges nothing — both "
+        "Passing only one is an error, not a sweep. Merges nothing — both "
         "forms write pending app.account_link_decisions rows that still clear "
         "the same confirmation gate. Read them with "
         "reviews(kind='account_links') and decide with identity_links_decide. "

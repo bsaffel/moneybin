@@ -165,6 +165,9 @@ DIM_HOLDINGS = TableRef("core", "dim_holdings", audience="interface")
 DIM_HOLDINGS_BROKER_REPORTED = TableRef(
     "core", "dim_holdings_broker_reported", audience="interface"
 )
+DIM_HOLDINGS_BROKER_POSITIONS = TableRef(
+    "core", "dim_holdings_broker_positions", audience="interface"
+)
 SECURITY_PRICES = TableRef("raw", "security_prices")
 SECURITY_PRICE_OVERRIDES = TableRef("app", "security_price_overrides")
 FCT_SECURITY_PRICES = TableRef("core", "fct_security_prices", audience="interface")
@@ -202,6 +205,8 @@ INT_TRANSACTIONS_UNIONED = TableRef("prep", "int_transactions__unioned")
 INT_TRANSACTIONS_MATCHED = TableRef("prep", "int_transactions__matched")
 INT_TRANSACTIONS_MERGED = TableRef("prep", "int_transactions__merged")
 INT_ACCOUNTS_MERGED = TableRef("prep", "int_accounts__merged")
+INT_ACCOUNTS_SURVIVORS = TableRef("prep", "int_accounts__survivors")
+INT_BALANCE_ASSERTIONS_MERGED = TableRef("prep", "int_balance_assertions__merged")
 STG_OFX_ACCOUNTS = TableRef("prep", "stg_ofx__accounts")
 STG_PLAID_ACCOUNTS = TableRef("prep", "stg_plaid__accounts")
 STG_PLAID_TRANSACTIONS = TableRef("prep", "stg_plaid__transactions")

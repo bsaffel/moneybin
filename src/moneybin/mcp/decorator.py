@@ -42,6 +42,11 @@ from moneybin.errors import (
     exception_origin,
 )
 from moneybin.mcp.direct_input import DirectInputRequiredError
+from moneybin.mcp.sharing_consent import (
+    SharingGate,
+    open_sharing_gate,
+    sharing_gate_scope,
+)
 from moneybin.privacy.classified_envelope import classify
 from moneybin.privacy.introspection import PrivacyContractError, derive_tier
 from moneybin.privacy.log import build_tool_call_event, write_privacy_event
@@ -458,10 +463,11 @@ def mcp_tool(
             in as a floor: it can raise the tool's sensitivity, never lower it,
             so it cannot be used to talk a CRITICAL payload out of being masked.
             Omit it unless the tool renders classified content in a prompt.
-        timeout_seconds: Per-tool override for ``MCPConfig.tool_timeout_seconds``.
-            Sentinel ``_UNSET`` inherits from settings. Use this for tools whose
-            natural runtime exceeds the default cap (e.g. interactive OAuth
-            flows that wait for a user browser click).
+        timeout_seconds: Per-tool floor over ``MCPConfig.tool_timeout_seconds``;
+            a higher configured limit still wins. Sentinel ``_UNSET`` inherits
+            from settings. Use this for tools whose natural runtime exceeds the
+            default cap: any that can rebuild tables, or an interactive OAuth
+            flow that waits for a user browser click.
 
     Every tool is wrapped with:
     1. Wall-clock timeout guard (unchanged from prior behavior)
@@ -554,7 +560,15 @@ def mcp_tool(
         # and tools with list_params would otherwise rebuild it on every call.
         cached_sig = inspect.signature(fn) if list_params else None
 
-        async def _emit_privacy_event(env: ResponseEnvelope[Any]) -> None:
+        # A write is decided before it commits, and a static tier is already the
+        # answer; only a per-call read has to run before it can be judged.
+        needs_prior_consent = sensitivity_to_tier(sensitivity) >= Tier.MEDIUM and (
+            not dynamic_classification or not read_only
+        )
+
+        async def _emit_privacy_event(
+            env: ResponseEnvelope[Any], gate: SharingGate | None
+        ) -> None:
             """Write the per-call privacy.log event off the event loop.
 
             Called on every return path (success, cap violation, timeout,
@@ -593,6 +607,7 @@ def mcp_tool(
                 classes_returned=ev_classes,
                 # Generic envelope type erased; _envelope_row_count handles Any.
                 row_count=_envelope_row_count(env),  # pyright: ignore[reportUnknownArgumentType]
+                sharing=gate.audit_fields() if gate is not None else None,
             )
             await asyncio.to_thread(write_privacy_event, event)
 
@@ -618,15 +633,27 @@ def mcp_tool(
                 return env
             return _stamp_envelope_sensitivity(env, sensitivity)
 
-        async def _finish(env: ResponseEnvelope[Any]) -> ResponseEnvelope[Any]:
-            """Stamp, then audit: the only way an envelope leaves this wrapper (MB-157)."""
+        async def _finish(
+            env: ResponseEnvelope[Any], gate: SharingGate | None
+        ) -> ResponseEnvelope[Any]:
+            """Stamp, decide consent, then audit: the only way an envelope leaves (MB-157)."""
             env = _stamp_sensitivity(env)
-            await _emit_privacy_event(env)
+            if gate is not None:
+                env = _stamp_sensitivity(await asyncio.to_thread(gate.release, env))
+                gate.count()
+            await _emit_privacy_event(env, gate)
             return env
 
         @functools.wraps(fn)
         async def wrapper(*args: Any, **kwargs: Any) -> ResponseEnvelope[Any]:
             log_tool_call(_public_privacy_actor.get() or fn.__name__, sensitivity)
+            gate = open_sharing_gate()
+            if (
+                gate is not None
+                and needs_prior_consent
+                and not await asyncio.to_thread(gate.granted)
+            ):
+                return await _finish(gate.refusal(), gate)
             # Resolve cap: explicit per-tool override wins; otherwise inherit settings.
             cap_attr = cast(
                 "int | None | _UnsetType",
@@ -644,15 +671,14 @@ def mcp_tool(
                     bound = {}
                 cap_error = _check_collection_caps(fn.__name__, list_params, bound, cap)
                 if cap_error is not None:
-                    return await _finish(cap_error)
+                    return await _finish(cap_error, gate)
             timeout_attr = cast(
                 "float | _UnsetType",
                 wrapper._mcp_timeout_seconds,  # type: ignore[attr-defined]
             )
-            if isinstance(timeout_attr, _UnsetType):
-                timeout_s = _get_timeout_seconds()
-            else:
-                timeout_s = timeout_attr
+            timeout_s = _get_timeout_seconds()
+            if not isinstance(timeout_attr, _UnsetType):
+                timeout_s = max(timeout_s, timeout_attr)
             started = time.monotonic()
             request_lifetime = RequestLifetime()
             # Per-call holder: get_database stores this call's connection
@@ -685,7 +711,14 @@ def mcp_tool(
                 # after the caller already received a timed_out envelope.
                 holder_token = _call_conn_holder.set(_conn_for_this_call)
                 try:
-                    with operation(), request_lifetime_scope(request_lifetime):
+                    with (
+                        operation(surface="mcp") as operation_id,
+                        request_lifetime_scope(request_lifetime),
+                        sharing_gate_scope(gate),
+                    ):
+                        if gate is not None:
+                            gate.operation_id = operation_id
+                            gate.wrote = not read_only
                         async with cm:
                             # Published so a confirmation prompt can stop the
                             # cap while it waits on a human; set inside the
@@ -705,7 +738,7 @@ def mcp_tool(
                     _call_conn_holder.reset(holder_token)
             except TimeoutError as exc:
                 if not cm.expired():
-                    return await _finish(_classify_or_envelope(fn.__name__, exc))
+                    return await _finish(_classify_or_envelope(fn.__name__, exc), gate)
                 elapsed = time.monotonic() - started
                 request_lifetime.cancel()
                 await asyncio.to_thread(request_lifetime.wait_for_publication)
@@ -764,12 +797,21 @@ def mcp_tool(
                     # CancelledError (a BaseException, not Exception) raised here
                     # would escape both the TimeoutError and Exception handlers
                     # with no audit row. Emit the crash event, then propagate.
-                    await _finish(_build_unclassified_failure_envelope(fn.__name__))
+                    await _finish(
+                        _build_unclassified_failure_envelope(fn.__name__), gate
+                    )
                     raise
                 return await _finish(
-                    _build_timeout_envelope(fn.__name__, elapsed, timeout_s)
+                    _build_timeout_envelope(fn.__name__, elapsed, timeout_s), gate
                 )
             except DirectInputRequiredError:
+                # The prompt itself can show what this tool reads.
+                if (
+                    gate is not None
+                    and needs_prior_consent
+                    and not await asyncio.to_thread(gate.granted)
+                ):
+                    return await _finish(gate.refusal(), gate)
                 await _finish(
                     build_error_envelope(
                         error=UserError(
@@ -777,14 +819,15 @@ def mcp_tool(
                             code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
                         ),
                         sensitivity="low",
-                    )
+                    ),
+                    gate,
                 )
                 raise
             except Exception as exc:
                 # Unclassified exceptions return a structured envelope rather
                 # than propagating to mask_error_details, which would reduce
                 # the failure to an opaque str(exc) with no code to branch on.
-                return await _finish(_classify_or_envelope(fn.__name__, exc))
+                return await _finish(_classify_or_envelope(fn.__name__, exc), gate)
             except asyncio.CancelledError:
                 # External cancellation (client disconnect / server shutdown)
                 # raises CancelledError — a BaseException that bypasses the
@@ -800,7 +843,7 @@ def mcp_tool(
                 await asyncio.to_thread(request_lifetime.wait_for_publication)
                 try:
                     await asyncio.shield(
-                        _finish(_build_unclassified_failure_envelope(fn.__name__))
+                        _finish(_build_unclassified_failure_envelope(fn.__name__), gate)
                     )
                 except asyncio.CancelledError:
                     # The shielded emit keeps running in the background; this
@@ -816,7 +859,7 @@ def mcp_tool(
                 envelope = _check_envelope(fn.__name__, result)
             except TypeError as exc:
                 return await _finish(
-                    _build_unclassified_failure_envelope(fn.__name__, exc)
+                    _build_unclassified_failure_envelope(fn.__name__, exc), gate
                 )
             # Redact CRITICAL fields before returning. Skip the walk entirely
             # for tools whose return type has no CRITICAL field — the result
@@ -844,7 +887,7 @@ def mcp_tool(
             # _finish stamps (a no-op for dynamic tools) after redaction; redaction
             # only rewrites `data`, so stamping last is equivalent to stamping
             # first and the audit event sees the redacted envelope.
-            return await _finish(envelope)
+            return await _finish(envelope, gate)
 
         wrapper._mcp_sensitivity = sensitivity  # type: ignore[attr-defined]
         # One attribute, two meanings, and the docs must not blur them: for a

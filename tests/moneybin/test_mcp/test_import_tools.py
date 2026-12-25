@@ -13,9 +13,15 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastmcp.server.elicitation import (
+    AcceptedElicitation,
+    CancelledElicitation,
+    DeclinedElicitation,
+)
 from jsonschema import Draft202012Validator
 from jsonschema import validate as validate_json_schema
 from jsonschema.exceptions import ValidationError as JSONSchemaValidationError
+from mcp.types import ClientCapabilities
 from pytest import MonkeyPatch
 
 import moneybin.mcp.tools.import_tools as import_tools_module
@@ -36,6 +42,7 @@ from moneybin.mcp.tools.import_tools import (
     import_status_coarse,
 )
 from moneybin.metrics.observations import MetricObservations
+from moneybin.orchestration.refresh import RefreshResult
 from moneybin.services.import_confirmation import (
     BridgePayload,
     Channel,
@@ -50,6 +57,14 @@ from moneybin.services.import_service import (
 )
 from tests.moneybin.pdf_statement_fixtures import write_card_statement_pdf
 from tests.moneybin.test_mcp.schema_assertions import isolated_server, listed_tool
+
+
+@pytest.fixture(autouse=True)
+def import_refresh(monkeypatch: MonkeyPatch) -> MagicMock:
+    """Stand in for the SQLMesh cascade, which costs ~40s per confirmed import."""
+    cascade = MagicMock(return_value=RefreshResult(applied=True, duration_seconds=2.5))
+    monkeypatch.setattr("moneybin.services.import_service._refresh", cascade)
+    return cascade
 
 
 async def test_import_workflow_registrar_preserves_seven_trust_boundaries() -> None:
@@ -81,6 +96,7 @@ async def test_import_workflow_registrar_preserves_seven_trust_boundaries() -> N
     assert "confirmation_token" in revert.parameters["properties"]
     confirm = next(tool for tool in tools if tool.name == "import_confirm")
     assert "confirmation_token" in confirm.parameters["properties"]
+    assert "approved_sign_convention" in confirm.parameters["properties"]
 
 
 async def test_import_revert_schema_admits_the_confirmation_token_round_trip() -> None:
@@ -1275,7 +1291,7 @@ async def test_import_preview_coarse_post_date_matches_what_import_stores(
         )
 
         import_kwargs: dict[str, Any] = {
-            "account_name": "post_date_preview_test",
+            "new_account": "post_date_preview_test",
             "refresh": False,
             "confirm": True,
             "overrides": {"transaction_date": "Date", "post_date": "Posted"},
@@ -1356,7 +1372,7 @@ async def test_import_preview_post_date_only_override_matches_what_import_stores
         )
 
         import_kwargs: dict[str, Any] = {
-            "account_name": "post_date_only_preview_test",
+            "new_account": "post_date_only_preview_test",
             "refresh": False,
             "confirm": True,
             "overrides": {"post_date": "Posted"},
@@ -1432,7 +1448,7 @@ async def test_import_preview_post_date_only_override_with_native_transaction_da
         )
 
         import_kwargs: dict[str, Any] = {
-            "account_name": "e1_native_preview_test",
+            "new_account": "e1_native_preview_test",
             "refresh": False,
             "confirm": True,
             "overrides": {"post_date": "Posted"},
@@ -1658,7 +1674,7 @@ async def test_import_confirm_loads_stored_bytes_after_post_hash_swap(
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     assert response.data.import_id == "imp_snapshot"
@@ -1712,7 +1728,7 @@ async def test_import_confirm_ignores_format_created_after_preview(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
         save_format=False,
     )
@@ -1723,6 +1739,89 @@ async def test_import_confirm_ignores_format_created_after_preview(
         "description": "Description",
         "amount": "Amount",
     }
+
+
+@pytest.fixture
+def previewed_csv(mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch) -> Path:
+    csv = tmp_path / "statement.csv"
+    csv.write_text("Date,Description,Amount\n2026-07-01,Reviewed Coffee,-4.50\n")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    return csv
+
+
+async def _confirm_csv(path: Path, **kwargs: Any) -> Any:
+    preview = await import_preview_coarse(file_path=str(path))
+    return await import_confirm_coarse(
+        preview_id=preview.data.preview_id,
+        account_bindings={"@0": "new"},
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("refresh", [True, False])
+async def test_import_confirm_refreshes_unless_told_not_to(
+    previewed_csv: Path, import_refresh: MagicMock, refresh: bool
+) -> None:
+    confirmed = await _confirm_csv(
+        previewed_csv, new_account="Checking", refresh=refresh
+    )
+
+    assert confirmed.data.status == "complete"
+    assert import_refresh.call_count == int(refresh)
+    assert confirmed.data.transforms_applied is refresh
+    assert confirmed.data.transforms_duration_seconds == (2.5 if refresh else None)
+    assert any("when ready" in a for a in confirmed.actions) is not refresh
+
+
+async def test_import_confirm_keeps_the_import_when_its_refresh_fails(
+    previewed_csv: Path, import_refresh: MagicMock
+) -> None:
+    """The rows committed, so the caller still needs the id that reverts them."""
+    import_refresh.return_value = RefreshResult(
+        applied=False, duration_seconds=0.1, error="transform failed"
+    )
+
+    confirmed = await _confirm_csv(previewed_csv, new_account="Checking")
+
+    assert confirmed.error is None
+    assert confirmed.data.import_id
+    assert confirmed.data.transforms_applied is False
+    assert confirmed.data.transforms_error == "transform failed"
+
+
+async def test_import_confirm_of_a_repeat_is_a_no_op_until_forced(
+    previewed_csv: Path,
+) -> None:
+    first = await _confirm_csv(previewed_csv, new_account="Checking", refresh=False)
+
+    repeat = await _confirm_csv(previewed_csv, refresh=False)
+    assert repeat.error is None, repeat.error
+    assert repeat.data.kind == repeat.data.status == "already_imported"
+    assert repeat.data.import_id == first.data.import_id
+    assert any("force=True" in a for a in repeat.actions)
+    assert not any("import_revert" in a for a in repeat.actions)
+
+    forced = await _confirm_csv(previewed_csv, refresh=False, force=True)
+    assert forced.error is None, forced.error
+    assert forced.data.import_id != first.data.import_id
+
+
+async def test_import_files_reports_a_repeat_as_a_success(
+    previewed_csv: Path, tmp_path: Path
+) -> None:
+    first = await _confirm_csv(previewed_csv, new_account="Checking", refresh=False)
+    copy = tmp_path / "statement (1).csv"
+    copy.write_bytes(previewed_csv.read_bytes())
+
+    for paths in ([str(copy)], [str(previewed_csv), str(copy)]):
+        repeat = await import_files_coarse(paths=paths, refresh=False)
+        assert repeat.error is None, repeat.error
+        assert repeat.data.already_imported_count == len(paths)
+        assert repeat.data.imported_count == repeat.data.failed_count == 0
+        assert {(f.status, f.import_id) for f in repeat.data.files} == {
+            ("already_imported", first.data.import_id)
+        }
+        assert any("nothing to do" in a for a in repeat.actions)
 
 
 async def test_preview_hint_asks_for_the_mapping_when_a_field_is_missing(
@@ -2240,7 +2339,7 @@ async def test_import_confirm_sign_revalidation_rolls_back_all_raw_rows(
         "bridge_response": {"recipe": {"version": 1}, "rows": [{}]}
         if channel == "bridge"
         else None,
-        "account_name": "Credit card" if channel == "tabular" else None,
+        "new_account": "Credit card" if channel == "tabular" else None,
     }
     if direct:
         from fastmcp import Client
@@ -2323,7 +2422,7 @@ async def test_import_confirm_coarse_revalidates_tabular_sign_inside_write_attem
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Credit card",
+        new_account="Credit card",
     )
 
     assert response.error is None
@@ -2358,7 +2457,7 @@ async def test_import_confirm_coarse_names_the_account_it_created(
                 import_id="imp_tabular_mint",
                 accounts_created=(
                     CreatedAccount(
-                        account_id="acct00000001", display_name="WF Checking"
+                        account_id="acct00000001", account_name="WF Checking"
                     ),
                 ),
             )
@@ -2367,12 +2466,12 @@ async def test_import_confirm_coarse_names_the_account_it_created(
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="WF Checking",
+        new_account="WF Checking",
     )
 
     assert response.error is None
     assert response.data.accounts_created == [
-        {"account_id": "acct00000001", "display_name": "WF Checking"}
+        {"account_id": "acct00000001", "account_name": "WF Checking"}
     ]
     joined = " ".join(response.actions or [])
     assert "accounts_set" in joined
@@ -2484,6 +2583,236 @@ async def test_import_confirm_duration_excludes_human_confirmation_wait(
     assert starts == [10.0, 1000.0]
 
 
+@pytest.fixture
+def card_preview(mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch) -> str:
+    pdf = write_card_statement_pdf(tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    return _issue_coarse_preview(
+        pdf,
+        channel="pdf",
+        data={
+            "status": "confirmation_required",
+            "channel": "pdf",
+            "reason": "sign_convention",
+        },
+    )
+
+
+def _assert_card_import(preview_id: str, *, committed: bool) -> None:
+    from moneybin.database import get_database
+    from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
+
+    with get_database(read_only=True) as db:
+        repo = ImportPreviewsRepo(db)
+        preview = repo.get(preview_id)
+        assert preview and (preview["consumed_at"] is not None) == committed
+        assert (repo.get_source_bytes(preview_id) is None) == committed
+        counts = db.execute("""
+            SELECT (SELECT count(*) FROM app.import_log),
+                   (SELECT count(*) FROM raw.tabular_transactions),
+                   (SELECT count(*) FROM app.pdf_formats)
+        """).fetchone()
+        assert counts == ((1, 2, 1) if committed else (0, 0, 0))
+
+
+@pytest.mark.parametrize(
+    ("scenario", "error_code"),
+    [
+        ("approve", None),
+        ("gate_disappeared", error_codes.MUTATION_CONFIRMATION_MISMATCH),
+        ("late_failure", error_codes.INFRA_UNCLASSIFIED_ERROR),
+    ],
+)
+async def test_direct_sign_reply_authorizes_one_unchanged_import(
+    card_preview: str, monkeypatch: MonkeyPatch, scenario: str, error_code: str | None
+) -> None:
+    from fastmcp import Client
+    from mcp.shared.exceptions import MCPError
+    from mcp.types import ElicitResult, InputRequiredResult
+
+    app = isolated_server(import_tools_module.register_import_workflow_tools)
+    async with Client(app, elicitation_handler=AsyncMock()) as client:
+        call = client.session.call_tool
+        args = {"preview_id": card_preview, "save_format": True}
+        ask = await call("import_confirm", args, allow_input_required=True)
+        assert isinstance(ask, InputRequiredResult) and ask.input_requests
+        assert ask.request_state
+        _assert_card_import(card_preview, committed=False)
+        [key] = ask.input_requests
+        reply = ElicitResult(action="accept", content={"value": True})
+
+        async def resume(*, save_format: bool = True) -> dict[str, Any]:
+            result = await call(
+                "import_confirm",
+                {**args, "save_format": save_format},
+                request_state=ask.request_state,
+                input_responses={key: reply},
+            )
+            assert result.structured_content
+            return result.structured_content
+
+        if scenario == "gate_disappeared":
+            # A recognized layout now loads without asking. The pending answer
+            # must roll back that load before the transaction commits.
+            def skip_gate(
+                _service: object, decision: object, **kwargs: object
+            ) -> object:
+                return decision
+
+            monkeypatch.setattr(
+                "moneybin.services.import_service.ImportService._gate_pdf_sign_convention",
+                skip_gate,
+            )
+        elif scenario == "late_failure":
+            monkeypatch.setattr(
+                "moneybin.repositories.import_previews_repo.ImportPreviewsRepo.record_result",
+                MagicMock(side_effect=RuntimeError("synthetic post-load failure")),
+            )
+        else:
+            with pytest.raises(MCPError, match="requestState"):
+                await resume(save_format=False)
+            _assert_card_import(card_preview, committed=False)
+
+        result = await resume()
+        if error_code:
+            assert result["error"]["code"] == error_code
+            assert "confirmation_token" not in str(result)
+        else:
+            assert result["status"] == "ok" and result["data"]["rows_loaded"] == 2
+        _assert_card_import(card_preview, committed=error_code is None)
+        replay = await resume()
+        assert replay["error"]["code"] == error_codes.MUTATION_CONFIRMATION_REPLAYED
+        _assert_card_import(card_preview, committed=error_code is None)
+
+
+def _foreground_context(capabilities: dict[str, Any]) -> MagicMock:
+    ctx = MagicMock(is_background_task=False)
+    ctx.request_context.protocol_version = "2025-11-25"
+    ctx.session.can_send_request = True
+    ctx.session.client_capabilities = ClientCapabilities.model_validate(capabilities)
+    return ctx
+
+
+async def test_sign_token_alone_cannot_approve_an_inversion(card_preview: str) -> None:
+    required = await import_confirm_coarse(preview_id=card_preview)
+    assert required.error and required.error.details
+    refused = await import_confirm_coarse(
+        preview_id=card_preview,
+        confirmation_token=required.error.details["confirmation_token"],
+    )
+    assert refused.error and refused.error.code == error_codes.MUTATION_INVALID_INPUT
+
+
+@pytest.mark.parametrize("capabilities", [{}, {"elicitation": {"url": {}}}])
+async def test_sign_relay_names_the_proposal_and_retention(
+    card_preview: str, monkeypatch: MonkeyPatch, capabilities: dict[str, Any]
+) -> None:
+    ctx = _foreground_context(capabilities)
+    ctx.elicit = AsyncMock(side_effect=AssertionError("no form support"))
+    monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: ctx)
+    required = await import_confirm_coarse(preview_id=card_preview, save_format=False)
+    assert required.error and required.error.details
+    details = required.error.details
+    assert details["sign_convention"] == "negative_is_income"
+    assert details["save_format"] is False
+    assert "expenses" in details["approval_request"]
+    assert "approved_sign_convention" in (required.error.hint or "")
+    confirmed = await import_confirm_coarse(
+        preview_id=card_preview,
+        save_format=False,
+        confirmation_token=details["confirmation_token"],
+        approved_sign_convention="negative_is_income",
+    )
+    assert confirmed.error is None and confirmed.data.rows_loaded > 0
+
+
+@pytest.mark.parametrize("mode", [{}, {"form": {}}])
+async def test_sign_prompt_cannot_be_bypassed_with_a_relay_token(
+    card_preview: str, monkeypatch: MonkeyPatch, mode: dict[str, Any]
+) -> None:
+    required = await import_confirm_coarse(preview_id=card_preview)
+    assert required.error and required.error.details
+    ctx = _foreground_context({"elicitation": mode})
+    ctx.elicit = AsyncMock(return_value=AcceptedElicitation(data=True))
+    monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: ctx)
+    refused = await import_confirm_coarse(
+        preview_id=card_preview,
+        confirmation_token=required.error.details["confirmation_token"],
+        approved_sign_convention="negative_is_income",
+    )
+    assert refused.error and refused.error.code == error_codes.MUTATION_INVALID_INPUT
+    confirmed = await import_confirm_coarse(preview_id=card_preview)
+    assert confirmed.error is None and confirmed.data.rows_loaded > 0
+    ctx.elicit.assert_awaited_once()
+    message = ctx.elicit.await_args.args[0]
+    assert "negative_is_income" in message and "save" in message.lower()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        AcceptedElicitation(data=False),
+        DeclinedElicitation(),
+        CancelledElicitation(),
+        TimeoutError(),
+        RuntimeError("transport failed"),
+    ],
+)
+async def test_unapproved_sign_prompt_leaves_preview_pending_without_token(
+    card_preview: str, monkeypatch: MonkeyPatch, answer: object
+) -> None:
+    from moneybin.database import get_database
+    from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
+
+    ctx = _foreground_context({"elicitation": {"form": {}}})
+    ctx.elicit = AsyncMock(side_effect=[answer])
+    monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: ctx)
+    refused = await import_confirm_coarse(preview_id=card_preview)
+    assert refused.error and "confirmation_token" not in (refused.error.details or {})
+    if not isinstance(answer, RuntimeError):
+        assert refused.error.code == error_codes.MUTATION_CONFIRMATION_DECLINED
+    with get_database(read_only=True) as db:
+        preview = ImportPreviewsRepo(db).get(card_preview)
+        assert preview and preview["consumed_at"] is None
+
+
+async def test_sign_convention_alone_cannot_approve(card_preview: str) -> None:
+    refused = await import_confirm_coarse(
+        preview_id=card_preview, approved_sign_convention="negative_is_income"
+    )
+    assert refused.error and refused.error.code == error_codes.MUTATION_INVALID_INPUT
+
+
+@pytest.mark.parametrize("change", ["convention", "retention", "account"])
+async def test_changed_sign_approval_is_rejected_and_spends_token(
+    card_preview: str, change: str
+) -> None:
+    required = await import_confirm_coarse(preview_id=card_preview)
+    assert required.error and required.error.details
+    token = required.error.details["confirmation_token"]
+    refused = await import_confirm_coarse(
+        preview_id=card_preview,
+        confirmation_token=token,
+        approved_sign_convention=(
+            "negative_is_expense" if change == "convention" else "negative_is_income"
+        ),
+        save_format=change != "retention",
+        account_bindings={"@0": "new"} if change == "account" else None,
+    )
+    assert (
+        refused.error
+        and refused.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
+    )
+    replay = await import_confirm_coarse(
+        preview_id=card_preview,
+        confirmation_token=token,
+        approved_sign_convention="negative_is_income",
+    )
+    assert (
+        replay.error and replay.error.code == error_codes.MUTATION_CONFIRMATION_REPLAYED
+    )
+
+
 async def test_import_confirm_bridge_sign_degraded_client_retries_with_opaque_token(
     mcp_db: object,
     tmp_path: Path,
@@ -2537,10 +2866,12 @@ async def test_import_confirm_bridge_sign_degraded_client_retries_with_opaque_to
     assert required.error.details is not None
     token = str(required.error.details["confirmation_token"])
     assert "bridge_response" not in required.error.details
+    assert "COFFEE SHOP" not in required.to_json()
     confirmed = await import_confirm_coarse(
         preview_id=preview_id,
         bridge_response=bridge_response,
         confirmation_token=token,
+        approved_sign_convention="negative_is_income",
     )
 
     assert confirmed.error is None
@@ -2555,6 +2886,7 @@ async def test_import_confirm_bridge_sign_degraded_client_retries_with_opaque_to
         preview_id=preview_id,
         bridge_response=bridge_response,
         confirmation_token=token,
+        approved_sign_convention="negative_is_income",
     )
     assert replayed.error is not None
     assert replayed.error.code == "mutation_confirmation_replayed"
@@ -2602,6 +2934,7 @@ async def test_import_confirm_token_reconstruction_does_not_double_count_sign_pr
     confirmed = await import_confirm_coarse(
         preview_id=preview_id,
         confirmation_token=str(required.error.details["confirmation_token"]),
+        approved_sign_convention="negative_is_income",
         account_bindings=bindings,
     )
 
@@ -2666,6 +2999,7 @@ async def test_import_confirm_bridge_token_without_reconstructed_proposal_is_mis
         preview_id=preview_id,
         bridge_response=bridge_response,
         confirmation_token=str(required.error.details["confirmation_token"]),
+        approved_sign_convention="negative_is_income",
     )
 
     assert retried.error is not None
@@ -2719,6 +3053,7 @@ async def test_import_confirm_bridge_token_is_bound_to_exact_response(
         preview_id=preview_id,
         bridge_response={"recipe": {"version": 2}, "rows": [{}]},
         confirmation_token=str(required.error.details["confirmation_token"]),
+        approved_sign_convention="negative_is_income",
     )
 
     assert changed.error is not None
@@ -2757,7 +3092,7 @@ async def test_import_confirm_coarse_preserves_sign_warning(
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     assert any(
@@ -2986,7 +3321,7 @@ async def test_import_confirm_late_failure_discards_success_observations(
 
     result = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
     assert result.error is not None
     assert result.error.code == error_codes.INFRA_UNCLASSIFIED_ERROR
@@ -3036,7 +3371,7 @@ async def test_import_confirm_success_flushes_observations_exactly_once(
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     assert response.data.status == "complete"
@@ -3178,7 +3513,7 @@ async def test_import_confirm_tabular_transform_failures_observed_after_rollback
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
     )
 
@@ -3247,6 +3582,7 @@ def test_the_elicitation_prompt_describes_the_flip_that_will_apply() -> None:
             sign_prior_convention="negative_is_income",
         ),
         source="PDF statement",
+        save_format=True,
     )
 
     assert "credit card" not in message.lower()
@@ -3260,7 +3596,9 @@ def test_the_elicitation_prompt_keeps_card_framing_on_first_contact() -> None:
         _sign_confirmation_message,  # pyright: ignore[reportPrivateUsage]
     )
 
-    message = _sign_confirmation_message(_sign_payload(), source="PDF statement")
+    message = _sign_confirmation_message(
+        _sign_payload(), source="PDF statement", save_format=False
+    )
 
     assert "credit card" in message.lower()
     assert "Approve this sign inversion?" in message
@@ -3288,7 +3626,7 @@ async def test_import_confirm_coarse_answers_the_pdf_account_gate(
     with get_database(read_only=False) as db:
         db.conn.execute(
             "INSERT INTO core.dim_accounts "  # test fixture
-            "(account_id, display_name, institution_slug, last_four) "
+            "(account_id, account_name, institution_slug, last_four) "
             "VALUES (?, ?, ?, ?)",
             ["acct_twin01", "Chase Card", "chase", "1234"],
         )
@@ -3313,6 +3651,7 @@ async def test_import_confirm_coarse_answers_the_pdf_account_gate(
     gated = await import_confirm_coarse(
         preview_id=preview_id,
         confirmation_token=str(sign.error.details["confirmation_token"]),
+        approved_sign_convention="negative_is_income",
     )
     assert gated.data.status == "confirmation_required"
     # The envelope masks source_account_key — it is an ACCOUNT_IDENTIFIER
@@ -3322,23 +3661,30 @@ async def test_import_confirm_coarse_answers_the_pdf_account_gate(
     [masked_key] = [p["source_account_key"] for p in gated.data.account_proposals]
     assert masked_key.startswith("****")
     assert [p["proposal_ref"] for p in gated.data.account_proposals] == ["@0"]
+    [suggested] = [p["suggested_name"] for p in gated.data.account_proposals]
+    assert suggested
+    assert any("suggested_name" in a and suggested not in a for a in gated.actions)
 
     # 2. Re-approve with the answer in hand. The sign grant is bound to the
     #    canonical arguments, so adding a binding to the old token is a
     #    mismatch by design — the caller re-runs the gate with the binding
     #    supplied, and that token covers it.
     bindings = {"@0": "new"}
+    metadata = {"@0": {"account_name": "Road Trips"}}
     resign = await import_confirm_coarse(
-        preview_id=preview_id, account_bindings=bindings
+        preview_id=preview_id, account_bindings=bindings, account_metadata=metadata
     )
     assert resign.error is not None and resign.error.details is not None
     answered = await import_confirm_coarse(
         preview_id=preview_id,
         confirmation_token=str(resign.error.details["confirmation_token"]),
+        approved_sign_convention="negative_is_income",
         account_bindings=bindings,
+        account_metadata=metadata,
     )
     assert answered.error is None, answered.error
     assert answered.data.kind == "pdf_sign_applied"
+    assert [a["account_name"] for a in answered.data.accounts_created] == ["Road Trips"]
     # Rows, not just a clean envelope: the binding has to survive all the way
     # into the load, which is the hop that silently dropped it.
     assert answered.data.rows_loaded > 0
@@ -3387,35 +3733,22 @@ async def test_import_confirm_coarse_forwards_bindings_to_the_bridge_apply(
         preview_id=preview_id,
         bridge_response={"recipe": {"version": 1}, "rows": [{}]},
         account_bindings={"chase_1234": "new"},
+        account_metadata={"@0": {"account_name": "Road Trips"}},
     )
 
     assert confirmed.error is None, confirmed.error
     assert apply.call_args.kwargs["account_bindings"] == {"chase_1234": "new"}
+    assert apply.call_args.kwargs["account_metadata"] == {
+        "@0": {"account_name": "Road Trips"}
+    }
 
 
-@pytest.mark.parametrize(
-    "signal",
-    [
-        {"account_name": "Checking"},
-        {"account_metadata": {"stmt-key": {"institution": "Chase"}}},
-    ],
-    ids=["account_name", "account_metadata"],
-)
-async def test_import_confirm_coarse_rejects_every_tabular_account_signal_for_pdf(
+async def test_import_confirm_coarse_rejects_new_account_for_pdf(
     mcp_db: object,
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
-    signal: dict[str, Any],
 ) -> None:
-    """A PDF preview refuses the tabular account signals no PDF path can honor.
-
-    ``account_name`` and ``account_metadata`` still bottom out in tabular-only
-    service arguments. ``account_bindings`` used to sit here too and no longer
-    does — the PDF account gate made it the answer, covered above. Each arm
-    needs its own case: a guard narrowed to the one signal under test would
-    silently drop the other, binding the statement to whichever account the
-    extractor inferred with no error.
-    """
+    """``new_account`` still bottoms out in a tabular-only service argument."""
     pdf = tmp_path / "statement.pdf"
     pdf.write_bytes(b"%PDF fixture")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -3429,7 +3762,9 @@ async def test_import_confirm_coarse_rejects_every_tabular_account_signal_for_pd
         },
     )
 
-    response = await import_confirm_coarse(preview_id=preview_id, **signal)
+    response = await import_confirm_coarse(
+        preview_id=preview_id, new_account="Checking"
+    )
 
     assert response.error is not None
     assert response.error.code == "import_account_signal_unsupported"
@@ -3479,7 +3814,7 @@ async def test_import_preview_coarse_mapping_override_corrects_swapped_columns(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
     )
     assert confirmed.data.status == "complete"
@@ -3521,7 +3856,7 @@ async def test_mapping_override_to_single_amount_retires_the_split_sign_rule(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
     )
     assert confirmed.data.status == "complete"
@@ -3559,7 +3894,7 @@ async def test_headerless_excel_previews_and_confirms_cleanly(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
     )
     assert confirmed.data.status == "complete"
@@ -3628,7 +3963,7 @@ async def test_import_preview_confirm_status_coarse_workflow(
     )
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
         account_bindings={"checking": "new"},
     )
     status = await import_status_coarse(
@@ -3707,7 +4042,7 @@ async def test_import_confirm_coarse_gates_low_confidence_reviewed_plan(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     assert confirmed.error is None
@@ -3750,7 +4085,7 @@ async def test_refusing_an_unreadable_date_reports_the_tier_the_preview_showed(
 
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     data = confirmed.data
@@ -3786,7 +4121,7 @@ async def test_confirm_refusal_names_both_recoveries_for_an_unreadable_date(
     preview = await import_preview_coarse(file_path=str(csv))
     confirmed = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     hint = " ".join(confirmed.actions)
@@ -3825,7 +4160,7 @@ async def test_confirm_recovery_retains_optional_omissions(
             ["status"] if omit_status else None
         )
     confirmed = await import_confirm_coarse(
-        preview_id=preview.data.preview_id, account_name="Checking"
+        preview_id=preview.data.preview_id, new_account="Checking"
     )
     hint = " ".join(confirmed.actions)
     assert ("omit_fields=['status']" in hint) is omit_status, hint
@@ -4880,11 +5215,16 @@ class TestImportFilesConfirmationRequired:
             return_value=mock_service,
         ):
             await import_files_coarse(
-                paths=[str(csv_file)], account_bindings={"checking": "new"}
+                paths=[str(csv_file)],
+                account_bindings={"checking": "new"},
+                account_metadata={"checking": {"account_name": "Road Trips"}},
             )
 
         assert mock_service.import_file.call_args.kwargs["account_bindings"] == {
             "checking": "new"
+        }
+        assert mock_service.import_file.call_args.kwargs["account_metadata"] == {
+            "checking": {"account_name": "Road Trips"}
         }
 
     async def test_import_files_coarse_names_the_account_it_created(
@@ -4915,7 +5255,7 @@ class TestImportFilesConfirmationRequired:
             file_type="csv",
             transactions=2,
             accounts_created=(
-                CreatedAccount(account_id="acct00000001", display_name="WF Checking"),
+                CreatedAccount(account_id="acct00000001", account_name="WF Checking"),
             ),
         )
 
@@ -4926,7 +5266,7 @@ class TestImportFilesConfirmationRequired:
             result = await import_files_coarse(paths=[str(csv_file)])
 
         assert result.data.files[0].accounts_created == [
-            {"account_id": "acct00000001", "display_name": "WF Checking"}
+            {"account_id": "acct00000001", "account_name": "WF Checking"}
         ]
         joined = " ".join(result.actions or [])
         assert "accounts_set" in joined
@@ -4993,7 +5333,7 @@ class TestImportFilesConfirmationRequired:
         assert "accounts_links_run" in action
         assert "accounts_links_run" in STANDARD_TOOL_NAMES
         pair_params = inspect.signature(inspect.unwrap(accounts_links_run)).parameters
-        for param in ("account_id", "candidate_account_id"):
+        for param in ("account", "candidate_account"):
             assert param in pair_params
             assert param in action
 
@@ -5023,7 +5363,7 @@ class TestImportFilesConfirmationRequired:
                     "filename": "statement.csv",
                     "transactions": 2,
                     "accounts_created": [
-                        {"account_id": "acct_new01", "display_name": "Checking"}
+                        {"account_id": "acct_new01", "account_name": "Checking"}
                     ],
                 }
             ],
@@ -5231,13 +5571,13 @@ class TestImportFilesConfirmationRequired:
         # Still never the raw key — it is CRITICAL and actions[] is not redacted.
         assert "bare-abc123" not in joined, joined
 
-    async def test_pdf_account_action_does_not_advertise_account_name(
+    async def test_pdf_account_action_does_not_advertise_new_account(
         self, tmp_path: Path
     ) -> None:
         """A hint must not name a parameter the same tool refuses.
 
         ``import_confirm`` runs ``_reject_unsupported_pdf_account_signals``
-        before it looks at anything else, so ``account_name`` on a PDF is a hard
+        before it looks at anything else, so ``new_account`` on a PDF is a hard
         UserError. Offering it as an alternative answer sends the agent into a
         refusal it cannot diagnose from the hint that suggested it. Tabular does
         honor it, so the sentence is channel-conditional rather than deleted.
@@ -5275,9 +5615,9 @@ class TestImportFilesConfirmationRequired:
             )
         )
 
-        assert "account_name" not in pdf_actions, pdf_actions
+        assert "new_account" not in pdf_actions, pdf_actions
         assert "account_bindings" in pdf_actions
-        assert "account_name" in tabular_actions
+        assert "new_account" in tabular_actions
 
     async def test_low_tier_envelope_includes_missing_required(
         self, tmp_path: Path, monkeypatch: MonkeyPatch
@@ -6404,7 +6744,7 @@ async def test_import_confirm_coarse_surfaces_the_assumed_sign(
 
     response = await import_confirm_coarse(
         preview_id=preview.data.preview_id,
-        account_name="Checking",
+        new_account="Checking",
     )
 
     joined = " ".join(response.actions or [])

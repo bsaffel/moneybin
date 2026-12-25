@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from moneybin.limits import (
+    ACCOUNT_REFERENCE_MAX_LEN,
     CATEGORY_NAME_MAX_LEN,
     DESCRIPTION_MAX_LEN,
     IDENTIFIER_MAX_LEN,
@@ -93,6 +94,11 @@ def _conditional_schema_extra(
 IdentifierString = Annotated[
     str,
     Field(min_length=1, max_length=IDENTIFIER_MAX_LEN),
+    AfterValidator(_reject_whitespace_only),
+]
+AccountReference = Annotated[
+    str,
+    Field(min_length=1, max_length=ACCOUNT_REFERENCE_MAX_LEN),
     AfterValidator(_reject_whitespace_only),
 ]
 CategoryName = Annotated[
@@ -696,7 +702,7 @@ class CategorizationRuleMatch(_StrictRequest):
     value: MerchantPattern
     min_amount: FiniteDecimal | None = None
     max_amount: FiniteDecimal | None = None
-    account_id: IdentifierString | None = None
+    account: AccountReference | None = None
 
     @model_validator(mode="after")
     def _validate_amount_bounds(self) -> Self:

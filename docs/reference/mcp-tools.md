@@ -7,11 +7,11 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 
 | Tool | Purpose | Access | Sensitivity |
 |---|---|---|---|
-| [`accounts`](#accounts) | List accounts, inspect one deterministic reference, summarize the portfolio, or return resolution candidates. | read-only, idempotent | up to `critical` |
+| [`accounts`](#accounts) | List accounts, inspect one (name, handle or id), summarize the portfolio, or resolve a name or account number. | read-only, idempotent | up to `critical` |
 | [`accounts_balance_assert`](#accounts_balance_assert) | Declare a manual balance assertion present or absent for one resolved account and date. | write, destructive, idempotent | at least `medium` |
 | [`accounts_balances`](#accounts_balances) | Return balances by date, history, assertions, or reconciliation deltas. | read-only, idempotent | up to `high` |
-| [`accounts_links_run`](#accounts_links_run) | Propose account merges: sweep for duplicates, or link two accounts by id. | write, not idempotent | at least `low` |
-| [`accounts_set`](#accounts_set) | Update account settings. | write, idempotent | at least `critical` |
+| [`accounts_links_run`](#accounts_links_run) | Propose account merges: sweep for duplicates, or link two accounts. | write, not idempotent | at least `low` |
+| [`accounts_set`](#accounts_set) | Update one account's settings; account is its name, handle or id. | write, idempotent | at least `critical` |
 | [`export_run`](#export_run) | Publish one canonical bundle or registered report to a named local or Sheets destination. | write, not idempotent, open world | at least `medium` |
 | [`exports_set`](#exports_set) | Assert one named export destination's local or Sheets target state. | write, destructive, idempotent, open world | at least `medium` |
 | [`gsheet`](#gsheet) | Read connections or connection health. | read-only, idempotent | up to `medium` |
@@ -19,7 +19,7 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 | [`gsheet_disconnect`](#gsheet_disconnect) | Soft-disconnect or exactly confirm a permanent purge. | write, destructive, not idempotent, open world | up to `medium` |
 | [`gsheet_pull`](#gsheet_pull) | Pull one or all connections. | write, not idempotent, open world | at least `medium` |
 | [`identity_links_decide`](#identity_links_decide) | Atomically accept or reject account, merchant, and security identity link decisions. | write, destructive, idempotent | at least `medium` |
-| [`import_confirm`](#import_confirm) | Atomically consume an unchanged preview and import its file, eliciting human approval before any sign inversion. | write, not idempotent | up to `critical` |
+| [`import_confirm`](#import_confirm) | Atomically consume an unchanged preview and import its file, then refresh derived tables (refresh=False defers it). | write, not idempotent | up to `critical` |
 | [`import_files`](#import_files) | Import one or more files. | write, not idempotent | at least `critical` |
 | [`import_inbox_sync`](#import_inbox_sync) | Synchronize the import inbox. | write, not idempotent | at least `critical` |
 | [`import_labels_set`](#import_labels_set) | Set labels on one import. | write, idempotent | at least `medium` |
@@ -60,14 +60,14 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 
 ### accounts
 
-List accounts, inspect one deterministic reference, summarize the portfolio, or return resolution candidates. Amounts are in the currency named by summary.display_currency.
+List accounts, inspect one (name, handle or id), summarize the portfolio, or resolve a name or account number. A number is matched but never returned. Amounts are in the currency named by summary.display_currency.
 
 Access: read-only, idempotent. Sensitivity: up to `critical`.
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
 | `view` | one of `list`, `detail`, `summary`, `resolve` | `list` |  |
-| `reference` | string |  |  |
+| `account` | string |  |  |
 | `query` | string |  |  |
 | `include_closed` | boolean | `false` |  |
 | `limit` | integer | `100` | ≥ 1 |
@@ -89,14 +89,14 @@ Access: write, destructive, idempotent. Sensitivity: at least `medium`.
 
 ### accounts_balances
 
-Return balances by date, history, assertions, or reconciliation deltas. Resolve one account by reference; amounts are positions in summary.display_currency. `balance` is null for an account that holds value but has no recorded balance.
+Return balances by date, history, assertions, or reconciliation deltas. account takes a name, handle or id; amounts are positions in summary.display_currency. `balance` is null for an account that holds value but has no recorded balance.
 
 Access: read-only, idempotent. Sensitivity: up to `high`.
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
 | `view` | one of `latest`, `history`, `assertions`, `reconcile` | `latest` |  |
-| `reference` | string |  |  |
+| `account` | string |  |  |
 | `start` | string |  | format date |
 | `end` | string |  | format date |
 | `as_of` | string |  | format date |
@@ -106,24 +106,24 @@ Access: read-only, idempotent. Sensitivity: up to `high`.
 
 ### accounts_links_run
 
-Propose account merges: sweep for duplicates, or link two accounts by id. With no arguments, writes weak-signal merge proposals for every account in core.dim_accounts that has no pending proposal yet — cross-source twins minted separately — skipping pairs already decided in either direction. With both account_id and candidate_account_id, proposes exactly that pair under signal 'manual' with no confidence score: the escape hatch for a duplicate no signal reaches (different last four, different institution). Passing only one id is an error, not a sweep. Merges nothing — both forms write pending app.account_link_decisions rows that still clear the same confirmation gate. Read them with reviews(kind='account_links') and decide with identity_links_decide. Revert via app.audit_log; no undo tool yet.
+Propose account merges: sweep for duplicates, or link two accounts. With no arguments, writes weak-signal merge proposals for every account in core.dim_accounts that has no pending proposal yet — cross-source twins minted separately — skipping pairs already decided in either direction. With both account and candidate_account (name, handle or id), proposes exactly that pair under signal 'manual' with no confidence score: the escape hatch for a duplicate no signal reaches (different last four, different institution). Passing only one is an error, not a sweep. Merges nothing — both forms write pending app.account_link_decisions rows that still clear the same confirmation gate. Read them with reviews(kind='account_links') and decide with identity_links_decide. Revert via app.audit_log; no undo tool yet.
 
 Access: write, not idempotent. Sensitivity: at least `low`.
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
-| `account_id` | string |  | The account to absorb — merged away if the proposal is accepted. Requires candidate_account_id. |
-| `candidate_account_id` | string |  | The account to keep. Requires account_id. |
+| `account` | string |  | The account to absorb, by name, handle or id — merged away if the proposal is accepted. Requires candidate_account. |
+| `candidate_account` | string |  | The account to keep. Requires account. |
 
 ### accounts_set
 
-Update account settings. None leaves fields unchanged; clear_fields resets nullable fields, never booleans. account_type: depository/credit/loan/investment/other; clear restores source evidence. Noncanonical subtype/holder values warn; invalid types or cost-basis methods fail. default_cost_basis_method: fifo/hifo/specific/average. investment_source_type: manual/plaid; clear uses both. Source changes preserve Matches and require a financial/lot-selection preview and bound confirmation. is_archived excludes all net-worth history; include_in_net_worth acts independently. Other fields set names, last_four, currency and credit_limit. Audited app.account_settings writes; restore values or system_audit_undo. Amounts use summary.display_currency.
+Update one account's settings; account is its name, handle or id. None leaves fields unchanged; clear_fields resets nullable fields, never booleans. account_type: depository/credit/loan/investment/other; clear restores source evidence. Noncanonical subtype/holder values warn; invalid types or cost-basis methods fail. default_cost_basis_method: fifo/hifo/specific/average. investment_source_type: manual/plaid; clear uses both. Source changes preserve Matches and require a financial/lot-selection preview and bound confirmation. is_archived excludes all net-worth history; include_in_net_worth acts independently. Other fields set names, last_four, currency and credit_limit. Audited app.account_settings writes; restore values or system_audit_undo. Amounts use summary.display_currency.
 
 Access: write, idempotent. Sensitivity: at least `critical`.
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
-| `account_id` | string |  | required |
+| `account` | string |  | required |
 | `official_name` | string |  |  |
 | `last_four` | string |  |  |
 | `account_subtype` | string |  |  |
@@ -131,7 +131,7 @@ Access: write, idempotent. Sensitivity: at least `critical`.
 | `holder_category` | string |  |  |
 | `currency_code` | string |  |  |
 | `credit_limit` | number |  |  |
-| `display_name` | string |  |  |
+| `account_name` | string |  |  |
 | `default_cost_basis_method` | string |  |  |
 | `investment_source_type` | one of `manual`, `plaid` |  |  |
 | `include_in_net_worth` | boolean |  |  |
@@ -242,7 +242,7 @@ Access: read-only, idempotent. Sensitivity: up to `medium`.
 
 ### gsheet_connect
 
-Connect a sheet with url, reconnect with connection_id, or omit both to authenticate only. Passing both is an error. Naming an account is required only when the sheet has no account column: omit account_id and account_name for a sheet that names its own accounts, and each row is filed under the account it names.
+Connect a sheet with url, reconnect with connection_id, or omit both to authenticate only. Passing both is an error. Naming an account is required only when the sheet has no account column: pass account (name, handle or id) for an existing one or new_account to name a new one. Omit both for a sheet that names its own accounts, and each row is filed under the account it names.
 
 Access: write, not idempotent, open world. Sensitivity: up to `medium`.
 
@@ -253,8 +253,8 @@ Access: write, not idempotent, open world. Sensitivity: up to `medium`.
 | `force_reauth` | boolean | `false` |  |
 | `adapter` | string |  |  |
 | `alias` | string |  |  |
-| `account_name` | string |  |  |
-| `account_id` | string |  |  |
+| `account` | string |  |  |
+| `new_account` | string |  |  |
 | `column_mapping` | object of string |  |  |
 | `confirm_mapping` | boolean | `false` |  |
 | `accept_seed_fallback` | boolean | `false` |  |
@@ -331,7 +331,7 @@ Accept or reject one security-link proposal.
 
 ### import_confirm
 
-Atomically consume an unchanged preview and import its file, eliciting human approval before any sign inversion. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; bind a single account with account_name, or any number with account_bindings={ref: account_id or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name an account it mints.
+Atomically consume an unchanged preview and import its file, then refresh derived tables (refresh=False defers it). force=True re-imports a repeated file. Sign changes require human approval. Omit both approval fields for a native prompt. Without form support, show approval_request to the person. Only on explicit approval repeat the same call with confirmation_token and the matching approved_sign_convention. Never decide for them. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; name a new account with new_account, pick an existing one with account (name, handle or id), or answer any number with account_bindings={ref: account or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name a new account; offer the person its suggested_name.
 
 Access: write, not idempotent. Sensitivity: up to `critical`.
 
@@ -340,15 +340,18 @@ Access: write, not idempotent. Sensitivity: up to `critical`.
 | `preview_id` | string |  | required |
 | `bridge_response` | object |  |  |
 | `save_format` | boolean | `true` |  |
-| `account_id` | string |  |  |
-| `account_name` | string |  |  |
+| `account` | string |  |  |
+| `new_account` | string |  |  |
 | `account_bindings` | object of string |  |  |
 | `account_metadata` | object of object of string |  |  |
 | `confirmation_token` | string |  |  |
+| `approved_sign_convention` | one of `negative_is_expense`, `negative_is_income`, `split_debit_credit` |  |  |
+| `refresh` | boolean | `true` |  |
+| `force` | boolean | `false` |  |
 
 ### import_files
 
-Import one or more files. When a file's account identity is unresolved it imports nothing and returns account proposals whose source_account_key is masked; answer with account_bindings={ref: account_id or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). A completed import runs the refresh cascade, whose match step can reverse a transfer the user already accepted: `transfers_retired` counts those, and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.
+Import one or more files. When a file's account identity is unresolved it imports nothing and returns account proposals whose source_account_key is masked; answer with account_bindings={ref: account or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account), and name a new one with account_metadata={ref: {"account_name": ...}}. A completed import runs the refresh cascade, whose match step can reverse a transfer the user already accepted: `transfers_retired` counts those, and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.
 
 Access: write, not idempotent. Sensitivity: at least `critical`.
 
@@ -358,6 +361,7 @@ Access: write, not idempotent. Sensitivity: at least `critical`.
 | `refresh` | boolean | `true` |  |
 | `force` | boolean | `false` |  |
 | `account_bindings` | object of string |  |  |
+| `account_metadata` | object of object of string |  |  |
 | `confirmation_token` | string |  |  |
 
 ### import_inbox_sync
@@ -550,13 +554,13 @@ Access: read-only, idempotent. Sensitivity: up to `critical`.
 
 ### reviews
 
-Return exact review counts or one normalized pending/history queue with deterministic cursor pagination. kind='rule_conflicts' holds categorization rules refused because an active rule already matches the same transactions under a different category; each row names the rule deciding today and the category the refused rule wanted. kind='source_categories' holds category terms imported files carry: pending terms have no mapping yet, history holds mapped and ignored terms; resolve either with taxonomy_set kind='source_category'.
+Return exact review counts or one normalized pending/history queue with deterministic cursor pagination. kind='matches' pending rows hold both transactions (account, date, amount, description; negative = expense). kind='rule_conflicts' holds categorization rules refused because an active rule already matches the same transactions under a different category; each row names the rule deciding today and the category the refused rule wanted. kind='source_categories' holds category terms imported files carry: pending terms have no mapping yet, history holds mapped and ignored terms; resolve either with taxonomy_set kind='source_category'. kind='account_names' holds accounts MoneyBin named itself; settle one with accounts_set account_name, new or unchanged.
 
 Access: read-only, idempotent. Sensitivity: up to `critical`.
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
-| `kind` | one of `summary`, `categorization`, `auto_rules`, `matches`, `investment_matches`, `rule_conflicts`, `account_links`, `merchant_links`, `security_links`, `source_categories` | `summary` |  |
+| `kind` | one of `summary`, `categorization`, `auto_rules`, `matches`, `investment_matches`, `rule_conflicts`, `account_links`, `merchant_links`, `security_links`, `source_categories`, `account_names` | `summary` |  |
 | `status` | one of `pending`, `history` | `pending` |  |
 | `limit` | integer | `100` | ≥ 1 |
 | `cursor` | string |  |  |
@@ -636,7 +640,7 @@ explicit priority, ``cancel`` leaves live state alone.
 
 ### sql_query
 
-Execute a read-only SQL query against the database. Supports SELECT, WITH, DESCRIBE, SHOW (not PRAGMA or EXPLAIN). Reaches core, app, reports, raw, and prep; meta and seeds are refused. Each output column is classified via SQL lineage; CRITICAL columns (account/routing numbers) are ALWAYS masked (****\<last4>). core/app/reports declare a class for every column; raw and prep declare the account-identifier columns. Every other column is returned as stored, including raw.gsheet_* rows from a connected sheet. raw.pdf_* rows are refused until the person consents to share PDF content with this AI app; app.pdf_formats layout text reads ***** until then. Amounts use the accounting convention (negative=expense, positive=income); currency is in summary.display_currency. Call sql_schema (or read resource moneybin://schema) for tables, columns, and example queries.
+Execute a read-only SQL query against the database. Supports SELECT, WITH, DESCRIBE, SHOW (not PRAGMA or EXPLAIN). Reaches core, app, reports, raw, and prep; meta and seeds are refused. Account and routing numbers read as stand-ins (****5678~a3b54a21) that join only to other hidden columns; to find an account by number, use accounts(view='resolve'), not a filter. Other columns read as stored, including raw.gsheet_* rows from a connected sheet. raw.pdf_* rows are refused until the person consents to share PDF content with this AI app; app.pdf_formats layout text is hidden until then. Amounts use the accounting convention (negative=expense, positive=income); currency is in summary.display_currency. Call sql_schema (or read resource moneybin://schema) for tables, columns, and example queries.
 
 Access: read-only, idempotent. Sensitivity: up to `critical`.
 
@@ -911,14 +915,14 @@ Rename one tag everywhere.
 
 ### transactions_categorize_assist
 
-Fetch uncategorized transactions as PII-scrubbed records for LLM-assisted categorization. Merchant text (description/memo) IS sent in full — it's the categorization signal; only embedded PII (e.g. account numbers in the memo) is masked. No amounts, dates, or account IDs sent.
+Fetch uncategorized transactions as PII-scrubbed records for LLM-assisted categorization. Merchant text (description/memo) IS sent in full — it's the categorization signal; only embedded PII (e.g. account numbers in the memo) is masked. No amounts, dates, or account IDs sent. possible_transfer marks a row its source typed as a transfer with no confirmed other leg: check for one before proposing spending or income.
 
 Access: read-only, idempotent. Sensitivity: at least `medium`.
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
 | `limit` | integer |  | Max records to return. Defaults to assist_default_batch_size (100). |
-| `account_filter` | array of string |  | Restrict to specific account IDs. |
+| `accounts` | array of string |  | Only transactions in these accounts, by name, handle or id. |
 | `date_range` | object of string |  | Dict with "start" and "end" keys (ISO date strings). |
 
 ### transactions_categorize_commit
@@ -965,7 +969,7 @@ Access: write, idempotent. Sensitivity: at least `low`.
 
 ### transactions_create
 
-Create manual transactions as a validated batch. Amounts use the accounting convention: negative = expense, positive = income; transfers exempt. Reverse with system_audit_undo(operation_id=...).
+Create manual transactions as a validated batch. Amounts use the accounting convention: negative = expense, positive = income; transfers exempt. A category must already exist in taxonomy. Reverse with system_audit_undo(operation_id=...).
 
 Access: write, not idempotent. Sensitivity: at least `low`.
 

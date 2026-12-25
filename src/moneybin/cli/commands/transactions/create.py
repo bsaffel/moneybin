@@ -8,8 +8,6 @@ can enter a fully-annotated transaction in one CLI invocation.
 from __future__ import annotations
 
 import logging
-from datetime import date as date_cls
-from decimal import Decimal, InvalidOperation
 
 import typer
 
@@ -27,7 +25,13 @@ from moneybin.cli.render import (
     build_summary,
     compose_human_result,
 )
-from moneybin.cli.utils import abort_cli_error, get_terminal_policy, handle_cli_errors
+from moneybin.cli.utils import (
+    abort_cli_error,
+    get_terminal_policy,
+    handle_cli_errors,
+    parse_cli_date,
+    parse_cli_decimal,
+)
 from moneybin.database import get_database
 from moneybin.protocol.envelope import build_envelope
 
@@ -37,12 +41,16 @@ logger = logging.getLogger(__name__)
 def transactions_create(
     amount: str = typer.Argument(..., help="Signed decimal amount (negative=expense)"),
     description: str = typer.Argument(..., help="Transaction description"),
-    account: str = typer.Option(..., "--account", help="Account ID"),
+    account: str = typer.Option(..., "--account", help="Account name, handle or id"),
     date: str | None = typer.Option(
         None, "--date", help="Transaction date YYYY-MM-DD (defaults to today)"
     ),
-    category: str | None = typer.Option(None, "--category", help="Category name"),
-    subcategory: str | None = typer.Option(None, "--subcategory", help="Subcategory"),
+    category: str | None = typer.Option(
+        None, "--category", help="Existing category name (see categories list)"
+    ),
+    subcategory: str | None = typer.Option(
+        None, "--subcategory", help="Existing subcategory of --category"
+    ),
     merchant: str | None = typer.Option(None, "--merchant", help="Merchant name"),
     memo: str | None = typer.Option(None, "--memo", help="Memo text"),
     note: str | None = typer.Option(
@@ -67,34 +75,11 @@ def transactions_create(
     from moneybin.services.profile_settings_service import ProfileSettingsService
     from moneybin.services.transaction_service import TransactionService
 
-    try:
-        amount_dec = Decimal(amount)
-    except InvalidOperation as e:
-        abort_cli_error(
-            e,
-            output=output,
-            exit_code=2,
-            cli_actor="transactions_create",
-            message=f"Invalid --amount {amount!r}: not a decimal",
-        )
-
-    parsed_date: date_cls | None
-    if date is None:
-        parsed_date = None
-    else:
-        try:
-            parsed_date = date_cls.fromisoformat(date)
-        except ValueError as e:
-            abort_cli_error(
-                e,
-                output=output,
-                exit_code=2,
-                cli_actor="transactions_create",
-                message=f"Invalid --date {date!r}: expected YYYY-MM-DD",
-            )
+    amount_dec = parse_cli_decimal(amount, "AMOUNT")
+    parsed_date = parse_cli_date(date, "--date") if date is not None else None
 
     entry: dict[str, object] = {
-        "account_id": account,
+        "account": account,
         "amount": amount_dec,
         "transaction_date": parsed_date,
         "description": description,

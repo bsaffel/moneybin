@@ -20,7 +20,7 @@ What MoneyBin records about itself, how to read it, and what's intentionally NOT
 2026-04-21 14:30:00,123 - moneybin.orchestration.refresh - INFO - Refresh complete in 4.21s
 ```
 
-The prefix follows the invoking process, not the file. A `moneybin mcp serve` process writes the full prefix above. A CLI invocation uses a message-only variant — no timestamp, logger, or level — on the console *and* in the files it writes, including the `sqlmesh` file it fills during a transform, so `cli_YYYY-MM-DD.log` after a CLI run reads as a transcript of what the terminal showed. Which prefix a file carries decides what `moneybin logs` can filter on it — see "Reading and managing logs".
+Every file line carries this prefix, whichever process wrote it. The CLI console is the one exception: warnings and `--verbose` diagnostics print there message-only, with no timestamp, logger, or level.
 
 **JSON format** (`MONEYBIN_LOGGING__FORMAT=json`, file output only):
 
@@ -38,21 +38,21 @@ The stream argument, the follow and prune flags, and `--print-path` are in the g
 $ uv run moneybin logs cli -n 5
 Logs · cli · requested line cap 5
 
-Profile resolved from config.yaml
-Using profile: demo
-Profile resolved from config.yaml
-Using profile: demo
-Profile resolved from config.yaml
+2026-12-24 18:12:23,383 - moneybin.services.account_service - INFO - Listed 4 accounts
+2026-12-24 18:12:24,336 - moneybin.cli.utils - INFO - Using profile: demo
+2026-12-24 18:12:24,336 - moneybin.cli.utils.profile_source - INFO - Profile resolved from config.yaml
+2026-12-24 18:12:25,442 - moneybin.cli.utils - INFO - Using profile: demo
+2026-12-24 18:12:25,442 - moneybin.cli.utils.profile_source - INFO - Profile resolved from config.yaml
 
 ```
 
-Five lines, message-only, because a CLI run wrote them (see "Log-line shapes" above). The header names the stream and the cap that was requested, not the number of lines found.
+The header names the stream and the cap that was requested, not the number of lines found.
 
 Three behaviours the flag list does not carry:
 
 - **`moneybin logs` is a leaf command.** A bare invocation exits `2` with a usage error.
 - **`--since` and `--until` accept a duration** (`5m`, `1h`, `7d`) or an ISO-8601 timestamp.
-- **`--level`, `--grep`, `--since`, `--until`, and `--output json` read only lines carrying the `timestamp - logger - level - message` prefix.** A CLI-written line has no prefix, so it is dropped: on a profile whose logs came from CLI runs, `moneybin logs cli --grep "Refresh complete"` prints nothing and `moneybin logs cli --output json` returns `[]`, even with the matching line sitting in the file. Filter those streams with `moneybin logs cli -n 200` piped into `grep`, or read the file directly; the filters work as documented against an `mcp` stream written by `moneybin mcp serve`.
+- **`--level`, `--grep`, `--since`, `--until`, and `--output json` work on every stream**, in either log format. They read the newest file only. A line with no prefix, such as a traceback, belongs to the record above it.
 
 ### Log rotation
 
@@ -141,10 +141,10 @@ Every metric is recorded manually (`METRIC.labels(...).inc()` / `.observe()`) at
 ```console
 $ uv run moneybin stats
 Metrics
-Scope:   All recorded metrics
-Metrics: 73 across 16 domains
+Scope:    All recorded metrics
+Recorded: 77 across 16 domains
 Investment matching
-Investment Match Duration Seconds (operation: plan): 1 snapshots (sum=0.49 s)
+Investment Match Duration Seconds (operation: plan): 1 snapshots (sum=2.43 s)
 Import pipeline
 Import Batch Size:           1 snapshots (sum=0.00 files)
 Inbox Sync Duration Seconds: 1 snapshots (sum=0.00 s)
@@ -156,13 +156,13 @@ Smart import confirmation
 Import Detection Score: 1 snapshots (sum=0.00 score)
 ```
 
-Another 78 lines follow, under the headers from SQLMesh transforms through User-created reports. The three header lines lead with the scope and the totals — 73 metrics across 16 domains — before the first subsystem block. This profile was built by `moneybin demo` and then refreshed with `moneybin refresh`, which flushed each metric once; `snapshots` counts those flushes, not observations. `--metric` narrows to one family by name substring — it matches the header's metrics, not the header, and the `Scope:` line restates the filter:
+Another 82 lines follow, under the headers from SQLMesh transforms through User-created reports. The three header lines lead with the scope and the totals — 77 metrics across 16 domains — before the first subsystem block. This profile was built by `moneybin demo` and then refreshed with `moneybin refresh`, which flushed each metric once; `snapshots` counts those flushes, not observations. `--metric` narrows to one family by name substring — it matches the header's metrics, not the header, and the `Scope:` line restates the filter:
 
 ```console
 $ uv run moneybin stats --metric import
 Metrics
-Scope:   Recorded metrics — metric family 'import'
-Metrics: 2 across 2 domains
+Scope:    Recorded metrics — metric family 'import'
+Recorded: 2 across 2 domains
 Import pipeline
 Import Batch Size: 1 snapshots (sum=0.00 files)
 Smart import confirmation
@@ -275,7 +275,7 @@ On failure (exit `1`), the top-level `status` flips to `"error"`, an `error` obj
 
 For agents and watchdog scripts driving MoneyBin directly:
 
-- **Tail logs**: `moneybin logs <stream> --output json | your-event-handler`, polled on a timer. JSON keys are fixed (`timestamp`, `logger`, `level`, `message`); `message` substring matching is the current contract for event detection. Two limits: `--output json` applies only to the backfill — a bare JSON array rather than the standard envelope, and once `-f` starts following, every new line is echoed as raw text, so a follow loop and a JSON parser cannot be combined. And the array holds only prefix-carrying lines, so a stream written by CLI runs returns `[]` (see "Reading and managing logs"); pipe `moneybin logs <stream> -n <N>` into your own matcher for those.
+- **Tail logs**: `moneybin logs <stream> --output json | your-event-handler`, polled on a timer. JSON keys are fixed (`timestamp`, `logger`, `level`, `message`); `message` substring matching is the current contract for event detection. One limit: `--output json` applies only to the backfill — a bare JSON array rather than the standard envelope, and once `-f` starts following, every new line is echoed as raw text, so a follow loop and a JSON parser cannot be combined.
 - **Poll metrics**: `moneybin stats --output json` on a timer. Reads the latest snapshot per `(metric_name, labels)` from `app.metrics`.
 - **Poll health**: `moneybin system doctor --output json` (CLI) or `system_status(sections=['doctor'], detail='full')` (agent surface). Match on `data.invariants[].status` or top-level `status`.
 - **Cost signals**: MoneyBin does not call hosted LLMs and does not track token cost. If your agent (Claude Code, Codex, etc.) drives MoneyBin via MCP, cost tracking is your client's responsibility.
@@ -289,7 +289,7 @@ For consolidated CLI exit-code and MCP error-envelope taxonomy, see [`cli-refere
 Lifetime counters survive restarts; freshness gauges don't. To answer "when did X last succeed," combine three sources:
 
 - **Per-institution sync state**: `moneybin sync status --output json | jq '.data.connections[] | {institution_name, last_sync, error_code}'`. Look for rows where `error_code` is non-null or `last_sync` is older than your alert threshold.
-- **Refresh log**: `moneybin logs cli -n 500 | grep "Refresh complete"` — no match means no successful refresh in the file being read. The `--grep` and `--output json` forms of this read return nothing on a CLI-written stream whether or not a refresh ran; the reason is under "Reading and managing logs".
+- **Refresh log**: `moneybin logs cli -n 500 --grep "Refresh complete"` — no match means no successful refresh in the lines searched.
 - **Metric snapshot recency**: query `app.metrics` for the latest `recorded_at` per metric — a successful pipeline writes there at every flush.
 
 ```sql
@@ -330,7 +330,7 @@ count=$(moneybin logs mcp --since 1h --output json \
 [ "$count" -gt 5 ] && /usr/local/bin/alert "moneybin: $count lock errors in last hour"
 ```
 
-That recipe reads the `mcp` stream because `--since` and `--output json` drop the unprefixed lines a CLI run writes. Against the `cli` stream, count with `moneybin logs cli -n 500 | grep -c DatabaseLockError` instead, and bound the window by line count rather than by time.
+Run it once per stream: `mcp` for the server, `cli` for command-line runs. `--since` filters the last `-n` lines (20 by default), so raise `-n` to cover the window.
 
 Recipes use `message` substring matching because stable event names are not yet a code convention (see "Log-line shapes" above).
 
@@ -387,4 +387,3 @@ The threat model is the source of truth for what crosses each boundary; this gui
 - **No interval flush.** Metrics are written once per session, at exit, and only when the session took a write lock. A long-lived `mcp serve` process writes nothing until it stops. ([Metrics](#metrics))
 - **No event subscription, webhook, or push notification.** Every access pattern is a pull on a timer you set. ([Programmatic monitoring](#programmatic-monitoring))
 - **No stable event names in log records.** `message` substring matching is the contract for detecting an event. ([Log-line shapes](#log-line-shapes))
-- **`moneybin logs` filters skip CLI-written lines.** `--level`, `--grep`, `--since`, `--until`, and `--output json` read only prefixed lines, which a CLI run does not write; pipe `logs <stream> -n <N>` into `grep` for those streams. ([Reading and managing logs](#reading-and-managing-logs))

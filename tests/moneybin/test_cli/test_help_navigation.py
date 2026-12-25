@@ -100,9 +100,7 @@ def test_root_help_uses_short_summaries_without_replacing_group_help() -> None:
     assert root.exit_code == sql.exit_code == accounts.exit_code == 0
     assert "Run privacy-safe SQL queries" in root.stdout
     assert "View and manage accounts" in root.stdout
-    assert "Privacy-safe ad-hoc SQL (lineage classification + CRITICAL masking)" in (
-        sql.stdout
-    )
+    assert "Ad-hoc SQL with account numbers hidden." in (sql.stdout)
     assert "Account listing, settings, and lifecycle ops" in accounts.stdout
 
 

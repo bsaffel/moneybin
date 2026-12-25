@@ -453,6 +453,7 @@ class AssistRow:
     transaction_type: Annotated[str | None, DataClass.TXN_TYPE]
     check_number: Annotated[str | None, DataClass.DESCRIPTION]
     is_transfer: Annotated[bool, DataClass.TXN_TYPE]
+    possible_transfer: Annotated[bool, DataClass.TXN_TYPE]
     transfer_pair_id: Annotated[str | None, DataClass.RECORD_ID]
     payment_channel: Annotated[str | None, DataClass.TXN_TYPE]
     # Sign only — deliberately not TXN_AMOUNT; amount itself is never sent.

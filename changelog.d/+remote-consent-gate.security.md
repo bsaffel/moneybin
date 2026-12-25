@@ -1,0 +1,1 @@
+AI apps that reach MoneyBin over a network (`moneybin mcp serve --transport streamable-http|sse --insecure`) no longer receive amounts, balances, dates, merchants, descriptions or notes: those calls are refused, because MoneyBin cannot yet verify which app is asking. Local `stdio` apps are unchanged, and undo can no longer restore a consent you revoked from an AI app.

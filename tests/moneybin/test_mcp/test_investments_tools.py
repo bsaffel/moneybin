@@ -1696,6 +1696,26 @@ class TestHoldingsValuation:
         assert "1" in result.data.warnings[0]
 
     @pytest.mark.unit
+    async def test_zero_share_security_carries_the_employer_stock_warning(
+        self, mcp_db: Path
+    ) -> None:
+        _seed_investment_core()
+        sec = _add_security()
+        with get_database(read_only=False) as db:
+            db.execute(
+                f"""
+                CREATE OR REPLACE VIEW core.dim_holdings_broker_positions AS
+                SELECT '{_ACCOUNT}' AS account_id, '{sec}' AS security_id,
+                       0::DECIMAL(28,10) AS provider_reported_quantity,
+                       NULL::DECIMAL(28,10) AS vested_quantity
+                """  # test fixture view, minted test id
+            )
+        result = await investments_coarse(view="holdings")
+        assert result.data.rows == []
+        assert "with 0 shares" in result.data.warnings[0]
+        assert "separate manual account" in result.data.warnings[0]
+
+    @pytest.mark.unit
     async def test_unreconciled_holding_publishes_and_degrades_the_envelope(
         self, mcp_db: Path
     ) -> None:

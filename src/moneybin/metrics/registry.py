@@ -160,6 +160,13 @@ PDF_DISCLOSURE_CONSENT_TOTAL = Counter(
     ["outcome", "approved_via"],
 )
 
+# Remote consent gate decisions (remote-consent-gate.md), one per gated MCP call.
+MCP_SHARING_CONSENT_TOTAL = Counter(
+    "moneybin_mcp_sharing_consent_total",
+    "Consent decisions for MCP calls that arrive over a network.",
+    ["decision"],  # values: "not_required", "allowed", "refused"
+)
+
 # Sign-convention gate outcomes (ImportService._gate_pdf_sign_convention). A
 # false-positive card detection would silently invert a real ledger, so this
 # safety-critical gate needs the same visibility as the bridge egress above.
@@ -379,6 +386,11 @@ TRANSFER_RETIREMENTS_TOTAL = Counter(
     "moneybin_transfer_retirements_total",
     "Accepted transfers reversed because a dedup collapse invalidated them",
     ["cause"],
+)
+
+PENDING_MATCHES_RETIRED_TOTAL = Counter(
+    "moneybin_pending_matches_retired_total",
+    "Undecided match proposals retired because Plaid removed a transaction they name",
 )
 
 # ── Transfer detection ───────────────────────────────────────────────────────
@@ -697,10 +709,24 @@ ACCOUNT_NAMES_WRITTEN_TOTAL = Counter(
     ["origin"],
 )
 
+ACCOUNT_REFERENCES_TOTAL = Counter(
+    "moneybin_account_references_total",
+    "Account references resolved, by what matched (id, current_name, "
+    "former_name, missing) and surface (cli, mcp).",
+    ["outcome", "surface"],
+)
+
 ACCOUNT_NAME_REVIEWS_PENDING = Gauge(
     "moneybin_account_name_reviews_pending",
     "Accounts whose name MoneyBin made up or changed and has not settled with "
     "the user.",
+)
+
+ACCOUNT_IDS_REISSUED_TOTAL = Counter(
+    "moneybin_account_ids_reissued_total",
+    "Account ids MoneyBin did not issue, by what `db reissue-account-ids` did "
+    "with them (replaced, held).",
+    ["outcome"],
 )
 
 ACCOUNT_LINK_REVIEW_PENDING = Gauge(
@@ -931,6 +957,18 @@ audit_undo_rows_reversed_total = Counter(
 )
 
 # ── Sync (moneybin-sync pull/connect lifecycle) ────────────────────────────
+
+SYNC_SCHEDULE_OPERATIONS_TOTAL = Counter(
+    "moneybin_sync_schedule_operations_total",
+    "Desktop schedule operations by mechanism and bounded outcome",
+    ["operation", "mechanism", "outcome"],
+)
+
+SYNC_SCHEDULE_ATTEMPTS_TOTAL = Counter(
+    "moneybin_sync_schedule_attempts_total",
+    "Desktop scheduled attempts by mechanism and bounded outcome",
+    ["mechanism", "outcome"],
+)
 
 SYNC_PULL_DURATION_SECONDS = Histogram(
     "moneybin_sync_pull_duration_seconds",
@@ -1321,6 +1359,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_tabular_sign_gate": "Tabular import",
     # MCP elicitation
     "moneybin_mcp_elicitations": "MCP elicitation",
+    "moneybin_mcp_sharing_consent": "MCP server",
     # Smart import confirmation
     "moneybin_import_confirmations": "Smart import confirmation",
     "moneybin_import_detection_score": "Smart import confirmation",
@@ -1343,6 +1382,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_transaction_id_aliases_written": "Deduplication",
     "moneybin_transaction_curation_forwarded": "Deduplication",
     "moneybin_transaction_curation_restored": "Deduplication",
+    "moneybin_pending_matches_retired": "Deduplication",
     "moneybin_transfer_retirements": "Deduplication",
     # Transfer detection
     "moneybin_transfer_pairs_scored": "Transfer detection",
@@ -1391,6 +1431,8 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_account_link_review_pending": "Account identity resolution",
     "moneybin_account_link_confidence": "Account identity resolution",
     "moneybin_account_names_written": "Account identity resolution",
+    "moneybin_account_references": "Account identity resolution",
+    "moneybin_account_ids_reissued": "Account identity resolution",
     "moneybin_account_name_reviews_pending": "Account identity resolution",
     "moneybin_account_link_overlap_ratio": "Account identity resolution",
     "moneybin_account_link_overlap_probes": "Account identity resolution",
@@ -1435,6 +1477,8 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_sync_disconnect_outcomes": "Sync",
     "moneybin_sync_purge_rows_deleted": "Sync",
     "moneybin_sync_server_address_outcomes": "Sync",
+    "moneybin_sync_schedule_operations": "Sync",
+    "moneybin_sync_schedule_attempts": "Sync",
     # Investments sync
     "moneybin_sync_investments_records_loaded": "Investments sync",
     "moneybin_investment_amount_drift_rows": "Investments sync",

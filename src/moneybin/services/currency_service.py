@@ -23,9 +23,6 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-import duckdb
-import polars as pl
-
 from moneybin import error_codes
 from moneybin.connectors.feed_errors import FeedError, FeedUnreachableError
 from moneybin.connectors.rates.protocol import RateAdapter, RateObservation
@@ -86,14 +83,6 @@ MAX_BACKWARD_RESOLUTION_DAYS = 14
 #: that with slack while a wider hole is likelier a gap in the cache than a closed
 #: market. ``core.fct_exchange_rates_daily`` hard-codes the same bound.
 MAX_MARKET_CLOSURE_DAYS = 7
-
-_RAW_RATE_SCHEMA = {
-    "from_currency": pl.Utf8,
-    "to_currency": pl.Utf8,
-    "rate_date": pl.Date,
-    "rate": pl.Decimal(RATE_PRECISION, RATE_SCALE),
-    "source_type": pl.Utf8,
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -481,6 +470,8 @@ class CurrencyService:
         """
         if not observations:
             return 0
+        import polars as pl  # polars is not cold-start cheap
+
         frame = pl.DataFrame(
             [
                 {
@@ -492,7 +483,13 @@ class CurrencyService:
                 }
                 for observation in observations
             ],
-            schema=_RAW_RATE_SCHEMA,
+            schema={
+                "from_currency": pl.Utf8,
+                "to_currency": pl.Utf8,
+                "rate_date": pl.Date,
+                "rate": pl.Decimal(RATE_PRECISION, RATE_SCALE),
+                "source_type": pl.Utf8,
+            },
         )
         written = self._db.ingest_dataframe(
             EXCHANGE_RATES.full_name, frame, on_conflict="ignore"
@@ -741,14 +738,9 @@ class CurrencyService:
         A code counts only when every recorded list lacks it, since a read with
         no adapter cannot say which provider would be asked.
         """
-        try:
-            rows = self._db.execute(
-                f"SELECT source_type, currency_code FROM {EXCHANGE_RATE_CURRENCIES.full_name}"  # TableRef, no values
-            ).fetchall()
-        except duckdb.CatalogException:
-            # A read-only open skips the migration runner, so an upgrading
-            # profile can reach this before the table exists.
-            return None
+        rows = self._db.execute(
+            f"SELECT source_type, currency_code FROM {EXCHANGE_RATE_CURRENCIES.full_name}"  # TableRef, no values
+        ).fetchall()
         if not rows:
             return None
         published = {str(row[1]) for row in rows}
@@ -791,51 +783,46 @@ class CurrencyService:
         prove the closure, the latest publication wins, then the provider name,
         so the choice is deterministic.
         """
-        try:
-            row = self._db.execute(
-                f"""
-                WITH covering AS (
-                    SELECT DISTINCT source_type
-                      FROM {EXCHANGE_RATE_COVERAGE.full_name}
-                     WHERE from_currency = ? AND to_currency = ?
-                       AND start_date <= ? AND end_date >= ?
-                ), bracketed AS (
-                    SELECT
-                        c.source_type,
-                        (SELECT MAX(rate_date) FROM {EXCHANGE_RATES.full_name} r
-                          WHERE r.from_currency = ? AND r.to_currency = ?
-                            AND r.rate_date < ? AND r.source_type = c.source_type
-                        ) AS before,
-                        (SELECT MIN(rate_date) FROM {EXCHANGE_RATES.full_name} r
-                          WHERE r.from_currency = ? AND r.to_currency = ?
-                            AND r.rate_date > ? AND r.source_type = c.source_type
-                        ) AS after
-                    FROM covering c
-                )
-                SELECT before, source_type FROM bracketed
-                 WHERE before IS NOT NULL AND after IS NOT NULL
-                   AND after - before <= ?
-                 ORDER BY before DESC, source_type
-                 LIMIT 1
-                """,  # TableRef + parameterized values
-                [
-                    base,
-                    quote,
-                    on,
-                    on,
-                    base,
-                    quote,
-                    on,
-                    base,
-                    quote,
-                    on,
-                    MAX_MARKET_CLOSURE_DAYS,
-                ],
-            ).fetchone()
-        except duckdb.CatalogException:
-            # A read-only open skips the migration runner, so an upgrading
-            # profile can reach this before the coverage table exists.
-            return None
+        row = self._db.execute(
+            f"""
+            WITH covering AS (
+                SELECT DISTINCT source_type
+                  FROM {EXCHANGE_RATE_COVERAGE.full_name}
+                 WHERE from_currency = ? AND to_currency = ?
+                   AND start_date <= ? AND end_date >= ?
+            ), bracketed AS (
+                SELECT
+                    c.source_type,
+                    (SELECT MAX(rate_date) FROM {EXCHANGE_RATES.full_name} r
+                      WHERE r.from_currency = ? AND r.to_currency = ?
+                        AND r.rate_date < ? AND r.source_type = c.source_type
+                    ) AS before,
+                    (SELECT MIN(rate_date) FROM {EXCHANGE_RATES.full_name} r
+                      WHERE r.from_currency = ? AND r.to_currency = ?
+                        AND r.rate_date > ? AND r.source_type = c.source_type
+                    ) AS after
+                FROM covering c
+            )
+            SELECT before, source_type FROM bracketed
+             WHERE before IS NOT NULL AND after IS NOT NULL
+               AND after - before <= ?
+             ORDER BY before DESC, source_type
+             LIMIT 1
+            """,  # TableRef + parameterized values
+            [
+                base,
+                quote,
+                on,
+                on,
+                base,
+                quote,
+                on,
+                base,
+                quote,
+                on,
+                MAX_MARKET_CLOSURE_DAYS,
+            ],
+        ).fetchone()
         if row is None:
             return None
         return row[0], str(row[1])

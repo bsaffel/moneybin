@@ -9,8 +9,8 @@
     status: TEXT
     decided_by: TEXT
     match_reason: TEXT
-    provisional_display_name: TEXT
-    candidate_display_name: TEXT
+    provisional_account_name: TEXT
+    candidate_account_name: TEXT
     decided_at: TIMESTAMPTZ
     reversed_at: TIMESTAMPTZ
     reversed_by: TEXT
@@ -31,7 +31,7 @@
   columns:
     handle: TEXT
     account_id: TEXT
-    display_name: TEXT
+    account_name: TEXT
     is_current: BOOLEAN
     created_at: TIMESTAMPTZ
     replaced_at: TIMESTAMPTZ
@@ -39,7 +39,6 @@
 - name: '"moneybin"."app"."account_settings"'
   columns:
     account_id: TEXT
-    display_name: TEXT
     official_name: TEXT
     last_four: TEXT
     account_subtype: TEXT

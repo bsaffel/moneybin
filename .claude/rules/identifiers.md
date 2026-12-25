@@ -26,7 +26,7 @@ has already produced bugs that leak one while intending the other.
 |---|---|---|---|
 | **What it holds** | The source-native key — often the institution's, sometimes MoneyBin-synthesized or a copied pin (below) | MoneyBin's canonical id, or a throwaway preview id on the mint path (below). In `raw.*` the column of the same name is the source-native key | A position in this file's full detected source-account list — always MoneyBin's (below) |
 | **Privacy class** (declared in `privacy/payloads/imports.py`) | `ACCOUNT_IDENTIFIER` → CRITICAL | `RECORD_ID` | `RECORD_ID` |
-| **Via MCP and `sql_query`** | Masked (`****6789`) | Printed readably | Printed readably |
+| **Via MCP and `sql_query`** | Masked (`****6789`; `sql_query` adds a suffix, `****6789~a3b54a21`) | Printed readably | Printed readably |
 | **Unconditionally safe to show?** | **No** | **Yes** from `prep`, `core` and `app`; **no** from `raw` | **Yes** |
 
 **None of the three holds one kind of value.** `source_account_key` is always a
@@ -199,14 +199,17 @@ Worked example: `core.fct_transactions` joins `core.dim_merchants` to resolve `m
 
 ### Guard 2 — Bind filters to the ID; resolve free-text at the boundary
 
-User-facing filters (CLI flags, MCP parameters) that reference a canonical entity SHOULD accept free-text (`display_name` or `account_id`) for agent ergonomics — but the SQL `WHERE` clause MUST bind to the ID column. Resolve the free-text to the canonical ID at the service boundary; raise an explicit error on ambiguity instead of silently returning doubled or empty results.
+User-facing filters (CLI flags, MCP parameters) that reference a canonical entity SHOULD accept free-text (`account_name` or `account_id`) for agent ergonomics — but the SQL `WHERE` clause MUST bind to the ID column. Resolve the free-text to the canonical ID at the service boundary; raise an explicit error when nothing, or more than one thing, matches instead of silently returning doubled or empty results.
 
-A strict-resolver lives alongside fuzzy resolvers when both exist. The two precedents serve different contracts:
+A strict-resolver lives alongside fuzzy resolvers when both exist. The precedents serve different contracts:
 
 | Resolver shape | Use case | Returns on no match | Returns on ambiguity |
 |---|---|---|---|
-| Strict (filter contract) | `AccountService.resolve_strict` | Raises `AccountNotFoundError` with candidate list | Raises `AmbiguousAccountError` with id+name pairs |
+| Strict (filter contract) | `AccountService.resolve_account` | Raises `AccountNotFoundError` listing current handles | N/A — a name or handle belongs to one account (`docs/specs/account-names.md`) |
+| Strict (write a person named) | `require_category_id` in `services/categorization/_shared.py` | Raises `UserError` listing close matches | Raises `UserError` listing the candidate ids |
 | Permissive (dual-write writer) | `resolve_category_id` in `services/categorization/_shared.py` | `None` (caller handles orphan) | N/A — single result expected by design |
+
+Every CLI option and MCP parameter that selects an existing account is named `account` (`accounts` for an MCP list) and goes through `resolve_account`; `tests/moneybin/test_mcp/test_account_selectors.py` fails on another name.
 
 If a filter accepts free-text, ALSO update the MCP tool description and CLI `--help` text to document the resolution behavior — the agent never reads this rules file. The resolver errors should subclass `UserError` (per `src/moneybin/errors.py`) so CLI and MCP surface them cleanly without leaking stack traces.
 

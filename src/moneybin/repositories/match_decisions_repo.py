@@ -202,6 +202,47 @@ class MatchDecisionsRepo(BaseRepo):
                 parent_audit_id=parent_audit_id,
             )
 
+    def retire_pending(
+        self,
+        match_id: str,
+        *,
+        reason: str,
+        actor: str,
+        parent_audit_id: str | None = None,
+        in_outer_txn: bool = False,
+    ) -> AuditEvent:
+        """Take a proposal nobody can decide out of the queue, recording why.
+
+        Lands on ``rejected`` / ``system`` like :meth:`repoint_account`'s
+        collapsed proposals: a pending row has no decision to reverse.
+        ``reason`` replaces ``match_reason``; the audit row keeps the original.
+        """
+        with self._transaction(in_outer_txn=in_outer_txn):
+            before = self._require(self._fetch_row(match_id), "match_id", match_id)
+            if before["match_status"] != "pending":
+                raise ValueError(
+                    f"match_decisions.retire_pending: match {match_id} is "
+                    f"{before['match_status']!r}; only a pending match can be retired"
+                )
+            self._db.execute(
+                f"""
+                UPDATE {MATCH_DECISIONS.full_name}
+                SET match_status = 'rejected', decided_by = 'system',
+                    match_reason = ?, decided_at = CURRENT_TIMESTAMP
+                WHERE match_id = ?
+                """,  # noqa: S608  # TableRef + parameterized values
+                [reason, match_id],
+            )
+            after = self._fetch_row(match_id)
+            return self._emit_audit(
+                action="match_decision.retire_pending",
+                target=(*self._audit_target, match_id),
+                before=self._serialize_for_audit(before),
+                after=self._serialize_for_audit(after),
+                actor=actor,
+                parent_audit_id=parent_audit_id,
+            )
+
     def repoint_account(
         self,
         *,

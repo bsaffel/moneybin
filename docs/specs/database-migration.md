@@ -5,9 +5,10 @@
 implemented
 
 > **Shipped extensions** (post-initial implementation, not yet folded into the spec body):
-> - **Content-hash self-heal** — V013 added `app.schema_migrations.content_hash`; the runner can clear a stuck-but-unchanged migration row and retry on the next boot (PR #146 boot-time SQLMesh drift heal, PR #156 stuck-migration self-heal). See `MigrationRunner` and `src/moneybin/mcp/server.py:check_schema_at_boot`.
+> - **Content-hash self-heal** — V013 added `app.schema_migrations.content_hash`; the runner can clear a stuck-but-unchanged migration row and retry on the next boot (PR #146 boot-time SQLMesh drift heal, PR #156 stuck-migration self-heal). See `MigrationRunner`.
 > - **Populated-fixture test convention** — V010/V011 surfaced "Cannot create index with outstanding updates" only against populated tables. `.claude/rules/database.md` now mandates ≥3-row realistic fixtures and an enclosing `BEGIN`/`COMMIT` wrap for migrations that touch existing data (PR #148).
-> - **MCP boot-time drift recovery** — when a fresh MCP session detects stale `core.*` snapshots, the server runs one `TransformService.apply()` self-heal before raising `SchemaDriftError`, breaking the chicken-and-egg where the agent's recovery tool lived inside the server it could not start (PR #146). A server that finds another process on the same profile already running that heal (lock holder `operation_type=transform_apply`) waits up to 45 s for it, then re-checks drift instead of healing again; any other lock holder still fails at the default 10 s wait (#627).
+> - **Rebuild after an upgrade** — a process's first database open, from the CLI or the MCP server, checks whether the built models match the definitions this install ships, and runs one transform if they do not. The check compares `project_fingerprint()` (`sqlmesh_registry.py`) with the hash each full transform records as `component = 'transforms'` in `app.versions`; a missing `EXPECTED_CORE_COLUMNS` column also counts as outdated. A profile that was never built is left to its first refresh, and `no_auto_upgrade` turns the check off. A process that finds another one already rebuilding (lock holder `operation_type=transform_apply`) waits up to 45 s, then re-checks instead of rebuilding again. The `db`, `refresh` and `transform` commands skip it: they are the tools for repairing a profile. See `orchestration/model_rebuild.py`.
+> - **Failed migrations name themselves** — an open that meets a failed migration raises `MigrationError` with the file name, classified as `infra_migration_failed`. `moneybin db migrate status` still opens such a profile and lists the failure; `moneybin db migrate apply` clears the failure row and tries again.
 > - **SQLMesh state drift detection + repair** — the in-process migrate (`Database.migrate_sqlmesh_state()`) pins its adapter to the persistent catalog and verifies the durable `sqlmesh._versions` actually advanced before recording success (previously it wrote to the throwaway in-memory catalog and reported a false success). `moneybin db migrate status` reports state-vs-package drift across schema, SQLMesh, and SQLGlot versions (`migrations.sqlmesh_state_assessment`), and `moneybin db migrate apply` repairs a behind state via `Database.repair_sqlmesh_state()` (PR #289).
 
 ## Goal
@@ -197,7 +198,7 @@ $ moneybin status
 | Baseline version | V082 |
 | Absorbed migrations | 79 (V001–V082; V004, V005, and V071 are gaps) |
 | Last revision with the files | `713e192812d1bb4e5e20b33b52d9ed01b8fda827` |
-| Next migration | V084 |
+| Next migration | V088 |
 
 Recovery for a refused database is to restore a backup taken at the baseline, or to create
 a fresh profile. When rows are only absent, the message also offers opening a copy with that
@@ -332,9 +333,10 @@ moneybin db migrate apply [--dry-run]
 moneybin db migrate status
 ```
 
-- `apply`: apply all pending migrations in version order.
+- `apply`: apply all pending migrations in version order, retrying any that failed
+  before.
 - `apply --dry-run`: list pending migrations without executing.
-- `status`: show applied migrations, pending migrations, checksum drift warnings, and
+- `status`: show applied, failed and pending migrations, checksum drift warnings, and
   SQLMesh version state.
 - Output uses standard CLI icons: `⚙️` for working, `✅` for success, `⚠️` for drift,
   `🐛` for issue reporting.
@@ -396,9 +398,6 @@ N/A — migrations are an infrastructure concern, not exposed via MCP tools.
   engineering conventions win.
 - **Encryption handling** — runner receives an open connection; encryption is
   `privacy-data-protection.md`'s responsibility.
-- **`sqlmesh plan` execution** — different concern ("is your data up to date" vs "is
-  your schema correct"). May be added to the auto-upgrade sequence later if users
-  consistently forget.
 - **MCP exposure** — infrastructure concern, not user-facing financial operations.
 
 ## Success Criteria

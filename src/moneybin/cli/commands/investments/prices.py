@@ -21,6 +21,7 @@ violation, not a capability gap.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -102,7 +103,10 @@ def _report_refresh_failure(
 
 
 def _emit_receipt(
-    title: str, pairs: list[tuple[str, str]], *, disclosures: list[str] | None = None
+    title: str,
+    pairs: Sequence[tuple[str, str | int]],
+    *,
+    disclosures: list[str] | None = None,
 ) -> None:
     """Render a compact, unpaged mutation receipt."""
     policy = get_terminal_policy()
@@ -249,9 +253,9 @@ def investments_prices_pull(
                     "Outcome",
                     "partial" if result.failed_sources or incomplete else "complete",
                 ),
-                ("New price rows", str(result.rows_written)),
-                ("Securities priced", str(result.securities_priced)),
-                ("Feed keys awaiting review", str(result.queued_for_review)),
+                ("New price rows", result.rows_written),
+                ("Securities priced", result.securities_priced),
+                ("Feed keys awaiting review", result.queued_for_review),
             ],
             title="Price refresh",
         )
@@ -279,9 +283,9 @@ def investments_prices_pull(
                     "Outcome",
                     "partial" if result.failed_sources or incomplete else "complete",
                 ),
-                ("New price rows", str(result.rows_written)),
-                ("Securities priced", str(result.securities_priced)),
-                ("Feed keys awaiting review", str(result.queued_for_review)),
+                ("New price rows", result.rows_written),
+                ("Securities priced", result.securities_priced),
+                ("Feed keys awaiting review", result.queued_for_review),
             ],
             disclosures=disclosures,
         )
@@ -328,7 +332,7 @@ def investments_prices_set(
     The mark values holdings as soon as it is saved: the price models rebuild
     in the same command.
     """
-    parsed_date = parse_cli_date(price_date, "DATE")
+    parsed_date = parse_cli_date(price_date, "PRICE_DATE")
     parsed_price = parse_cli_decimal(price, "PRICE")
     with handle_cli_errors(
         cli_actor="investments_prices_set",
@@ -399,7 +403,7 @@ def investments_prices_delete(
     The removal takes effect as soon as it is saved: the price models rebuild
     in the same command.
     """
-    parsed_date = parse_cli_date(price_date, "DATE")
+    parsed_date = parse_cli_date(price_date, "PRICE_DATE")
     with handle_cli_errors(
         cli_actor="investments_prices_delete",
         payload_type=InvestmentPriceMarkPayload,
@@ -480,12 +484,12 @@ def investments_prices_list(
                 source_type=source.value if source is not None else None,
             )
 
+    render_or_json(
+        build_envelope(data=InvestmentPricesPayload.from_result(result)),
+        output,
+        cli_actor="investments_prices_list",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(data=InvestmentPricesPayload.from_result(result)),
-            output,
-            cli_actor="investments_prices_list",
-        )
         return
     policy = get_terminal_policy(no_pager=no_pager)
     # A close is a per-unit price, not an amount: it is stored `DECIMAL(28, 10)`

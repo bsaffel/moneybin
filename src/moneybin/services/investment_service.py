@@ -75,6 +75,7 @@ from moneybin.services.audit_service import AuditService
 from moneybin.tables import (
     ACCOUNT_SETTINGS,
     DIM_HOLDINGS,
+    DIM_HOLDINGS_BROKER_POSITIONS,
     DIM_SECURITIES,
     FCT_INVESTMENT_LOTS,
     FCT_INVESTMENT_TRANSACTIONS,
@@ -120,6 +121,10 @@ TAXONOMY: frozenset[str] = frozenset({
 # blocks on the state, and the same string ties a degraded response back to the
 # check that explains it.
 SOURCE_OVERLAP_CODE = "investment_source_overlap"
+
+_EMPLOYER_STOCK_GUIDE = "docs/guides/investments.md#employer-stock"
+# A broker can list many closed positions; past this the names stop helping.
+_MAX_NAMED_SECURITIES = 5
 
 # Closed vocabulary (Req 12) — mirrors the app.securities.security_type CHECK
 # constraint. Hard-validated in upsert_security(); the DB CHECK is the backstop,
@@ -280,6 +285,27 @@ _SECURITY_LABELS_SQL = f"""
             AND COUNT(*) OVER (PARTITION BY UPPER(ticker)) > 1 AS ticker_shared
        FROM {DIM_SECURITIES.full_name})
 """  # TableRef constant
+
+
+def security_label(
+    ticker: str | None,
+    name: str | None,
+    security_id: str | None,
+    *,
+    exchange: str | None = None,
+    ticker_shared: bool = False,
+) -> str:
+    """Name a security in a table: its ticker, else its catalog name, else its id.
+
+    A ticker another catalog row also carries is written ``TICKER.EXCHANGE`` —
+    the form the security resolver accepts back — so two positions never share
+    a cell. Without an exchange to tell them apart the id is the label, as it
+    is when the catalog has no row for it at all, so the cell is never blank;
+    ``-`` is an event that names no security.
+    """
+    if ticker and ticker_shared:
+        return f"{ticker}.{exchange}" if exchange else security_id or ticker
+    return ticker or name or security_id or "-"
 
 
 # ── Read-path result shapes ───────────────────────────────────────────────
@@ -981,7 +1007,7 @@ class InvestmentService:
         from moneybin.services.account_service import AccountService
 
         account_svc = AccountService(self._db)
-        account_id = account_svc.resolve_strict(account_ref)
+        account_id = account_svc.resolve_account(account_ref, allow_archived=False)
         self._refuse_excluded_source(account_svc, account_id)
         currency_code = _blank_to_none(currency_code)
         security_id = (
@@ -1079,7 +1105,9 @@ class InvestmentService:
                 amount=ev["amount"],
                 security_ref=security_ref,
             )
-            account_id = account_svc.resolve_strict(ev["account_ref"])
+            account_id = account_svc.resolve_account(
+                ev["account_ref"], allow_archived=False
+            )
             self._refuse_excluded_source(account_svc, account_id)
             # SOFT: an unresolved/ambiguous security skips just this event.
             try:
@@ -1901,13 +1929,12 @@ class InvestmentService:
 
         Guard 2 (identifiers.md): the caller's WHERE binds to the returned ids,
         never the free text. Both resolvers raise UserError-family errors
-        (``AccountNotFoundError``/``AmbiguousAccountError``/
-        ``SecurityResolutionError``) on no-match or ambiguity, which propagate.
+        (``AccountNotFoundError``/``SecurityResolutionError``), which propagate.
         """
         from moneybin.services.account_service import AccountService
 
         account_id = (
-            AccountService(self._db).resolve_strict(account_ref)
+            AccountService(self._db).resolve_account(account_ref)
             if account_ref is not None
             else None
         )
@@ -2017,7 +2044,8 @@ class InvestmentService:
         same shape ``lots()`` uses for ``basis_incomplete``. An
         ``unreconciled`` position keeps its figures and counts toward the
         totals, but adds a second warning and sets ``degraded_reason``, because
-        its remedy is outside the pipeline.
+        its remedy is outside the pipeline. Two more warnings come from the
+        broker's newest snapshot (``_employer_stock_warnings``).
 
         ``max_days_since_observed`` carries the age of the stalest close behind
         any published figure — always present, never a warning.
@@ -2097,6 +2125,7 @@ class InvestmentService:
         degraded_reason = self._unreconciled_degradation(holding_rows, "position(s)")
         if degraded_reason is not None:
             warnings.append(degraded_reason)
+        warnings.extend(self._employer_stock_warnings(account_id, security_id))
         # Scope the age to the rows carrying a figure: it discloses how old the
         # published numbers are, not how old an absent one would have been.
         observed_ages = [
@@ -2147,6 +2176,94 @@ class InvestmentService:
             applied_rates=applied_rates,
             degraded_reason=degraded_reason,
         )
+
+    def _employer_stock_warnings(
+        self, account_id: str | None, security_id: str | None
+    ) -> list[str]:
+        """Say when the broker's own snapshot suggests this list misstates a holding.
+
+        Two signals from the newest snapshot, both typical of a stock plan:
+
+        - A security listed at zero shares. ``core.dim_holdings`` sums open lots,
+          so the list simply lacks it. Cash sweeps idle at zero and are skipped;
+          so is a security with any lot in that account, because the ledger then
+          already explains the zero (sold) or the row is on the list (withheld).
+        - Fewer vested shares than shares. The ledger does not separate them.
+
+        Either stops once the shares are recorded in an account no broker
+        reports on and the synced account no longer lists the security, which is
+        the end state the guide's steps reach.
+        """
+        rows = self._db.execute(
+            f"""
+            WITH recorded_by_hand AS (
+                SELECT DISTINCT h.security_id
+                  FROM {DIM_HOLDINGS.full_name} AS h
+                 WHERE h.account_id NOT IN (
+                     SELECT account_id FROM {DIM_HOLDINGS_BROKER_POSITIONS.full_name}
+                 )
+            )
+            SELECT DISTINCT b.provider_reported_quantity = 0 AS is_zero,
+                   s.ticker, s.name, b.security_id, s.exchange, s.ticker_shared
+              FROM {DIM_HOLDINGS_BROKER_POSITIONS.full_name} AS b
+              JOIN {_SECURITY_LABELS_SQL} AS s
+                ON s.security_id = b.security_id
+              JOIN {DIM_SECURITIES.full_name} AS d
+                ON d.security_id = b.security_id
+              LEFT JOIN {DIM_HOLDINGS.full_name} AS h
+                ON h.account_id = b.account_id AND h.security_id = b.security_id
+              LEFT JOIN recorded_by_hand AS m
+                ON m.security_id = b.security_id
+             WHERE (
+                       b.vested_quantity < b.provider_reported_quantity
+                       OR (
+                           b.provider_reported_quantity = 0
+                           AND d.security_type <> 'cash'
+                           AND NOT COALESCE(d.is_cash_equivalent, FALSE)
+                           AND NOT EXISTS (
+                               SELECT 1 FROM {FCT_INVESTMENT_LOTS.full_name} AS l
+                                WHERE l.account_id = b.account_id
+                                  AND l.security_id = b.security_id
+                           )
+                       )
+                   )
+               AND (m.security_id IS NULL OR h.security_id IS NOT NULL)
+               AND (?::VARCHAR IS NULL OR b.account_id = ?)
+               AND (?::VARCHAR IS NULL OR b.security_id = ?)
+             ORDER BY b.security_id
+            """,  # TableRef constants + parameterized values
+            [account_id, account_id, security_id, security_id],
+        ).fetchall()
+
+        def named(zero: bool) -> str:
+            labels = [
+                security_label(
+                    r[1], r[2], r[3], exchange=r[4], ticker_shared=bool(r[5])
+                )
+                for r in rows
+                if bool(r[0]) is zero
+            ]
+            shown = ", ".join(labels[:_MAX_NAMED_SECURITIES])
+            extra = len(labels) - _MAX_NAMED_SECURITIES
+            return f"{shown} and {extra} more" if extra > 0 else shown
+
+        warnings: list[str] = []
+        if zero := named(True):
+            warnings.append(
+                f"Your broker lists {zero} with 0 shares. That can mean it does not "
+                "share your stock plan (RSUs, ESPP, options), so shares you own may "
+                "be missing from this list and its total. If you hold none, ignore "
+                "this. Otherwise record your vested shares in a separate manual "
+                f"account: {_EMPLOYER_STOCK_GUIDE}"
+            )
+        if unvested := named(False):
+            warnings.append(
+                f"Your broker says some {unvested} shares have not vested. MoneyBin "
+                "does not separate them, so the quantity and value shown can include "
+                "shares you do not own yet. To count only vested shares, record them "
+                f"in a separate manual account: {_EMPLOYER_STOCK_GUIDE}"
+            )
+        return warnings
 
     def _portfolio_total(
         self, rows: list[HoldingRow], by_currency: dict[str, Decimal]

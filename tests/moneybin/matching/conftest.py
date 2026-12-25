@@ -37,6 +37,7 @@ def create_matcher_tables(db: Database) -> None:
         CREATE OR REPLACE TABLE _test_unioned (
             source_transaction_id VARCHAR,
             account_id VARCHAR,
+            source_account_key VARCHAR,
             transaction_date DATE,
             amount DECIMAL(18, 2),
             description VARCHAR,
@@ -59,14 +60,16 @@ def insert_matcher_row(
     stype: str = "csv",
     sorigin: str = "bank",
     sfile: str = "test.csv",
+    skey: str = "key_1",
 ) -> None:
     """Insert one unioned transaction for matcher tests."""
     db.execute(
         """
         INSERT INTO _test_unioned (
             source_transaction_id, account_id, transaction_date, amount,
-            description, source_type, source_origin, source_file
-        ) VALUES (?, ?, ?::DATE, ?::DECIMAL(18,2), ?, ?, ?, ?)
+            description, source_type, source_origin, source_file,
+            source_account_key
+        ) VALUES (?, ?, ?::DATE, ?::DECIMAL(18,2), ?, ?, ?, ?, ?)
         """,
-        [stid, acct, txn_date, amount, desc, stype, sorigin, sfile],
+        [stid, acct, txn_date, amount, desc, stype, sorigin, sfile, skey],
     )

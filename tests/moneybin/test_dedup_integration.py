@@ -157,6 +157,7 @@ def _create_test_unioned_view(db: Database) -> None:
         SELECT
             t.source_transaction_id,
             t.account_id,
+            t.account_id AS source_account_key,
             t.date_posted_source_date AS transaction_date,
             amount::DECIMAL(18,2) AS amount,
             TRIM(payee) AS description,
@@ -170,6 +171,7 @@ def _create_test_unioned_view(db: Database) -> None:
         SELECT
             transaction_id AS source_transaction_id,
             account_id,
+            account_id AS source_account_key,
             transaction_date,
             amount::DECIMAL(18,2) AS amount,
             description,

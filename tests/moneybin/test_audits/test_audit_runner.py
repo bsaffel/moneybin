@@ -1,29 +1,28 @@
 """The shared standalone-audit runner and the semantics of each audit's SQL.
 
 ``moneybin.audits.runner`` is the one place a SQLMesh standalone audit is
-rendered and executed. ``DoctorService`` and the scenario runner both go
+read and executed. ``DoctorService`` and the scenario runner both go
 through it, so an audit's SQL is the single definition of its check — the
 reconciliation MB-54 asks for.
 
-These tests drive the real ``sqlmesh_context`` discovery path (not a mock):
-an audit that loses ``standalone TRUE`` vanishes from the runner's output
-entirely rather than reporting a failure, and only a real render catches
-that.
+The runner reads the audit files itself instead of loading SQLMesh, so one
+test compares it with what SQLMesh renders for every audit, passing and failing.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Generator
-from contextlib import contextmanager
-from typing import Any
-from unittest.mock import MagicMock
+from pathlib import Path
 
 import pytest
 
-from moneybin.audits.runner import run_standalone_audits
-from moneybin.database import SQLMESH_ROOT, Database
+from moneybin.audits.runner import (
+    AuditDefinitionError,
+    load_audit_queries,
+    run_standalone_audits,
+)
+from moneybin.database import SQLMESH_ROOT, Database, sqlmesh_context
 from tests.moneybin.db_helpers import (
     CORE_FCT_INVESTMENT_TRANSACTIONS_DDL,
     create_core_tables,
@@ -90,7 +89,7 @@ def _seed_account(db: Database) -> None:
         INSERT INTO core.dim_accounts (
             account_id, routing_number, account_type, institution_name,
             institution_fid, source_type, source_file, extracted_at, loaded_at,
-            updated_at, display_name, currency_code,
+            updated_at, account_name, currency_code,
             archived, include_in_net_worth
         ) VALUES ('ACC1', '111', 'CHECKING', 'Bank', 'fid', 'ofx',
                   'a.qfx', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
@@ -135,6 +134,101 @@ def test_runner_raises_on_an_unknown_audit_name(db: Database) -> None:
 
     with pytest.raises(KeyError, match="no_such_audit"):
         run_standalone_audits(db, names=["no_such_audit"])
+
+
+def _seed_one_violation_per_audit(db: Database) -> None:
+    _insert_transactions(
+        db,
+        _txn_values("T_DEBIT", amount="-100.00", direction="income"),
+        _txn_values("T_CREDIT", amount="99.99", direction="income"),
+    )
+    _insert_transfer(db, "XFER1", "T_DEBIT", "T_CREDIT", "100.00")
+    db.execute(
+        """
+        INSERT INTO core.fct_investment_transactions
+            (investment_transaction_id, account_id, security_id, type, amount)
+        VALUES
+            ('INV_DUP', 'GHOST', 'SEC1', 'buy', 500.00),
+            ('INV_DUP', 'GHOST', 'SEC1', 'buy', 500.00)
+        """  # test input, not user data
+    )
+    db.execute("UPDATE core.fct_transactions SET account_id = 'GHOST'")
+
+
+@pytest.mark.parametrize("violating", [False, True])
+def test_every_audit_matches_what_sqlmesh_renders(
+    db: Database, violating: bool
+) -> None:
+    """The runner's reading of a file and SQLMesh's give the same rows."""
+    _seed_account(db)
+    if violating:
+        _seed_one_violation_per_audit(db)
+    with sqlmesh_context(db) as ctx:
+        rendered = {
+            name: audit.render_audit_query().sql(dialect="duckdb")
+            for name, audit in ctx.standalone_audits.items()
+        }
+    expected = {
+        name: [str(row[0]) for row in db.execute(sql).fetchall()]
+        for name, sql in rendered.items()
+    }
+
+    outcomes = run_standalone_audits(db)
+
+    assert {o.name: o.violation_ids for o in outcomes} == expected
+    assert all(o.error is None for o in outcomes)
+    assert all(bool(ids) is violating for ids in expected.values())
+
+
+_HEADER = "AUDIT (\n  name probe,\n  standalone TRUE\n);\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ("SELECT 1", "no AUDIT"),
+        ("AUDIT (name probe);\nSELECT 1", "standalone TRUE"),
+        ("AUDIT (name probe, standalone FALSE);\nSELECT 1", "standalone TRUE"),
+        ("AUDIT (standalone TRUE);\nSELECT 1", "exactly name and standalone"),
+        (
+            "AUDIT (name probe, standalone TRUE, dialect spark);\nSELECT 1",
+            "exactly name and standalone",
+        ),
+        (_HEADER, "one plain SELECT"),
+        (_HEADER + "SELECT 1; SELECT 2", "one plain SELECT"),
+        (_HEADER + "SELECT 1 WHERE d > @start_date", "one plain SELECT"),
+        (_HEADER + "JINJA_QUERY_BEGIN; SELECT {{ x }}; JINJA_END;", "one plain SELECT"),
+        (_HEADER + "DROP TABLE core.fct_transactions", "one plain SELECT"),
+    ],
+)
+def test_file_that_is_not_a_plain_standalone_audit_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, reason: str
+) -> None:
+    (tmp_path / "probe.sql").write_text(text)
+    monkeypatch.setattr("moneybin.audits.runner._AUDITS_DIR", tmp_path)
+
+    with pytest.raises(AuditDefinitionError, match=reason):
+        load_audit_queries()
+
+
+def test_duplicate_audit_names_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for filename in ("a.sql", "b.sql"):
+        (tmp_path / filename).write_text(_HEADER + "SELECT 1")
+    monkeypatch.setattr("moneybin.audits.runner._AUDITS_DIR", tmp_path)
+
+    with pytest.raises(AuditDefinitionError, match="duplicate audit name"):
+        load_audit_queries()
+
+
+def test_comment_markers_do_not_read_as_macros(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "probe.sql").write_text(_HEADER + "/* see @x; {{ y }} */\nSELECT 1;\n")
+    monkeypatch.setattr("moneybin.audits.runner._AUDITS_DIR", tmp_path)
+
+    assert load_audit_queries()["probe"].endswith("SELECT 1")
 
 
 def test_balanced_transfers_flags_a_one_cent_gap(db: Database) -> None:
@@ -318,18 +412,10 @@ def test_broken_audit_log_omits_engine_error_text(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A DuckDB error quotes row values, so only type and origin are logged."""
-    context = MagicMock()
-    audit = MagicMock(standalone=True)
-    audit.render_audit_query.return_value.sql.return_value = (
-        "SELECT CAST('SYNTHETIC CAFE ZQ7X' AS INTEGER)"
+    monkeypatch.setattr(
+        "moneybin.audits.runner.load_audit_queries",
+        lambda: {"probe_audit": "SELECT CAST('SYNTHETIC CAFE ZQ7X' AS INTEGER)"},
     )
-    context.standalone_audits = {"probe_audit": audit}
-
-    @contextmanager
-    def _fake_context(_db: Database) -> Generator[Any, None, None]:
-        yield context
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_context)
 
     with caplog.at_level(logging.DEBUG):
         run_standalone_audits(db)

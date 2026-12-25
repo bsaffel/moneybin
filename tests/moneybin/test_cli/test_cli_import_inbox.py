@@ -410,7 +410,7 @@ def test_inbox_drain_json_pending_is_medium_sensitivity(
                         "candidates": [
                             {
                                 "account_id": "9f8e7d6c5b4a",
-                                "display_name": "Wells Fargo Checking ••3030",
+                                "account_name": "Wells Fargo Checking ••3030",
                             }
                         ],
                     }
@@ -431,7 +431,7 @@ def test_inbox_drain_json_minted_account_is_medium_sensitivity(
 ) -> None:
     """A minted account is medium even when nothing is pending.
 
-    ``accounts_created[].display_name`` is the source's own label for an account
+    ``accounts_created[].account_name`` is the source's own label for an account
     the drain just minted (USER_NOTE/medium), and a clean drain that mints is
     the common first-import case — no pending entry to raise the tier on its
     behalf. The tier cannot be derived here either: the branch builds its
@@ -444,7 +444,7 @@ def test_inbox_drain_json_minted_account_is_medium_sensitivity(
                 "filename": "march.ofx",
                 "transactions": 47,
                 "accounts_created": [
-                    {"account_id": "9f8e7d6c5b4a", "display_name": "Chase Checking"}
+                    {"account_id": "9f8e7d6c5b4a", "account_name": "Chase Checking"}
                 ],
             }
         ],
@@ -475,7 +475,7 @@ def test_inbox_drain_names_accounts_it_minted(
                 "filename": "chase-checking/march.ofx",
                 "transactions": 47,
                 "accounts_created": [
-                    {"account_id": "9f8e7d6c5b4a", "display_name": "Chase Checking"}
+                    {"account_id": "9f8e7d6c5b4a", "account_name": "Chase Checking"}
                 ],
             }
         ],
@@ -572,7 +572,7 @@ def test_the_drains_copyable_confirm_command_round_trips_ordinary_paths(
     command = hint[hint.index("moneybin") :]
     # The two placeholders the caller substitutes: the ref is listed beside each
     # proposal, and the target is theirs to choose.
-    argv = shlex.split(command.replace("@N=<account_id|new>", "@0=new"))[1:]
+    argv = shlex.split(command.replace("@N=<account|new>", "@0=new"))[1:]
 
     # This is a shell-argv stub, not a second MoneyBin CLI invocation: it tests
     # the command text the shell receives without creating an import/profile.
@@ -812,6 +812,91 @@ def test_inbox_drain_names_each_proposal_by_its_ref(
     assert "chase-1234" in result.stdout, result.stdout
 
 
+def _outcome_drain() -> InboxSyncResult:
+    return InboxSyncResult(
+        processed=[
+            {
+                "filename": "holdings.pdf",
+                "transactions": 0,
+                "outcome": "kept_as_tables",
+                "row_count": 4,
+                "row_kind": "table_rows",
+            }
+        ],
+        failed=[
+            {
+                "filename": "balances.ofx",
+                "error_code": "no_transactions_balances_loaded",
+                "message": "The accounts and balances in this file were loaded.",
+                "outcome": "needs_help",
+                "row_count": 0,
+                "row_kind": "transactions",
+                "accounts_created": [
+                    {"account_id": "9f8e7d6c5b4a", "account_name": "Checking"}
+                ],
+            }
+        ],
+        pending=[
+            {
+                "filename": "mystery.csv",
+                "reason": "unknown_layout",
+                "outcome": "needs_decision",
+                "row_count": 0,
+                "row_kind": "transactions",
+            }
+        ],
+    )
+
+
+def test_cli_json_and_mcp_report_the_same_outcomes(
+    runner: CliRunner, patch_inbox: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from moneybin.mcp.tools import import_inbox as mcp_tool
+
+    patch_inbox.sync.return_value = _outcome_drain()
+    monkeypatch.setattr(mcp_tool, "InboxService", MagicMock(return_value=patch_inbox))
+    monkeypatch.setattr(mcp_tool, "get_database", _fake_get_database)
+    settings = MagicMock()
+    settings.categorization.assist_offer_threshold = 10
+    monkeypatch.setattr("moneybin.config.get_settings", lambda: settings)
+
+    cli = json.loads(runner.invoke(app, ["import", "inbox", "--output", "json"]).stdout)
+    mcp = json.loads(mcp_tool.import_inbox_sync().to_json())
+
+    for bucket in ("processed", "failed", "pending"):
+        assert cli["data"][bucket] == mcp["data"][bucket], bucket
+        assert {"outcome", "row_count", "row_kind"} <= set(mcp["data"][bucket][0])
+    assert cli["summary"]["sensitivity"] == "medium"
+    assert any("account" in a.lower() and "created" in a for a in mcp["actions"])
+    assert not any("newly imported transactions" in a for a in mcp["actions"])
+
+
+def test_a_failures_only_drain_declares_the_same_sensitivity_as_mcp(
+    runner: CliRunner, patch_inbox: MagicMock
+) -> None:
+    """A failed entry's ``message`` and ``suggestion`` are declared descriptions."""
+    patch_inbox.sync.return_value = InboxSyncResult(
+        failed=[{"filename": "x.csv", "error_code": "empty_file", "message": "m"}]
+    )
+
+    out = runner.invoke(app, ["import", "inbox", "--output", "json"]).stdout
+
+    assert json.loads(out)["summary"]["sensitivity"] == "medium"
+
+
+def test_inbox_drain_words_each_outcome(
+    runner: CliRunner, patch_inbox: MagicMock
+) -> None:
+    patch_inbox.sync.return_value = _outcome_drain()
+
+    out = " ".join(runner.invoke(app, ["import", "inbox"]).stdout.split())
+
+    assert "Kept 4 table rows" in out
+    assert "Imported 0 transactions" not in out
+    assert "balances in this file were loaded" in out
+    assert "Account created" in out
+
+
 def test_inbox_drain_renders_candidate_ledger_overlap(
     runner: CliRunner, patch_inbox: MagicMock
 ) -> None:
@@ -832,7 +917,7 @@ def test_inbox_drain_renders_candidate_ledger_overlap(
                         "candidates": [
                             {
                                 "account_id": "acct_existing01",
-                                "display_name": "Checking",
+                                "account_name": "Checking",
                                 "signal": "institution_last4",
                                 "overlap_matched": 2,
                                 "overlap_comparable": 2,

@@ -80,7 +80,6 @@ from moneybin.protocol.pagination import (
     decode_keyset_cursor,
     encode_keyset_cursor,
 )
-from moneybin.services.account_resolution_types import matchable_account_name
 from moneybin.services.account_service import AccountService
 from moneybin.services.entity_reference import (
     AmbiguousEntity,
@@ -446,7 +445,7 @@ def investments_record(
     )
 
 
-@mcp_tool(read_only=False)
+@mcp_tool(read_only=False, timeout_seconds=180.0)
 def investments_securities_set(
     security_id: str | None = None,
     name: str | None = None,
@@ -540,7 +539,7 @@ def _parse_selection(entry: dict[str, Any], index: int) -> tuple[str, Decimal]:
     return str(lot_id), Decimal(str(quantity))
 
 
-@mcp_tool(read_only=False)
+@mcp_tool(read_only=False, timeout_seconds=180.0)
 def investments_lots_select(
     disposal_txn_id: str,
     selections: list[dict[str, Any]],
@@ -1091,48 +1090,22 @@ def investments_securities_links_history(
 # ─── Standard coarse read ─────────────────────────────────────────────────
 
 
-def _resolve_coarse_reference(
-    reference: str,
-    candidates: list[EntityCandidate],
-    *,
-    noun: Literal["account", "security"],
-) -> str:
-    """Resolve one filter reference without echoing it in errors."""
+def _resolve_coarse_security(reference: str, candidates: list[EntityCandidate]) -> str:
+    """Resolve one security filter reference without echoing it in errors."""
     resolution = resolve_entity_reference(reference, candidates)
     if isinstance(resolution, AmbiguousEntity):
         raise UserError(
-            f"The {noun} reference matches multiple {noun}s.",
+            "The security reference matches multiple securities.",
             code=error_codes.ENTITY_REFERENCE_AMBIGUOUS,
             details={"candidate_ids": list(resolution.candidate_ids)},
         )
     if isinstance(resolution, MissingEntity):
         raise UserError(
-            f"The {noun} reference did not match a {noun}.",
+            "The security reference did not match a security.",
             code=error_codes.ENTITY_REFERENCE_NOT_FOUND,
             details={"candidate_ids": []},
         )
     return resolution.entity_id
-
-
-def _coarse_account_candidates(service: AccountService) -> list[EntityCandidate]:
-    """Project active accounts into the shared resolver shape."""
-    payload = service.list_accounts(include_archived=False, type_filter=None)
-    return [
-        EntityCandidate(
-            entity_id=row.account_id,
-            display_name=matchable_account_name(row.display_name),
-            aliases=tuple(
-                value
-                for value in (
-                    row.institution_name,
-                    row.account_type,
-                    row.account_subtype,
-                )
-                if value is not None
-            ),
-        )
-        for row in payload.rows
-    ]
 
 
 def _coarse_security_candidates(
@@ -1406,20 +1379,10 @@ def investments_coarse(
     with get_database(read_only=True) as db:
         service = InvestmentService(db)
         account_id = (
-            _resolve_coarse_reference(
-                account,
-                _coarse_account_candidates(AccountService(db)),
-                noun="account",
-            )
-            if account is not None
-            else None
+            AccountService(db).resolve_account(account) if account is not None else None
         )
         security_id = (
-            _resolve_coarse_reference(
-                security,
-                _coarse_security_candidates(service),
-                noun="security",
-            )
+            _resolve_coarse_security(security, _coarse_security_candidates(service))
             if security is not None
             else None
         )

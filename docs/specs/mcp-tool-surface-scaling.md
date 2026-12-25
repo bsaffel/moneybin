@@ -411,8 +411,8 @@ reach the standard registry through these coarse operations and selectors:
 
 | CLI outcome | Standard MCP contract |
 |---|---|
-| Account list/detail/summary/resolution | `accounts(view=..., reference=..., query=...)` |
-| Latest balances/history/assertions/reconciliation | `accounts_balances(view=..., reference=...)` |
+| Account list/detail/summary/resolution | `accounts(view=..., account=..., query=...)` |
+| Latest balances/history/assertions/reconciliation | `accounts_balances(view=..., account=...)` |
 | Named analytical output | `reports(report_id=..., parameters=...)` |
 | Investment events/holdings/lots/gains/securities | `investments(view=..., ...)` |
 | Notes, tags, splits, and tag rename | `transactions_annotate(requests=[...])` |
@@ -455,12 +455,12 @@ If either gate fails, MoneyBin spends the additional tool slot deliberately.
 
 The deterministic current
 [`standard.json`](../../tests/fixtures/mcp_surface/standard.json) snapshot
-contains 50 tools, 70,420 bytes of serialized metadata, zero advertised output schemas,
+contains 50 tools, 71,840 bytes of serialized metadata, zero advertised output schemas,
 and registry SHA-256
-`780dbe9ec012d64bbceea1599e24a69add4b704a7d0352c5b2e64163374e629a`.
+`6b3da3203143f62afea325e0bd953580b837a64a50377019c2305c9dd14851d7`.
 The frozen baseline is 90,839 bytes with SHA-256
 `b789459f13f3e7e5caa476ca7d4d1e2fa4f19f9b107bc93f2edbceeeb2abe7a7`.
-The delta is -20,419 bytes (-22.5%). The deterministic estimate is 17,605
+The delta is -18,999 bytes (-20.9%). The deterministic estimate is 17,960
 metadata tokens; a percentage of context is
 recorded only with observed host/model evidence because this contract does not
 invent a context-window size.

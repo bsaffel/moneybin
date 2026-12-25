@@ -15,7 +15,6 @@ from moneybin.build_info import get_build_info
 from moneybin.privacy.payloads.system import (
     ExportsStatus,
     SchemaDriftTable,
-    SystemStatusAccountLinksInfo,
     SystemStatusAccountsInfo,
     SystemStatusBuildInfo,
     SystemStatusCategorizationInfo,
@@ -23,16 +22,16 @@ from moneybin.privacy.payloads.system import (
     SystemStatusExportDestination,
     SystemStatusGsheetInfo,
     SystemStatusGsheetRow,
-    SystemStatusMatchesInfo,
-    SystemStatusMerchantLinksInfo,
     SystemStatusPayload,
     SystemStatusReader,
+    SystemStatusReviewQueueInfo,
+    SystemStatusReviewsInfo,
     SystemStatusSchemaDrift,
-    SystemStatusSecurityLinksInfo,
     SystemStatusTransactionsInfo,
     SystemStatusTransformsInfo,
     SystemStatusWriter,
 )
+from moneybin.services.review_queues import REVIEW_QUEUES
 from moneybin.temporal import format_utc
 
 if TYPE_CHECKING:
@@ -99,6 +98,7 @@ def overview_payload(
 ) -> SystemStatusPayload:
     """Project one service status read into the overview section's payload."""
     min_date, max_date = status.transactions_date_range
+    review = status.review
     schema_drift: SystemStatusSchemaDrift | None = None
     if status.schema_drift:
         schema_drift = SystemStatusSchemaDrift(
@@ -122,18 +122,27 @@ def overview_payload(
                 status.last_import_at.isoformat() if status.last_import_at else None
             ),
         ),
-        matches=SystemStatusMatchesInfo(pending_review=status.matches_pending),
-        account_links=SystemStatusAccountLinksInfo(
-            pending_review=status.account_links_pending
+        matches=SystemStatusReviewQueueInfo(review.counts["matches"]),
+        account_links=SystemStatusReviewQueueInfo(review.counts["account_links"]),
+        merchant_links=SystemStatusReviewQueueInfo(review.counts["merchant_links"]),
+        security_links=SystemStatusReviewQueueInfo(review.counts["security_links"]),
+        investment_matches=SystemStatusReviewQueueInfo(
+            review.counts["investment_matches"]
         ),
-        merchant_links=SystemStatusMerchantLinksInfo(
-            pending_review=status.merchant_links_pending
-        ),
-        security_links=SystemStatusSecurityLinksInfo(
-            pending_review=status.security_links_pending
+        account_names=SystemStatusReviewQueueInfo(review.counts["account_names"]),
+        auto_rules=SystemStatusReviewQueueInfo(review.counts["auto_rules"]),
+        rule_conflicts=SystemStatusReviewQueueInfo(review.counts["rule_conflicts"]),
+        source_categories=SystemStatusReviewQueueInfo(
+            review.counts["source_categories"]
         ),
         categorization=SystemStatusCategorizationInfo(
-            uncategorized=status.categorize_pending
+            uncategorized=status.categorize_pending,
+            pending_review=review.counts["categorization"],
+        ),
+        reviews=SystemStatusReviewsInfo(
+            pending_review=review.total,
+            suggestions=review.suggestions,
+            queues={queue.kind: review.counts[queue.kind] for queue in REVIEW_QUEUES},
         ),
         transforms=SystemStatusTransformsInfo(
             pending=status.transforms_pending,
@@ -164,11 +173,23 @@ def locked_overview_payload(
         transactions=SystemStatusTransactionsInfo(
             count=0, date_range=[None, None], last_import_at=None
         ),
-        matches=SystemStatusMatchesInfo(pending_review=0),
-        account_links=SystemStatusAccountLinksInfo(pending_review=0),
-        merchant_links=SystemStatusMerchantLinksInfo(pending_review=0),
-        security_links=SystemStatusSecurityLinksInfo(pending_review=0),
-        categorization=SystemStatusCategorizationInfo(uncategorized=0),
+        matches=SystemStatusReviewQueueInfo(pending_review=0),
+        account_links=SystemStatusReviewQueueInfo(pending_review=0),
+        merchant_links=SystemStatusReviewQueueInfo(pending_review=0),
+        security_links=SystemStatusReviewQueueInfo(pending_review=0),
+        investment_matches=SystemStatusReviewQueueInfo(pending_review=0),
+        account_names=SystemStatusReviewQueueInfo(pending_review=0),
+        auto_rules=SystemStatusReviewQueueInfo(pending_review=0),
+        rule_conflicts=SystemStatusReviewQueueInfo(pending_review=0),
+        source_categories=SystemStatusReviewQueueInfo(pending_review=0),
+        categorization=SystemStatusCategorizationInfo(
+            uncategorized=0, pending_review=0
+        ),
+        reviews=SystemStatusReviewsInfo(
+            pending_review=0,
+            suggestions=0,
+            queues={queue.kind: 0 for queue in REVIEW_QUEUES},
+        ),
         transforms=SystemStatusTransformsInfo(
             pending=False, last_apply_at=None, missing_models=[]
         ),

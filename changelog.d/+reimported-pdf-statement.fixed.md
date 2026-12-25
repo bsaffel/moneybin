@@ -1,0 +1,1 @@
+A PDF statement downloaded and imported a second time no longer counts its transactions twice. Statements already stored twice are corrected at the next `moneybin refresh`, and their notes, tags, splits and categories carry over.

@@ -27,9 +27,10 @@ in-progress
 
 2. **Privacy by architecture.** Every tool declares a data sensitivity tier.
    Classification and critical-field masking are wired through shared
-   infrastructure; the consent ledger exists, but **global consent enforcement
-   is deferred**. Individual tools must not assume an automatic consent gate or
-   degraded response.
+   infrastructure. Consent is enforced for AI apps connected over a network
+   ([`remote-consent-gate.md`](remote-consent-gate.md)) and for PDF content; a
+   local `stdio` app is not gated. There is no degraded response: a call is
+   answered or refused.
 
 3. **Batch-first, composable tools.** Each tool is designed to be called once per turn and return a complete, actionable result. Tools that operate on collections (categorization, rule creation, corrections) accept lists, not single items. Complex workflows compose multiple tools across turns, not multiple calls within a turn.
 
@@ -84,7 +85,7 @@ MCP tools and CLI commands are both thin wrappers around the same service layer.
 +------------------------------------------+
 |          Privacy Middleware               |
 |  (classification, critical-field masking,|
-|   response filtering; consent gate deferred) |
+|  response filtering, remote consent gate) |
 +---------+--------------------------------+
           |
           v
@@ -107,32 +108,19 @@ MCP tools and CLI commands are both thin wrappers around the same service layer.
   No SQL or business logic. Both map to the same capability and service
   outcomes, not necessarily 1:1 methods.
 - **Privacy middleware** — Carries sensitivity classification and wired
-  critical-field masking/response filtering. The consent ledger is available,
-  but global consent enforcement is deferred; tools must not assume a missing
-  grant will block or degrade a response.
+  critical-field masking/response filtering, and refuses Medium and High data to
+  a network-connected app without consent. Tools hold no consent logic.
 - **Service layer** — Business logic, query construction, data operations. Parameterized SQL only. Returns typed Python objects (dataclasses or Pydantic models), never raw query results.
 - **DuckDB** — Read-only connection for queries, short-lived write connection for mutations (existing pattern from the prototype).
 
-### Privacy middleware: current state and target flow
+### Privacy middleware
 
-The middleware sits between the tool/CLI layer and the service layer. Today it
-carries sensitivity classification and critical-field masking where wired. The
-consent ledger exists, but **global consent enforcement is deferred**.
-
-#### Target consent/degradation flow (not yet enforced)
-
-When global enforcement is implemented, the middleware will apply this flow on
-every call:
-
-1. **Resolve sensitivity tier** — look up the tool's declared sensitivity.
-2. **Check consent** — for tier-2+ tools, verify active consent grant for the relevant feature category (`mcp-data-sharing`).
-3. **If consented (or tier 0/1)** — pass through to service layer, log to audit table, return full result.
-4. **If not consented** — call the service layer's *degraded* variant (aggregates instead of row-level data), append consent instructions to the response, log the degraded call to audit table.
-5. **Always** — redact critical-tier fields (account numbers, SSNs) regardless of consent, unless verified-local mode with `LOCAL_UNMASK_CRITICAL` enabled.
-
-Until that target ships, tool authors must not depend on the middleware to
-check consent or substitute a degraded response.
-
+The middleware sits between the tool/CLI layer and the service layer. It
+classifies each response, masks critical fields and applies the remote consent
+gate. Consent is enforced for AI apps connected over a network: `mcp_tool`
+decides each call before the tool runs, or before its response leaves when the
+tier depends on the call. [`remote-consent-gate.md`](remote-consent-gate.md) is
+the contract.
 ---
 
 ## 3. Tool Taxonomy & Namespace Design
@@ -321,7 +309,7 @@ Every tool returns a consistent envelope:
 Three sections:
 
 - **`summary`** — Metadata the AI needs to frame its response: counts, whether results are truncated, the time period covered, the sensitivity tier of the data returned, the currency amounts are denominated in. Always present, even on empty results.
-  - **`total_count` means every row matching the request**, not the number returned — `returned_count` already carries the page size. A caller sizing a backlog reads `total_count`, so a surface that reports its own page length there is wrong, not merely terse. This holds for the CLI's `--output json` as much as for MCP: both build the envelope through `moneybin.protocol.envelope`, and the same query must produce the same number on either surface. Where a bounded execution cannot know the true total (`reports`, `sql_query` — see Pagination), it is a lower bound paired with `has_more`.
+  - **`total_count` means every row matching the request**, not the number returned — `returned_count` already carries the page size. A caller sizing a backlog reads `total_count`, so a surface that reports its own page length there is wrong, not merely terse. This holds for the CLI's `--output json` as much as for MCP: both build the envelope through `moneybin.protocol.envelope`, and the same query must produce the same number on either surface. `reports` counts the rows its cap left out. `sql_query` cannot know the true total (see Pagination), so there it is a lower bound paired with `has_more`.
   - **`returned_count` counts the payload's declared row set.** A typed payload names the field that IS the collection it returned — `@row_set("rows")` — or declares `@row_set(NO_ROW_SET)` when no single field is that collection (a snapshot, a multi-bucket sync run, a write result), in which case the count is 1. The CLI's `--json-fields` projection reads the same declaration, so the field the count describes is the field the flag narrows. A payload that carries a collection and declares nothing raises rather than falling back to a guess: see `moneybin.protocol.row_set`.
 - **`data`** — The payload. Structured objects, never pre-formatted strings. Shape is tool-specific but consistent within a namespace (all `spending.*` tools return amounts in the same format with the same field names).
 - **`actions`** — Contextual next steps. Not prescriptive — the AI decides whether to surface them. Helps the AI discover composable follow-up tools without scanning the full tool catalog. Empty list when no follow-ups are relevant.
@@ -336,39 +324,12 @@ Currency information lives in response metadata, not per-row:
 
 Single-currency users see zero currency fields on individual rows.
 
-### Target: degraded responses (not yet enforced)
+### Refusal without consent
 
-When global consent enforcement ships, a tier-2 tool called without consent
-will use this degraded variant. The target response uses the **same envelope**
-so the AI does not need special handling:
-
-```json
-{
-  "summary": {
-    "total_count": 247,
-    "returned_count": 5,
-    "has_more": false,
-    "period": "2026-01 to 2026-04",
-    "sensitivity": "low",
-    "degraded": true,
-    "degraded_reason": "Transaction-level data requires data-sharing consent"
-  },
-  "data": [
-    {"category": "Groceries", "total": 1245.67, "transaction_count": 42},
-    {"category": "Dining", "total": 387.20, "transaction_count": 18}
-  ],
-  "actions": [
-    "Run `moneybin privacy grant mcp-data-sharing` to enable full transaction details"
-  ]
-}
-```
-
-Target properties:
-
-- **Never fail.** The tool always returns *something* useful within the current consent level.
-- **Same envelope.** `summary.degraded: true` signals the AI that the response is limited. The AI can mention this to the user or silently work with what's available.
-- **Aggregate, don't truncate.** A degraded response returns category totals, not the first 5 transactions. The user still gets value.
-- **One consent action.** The `actions` array tells the AI exactly how to unlock full data. One command, not a privacy policy essay.
+A network-connected app without an `mcp-data-sharing` grant gets the standard
+error envelope with code `privacy_sharing_consent_required`, no data, and the
+command that grants consent. MoneyBin does not substitute category totals: those
+are High data too. See [`remote-consent-gate.md`](remote-consent-gate.md).
 
 ### Pagination
 
@@ -399,8 +360,10 @@ Tools return a configurable number of results (default varies by tool, respects 
 - **Bounded execution exceptions.** `reports` and `sql_query` execute
   caller-shaped queries without a declared immutable unique ordering key. They
   do not expose a cursor. `has_more` means the bounded result was truncated and
-  `total_count` is a lower bound; callers refine the query or rerun with a
-  higher limit. Bounded summary, detail, catalog, and status views likewise do
+  `total_count` is exact for `reports`, which counts the query it capped, and a
+  lower bound for `sql_query`; a report whose conversion merges rows after the
+  fetch can also only bound it. Callers refine the query or rerun with a higher
+  limit. Bounded summary, detail, catalog, and status views likewise do
   not become resumable collections. Ranked entity resolution is also bounded:
   mutable relevance/confidence ordering returns its exact total and truncation
   state without a cursor, and callers refine the query or increase the limit.
@@ -459,73 +422,15 @@ tool that carries it: its response holds record ids and counts, while its merge
 prompt renders each ledger's first and last transaction dates and the account
 labels the user chose.
 
-Classification and critical-field masking are current behavior. The consent
-ledger is current, but **global consent enforcement is deferred**; the
-consented/not-consented columns below describe the target gate, not current
-response behavior.
+Local `stdio` calls need no consent at any tier. The consent column applies to
+calls over a network.
 
-| Sensitivity | Data characteristics | Consent-enforcement target | Example tools |
+| Sensitivity | Data characteristics | Consent over a network | Example tools |
 |---|---|---|---|
 | `low` | Counts and structural metadata | None | catalog mode of `reports` |
-| `medium` | Descriptions, merchant names, dates, user notes, and contextual records without financial amounts | Future policy-dependent gate | `system_status` (dynamic, maximum medium); selected review and taxonomy projections |
-| `high` | Financial amounts and balances | Future `mcp-data-sharing` gate | `transactions` (static high); executed financial reports |
-| `critical` | Account/routing identifiers and equivalent direct identifiers | Always mask critical fields; future gate is additional | `accounts` (dynamic, maximum critical); `reports` (dynamic, maximum critical) |
-
-### Target sensitivity behavior by tier (not yet enforced)
-
-Today, classification is recorded and critical fields are masked, but the
-presence or absence of a consent grant does not change the response. The target
-policy would allow a granted request at its classified tier and degrade or
-refuse an ungranted medium/high/critical request. That target must not be used
-as an active runtime guarantee.
-
-### Target consent/degradation flow through the middleware (not yet enforced)
-
-```
-Tool returns a classified medium/high/critical payload
-                    |
-                    v
-        +-- Consent granted? ------- Yes --> Full response
-        |                                    (critical fields still masked)
-        |
-        No
-        |
-        v
-  Degraded response
-  (aggregates only, sensitivity = "low")
-```
-
-Once the target gate ships, the tool author will write one service method that
-returns full data while the middleware handles:
-
-- Checking consent status for the tool's declared sensitivity.
-- Swapping in the degraded service method when consent is absent.
-- Masking critical-tier fields in all responses regardless of consent (unless verified-local override).
-- Logging the call to the audit table.
-
-### Target sensitivity and the `detail` parameter (not yet enforced)
-
-The `detail` parameter interacts with sensitivity:
-
-| `detail` value | `low` tool | `medium` tool (consented) | `medium` tool (not consented) |
-|---|---|---|---|
-| `summary` | Aggregates | Aggregates (no row-level data sent even with consent) | Aggregates |
-| `standard` | Default view | Row-level with standard fields | Degraded aggregates |
-| `full` | Expanded view | Row-level with all fields | Degraded aggregates |
-
-After the target gate ships, `detail=summary` will provide a tier-1-safe answer
-without a consent check. Until then, this table is design guidance, not an
-automatic enforcement guarantee.
-
-### Target verified-local bypass (not yet enforced)
-
-When the target gate ships, a configured verified-local AI backend (Ollama on
-localhost) will:
-
-- Tier-2 consent gates are skipped — data never leaves the machine.
-- `summary.sensitivity` still reflects the true tier for transparency.
-- Audit log still records the call with `backend_local=true`.
-- Critical field masking remains on by default (user can override with `LOCAL_UNMASK_CRITICAL`).
+| `medium` | Descriptions, merchant names, dates, user notes, and contextual records without financial amounts | `mcp-data-sharing` grant | `system_status` (dynamic, maximum medium); selected review and taxonomy projections |
+| `high` | Financial amounts and balances | `mcp-data-sharing` grant | `transactions` (static high); executed financial reports |
+| `critical` | Account/routing identifiers and equivalent direct identifiers | Always masked; the rest of the response needs the `mcp-data-sharing` grant | `accounts` (dynamic, maximum critical); `reports` (dynamic, maximum critical) |
 
 ### Dependencies consumed (not defined here)
 
@@ -565,9 +470,9 @@ MCP prompts are guided workflows — structured templates that help the AI walk 
 | **Setup** | First-run and configuration workflows | Onboarding, privacy setup, import wizard |
 
 **Prompt-tool contract:** Prompts specify which tools to call and in what
-order, but the tools do the work. Prompts must not assume an automatic consent
-gate or degraded response: global consent enforcement is deferred. They should
-minimize sensitive data in their requested and summarized results.
+order, but the tools do the work. Prompts and resources bypass the tool consent
+gate, so they must hold no Medium or High data. They should minimize sensitive
+data in their requested and summarized results.
 
 ### Resources
 
@@ -773,7 +678,7 @@ These are design inputs, not commitments; the milestone itself is large. The con
 | Dependency | What this spec needs from it | Status |
 |---|---|---|
 | **Redaction Engine** (new spec) | Field-level masking rules per sensitivity tier, deterministic redaction, reverse-lookup mapping | Not yet written |
-| **Consent Management** | `app.ai_consent_grants` ledger and grant/revoke lifecycle; global enforcement gate | Ledger implemented; enforcement deferred |
+| **Consent Management** | `app.ai_consent_grants` ledger and grant/revoke lifecycle; enforcement gate | Ledger implemented; enforced for network-connected apps and PDF content |
 | **Audit Log** | Unified `app.audit_log` schema, logging contract, query API — AI calls land as `action='ai.external_call'` with metadata on `context_json`. See [`transaction-curation.md`](transaction-curation.md) §Data Model and [`privacy-and-ai-trust.md`](privacy-and-ai-trust.md) §Audit log. | Implemented |
 | **Provider Profiles** (new spec) | `AIBackend` interface, provider metadata, verified-local detection | Not yet written |
 | **AIConfig** (new spec) | `MoneyBinSettings.ai` configuration block, backend selection | Not yet written |
@@ -806,7 +711,7 @@ These decisions and their rationale should be documented in the 12-month plan.
 |---|---|
 | **Transaction corrections** | First-class override mechanism in the prep layer — amount, date, description corrections as metadata on source-imported records, not counter-entries |
 | **Transaction annotations** | Tags, notes, cash breakdowns as metadata on existing transactions |
-| **Privacy middleware** | Shared classification, critical-field masking, and response filtering; global consent enforcement remains deferred |
+| **Privacy middleware** | Shared classification, critical-field masking, and response filtering, and the remote consent gate |
 | **Service layer formalization** | Explicit shared services consumed by both MCP and CLI, returning typed Python objects |
 | **Response envelope** | Consistent `{status, summary, data, actions}` shape across all tools |
 | **Sensitivity declarations** | Static per-tool sensitivity tier driving automatic privacy enforcement |
@@ -853,8 +758,8 @@ These decisions and their rationale should be documented in the 12-month plan.
 - **Privacy middleware implementation.** The `@mcp_tool` decorator derives
   static classification from typed payloads; projection-varying tools use
   `dynamic_classification=True` with a declared `maximum_sensitivity`.
-  Middleware applies critical-field masking and response validation. The
-  global consent gate remains a deferred extension of that architecture.
+  Middleware applies critical-field masking, response validation and the remote
+  consent gate.
 - **Tool count strategy (operating, promotion-pending).** The 50-tool standard
   registry is visible at connect with taxonomy-led discovery and stub gating.
   Server-driven progressive disclosure is absent. Generic clients receive the

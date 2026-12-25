@@ -28,6 +28,8 @@ def test_plan_reject_undo_and_replan_across_processes(
     env = make_workflow_env_fast(
         tmp_path, "investment-review", _mutating_profile_template
     )
+    # The stand-in core tables below look outdated; a rebuild would replace them.
+    env["MONEYBIN_DATABASE__NO_AUTO_UPGRADE"] = "true"
     db_path = (
         Path(env["MONEYBIN_HOME"])
         / "profiles"

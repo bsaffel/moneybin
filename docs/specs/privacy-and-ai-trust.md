@@ -318,33 +318,24 @@ and declare a maximum ceiling. For example,
 `reports` classifies dynamically because catalog and executed-report projections
 differ, while `transactions` is statically high. `accounts` and `reports` declare
 maximum critical because some validated views can carry critical fields before
-masking. Classification and critical-field masking are enforced now; global consent
-enforcement and automatic degraded responses remain deferred.
+masking.
 
 High-sensitivity responses include financial amounts and balances. Critical fields
-remain masked independently of the deferred global-consent gate.
+remain masked with or without a consent grant.
 
-### Response filtering (deferred)
+### Consent before data leaves over a network
 
-> **Ledger shipped; enforcement gate deferred.** The `app.ai_consent_grants`
-> table, `ConsentService` (grant/revoke/status/log), and the
-> `moneybin privacy grant/revoke/revoke-all/status/log` CLI commands and
-> `privacy_consent_set` and `privacy` MCP tools ship the consent state-set and
-> read projections. The degrade-to-aggregate
-> enforcement gate described below lands when a consumer actively needs it
-> (hosted multi-user deployment or a direct cloud-AI feature). Always-on
-> CRITICAL masking shipped in PR 2 and is already enforced.
-
-The deferred target is for an ungranted medium/high request to return an
-aggregate response or refusal with a consent action, while a granted request
-returns the classified payload. This behavior is **not active today**.
-Critical-tier fields remain masked today independently of the consent ledger.
+An AI app that connects over a network gets no Medium or High data until the
+person grants that app `mcp-data-sharing` consent. Without it the call is refused
+with the command that allows it; nothing is replaced with totals. A local app on
+`stdio` is not gated, because installing MoneyBin into it is the sharing
+decision. Contract: [`remote-consent-gate.md`](remote-consent-gate.md).
 
 ### Aggregation preference
 
 MCP tools prefer returning the minimum data needed to answer the query:
 - "How much did I spend on groceries?" → total (low sensitivity, no consent needed)
-- "Show me my grocery transactions" → row-level list (high sensitivity; future consent-policy target)
+- "Show me my grocery transactions" → row-level list (high sensitivity; a network-connected app needs consent)
 - "What's my checking account number?" → masked `****1234` (critical fields always masked)
 
 ## Consent management

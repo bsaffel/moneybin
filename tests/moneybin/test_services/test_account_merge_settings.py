@@ -35,7 +35,7 @@ from moneybin.services.identity_confirmation import identity_confirm_message
 from moneybin.services.mutation_context import operation
 from moneybin.services.review_decisions_service import ReviewDecisionsService
 from moneybin.services.undo_service import UndoService
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
 
 _ABSORBED = "absorbed_acct"
 _SURVIVOR = "survivor_acct"
@@ -69,7 +69,7 @@ def svc(db: Database) -> AccountLinksService:
     create_core_tables(db)
     for account_id in (_ABSORBED, _SURVIVOR):
         db.execute(
-            "INSERT INTO core.dim_accounts (account_id, display_name, source_type) "
+            "INSERT INTO core.dim_accounts (account_id, account_name, source_type) "
             "VALUES (?, ?, 'csv')",
             [account_id, account_id],
         )
@@ -84,6 +84,7 @@ def svc(db: Database) -> AccountLinksService:
         actor="system",
         status="accepted",
     )
+    link_dim_accounts(db, _SURVIVOR)
     AccountLinkDecisionsRepo(db).insert(
         decision_id=_DECISION,
         provisional_account_id=_ABSORBED,
@@ -573,7 +574,7 @@ def test_a_batch_plans_each_merge_against_the_survivor_the_earlier_ones_leave(
     """Two duplicates into one survivor: the first fills the gap, the second is kept."""
     second = "absorbed_two"
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, source_type) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, source_type) "
         "VALUES (?, ?, 'csv')",
         [second, second],
     )

@@ -15,6 +15,7 @@ from moneybin.mcp.tools.transactions import (
     transactions_coarse,
     transactions_get,
 )
+from tests.moneybin.db_helpers import name_account
 
 pytestmark = pytest.mark.usefixtures("mcp_db")
 
@@ -161,10 +162,11 @@ async def test_transactions_coarse_preserves_archived_account_id_parity(
         db.execute(
             """
             UPDATE core.dim_accounts
-            SET archived = TRUE, display_name = 'Archived Checking'
+            SET archived = TRUE, account_name = 'Archived Checking'
             WHERE account_id = 'ACC001'
             """
         )
+        name_account(db, "ACC001", "Archived Checking")
 
     legacy = transactions_get(accounts=["ACC001"], limit=100)
     coarse = await transactions_coarse(account="ACC001", limit=100)
@@ -175,12 +177,9 @@ async def test_transactions_coarse_preserves_archived_account_id_parity(
         "txn_2",
     ]
 
-    by_name = await transactions_coarse(account="Archived Checking")
+    by_name = await transactions_coarse(account="Archived Checking", limit=100)
 
-    assert by_name.error is not None
-    assert by_name.error.code == "entity_reference_not_found"
-    assert by_name.error.details == {"candidate_ids": []}
-    assert "Archived Checking" not in by_name.error.message
+    assert by_name.data.transactions == coarse.data.transactions
 
 
 @pytest.mark.unit

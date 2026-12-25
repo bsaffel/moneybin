@@ -67,7 +67,7 @@ _UNREADABLE_DOCUMENTS = [
 def _import_log() -> list[tuple[Any, ...]]:
     with get_database(read_only=True) as db:
         return db.execute(
-            "SELECT status, rows_total, rows_imported FROM app.import_log"
+            "SELECT status, rows_total, rows_imported, outcome FROM app.import_log"
         ).fetchall()
 
 
@@ -147,7 +147,7 @@ async def test_every_unreadable_reason_fails_without_seeding(
 
     assert row["ok"] is False
     assert _seed_count() == 0
-    assert _import_log() == [("failed", 0, 0)]
+    assert _import_log() == [("failed", 0, 0, "needs_help")]
 
 
 @pytest.mark.parametrize("write_pdf", _UNREADABLE_DOCUMENTS)
@@ -162,7 +162,7 @@ async def test_real_unreadable_documents_fail_without_seeding(
         "needs_extraction",  # the inbox's own vocabulary
     }
     assert _seed_count() == 0
-    assert _import_log() == [("failed", 0, 0)]
+    assert _import_log() == [("failed", 0, 0, "needs_help")]
 
 
 async def test_a_document_that_is_not_a_statement_still_seeds(
@@ -172,7 +172,7 @@ async def test_a_document_that_is_not_a_statement_still_seeds(
 
     assert row["ok"] is True
     assert _seed_count() == 2
-    assert _import_log() == [("complete", 2, 2)]
+    assert _import_log() == [("complete", 2, 2, "kept_as_tables")]
 
 
 async def test_text_without_tables_is_unsupported_not_a_statement(
@@ -183,7 +183,7 @@ async def test_text_without_tables_is_unsupported_not_a_statement(
     assert row["ok"] is False
     assert row["error_code"] == error_codes.IMPORT_PDF_NO_TABLES
     assert row.get("hint") or row.get("suggestion")
-    assert _import_log() == [("failed", 0, 0)]
+    assert _import_log() == [("failed", 0, 0, "unsupported")]
 
 
 def test_cli_text_output_reports_an_unreadable_statement(
@@ -200,7 +200,7 @@ def test_cli_text_output_reports_an_unreadable_statement(
         assert "Traceback" not in result.output
         assert "moneybin import preview" in result.output
     assert _seed_count() == 0
-    assert _import_log() == [("failed", 0, 0)] * 3
+    assert _import_log() == [("failed", 0, 0, "needs_help")] * 3
 
 
 @pytest.mark.parametrize("output", ["text", "json"])

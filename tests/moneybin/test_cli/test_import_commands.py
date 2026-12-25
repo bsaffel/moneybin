@@ -8,6 +8,7 @@ Business logic is tested in the import_service tests.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -147,8 +148,8 @@ class TestImportFilesCommand:
             institution="Wells Fargo",
             force=False,
             interactive=False,
-            account_id=None,
-            account_name=None,
+            account=None,
+            new_account=None,
             format_name=None,
             overrides=None,
             sign=None,
@@ -160,7 +161,6 @@ class TestImportFilesCommand:
             encoding=None,
             no_row_limit=False,
             no_size_limit=False,
-            auto_accept=False,
             confirm=False,
             actor_kind="human",
             account_bindings=None,
@@ -182,7 +182,42 @@ class TestImportFilesCommand:
         call_kwargs = mock_import_file.call_args.kwargs
         assert call_kwargs["force"] is True
 
-    def test_force_already_imported_error(
+    @pytest.mark.parametrize("command", [["files"], ["confirm", "--accept"]])
+    def test_a_repeated_file_exits_zero_and_says_nothing_to_do(
+        self,
+        runner: CliRunner,
+        mock_import_file: MagicMock,
+        mock_get_database: MagicMock,
+        tmp_path: Path,
+        command: list[str],
+    ) -> None:
+        test_file = tmp_path / "test.csv"
+        test_file.write_text("Date,Amount,Memo\n")
+        mock_import_file.return_value = ImportResult(
+            file_path=str(test_file),
+            file_type="tabular",
+            import_id="first123",
+            already_imported=True,
+        )
+        args = [command[0], str(test_file), *command[1:]]
+
+        text = runner.invoke(app, args)
+        assert text.exit_code == 0, text.output
+        assert "Already imported, nothing to do" in text.stdout
+        assert "--force" in text.stdout
+        assert "rows" not in text.stdout
+
+        machine = runner.invoke(app, [*args, "--output", "json"])
+        assert machine.exit_code == 0, machine.output
+        payload = json.loads(machine.stdout)
+        row = payload["data"]
+        if command == ["files"]:
+            assert (row["already_imported_count"], row["imported_count"]) == (1, 0)
+            [row] = row["files"]
+        assert (row["status"], row["import_id"]) == ("already_imported", "first123")
+        assert not any("import revert" in a for a in payload["actions"])
+
+    def test_a_file_error_is_a_classified_envelope(
         self,
         runner: CliRunner,
         mock_import_file: MagicMock,
@@ -195,11 +230,9 @@ class TestImportFilesCommand:
         exception it recognizes on this path — hence a real `error.code` rather
         than the bare exception class name.
         """
-        import json
-
         test_file = tmp_path / "test.ofx"
         test_file.touch()
-        mock_import_file.side_effect = ValueError("already imported")
+        mock_import_file.side_effect = ValueError("bad file")
 
         result = runner.invoke(app, ["files", str(test_file)])
         assert result.exit_code == 1
@@ -209,7 +242,7 @@ class TestImportFilesCommand:
         payload = json.loads(result.stdout)
         assert payload["status"] == "error"
         assert payload["error"]["code"] == "infra_invalid_input"
-        assert payload["error"]["message"] == "already imported"
+        assert payload["error"]["message"] == "bad file"
 
     def test_import_files_not_found(
         self,
@@ -599,12 +632,14 @@ class TestImportFilesCommand:
                                 candidates=(
                                     AccountCandidate(
                                         account_id="cand87654321",
-                                        display_name="Checking",
+                                        account_name="Checking",
                                         confidence=0.5,
                                         signal="name",
                                     ),
                                 ),
-                            ).to_dict(proposal_ref="@0")
+                            ).to_dict(
+                                proposal_ref="@0", suggested_name="Example Checking"
+                            )
                         ],
                     },
                 ),
@@ -862,7 +897,7 @@ class TestImportFilesCommand:
         # need the same nonzero partial-outcome signal as JSON callers while
         # retaining both rows' facts in the receipt.
         assert result.exit_code == 1, result.output
-        assert "Import partially completed" in result.stdout
+        assert "! Import partially completed" in result.stdout
         rendered = " ".join(result.stdout.split())
         assert "Operation not permitted" in rendered
         assert "Grant Full Disk Access" in rendered
@@ -1098,7 +1133,9 @@ class TestImportFilesCommand:
         result = runner.invoke(app, ["files", str(test_file)])
 
         assert result.exit_code == 1, result.output
-        assert "Import incomplete" in result.stdout
+        assert "× Import incomplete" in result.stdout
+        # Aligned with the success receipt, whose longest label this one lacks.
+        assert "Files:        0 of 1 imported" in result.stdout
         assert "Recovery" in result.stdout
 
     def test_clean_batch_stays_low_sensitivity(

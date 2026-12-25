@@ -15,7 +15,12 @@ from typing import Any, Literal, get_args
 import duckdb
 
 from moneybin.database import Database
-from moneybin.tables import MATCH_DECISIONS
+from moneybin.tables import (
+    DIM_ACCOUNTS,
+    INT_TRANSACTIONS_UNIONED,
+    MATCH_DECISIONS,
+    TableRef,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +56,53 @@ _MATCH_DECISION_COLUMNS: tuple[str, ...] = (
 _MATCH_DECISION_SELECT = ", ".join(_MATCH_DECISION_COLUMNS)
 
 
+# Both sides still exist in the matcher's own input. Keyed as
+# `get_match_sides` keys its lookup, so a row this admits always has evidence
+# to show.
+_SOURCES_PRESENT = " AND ".join(
+    f"""EXISTS (
+        SELECT 1 FROM {INT_TRANSACTIONS_UNIONED.full_name} AS tx
+        WHERE tx.source_type = {MATCH_DECISIONS.name}.source_type_{side}
+          AND tx.source_transaction_id =
+              {MATCH_DECISIONS.name}.source_transaction_id_{side}
+          AND tx.account_id = {account}
+    )"""  # noqa: S608  # TableRef constants and literal column names only
+    for side, account in (
+        ("a", f"{MATCH_DECISIONS.name}.account_id"),
+        (
+            "b",
+            f"COALESCE({MATCH_DECISIONS.name}.account_id_b, "
+            f"{MATCH_DECISIONS.name}.account_id)",
+        ),
+    )
+)
+
+
+def relations_exist(db: Database, *refs: TableRef) -> bool:
+    """Whether every named relation (view or table) is in the catalog."""
+    pairs = ", ".join("(?, ?)" for _ in refs)
+    row = db.execute(
+        f"""
+        SELECT COUNT(*) FROM information_schema.tables
+        WHERE (table_schema, table_name) IN ({pairs})
+        """,  # noqa: S608  # `pairs` is placeholders; every value is parameterized
+        [value for ref in refs for value in (ref.schema, ref.name)],
+    ).fetchone()
+    return bool(row) and int(row[0]) == len(refs)
+
+
+def _pending_where(db: Database) -> str:
+    """The review queue: pending decisions a reviewer can be shown evidence for.
+
+    Before the first transform there is no source view to consult, and its
+    absence says nothing about the rows, so every pending decision counts.
+    """
+    where = "WHERE match_status = 'pending' AND reversed_at IS NULL"
+    if relations_exist(db, INT_TRANSACTIONS_UNIONED):
+        where += f" AND {_SOURCES_PRESENT}"
+    return where
+
+
 def get_active_matches(
     db: Database, match_type: str | None = None
 ) -> list[dict[str, Any]]:
@@ -82,13 +134,16 @@ def get_pending_matches(
 ) -> list[dict[str, Any]]:
     """Return pending match decisions awaiting user review.
 
+    Excludes a decision whose source row is gone; nobody can decide it. See
+    :func:`count_unavailable_pending_matches`.
+
     Args:
         db: Database instance.
         match_type: Filter by type ('dedup', 'transfer'), or None for all.
         limit: Max rows (pushed to SQL ``LIMIT``), or None for all pending.
         match_id: Exact pending decision, independent of confidence rank.
     """
-    where = "WHERE match_status = 'pending' AND reversed_at IS NULL"
+    where = _pending_where(db)
     params: list[Any] = []
     if match_type is not None:
         if match_type not in VALID_MATCH_TYPES:
@@ -114,9 +169,54 @@ def get_pending_matches(
     return [dict(zip(_MATCH_DECISION_COLUMNS, row, strict=True)) for row in rows]
 
 
+def get_match_sides(
+    db: Database, match_ids: Sequence[str]
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Both transactions of each match, as the matcher saw them, in one query.
+
+    Keyed by ``(match_id, "a" | "b")``. Reads the matcher's own input, so a
+    duplicate that dedup later folds away still has a row here. A side whose
+    source row is gone has no entry, and neither does any side before the first
+    transform builds the source view.
+    """
+    if not match_ids or not relations_exist(db, INT_TRANSACTIONS_UNIONED):
+        return {}
+    result = db.execute(
+        f"""
+        WITH sides AS (
+            SELECT match_id, 'a' AS side, source_type_a AS source_type,
+                   source_transaction_id_a AS source_transaction_id, account_id
+            FROM {MATCH_DECISIONS.full_name}
+            UNION ALL
+            SELECT match_id, 'b', source_type_b, source_transaction_id_b,
+                   COALESCE(account_id_b, account_id)
+            FROM {MATCH_DECISIONS.full_name}
+        )
+        SELECT sides.match_id, sides.side, tx.account_id, accounts.account_name,
+               tx.transaction_date, tx.amount,
+               COALESCE(tx.currency_code, accounts.currency_code) AS currency_code,
+               tx.description
+        FROM sides
+        JOIN {INT_TRANSACTIONS_UNIONED.full_name} AS tx
+          ON tx.source_type = sides.source_type
+         AND tx.source_transaction_id = sides.source_transaction_id
+         AND tx.account_id = sides.account_id
+        LEFT JOIN {DIM_ACCOUNTS.full_name} AS accounts
+          ON accounts.account_id = tx.account_id
+        WHERE sides.match_id IN (SELECT UNNEST(?::VARCHAR[]))
+        """,  # noqa: S608  # TableRef constants; match ids are parameterized
+        [list(match_ids)],
+    )
+    columns = [column[0] for column in result.description][2:]
+    return {
+        (row[0], row[1]): dict(zip(columns, row[2:], strict=True))
+        for row in result.fetchall()
+    }
+
+
 def count_pending_matches(db: Database, *, match_type: str | None = None) -> int:
     """Match decisions awaiting user review; ``match_type`` narrows to one type."""
-    where = "WHERE match_status = 'pending' AND reversed_at IS NULL"
+    where = _pending_where(db)
     params: list[Any] = []
     if match_type is not None:
         if match_type not in VALID_MATCH_TYPES:
@@ -124,6 +224,14 @@ def count_pending_matches(db: Database, *, match_type: str | None = None) -> int
         where += " AND match_type = ?"
         params.append(match_type)
     return _count(db, where, params)
+
+
+def count_unavailable_pending_matches(db: Database) -> int:
+    """Pending decisions held out of the queue because a source row is gone."""
+    everything = _count(
+        db, "WHERE match_status = 'pending' AND reversed_at IS NULL", []
+    )
+    return everything - count_pending_matches(db)
 
 
 def count_matches_settled_since(
@@ -216,9 +324,9 @@ def get_active_dedup_edges(
 ) -> list[dict[str, str]]:
     """Return non-reversed dedup edges in the requested statuses.
 
-    Each row carries the four fields needed to build UnionFind components:
-    ``source_type_a``, ``source_transaction_id_a``, ``source_type_b``,
-    ``source_transaction_id_b``, and ``account_id``.
+    Each row carries its ``match_id`` and the fields needed to build UnionFind
+    components: ``source_type_a``, ``source_transaction_id_a``,
+    ``source_type_b``, ``source_transaction_id_b``, and ``account_id``.
 
     ``statuses`` is required and has no default because the two answers mean
     different things and picking the wrong one is not visible at the call site.
@@ -236,13 +344,13 @@ def get_active_dedup_edges(
         f"""
         SELECT source_type_a, source_transaction_id_a,
                source_type_b, source_transaction_id_b,
-               account_id
+               account_id, match_id
         FROM {MATCH_DECISIONS.full_name}
         WHERE match_type = 'dedup'
           AND match_status IN ({placeholders})
           AND reversed_at IS NULL
         ORDER BY account_id, source_type_a, source_transaction_id_a,
-                 source_type_b, source_transaction_id_b
+                 source_type_b, source_transaction_id_b, match_id
         """,  # noqa: S608  # placeholders only; every status is bound
         list(statuses),
     ).fetchall()
@@ -252,6 +360,7 @@ def get_active_dedup_edges(
         "source_type_b",
         "source_transaction_id_b",
         "account_id",
+        "match_id",
     )
     return [dict(zip(cols, row, strict=True)) for row in rows]
 
@@ -259,7 +368,11 @@ def get_active_dedup_edges(
 def get_rejected_pairs(
     db: Database, match_type: MatchType = "dedup"
 ) -> list[dict[str, Any]]:
-    """Return rejected pair keys to avoid re-proposing them."""
+    """Return rejected pair keys to avoid re-proposing them.
+
+    A ``system`` rejection retired a proposal that stopped being decidable;
+    nobody said the pair is not a match, so it does not block a new proposal.
+    """
     rows = db.execute(
         f"""
         SELECT source_type_a, source_transaction_id_a, source_origin_a,
@@ -267,6 +380,7 @@ def get_rejected_pairs(
                account_id, account_id_b
         FROM {MATCH_DECISIONS.full_name}
         WHERE match_status = 'rejected'
+          AND decided_by != 'system'
           AND match_type = ?
         """,  # noqa: S608  # TableRef constant; match_type is parameterized
         [match_type],

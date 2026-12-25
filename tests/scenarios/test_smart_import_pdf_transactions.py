@@ -193,7 +193,7 @@ def test_chase_checking_second_import_replays_recipe(tmp_path: Path) -> None:
             side_effect=_capturing_route,
         ):
             result_first = svc.import_file(pdf_first, refresh=False)
-            result_second = svc.import_file(pdf_second, refresh=False)
+            result_second = svc.import_file(pdf_second, refresh=False, force=True)
 
         assert len(result_first.accounts_created) == 1, (
             "First contact with this card should have minted one account"
@@ -383,7 +383,9 @@ def test_bridge_apply_round_trip_persists_and_replays(tmp_path: Path) -> None:
             "moneybin.extractors.pdf.routing.route_pdf_import",
             side_effect=_capturing,
         ):
-            replay_result = import_answering_gate(svc, pdf_replay, refresh=False)
+            replay_result = import_answering_gate(
+                svc, pdf_replay, refresh=False, force=True
+            )
 
         assert replay_result.import_id is not None
         assert len(captured) == 1

@@ -10,16 +10,18 @@ import json
 from collections.abc import Generator
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import MagicMock
 
 import pytest
 from pytest_mock import MockerFixture
 
+from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL
 from moneybin.investments.source_overlap import SourceEvidence
+from moneybin.metrics.registry import ACCOUNT_REFERENCES_TOTAL
 from moneybin.privacy.payloads.accounts import AccountListPayload
 from moneybin.protocol.envelope import build_envelope
 from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
@@ -29,6 +31,7 @@ from moneybin.services.account_service import (
     CLEAR,
     PLAID_CANONICAL_HOLDER_CATEGORIES,
     PLAID_CANONICAL_SUBTYPES,
+    AccountNotFoundError,
     AccountService,
     AccountSettings,
     is_canonical_holder_category,
@@ -36,11 +39,13 @@ from moneybin.services.account_service import (
     suggest_holder_category,
     suggest_subtype,
 )
+from moneybin.services.mutation_context import operation
 from moneybin.services.profile_settings_service import ProfileSettingsService
 from moneybin.tables import ACCOUNT_SETTINGS
 from tests.moneybin.db_helpers import (
     create_core_tables,
     create_core_tables_raw,
+    link_dim_accounts,
     name_account,
 )
 
@@ -60,7 +65,7 @@ def restate(mocker: MockerFixture) -> MagicMock:
 def live_restate(mocker: MockerFixture, restate: MagicMock) -> None:
     """Exercise the real post-commit failure path against a built warehouse seam."""
     mocker.stop(restate)
-    mocker.patch("moneybin.services.restate._has_prod_environment", return_value=True)
+    mocker.patch("moneybin.services.restate.has_prod_environment", return_value=True)
 
 
 def _assert_restated_settings(restate: MagicMock, db: Database) -> None:
@@ -126,7 +131,7 @@ def account_db(db: Database) -> Database:
     create_core_tables_raw(conn)
 
     # Insert test accounts — use named columns so DDL-added defaults apply to
-    # Phase-2 columns (display_name, archived, etc.) without breaking this fixture.
+    # Phase-2 columns (account_name, archived, etc.) without breaking this fixture.
     conn.execute("""
         INSERT INTO core.dim_accounts
             (account_id, routing_number, account_type, institution_name,
@@ -229,7 +234,7 @@ class TestPreV063SchemaToleranceOnReadOnlyOpen:
         db.execute("ALTER TABLE core.dim_accounts DROP COLUMN archived_at")
         db.execute(
             "INSERT INTO core.dim_accounts "
-            "(account_id, display_name, archived) "
+            "(account_id, account_name, archived) "
             "VALUES ('acct_pre_v063', 'Pre-V063 Account', FALSE)"
         )
         db_path = db.path
@@ -252,107 +257,6 @@ class TestPreV063SchemaToleranceOnReadOnlyOpen:
         assert detail.archived_at is None
 
 
-class TestPreV063SchemaToleranceOnAccountSettingsWrite:
-    """A write-mode open must tolerate account_settings predating archived_at.
-
-    Codex PR #596 P2 (thread ``PRRT_kwDOPjlNiM6h1iuP``, anchored
-    ``account_service.py:430``). Unlike the read-only ``dim_accounts`` case
-    above, ``Database.__init__``
-    calls ``init_schemas()`` (``CREATE TABLE IF NOT EXISTS``, a no-op on an
-    existing table) unconditionally in EVERY open, before the explicit
-    ``no_auto_upgrade`` gate decides whether pending migrations run at all --
-    so a profile opened with ``no_auto_upgrade=True`` never gets V063 applied,
-    not just transiently until the next migration run.
-    """
-
-    @pytest.fixture()
-    def pre_v063_rw_db(
-        self, test_db: Database, mock_secret_store: MagicMock
-    ) -> Generator[Database, None, None]:
-        """A real write-mode Database reopened over account_settings missing archived_at."""
-        test_db.execute("ALTER TABLE app.account_settings DROP COLUMN archived_at")
-        db_path = test_db.path
-        test_db.close()
-        rw_db = Database(
-            db_path,
-            secret_store=mock_secret_store,
-            no_auto_upgrade=True,
-            read_only=False,
-        )
-        yield rw_db
-        rw_db.close()
-
-    @pytest.mark.unit
-    def test_load_settings_succeeds(self, pre_v063_rw_db: Database) -> None:
-        repo = AccountSettingsRepo(pre_v063_rw_db)
-        repo.set(
-            account_id="acct_a",
-            official_name=None,
-            last_four=None,
-            account_subtype=None,
-            holder_category=None,
-            currency_code=None,
-            credit_limit=None,
-            archived=False,
-            archived_at=None,
-            include_in_net_worth=True,
-            default_cost_basis_method=None,
-            investment_source_type=None,
-            investment_source_type_changed_at=None,
-            archived_changed_at=None,
-            currency_code_changed_at=None,
-            default_cost_basis_method_changed_at=None,
-            actor="cli",
-        )
-        loaded = AccountService(pre_v063_rw_db)._load_settings("acct_a")
-        assert loaded is not None
-        assert loaded.archived_at is None
-
-    @pytest.mark.unit
-    def test_settings_update_succeeds(self, pre_v063_rw_db: Database) -> None:
-        """The full `accounts set` path -- Codex's exact reported entry point.
-
-        `_load_or_default` reaches `_load_settings` before the write, and the
-        write itself flows through `AccountSettingsRepo.set`.
-        """
-        svc = AccountService(pre_v063_rw_db)
-        settings, warnings = svc.settings_update(
-            "acct_a", actor="cli", display_name="Renamed"
-        )
-        assert settings.display_name == "Renamed"
-        assert warnings == []
-
-    @pytest.mark.unit
-    def test_settings_update_archive_reports_persisted_state(
-        self, pre_v063_rw_db: Database
-    ) -> None:
-        """archived_at in the response must match what was actually written.
-
-        claude[bot]'s review of PR #596 commit ``036ee53d`` (review body,
-        anchored ``account_service.py:858``, no inline thread -- GitHub
-        rejected that anchor as outside the diff's commentable range): on
-        this exact catalog shape, ``AccountSettingsRepo.set()`` has no
-        ``archived_at`` column to write into and silently drops it, but
-        ``settings_update`` built its returned ``AccountSettings`` from
-        ``dataclasses.replace(current, archived_at=date.today())`` computed
-        BEFORE the write ran -- so the response claimed a stamped date the
-        row never received, and a following read reported ``None``. The
-        prior test in this class (``test_settings_update_succeeds``) only
-        renamed ``display_name`` and never drove an ``archived=True``
-        transition, so nothing caught this.
-        """
-        svc = AccountService(pre_v063_rw_db)
-        settings, warnings = svc.settings_update("acct_a", actor="cli", archived=True)
-        assert warnings == []
-        assert settings.archived is True
-        # Never date.today() -- the write path had no column to persist it into.
-        assert settings.archived_at is None
-
-        reloaded = svc._load_settings("acct_a")
-        assert reloaded is not None
-        assert settings.archived_at == reloaded.archived_at
-
-
 class TestAccountSettingsModel:
     """Tests for AccountSettings dataclass construction and validation."""
 
@@ -360,7 +264,7 @@ class TestAccountSettingsModel:
     def test_full_construction(self) -> None:
         s = AccountSettings(
             account_id="acct_abc",
-            display_name="Checking",
+            account_name="Checking",
             official_name="PLATINUM CHECKING ACCOUNT",
             last_four="1234",
             account_subtype="checking",
@@ -370,14 +274,14 @@ class TestAccountSettingsModel:
             archived=False,
             include_in_net_worth=True,
         )
-        assert s.display_name == "Checking"
+        assert s.account_name == "Checking"
         assert s.credit_limit == Decimal("5000.00")
         assert s.account_subtype == "checking"
 
     @pytest.mark.unit
-    def test_display_name_too_long(self) -> None:
-        with pytest.raises(ValueError, match="display_name"):
-            AccountSettings(account_id="a", display_name="x" * 81)
+    def test_account_name_too_long(self) -> None:
+        with pytest.raises(ValueError, match="account_name"):
+            AccountSettings(account_id="a", account_name="x" * 81)
 
     @pytest.mark.unit
     def test_last_four_format(self) -> None:
@@ -419,12 +323,12 @@ class TestAccountSettingsModel:
         """
         s = AccountSettings(
             account_id="acct_abc",
-            display_name="  Joint Checking  ",
+            account_name="  Joint Checking  ",
             official_name="  PLATINUM CHECKING  ",
             account_subtype="  checking  ",
             holder_category="  personal  ",
         )
-        assert s.display_name == "Joint Checking"
+        assert s.account_name == "Joint Checking"
         assert s.official_name == "PLATINUM CHECKING"
         assert s.account_subtype == "checking"
         assert s.holder_category == "personal"
@@ -439,8 +343,8 @@ class TestAccountSettingsModel:
         """
         with pytest.raises(ValueError, match="account_subtype"):
             AccountSettings(account_id="a", account_subtype="   ")
-        with pytest.raises(ValueError, match="display_name"):
-            AccountSettings(account_id="a", display_name="   ")
+        with pytest.raises(ValueError, match="account_name"):
+            AccountSettings(account_id="a", account_name="   ")
 
 
 @pytest.fixture()
@@ -476,7 +380,7 @@ class TestAccountSettingsLoad:
     def test_settings_update_then_load(self, test_db: Database) -> None:
         svc = AccountService(test_db)
         svc.settings_update(
-            "acct_a", actor="cli", display_name="Checking", last_four="1234"
+            "acct_a", actor="cli", account_name="Checking", last_four="1234"
         )
         loaded = svc._load_settings("acct_a")
         assert loaded is not None
@@ -506,9 +410,9 @@ class TestAccountSettingsLoad:
         """The break is not read-only; `_load_or_default` gates every mutator."""
         _seed_blank_settings_row(test_db)
         updated, _ = AccountService(test_db).settings_update(
-            "acct_a", actor="cli", display_name="Everyday Spending"
+            "acct_a", actor="cli", account_name="Everyday Spending"
         )
-        assert updated.display_name == "Everyday Spending"
+        assert updated.account_name == "Everyday Spending"
 
 
 def _seed_blank_settings_row(db: Database) -> None:
@@ -557,7 +461,7 @@ class TestAccountServiceMutators:
     def test_rename_inserts(self, test_db: Database) -> None:
         svc = AccountService(test_db)
         result = svc.rename("acct_a", "Checking")
-        assert result.display_name == "Checking"
+        assert result.account_name == "Checking"
 
     @pytest.mark.unit
     def test_a_name_cannot_be_cleared(self, test_db: Database) -> None:
@@ -577,7 +481,7 @@ class TestAccountServiceMutators:
         name_account(test_db, "acct_a", "Checking")
         AccountNameReviewsRepo(test_db).open("acct_a", actor="system")
         AccountService(test_db).settings_update(
-            "acct_a", actor="cli", display_name=typed
+            "acct_a", actor="cli", account_name=typed
         )
         assert AccountNameReviewsRepo(test_db).status("acct_a") == status
         assert AccountNamesRepo(test_db).current_name("acct_a") == typed
@@ -630,7 +534,7 @@ class TestAccountServiceMutators:
         assert archived.archived_changed_at is not None
 
         repeated = svc.archive("acct_a")
-        renamed, _ = svc.settings_update("acct_a", actor="cli", display_name="Main")
+        renamed, _ = svc.settings_update("acct_a", actor="cli", account_name="Main")
         assert repeated.archived_changed_at == archived.archived_changed_at
         assert renamed.archived_changed_at == archived.archived_changed_at
 
@@ -783,7 +687,7 @@ class TestAccountServiceMutators:
     @pytest.mark.parametrize(
         "change",
         [
-            {"display_name": "Everyday"},
+            {"account_name": "Everyday"},
             {"official_name": "Everyday Checking"},
             {"last_four": "1234"},
             {"holder_category": "personal"},
@@ -854,18 +758,6 @@ class TestAccountServiceMutators:
 
 class TestInvestmentSourceChoice:
     """``investment_source_type`` on ``settings_update`` (investment-source-choice.md)."""
-
-    @pytest.fixture()
-    def pre_v069_rw_db(self, test_db: Database) -> Database:
-        """Project the already-open UTC fixture onto the pre-V069 catalog."""
-        test_db.execute(
-            "ALTER TABLE app.account_settings "
-            "DROP COLUMN investment_source_type_changed_at"
-        )
-        test_db.execute(
-            "ALTER TABLE app.account_settings DROP COLUMN investment_source_type"
-        )
-        return test_db
 
     def test_set_saves_and_stamps_change_time(
         self, test_db: Database, restate: MagicMock
@@ -944,21 +836,6 @@ class TestInvestmentSourceChoice:
         assert svc._load_settings("acct_a") is None
         restate.assert_not_called()
 
-    def test_source_choice_on_unmigrated_catalog_is_refused(
-        self, pre_v069_rw_db: Database, restate: MagicMock
-    ) -> None:
-        svc = AccountService(pre_v069_rw_db)
-        with pytest.raises(UserError) as caught:
-            svc.settings_update("acct_a", actor="cli", investment_source_type="manual")
-
-        assert caught.value.code == "infra_database_upgrade_required"
-        assert svc._load_settings("acct_a") is None
-        # Every other settings write keeps working on the same catalog.
-        renamed, _ = svc.settings_update("acct_a", actor="cli", display_name="Renamed")
-        assert renamed.display_name == "Renamed"
-        assert renamed.investment_source_type is None
-        restate.assert_not_called()
-
     @pytest.mark.parametrize("account_type", [None, "investment"])
     def test_source_and_currency_change_restate_account_settings_once(
         self, test_db: Database, restate: MagicMock, account_type: str | None
@@ -983,31 +860,22 @@ class TestInvestmentSourceChoice:
 
         assert svc.investment_source_type("acct_a") == "plaid"
 
-    def test_reader_is_none_on_unmigrated_catalog(
-        self, pre_v069_rw_db: Database
-    ) -> None:
-        AccountService(pre_v069_rw_db).settings_update(
-            "acct_a", actor="cli", display_name="Renamed"
-        )
-
-        assert AccountService(pre_v069_rw_db).investment_source_type("acct_a") is None
-
 
 class TestSettingsUpdateExtended:
     """Tests for the Group 13 settings_update extension.
 
-    settings_update absorbs display_name, include_in_net_worth, and archived
+    settings_update absorbs account_name, include_in_net_worth, and archived
     so the prior single-field mutators (rename, set_include_in_net_worth,
     archive, unarchive) become thin delegates over one write path.
     """
 
     @pytest.mark.unit
-    def test_set_display_name(self, test_db: Database) -> None:
+    def test_set_account_name(self, test_db: Database) -> None:
         svc = AccountService(test_db)
         result, _ = svc.settings_update(
-            "acct_a", actor="cli", display_name="My Renamed Account"
+            "acct_a", actor="cli", account_name="My Renamed Account"
         )
-        assert result.display_name == "My Renamed Account"
+        assert result.account_name == "My Renamed Account"
 
     @pytest.mark.unit
     def test_set_include_in_net_worth_false(self, test_db: Database) -> None:
@@ -1063,10 +931,10 @@ class TestSettingsUpdateExtended:
         result, _ = svc.settings_update(
             "acct_a",
             actor="cli",
-            display_name="Multi Field",
+            account_name="Multi Field",
             include_in_net_worth=False,
         )
-        assert result.display_name == "Multi Field"
+        assert result.account_name == "Multi Field"
         assert result.include_in_net_worth is False
 
     @pytest.mark.unit
@@ -1096,20 +964,20 @@ class TestSettingsUpdateExtended:
             svc.settings_update("ACCTO1_typo", actor="cli")
 
     @pytest.mark.unit
-    def test_the_unnamed_label_is_refused_as_a_display_name(
+    def test_the_unnamed_label_is_refused_as_a_account_name(
         self, test_db: Database
     ) -> None:
         """The label core uses to mean "no name" may not be set as one.
 
         `is_a_name` treats this exact string as the absence of a name, so an
-        account wearing it drops out of fuzzy resolution, `resolve_strict` and
+        account wearing it drops out of fuzzy resolution, `resolve_account` and
         merge-name matching. Accepting it here would let a user name an account
         something MoneyBin then refuses to look up, with nothing said.
         """
         svc = AccountService(test_db)
         with pytest.raises(UserError, match="reserved"):
             svc.settings_update(
-                "acct_a", actor="cli", display_name=UNNAMED_ACCOUNT_LABEL
+                "acct_a", actor="cli", account_name=UNNAMED_ACCOUNT_LABEL
             )
         # Refused before the DB write, like the cost-basis vocabulary above.
         assert svc._load_settings("acct_a") is None
@@ -1120,16 +988,13 @@ class TestSettingsUpdateExtended:
     ) -> None:
         """A case variant resolves other accounts' labels to this one.
 
-        `resolve_strict` compares `LOWER(display_name) = LOWER(?)`, so with a
-        generated-sentinel account present, asking for the exact label that
-        account displays matches both rows; the sentinel row is then filtered
-        as nameless and the *user's* account is returned as a unique hit. The
-        reservation is case-insensitive because the collision it prevents is.
+        A handle folds case, so with an unnamed account present, asking for the
+        label it displays would pick the user's account instead.
         """
         svc = AccountService(test_db)
         with pytest.raises(UserError, match="reserved"):
             svc.settings_update(
-                "acct_a", actor="cli", display_name=UNNAMED_ACCOUNT_LABEL.lower()
+                "acct_a", actor="cli", account_name=UNNAMED_ACCOUNT_LABEL.lower()
             )
 
     @pytest.mark.unit
@@ -1153,7 +1018,7 @@ class TestSettingsUpdateExtended:
         """
         svc = AccountService(test_db)
         with pytest.raises(UserError, match="reserved"):
-            svc.settings_update("acct_a", actor="cli", display_name=variant)
+            svc.settings_update("acct_a", actor="cli", account_name=variant)
 
 
 # ---------------------------------------------------------------------------
@@ -1167,7 +1032,7 @@ def _insert_dim_account(
     account_type: str = "CHECKING",
     institution_name: str | None = "Test Bank",
     source_type: str = "ofx",
-    display_name: str | None = None,
+    account_name: str | None = None,
     last_four: str | None = None,
     account_subtype: str | None = None,
     holder_category: str | None = None,
@@ -1193,7 +1058,7 @@ def _insert_dim_account(
             account_id, routing_number, account_type, institution_name,
             institution_fid, source_type, source_file, extracted_at,
             loaded_at, updated_at,
-            display_name, official_name, last_four, account_subtype,
+            account_name, official_name, last_four, account_subtype,
             holder_category, currency_code, credit_limit,
             archived, archived_at, include_in_net_worth
         ) VALUES (?, ?, ?, ?, NULL, ?, 'test.qfx', '2025-01-01',
@@ -1206,7 +1071,7 @@ def _insert_dim_account(
             account_type,
             institution_name,
             source_type,
-            display_name,
+            account_name,
             official_name,
             last_four,
             account_subtype,
@@ -1235,7 +1100,7 @@ class TestAccountServiceListExtended:
         _insert_dim_account(
             extended_db,
             "acct_ext1",
-            display_name="My Checking",
+            account_name="My Checking",
             account_subtype="checking",
             holder_category="personal",
             last_four="9999",
@@ -1246,7 +1111,7 @@ class TestAccountServiceListExtended:
         assert len(result.rows) == 1
         acct = result.rows[0]
         assert acct.account_id == "acct_ext1"
-        assert acct.display_name == "My Checking"
+        assert acct.account_name == "My Checking"
         assert acct.account_subtype == "checking"
         assert acct.holder_category == "personal"
         assert acct.archived is False
@@ -1346,7 +1211,7 @@ class TestAccountServiceGetAccount:
         _insert_dim_account(
             extended_db,
             "acct_get1",
-            display_name="Premium Checking",
+            account_name="Premium Checking",
             last_four="4321",
             account_subtype="checking",
             institution_name="First National",
@@ -1355,7 +1220,7 @@ class TestAccountServiceGetAccount:
         result = svc.get_account("acct_get1")
         assert result is not None
         assert result.account_id == "acct_get1"
-        assert result.display_name == "Premium Checking"
+        assert result.account_name == "Premium Checking"
         assert result.last_four == "4321"
         assert result.account_subtype == "checking"
         assert result.institution_name == "First National"
@@ -1461,14 +1326,14 @@ class TestAccountResolution:
 
         r = AccountResolution(
             account_id="abc123",
-            display_name="Chase Checking",
+            account_name="Chase Checking",
             account_subtype="checking",
             institution_name="Chase",
             confidence=0.876,
         )
         assert r.to_dict() == {
             "account_id": "abc123",
-            "display_name": "Chase Checking",
+            "account_name": "Chase Checking",
             "account_subtype": "checking",
             "institution_name": "Chase",
             "confidence": 0.876,
@@ -1481,7 +1346,7 @@ class TestAccountResolution:
 
         r = AccountResolution(
             account_id="x",
-            display_name="X",
+            account_name="X",
             account_subtype=None,
             institution_name=None,
             confidence=0.123456789,
@@ -1495,7 +1360,7 @@ class TestAccountResolution:
 
         r = AccountResolution(
             account_id="x",
-            display_name="X",
+            account_name="X",
             account_subtype=None,
             institution_name=None,
             confidence=1.0,
@@ -1509,21 +1374,21 @@ class TestAccountServiceResolve:
     """Tests for AccountService.resolve()."""
 
     @pytest.mark.unit
-    def test_exact_display_name_match_returns_top_confidence(
+    def test_exact_account_name_match_returns_top_confidence(
         self, extended_db: Database
     ) -> None:
-        """Exact display_name match returns top-confidence candidate."""
+        """Exact account_name match returns top-confidence candidate."""
         _insert_dim_account(
             extended_db,
             "a1",
-            display_name="Chase Checking",
+            account_name="Chase Checking",
             account_subtype="checking",
             institution_name="Chase",
         )
         _insert_dim_account(
             extended_db,
             "a2",
-            display_name="Schwab Brokerage",
+            account_name="Schwab Brokerage",
             account_subtype="brokerage",
             institution_name="Schwab",
         )
@@ -1538,7 +1403,7 @@ class TestAccountServiceResolve:
         _insert_dim_account(
             extended_db,
             "a1",
-            display_name="Chase Checking",
+            account_name="Chase Checking",
             account_subtype="checking",
             institution_name="Chase",
         )
@@ -1556,10 +1421,10 @@ class TestAccountServiceResolve:
     @pytest.mark.unit
     def test_limit_caps_results(self, extended_db: Database) -> None:
         """Limit caps the number of results."""
-        _insert_dim_account(extended_db, "a1", display_name="Account One")
-        _insert_dim_account(extended_db, "a2", display_name="Account Two")
-        _insert_dim_account(extended_db, "a3", display_name="Account Three")
-        _insert_dim_account(extended_db, "a4", display_name="Account Four")
+        _insert_dim_account(extended_db, "a1", account_name="Account One")
+        _insert_dim_account(extended_db, "a2", account_name="Account Two")
+        _insert_dim_account(extended_db, "a3", account_name="Account Three")
+        _insert_dim_account(extended_db, "a4", account_name="Account Four")
         payload = AccountService(extended_db).resolve("account", limit=2)
         assert len(payload.matches) == 2
 
@@ -1569,7 +1434,7 @@ class TestAccountServiceResolve:
     ) -> None:
         """Equal-confidence matches are complete and ordered by stable ID."""
         for account_id in ("tie_c", "tie_a", "tie_b"):
-            _insert_dim_account(extended_db, account_id, display_name="zzzz")
+            _insert_dim_account(extended_db, account_id, account_name="zzzz")
 
         payload = AccountService(extended_db).resolve("zzzz", limit=None)
 
@@ -1586,19 +1451,19 @@ class TestAccountServiceResolve:
         Never the Python slice semantics ('all but the last N') that callers
         would not expect from a max-candidates parameter.
         """
-        _insert_dim_account(extended_db, "a1", display_name="Account One")
-        _insert_dim_account(extended_db, "a2", display_name="Account Two")
-        _insert_dim_account(extended_db, "a3", display_name="Account Three")
+        _insert_dim_account(extended_db, "a1", account_name="Account One")
+        _insert_dim_account(extended_db, "a2", account_name="Account Two")
+        _insert_dim_account(extended_db, "a3", account_name="Account Three")
         assert AccountService(extended_db).resolve("account", limit=-1).matches == []
         assert AccountService(extended_db).resolve("account", limit=0).matches == []
 
     @pytest.mark.unit
     def test_matches_against_subtype(self, extended_db: Database) -> None:
-        """Match against account_subtype, not just display_name."""
+        """Match against account_subtype, not just account_name."""
         _insert_dim_account(
             extended_db,
             "a1",
-            display_name="Account 1234",
+            account_name="Account 1234",
             account_subtype="checking",
             institution_name="Chase",
         )
@@ -1612,7 +1477,7 @@ class TestAccountServiceResolve:
         _insert_dim_account(
             extended_db,
             "a1",
-            display_name="XYZ Account",
+            account_name="XYZ Account",
             account_subtype="checking",
             institution_name="Schwab Bank",
         )
@@ -1626,14 +1491,14 @@ class TestAccountServiceResolve:
         _insert_dim_account(
             extended_db,
             "a1",
-            display_name="Chase Checking",
+            account_name="Chase Checking",
             account_subtype="checking",
             institution_name="Chase",
         )
         _insert_dim_account(
             extended_db,
             "a2",
-            display_name="Bank of America",
+            account_name="Bank of America",
             account_subtype="checking",
             institution_name="BofA",
         )
@@ -1646,7 +1511,7 @@ class TestAccountServiceResolve:
     @pytest.mark.unit
     def test_empty_query_returns_empty_payload(self, extended_db: Database) -> None:
         """Whitespace-only or empty query short-circuits to empty payload."""
-        _insert_dim_account(extended_db, "a1", display_name="Anything")
+        _insert_dim_account(extended_db, "a1", account_name="Anything")
         assert AccountService(extended_db).resolve("").matches == []
         assert AccountService(extended_db).resolve("   ").matches == []
 
@@ -1666,7 +1531,7 @@ class TestAccountServiceResolve:
             _insert_dim_account(
                 extended_db,
                 account_id,
-                display_name=UNNAMED_ACCOUNT_LABEL,
+                account_name=UNNAMED_ACCOUNT_LABEL,
                 institution_name=None,
                 account_subtype=None,
             )
@@ -1687,14 +1552,14 @@ class TestAccountServiceResolve:
         _insert_dim_account(
             extended_db,
             "nameless",
-            display_name=UNNAMED_ACCOUNT_LABEL,
+            account_name=UNNAMED_ACCOUNT_LABEL,
             institution_name=None,
             account_subtype=None,
         )
         _insert_dim_account(
             extended_db,
             "named",
-            display_name="Chase Checking",
+            account_name="Chase Checking",
             account_subtype="checking",
             institution_name="Chase",
         )
@@ -1705,184 +1570,292 @@ class TestAccountServiceResolve:
         assert payload.matches[0].confidence == 1.0
 
 
-class TestAccountServiceResolveStrict:
-    """Tests for AccountService.resolve_strict() — strict id-or-name lookup."""
+def _link(db: Database, account_id: str, kind: str, value: str) -> None:
+    db.execute(
+        "INSERT INTO app.account_links (link_id, account_id, ref_kind, ref_value, "
+        "source_type, source_origin, status, decided_by, decided_at) "
+        "VALUES (?, ?, ?, ?, 'csv', 'example', 'accepted', 'auto', now())",
+        [f"{account_id}-{kind}", account_id, kind, value],
+    )
+
+
+class TestResolveByNumber:
+    """An account number finds its account without coming back."""
+
+    @pytest.fixture()
+    def numbered_db(self, extended_db: Database) -> Database:
+        # Three accounts share a last four: two with complete numbers on file
+        # and one that MoneyBin only knows by its last four.
+        for account_id, name in (
+            ("native", "Everyday"),
+            ("scoped", "Vacation"),
+            ("tail_only", "Card"),
+        ):
+            _insert_dim_account(extended_db, account_id, account_name=name)
+            extended_db.execute(
+                "UPDATE core.dim_accounts SET last_four = '5678' WHERE account_id = ?",
+                [account_id],
+            )
+        _link(extended_db, "native", "source_native", "000012345678")
+        _link(extended_db, "scoped", "full_number", "021000021:999945678")
+        _link(extended_db, "tail_only", "source_native", "card-slug")
+        return extended_db
+
+    @staticmethod
+    def _found(db: Database, query: str) -> list[tuple[str, str, float]]:
+        matches = AccountService(db).resolve(query).matches
+        return [(m.account_id, m.matched_on, m.confidence) for m in matches]
 
     @pytest.mark.unit
-    def test_returns_account_id_for_exact_id_match(self, extended_db: Database) -> None:
-        """Exact account_id pass-through returns the same id."""
-        from moneybin.services.account_service import AccountService
-
-        _insert_dim_account(extended_db, "acct_abc123", display_name="Chase Checking")
-        assert (
-            AccountService(extended_db).resolve_strict("acct_abc123") == "acct_abc123"
-        )
-
-    @pytest.mark.unit
-    def test_resolves_display_name_case_insensitive(
-        self, extended_db: Database
+    @pytest.mark.parametrize(
+        "query", ["000012345678", "12345678", "0000-1234-5678", " 1234 5678 "]
+    )
+    def test_a_complete_number_finds_only_its_account(
+        self, numbered_db: Database, query: str
     ) -> None:
-        """Exact case-insensitive match on display_name returns its account_id."""
-        from moneybin.services.account_service import AccountService
-
-        _insert_dim_account(extended_db, "acct_abc123", display_name="Chase Checking")
-        svc = AccountService(extended_db)
-        assert svc.resolve_strict("Chase Checking") == "acct_abc123"
-        assert svc.resolve_strict("chase checking") == "acct_abc123"
-        assert svc.resolve_strict("CHASE CHECKING") == "acct_abc123"
+        assert self._found(numbered_db, query) == [("native", "account_number", 1.0)]
 
     @pytest.mark.unit
-    def test_raises_not_found_with_candidates(self, extended_db: Database) -> None:
-        """Unknown reference raises AccountNotFoundError listing candidates."""
-        from moneybin.services.account_service import (
-            AccountNotFoundError,
-            AccountService,
-        )
+    def test_a_scoped_number_is_found_without_its_scope(
+        self, numbered_db: Database
+    ) -> None:
+        assert self._found(numbered_db, "999945678") == [
+            ("scoped", "account_number", 1.0)
+        ]
 
-        _insert_dim_account(extended_db, "acct_a1", display_name="Chase Checking")
-        _insert_dim_account(extended_db, "acct_a2", display_name="Schwab Brokerage")
+    @pytest.mark.unit
+    def test_an_unknown_number_offers_only_accounts_known_by_last_four(
+        self, numbered_db: Database
+    ) -> None:
+        assert self._found(numbered_db, "777705678") == [
+            ("tail_only", "last_four", 0.5)
+        ]
+        assert self._found(numbered_db, "777700000") == []
+
+    @pytest.mark.unit
+    def test_a_last_four_that_starts_with_zero_is_still_offered(
+        self, numbered_db: Database
+    ) -> None:
+        numbered_db.execute(
+            "UPDATE core.dim_accounts SET last_four = '0123' "
+            "WHERE account_id = 'tail_only'"
+        )
+        assert self._found(numbered_db, "00000123") == [("tail_only", "last_four", 0.5)]
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("ref_kind", "held", "offered"),
+        [
+            ("source_native", "00000123", False),
+            ("full_number", "bank:GB00TEST0123", False),
+            ("full_number", "bank:XXXX0123", True),
+            ("source_native", "opaque-id-0123", True),
+        ],
+    )
+    def test_a_different_complete_number_rules_an_account_out(
+        self, numbered_db: Database, ref_kind: str, held: str, offered: bool
+    ) -> None:
+        numbered_db.execute(
+            "UPDATE core.dim_accounts SET last_four = '0123' "
+            "WHERE account_id = 'native'"
+        )
+        numbered_db.execute(
+            "UPDATE app.account_links SET ref_kind = ?, ref_value = ? "
+            "WHERE account_id = 'native'",
+            [ref_kind, held],
+        )
+        expected = [("native", "last_four", 0.5)] if offered else []
+        assert self._found(numbered_db, "99990123") == expected
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("query", ["5678", "****5678", "x5678", "…5678"])
+    def test_a_last_four_returns_every_account_that_has_it(
+        self, numbered_db: Database, query: str
+    ) -> None:
+        assert self._found(numbered_db, query) == [
+            ("native", "last_four", 0.5),
+            ("scoped", "last_four", 0.5),
+            ("tail_only", "last_four", 0.5),
+        ]
+
+    @pytest.mark.unit
+    def test_a_spreadsheet_number_column_is_searched(
+        self, numbered_db: Database
+    ) -> None:
+        numbered_db.execute(
+            "INSERT INTO raw.tabular_accounts (account_id, account_name, "
+            "account_number, source_file, source_type, source_origin, import_id) "
+            "VALUES ('card-slug', 'Card', '4444-3333-5678', 'a.csv', 'csv', "
+            "'example', 'imp1')"
+        )
+        assert self._found(numbered_db, "444433335678") == [
+            ("tail_only", "account_number", 1.0)
+        ]
+
+    @pytest.mark.unit
+    def test_a_name_that_holds_digits_still_matches_as_a_name(
+        self, numbered_db: Database
+    ) -> None:
+        found = self._found(numbered_db, "Vacation 2026")
+        assert found[0][:2] == ("scoped", "name")
+
+    @pytest.mark.unit
+    def test_the_number_is_neither_returned_nor_logged(
+        self, numbered_db: Database, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level("DEBUG"):
+            payload = AccountService(numbered_db).resolve("000012345678")
+        assert "12345678" not in str(payload)
+        assert "12345678" not in caplog.text
+
+
+class TestResolveAccount:
+    """One rule for picking an account: exact id, then any name it has had."""
+
+    @pytest.fixture()
+    def named_db(self, extended_db: Database) -> Database:
+        for account_id, name in (("acct_a", "Joint Checking"), ("acct_b", "Savings")):
+            _insert_dim_account(extended_db, account_id, account_name=name)
+            name_account(extended_db, account_id, name)
+        link_dim_accounts(extended_db)
+        return extended_db
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        "reference",
+        [
+            "acct_a",
+            "Joint Checking",
+            "joint checking",
+            "joint-checking",
+            " JOINT  Checking ",
+        ],
+    )
+    def test_id_name_and_handle_pick_the_same_account(
+        self, named_db: Database, reference: str
+    ) -> None:
+        assert AccountService(named_db).resolve_account(reference) == "acct_a"
+
+    @pytest.mark.unit
+    def test_a_former_name_still_picks_the_account(self, named_db: Database) -> None:
+        AccountNamesRepo(named_db).rename("acct_a", "Household", actor="test")
+        svc = AccountService(named_db)
+        assert svc.resolve_account("Joint Checking") == "acct_a"
+        assert svc.resolve_account("household") == "acct_a"
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("reference", ["Test Bank", "CHECKING", "1234", "", "  "])
+    def test_institution_type_and_last_four_are_not_selectors(
+        self, named_db: Database, reference: str
+    ) -> None:
+        named_db.execute("UPDATE core.dim_accounts SET last_four = '1234'")
+        with pytest.raises(AccountNotFoundError):
+            AccountService(named_db).resolve_account(reference)
+
+    @pytest.mark.unit
+    def test_a_miss_lists_current_handles(self, named_db: Database) -> None:
+        AccountNamesRepo(named_db).rename("acct_a", "Household", actor="test")
         with pytest.raises(AccountNotFoundError) as excinfo:
-            AccountService(extended_db).resolve_strict("Nonexistent Account")
-        assert excinfo.value.query == "Nonexistent Account"
-        candidate_names = {name for _, name in excinfo.value.candidates}
-        assert candidate_names == {"Chase Checking", "Schwab Brokerage"}
+            AccountService(named_db).resolve_account("nope")
+        assert excinfo.value.handles == ["household", "savings"]
+        assert "household, savings" in excinfo.value.message
+        assert "joint-checking" not in excinfo.value.message
+        assert "acct_a" not in excinfo.value.message
 
     @pytest.mark.unit
-    def test_raises_ambiguous_on_display_name_collision(
+    def test_a_long_list_of_handles_is_capped(self) -> None:
+        error = AccountNotFoundError("nope", [f"account-{n}" for n in range(26)])
+        assert len(error.handles) == 25
+        assert "and others" in error.message
+
+    @pytest.mark.unit
+    def test_an_archived_account_resolves(self, named_db: Database) -> None:
+        svc = AccountService(named_db)
+        svc.archive("acct_a")
+        assert svc.resolve_account("joint-checking") == "acct_a"
+        assert svc.resolve_account("acct_a") == "acct_a"
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("reference", ["acct_a", "joint-checking"])
+    def test_an_operation_that_needs_an_open_account_says_it_is_archived(
+        self, named_db: Database, reference: str
+    ) -> None:
+        AccountService(named_db).archive("acct_a")
+        with pytest.raises(UserError, match="archived") as excinfo:
+            AccountService(named_db).resolve_account(reference, allow_archived=False)
+        assert excinfo.value.code == error_codes.ACCOUNT_ARCHIVED
+
+    @pytest.mark.unit
+    def test_the_unnamed_label_picks_nothing_but_the_id_does(
         self, extended_db: Database
     ) -> None:
-        """Two accounts with the same display_name raise AmbiguousAccountError.
-
-        The COALESCE defaults in dim_accounts (institution + type + last-4)
-        can collide across sources; the resolver must surface that instead
-        of silently doubling.
-        """
-        from moneybin.services.account_service import (
-            AccountService,
-            AmbiguousAccountError,
-        )
-
-        _insert_dim_account(extended_db, "acct_a1", display_name="Joint Account")
-        _insert_dim_account(extended_db, "acct_a2", display_name="Joint Account")
-        with pytest.raises(AmbiguousAccountError) as excinfo:
-            AccountService(extended_db).resolve_strict("Joint Account")
-        assert excinfo.value.query == "Joint Account"
-        assert set(excinfo.value.account_ids) == {"acct_a1", "acct_a2"}
-
-    @pytest.mark.unit
-    def test_id_match_wins_over_name_match(self, extended_db: Database) -> None:
-        """Id-exact match wins over display_name match when they collide.
-
-        Guarantees the resolution order: account_id check runs first, so a
-        valid id never falls through to the case-insensitive name lookup.
-        """
-        from moneybin.services.account_service import AccountService
-
-        # Pathological setup: account A's id is "checking"; account B's
-        # display_name is also "checking". The id match must win.
-        _insert_dim_account(extended_db, "checking", display_name="Primary")
-        _insert_dim_account(extended_db, "acct_b2", display_name="checking")
-        assert AccountService(extended_db).resolve_strict("checking") == "checking"
-
-    @pytest.mark.unit
-    def test_skips_archived_account_on_display_name_collision(
-        self, extended_db: Database
-    ) -> None:
-        """Display-name shared by an archived and an active account resolves to active.
-
-        Mirrors the ``NOT a.archived`` filter on the reports views — an
-        archived old account reusing a name shouldn't trigger
-        AmbiguousAccountError.
-        """
-        from moneybin.services.account_service import AccountService
-
-        _insert_dim_account(
-            extended_db, "acct_old", display_name="Chase Checking", archived=True
-        )
-        _insert_dim_account(
-            extended_db, "acct_new", display_name="Chase Checking", archived=False
-        )
-        assert (
-            AccountService(extended_db).resolve_strict("Chase Checking") == "acct_new"
-        )
-
-    @pytest.mark.unit
-    def test_archived_account_id_not_resolvable(self, extended_db: Database) -> None:
-        """Explicit archived account_id raises AccountNotFoundError.
-
-        The resolver mirrors report-view semantics; callers that need
-        archived-account access should reach for a non-strict lookup.
-        """
-        from moneybin.services.account_service import (
-            AccountNotFoundError,
-            AccountService,
-        )
-
-        _insert_dim_account(
-            extended_db, "acct_old", display_name="Old Account", archived=True
-        )
-        _insert_dim_account(
-            extended_db, "acct_active", display_name="Active", archived=False
-        )
+        _insert_dim_account(extended_db, "nameless", account_name=UNNAMED_ACCOUNT_LABEL)
+        link_dim_accounts(extended_db)
+        svc = AccountService(extended_db)
         with pytest.raises(AccountNotFoundError):
-            AccountService(extended_db).resolve_strict("acct_old")
+            svc.resolve_account(UNNAMED_ACCOUNT_LABEL)
+        assert svc.resolve_account("nameless") == "nameless"
 
     @pytest.mark.unit
-    def test_the_unnamed_sentinel_is_not_a_strict_reference(
-        self, extended_db: Database
+    def test_an_account_not_yet_in_core_resolves(self, db: Database) -> None:
+        """An import can name an account that no refresh has built yet."""
+        name_account(db, "acct_new", "Fresh Account")
+        assert AccountService(db).resolve_account("fresh-account") == "acct_new"
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("surface", ["cli", "mcp"])
+    def test_each_outcome_is_counted_by_surface(
+        self, named_db: Database, surface: Literal["cli", "mcp"]
     ) -> None:
-        """A lone unnameable account must not answer to the label it displays.
+        AccountNamesRepo(named_db).rename("acct_a", "Household", actor="test")
+        svc = AccountService(named_db)
 
-        The ambiguity guard only fires from two sentinel rows up; one is the
-        ordinary case, and there the label reads as a unique exact match. This
-        resolver feeds investment mutations, transaction categorization and
-        sheet bindings, so a silent hit writes to an account nobody picked.
-        """
-        from moneybin.services.account_service import AccountNotFoundError
+        def count(outcome: str) -> float:
+            return ACCOUNT_REFERENCES_TOTAL.labels(
+                outcome=outcome, surface=surface
+            )._value.get()  # pyright: ignore[reportPrivateUsage]  # prometheus test seam
 
-        _insert_dim_account(
-            extended_db,
-            "nameless",
-            display_name=UNNAMED_ACCOUNT_LABEL,
-            institution_name=None,
-        )
-        with pytest.raises(AccountNotFoundError):
-            AccountService(extended_db).resolve_strict(UNNAMED_ACCOUNT_LABEL)
+        before = {o: count(o) for o in ("id", "current_name", "former_name", "missing")}
+        with operation(surface=surface):
+            for reference in ("acct_a", "Household", "joint-checking"):
+                svc.resolve_account(reference)
+            with pytest.raises(AccountNotFoundError):
+                svc.resolve_account("nope")
+        assert {o: count(o) - before[o] for o in before} == dict.fromkeys(before, 1)
 
     @pytest.mark.unit
-    def test_an_unnameable_account_still_resolves_by_its_id(
-        self, extended_db: Database
+    @pytest.mark.parametrize("name", ["acct_a", "joint checking", "Household"])
+    def test_a_new_account_cannot_reuse_an_id_or_any_name(
+        self, named_db: Database, name: str
     ) -> None:
-        """Refusing the label must not stop the account being addressable.
-
-        The id is the caller's remaining handle on an account core could not
-        name; taking that away would make the row unusable rather than safe.
-        """
-        _insert_dim_account(
-            extended_db,
-            "nameless",
-            display_name=UNNAMED_ACCOUNT_LABEL,
-            institution_name=None,
-        )
-        assert AccountService(extended_db).resolve_strict("nameless") == "nameless"
+        AccountNamesRepo(named_db).rename("acct_a", "Household", actor="test")
+        with pytest.raises(UserError, match="already an account"):
+            AccountService(named_db).check_new_account_name(name)
 
     @pytest.mark.unit
-    def test_a_candidate_with_no_name_is_listed_as_the_placeholder(self) -> None:
-        """A nameless candidate must never be listed by its id instead.
+    def test_a_new_account_cannot_take_a_name_given_to_a_sibling(
+        self, named_db: Database
+    ) -> None:
+        """Same handle is the same name, however it is spelled."""
+        with pytest.raises(UserError, match="in this file"):
+            AccountService(named_db).check_new_account_name(
+                "travel-card", siblings=["Travel Card"]
+            )
 
-        The candidate builders behind the `accounts`, `transactions` and
-        `investments` tools hand this error a name per row, and an account
-        nothing can name hands it an empty one. `handle_cli_errors` logs this
-        message to the durable `cli_YYYY-MM-DD.log` on the strength of it being
-        a fixed MoneyBin string -- and an account with no resolver link carries
-        its source-native key as its id, on OFX a real `<ACCTID>`.
-        """
-        from moneybin.services.account_service import AccountNotFoundError
+    @pytest.mark.unit
+    def test_an_unused_name_is_returned_trimmed(self, named_db: Database) -> None:
+        name = AccountService(named_db).check_new_account_name("  Travel Card ")
+        assert name == "Travel Card"
 
-        error = AccountNotFoundError("typo", [("acct_secret", "")])
-
-        assert "acct_secret" not in error.message
-        assert UNNAMED_ACCOUNT_LABEL in error.message
+    @pytest.mark.unit
+    def test_account_payloads_carry_the_handle(self, named_db: Database) -> None:
+        named_db.execute(
+            "UPDATE core.dim_accounts SET handle = 'joint-checking' "
+            "WHERE account_id = 'acct_a'"
+        )
+        svc = AccountService(named_db)
+        handles = {a.account_id: a.handle for a in svc.list_accounts().rows}
+        assert handles["acct_a"] == "joint-checking"
 
 
 class TestNullAccountType:
@@ -2061,7 +2034,7 @@ class TestCanonicalTypeOverride:
         )
         service = AccountService(test_db)
         service.settings_update(
-            "acct_a", actor="cli", account_subtype="checking", display_name="Everyday"
+            "acct_a", actor="cli", account_subtype="checking", account_name="Everyday"
         )
         settings, warnings = service.settings_update(
             "acct_a", actor="cli", account_type="  CREDIT  "
@@ -2075,7 +2048,7 @@ class TestCanonicalTypeOverride:
         assert unchanged.to_dict()["account_type"] == "credit"
         cleared, _ = service.settings_update("acct_a", actor="cli", account_type=CLEAR)
         assert cleared.to_dict()["account_type"] is None
-        assert cleared.display_name == "Everyday"
+        assert cleared.account_name == "Everyday"
         assert cleared.official_name == "Formal"
         assert cleared.account_subtype == "checking"
 
@@ -2117,23 +2090,6 @@ class TestCanonicalTypeOverride:
         assert error.value.code == "refresh_model_failed"
         saved = service._load_settings("acct_a")
         assert saved is not None and saved.to_dict()["account_type"] == "credit"
-
-
-@pytest.mark.parametrize("value", ["credit", CLEAR])
-def test_type_change_requires_upgrade_but_legacy_settings_work(
-    test_db: Database, value: object
-) -> None:
-    test_db.execute(
-        "ALTER TABLE app.account_settings DROP COLUMN IF EXISTS account_type"
-    )
-    service = AccountService(test_db)
-    saved, _ = service.settings_update("acct_a", actor="cli", display_name="Legacy")
-    assert saved.display_name == "Legacy"
-    with pytest.raises(UserError) as error:
-        service.settings_update("acct_a", actor="cli", account_type=value)
-    assert error.value.code == "infra_database_upgrade_required"
-    saved, _ = service.settings_update("acct_a", actor="cli", holder_category="joint")
-    assert saved.display_name == "Legacy" and saved.holder_category == "joint"
 
 
 @pytest.mark.usefixtures("live_restate")
@@ -2332,7 +2288,7 @@ def test_classification_stamp_edit_noop_clear_and_undo(
     restate.reset_mock()
     repeated, _ = svc.settings_update("acct_a", actor="cli", **change)
     assert getattr(repeated, stamp_name) == stamp
-    svc.settings_update("acct_a", actor="cli", display_name="Renamed")
+    svc.settings_update("acct_a", actor="cli", account_name="Renamed")
     assert getattr(svc._load_settings("acct_a"), stamp_name) == stamp
     restate.assert_not_called()
 
