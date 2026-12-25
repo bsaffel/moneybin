@@ -1,4 +1,4 @@
-"""Tests for import_inbox_sync / import_inbox_pending MCP tools."""
+"""Tests for the import_inbox_sync MCP tool."""
 
 from __future__ import annotations
 
@@ -12,12 +12,10 @@ import pytest
 from moneybin.database import Database
 from moneybin.mcp.tools.import_inbox import (
     _uncategorized_count,  # pyright: ignore[reportPrivateUsage]  # module-private helper under test
-    import_inbox_pending,
     import_inbox_sync,
 )
 from moneybin.privacy.redaction import redact_typed
 from moneybin.services.inbox_service import (
-    InboxListResult,
     InboxSyncResult,
 )
 from tests.moneybin.db_helpers import (
@@ -253,15 +251,3 @@ class TestImportInboxSync:
         )
         envelope = import_inbox_sync()
         assert not any("categorize_assist" in a for a in envelope.actions)
-
-
-class TestImportInboxPending:
-    """import_inbox_pending envelope shape."""
-
-    async def test_returns_would_process_shape(self, patch_service: MagicMock) -> None:
-        patch_service.enumerate.return_value = InboxListResult(
-            would_process=[{"filename": "a.csv", "account_hint": None}],
-        )
-        envelope = import_inbox_pending()
-        assert envelope.summary.sensitivity == "low"
-        assert envelope.data.would_process[0]["filename"] == "a.csv"

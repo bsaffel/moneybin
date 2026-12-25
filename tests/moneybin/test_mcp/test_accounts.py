@@ -14,7 +14,6 @@ import json
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Literal
 from unittest.mock import MagicMock
 
@@ -23,22 +22,18 @@ from fastmcp import FastMCP
 from pytest_mock import MockerFixture
 
 from moneybin.database import get_database
-from moneybin.errors import UserError
 from moneybin.mcp.tools.accounts import (
-    _load_pending_account_proposal,  # pyright: ignore[reportPrivateUsage]  # the untested wiring is the subject
-    accounts_balance_assert,
     accounts_balance_assert_coarse,
     accounts_balances_coarse,
     accounts_coarse,
     accounts_links_run,
-    accounts_resolve,
     accounts_set,
     register_accounts_coarse_reads,
     register_accounts_coarse_writes,
     register_accounts_tools,
 )
-from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
+from moneybin.services.balance_service import BalanceService
 from tests.moneybin.db_helpers import link_dim_accounts, name_account
 
 pytestmark = pytest.mark.usefixtures("mcp_db", "no_restate")
@@ -1129,12 +1124,10 @@ class TestStandardCoarseBalanceAssertionWrite:
         assert required.error.details is not None
         token = required.error.details["confirmation_token"]
 
-        reasserted = accounts_balance_assert(
-            account_id="ACC001",
-            assertion_date="2026-07-01",
-            balance=1250.0,
-        )
-        assert reasserted.error is None
+        with get_database(read_only=False) as db:
+            BalanceService(db).assert_balance(
+                "ACC001", date(2026, 7, 1), Decimal("1250.00"), actor="cli"
+            )
         refused = await accounts_balance_assert_coarse(
             account="ACC001",
             as_of=date(2026, 7, 1),
@@ -1208,31 +1201,7 @@ class TestNarrowToolsRemoved:
 
 
 class TestAccountsResolve:
-    """Tests for the accounts_resolve MCP tool envelope and action hints."""
-
-    @pytest.mark.unit
-    async def test_helper_envelope_defaults_to_low_sensitivity(
-        self, mcp_db: Path
-    ) -> None:
-        """The undecorated compatibility helper leaves privacy to its caller."""
-        _seed_named_account(
-            "a1",
-            account_name="Chase Checking",
-            account_subtype="checking",
-            institution_name="Chase",
-        )
-        result = accounts_resolve(query="chase")
-        parsed = result.to_dict()
-        assert parsed["summary"]["sensitivity"] == "low"
-        # data is now {"matches": [...]} from AccountResolvePayload serialization
-        assert isinstance(parsed["data"], dict)
-        matches = result.data.matches
-        assert len(matches) >= 1
-        # account_id is RECORD_ID (spec D6) — passes through unmasked.
-        assert matches[0].account_id == "a1"
-        # Data shape matches AccountResolutionItem fields
-        assert matches[0].confidence
-        assert matches[0].account_name
+    """Tests for the ``accounts`` resolve view's payload and action hints."""
 
     @pytest.mark.unit
     async def test_no_matches_returns_action_hint(
@@ -1268,9 +1237,8 @@ class TestAccountsResolve:
         monkeypatch.setattr("moneybin.database.get_settings", lambda: mock_settings)
         monkeypatch.setattr("moneybin.database.SecretStore", lambda: store)
 
-        result = accounts_resolve(query="anything")
+        result = await accounts_coarse(view="resolve", query="anything")
         parsed = result.to_dict()
-        # data is {"matches": []} — empty payload
         assert parsed["data"]["matches"] == []
         assert any("accounts" in a or "broader" in a.lower() for a in parsed["actions"])
 
@@ -1278,31 +1246,17 @@ class TestAccountsResolve:
     async def test_low_confidence_top_match_emits_verify_hint(
         self, mcp_db: Path
     ) -> None:
-        """Top match below 0.6 confidence triggers a verify-with-user hint."""
+        """A weak top match tells the agent to check with the user first."""
         _seed_named_account(
             "a1",
             account_name="XYZ Account",
             institution_name="XYZ Bank",
         )
-        result = accounts_resolve(query="qq")
-        parsed = result.to_dict()
-        matches = parsed["data"]["matches"]
-        # Either the match exists with low confidence and we get a hint,
-        # or no matches at all (handled by other test). Skip if no matches.
-        if matches and matches[0]["confidence"] < 0.6:
-            assert any(
-                "verify" in a.lower() or "low confidence" in a.lower()
-                for a in parsed["actions"]
-            )
 
-    @pytest.mark.unit
-    async def test_limit_caps_returned_candidates(self, mcp_db: Path) -> None:
-        """Limit parameter caps the number of returned candidates."""
-        for i in range(4):
-            _seed_named_account(f"acct_{i}", account_name=f"Account {i}")
-        result = accounts_resolve(query="account", limit=2)
-        parsed = result.to_dict()
-        assert len(parsed["data"]["matches"]) == 2
+        result = await accounts_coarse(view="resolve", query="bnkx")
+
+        assert result.data.matches[0].confidence < 0.6
+        assert any("verify with the user" in action for action in result.actions)
 
 
 class TestAccountsSetExtended:
@@ -1573,355 +1527,6 @@ class TestBalanceCurrency:
 
         assert [row.currency_code for row in response.data.assertions] == [None]
         assert response.summary.display_currency is None
-
-
-class TestPendingAccountProposal:
-    """Which account the merge absorbs, and which one survives.
-
-    ``_load_pending_account_proposal`` is where the MCP path decides that — it
-    reads a decision out of the live queue and hands ``merge_facts`` a
-    direction. Nothing else in this suite executes it, so a swapped pair of
-    keyword arguments here would ship a prompt describing the merge backwards
-    while every other test stayed green. That is the exact failure this
-    milestone exists to make legible, so it gets a direct test rather than an
-    inference from the rendered sentence.
-    """
-
-    @staticmethod
-    def _seed_merge_decision() -> None:
-        """One pending ACC001 → ACC002 decision over two differently-sized ledgers.
-
-        The two ledgers are deliberately unequal — three rows against five — so
-        a reversed direction cannot produce the asserted numbers. Equal ledgers
-        would satisfy the assertions in either order and prove nothing.
-        """
-        with get_database(read_only=False) as db:
-            AccountLinksRepo(db).insert(
-                link_id="lnk_acc001_00",
-                account_id="ACC001",
-                ref_kind="source_native",
-                ref_value="native-ref-1",
-                source_type="ofx",
-                source_origin="test_bank",
-                decided_by="auto",
-                actor="system",
-                status="accepted",
-            )
-            AccountLinkDecisionsRepo(db).insert(
-                decision_id="dec_merge_001",
-                provisional_account_id="ACC001",
-                candidate_account_id="ACC002",
-                confidence_score=0.9,
-                match_signals={"signal": "institution_last4", "value": "***"},
-                decided_by="auto",
-                actor="system",
-                status="pending",
-            )
-            for i, day in enumerate((3, 7, 11)):
-                db.execute(
-                    "INSERT INTO core.fct_transactions (transaction_id, "
-                    "account_id, transaction_date, amount) VALUES (?, ?, ?, ?)",
-                    [f"acc001_txn{i}", "ACC001", date(2026, 5, day), Decimal("-12.00")],
-                )
-            for i, day in enumerate((3, 7, 11, 15, 19)):
-                db.execute(
-                    "INSERT INTO core.fct_transactions (transaction_id, "
-                    "account_id, transaction_date, amount) VALUES (?, ?, ?, ?)",
-                    [f"acc002_txn{i}", "ACC002", date(2026, 5, day), Decimal("-40.50")],
-                )
-
-    @pytest.mark.unit
-    async def test_the_provisional_account_is_the_one_absorbed(
-        self, mcp_db: Path
-    ) -> None:
-        """The provisional account folds into the candidate, never the reverse.
-
-        Both halves are asserted by id *and* by ledger size: an id-only check
-        would still pass if the facts were read for the right account pair in
-        the wrong roles, because both ids appear either way.
-        """
-        self._seed_merge_decision()
-
-        proposal = _load_pending_account_proposal("dec_merge_001", "survivor")
-
-        assert proposal.provisional_account_id == "ACC001"
-        assert proposal.candidate_account_id == "ACC002"
-        assert proposal.facts.absorbed.account_id == "ACC001"
-        assert proposal.facts.absorbed.transactions == 3
-        assert proposal.facts.survivor.account_id == "ACC002"
-        assert proposal.facts.survivor.transactions == 5
-
-    @pytest.mark.unit
-    async def test_a_decision_that_is_not_pending_is_refused_not_guessed(
-        self, mcp_db: Path
-    ) -> None:
-        """An unknown decision id raises rather than merging some other pair."""
-        self._seed_merge_decision()
-
-        with pytest.raises(UserError) as excinfo:
-            _load_pending_account_proposal("dec_does_not_exist", "survivor")
-
-        assert excinfo.value.code == "mutation_nothing_to_do"
-
-
-def _stub_merge_prompt(monkeypatch: pytest.MonkeyPatch, accounts_module: Any) -> None:
-    """Stand in for the merge's confirmation prompt and the read that feeds it.
-
-    These tests are about what the accept envelope reports, not about the gate.
-    They used to reach the merge body by passing a confirmation token, which an
-    account merge no longer accepts — so the prompt itself is stubbed instead.
-    """
-
-    def _proposal(_decision_id: str, _keep_name: str) -> SimpleNamespace:
-        return SimpleNamespace(candidate_account_id="CAND001", impact=None)
-
-    def _binding(**_kw: object) -> None:
-        return None
-
-    def _message(_proposal: object) -> str:
-        return ""
-
-    monkeypatch.setattr(accounts_module, "_load_pending_account_proposal", _proposal)
-    monkeypatch.setattr(accounts_module, "_account_link_binding", _binding)
-    monkeypatch.setattr(accounts_module, "_account_confirm_message", _message)
-
-
-async def test_links_set_accept_refuses_a_confirmation_token(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A merge takes the prompt or nothing — a token must not buy its way in.
-
-    The opaque-token fallback exists so a client that cannot prompt can still
-    act, but the token is returned to the *calling agent*. Honouring one for a
-    merge would let that agent confirm its own rewrite of a whole ledger
-    history without a person ever seeing the prompt.
-
-    Refused before any database work: a merge that cannot proceed must not
-    first cost a proposal load.
-    """
-    from moneybin.mcp.tools import accounts as accounts_module
-
-    def _must_not_run(*_args: object, **_kw: object) -> object:
-        raise AssertionError("a token-bearing merge must be refused up front")
-
-    monkeypatch.setattr(accounts_module, "_apply_account_accept", _must_not_run)
-    monkeypatch.setattr(
-        accounts_module, "_load_pending_account_proposal", _must_not_run
-    )
-
-    with pytest.raises(UserError) as excinfo:
-        await accounts_module.accounts_links_set(
-            decision_id="dec001",
-            action="accept",
-            target_account_id="CAND001",
-            confirmation_token="tok",  # noqa: S106  # opaque grant id, not a credential
-        )
-
-    assert excinfo.value.code == "mutation_invalid_input"
-
-
-async def test_links_set_accept_reports_what_the_rematch_found(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The accept envelope names the counts of the match pass it triggered.
-
-    Accepting a merge re-runs matching, and that pass can auto-merge rows
-    without asking (``engine._classify_pair``). An envelope that omits the
-    number leaves the agent unable to tell the user what just happened.
-    """
-    from moneybin.mcp.tools import accounts as accounts_module
-    from moneybin.orchestration.refresh import RefreshResult
-    from moneybin.services.refresh_outcome import StageOutcome
-
-    def _accepted(*_args: object, **_kw: object) -> RefreshResult:
-        return RefreshResult(
-            applied=True,
-            duration_seconds=0.0,
-            stages=(
-                StageOutcome(
-                    step="match",
-                    ran=True,
-                    counts={"auto_merged": 2, "pending_review": 5},
-                ),
-            ),
-        )
-
-    def _verify(_binding: object) -> None:
-        return None
-
-    async def _granted(**_kw: object) -> object:
-        return SimpleNamespace(verify=_verify)
-
-    monkeypatch.setattr(accounts_module, "_apply_account_accept", _accepted)
-    monkeypatch.setattr(accounts_module, "grant_confirmation_or_raise", _granted)
-    _stub_merge_prompt(monkeypatch, accounts_module)
-
-    envelope = await accounts_module.accounts_links_set(
-        decision_id="dec001",
-        action="accept",
-        target_account_id="CAND001",
-    )
-
-    assert envelope.data.rematch_auto_merged == 2
-    assert envelope.data.rematch_pending_review == 5
-
-
-async def test_links_set_accept_reports_a_retired_transfer_in_data(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The reversal reaches ``data``, not only the ``actions[]`` prose.
-
-    Per ``mcp.md`` an agent reads ``data`` for structured facts and
-    ``actions[]`` for hints. A caller that checks the three count fields, finds
-    them clean, and never parses the prose would report the merge as clean over
-    a transfer of the user's that the pass just reversed — so the count has to
-    be a field, and the action string has to name the way back.
-    """
-    from moneybin.mcp.tools import accounts as accounts_module
-    from moneybin.orchestration.refresh import RefreshResult
-    from moneybin.services.refresh_outcome import StageOutcome
-
-    def _accepted(*_args: object, **_kw: object) -> RefreshResult:
-        return RefreshResult(
-            applied=True,
-            duration_seconds=0.0,
-            transfers_retired=3,
-            stages=(StageOutcome(step="match", ran=True),),
-        )
-
-    def _verify(_binding: object) -> None:
-        return None
-
-    async def _granted(**_kw: object) -> object:
-        return SimpleNamespace(verify=_verify)
-
-    monkeypatch.setattr(accounts_module, "_apply_account_accept", _accepted)
-    monkeypatch.setattr(accounts_module, "grant_confirmation_or_raise", _granted)
-    _stub_merge_prompt(monkeypatch, accounts_module)
-
-    envelope = await accounts_module.accounts_links_set(
-        decision_id="dec001",
-        action="accept",
-        target_account_id="CAND001",
-    )
-
-    assert envelope.data.rematch_transfers_retired == 3
-    assert any("undo" in a.lower() for a in envelope.actions), (
-        "an undone decision must carry its restore path"
-    )
-
-
-async def test_links_set_reject_reports_no_rematch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A reject runs no match pass, so its counts are absent, not zero-as-fact."""
-    from moneybin.mcp.tools import accounts as accounts_module
-
-    def _rejected(*_args: object, **_kw: object) -> None:
-        return None
-
-    monkeypatch.setattr(accounts_module, "_apply_account_reject", _rejected)
-
-    envelope = await accounts_module.accounts_links_set(
-        decision_id="dec001",
-        action="reject",
-    )
-
-    assert envelope.data.rematch_auto_merged is None
-    assert envelope.data.rematch_pending_review is None
-
-
-async def test_links_set_accept_flags_a_failed_rebuild(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A merge whose rebuild failed has not reached ``core``, and must say so.
-
-    ``core.dim_accounts`` is ``kind FULL`` — the reason ``transform`` follows
-    ``match`` on this path at all. Returning the match counts with no caveat
-    tells the agent the merge landed while the user can still see two accounts.
-    """
-    from moneybin.mcp.tools import accounts as accounts_module
-    from moneybin.orchestration.refresh import RefreshResult
-    from moneybin.services.refresh_outcome import StageOutcome
-
-    def _accepted(*_args: object, **_kw: object) -> RefreshResult:
-        return RefreshResult(
-            applied=False,
-            duration_seconds=1.0,
-            error="sqlmesh apply failed",
-            stages=(
-                StageOutcome(
-                    step="match",
-                    ran=True,
-                    counts={"auto_merged": 2, "pending_review": 5},
-                ),
-            ),
-        )
-
-    def _verify(_binding: object) -> None:
-        return None
-
-    async def _granted(**_kw: object) -> object:
-        return SimpleNamespace(verify=_verify)
-
-    monkeypatch.setattr(accounts_module, "_apply_account_accept", _accepted)
-    monkeypatch.setattr(accounts_module, "grant_confirmation_or_raise", _granted)
-    _stub_merge_prompt(monkeypatch, accounts_module)
-
-    envelope = await accounts_module.accounts_links_set(
-        decision_id="dec001",
-        action="accept",
-        target_account_id="CAND001",
-    )
-
-    assert any("rebuild" in action.lower() for action in envelope.actions), (
-        f"no action names the failed rebuild: {envelope.actions}"
-    )
-
-
-async def test_links_set_accept_flags_a_match_pass_that_never_ran(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A skipped pass reports zeros that mean "not examined", not "nothing found".
-
-    ``refresh`` skips ``match`` outright when its views are missing or stale,
-    and that stage comes back ``ran=False`` carrying no counts at all. Nothing
-    in ``data`` separates that from a pass that ran and found no duplicates, so
-    the caveat is the only thing standing between the agent and reporting a
-    merge clean over rows the matcher never looked at. The CLI reads the same
-    ``ran=False`` stage in a separate implementation with its own test; this
-    one covers the MCP surface.
-    """
-    from moneybin.mcp.tools import accounts as accounts_module
-    from moneybin.orchestration.refresh import RefreshResult
-    from moneybin.services.refresh_outcome import StageOutcome
-
-    def _accepted(*_args: object, **_kw: object) -> RefreshResult:
-        return RefreshResult(
-            applied=True,
-            duration_seconds=1.0,
-            stages=(StageOutcome(step="match", ran=False),),
-        )
-
-    def _verify(_binding: object) -> None:
-        return None
-
-    async def _granted(**_kw: object) -> object:
-        return SimpleNamespace(verify=_verify)
-
-    monkeypatch.setattr(accounts_module, "_apply_account_accept", _accepted)
-    monkeypatch.setattr(accounts_module, "grant_confirmation_or_raise", _granted)
-    _stub_merge_prompt(monkeypatch, accounts_module)
-
-    envelope = await accounts_module.accounts_links_set(
-        decision_id="dec001",
-        action="accept",
-        target_account_id="CAND001",
-    )
-
-    assert any("could not run" in action for action in envelope.actions), (
-        f"no action says the pass never examined the rows: {envelope.actions}"
-    )
 
 
 # ---------------------------------------------------------------------------

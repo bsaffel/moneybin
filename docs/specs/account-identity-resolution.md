@@ -785,10 +785,9 @@ Guard-2 free-text resolution):
   **Both accept surfaces disclose, not only the direct one.** The batched path
   returns just its `IdentityDecisionPlan`, so that plan carries the
   `RefreshResult` out — `apply_identity` attaches it after its commit — and
-  `IdentityLinksDecidePayload` exposes the same two fields as
-  `AccountLinksSetPayload`. Without that, the identical merge driven through
-  `identity_links_decide` returns an apparently clean result over a silent
-  auto-merge: the same invisibility, on the other seam.
+  `IdentityLinksDecidePayload` exposes both fields. Without that, the identical
+  merge driven through `identity_links_decide` returns an apparently clean
+  result over a silent auto-merge: the same invisibility, on the other seam.
 
   **The pass retires transfers it invalidates.** Dedup blocking requires
   `a.account_id = b.account_id`, so two rows each already claimed as a transfer
@@ -1676,9 +1675,7 @@ classification walks only the payload, so the tool declares the difference with
 `discloses=Tier.MEDIUM` and the decorator folds it in as a floor. Without it the
 privacy audit event would record `low` for a call that showed the caller
 medium-tier data, and a future consent gate would admit the call on the wrong
-tier. `accounts_links_set` renders the same evidence and needs no declaration:
-it is an unregistered internal callback with no caller, so its prompt reaches
-nobody. Registering it means declaring the tier in the same change.
+tier.
 
 ## Testing
 

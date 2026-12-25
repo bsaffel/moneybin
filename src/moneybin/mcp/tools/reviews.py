@@ -1898,7 +1898,7 @@ async def identity_links_decide_coarse(
     )
     operation_id = current_operation_id()
     # An accepted merge re-runs matching, and that pass can auto-merge rows
-    # without asking. Same disclosure as accounts_links_set, from one source.
+    # without asking.
     rematch = live.rematch
     actions = [
         *rematch_actions(rematch),

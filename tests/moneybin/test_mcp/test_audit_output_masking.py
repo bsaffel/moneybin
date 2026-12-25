@@ -13,7 +13,6 @@ from typer.testing import CliRunner
 from moneybin.cli.commands.system.audit import app as audit_app
 from moneybin.cli.commands.transactions import app as transactions_app
 from moneybin.database import get_database
-from moneybin.mcp.tools.curation import system_audit
 from moneybin.mcp.tools.sql import sql_query
 from moneybin.mcp.tools.system import system_audit_coarse, system_audit_get
 from moneybin.privacy.redaction import ACCOUNT_KEYED_AUDIT_TARGETS
@@ -111,7 +110,7 @@ class TestCLI:
 
 
 @pytest.mark.unit
-def test_digit_heavy_note_id_survives_every_read(
+async def test_digit_heavy_note_id_survives_every_read(
     mcp_db: Path, mocker: MockerFixture
 ) -> None:
     """A masked record id cannot be passed back to ``--target-id``."""
@@ -125,10 +124,14 @@ def test_digit_heavy_note_id_survives_every_read(
         audit_app, ["list", "--target-id", DIGIT_ID, "--output", "json"]
     )
     assert result.exit_code == 0, result.output
-    env = system_audit(filters={"action_pattern": "note.%"})
+    env = await system_audit_coarse(view="events")
     for events in (
         json.loads(result.stdout)["data"],
-        env.to_dict()["data"]["events"],
+        [
+            event
+            for event in env.to_dict()["data"]["events"]
+            if event["target_table"] == "transaction_notes"
+        ],
     ):
         assert [e["target_id"] for e in events] == [DIGIT_ID]
         assert events[0]["after_value"]["note_id"] == DIGIT_ID
@@ -152,12 +155,6 @@ def test_account_keyed_targets_match_the_schema(mcp_db: Path) -> None:
 @pytest.mark.unit
 class TestMCP:
     """Every MCP read carrying audit images masks them."""
-
-    def test_system_audit(self, mcp_db: Path) -> None:
-        _seed_link()
-        env = system_audit(filters={"action_pattern": "account_link.%"})
-        _assert_masked(env.to_json())
-        assert _ref_values(env.to_dict()["data"]["events"]) == {"****6789"}
 
     def test_system_audit_get(self, mcp_db: Path) -> None:
         _, operation_id = _seed_link()

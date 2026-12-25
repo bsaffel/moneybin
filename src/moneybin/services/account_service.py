@@ -1049,8 +1049,6 @@ class AccountService:
         Returns the top-`limit` matches sorted by confidence descending, then
         stable account ID.
         ``limit=None`` returns every match; ``limit < 1`` returns an empty payload.
-
-        See docs/specs/moneybin-mcp.md §accounts_resolve.
         """
         query_clean = query.lower().strip()
         if not query_clean or (limit is not None and limit < 1):

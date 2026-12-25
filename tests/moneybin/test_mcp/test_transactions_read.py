@@ -1,4 +1,4 @@
-"""Tests for the transactions_get MCP tool."""
+"""Tests for the transactions MCP tool."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from moneybin.mcp.tools.transactions import (
     register_transaction_coarse_reads,
     register_transactions_tools,
     transactions_coarse,
-    transactions_get,
 )
 from tests.moneybin.db_helpers import name_account
 
@@ -77,35 +76,6 @@ def _insert_transactions() -> None:
 
 
 @pytest.mark.unit
-async def test_transactions_get_returns_envelope(mcp_db: object) -> None:
-    """transactions_get returns a valid ResponseEnvelope."""
-    result = transactions_get()
-    d = result.to_dict()
-    assert "summary" in d
-    assert "data" in d
-    assert "actions" in d
-    assert d["summary"]["sensitivity"] == "low"
-
-
-@pytest.mark.unit
-async def test_transactions_get_data_has_transactions_list(mcp_db: object) -> None:
-    """Data field is a TransactionGetPayload dict with a 'transactions' list."""
-    result = transactions_get()
-    d = result.to_dict()
-    assert isinstance(d["data"], dict)
-    assert isinstance(d["data"]["transactions"], list)
-
-
-@pytest.mark.unit
-async def test_transactions_get_no_cursor_when_empty(mcp_db: object) -> None:
-    """next_cursor absent when all results fit in one page."""
-    result = transactions_get(limit=50)
-    d = result.to_dict()
-    # Fresh MCP DB has no transactions — no cursor expected
-    assert "next_cursor" not in d or d.get("next_cursor") is None
-
-
-@pytest.mark.unit
 async def test_standard_registrar_uses_coarse_transaction_boundaries() -> None:
     srv = FastMCP("test")
     register_transactions_tools(srv)
@@ -122,20 +92,11 @@ async def test_transaction_coarse_registrar_registers_only_replacement() -> None
 
 
 @pytest.mark.unit
-async def test_transactions_coarse_preserves_operational_query_semantics(
+async def test_transactions_combines_every_filter(
     mcp_db: object,
 ) -> None:
     _insert_transactions()
 
-    legacy = transactions_get(
-        accounts=["ACC001"],
-        date_from="2025-06-01",
-        date_to="2025-06-30",
-        categories=["Food & Drink"],
-        amount_min="-50.00",
-        description="coffee",
-        limit=100,
-    )
     coarse = await transactions_coarse(
         account="ACC001",
         start=date(2025, 6, 1),
@@ -146,15 +107,15 @@ async def test_transactions_coarse_preserves_operational_query_semantics(
         limit=100,
     )
 
-    assert coarse.data.transactions == legacy.data.transactions
+    assert [row.transaction_id for row in coarse.data.transactions] == ["txn_1"]
     assert coarse.summary.total_count == 1
     assert coarse.summary.returned_count == 1
-    assert coarse.summary.display_currency == legacy.summary.display_currency
+    assert coarse.summary.display_currency == "USD"
     assert coarse.summary.period == "2025-06-01 to 2025-06-30"
 
 
 @pytest.mark.unit
-async def test_transactions_coarse_preserves_archived_account_id_parity(
+async def test_an_archived_account_is_found_by_id_and_by_name(
     mcp_db: object,
 ) -> None:
     _insert_transactions()
@@ -168,10 +129,8 @@ async def test_transactions_coarse_preserves_archived_account_id_parity(
         )
         name_account(db, "ACC001", "Archived Checking")
 
-    legacy = transactions_get(accounts=["ACC001"], limit=100)
     coarse = await transactions_coarse(account="ACC001", limit=100)
 
-    assert coarse.data.transactions == legacy.data.transactions
     assert [row.transaction_id for row in coarse.data.transactions] == [
         "txn_1",
         "txn_2",
@@ -521,7 +480,8 @@ async def test_transactions_rows_name_their_own_currency(mcp_db: object) -> None
     """
     _insert_mixed_currency_transactions()
 
-    rows = transactions_get(limit=100).to_dict()["data"]["transactions"]
+    response = await transactions_coarse(limit=100)
+    rows = response.to_dict()["data"]["transactions"]
     by_id = {row["transaction_id"]: row for row in rows}
 
     assert by_id["txn_eur"]["currency_code"] == "EUR"

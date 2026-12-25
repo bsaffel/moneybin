@@ -109,9 +109,6 @@ from moneybin.services.categorization._shared import (
     validate_items as validate_items,
 )
 from moneybin.services.categorization._shared import (
-    validate_match_type as validate_match_type,
-)
-from moneybin.services.categorization._shared import (
     validate_rule_items as validate_rule_items,
 )
 from moneybin.services.categorization.applier import (

@@ -409,20 +409,3 @@ class MatchesHistoryPayload:
     """Payload for transactions_matches_history."""
 
     matches: list[MatchHistoryRow]
-
-
-@dataclass(frozen=True, slots=True)
-class MatchRunPayload:
-    """Payload for transactions_matches_run — counts from the matcher run.
-
-    ``transfers_retired`` counts accepted transfers the run reversed. It is not
-    one of the three counts above and does not move ``auto_merged``: nothing was
-    *found*, something the user had decided was undone. Defaulted so the three
-    original counts keep their positions for callers constructing this
-    positionally.
-    """
-
-    auto_merged: Annotated[int, DataClass.AGGREGATE]
-    pending_review: Annotated[int, DataClass.AGGREGATE]
-    pending_transfers: Annotated[int, DataClass.AGGREGATE]
-    transfers_retired: Annotated[int, DataClass.AGGREGATE] = 0
