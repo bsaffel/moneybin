@@ -323,7 +323,10 @@ class RemoteAuthority:
                     )
             with self._mutex:
                 self._clock()
-                if approval.connection in self._denied_connections:
+                if (
+                    require_unapproved
+                    and approval.connection in self._denied_connections
+                ):
                     raise RemoteAccessDeniedError("Connection has been withdrawn.")
                 if self._capacity_failed or self._storage_failed:
                     raise RemoteAccessDeniedError("Remote authority is unavailable.")
