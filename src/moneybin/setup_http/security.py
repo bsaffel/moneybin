@@ -1,5 +1,6 @@
 """One launch, one tab. Authority never survives the listener."""
 
+import asyncio
 import secrets
 import time
 from collections.abc import Callable, Sequence
@@ -60,6 +61,7 @@ class SetupLaunch:
         self._cookie: str | None = None
         self._proof: str | None = None
         self._outcome: LaunchOutcome | None = None
+        self._workflows: set[asyncio.Task[None]] = set()
 
     @property
     def url(self) -> str:
@@ -75,8 +77,13 @@ class SetupLaunch:
 
     def close(self, outcome: LaunchOutcome) -> None:
         """Revoke authority immediately, retaining the first terminal result."""
-        self._outcome = self._outcome or outcome
+        if self._outcome is not None:
+            return
+        self._outcome = outcome
         self._fragment = self._cookie = self._proof = None
+        for task in self._workflows:
+            if task is not asyncio.current_task():
+                task.cancel()
 
     def app(self, routes: Sequence[BaseRoute]) -> ASGIApp:
         """Put every workflow handler behind the same admission checks."""
@@ -103,7 +110,13 @@ class SetupLaunch:
                     await response(scope, receive, private_send)
                     return
                 request.state.launch = self
-                await router(scope, receive, private_send)
+                # Cancel the workflow without cancelling its ASGI response owner.
+                async with asyncio.TaskGroup() as group:
+                    workflow = group.create_task(router(scope, receive, private_send))
+                    self._workflows.add(workflow)
+                    workflow.add_done_callback(self._workflows.discard)
+                if workflow.cancelled() and status is None:
+                    await Response(status_code=410)(scope, receive, private_send)
                 if (
                     self.outcome is None
                     and request.method not in ("GET", "HEAD")

@@ -122,6 +122,48 @@ async def test_workflow_completion_revokes_browser_access(browser: Browser) -> N
     assert (await browser.client.get("/check")).status_code == 410
 
 
+@pytest.mark.parametrize("outcome", ["cancelled", "expired", "completed"])
+async def test_closing_launch_stops_suspended_mutation(
+    browser: Browser, outcome: str
+) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    mutations: list[str] = []
+
+    async def mutate(request: Request) -> Response:
+        started.set()
+        await release.wait()
+        mutations.append(request.method)
+        return Response(status_code=204)
+
+    await browser.exchange()
+    app = browser.launch.app([Route("/mutate", mutate, methods=["POST"])])
+    async with (
+        asyncio.timeout(5),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=browser.client.base_url,
+            headers=browser.client.headers,
+            cookies=browser.client.cookies,
+        ) as client,
+        asyncio.TaskGroup() as group,
+    ):
+        pending = group.create_task(client.post("/mutate"))
+        await started.wait()
+        if outcome == "expired":
+            browser.now = 600
+        else:
+            path = "/bootstrap" if outcome == "cancelled" else "/check"
+            assert (await browser.client.delete(path)).status_code == 204
+        assert browser.launch.outcome == outcome
+        release.set()
+        result = await pending
+    assert mutations == []
+    assert result.status_code == 410
+    assert result.headers["cache-control"] == "no-store"
+    assert browser.launch.outcome == outcome
+
+
 async def test_rejects_foreign_or_ambiguous_headers(browser: Browser) -> None:
     client = browser.client
     assert (await client.post("/bootstrap")).status_code == 403
@@ -273,13 +315,22 @@ async def test_fragment_scrubbed_before_fetch_or_display(browser: Browser) -> No
 
 
 @pytest.mark.integration
-async def test_prebound_browser_can_cancel_once(
-    caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("owner_exit", [False, True])
+async def test_prebound_browser_stops_pending_work(
+    owner_exit: bool,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     caplog.set_level(logging.DEBUG, logger="uvicorn.access")
     opened: list[str] = []
     ready = asyncio.Event()
+    started = asyncio.Event()
     loop = asyncio.get_running_loop()
+
+    async def wait_for_input(request: Request) -> Response:
+        started.set()
+        await asyncio.Event().wait()
+        return Response(status_code=204)
 
     def browser(url: str) -> bool:
         address = urlsplit(url)
@@ -290,7 +341,8 @@ async def test_prebound_browser_can_cancel_once(
         return True
 
     async with asyncio.timeout(5), asyncio.TaskGroup() as group:
-        task = group.create_task(launch_setup(open_browser=browser))
+        routes = [Route("/pending", wait_for_input, methods=["POST"])]
+        task = group.create_task(launch_setup(routes, open_browser=browser))
         await ready.wait()
         (url,) = opened
         origin, fragment = url.split("/#")
@@ -304,11 +356,18 @@ async def test_prebound_browser_can_cancel_once(
             proof = result.json()["proof"]
             (cookie,) = result.cookies.values()
             assert len({proof, cookie, fragment}) == 3
-            closed = await client.delete(
-                "/bootstrap", headers={"X-MoneyBin-Proof": proof}
-            )
-            assert closed.status_code == 204
-        assert await task == "cancelled"
+            client.headers["X-MoneyBin-Proof"] = proof
+            pending = group.create_task(client.post("/pending"))
+            await started.wait()
+            if owner_exit:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                assert (await client.delete("/bootstrap")).status_code == 204
+                assert await task == "cancelled"
+            assert (await pending).status_code == 410
+    assert not any(record.levelno >= logging.ERROR for record in caplog.records)
     assert len(opened) == 1
     with pytest.raises(OSError):
         await asyncio.open_connection("127.0.0.1", urlsplit(url).port)
