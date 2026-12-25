@@ -23,10 +23,7 @@ _FULL_ROW_COLUMNS: Final = (
     "description",
     "query_sql",
     "params",
-    "classes",
     "semantics",
-    "class_downgrades",
-    "class_fingerprint",
     "is_active",
     "created_at",
     "updated_at",
@@ -36,9 +33,7 @@ _FULL_ROW_COLUMNS: Final = (
 # raw JSON strings; writes serialize via json.dumps once at the boundary.
 _JSON_COLUMNS: Final = frozenset({
     "params",
-    "classes",
     "semantics",
-    "class_downgrades",
 })
 
 #: Columns a lifecycle update may set. ``report_id`` and ``created_at`` are
@@ -48,10 +43,7 @@ _SETTABLE_COLUMNS: Final = (
     "description",
     "query_sql",
     "params",
-    "classes",
     "semantics",
-    "class_downgrades",
-    "class_fingerprint",
     "is_active",
 )
 
@@ -107,6 +99,7 @@ class UserReportsRepo(BaseRepo):
     repository = "user_reports"
     table_ref = USER_REPORTS
     pk_columns = ("report_id",)
+    dropped_columns = frozenset({"classes", "class_downgrades", "class_fingerprint"})
 
     def get(self, report_id: str) -> dict[str, Any] | None:
         """Read one saved report by its stable id, or ``None``."""
@@ -152,12 +145,9 @@ class UserReportsRepo(BaseRepo):
         *,
         name: str,
         query_sql: str,
-        classes: Mapping[str, str],
         semantics: Mapping[str, Any],
-        class_fingerprint: str,
         params: Sequence[Mapping[str, Any]] = (),
         description: str | None = None,
-        class_downgrades: Mapping[str, Any] | None = None,
         actor: str,
         parent_audit_id: str | None = None,
         in_outer_txn: bool = False,
@@ -170,10 +160,7 @@ class UserReportsRepo(BaseRepo):
             "description": description,
             "query_sql": query_sql,
             "params": list(params),
-            "classes": dict(classes),
             "semantics": dict(semantics),
-            "class_downgrades": dict(class_downgrades or {}),
-            "class_fingerprint": class_fingerprint,
         }
         columns = tuple(values)
 
@@ -204,27 +191,15 @@ class UserReportsRepo(BaseRepo):
         description: str | None | Unset = UNSET,
         query_sql: str | Unset = UNSET,
         params: Sequence[Mapping[str, Any]] | Unset = UNSET,
-        classes: Mapping[str, str] | Unset = UNSET,
         semantics: Mapping[str, Any] | Unset = UNSET,
-        class_downgrades: Mapping[str, Any] | Unset = UNSET,
-        class_fingerprint: str | Unset = UNSET,
         is_active: bool | Unset = UNSET,
         actor: str,
-        context: dict[str, Any] | None = None,
         parent_audit_id: str | None = None,
         in_outer_txn: bool = False,
     ) -> AuditEvent:
         """Apply a partial update to one saved report and audit the whole row.
 
-        Only the fields the caller supplies are written. A metadata-only update
-        deliberately leaves ``class_fingerprint`` alone: storing a current
-        fingerprint beside a stale class map would put the next run on the
-        no-re-resolution path and serve the stale, weaker class.
-
-        Every update is one ``user_report.set`` action; callers say *why* through
-        ``context`` (the reclassify path records which confirmation supplied the
-        approval) rather than by minting a second action name, so the audit
-        taxonomy stays ``<entity>.<verb>``.
+        Only the fields the caller supplies are written.
         """
         supplied = {
             column: value
@@ -233,10 +208,7 @@ class UserReportsRepo(BaseRepo):
                 ("description", description),
                 ("query_sql", query_sql),
                 ("params", params),
-                ("classes", classes),
                 ("semantics", semantics),
-                ("class_downgrades", class_downgrades),
-                ("class_fingerprint", class_fingerprint),
                 ("is_active", is_active),
             )
             if not isinstance(value, Unset)
@@ -261,7 +233,6 @@ class UserReportsRepo(BaseRepo):
                 before=self._serialize_for_audit(before),
                 after=self._serialize_for_audit(after),
                 actor=actor,
-                context=context,
                 parent_audit_id=parent_audit_id,
             )
         logger.info(

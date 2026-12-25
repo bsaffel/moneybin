@@ -69,6 +69,10 @@ ORIGINAL_CURRENCY_COLUMN = "original_currency_code"
 #: ``report_tier`` reads it; defined here beside the id grammar it belongs to.
 USER_NAMESPACE = "user"
 
+#: The class of a saved report's own parameters. Its author or caller typed each
+#: value, so, like a literal in its SQL, there is nothing to hide from them.
+SAVED_PARAMETER_CLASS = DataClass.AGGREGATE
+
 #: A saved report's ``name``. Both surfaces resolve a report by this string and
 #: ``ReportSpec.cli_name`` derives a Typer command name from it, so it is held to
 #: the same slug shape every shipped report's name already has.
@@ -547,6 +551,15 @@ class ReportSpec:
             )
         validate_default_columns(self.default_columns, self.columns)
         object.__setattr__(self, "classes", MappingProxyType(dict(self.classes)))
+
+    @property
+    def is_saved(self) -> bool:
+        """Whether a user saved this report, rather than a package shipping it.
+
+        A saved report declares no ``classes``: its SQL runs against views that
+        already hide account numbers (``sql_query.mask_query``).
+        """
+        return self.report_id.startswith(f"{USER_NAMESPACE}:")
 
     @property
     def cli_name(self) -> str:

@@ -543,24 +543,21 @@ tier; `--include-archived` adds the saved reports you have archived, marked
 `[archived]` in the tier column. `reports run` takes `--param key=value`
 (repeatable) and `--limit`. `reports explain` prints the report's query in
 both forms, each column's privacy class and where it came from, its lineage,
-freshness, and whether it can be materialized — and runs nothing.
+and whether it can be materialized — and runs nothing.
 
 ### Your own reports
 
-`create` / `set` / `delete` / `reclassify` act only on saved reports — a
-built-in is a file in the repo. Privacy classes are derived from the SQL and
-stored; you never declare them.
+`create` / `set` / `delete` act only on saved reports — a built-in is a file in
+the repo. A saved report hides account and routing numbers the way
+`moneybin sql query` does, and `create` names the hidden columns your query reads.
 
 - `reports create NAME` saves a read-only SELECT as a durable report from
   `--sql` or `--sql-file` (exactly one), with `--description` and `--param
   name[:type][=default]` declarations.
 - `reports set HANDLE` renames, re-describes, re-queries, archives, or
-  restores. Changing the SQL or the parameters re-derives the privacy contract;
+  restores. Changing the SQL or the parameters checks the query again;
   `--clear-params` is the only way to drop every declaration.
 - `reports delete HANDLE` deletes permanently; `system audit undo` restores it.
-- `reports reclassify HANDLE` lowers one column's masking floor. It is audited,
-  takes `--column`, `--to`, and `--reason` (all required), and is the only path
-  that does so.
 
 ```bash
 uv run moneybin reports create coffee \
@@ -584,19 +581,10 @@ materialization derives only from `core.*` and `app.*`.
 
 Two behaviours worth knowing before they surprise you:
 
-- **`reports explain` withholds a sensitive parameter's value.** The executed SQL
-  form renders a literal only for parameters classed at the lowest tier;
-  everything above keeps its `$name`. Rendering is not execution, so it never
-  passes through the redaction the report's own rows do — printing the value
-  there would publish what every result row masks.
-- **`reclassify --yes` states a human decision, and the audit row says it was a
-  flag.** Nothing at a terminal can tell a person from an assistant, so the flag
-  is taken at its word — but never recorded as a prompt. `system audit list
-  --action user_report.set` shows `confirmed_via` as `prompt` or `flag`, so a
-  downgrade an assistant confirmed on your behalf is distinguishable after the
-  fact from one you approved. An assistant driving this command must not supply
-  the flag unasked. With no prompt available and no `--yes`, the command refuses
-  rather than assuming either answer.
+- **`reports explain` withholds a built-in's sensitive parameter value.** The
+  executed SQL form renders a literal only for parameters classed at the lowest
+  tier; everything above keeps its placeholder. A saved report's parameters are
+  your own text and always render.
 - **Archiving hides a report; it does not retire it.** An archived report stays
   runnable, exportable, and explainable by ID or name — `--archive` suppresses
   catalog noise, and only the listing honours it. To retire one for good, delete

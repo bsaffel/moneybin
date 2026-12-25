@@ -128,13 +128,12 @@ per CLI/MCP report"). Service-internal views move to `core`/`prep`.
 
 **D4 — Column classes are derived, then verified.** No report carries a
 hand-authored class assertion: the class map is a **derived, verifiable
-artifact** in both modes. What differs is *when* derivation runs and what checks
-it afterwards, because the two modes have different authoring moments.
+artifact** in the materialized mode, and there is none at all in the dynamic one.
 
 | Mode | Derived | Authority at runtime | Verified by |
 |---|---|---|---|
 | **Materialized** | From the **model source** at build time, where lineage is complete | The stored declaration (ADR-013) | CI, on every change |
-| **Dynamic** | From the user's SQL at **save time** | The stored class map | A `class_fingerprint` over the map's inputs, checked on every run |
+| **Dynamic** | Not derived | The masked views its SQL runs against | — |
 
 For the materialized mode the declaration remains the runtime authority because
 SQLMesh deploys a `kind VIEW` model as `SELECT * FROM <internal table>`, so
@@ -142,17 +141,13 @@ runtime introspection of the deployed view sees only a pointer — ADR-013. Buil
 time is where lineage is reviewable, so that is where derivation belongs, and CI
 holds it there.
 
-A dynamic report has no model source and no build step, so save time is its only
-authoring moment — and nothing stops the *upstream* classification from moving
-afterwards. Hence the fingerprint: it keys on the class map's inputs rather than
-a schema-migration counter, which is blind to edits in `CLASSIFICATION` or a
-`@report` declaration. On a mismatch the report re-derives and fails closed
-rather than serving the stale, weaker class, and says so through
-`summary.degraded`.
-
-Both modes call the **same classifier** — one `resolve_output_classes`, two call
-sites. That is what makes this one decision rather than two parallel ones, and
-it is the coherence property the three-tier parity promise rests on.
+A dynamic report first derived a class map from its SQL at save time, stored it,
+and re-checked a fingerprint of its inputs on every run. That map is gone: the
+report's SQL runs against views that already hide account numbers, the way
+`sql_query`'s does, so there is no finished row to mask by class and no stored
+decision that can go stale. [`reports-dynamic.md`](reports-dynamic.md) R4 records
+why. The classifier, `resolve_output_classes`, still backs the CI check, and for a
+saved report only names what each column holds.
 
 > **Framing correction worth preserving.** Materialization does *not* destroy
 > lineage — it destroys *runtime* lineage through the deployed pointer view. The
@@ -175,19 +170,11 @@ explicit downgrade. Both failure modes — a *missing* declaration and a *silent
 wrong* one — are mechanically caught, while the judgment that genuinely needs a
 human stays with the human.
 
-The dynamic mode needs the same escape hatch without a code review to hold it, so
-M2P.2 made it a verb: `moneybin reports reclassify HANDLE --column --to --reason`.
-Three guards stand in for CI. The downgrade must **drop the sensitivity tier** —
-a same-tier weakening is refused whatever the reason, because "this computed
-column reveals less" is unavailable when both classes agree on the tier and
-differ only in transform. It requires an **explicit confirmation** that an agent
-must not supply on the user's behalf, and the audit row records which path
-supplied it. And a downgrade is **cleared** when the report's SQL or parameters
-change, since it was a judgment about one column of one query. This is the only
-path that durably lowers a masking floor, on either mode.
+The dynamic mode needs no such escape hatch. Its computed columns are the values
+DuckDB computed, so there is nothing to lower.
 
 **D6 — Materialization mechanically carries the classes forward.** The tool that
-materializes a dynamic report already knows that report's resolved classes, so
+materializes a dynamic report can trace that report's column classes, so
 it writes the `classes=` map itself. **You cannot materialize without declaring,
 because the thing that materializes derives the declaration.** This is the
 structural fix for the [#330 failure mode](#origin) — the authoring rule stops
@@ -217,8 +204,8 @@ the #330 transitional bridge (derivation subsumes it); moves
 
 ### B — Dynamic reports: the ask→save→verify loop (M2P.2)
 
-The headline capability. `app.user_reports`; classes resolved by construction via
-`resolve_output_classes`; and the verification surface — "show me the SQL",
+The headline capability. `app.user_reports`; account numbers hidden before the
+report's SQL runs; and the verification surface — "show me the SQL",
 lineage to source rows, freshness. Roadmap item **M2I** ("Show me the SQL"
 report lineage) landed here as `moneybin reports explain`. Specified in
 [`reports-dynamic.md`](reports-dynamic.md).
@@ -227,9 +214,9 @@ report lineage) landed here as `moneybin reports explain`. Specified in
 `reports(report_id=…, parameters=…)` catalog/runner resolves all three tiers, so
 a user report reaches the same envelope and privacy path as a built-in through
 the same identity. **The other verbs are CLI-only** — `create`, `set` (which
-carries rename and `--archive`), `delete`, `explain`, and `reclassify`, alongside
+carries rename and `--archive`), `delete`, and `explain`, alongside
 the tier-spanning `list` and `run` — because ADR-016's bounded registry admits no
-new MCP identity without a passed admission record. Seven verbs, zero new MCP
+new MCP identity without a passed admission record. Six verbs, zero new MCP
 tools; the registry count is unchanged by this milestone. This section
 originally promised the lifecycle "across MCP **and** CLI"; #344's bounded
 registry and `reports-dynamic.md` R5 superseded that, and R5 is authoritative.
@@ -324,8 +311,8 @@ enumerate the *exposed* set.
   its SQL reads, so the filtered column counts even though the label omits it
   ([`remote-consent-gate.md`](remote-consent-gate.md)).
 - ~~**Dynamic reports over undeclared columns**~~ — **scoped out in B, decided in
-  M2O.2: yes, with graduation withheld.** `SAVE_SCHEMAS` tracks `sql_query`'s
-  gate at `{core, app, reports, raw, prep}`, so a durable report may read undeclared columns;
+  M2O.2: yes, with graduation withheld.** A save goes through `sql_query`'s
+  schema gate, `{core, app, reports, raw, prep}`, so a durable report may read undeclared columns;
   `report_materialization.DERIVABLE_UPSTREAM_SCHEMAS` (`{core, app}`) still
   refuses to materialize it, and `reports explain` names the blocker. See
   [`reports-dynamic.md`](reports-dynamic.md) R2.

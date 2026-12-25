@@ -28,15 +28,13 @@ from moneybin.reports._framework.catalog import (
     result_to_payload,
 )
 from moneybin.reports._framework.contract import ReportSpec
-from moneybin.reports._framework.dynamic import DEGRADED_UNREADABLE_ROW
 
 
 def _may_read_pdf_rows(catalog: ReportCatalog, spec: ReportSpec) -> bool:
     """True when a report names a PDF table, or its tables cannot be determined."""
     provenance = spec.semantics.provenance
     if not provenance:
-        code = catalog.status(spec.report_id).degraded_code
-        return code == DEGRADED_UNREADABLE_ROW
+        return catalog.status(spec.report_id).degraded
     return any(is_pdf_seed_table(*name.split(".", 1)) for name in provenance)
 
 
@@ -92,7 +90,7 @@ def reports(
         # spend deliberately, not as a side effect of a listing tweak. An
         # archived report still runs, exports, and explains by id here.
         with open_report_catalog() as (catalog, db):
-            payload = catalog_to_payload(catalog)
+            payload = catalog_to_payload(catalog, db)
             if db is not None:
                 _withhold_pdf_columns(payload, catalog, db)
             sensitivity = catalog_sensitivity(payload.reports)
