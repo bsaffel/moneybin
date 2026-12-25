@@ -415,6 +415,15 @@ shows no tail.
   query read stand-ins.
 - A cast or JSON lookup on a hidden column fails; the error names the column.
 
+**Accepted limit: account search confirms a number it is given**
+
+Finding an account by its number says whether that number is on file, so a caller
+that already sees the last four could work through the missing digits one search
+at a time. Nothing limits the rate. This is accepted, because searching for a
+number the caller already holds is what the feature is for, and each search
+tests one number and never returns one. The guarantee is that MoneyBin does not
+send a stored number, not that a guess cannot be checked.
+
 ### Tier and classes
 
 A result's tier and `classes_returned` describe every column the query **read**,
