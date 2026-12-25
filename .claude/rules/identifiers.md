@@ -27,7 +27,7 @@ has already produced bugs that leak one while intending the other.
 | **What it holds** | The source-native key — often the institution's, sometimes MoneyBin-synthesized or a copied pin (below) | MoneyBin's canonical id, or a throwaway preview id on the mint path (below). | A position in this file's full detected source-account list — always MoneyBin's (below) |
 | **Privacy class** | `ACCOUNT_IDENTIFIER` → CRITICAL (`imports.py:115`) | `RECORD_ID` (`imports.py:86`, `:108`, `:122`) | `RECORD_ID` (`imports.py:121`) |
 | **Via MCP and `sql_query`** | Masked (`****6789`; `sql_query` adds a suffix, `****6789~a3b54a21`), except in the six `raw.plaid_*` tables, where it is Plaid's random token and is readable | Printed readably | Printed readably |
-| **Unconditionally safe to show?** | **No** | **Yes** | **Yes** |
+| **Unconditionally safe to show?** | **No** | **Yes**, except hand-entered `raw.manual_*` rows from before ids were always minted, which can still hold a source number | **Yes** |
 
 **None of the three holds one kind of value.** `source_account_key` is always a
 source-native key, but never uniformly the institution's: `<ACCTID>` on OFX, the
