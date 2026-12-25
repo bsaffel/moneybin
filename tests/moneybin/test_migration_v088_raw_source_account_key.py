@@ -39,9 +39,9 @@ _TABLES = (
     "tabular_accounts",
     "tabular_transactions",
 )
+_KEYS = ("000011112222", "everyday-checking", "tok_9fK2")
 _MANUAL = ("manual_transactions", "manual_investment_transactions")
 _FILLERS = {
-    "VARCHAR": "'x'",
     "UUID": "uuid()",
     "JSON": "'{}'",
     "DATE": "DATE '2026-01-01'",
@@ -63,8 +63,8 @@ def _restore_old_names(db: Database) -> None:
         )
 
 
-def _seed_row(db: Database, table: str) -> None:
-    """One row whose account key is the table's own name."""
+def _seed_row(db: Database, table: str, key: str) -> None:
+    """One row with ``key`` in each required text column, so primary keys differ."""
     columns = db.execute(
         "SELECT column_name, data_type FROM duckdb_columns() "
         "WHERE schema_name = 'raw' AND table_name = ? "
@@ -72,8 +72,8 @@ def _seed_row(db: Database, table: str) -> None:
         [table],
     ).fetchall()
     values = [
-        f"'{table}'" if name == "account_id" else _FILLERS.get(kind, "1")
-        for name, kind in columns
+        f"'{key}'" if kind == "VARCHAR" else _FILLERS.get(kind, "1")
+        for _, kind in columns
     ]
     db.execute(
         f"INSERT INTO raw.{table} ({', '.join(str(c[0]) for c in columns)}) "  # noqa: S608  # catalog names and fixed test literals
@@ -88,7 +88,8 @@ def _old_profile(path: Path, store: MagicMock) -> None:
     _as_ladder(db)
     _restore_old_names(db)
     for table in _TABLES:
-        _seed_row(db, table)
+        for key in _KEYS:
+            _seed_row(db, table, key)
     db.close()
 
 
@@ -103,8 +104,8 @@ def test_upgrade_renames_all_tables_and_keeps_rows_and_keys(
         for table in _TABLES:
             assert not column_exists(db, "raw", table, "account_id"), table
             assert db.execute(
-                f"SELECT source_account_key FROM raw.{table}"  # noqa: S608  # fixed table list
-            ).fetchall() == [(table,)]
+                f"SELECT source_account_key FROM raw.{table} ORDER BY 1"  # noqa: S608  # fixed table list
+            ).fetchall() == [(key,) for key in _KEYS]
             with pytest.raises(duckdb.ConstraintException):
                 db.execute(f"INSERT INTO raw.{table} SELECT * FROM raw.{table}")  # noqa: S608  # fixed table list
         for table in _MANUAL:

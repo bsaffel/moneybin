@@ -517,7 +517,7 @@ So OFX splits the way tabular does. `source_transaction_id` holds the
 institution's `<FITID>` **verbatim, repaired or not**, which is both honest and
 what R13 and R14 require. A `source_row_key NOT NULL` holds the
 within-document row identity and carries the repair suffix when one fired. The
-raw key becomes `(source_row_key, account_id, source_document_key)` — tabular's
+raw key becomes `(source_row_key, source_account_key, source_document_key)` — tabular's
 shape — so the two file channels stop running on two different key grammars.
 
 **The identity selection needs OFX's existing flag, not a new one.** R13's
@@ -1840,10 +1840,10 @@ discriminator.
 `stg_plaid__opening_lots.sql:257`, `stg_plaid__opening_lot_review.sql:107`.
 
 **`stg_tabular__transactions.sql:35`** — the staging dedup partition
-`ROW_NUMBER() OVER (PARTITION BY transaction_id, account_id …)` names the
+`ROW_NUMBER() OVER (PARTITION BY transaction_id, source_account_key …)` names the
 `transaction_id` column R13 drops. It repartitions on
-`(COALESCE(source_transaction_id, source_row_key), account_id)`, the expression
-R13 selects as `identity_component`. `account_id` here is the source-native key
+`(COALESCE(source_transaction_id, source_row_key), source_account_key)`, the expression
+R13 selects as `identity_component`. `source_account_key` here is the source-native key
 read from `raw.tabular_transactions`; the resolved id is not in scope inside the
 CTE, and that is unchanged.
 

@@ -115,8 +115,8 @@ SQLMesh views in the `prep` schema. Each normalizes Plaid's data shape for core 
 
 The shipped view is
 [`stg_plaid__accounts.sql`](../../src/moneybin/sqlmesh/models/prep/stg_plaid__accounts.sql).
-It resolves an accepted source-native `app.account_links` reference with
-`COALESCE(links.account_id, a.account_id)`, retains the original Plaid key as
+It takes `account_id` from the accepted source-native `app.account_links` row,
+retains the original Plaid key as
 `source_account_key`, maps `account_type` through `seeds.account_type_map`, and
 projects the institution's `name` as `account_label`.
 
