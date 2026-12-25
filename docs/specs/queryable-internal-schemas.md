@@ -237,9 +237,7 @@ inherit that: it counts an undeclared `raw`/`prep` column as High
   PDF gate.
 
 ## Resolved questions
-- ~~**Floor representation**~~ — moot; there is no floor. A saved report whose
-  stored map still holds the retired class name `floored` loads it as
-  `INTERNAL` (`DataClass._missing_`), and `DERIVATION_VERSION` re-derives it.
+- ~~**Floor representation**~~ — moot; there is no floor.
 - ~~**`raw`/`prep` CRITICAL list source**~~ — a sibling map,
   `privacy/taxonomy.py::INTERNAL_CRITICAL`, keyed the same
   `(schema, table) → {column: DataClass}` way as `CLASSIFICATION`.
@@ -253,13 +251,11 @@ inherit that: it counts an undeclared `raw`/`prep` column as High
 ### Saved reports may read `raw`/`prep`
 
 A durable report saved through `reports create` reads the same five schemas
-`sql_query` does: `reports/_framework/derive.py::SAVE_SCHEMAS` equals
-`ALLOWED_QUERY_SCHEMAS`, asserted as equality against the live constant so
-the two cannot drift. `reports-dynamic.md` deferred this question under
-`SAVE_SCHEMAS`; M2O.2 answers it yes, on three grounds:
+`sql_query` does, through the same schema gate. `reports-dynamic.md` deferred this
+question; M2O.2 answers it yes, on three grounds:
 
-1. **The same rules apply at execution.** A saved report masks by the same
-   declarations, and one over `raw.pdf_*` needs the same PDF consent, so it cannot
+1. **The same rules apply at execution.** A saved report runs against
+   the same masked views, and one over `raw.pdf_*` needs the same PDF consent, so it cannot
    serve a value the ad-hoc surface would have withheld.
 2. **A second, independent allowlist governs graduation.**
    `report_materialization.DERIVABLE_UPSTREAM_SCHEMAS` stays `{core, app}`,
@@ -268,5 +264,5 @@ the two cannot drift. `reports-dynamic.md` deferred this question under
 3. **Refusing the save would not have protected anything** an agent could
    not already read through `sql_query` in one call.
 
-The save response names columns masked whole in `unresolved_columns`. That is a
+The save response names the hidden columns the query reads. That is a
 note, never a gate.

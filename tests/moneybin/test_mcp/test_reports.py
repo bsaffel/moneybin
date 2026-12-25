@@ -17,7 +17,7 @@ from pydantic import JsonValue
 from moneybin.database import Database, DatabaseNotInitializedError
 from moneybin.mcp.sharing_consent import require_consent_for_query
 from moneybin.mcp.tools.reports import reports
-from moneybin.privacy.taxonomy import CLASSIFICATION, DataClass, Tier
+from moneybin.privacy.taxonomy import DataClass, Tier
 from moneybin.reports._framework.catalog import (
     DEGRADED_PENDING_DEDUP,
     ReportCatalog,
@@ -29,7 +29,6 @@ from moneybin.reports._framework.contract import (
     ReportSemantics,
     ReportSpec,
 )
-from moneybin.reports._framework.dynamic import DEGRADED_STALE_CLASSIFICATION
 from moneybin.reports._framework.execute import CatalogReportResult
 from moneybin.reports._framework.registry import register_generic_reports_tool
 from moneybin.services.currency_service import ResolvedRate
@@ -210,38 +209,22 @@ async def test_reports_catalog_elevates_to_medium_when_a_user_report_is_listed(
 
 
 @pytest.mark.unit
-async def test_reports_run_of_a_drifted_saved_report_says_so_in_the_envelope(
-    db: Database, monkeypatch: pytest.MonkeyPatch
+async def test_reports_run_of_a_saved_report_hides_account_numbers(
+    db: Database,
 ) -> None:
-    """R4's verdict has to reach the agent, not only the CLI and the receipt.
-
-    The CLI prints the reason and the export receipt carries its code, each with
-    its own test; ``summary.degraded`` / ``degraded_reason`` is how the agent
-    learns the same thing, and nothing exercised it through an actual tool call.
-    A drifted report returns ``*****`` either way, so without this an agent reads
-    masked cells as the honest answer.
-
-    Driven through the real service and a real reclassification rather than a
-    mocked result: the wiring under test is exactly the hand-off from catalog
-    status to envelope, which a stubbed ``CatalogReportResult`` would supply.
-    """
+    """The one line that matters most: a saved query cannot send a full number."""
     from moneybin.services.user_reports_service import UserReportsService
 
     create_core_tables_raw(db.conn)
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id) VALUES (?)", ["acct_11112222"]
+        "INSERT INTO core.dim_accounts (account_id, routing_number) "
+        "VALUES ('acct_1', '021000021')"
     )
     UserReportsService(db).create(
         name="my_accounts",
-        query_sql="SELECT account_id FROM core.dim_accounts",
+        query_sql="SELECT account_id, routing_number FROM core.dim_accounts",
         actor="cli",
     )
-    reclassified = dict(CLASSIFICATION)
-    reclassified[("core", "dim_accounts")] = {
-        **CLASSIFICATION[("core", "dim_accounts")],
-        "account_id": DataClass.ROUTING_NUMBER,
-    }
-    monkeypatch.setattr("moneybin.privacy.sql_lineage.CLASSIFICATION", reclassified)
 
     with (
         patch(
@@ -258,10 +241,12 @@ async def test_reports_run_of_a_drifted_saved_report_says_so_in_the_envelope(
         response = await reports(report_id="my_accounts")
 
     assert response.error is None
-    assert response.summary.degraded is True
-    assert response.summary.degraded_reason is not None
-    assert response.summary.degraded_reason.startswith(DEGRADED_STALE_CLASSIFICATION)
-    assert [row["account_id"] for row in response.data.rows] == ["*****"]
+    [row] = response.data.rows
+    assert row["account_id"] == "acct_1"
+    assert str(row["routing_number"]).startswith("*****~")
+    assert response.summary.sensitivity == "critical"
+    assert "routing_number" in (response.classes_returned or [])
+    assert "021000021" not in response.to_json()
 
 
 @pytest.mark.unit

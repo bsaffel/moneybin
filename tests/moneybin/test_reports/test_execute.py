@@ -146,7 +146,7 @@ def test_execute_catalog_report_exposes_raw_execution_before_public_redaction(
 ) -> None:
     spec = _spec()
 
-    raw = execute_catalog_report(spec, reports_db, max_rows=10, top=1)
+    raw = execute_catalog_report(spec, reports_db, max_rows=10, parameters={"top": 1})
     public = run_report(spec, reports_db, max_rows=10, top=1)
 
     assert raw.report_id == "test:summary"

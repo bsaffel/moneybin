@@ -99,11 +99,6 @@ class DataClass(StrEnum):
     # ``@report(classes=…)`` map.
     INTERNAL = "internal"
 
-    @classmethod
-    def _missing_(cls, value: object) -> DataClass | None:
-        """Read the retired name saved reports still store."""
-        return cls.INTERNAL if value == "floored" else None
-
     @property
     def tier(self) -> Tier:
         """The privacy ``Tier`` this class belongs to."""
@@ -407,9 +402,6 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "updated_at": DataClass.TIMESTAMP_OBSERVABILITY,
     },
     ("app", "user_reports"): {
-        "class_downgrades": DataClass.DESCRIPTION,
-        "class_fingerprint": DataClass.RECORD_ID,
-        "classes": DataClass.DESCRIPTION,
         "created_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "description": DataClass.USER_NOTE,
         "is_active": DataClass.TXN_TYPE,

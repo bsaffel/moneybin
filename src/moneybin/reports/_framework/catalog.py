@@ -37,12 +37,17 @@ from moneybin.privacy.payloads.reports import (
 from moneybin.privacy.sensitivity import tier_to_sensitivity
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.reports._framework.contract import (
-    USER_NAMESPACE,
+    OutputColumn,
     ParamSpec,
     ReportSemantics,
     ReportSpec,
 )
-from moneybin.reports._framework.derive import json_scalar, typed_value
+from moneybin.reports._framework.derive import (
+    json_scalar,
+    saved_columns,
+    type_sentinel,
+    typed_value,
+)
 from moneybin.reports._framework.dynamic import DEGRADED_PENDING_DEDUP
 from moneybin.reports._framework.execute import (
     CatalogReportExecution,
@@ -270,18 +275,14 @@ class ReportStatus:
     """Stored-row state a ``ReportSpec`` cannot carry, keyed by ``report_id``.
 
     Only the user tier has any: a built-in is a file in the repo, so it can be
-    neither archived nor stale. Keeping it beside the catalog rather than on the
-    spec is what lets one catalog both *resolve* an archived report and *hide* it
-    from a listing — and what carries R4's drift reason to the run envelope,
-    which is the boundary a caller actually reads.
+    neither archived nor unreadable. Keeping it beside the catalog rather than on
+    the spec is what lets one catalog both *resolve* an archived report and *hide*
+    it from a listing.
     """
 
     archived: bool = False
     degraded: bool = False
     degraded_reason: str | None = None
-    #: ``degraded_reason`` without the user's own column names in it — see
-    #: :class:`~moneybin.reports._framework.dynamic.DynamicReport`.
-    degraded_code: str | None = None
 
 
 _NO_STATUS: Final = ReportStatus()
@@ -437,12 +438,8 @@ class ReportCatalog:
         status = self.status(spec.report_id)
         if not status.degraded:
             return result
-        # R4's drift reason belongs on the response, not only on the intermediate
-        # object the catalog built the spec from: masked rows with no stated cause
-        # are the failure the whole degraded flag exists to prevent. A conversion
-        # that also degraded keeps its reason beside it rather than losing to it:
-        # they are independent, and a reader told only about drift would think
-        # the currency label was trustworthy.
+        # Beside a conversion's own reason, not in place of it: a reader told only
+        # one of the two would trust what the other covers.
         return replace(
             result,
             degraded=True,
@@ -460,12 +457,14 @@ class ReportCatalog:
         limit: int | None,
         defer_truncation: bool = False,
         read_gate: Callable[[Database, str], None] | None = None,
+        hide_account_numbers: bool = True,
     ) -> tuple[ReportSpec, CatalogReportExecution]:
         """Validate and execute one report without terminal redaction.
 
         ``defer_truncation`` returns the rows uncut and records the cap on the
         execution for ``truncate_execution`` to apply later. Callers that do not
         ask for it get an execution already capped, exactly as before.
+        ``hide_account_numbers`` is :func:`execute_catalog_report`'s.
         """
         spec, validated = self.resolve_request(
             report_id=report_id,
@@ -480,7 +479,8 @@ class ReportCatalog:
                 max_rows=limit,
                 defer_truncation=defer_truncation,
                 read_gate=read_gate,
-                **validated,
+                hide_account_numbers=hide_account_numbers,
+                parameters=validated,
             )
         except Exception:
             USER_REPORT_RUNS_TOTAL.labels(tier=tier, outcome="error").inc()
@@ -547,7 +547,7 @@ def report_tier(report: ReportSpec) -> ReportTier:
     """
     from moneybin.reports._framework.registry import extension_report_specs
 
-    if report.report_id.startswith(f"{USER_NAMESPACE}:"):
+    if report.is_saved:
         return "user"
     if any(
         extension.report_id == report.report_id
@@ -703,7 +703,6 @@ def get_report_catalog(db: Database | None = None) -> ReportCatalog:
                 archived=report.archived,
                 degraded=report.degraded,
                 degraded_reason=report.degraded_reason,
-                degraded_code=report.degraded_code,
             )
             for report in user
         },
@@ -738,9 +737,15 @@ def open_report_catalog() -> Generator[tuple[ReportCatalog, Database | None]]:
 
 
 def catalog_to_payload(
-    catalog: ReportCatalog, *, include_archived: bool = False
+    catalog: ReportCatalog,
+    db: Database | None,
+    *,
+    include_archived: bool = False,
 ) -> ReportCatalogPayload:
-    """Expose the catalog's static metadata for one listing view.
+    """Expose the catalog's metadata for one listing view.
+
+    ``db`` is the open database the catalog was built from; a saved report's
+    columns are read from its schema.
 
     ``include_archived`` widens the listing rather than replacing it, matching
     ``accounts list --include-archived``: one answer to "show me the hidden ones"
@@ -751,7 +756,7 @@ def catalog_to_payload(
     return ReportCatalogPayload(
         reports=[
             _catalog_entry_to_payload(
-                report, archived=catalog.status(report.report_id).archived
+                report, db, archived=catalog.status(report.report_id).archived
             )
             for report in catalog.list(archived=_listing_view(include_archived))
         ]
@@ -829,9 +834,40 @@ def result_to_payload(result: CatalogReportResult) -> ReportResultPayload:
     )
 
 
+def report_columns(
+    db: Database | None, report: ReportSpec
+) -> tuple[tuple[OutputColumn, ...], UserError | None]:
+    """A report's output columns, and why a saved one's could not be read.
+
+    A saved report stores no column list, so its columns come from the schema as
+    it stands: an upstream table that is gone leaves none to show.
+    """
+    if not report.is_saved or db is None:
+        return report.columns, None
+    query = report.runner(
+        db,
+        **{
+            parameter.name: type_sentinel(parameter.annotation)
+            for parameter in report.params
+        },
+    )
+    try:
+        classes = saved_columns(db, query_sql=query.sql, params=report.params)
+    except UserError as e:
+        return (), e
+    return (
+        tuple(
+            OutputColumn(name=name, description=name, data_class=data_class)
+            for name, data_class in classes.items()
+        ),
+        None,
+    )
+
+
 def _catalog_entry_to_payload(
-    report: ReportSpec, *, archived: bool = False
+    report: ReportSpec, db: Database | None, *, archived: bool = False
 ) -> ReportCatalogEntry:
+    columns, _ = report_columns(db, report)
     return ReportCatalogEntry(
         report_id=report.report_id,
         name=report.name,
@@ -850,11 +886,9 @@ def _catalog_entry_to_payload(
                 description=column.description,
                 data_class=column.data_class.value,
             )
-            for column in report.columns
+            for column in columns
         ],
-        output_classes={
-            name: data_class.value for name, data_class in report.classes.items()
-        },
+        output_classes={column.name: column.data_class.value for column in columns},
         semantics=_semantics_to_payload(report.semantics),
     )
 

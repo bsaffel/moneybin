@@ -111,6 +111,9 @@ class BaseRepo:
     #: keep the names they were captured with, so undo translates them.
     renamed_columns: ClassVar[Mapping[str, str]] = {}
 
+    #: Columns a migration dropped, which undo leaves out of an older image.
+    dropped_columns: ClassVar[frozenset[str]] = frozenset()
+
     #: The one grandfathered non-``app`` table a ``BaseRepo`` subclass owns
     #: (MB-255). ``ManualInvestmentTransactionsRepo`` predates this guard and
     #: owns ``raw.manual_investment_transactions`` — a deliberate exception,
@@ -456,10 +459,14 @@ class BaseRepo:
             )
 
     def _current_columns(self, image: dict[str, Any] | None) -> dict[str, Any] | None:
-        """An audit image with columns renamed since it was captured."""
+        """An audit image in today's columns, not those it was captured with."""
         if image is None:
             return None
-        return {self.renamed_columns.get(key, key): v for key, v in image.items()}
+        return {
+            self.renamed_columns.get(key, key): value
+            for key, value in image.items()
+            if key not in self.dropped_columns
+        }
 
     def _not_null_columns(self) -> set[str]:
         """Column names of ``table_ref`` that reject NULL, from the live catalog.

@@ -131,22 +131,13 @@ them into the same one.
 `moneybin reports create <name> --sql "SELECT ..."` saves a query as a durable
 report alongside the ten above. It appears in `reports list`, runs through
 `reports run`, and exports through `moneybin export report` — the same catalog,
-the same response envelope, the same masking. You never declare privacy classes:
-MoneyBin derives them from the SQL at save time and stores them, so a routing
-number in a column MoneyBin classifies is masked exactly as in a built-in one.
-A report reading `raw.*` or `prep.*` is the one place that parity does not
-hold: those columns are largely undeclared, so a routing number there comes
-back as `****...NNNN` — last four retained — where a declared one returns
-`*****`. The scan behind that covers strings and integers, so an account number
-of 4 to 7 digits, one written with separators (`1234-5678`), or one stored as
-`DECIMAL` or `FLOAT` passes through in full. `reports create` names those
-columns when it saves, so which columns ride the scan is on the receipt rather
-than something to work out later. If an upstream column is later reclassified
-as more sensitive, the saved report masks that column instead of serving the
-class it captured. `reports set` re-derives on any SQL or parameter change,
-`reports delete` is undoable via `system audit undo`,
-and `reports reclassify` lowers one column's masking floor on an explicit human
-confirmation — audited, and the only path that does so.
+the same response envelope. You never declare privacy classes: its SQL runs
+against views that already hide account and routing numbers, the way `sql_query`
+does, so you see a stand-in such as `****5678~a3b54a21` where a full number is
+stored, and counts, sums and scores are the real answers. `reports create` names
+the hidden columns your query reads. A filter on a full number finds nothing;
+`moneybin accounts resolve` finds an account by its number.
+`reports delete` is undoable via `system audit undo`.
 
 Parameters are declared and bound by name: `--param month:str` at create,
 `--param month=2026-01` at run. Reads are limited to `core.*`, `app.*`,
@@ -159,7 +150,7 @@ blocker.
 - **`moneybin reports explain <handle>`** — Any report, any tier, states its
   work: the query in both an executed and a stored-template form, each output
   column's privacy class and the upstream column it descends from, the tables it
-  reads, when its classification was derived, and whether it can be promoted to a
+  reads, and whether it can be promoted to a
   materialized view. Runs nothing. -> [CLI reference](guides/cli-reference.md)
 
 ## Data export
