@@ -384,7 +384,7 @@ def import_files_command(
         False,
         "--yes",
         "-y",
-        help="Auto-accept the top fuzzy account match without prompting",
+        help="Do not ask questions; anything that needs an answer stops the import",
     ),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
@@ -453,7 +453,6 @@ def import_files_command(
             )
         )
         or overrides is not None
-        or yes
         or no_row_limit
         or no_size_limit
         or not save_format
@@ -572,7 +571,6 @@ def import_files_command(
                             "encoding": encoding,
                             "no_row_limit": no_row_limit,
                             "no_size_limit": no_size_limit,
-                            "auto_accept": yes,
                             "confirm": confirm,
                             "actor_kind": "human",
                             "account_bindings": account_bindings,
@@ -884,6 +882,7 @@ def import_files_command(
             )
             if (
                 len(file_paths) == 1
+                and not yes
                 and get_terminal_policy().interactive
                 and outcome.channel == "tabular"
                 and outcome.reason in ("unknown_layout", "validation_failure")
@@ -926,7 +925,6 @@ def import_files_command(
                             quiet=quiet,
                             refresh=refresh,
                             force=force,
-                            auto_accept=yes,
                         )
                     return
             raise typer.Exit(1) from _exc
@@ -2739,7 +2737,6 @@ def _complete_import_confirmation(
     quiet: bool,
     refresh: bool = False,
     force: bool = False,
-    auto_accept: bool = False,
     reviewed_mapping: dict[str, str] | None = None,
     reviewed_source: bytes | None = None,
     omitted_fields: frozenset[str] = frozenset(),
@@ -2979,7 +2976,6 @@ def _complete_import_confirmation(
                     "actor_kind": "human",
                     "refresh": refresh,
                     "force": force,
-                    "auto_accept": auto_accept,
                     "format_name": format_name,
                     "date_format": date_format,
                     "number_format": number_format,
@@ -3035,7 +3031,6 @@ def _complete_import_confirmation(
                 "encoding": encoding,
                 "no_row_limit": no_row_limit,
                 "no_size_limit": no_size_limit,
-                "auto_accept": auto_accept,
             }
             remaining_omissions: frozenset[str] = omitted_fields
             while True:

@@ -2987,7 +2987,6 @@ class ImportService:
         encoding: str | None = None,
         no_row_limit: bool = False,
         no_size_limit: bool = False,
-        auto_accept: bool = False,
         confirm: bool = False,
         human_sign_confirmation: bool = False,
         actor_kind: "ActorKind" = "human",
@@ -3021,7 +3020,6 @@ class ImportService:
             encoding: Explicit encoding.
             no_row_limit: Override row count limit.
             no_size_limit: Override file size limit.
-            auto_accept: Auto-accept the top fuzzy account match without prompting.
             confirm: If True, acts as Accept signal to resolve_or_confirm.
             human_sign_confirmation: Explicit human approval of an inferred
                 tabular sign inversion; independent of mapping acceptance.
@@ -6916,7 +6914,6 @@ class ImportService:
         encoding: str | None = None,
         no_row_limit: bool = False,
         no_size_limit: bool = False,
-        auto_accept: bool = False,
         confirm: bool = False,
         human_sign_confirmation: bool = False,
         actor_kind: ActorKind = "human",
@@ -6971,8 +6968,6 @@ class ImportService:
             encoding: Explicit encoding for tabular imports.
             no_row_limit: Override row count limit for tabular imports.
             no_size_limit: Override file size limit for tabular imports.
-            auto_accept: Auto-accept the top fuzzy account match without prompting
-                (CLI: --yes / -y). Defaults to False.
             confirm: Ratify the detected column mapping (tabular) or the
                 credit-card sign inversion (PDF).
             human_sign_confirmation: Explicit human approval of an inferred
@@ -7024,7 +7019,6 @@ class ImportService:
             encoding=encoding,
             no_row_limit=no_row_limit,
             no_size_limit=no_size_limit,
-            auto_accept=auto_accept,
             confirm=confirm,
             human_sign_confirmation=human_sign_confirmation,
             actor_kind=actor_kind,
@@ -7094,7 +7088,6 @@ class ImportService:
         encoding: str | None = None,
         no_row_limit: bool = False,
         no_size_limit: bool = False,
-        auto_accept: bool = False,
         confirm: bool = False,
         human_sign_confirmation: bool = False,
         actor_kind: ActorKind = "human",
@@ -7159,7 +7152,6 @@ class ImportService:
                 encoding=encoding,
                 no_row_limit=no_row_limit,
                 no_size_limit=no_size_limit,
-                auto_accept=auto_accept,
                 confirm=confirm,
                 human_sign_confirmation=human_sign_confirmation,
                 actor_kind=actor_kind,

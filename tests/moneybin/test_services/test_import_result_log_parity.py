@@ -52,7 +52,7 @@ def _import(db: Database, kind: str, tmp_path: Path) -> ImportResult:
         path = write_checking_statement_pdf(tmp_path)
     kwargs: dict[str, Any] = {"refresh": False}
     if kind == "tabular":
-        kwargs.update(new_account="Parity Test", confirm=True, auto_accept=True)
+        kwargs.update(new_account="Parity Test", confirm=True)
     return import_answering_gate(service, path, **kwargs)
 
 

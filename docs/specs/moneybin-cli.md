@@ -83,7 +83,7 @@ All commands support these flags (per `mcp-architecture.md` CLI symmetry). `--pr
 | `--output text\|json` (`-o`) | subcommand | Output format (default: `text` for humans, `json` for AI/script consumers). `db query` extends this to `text\|json\|csv\|markdown\|box`. |
 | `--quiet` / `-q` | subcommand | Suppress informational chatter on read-only commands (result data is never suppressed) |
 | `--json-fields FIELDS` | subcommand | Comma-separated field projection for `--output json` (read-only commands only). Available fields documented per-command in `--help`. |
-| `--yes` / `-y` | subcommand | Non-interactive mode — auto-accept confirmations |
+| `--yes` / `-y` | subcommand | Non-interactive mode — auto-accept confirmations. `import files` is the exception: there it only stops questions (see below) |
 
 ### `--validate` not `--dry-run`
 
@@ -127,10 +127,10 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |     [--confirm/--no-confirm] [--confirm-sign]   Accept a mapping and separately approve an inferred tabular sign inversion
 |   |     [--sheet NAME]             Excel sheet selection
 |   |     [--refresh/--no-refresh]   Run post-load pipeline (default on)
-|   |     [--yes]                    Non-interactive mode
+|   |     [--yes]                    Do not ask; accepts no mapping or account match
 |   |     [--output text|json]       JSON emits the full ResponseEnvelope (incl. confirmation_required)
 |   |   On TTY with an unknown layout: interactive confirmation prompt.
-|   |   Non-TTY / --output json: returns confirmation_required envelope + exit 1.
+|   |   Non-TTY / --yes / --output json: returns confirmation_required + exit 1.
 |   +-- confirm <file>             -- Terminal step of the propose→review→confirm workflow
 |   |     --accept                   Accept the detected mapping as-is
 |   |     [--mapping field=column]   Partial-merge override (repeatable)

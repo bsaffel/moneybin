@@ -2101,7 +2101,6 @@ class TestImportFilesConfirmFlow:
         [
             ([], True, False),
             (["--no-refresh", "--force"], False, True),
-            (["--yes"], True, False),
         ],
     )
     def test_interactive_mapping_preserves_execution_options(
@@ -2146,8 +2145,46 @@ class TestImportFilesConfirmFlow:
         assert result.exit_code == 0, result.output
         assert mock_import_file.call_args.kwargs["refresh"] is refresh
         assert mock_import_file.call_args.kwargs["force"] is force
-        if "--yes" in flags:
-            assert mock_import_file.call_args.kwargs["auto_accept"] is True
+
+    def test_yes_skips_the_interactive_mapping_review(
+        self,
+        mock_db: MagicMock,
+        mock_import_file: MagicMock,
+        mocker: Any,
+        tmp_path: Path,
+    ) -> None:
+        """``--yes`` means "do not ask", so the proposal is printed, not reviewed."""
+        csv_file = tmp_path / "test.csv"
+        csv_file.write_text("Date,Amount,Memo\n2025-01-01,-50,Coffee\n")
+        mock_import_file.side_effect = _make_confirmation_error(
+            field_mapping={
+                "transaction_date": "Date",
+                "amount": "Amount",
+                "description": "Memo",
+            }
+        )
+        mocker.patch(
+            "moneybin.cli.commands.import_cmd.get_terminal_policy",
+            return_value=MagicMock(
+                interactive=True,
+                width=80,
+                height=24,
+                output="text",
+                page=False,
+                style=False,
+                color=False,
+            ),
+        )
+        ask = mocker.patch(
+            "moneybin.cli.commands.import_cmd.choose_required",
+            side_effect=AssertionError("asked despite --yes"),
+        )
+
+        result = runner.invoke(app, ["files", str(csv_file), "--yes"])
+
+        assert result.exit_code == 1, result.output
+        ask.assert_not_called()
+        mock_import_file.assert_called_once()
 
     @pytest.mark.parametrize(
         "answers", [["edit", "description", "Notes", "confirm"], ["accept"]]
