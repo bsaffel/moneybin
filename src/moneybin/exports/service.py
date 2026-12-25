@@ -43,6 +43,13 @@ from moneybin.metrics.registry import (
     EXPORT_RECEIPT_FAILURES_TOTAL,
     EXPORT_RUNS_TOTAL,
 )
+from moneybin.privacy.sql_lineage import (
+    SqlSchemaError,
+    expand_star,
+    get_current_schema_snapshot,
+    parse_cached,
+    typed_only_outputs,
+)
 from moneybin.reports._framework.catalog import (
     ReportCatalog,
     get_report_catalog,
@@ -674,6 +681,21 @@ class ExportService:
             tuple(record[name] for name in execution.columns)
             for record in execution.records
         )
+        if withhold_authored and execution.sql is not None:
+            # The receipt below withholds the SQL and the parameter values, so a
+            # column holding only that typed text is withheld with them.
+            typed = _typed_only_positions(self._db, execution.sql, execution.columns)
+            columns = tuple(
+                replace(column, duckdb_type="VARCHAR") if position in typed else column
+                for position, column in enumerate(columns)
+            )
+            rows = tuple(
+                tuple(
+                    _WITHHELD_VALUE if position in typed else cell
+                    for position, cell in enumerate(row)
+                )
+                for row in rows
+            )
         source = _report_spec_source(spec)
         table = PreparedTable(
             name=execution.report_id,
@@ -775,6 +797,23 @@ class ExportService:
             # them: masking again would hide a count of account numbers.
             return replace(snapshot, redaction_mode=redaction_mode)
         return apply_export_redaction(snapshot, redaction_mode)
+
+
+def _typed_only_positions(
+    db: Database, sql: str, columns: Sequence[str]
+) -> frozenset[int]:
+    """Positions of the result columns that hold nothing but typed text."""
+    snapshot = get_current_schema_snapshot(db)
+    tree = parse_cached(sql)
+    try:
+        outputs = typed_only_outputs(expand_star(tree, snapshot), snapshot)
+    except SqlSchemaError:
+        outputs = typed_only_outputs(tree, snapshot)
+    if len(outputs) == len(columns):
+        return frozenset(i for i, (_, typed) in enumerate(outputs) if typed)
+    # A projection DuckDB expands at run time: match the ones the author named.
+    named = {name for name, typed in outputs if typed}
+    return frozenset(i for i, name in enumerate(columns) if name in named)
 
 
 def _published_names(

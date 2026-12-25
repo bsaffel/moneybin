@@ -377,7 +377,13 @@ What follows from that:
   the live schema, and a row can hold SQL written before a rule existed.
 - **An unredacted export reads the real tables** (`hide_account_numbers=False`).
   It is the one path that does, and the person asks for it by flag. A redacted
-  export's rows come from the views and are not masked again.
+  export's rows come from the views and are not masked again, with one
+  exception: a column that returns only a parameter or a literal is written as
+  `*****`. The receipt withholds the SQL and the parameter values as the
+  author's own text, so a cell repeating them would publish what the receipt
+  left out. `typed_only_outputs` (`privacy/sql_lineage.py`) decides it per
+  output position. A literal date, an aggregate, and any column that also reads
+  a table are exported as read.
 - **Tier and `classes_returned` describe what the query read**, filters included,
   as `sql_query`'s do. The class shown per column is traced for reading and
   number formatting only; `unresolved` there means untraced, not hidden.

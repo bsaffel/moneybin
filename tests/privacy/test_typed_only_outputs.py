@@ -1,0 +1,59 @@
+"""Which output columns hold nothing but text the author or caller typed."""
+
+from __future__ import annotations
+
+import pytest
+
+from moneybin.privacy.sql_lineage import (
+    parse_cached,
+    snapshot_from_columns,
+    typed_only_outputs,
+)
+
+_SNAPSHOT = snapshot_from_columns((
+    ("core", "dim_accounts", "account_id"),
+    ("core", "dim_accounts", "routing_number"),
+    ("core", "fct_transactions", "amount"),
+))
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        # Typed and nothing else.
+        ("SELECT $acct AS x", [True]),
+        ("SELECT '021000021' AS x", [True]),
+        ("SELECT 123456789012 AS x", [True]),
+        ("SELECT CAST($acct AS VARCHAR) AS x", [True]),
+        ("SELECT s.x FROM (SELECT $acct AS x) AS s", [True]),
+        ("WITH t AS (SELECT 'abc' AS x) SELECT x FROM t", [True]),
+        ("SELECT v.x FROM (VALUES ('abc')) AS v(x)", [True]),
+        # One branch of typed text reaches the column.
+        (
+            "SELECT account_id AS x FROM core.dim_accounts UNION ALL SELECT 'abc'",
+            [True],
+        ),
+        # Stored, counted, or computed: left alone.
+        ("SELECT account_id FROM core.dim_accounts", [False]),
+        ("SELECT COUNT(*) AS n FROM core.dim_accounts", [False]),
+        ("SELECT amount * 2 AS x FROM core.fct_transactions", [False]),
+        ("SELECT 100.0 * 2 AS x", [False]),
+        ("SELECT DATE '2026-01-01' AS as_of", [False]),
+        # Typed text joined to a stored value is not typed-only.
+        ("SELECT account_id || $acct AS x FROM core.dim_accounts", [False]),
+        # A filter is not an output.
+        (
+            "SELECT account_id FROM core.dim_accounts WHERE routing_number = $r",
+            [False],
+        ),
+        # Each position answers for itself.
+        (
+            "SELECT account_id, $acct AS echoed FROM core.dim_accounts",
+            [False, True],
+        ),
+    ],
+)
+def test_typed_only_outputs(sql: str, expected: list[bool]) -> None:
+    outputs = typed_only_outputs(parse_cached(sql), _SNAPSHOT)
+
+    assert [typed for _, typed in outputs] == expected

@@ -1480,6 +1480,123 @@ def _combined_source(candidates: Sequence[ProjectionSource]) -> ProjectionSource
     )
 
 
+def _states_typed_text(inner: exp.Expr) -> bool:
+    """True if ``inner`` can return text the author or the caller typed.
+
+    A parameter and a quoted literal always can, except a literal date or time
+    (``DATE '2026-01-01'``), which can hold no identifier. A number does only
+    when it is the whole projection: ``100.0 * n / total`` holds one without
+    returning it.
+    """
+    for node in inner.walk():
+        if isinstance(node, (exp.Parameter, exp.Placeholder)):
+            return True
+        if isinstance(node, exp.Literal) and node.is_string:
+            parent = node.parent
+            if not (
+                isinstance(parent, exp.Cast)
+                and parent.to.is_type(*exp.DataType.TEMPORAL_TYPES)
+            ):
+                return True
+    whole = inner
+    while isinstance(whole, (exp.Paren, exp.Cast, exp.Neg)):
+        whole = whole.this
+    return isinstance(whole, exp.Literal) and not whole.is_string
+
+
+def _typed_and_stored(
+    proj: exp.Expr, scope: Scope | None, ctx: _ResolveCtx
+) -> tuple[bool, bool]:
+    """Whether ``proj`` returns typed text, and whether it reads anything stored.
+
+    Any doubt answers "stored": an aggregate, a nested query, or a column this
+    cannot follow leaves the projection alone.
+    """
+    inner = proj.unalias() if isinstance(proj, exp.Alias) else proj
+    if (
+        _has_uncounted_opaque(inner)
+        or inner.find(exp.AggFunc) is not None
+        or inner.find(exp.Select) is not None
+    ):
+        return False, True
+    typed = _states_typed_text(inner)
+    stored = False
+    for col in inner.find_all(exp.Column):
+        if _reads_literal_values(col, scope):
+            typed = True
+            continue
+        source = _source_scope_of(col, scope)
+        indexes = _output_indexes(source, col.name) if source is not None else []
+        if source is None or not indexes:
+            stored = True
+            continue
+        for index in indexes:
+            source_typed, source_stored = _typed_and_stored_at(source, index, ctx)
+            typed = typed or source_typed
+            stored = stored or source_stored
+    return typed, stored
+
+
+def _typed_and_stored_at(
+    source: Scope, index: int, ctx: _ResolveCtx
+) -> tuple[bool, bool]:
+    """:func:`_typed_and_stored` for nested scope ``source``'s column at ``index``."""
+    if ctx.depth <= 0 or id(source) in ctx.seen:
+        return False, True
+    inner_ctx = replace(ctx, depth=ctx.depth - 1, seen=ctx.seen | {id(source)})
+    if source.union_scopes:
+        branches = [
+            _typed_and_stored_at(branch, index, inner_ctx)
+            for branch in source.union_scopes
+        ]
+        # One branch of typed text is enough to put it in the column.
+        if any(typed and not stored for typed, stored in branches):
+            return True, False
+        return any(typed for typed, _ in branches), True
+    select = source.expression
+    if not isinstance(select, exp.Select) or index >= len(select.selects):
+        return False, True
+    return _typed_and_stored(select.selects[index], source, inner_ctx)
+
+
+def typed_only_outputs(
+    tree: exp.Expr, snapshot: SchemaSnapshot
+) -> list[tuple[str, bool]]:
+    """Each output column's name, and whether it holds nothing but typed text.
+
+    For a redacted export of a saved report, whose receipt withholds the SQL and
+    the parameter values: a column that only repeats them would publish both.
+    Keyed and merged by position as :func:`resolve_output_classes` is.
+    """
+    branches = _union_select_branches(tree)
+    ctx = _ResolveCtx(
+        snapshot=snapshot,
+        sql_for_log="",
+        depth=_MAX_SCOPE_DEPTH,
+        seen=frozenset(),
+        strict=False,
+        shadowed=_scope_source_names(tree),
+    )
+    per_branch = [
+        [_typed_and_stored(proj, scope, ctx) for proj in select.selects]
+        for select, scope in zip(branches, _branch_scopes(tree, branches), strict=True)
+    ]
+    if not branches:
+        return []
+    return [
+        (
+            proj.alias_or_name or f"?_{position}",
+            any(
+                typed and not stored
+                for typed, stored in (
+                    branch[position] for branch in per_branch if position < len(branch)
+                )
+            ),
+        )
+        for position, proj in enumerate(branches[0].selects)
+    ]
+
+
 # Constructs that read columns without naming them, so no column walk can bound them.
 _UNNAMED_READS = (
     exp.Columns,

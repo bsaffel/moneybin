@@ -440,6 +440,71 @@ def test_a_redacted_user_report_export_withholds_the_saved_query(
     assert "021000021" in str(unredacted.provenance.receipt["sql"])
 
 
+def test_a_redacted_user_report_export_masks_columns_made_of_typed_text(
+    db: Database,
+) -> None:
+    """A cell must not republish the parameter and SQL its own receipt withholds."""
+    create_core_tables_raw(db.conn)
+    db.execute(
+        "INSERT INTO core.dim_accounts (account_id, routing_number) VALUES (?, ?)",
+        ["acct_11112222", "021000021"],
+    )
+    report_id = (
+        UserReportsService(db)
+        .create(
+            name="typed_columns",
+            query_sql=(
+                "WITH typed AS (SELECT $acct AS nested) "
+                "SELECT a.account_id, $acct AS echoed, '021000021' AS lit, "
+                "typed.nested, COUNT(*) OVER () AS n, a.routing_number "
+                "FROM core.dim_accounts AS a CROSS JOIN typed"
+            ),
+            params=[
+                ParamSpec(
+                    name="acct",
+                    annotation=str,
+                    default=None,
+                    required=True,
+                    help="",
+                    data_class=DataClass.UNRESOLVED,
+                )
+            ],
+            actor="cli",
+        )
+        .report_id
+    )
+    service = ExportService(db)
+
+    redacted = service.prepare_report(
+        profile="test",
+        report_id=report_id,
+        report_parameters={"acct": "123456789012"},
+    )
+
+    table = redacted.tables[0]
+    account_id, echoed, lit, nested, count, routing = table.rows[0]
+    # Typed by the author or the caller: withheld, as the receipt withholds them.
+    assert (echoed, lit, nested) == ("*****", "*****", "*****")
+    # Read from a table, or counted: untouched by this rule.
+    assert account_id == "acct_11112222"
+    assert count == 1
+    assert routing != "021000021" and str(routing).startswith("*****")
+    assert [column.duckdb_type for column in table.columns][1:4] == ["VARCHAR"] * 3
+    assert "123456789012" not in json.dumps(redacted.manifest)
+
+    unredacted = service.prepare_report(
+        profile="test",
+        report_id=report_id,
+        report_parameters={"acct": "123456789012"},
+        redaction_mode="unredacted",
+    )
+    assert unredacted.tables[0].rows[0][1:4] == (
+        "123456789012",
+        "021000021",
+        "123456789012",
+    )
+
+
 def test_a_redacted_user_report_export_withholds_a_sensitive_column_alias(
     db: Database,
 ) -> None:
@@ -617,7 +682,7 @@ def test_a_redacted_user_report_export_withholds_a_name_beside_a_published_value
         .create(
             name="benign_value_sensitive_name",
             query_sql=(
-                'SELECT 1 AS "021000021", account_id AS my_account '
+                'SELECT COUNT(*) OVER () AS "021000021", account_id AS my_account '
                 "FROM core.dim_accounts"
             ),
             actor="cli",
