@@ -31,6 +31,20 @@ _SNAPSHOT = snapshot_from_columns((
         ("SELECT v.x FROM (VALUES ($acct)) AS v(x)", [True]),
         ("SELECT MAX($acct) AS x", [True]),
         ("SELECT (SELECT $acct) AS x", [True]),
+        ("SELECT MAX(123456789012) AS x", [True]),
+        ("SELECT (SELECT 123456789012) AS x", [True]),
+        ("SELECT v.col0 FROM (VALUES ($acct)) AS v", [True]),
+        (
+            "SELECT (SELECT $acct FROM core.dim_accounts AS a "
+            "WHERE a.account_id = 'x') AS x",
+            [True],
+        ),
+        # One row of typed text reaches the column, as one branch does.
+        (
+            "SELECT v.x FROM (VALUES "
+            "((SELECT MAX(routing_number) FROM core.dim_accounts)), ($acct)) AS v(x)",
+            [True],
+        ),
         # One branch of typed text reaches the column.
         (
             "SELECT account_id AS x FROM core.dim_accounts UNION ALL SELECT 'abc'",
@@ -44,14 +58,16 @@ _SNAPSHOT = snapshot_from_columns((
         ("SELECT DATE '2026-01-01' AS as_of", [False]),
         ("SELECT SUM(amount) AS x FROM core.fct_transactions", [False]),
         ("SELECT COUNT($acct) AS n FROM core.dim_accounts", [False]),
+        ("SELECT MAX(amount) AS x FROM core.fct_transactions", [False]),
+        ("SELECT v.x FROM (VALUES (1 + 2)) AS v(x)", [False]),
         (
             "SELECT (SELECT COUNT(*) FROM core.dim_accounts "
             "WHERE routing_number = $r) AS n",
             [False],
         ),
         (
-            "SELECT v.x FROM core.dim_accounts AS a, "
-            "LATERAL (VALUES (a.routing_number)) AS v(x)",
+            "SELECT v.x FROM (VALUES "
+            "((SELECT MAX(routing_number) FROM core.dim_accounts))) AS v(x)",
             [False],
         ),
         # Typed text joined to a stored value is not typed-only.

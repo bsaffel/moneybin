@@ -1480,6 +1480,20 @@ def _combined_source(candidates: Sequence[ProjectionSource]) -> ProjectionSource
     )
 
 
+# Wrappers that hand back the one value they were given.
+_VALUE_KEEPING_NODES: tuple[type[exp.Expr], ...] = (
+    exp.Paren,
+    exp.Cast,
+    exp.Neg,
+    exp.Subquery,
+    exp.Max,
+    exp.Min,
+    exp.AnyValue,
+    exp.First,
+    exp.Last,
+)
+
+
 def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
     """The nodes of ``inner`` whose value can reach its result.
 
@@ -1519,16 +1533,21 @@ def _states_typed_text(inner: exp.Expr) -> bool:
             ):
                 return True
     whole = inner
-    while isinstance(whole, (exp.Paren, exp.Cast, exp.Neg)):
-        whole = whole.this
+    while True:
+        if isinstance(whole, _VALUE_KEEPING_NODES):
+            whole = whole.this
+        elif isinstance(whole, exp.Select) and len(whole.selects) == 1:
+            whole = whole.selects[0].unalias()
+        else:
+            break
     return isinstance(whole, exp.Literal) and not whole.is_string
 
 
 def _reads_typed_values(col: exp.Column, scope: Scope | None) -> bool:
-    """True if ``col`` reads a ``VALUES`` position no row fills from a table.
+    """True if ``col`` reads a ``VALUES`` position some row fills with typed text.
 
     Wider than :func:`_reads_literal_values`, which a parameter fails:
-    ``VALUES ($acct)`` is typed text all the same.
+    ``VALUES ($acct)`` is typed text all the same, in any one row.
     """
     binding = _binding_scope(col, scope) if scope is not None else None
     if binding is None:
@@ -1536,15 +1555,24 @@ def _reads_typed_values(col: exp.Column, scope: Scope | None) -> bool:
     node = binding.selected_sources[col.table][0]
     if not isinstance(node, exp.Values) or node.args.get("pivots"):
         return False
+    rows = node.expressions
+    if not rows or not all(isinstance(row, exp.Tuple) for row in rows):
+        return False
+    width = len(rows[0].expressions)
+    # DuckDB names what the alias list leaves out `col0`, `col1`, and so on.
     names = [name.lower() for name in node.alias_column_names]
+    names += [f"col{position}" for position in range(len(names), width)]
     if names.count(col.name.lower()) != 1:
         return False
     index = names.index(col.name.lower())
-    return all(
-        isinstance(row, exp.Tuple)
-        and len(row.expressions) == len(names)
-        and row.expressions[index].find(exp.Column, exp.Select) is None
-        for row in node.expressions
+    # As a UNION does: one row of typed text is enough to put it in the column.
+    return any(
+        len(row.expressions) != width
+        or (
+            row.expressions[index].find(exp.Column, exp.Select) is None
+            and _states_typed_text(row.expressions[index])
+        )
+        for row in rows
     )
 
 
@@ -1562,9 +1590,8 @@ def _typed_and_stored(
     typed = _states_typed_text(inner)
     stored = False
     nested = inner.find(exp.Select) is not None
-    for col in inner.find_all(exp.Column):
-        if _within_counting_agg(col, inner):
-            continue
+    # The same walk the typed text takes, so a nested query's filter is no output.
+    for col in (n for n in _value_nodes(inner) if isinstance(n, exp.Column)):
         if nested:
             stored = True
             continue
