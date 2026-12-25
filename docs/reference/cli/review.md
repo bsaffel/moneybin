@@ -4,13 +4,17 @@
 Pending counts across all review queues.
 
 One sweep answers "what needs my attention?" across all review domains.
-Use --type to filter to a specific queue, then --confirm/--reject/
---confirm-all to decide matches, or --type categorize --reject \<decision-id>
-to reject a categorization attempt without prompting. Use --type investment-matches
---confirm or --reject to decide one investment Proposal; --field-choice resolves material conflicts.
-To settle an account name without prompting, use accounts set \<account> --account-name.
-Suggested automatic rules, rule conflicts, and imported category terms are counted
-here; the output names the command that lists each one.
+Optional suggestions, such as automatic rules, are counted apart.
+Use --type to filter to a specific queue and --interactive to decide the
+items of any queue one at a time.
+
+To decide without prompting: --confirm/--reject/--confirm-all decide matches;
+--type categorize --reject \<decision-id> rejects a categorization attempt;
+--type investment-matches --confirm or --reject decides one investment
+Proposal, and --field-choice resolves its conflicts. The other queues have
+their own commands: accounts links set, merchants links set, investments
+securities links set, accounts set --account-name, categories mappings set,
+transactions categorize rules resolve, and transactions categorize auto accept.
 
 Generated from the registered command tree, so every option below is one the command declares; `--help` on any command prints the same text. Shared flags, exit codes, and JSON envelopes: [CLI reference](../../guides/cli-reference.md).
 
@@ -20,7 +24,7 @@ Usage: `moneybin review [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--type` | text |  | all \| matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links \| account-names \| auto-rules \| rule-conflicts \| source-categories |
+| `--type` | text |  | all \| matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links \| account-names \| rule-conflicts \| source-categories \| auto-rules |
 | `--status` | flag |  | Show queue counts (the default) |
 | `--interactive` | flag |  | Review pending items with explicit decisions, skip, or quit |
 | `--confirm` | text, repeatable |  | Confirm exactly one item by ID; repeats are invalid |

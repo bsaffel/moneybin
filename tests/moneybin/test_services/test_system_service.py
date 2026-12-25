@@ -154,22 +154,22 @@ def test_status_queue_counts_integer_types(system_db: Database) -> None:
     """matches, account_links, merchant_links, security_links, and categorize pending counts are integers."""
     svc = SystemService(db=system_db)
     result = svc.status()
-    assert isinstance(result.review.matches_pending, int)
-    assert isinstance(result.review.account_links_pending, int)
-    assert isinstance(result.review.merchant_links_pending, int)
-    assert isinstance(result.review.security_links_pending, int)
+    assert isinstance(result.review.counts["matches"], int)
+    assert isinstance(result.review.counts["account_links"], int)
+    assert isinstance(result.review.counts["merchant_links"], int)
+    assert isinstance(result.review.counts["security_links"], int)
     assert isinstance(result.categorize_pending, int)
     # matches_pending is 0 because match_decisions table is empty
-    assert result.review.matches_pending == 0
+    assert result.review.counts["matches"] == 0
     # account_links_pending is 0 because account_link_decisions is empty —
     # the count is surfaced (no longer computed-then-dropped), not stuck at 0.
-    assert result.review.account_links_pending == 0
+    assert result.review.counts["account_links"] == 0
     # merchant_links_pending is 0 because merchant_link_decisions is empty —
     # surfaced end-to-end (dataclass + MCP payload), not computed-then-dropped.
-    assert result.review.merchant_links_pending == 0
+    assert result.review.counts["merchant_links"] == 0
     # security_links_pending is 0 because security_link_decisions is empty —
     # surfaced end-to-end (dataclass + MCP payload), Task 12.
-    assert result.review.security_links_pending == 0
+    assert result.review.counts["security_links"] == 0
     # categorize_pending reflects the 2 uncategorized transactions in the fixture
     assert result.categorize_pending == 2
 

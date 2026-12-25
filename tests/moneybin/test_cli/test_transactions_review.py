@@ -852,6 +852,7 @@ def test_review_status_json_output(
         "rule_conflicts_pending": 0,
         "source_categories_pending": 0,
         "total": 0,
+        "suggestions": 0,
     }
 
 

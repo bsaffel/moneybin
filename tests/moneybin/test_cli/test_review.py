@@ -1,17 +1,18 @@
 """Tests for the top-level `moneybin review` command and deprecated `transactions review` alias."""
 
-import dataclasses
 import json
 import re
+from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
 from typer.testing import CliRunner
 
-from moneybin.cli.commands.transactions.review import (
-    _QUEUES,  # pyright: ignore[reportPrivateUsage]  # pinned to ReviewStatus
-)
+from moneybin.adapters import system_status_adapters as status_adapters
+from moneybin.cli.commands.transactions import review as review_command_module
 from moneybin.cli.main import app
+from moneybin.services import review_service
+from moneybin.services.review_queues import REVIEW_QUEUES, ReviewQueue
 from moneybin.services.review_service import ReviewStatus
 
 runner = CliRunner()
@@ -32,15 +33,8 @@ def test_review_status_flag(
     assert result.exit_code == 0
     out = result.output.lower()
     # Labels are the text view's only record of a queue, so check each one.
-    for _field, label in _QUEUES.values():
-        assert label.lower() in out
-
-
-def test_review_types_cover_every_counted_queue() -> None:
-    """A queue in the total must have its own row and `--type` value."""
-    assert {field for field, _label in _QUEUES.values()} == {
-        field.name for field in dataclasses.fields(ReviewStatus)
-    }
+    for queue in REVIEW_QUEUES:
+        assert queue.label.lower() in out
 
 
 @patch("moneybin.cli.commands.transactions.review.get_database")
@@ -59,8 +53,9 @@ def test_review_json_output(
     envelope = json.loads(result.stdout)
     payload = envelope["data"]
     total = payload.pop("total")
-    assert set(payload) == {field.name for field in dataclasses.fields(ReviewStatus)}
-    assert total == sum(payload.values())
+    suggestions = payload.pop("suggestions")
+    assert set(payload) == {queue.count_field for queue in REVIEW_QUEUES}
+    assert total + suggestions == sum(payload.values())
 
 
 def test_review_help_includes_standard_flags() -> None:
@@ -193,60 +188,70 @@ def test_review_type_security_links_status_json(
     assert "categorize_pending" not in payload
 
 
-_STATUS = ReviewStatus(
-    matches_pending=0,
-    categorize_pending=0,
-    account_links_pending=0,
-    merchant_links_pending=0,
-    security_links_pending=0,
-    investment_matches_pending=0,
-    account_names_pending=0,
-    auto_rules_pending=2,
-    rule_conflicts_pending=3,
-    source_categories_pending=4,
-)
-_SCRIPTED_QUEUES = [
-    ("auto-rules", "auto_rules_pending", 2, "categorize auto review"),
-    ("rule-conflicts", "rule_conflicts_pending", 3, "rules list-conflicts"),
-    ("source-categories", "source_categories_pending", 4, "mappings pending"),
-]
+_STATUS = ReviewStatus({
+    queue.kind: count for count, queue in enumerate(REVIEW_QUEUES, start=1)
+})
 
 
 @patch("moneybin.cli.commands.transactions.review.get_database")
 @patch("moneybin.services.review_service.ReviewService.status", return_value=_STATUS)
-def test_review_text_names_the_command_for_queues_it_cannot_walk(
+def test_review_text_counts_suggestions_apart(
     _status: MagicMock, _get_db: MagicMock
 ) -> None:
     result = runner.invoke(app, ["review"])
 
     assert result.exit_code == 0, result.output
-    assert re.search(r"Total:?\s+9\b", result.output)
-    for _type, _field, _count, command in _SCRIPTED_QUEUES:
-        assert command in " ".join(result.output.split())
+    assert re.search(r"Total:?\s+45\b", result.output)
+    needed, suggestions = result.output.split("Optional suggestions")
+    assert "Suggested automatic rules" not in needed
+    assert re.search(r"Suggested automatic rules:?\s+10\b", suggestions)
+    assert "moneybin review --interactive" in result.output
 
 
-@pytest.mark.parametrize("type_,field,count,command", _SCRIPTED_QUEUES)
+@pytest.mark.parametrize("queue", REVIEW_QUEUES, ids=lambda queue: queue.kind)
 @patch("moneybin.cli.commands.transactions.review.get_database")
 @patch("moneybin.services.review_service.ReviewService.status", return_value=_STATUS)
-def test_review_type_filters_to_a_scripted_queue(
-    _status: MagicMock,
-    _get_db: MagicMock,
-    type_: str,
-    field: str,
-    count: int,
-    command: str,
+def test_review_type_filters_to_any_declared_queue(
+    _status: MagicMock, _get_db: MagicMock, queue: ReviewQueue
 ) -> None:
-    result = runner.invoke(app, ["review", "--type", type_, "--output", "json"])
+    result = runner.invoke(
+        app, ["review", "--type", queue.cli_type, "--output", "json"]
+    )
 
     assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout)["data"] == {field: count}
+    data = json.loads(result.stdout)["data"]
+    assert data[queue.count_field] == _STATUS.counts[queue.kind]
 
 
-@pytest.mark.parametrize("type_,field,count,command", _SCRIPTED_QUEUES)
-def test_review_interactive_points_a_scripted_queue_at_its_command(
-    type_: str, field: str, count: int, command: str
+def test_a_newly_declared_queue_reaches_every_summary(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    result = runner.invoke(app, ["review", "--interactive", "--type", type_])
+    """One entry in the registry shows up in all three places people look."""
+    from moneybin.mcp.tools import reviews as mcp_reviews
 
-    assert result.exit_code == 2
-    assert command in " ".join(result.output.replace("│", " ").split())
+    added = ReviewQueue(
+        kind=cast(Any, "receipts"),
+        cli_type="receipts",
+        label="Receipts to match",
+        count_field="receipts_pending",
+        count_pending=lambda _db: 7,
+        count_history=lambda _db: 0,
+    )
+    for module in (review_service, review_command_module, status_adapters):
+        monkeypatch.setattr(module, "REVIEW_QUEUES", (added,))
+    get_db = MagicMock()
+    monkeypatch.setattr(review_command_module, "get_database", get_db)
+
+    review = json.loads(runner.invoke(app, ["review", "--output", "json"]).stdout)
+
+    assert review["data"] == {"receipts_pending": 7, "total": 7, "suggestions": 0}
+    assert (
+        mcp_reviews._review_count(  # pyright: ignore[reportPrivateUsage]
+            get_db, added, "pending"
+        )
+        == 7
+    )
+    overview = status_adapters.locked_overview_payload(
+        status_adapters.database_connections_info({"writers": [], "readers": []})
+    )
+    assert overview.reviews.queues == {"receipts": 0}

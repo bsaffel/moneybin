@@ -90,9 +90,10 @@ class QueueUnavailable(BaseModel):
 class ReviewsSummaryView(BaseModel):
     """Exact counts for every normalized review collection.
 
-    ``total`` sums only the queues that reported. When ``unavailable`` is
-    non-empty the envelope is marked degraded, so a caller never reads the
-    total as complete.
+    ``total`` sums every count, pending and history. ``pending_review`` is what
+    needs the person now; ``suggestions`` is the pending optional ones. All
+    three cover only the queues that reported: when ``unavailable`` is non-empty
+    the envelope is marked degraded, so a caller never reads them as complete.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -100,6 +101,8 @@ class ReviewsSummaryView(BaseModel):
     kind: Annotated[Literal["summary"], DataClass.TXN_TYPE] = "summary"
     counts: list[ReviewCount]
     total: Annotated[int, DataClass.AGGREGATE]
+    pending_review: Annotated[int, DataClass.AGGREGATE]
+    suggestions: Annotated[int, DataClass.AGGREGATE]
     unavailable: list[QueueUnavailable] = []
 
 
@@ -426,14 +429,8 @@ class InvestmentFieldChoice(BaseModel):
 class InvestmentSupersededComponent(BaseModel):
     """One prior accepted Proposal a new Proposal would replace.
 
-    Not reachable today: ``reviews_decide``/``reviews_coarse`` refuse a
-    decision on ``investment_matches`` ("review-only"; see
-    ``InvestmentMatchingService``), so no stored ``status`` ever becomes
-    ``accepted`` and no caller ever supplies ``locked_components`` with real
-    content — ``supersession`` is always ``[]`` in the shipped planner. Typed
-    now for the future accept path and for defense in depth: extra keys a
-    future caller adds beyond these five are silently dropped by Pydantic's
-    default ``extra="ignore"`` rather than published unclassified.
+    Extra keys a caller adds beyond these five are silently dropped by
+    Pydantic's default ``extra="ignore"`` rather than published unclassified.
     """
 
     model_config = ConfigDict(frozen=True)
