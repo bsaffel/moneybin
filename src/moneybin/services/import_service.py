@@ -10,7 +10,16 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections import Counter
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
@@ -88,6 +97,7 @@ from moneybin.repositories.account_names_repo import (
     check_account_name,
 )
 from moneybin.repositories.import_log_repo import (
+    IMPORT_OUTCOMES,
     REVERT_TABLES,
     ImportHistoryPage,
     ImportLogRepo,
@@ -115,6 +125,7 @@ from moneybin.services.import_confirmation import (
     ProposedMapping,
     SignConventionProposal,
     TabularReadOptions,
+    confirmation_payload_dict,
 )
 from moneybin.services.ledger_overlap import probe_incoming_ledger_overlap
 from moneybin.services.refresh_outcome import RefreshStepOutcome
@@ -154,6 +165,150 @@ class ImportRefreshError(RuntimeError):
         super().__init__(message)
         self.transfers_retired = transfers_retired
         self.result = result
+
+
+RowKind = Literal["transactions", "table_rows"]
+
+# Outcomes that leave the file's rows where the user wants them.
+SUCCESS_OUTCOMES: frozenset[ImportOutcome] = frozenset({"imported", "kept_as_tables"})
+
+# Substring → (error_code, stage) for ValueError messages from ImportService.
+# Notes on retired patterns:
+#   "low_confidence_mapping" — removed in the smart-import-confirm spec;
+#     _import_tabular now raises ImportConfirmationRequiredError, which every
+#     surface intercepts before classifying a failure.
+#   "Single-account files require" (account-name error code) — removed; bare
+#     single-account imports now raise ImportConfirmationRequiredError with
+#     reason="account_confirmation" and wait for an answer.
+VALUE_ERROR_CODES: tuple[tuple[str, str, str], ...] = (
+    ("Unsupported file type", "unsupported_file_type", "detect_file_type"),
+    ("No data rows found", "empty_file", "read_file"),
+    ("Transform failed", "transform_error", "transform"),
+    ("File already imported", "duplicate_file", "detect_duplicate"),
+)
+
+# Failure codes that mean unsupported when the attempt wrote no log row.
+_UNSUPPORTED_CODES = frozenset({
+    "unsupported_file_type",
+    error_codes.IMPORT_PDF_NO_TEXT_LAYER,
+    error_codes.IMPORT_PDF_NO_TABLES,
+})
+
+
+def row_kind_for(outcome: ImportOutcome) -> RowKind:
+    """What ``row_count`` counts for an outcome."""
+    return "table_rows" if outcome == "kept_as_tables" else "transactions"
+
+
+def failed_outcome(error_code: str | None) -> ImportOutcome:
+    """Outcome of a failed attempt that wrote no log row."""
+    return "unsupported" if error_code in _UNSUPPORTED_CODES else "needs_help"
+
+
+def failure_code(exc: Exception) -> str | None:
+    """The code naming why an import raised, or None for an unrecognized one."""
+    if isinstance(exc, ValueError):
+        message = str(exc)
+        for needle, code, _stage in VALUE_ERROR_CODES:
+            if needle in message:
+                return code
+    classified = classify_user_error(exc)
+    return classified.code if classified else None
+
+
+def stop_outcome(stop: ConfirmationRequired) -> ImportOutcome:
+    """Outcome of an import that stopped to ask; AI help means it needs help."""
+    if isinstance(stop.proposed, AIAssistanceRequired):
+        return "needs_help"
+    return "needs_decision"
+
+
+def outcome_fields(outcome: ImportOutcome, row_count: int = 0) -> dict[str, Any]:
+    """The three fields every import result carries; only saved rows count."""
+    return {
+        "outcome": outcome,
+        "row_count": row_count if outcome in SUCCESS_OUTCOMES else 0,
+        "row_kind": row_kind_for(outcome),
+    }
+
+
+def outcome_phrase(outcome: str | None, row_count: int, row_kind: str) -> str:
+    """The text form of a result's outcome, row count and row kind."""
+    noun = "table row" if row_kind == "table_rows" else "transaction"
+    return f"{outcome}, {row_count} {noun}{'' if row_count == 1 else 's'}"
+
+
+def would_import(outcome: ImportOutcome, row_count: int = 0) -> str:
+    """A preview's prediction, worded as something that has not happened."""
+    return f"Would import: {outcome_phrase(**outcome_fields(outcome, row_count))}"
+
+
+def outcome_error(
+    exc: Exception, *, outcome: ImportOutcome | None = None, hint: str | None = None
+) -> UserError | None:
+    """``exc`` as a user error naming its outcome, or None if unrecognized.
+
+    ``hint`` adds the outcome's wording after the error's own hint.
+    """
+    classified = classify_user_error(exc)
+    if classified is None:
+        return None
+    if classified.details and "outcome" in classified.details:
+        return classified
+    code = failure_code(exc)
+    outcome = outcome or failed_outcome(code)
+    if code not in ("duplicate_file", "unsupported_file_type"):
+        code = classified.code
+    hints = [h for h in (classified.hint, hint) if h]
+    return UserError(
+        classified.message,
+        code=code,
+        hint=" ".join(hints) or None,
+        details={**(classified.details or {}), **outcome_fields(outcome)},
+        recovery_actions=classified.recovery_actions,
+    )
+
+
+@contextmanager
+def preview_outcome_errors() -> Generator[None]:
+    """Name the predicted outcome on whatever error a preview raises."""
+    try:
+        yield
+    except Exception as exc:
+        code = failure_code(exc)
+        error = outcome_error(exc, hint=f"{would_import(failed_outcome(code))}.")
+        if error is None or error is exc:
+            raise
+        raise error from exc
+
+
+def require_previewable(path: Path) -> None:
+    """Refuse a preview of a file that has no preview step.
+
+    An unsupported type raises as an import would. OFX/QFX/QBO import directly,
+    so the refusal names what importing one would report.
+    """
+    if detect_import_file_type(path) != "ofx":
+        return
+    from moneybin.extractors.ofx.extractor import (
+        incoming_ofx_transactions,
+        parse_ofx_content,
+    )
+
+    content = path.read_bytes()
+    try:
+        parsed = parse_ofx_content(content, source_label=path.name)
+        rows = sum(len(found) for found in incoming_ofx_transactions(parsed).values())
+    except Exception:  # ofxparse raises untyped errors on bad content
+        rows = 0
+    outcome: ImportOutcome = "imported" if rows else "needs_help"
+    raise UserError(
+        "OFX/QFX/QBO files import directly with import_files; their structured "
+        "financial format has no column-mapping preview.",
+        code=error_codes.IMPORT_PREVIEW_DIRECT_IMPORT_REQUIRED,
+        hint=f"{would_import(outcome, rows)}.",
+        details=outcome_fields(outcome, rows),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -484,6 +639,12 @@ class PerFileResult:
     + samples + flagged + missing_required so the agent can call
     ``import_confirm`` per file. None on imported/failed/skipped rows."""
 
+    outcome: ImportOutcome | None = None
+    """What the file came to; equals ``app.import_log.outcome`` when a row exists."""
+    row_count: int = 0
+    """Rows written; ``row_kind`` says what they are."""
+    row_kind: RowKind = "transactions"
+
 
 @dataclass(frozen=True)
 class BatchImportResult:
@@ -521,6 +682,12 @@ class BatchImportResult:
     def confirmation_required_count(self) -> int:
         """Number of files awaiting an explicit confirmation."""
         return sum(1 for r in self.per_file if r.status == "confirmation_required")
+
+    @property
+    def outcome_counts(self) -> dict[str, int]:
+        """Files per outcome, in the outcome vocabulary's order; zeros omitted."""
+        counts = Counter(r.outcome for r in self.per_file)
+        return {name: counts[name] for name in IMPORT_OUTCOMES if counts[name]}
 
     @property
     def total_count(self) -> int:
@@ -703,7 +870,13 @@ class PdfPreviewResult:
 
     confidence: float
     row_count: int
+    """Transactions, or table rows when the document is not a statement."""
     fingerprint: dict[str, Any] | None = None
+
+    @property
+    def outcome(self) -> ImportOutcome:
+        """What an import of this document would report."""
+        return "imported" if self.deterministic else "kept_as_tables"
 
 
 @dataclass(frozen=True)
@@ -1146,7 +1319,186 @@ def per_file_failure(
     classified = classify_user_error(exc)
     if classified is None:
         return type(exc).__name__, None, None, None
-    return classified.message, classified.code, classified.hint, classified.details
+    code = classified.code
+    # A duplicate and an unsupported type are not a bad argument to fix.
+    own = failure_code(exc)
+    if own in ("duplicate_file", "unsupported_file_type"):
+        code = own
+    return classified.message, code, classified.hint, classified.details
+
+
+class ImportAttempt:
+    """The ``app.import_log`` row one attempt on a file writes, if it writes one."""
+
+    def __init__(self, db: Database, source: Path) -> None:
+        """Snapshot the file's rows; create this before the attempt."""
+        self._log = ImportLogRepo(db)
+        self._paths = (str(source), str(source.resolve()))
+        self._before = self._rows()
+
+    def _rows(self) -> dict[str, tuple[ImportOutcome | None, int]] | None:
+        try:
+            return self._log.get_source_outcomes(self._paths)
+        except duckdb.Error as e:
+            logger.warning(f"Could not read import log: {type(e).__name__}")
+            return None
+
+    def logged(self) -> tuple[ImportOutcome, int] | None:
+        """(outcome, rows) of the row written since the snapshot."""
+        if self._before is None:
+            return None
+        after = self._rows()
+        if after is None:
+            return None
+        for import_id, (outcome, rows) in after.items():
+            if import_id not in self._before and outcome is not None:
+                return outcome, rows
+        return None
+
+
+def no_rows_reason(result: ImportResult) -> tuple[str, str, str]:
+    """(error_code, message, suggestion) for an import that returned no rows."""
+    if result.file_type == "ofx" and (result.accounts or result.balances):
+        return (
+            "no_transactions_balances_loaded",
+            "The accounts and balances in this file were loaded, "
+            "but it contains no transactions.",
+            "No action needed for the balances. If you expected "
+            "transactions, export a period that has some.",
+        )
+    if result.details.get("transactions_extracted", 0) > 0:
+        # A PDF statement read fine, and every row was already there.
+        return (
+            "duplicate_file",
+            "Every transaction in this file was already imported.",
+            "No action needed. 'moneybin import history' lists it.",
+        )
+    return (
+        "no_transactions_imported",
+        "No transactions were imported from this file.",
+        "Check the file and 'moneybin import history'.",
+    )
+
+
+def _outcome_hint(outcome: ImportOutcome) -> str:
+    return f"Outcome: {outcome_phrase(**outcome_fields(outcome))}."
+
+
+# Refusals of the caller's answers: the file is fine, a person must answer again.
+_REVIEW_AGAIN_PREFIXES = (
+    "account_",
+    "mutation_",
+    "import_account_",
+    "import_preview_",
+    "import_sign_",
+)
+
+
+@contextmanager
+def confirm_outcome_errors(attempt: ImportAttempt | None = None) -> Generator[None]:
+    """Name the outcome on whatever error a confirm raises.
+
+    The ``app.import_log`` row ``attempt`` wrote wins. A request to confirm
+    passes through: it is a result, and carries its own outcome.
+    """
+    try:
+        yield
+    except ImportConfirmationRequiredError:
+        raise
+    except Exception as exc:
+        code = failure_code(exc)
+        if code is None:
+            raise
+        logged = attempt.logged() if attempt else None
+        if logged:
+            outcome = logged[0]
+        elif code.startswith(_REVIEW_AGAIN_PREFIXES):
+            outcome = "needs_decision"
+        else:
+            outcome = failed_outcome(code)
+        error = outcome_error(exc, outcome=outcome, hint=_outcome_hint(outcome))
+        if error is None or error is exc:
+            raise
+        raise error from exc
+
+
+def require_rows_imported(result: ImportResult) -> None:
+    """Refuse to report a confirmed file that landed no rows as imported."""
+    outcome: ImportOutcome = result.outcome or "needs_help"
+    if outcome in SUCCESS_OUTCOMES:
+        return
+    reason, message, suggestion = no_rows_reason(result)
+    raise UserError(
+        message,
+        code=error_codes.IMPORT_NO_TRANSACTIONS_IMPORTED,
+        hint=f"{suggestion} {_outcome_hint(outcome)}",
+        details={**outcome_fields(outcome), "reason": reason},
+    )
+
+
+def imported_file_result(path: str, result: ImportResult) -> PerFileResult:
+    """The per-file row for an import that returned.
+
+    One that landed no rows is ``failed``: it is never counted or worded as
+    imported. An outcome the importer did not set is never reported as success.
+    """
+    outcome: ImportOutcome = result.outcome or "needs_help"
+    succeeded = outcome in SUCCESS_OUTCOMES
+    error_code = error = hint = None
+    if not succeeded:
+        error_code, error, hint = no_rows_reason(result)
+    return PerFileResult(
+        path=path,
+        status="imported" if succeeded else "failed",
+        source_type=result.file_type,
+        rows_loaded=result.rows_loaded,
+        import_id=result.import_id,
+        error=error,
+        error_code=error_code,
+        hint=hint,
+        sign_correction_suggested=result.sign_correction_suggested,
+        sign_assumed=result.sign_assumed,
+        sign_override_replayed=result.sign_override_replayed,
+        accounts_created=result.accounts_created,
+        outcome=outcome,
+        row_count=result.row_count,
+        row_kind=row_kind_for(outcome),
+    )
+
+
+def failed_file_result(
+    path: str,
+    exc: Exception,
+    logged: tuple[ImportOutcome, int] | None,
+) -> PerFileResult:
+    """The per-file row for an import that raised; ``logged`` wins when present."""
+    error, error_code, hint, details = per_file_failure(exc)
+    outcome, row_count = logged or (failed_outcome(failure_code(exc)), 0)
+    return PerFileResult(
+        path=path,
+        status="failed",
+        source_type=None,
+        error=error,
+        error_code=error_code,
+        hint=hint,
+        details=details,
+        outcome=outcome,
+        row_count=row_count,
+        row_kind=row_kind_for(outcome),
+    )
+
+
+def confirmation_file_result(
+    path: str, exc: ImportConfirmationRequiredError
+) -> PerFileResult:
+    """The per-file row for a file that stopped to ask."""
+    return PerFileResult(
+        path=path,
+        status="confirmation_required",
+        source_type=None,
+        confirmation_payload=confirmation_payload_dict(exc.outcome),
+        outcome=stop_outcome(exc.outcome),
+    )
 
 
 def _display_label(file_type: str, file_path: Path) -> str:
@@ -2795,6 +3147,25 @@ class ImportService:
             **options,
         )
         return cast(PreparedTabularImport, prepared)
+
+    def predict_tabular_outcome(
+        self, file_path: Path, *, source_bytes: bytes, **options: Any
+    ) -> ImportOutcome:
+        """The outcome importing this tabular file would report; writes nothing."""
+        try:
+            prepared = self.prepare_tabular_import(
+                file_path, source_bytes=source_bytes, **options
+            )
+        except ImportConfirmationRequiredError as exc:  # raised before the plan
+            return stop_outcome(exc.outcome)
+        except Exception as exc:
+            code = failure_code(exc)
+            if code is None:
+                raise
+            return failed_outcome(code)
+        if prepared.confirmation is not None:
+            return stop_outcome(prepared.confirmation)
+        return "imported"
 
     def _import_tabular(
         self,
@@ -4829,7 +5200,7 @@ class ImportService:
             deterministic=False,
             decision_reason=decision.reason,
             confidence=decision.confidence,
-            row_count=0,
+            row_count=sum(1 for _ in doc.iter_rows()),
             fingerprint=_redacted_fingerprint(doc, decision, file_sha256),
         )
 
@@ -6987,6 +7358,7 @@ class ImportService:
         any_transformable = False
         for raw_path in paths:
             path = Path(raw_path)
+            attempt = ImportAttempt(self._db, path)
             try:
                 r = self._import_one(
                     path,
@@ -6997,22 +7369,7 @@ class ImportService:
                     include_unmaterialized_account_candidates=True,
                     disclosure_consent=disclosure_consent,
                 )
-                # PDFs land in raw.pdf_seeds (transactions=0); report the seed
-                # count so batch output reflects actual rows persisted.
-                rows_loaded = r.details.get("seed_rows", r.transactions)
-                per_file.append(
-                    PerFileResult(
-                        path=str(path),
-                        status="imported",
-                        source_type=r.file_type,
-                        rows_loaded=rows_loaded,
-                        import_id=r.import_id,
-                        sign_correction_suggested=r.sign_correction_suggested,
-                        sign_assumed=r.sign_assumed,
-                        sign_override_replayed=r.sign_override_replayed,
-                        accounts_created=r.accounts_created,
-                    )
-                )
+                per_file.append(imported_file_result(str(path), r))
                 any_succeeded = True
                 # Same gate as the single-file path; see ImportResult.needs_refresh.
                 if r.needs_refresh:
@@ -7021,40 +7378,16 @@ class ImportService:
                 # Distinct from generic failure: the file's detector formed
                 # a proposal (or surfaced low-tier with no proposal); the
                 # caller needs the payload to ratify or override per file.
-                from moneybin.services.import_confirmation import (
-                    confirmation_payload_dict,
-                )
-
                 logger.info(
                     f"Import requires confirmation for {path}: "
                     f"tier={e.outcome.confidence.tier} reason={e.outcome.reason}"
                 )
-                per_file.append(
-                    PerFileResult(
-                        path=str(path),
-                        status="confirmation_required",
-                        source_type=None,
-                        confirmation_payload=confirmation_payload_dict(e.outcome),
-                    )
-                )
+                per_file.append(confirmation_file_result(str(path), e))
             except Exception as e:  # per-file failure must not abort batch
-                error_message, error_code, error_hint, error_details = per_file_failure(
-                    e
-                )
                 # Log the class name, never the message: a classified message is
                 # user-safe but still names the path, and logs stay PII-free.
                 logger.warning(f"Import failed for {path}: {type(e).__name__}")
-                per_file.append(
-                    PerFileResult(
-                        path=str(path),
-                        status="failed",
-                        source_type=None,
-                        error=error_message,
-                        error_code=error_code,
-                        hint=error_hint,
-                        details=error_details,
-                    )
-                )
+                per_file.append(failed_file_result(str(path), e, attempt.logged()))
 
         applied = False
         duration_seconds: float | None = None

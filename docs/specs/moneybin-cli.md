@@ -130,7 +130,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |     [--yes]                    Non-interactive mode
 |   |     [--output text|json]       JSON emits the full ResponseEnvelope (incl. confirmation_required)
 |   |   On TTY with an unknown layout: interactive confirmation prompt.
-|   |   Non-TTY / --output json: returns confirmation_required envelope + exit 0.
+|   |   Non-TTY / --output json: returns confirmation_required envelope + exit 1.
 |   +-- confirm <file>             -- Terminal step of the propose→review→confirm workflow
 |   |     --accept                   Accept the detected mapping as-is
 |   |     [--mapping field=column]   Partial-merge override (repeatable)
@@ -148,9 +148,11 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- preview                    -- Inspect a file without writing: tabular -> format
 |   |                                 + column mapping; PDF -> extraction verdict, row
 |   |                                 count, and any pending sign confirmation
-|   |     [--output text|json]       PDF only; JSON emits the standard ResponseEnvelope
+|   |     [--output text|json]       JSON emits the standard ResponseEnvelope
 |   |     [--allow-ai-disclosure ID] PDF only; releases a bridge-eligible PDF's redacted
 |   |                                 content after the content-free run issued ID
+|   |   Exit 1 when the predicted outcome is needs_help or unsupported, and for
+|   |   OFX/QFX/QBO, which have no preview step.
 |   +-- revert                     -- Undo a recent import batch by import_id
 |   +-- status                     -- End-to-end import health and diagnostics
 |   +-- formats                    -- Manage saved import format definitions (tabular + PDF)
@@ -1006,6 +1008,12 @@ $ moneybin import files march-statement.csv
 ```
 
 Error handling: if any pipeline stage fails, prior stages' data is preserved (raw data is already loaded). The error message identifies which stage failed and how to retry just that stage.
+
+`import files`, `import preview` and `import confirm` report one of five
+outcomes with `row_count` and `row_kind`, in text and in JSON (error responses
+carry them in `error.details`). `needs_help` and `unsupported` exit 1, a batch
+continues past them, and it ends with a count per outcome. See
+[`smart-import-recovery.md`](smart-import-recovery.md) requirements 1-3.
 
 ### `sync pull` follows the same pattern
 

@@ -1,0 +1,497 @@
+"""Every import command and MCP import tool reports what a file came to.
+
+smart-import-recovery.md Requirements 1, 3 and 24: the same outcome, row count
+and row kind on the CLI and MCP, equal to ``app.import_log`` where a row exists.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pytest import MonkeyPatch
+from pytest_mock import MockerFixture
+from typer.testing import CliRunner
+
+from moneybin.cli.commands.import_cmd import app
+from moneybin.database import get_database
+from moneybin.mcp.tools.import_tools import (
+    import_confirm_coarse,
+    import_files_coarse,
+    import_preview_coarse,
+)
+from moneybin.services.import_service import ImportResult, ImportService
+from tests.moneybin.pdf_disclosure_helpers import use_mcp_host
+from tests.moneybin.pdf_statement_fixtures import (
+    write_canary_statement_pdf,
+    write_card_statement_pdf,
+    write_card_text_only_pdf,
+    write_checking_statement_pdf,
+    write_holdings_pdf,
+    write_plain_text_pdf,
+    write_scanned_statement_pdf,
+)
+from tests.moneybin.test_services.test_inbox_outcomes import (
+    _SAMPLE_OFX,  # pyright: ignore[reportPrivateUsage]  # synthetic sample statement
+    _balances_only_ofx,  # pyright: ignore[reportPrivateUsage]  # the same synthetic file the drain is tested with
+)
+
+pytestmark = pytest.mark.integration
+
+# filename -> (outcome, row_kind, error_code)
+_EXPECTED: dict[str, tuple[str, str, str | None]] = {
+    "checking.pdf": ("imported", "transactions", None),
+    "holdings.pdf": ("kept_as_tables", "table_rows", None),
+    "mystery.csv": ("needs_decision", "transactions", None),
+    "corrupt.ofx": ("needs_help", "transactions", "infra_invalid_input"),
+    "balances-only.ofx": (
+        "needs_help",
+        "transactions",
+        "no_transactions_balances_loaded",
+    ),
+    "plain-text.pdf": ("unsupported", "transactions", "import_pdf_no_tables"),
+    "scanned.pdf": ("unsupported", "transactions", "import_pdf_no_text_layer"),
+    "notes.xyz": ("unsupported", "transactions", "unsupported_file_type"),
+}
+_EXIT_1 = [
+    name
+    for name, (outcome, _, _) in _EXPECTED.items()
+    if outcome in ("needs_help", "unsupported")
+]
+_COUNTS = {
+    "imported": 1,
+    "needs_decision": 1,
+    "needs_help": 2,
+    "kept_as_tables": 1,
+    "unsupported": 3,
+}
+
+Import = Callable[[list[Path]], Awaitable[dict[str, Any]]]
+
+# A built-in (Tiller) layout: imports without a confirmation step.
+_KNOWN_LAYOUT_CSV = (
+    "Date,Description,Category,Amount,Account,Account #,Institution,Transaction ID\n"
+    "01/05/2026,Coffee,Dining,-4.50,Everyday,1234,Example Bank,t-1\n"
+    "01/06/2026,Paycheck,Income,100.00,Everyday,1234,Example Bank,t-2\n"
+)
+
+# filename -> (predicted outcome, row_kind)
+_PREVIEWS: dict[str, tuple[str, str]] = {
+    "checking.pdf": ("imported", "transactions"),
+    "known.csv": ("imported", "transactions"),
+    "sample.ofx": ("imported", "transactions"),
+    "holdings.pdf": ("kept_as_tables", "table_rows"),
+    "mystery.csv": ("needs_decision", "transactions"),
+    "card.pdf": ("needs_decision", "transactions"),
+    "header-only.csv": ("needs_help", "transactions"),
+    "card-text.pdf": ("needs_help", "transactions"),
+    "unknown-layout.pdf": ("needs_help", "transactions"),
+    "corrupt.ofx": ("needs_help", "transactions"),
+    "balances-only.ofx": ("needs_help", "transactions"),
+    "plain-text.pdf": ("unsupported", "transactions"),
+    "scanned.pdf": ("unsupported", "transactions"),
+    "notes.xyz": ("unsupported", "transactions"),
+}
+
+
+# An unsaved layout with no account named: only `import confirm` can load it.
+_NEW_LAYOUT_CSV = (
+    "Date,Amount,Description\n2026-01-05,-4.50,Coffee\n2026-01-06,-10.00,Tea\n"
+)
+
+
+@pytest.fixture
+def files(consent_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch) -> Path:
+    """A folder holding one synthetic file per case, in an isolated profile."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    use_mcp_host(monkeypatch, None)
+    folder = tmp_path / "statements"
+    folder.mkdir()
+    for name, writer in (
+        ("checking.pdf", write_checking_statement_pdf),
+        ("holdings.pdf", write_holdings_pdf),
+        ("plain-text.pdf", write_plain_text_pdf),
+        ("scanned.pdf", write_scanned_statement_pdf),
+        ("card.pdf", write_card_statement_pdf),
+        ("card-text.pdf", write_card_text_only_pdf),
+        ("unknown-layout.pdf", write_canary_statement_pdf),
+    ):
+        build = tmp_path / name.removesuffix(".pdf")
+        build.mkdir()
+        shutil.copy(writer(build), folder / name)
+    (folder / "mystery.csv").write_text("foo,bar,baz\n1,2,3\n")
+    (folder / "corrupt.ofx").write_text("OFXHEADER:100\nnot an ofx body\n")
+    (folder / "balances-only.ofx").write_text(_balances_only_ofx())
+    (folder / "notes.xyz").write_text("just notes\n")
+    (folder / "header-only.csv").write_text("Date,Description,Amount\n")
+    (folder / "known.csv").write_text(_KNOWN_LAYOUT_CSV)
+    (folder / "sample.ofx").write_text(_SAMPLE_OFX.read_text())
+    (folder / "new.csv").write_text(_NEW_LAYOUT_CSV)
+    return folder
+
+
+def _cli(paths: list[Path]) -> tuple[int, dict[str, Any]]:
+    result = CliRunner().invoke(
+        app, ["files", *map(str, paths), "--no-refresh", "-o", "json"]
+    )
+    return result.exit_code, json.loads(result.stdout)
+
+
+@pytest.fixture(params=["cli", "mcp"])
+def import_paths(request: pytest.FixtureRequest) -> Import:
+    """Import paths through the named surface; return the response envelope."""
+
+    async def _run_cli(paths: list[Path]) -> dict[str, Any]:
+        return _cli(paths)[1]
+
+    async def _run_mcp(paths: list[Path]) -> dict[str, Any]:
+        env = await import_files_coarse(paths=[str(p) for p in paths], refresh=False)
+        return json.loads(env.to_json())
+
+    return {"cli": _run_cli, "mcp": _run_mcp}[request.param]
+
+
+def _log_row(source: Path) -> tuple[str, int] | None:
+    with get_database(read_only=True) as db:
+        rows = db.execute(
+            "SELECT outcome, rows_imported FROM app.import_log "
+            "WHERE source_file IN (?, ?)",
+            [str(source), str(source.resolve())],
+        ).fetchall()
+    assert len(rows) <= 1
+    return rows[0] if rows else None
+
+
+def _assert_row(row: dict[str, Any], source: Path) -> None:
+    outcome, row_kind, error_code = _EXPECTED[source.name]
+    assert (row["outcome"], row["row_kind"], row.get("error_code")) == (
+        outcome,
+        row_kind,
+        error_code,
+    ), source.name
+    logged = _log_row(source)
+    if logged is not None:
+        assert logged == (row["outcome"], row["row_count"]), source.name
+    if outcome in ("imported", "kept_as_tables"):
+        assert row["status"] == "imported"
+        assert row["row_count"] == row["rows_loaded"] > 0
+    else:
+        assert row["row_count"] == 0
+        expected = "confirmation_required" if outcome == "needs_decision" else "failed"
+        assert row["status"] == expected, source.name
+
+
+async def test_a_batch_continues_past_each_outcome_and_sums_them_up(
+    files: Path, import_paths: Import
+) -> None:
+    paths = [files / name for name in _EXPECTED]
+
+    body = await import_paths(paths)
+
+    rows = body["data"]["files"]
+    assert [Path(r["path"]).name for r in rows] == list(_EXPECTED)
+    for row, source in zip(rows, paths, strict=True):
+        _assert_row(row, source)
+    data = body["data"]
+    assert data["outcome_counts"] == _COUNTS
+    assert (data["imported_count"], data["failed_count"]) == (2, 5)
+
+
+@pytest.mark.parametrize("name", _EXPECTED)
+async def test_one_file_reports_the_same_outcome(
+    files: Path, import_paths: Import, name: str
+) -> None:
+    body = await import_paths([files / name])
+
+    data = body["data"]
+    if "files" not in data:  # the CLI's flat confirmation envelope for one file
+        assert data["status"] == "confirmation_required"
+        _assert_row(data, files / name)
+        return
+    [row] = data["files"]
+    _assert_row(row, files / name)
+    assert data["outcome_counts"] == {row["outcome"]: 1}
+
+
+@pytest.mark.parametrize("name", _EXIT_1)
+def test_cli_exits_1_when_a_file_needs_help_or_is_unsupported(
+    files: Path, name: str
+) -> None:
+    exit_code, body = _cli([files / name])
+
+    assert exit_code == 1
+    assert body["status"] == "error"
+    assert body["data"]["imported_count"] == 0
+
+
+def test_cli_text_never_words_a_file_with_no_rows_as_imported(files: Path) -> None:
+    result = CliRunner().invoke(
+        app, ["files", str(files / "balances-only.ofx"), "--no-refresh"]
+    )
+
+    assert result.exit_code == 1
+    text = " ".join(result.output.split())  # the receipt wraps long lines
+    assert "0 of 1 imported" in text
+    assert "needs_help, 0 transactions" in text
+
+
+@pytest.mark.parametrize(
+    ("name", "phrase"),
+    [
+        ("checking.pdf", "imported, "),
+        ("holdings.pdf", "kept_as_tables, "),
+        ("mystery.csv", "needs_decision, 0 transactions"),
+    ],
+)
+def test_cli_text_names_the_outcome_and_row_kind_of_one_file(
+    files: Path, name: str, phrase: str
+) -> None:
+    result = CliRunner().invoke(app, ["files", str(files / name), "--no-refresh"])
+
+    text = " ".join(result.output.split())
+    assert phrase in text
+    if name == "holdings.pdf":
+        assert "table rows" in text
+
+
+def test_cli_text_batch_ends_with_an_outcome_summary(files: Path) -> None:
+    result = CliRunner().invoke(
+        app, ["files", *(str(files / name) for name in _EXPECTED), "--no-refresh"]
+    )
+
+    assert result.exit_code == 1
+    text = " ".join(result.stdout.split())  # the receipt wraps long lines
+    for name, count in _COUNTS.items():
+        assert f"{count} {name}" in text
+
+
+def _result_fields(body: dict[str, Any]) -> dict[str, Any]:
+    """Where a result names its outcome: its data, or its error's details."""
+    return body["data"] if body["status"] == "ok" else body["error"]["details"]
+
+
+def _outcome(row: dict[str, Any]) -> tuple[str, int, str]:
+    return row["outcome"], row["row_count"], row["row_kind"]
+
+
+Preview = Callable[[Path], Awaitable[dict[str, Any]]]
+
+
+def _cli_preview(path: Path) -> tuple[int, dict[str, Any]]:
+    result = CliRunner().invoke(app, ["preview", str(path), "-o", "json"])
+    return result.exit_code, json.loads(result.stdout)
+
+
+@pytest.fixture(params=["cli", "mcp"])
+def preview_path(request: pytest.FixtureRequest) -> Preview:
+    """Preview one file through the named surface; return the response envelope."""
+
+    async def _run_cli(path: Path) -> dict[str, Any]:
+        return _cli_preview(path)[1]
+
+    async def _run_mcp(path: Path) -> dict[str, Any]:
+        env = await import_preview_coarse(file_path=str(path))
+        return json.loads(env.to_json())
+
+    return {"cli": _run_cli, "mcp": _run_mcp}[request.param]
+
+
+@pytest.mark.parametrize("name", _PREVIEWS)
+async def test_preview_predicts_what_the_import_then_reports(
+    files: Path, preview_path: Preview, name: str
+) -> None:
+    outcome, row_kind = _PREVIEWS[name]
+    source = files / name
+
+    predicted = _result_fields(await preview_path(source))
+
+    assert (predicted["outcome"], predicted["row_kind"]) == (outcome, row_kind)
+    assert (predicted["row_count"] > 0) == (outcome in ("imported", "kept_as_tables"))
+    assert _log_row(source) is None  # a preview saves nothing
+
+    imported = await import_files_coarse(paths=[str(source)], refresh=False)
+    [row] = json.loads(imported.to_json())["data"]["files"]
+    assert _outcome(row) == _outcome(predicted)
+
+
+@pytest.mark.parametrize("name", _PREVIEWS)
+def test_cli_preview_exit_code_and_wording(files: Path, name: str) -> None:
+    outcome, _ = _PREVIEWS[name]
+
+    exit_code, _ = _cli_preview(files / name)
+    text = CliRunner().invoke(app, ["preview", str(files / name)])
+
+    # OFX has no preview step, so asking for one is refused whatever it holds.
+    failed = outcome in ("needs_help", "unsupported") or name.endswith(".ofx")
+    assert (exit_code, text.exit_code) == ((1, 1) if failed else (0, 0))
+    assert f"Would import: {outcome}, " in " ".join(text.output.split())
+
+
+@dataclass(frozen=True)
+class Confirm:
+    """Confirm one file through a surface, giving only the answers passed."""
+
+    surface: str
+
+    async def __call__(
+        self,
+        path: Path,
+        *,
+        account: str | None = None,
+        new_account: str | None = None,
+        sign: bool = False,
+    ) -> dict[str, Any]:
+        if self.surface == "cli":
+            args = ["confirm", str(path), "--accept", "-o", "json"]
+            args += ["--account", account] if account else []
+            args += ["--new-account", new_account] if new_account else []
+            result = CliRunner().invoke(app, args)
+            body = json.loads(result.stdout)
+            assert result.exit_code == (body["status"] == "error"), result.output
+            return body
+        preview = await import_preview_coarse(file_path=str(path))
+        preview_id = json.loads(preview.to_json())["data"]["preview_id"]
+        env = await import_confirm_coarse(
+            preview_id, account=account, new_account=new_account
+        )
+        body = json.loads(env.to_json())
+        details: dict[str, Any] = body.get("error", {}).get("details", {})
+        if sign and "confirmation_token" in details:  # a person said yes
+            env = await import_confirm_coarse(
+                preview_id,
+                new_account=new_account,
+                confirmation_token=details["confirmation_token"],
+                approved_sign_convention=details["sign_convention"],
+            )
+            body = json.loads(env.to_json())
+        return body
+
+
+@pytest.fixture(params=["cli", "mcp"])
+def confirm(request: pytest.FixtureRequest) -> Confirm:
+    return Confirm(request.param)
+
+
+async def test_confirm_reports_what_it_saved(files: Path, confirm: Confirm) -> None:
+    source = files / "new.csv"
+
+    body = await confirm(source, new_account="Test Checking")
+
+    assert body["status"] == "ok"
+    assert _outcome(body["data"]) == ("imported", 2, "transactions")
+    assert _log_row(source) == ("imported", 2)
+
+
+async def test_confirm_that_still_needs_an_answer_needs_decision(
+    files: Path, confirm: Confirm
+) -> None:
+    source = files / "new.csv"
+
+    body = await confirm(source)
+
+    assert body["data"]["status"] == "confirmation_required"
+    assert _outcome(body["data"]) == ("needs_decision", 0, "transactions")
+    assert _log_row(source) is None
+
+
+async def test_confirm_reports_a_sign_gate_and_then_the_import(files: Path) -> None:
+    # MCP only: on the CLI, --accept is itself the person's answer for a PDF.
+    confirm, source = Confirm("mcp"), files / "card.pdf"
+
+    stopped = _result_fields(await confirm(source))
+
+    assert _outcome(stopped) == ("needs_decision", 0, "transactions")
+    assert _log_row(source) is None
+
+    body = await confirm(source, sign=True)
+
+    assert body["status"] == "ok"
+    saved = _outcome(body["data"])
+    assert (saved[0], saved[2]) == ("imported", "transactions")
+    assert _log_row(source) == saved[:2]
+
+
+async def test_confirm_never_reports_a_file_with_no_rows_as_imported(
+    files: Path, confirm: Confirm
+) -> None:
+    source = files / "header-only.csv"
+
+    body = await confirm(source, new_account="Test Checking")
+
+    assert body["status"] == "error"
+    fields = _result_fields(body)
+    assert _outcome(fields) == ("needs_help", 0, "transactions")
+    logged = _log_row(source)
+    assert logged is None or logged == ("needs_help", 0)
+
+
+async def test_confirm_that_lands_no_rows_is_an_error(
+    files: Path, confirm: Confirm, mocker: MockerFixture
+) -> None:
+    source = files / "new.csv"
+    mocker.patch.object(
+        ImportService,
+        "import_file",
+        return_value=ImportResult(
+            file_path=str(source),
+            file_type="csv",
+            import_id="saved-import",
+            outcome="needs_help",
+        ),
+    )
+
+    body = await confirm(source, new_account="Test Checking")
+
+    assert body["status"] == "error"
+    assert body["error"]["code"] == "import_no_transactions_imported"
+    details = body["error"]["details"]
+    assert details["reason"] == "no_transactions_imported"
+    assert _outcome(details) == ("needs_help", 0, "transactions")
+
+
+async def test_confirm_naming_an_unknown_account_still_needs_a_decision(
+    files: Path, confirm: Confirm
+) -> None:
+    source = files / "new.csv"
+
+    body = await confirm(source, account="No Such Account")
+
+    assert body["status"] == "error"
+    assert _outcome(body["error"]["details"]) == ("needs_decision", 0, "transactions")
+    assert _log_row(source) is None
+
+
+def test_cli_confirm_of_a_scan_reports_the_logged_outcome(files: Path) -> None:
+    source = files / "scanned.pdf"
+    result = CliRunner().invoke(app, ["confirm", str(source), "--accept", "-o", "json"])
+
+    assert result.exit_code == 1
+    fields = _result_fields(json.loads(result.stdout))
+    assert _outcome(fields) == ("unsupported", 0, "transactions")
+    assert _log_row(source) == ("unsupported", 0)
+
+
+def test_cli_confirm_text_names_the_outcome(files: Path) -> None:
+    runner = CliRunner()
+    source = str(files / "new.csv")
+
+    stopped = runner.invoke(app, ["confirm", source, "--accept"])
+    unknown = runner.invoke(
+        app, ["confirm", source, "--accept", "--account", "No Such Account"]
+    )
+    saved = runner.invoke(
+        app, ["confirm", source, "--accept", "--new-account", "Test Checking"]
+    )
+
+    assert (stopped.exit_code, unknown.exit_code, saved.exit_code) == (1, 1, 0)
+    for result, phrase in (
+        (stopped, "needs_decision, 0 transactions"),
+        (unknown, "needs_decision, 0 transactions"),
+        (saved, "imported, 2 transactions"),
+    ):
+        assert phrase in " ".join(result.output.split())

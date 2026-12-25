@@ -237,6 +237,21 @@ class ImportConfirmationPayload(TypedDict, total=False):
 
 @row_set(NO_ROW_SET)
 @dataclass(frozen=True, slots=True)
+class CLITabularPreviewPayload:
+    """``import preview --output json`` for a CSV or Excel file."""
+
+    status: Annotated[Literal["preview"], DataClass.TXN_TYPE]
+    file: Annotated[str, DataClass.RECORD_ID]
+    rows_read: Annotated[int, DataClass.AGGREGATE]
+    columns: Annotated[list[str], DataClass.TXN_TYPE]
+    mapping: Annotated[dict[str, str], DataClass.TXN_TYPE]
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    row_count: Annotated[int, DataClass.AGGREGATE]
+    row_kind: Annotated[str, DataClass.TXN_TYPE]
+
+
+@row_set(NO_ROW_SET)
+@dataclass(frozen=True, slots=True)
 class CLIConfirmationRequiredPayload:
     """The CLI's ``confirmation_required`` envelope ``data``.
 
@@ -287,6 +302,9 @@ class CLIConfirmationRequiredPayload:
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
     ]
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    row_count: Annotated[int, DataClass.AGGREGATE]
+    row_kind: Annotated[str, DataClass.TXN_TYPE]
 
 
 @row_set(NO_ROW_SET)
@@ -336,6 +354,12 @@ class ImportPerFileRow:
     # proposal + samples + flagged + missing_required so nested CRITICAL PDF
     # bridge values receive the same redaction as import_preview.
     confirmation_payload: ImportConfirmationPayload | None = None
+    # What the file came to, equal to `app.import_log.outcome` when the attempt
+    # wrote a row. Closed vocabulary (`IMPORT_OUTCOMES`) → TXN_TYPE.
+    outcome: Annotated[str | None, DataClass.TXN_TYPE] = None
+    row_count: Annotated[int, DataClass.AGGREGATE] = 0
+    # What `row_count` counts: "transactions" or "table_rows".
+    row_kind: Annotated[str, DataClass.TXN_TYPE] = "transactions"
 
 
 # ---------------------------------------------------------------------------
@@ -378,6 +402,10 @@ class ImportFilesPayload:
     # One consent request covering every PDF in this call that needs AI help;
     # None when no file is waiting on disclosure consent.
     consent_request: ImportConsentRequest | None = None
+    # Files per outcome; outcomes no file came to are omitted.
+    outcome_counts: Annotated[dict[str, int], DataClass.AGGREGATE] = field(
+        default_factory=dict
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -431,14 +459,25 @@ class ImportPreviewPayload:
     has_header: Annotated[bool, DataClass.AGGREGATE]
     rows_in_file: Annotated[int, DataClass.AGGREGATE]
     header_row_looks_like_data: Annotated[bool, DataClass.AGGREGATE]
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    row_count: Annotated[int, DataClass.AGGREGATE]
+    row_kind: Annotated[str, DataClass.TXN_TYPE]
     header_position_ambiguous: Annotated[bool, DataClass.AGGREGATE] = False
     header_position_ambiguous_rows: Annotated[
         list[dict[str, str]], DataClass.DESCRIPTION
     ] = field(default_factory=list)
 
 
+class _ResultOutcome(BaseModel):
+    """What the file came to, or for a preview what importing it would report."""
+
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    row_count: Annotated[int, DataClass.AGGREGATE]
+    row_kind: Annotated[str, DataClass.TXN_TYPE]
+
+
 @row_set(NO_ROW_SET)
-class ImportTabularPreviewCoarsePayload(BaseModel):
+class ImportTabularPreviewCoarsePayload(_ResultOutcome):
     """Persisted tabular preview plus its confirmable trust-state handle."""
 
     model_config = ConfigDict(frozen=True)
@@ -497,7 +536,7 @@ class ImportBridgeStatementPayload(BaseModel):
     ] = None
 
 
-class ImportPdfBridgePreviewPayload(BaseModel):
+class ImportPdfBridgePreviewPayload(_ResultOutcome):
     """Confirmable PDF bridge preview."""
 
     model_config = ConfigDict(frozen=True)
@@ -514,7 +553,7 @@ class ImportPdfBridgePreviewPayload(BaseModel):
     bridge_payload: ImportBridgeStatementPayload
 
 
-class ImportPdfDirectPreviewPayload(BaseModel):
+class ImportPdfDirectPreviewPayload(_ResultOutcome):
     """Deterministic or seed PDF preview routed directly to import_files."""
 
     model_config = ConfigDict(frozen=True)
@@ -531,7 +570,6 @@ class ImportPdfDirectPreviewPayload(BaseModel):
     deterministic: Annotated[bool, DataClass.TXN_TYPE]
     decision_reason: Annotated[str, DataClass.TXN_TYPE]
     confidence: Annotated[float, DataClass.AGGREGATE]
-    row_count: Annotated[int, DataClass.AGGREGATE]
     fingerprint: Annotated[dict[str, Any] | None, DataClass.DESCRIPTION]
 
 
@@ -546,7 +584,7 @@ class ImportPdfSignSample(BaseModel):
 
 
 @row_set(NO_ROW_SET)
-class ImportPdfSignPreviewPayload(BaseModel):
+class ImportPdfSignPreviewPayload(_ResultOutcome):
     """Human-confirmable credit-card sign inversion preview."""
 
     model_config = ConfigDict(frozen=True)
@@ -585,6 +623,9 @@ class ImportAIAssistanceRequiredPayload(BaseModel):
     )
     channel: Annotated[Literal["pdf"], DataClass.TXN_TYPE] = "pdf"
     consent_request: ImportConsentRequest
+    outcome: Annotated[str, DataClass.TXN_TYPE] = "needs_help"
+    row_count: Annotated[int, DataClass.AGGREGATE] = 0
+    row_kind: Annotated[str, DataClass.TXN_TYPE] = "transactions"
 
 
 ImportPreviewCoarsePayload = Annotated[
@@ -1004,7 +1045,7 @@ class ImportLabelsSetPayload:
 
 
 @row_set("accounts_created")
-class ImportTabularConfirmCoarsePayload(BaseModel):
+class ImportTabularConfirmCoarsePayload(_ResultOutcome):
     """Successful tabular preview confirmation."""
 
     model_config = ConfigDict(frozen=True)
@@ -1023,7 +1064,7 @@ class ImportTabularConfirmCoarsePayload(BaseModel):
 
 
 @row_set("accounts_created")
-class ImportPdfBridgeAppliedPayload(BaseModel):
+class ImportPdfBridgeAppliedPayload(_ResultOutcome):
     """Successful PDF bridge confirmation."""
 
     model_config = ConfigDict(frozen=True)
@@ -1042,7 +1083,7 @@ class ImportPdfBridgeAppliedPayload(BaseModel):
 
 
 @row_set("accounts_created")
-class ImportPdfSignAppliedPayload(BaseModel):
+class ImportPdfSignAppliedPayload(_ResultOutcome):
     """Successful human-confirmed PDF sign inversion."""
 
     model_config = ConfigDict(frozen=True)
@@ -1059,7 +1100,7 @@ class ImportPdfSignAppliedPayload(BaseModel):
     """Accounts this confirmed import minted; empty when it adopted existing ones."""
 
 
-class ImportPdfBridgeInvalidPayload(BaseModel):
+class ImportPdfBridgeInvalidPayload(_ResultOutcome):
     """Retryable invalid PDF bridge response."""
 
     model_config = ConfigDict(frozen=True)
@@ -1076,7 +1117,7 @@ class ImportPdfBridgeInvalidPayload(BaseModel):
 
 
 @row_set(NO_ROW_SET)
-class ImportConfirmRequiredPayload(BaseModel):
+class ImportConfirmRequiredPayload(_ResultOutcome):
     """A non-sign confirmation the confirm call could not resolve on its own.
 
     Typed rather than a raw dict because ``import_confirm`` is

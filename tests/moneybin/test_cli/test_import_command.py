@@ -4,7 +4,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from typer.testing import CliRunner
@@ -26,7 +26,9 @@ def _fake_db_ctx(*_args: object, **_kwargs: object) -> Generator[object, None, N
     ``test_cli_import_inbox.py`` and ``test_transactions_list.py``, which had
     already widened for the same reason.
     """
-    yield object()
+    db = MagicMock()
+    db.execute.return_value.fetchall.return_value = []  # an empty import log
+    yield db
 
 
 @pytest.fixture()
@@ -43,7 +45,9 @@ def test_import_file_passes_yes_flag_through(csv_path: Path) -> None:
 
     def fake_run_import(**kwargs: Any) -> ImportResult:
         captured.update(kwargs)
-        return ImportResult(file_path=str(kwargs["file_path"]), file_type="tabular")
+        return ImportResult(
+            outcome="imported", file_path=str(kwargs["file_path"]), file_type="tabular"
+        )
 
     with (
         patch(
@@ -74,7 +78,9 @@ def test_import_file_default_auto_accept_false(csv_path: Path) -> None:
 
     def fake_run_import(**kwargs: Any) -> ImportResult:
         captured.update(kwargs)
-        return ImportResult(file_path=str(kwargs["file_path"]), file_type="tabular")
+        return ImportResult(
+            outcome="imported", file_path=str(kwargs["file_path"]), file_type="tabular"
+        )
 
     with (
         patch(
@@ -104,6 +110,7 @@ def test_import_file_surfaces_sign_correction_warning(csv_path: Path) -> None:
 
     def fake_run_import(**kwargs: Any) -> ImportResult:
         return ImportResult(
+            outcome="imported",
             file_path=str(kwargs["file_path"]),
             file_type="tabular",
             sign_correction_suggested=True,
@@ -146,6 +153,7 @@ def test_import_files_single_no_knobs_surfaces_sign_correction_warning(
 
     def fake_run_import(**kwargs: Any) -> ImportResult:
         return ImportResult(
+            outcome="imported",
             file_path=str(kwargs["file_path"]),
             file_type="tabular",
             sign_correction_suggested=True,
@@ -188,6 +196,7 @@ def test_import_files_single_surfaces_the_retirement_its_refresh_caused(
 
     def fake_run_import(**kwargs: Any) -> ImportResult:
         return ImportResult(
+            outcome="imported",
             file_path=str(kwargs["file_path"]),
             file_type="tabular",
             core_tables_rebuilt=True,
@@ -227,6 +236,7 @@ def test_import_files_reports_the_best_effort_steps_its_refresh_ran(
 
     def fake_run_import(**kwargs: Any) -> ImportResult:
         return ImportResult(
+            outcome="imported",
             file_path=str(kwargs["file_path"]),
             file_type="tabular",
             core_tables_rebuilt=True,
@@ -272,6 +282,7 @@ def test_import_files_retirement_warning_survives_quiet(
 
     def fake_run_import(**kwargs: Any) -> ImportResult:
         return ImportResult(
+            outcome="imported",
             file_path=str(kwargs["file_path"]),
             file_type="tabular",
             core_tables_rebuilt=True,
@@ -346,6 +357,7 @@ def test_import_file_surfaces_ratified_sign_replay_note(csv_path: Path) -> None:
 
     def fake_run_import(**kwargs: Any) -> ImportResult:
         return ImportResult(
+            outcome="imported",
             file_path=str(kwargs["file_path"]),
             file_type="pdf",
             sign_override_replayed=True,
@@ -376,6 +388,7 @@ def test_import_file_no_sign_warning_when_not_suggested(csv_path: Path) -> None:
 
     def fake_run_import(**kwargs: Any) -> ImportResult:
         return ImportResult(
+            outcome="imported",
             file_path=str(kwargs["file_path"]),
             file_type="tabular",
             sign_correction_suggested=False,

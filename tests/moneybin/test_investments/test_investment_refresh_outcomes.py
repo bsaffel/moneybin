@@ -524,6 +524,7 @@ def test_actual_single_file_import_preserves_blocked_planner_stage(
 
     def import_one(*_args: object, **_kwargs: object) -> ImportResult:
         return ImportResult(
+            outcome="imported",
             file_path=str(source),
             file_type="tabular",
             transactions=1,

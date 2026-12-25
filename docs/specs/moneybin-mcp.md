@@ -362,6 +362,17 @@ recovery, and confirmation contracts.
   the agent fixes it before chasing a secondary crash that would recur anyway.
 - `sql_query` is the read-only escape hatch and `sql_schema` explains the
   interface schema. They do not replace domain validation for writes.
+- Every `import_files`, `import_preview` and `import_confirm` result carries
+  `outcome` (`imported`, `needs_decision`, `needs_help`, `kept_as_tables`,
+  `unsupported`), `row_count` and `row_kind` (`transactions` or `table_rows`),
+  as defined in [`smart-import-recovery.md`](smart-import-recovery.md)
+  requirements 1-3. `import_files` puts them on each `files[]` entry and counts
+  them in `outcome_counts`; a preview predicts them and writes no import log
+  row. A refused preview or confirm carries them in `error.details`, with
+  `error.code` `duplicate_file` or `unsupported_file_type` for those two cases.
+  A confirm that lands no rows is an error
+  (`import_no_transactions_imported`, finer cause in `error.details.reason`),
+  never `complete`.
 
 ### Export delivery
 

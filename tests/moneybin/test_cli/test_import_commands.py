@@ -70,6 +70,7 @@ class TestImportFilesCommand:
         return mocker.patch(
             "moneybin.services.import_service.ImportService.import_file",
             return_value=ImportResult(
+                outcome="imported",
                 file_path="test.ofx",
                 file_type="ofx",
                 accounts=2,
@@ -416,6 +417,7 @@ class TestImportFilesCommand:
         # always False would satisfy a presence check while telling a scripted
         # caller nothing.
         mock_import_file.return_value = ImportResult(
+            outcome="imported",
             file_path="test.ofx",
             file_type="ofx",
             accounts=2,
@@ -456,6 +458,7 @@ class TestImportFilesCommand:
         it is now INFO, and this line is the user-facing replacement.
         """
         mock_import_file.return_value = ImportResult(
+            outcome="imported",
             file_path="test.ofx",
             file_type="ofx",
             accounts=2,
@@ -480,6 +483,7 @@ class TestImportFilesCommand:
     ) -> None:
         """No attention line when the sign convention was never ambiguous."""
         mock_import_file.return_value = ImportResult(
+            outcome="imported",
             file_path="test.ofx",
             file_type="ofx",
             accounts=2,
@@ -1340,6 +1344,9 @@ class TestConfirmationEnvelopeData:
         assert asdict(data) == {
             "status": "confirmation_required",
             **confirmation_payload_dict(outcome),
+            "outcome": "needs_decision",
+            "row_count": 0,
+            "row_kind": "transactions",
         }
 
 

@@ -47,6 +47,11 @@ from moneybin.services.import_confirmation import (
     DisclosureApproval,
     DisclosureConsent,
 )
+from moneybin.services.import_service import (
+    outcome_fields,
+    outcome_phrase,
+    stop_outcome,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +194,7 @@ def obtain_cli_disclosure_consent(
                 [
                     ("File", source.name),
                     ("Result", "Nothing from the document was sent"),
+                    ("Would import", outcome_phrase(**outcome_fields("needs_help"))),
                 ],
             )
             return None
@@ -289,6 +295,7 @@ def _emit_ai_assistance_required(
                     "status": "ai_assistance_required",
                     "channel": "pdf",
                     "consent_request": request,
+                    **outcome_fields("needs_help"),
                 },
                 actions=[
                     "MoneyBin could not parse this PDF locally and needs AI help. "
@@ -315,6 +322,7 @@ def _emit_ai_assistance_required(
             ("AI host", host_label),
             ("Request id", request_id),
             ("Result", "Nothing from the document was sent"),
+            ("Would import", outcome_phrase(**outcome_fields("needs_help"))),
         ],
     )
     typer.echo(_safe(statement))
@@ -356,6 +364,7 @@ def emit_released_bridge(
                     "score": outcome.confidence.score,
                     "reason": outcome.reason,
                     "bridge_payload": payload,
+                    **outcome_fields(stop_outcome(outcome)),
                 },
                 actions=[
                     *([notice] if notice else []),
@@ -372,7 +381,11 @@ def emit_released_bridge(
         return
     _receipt(
         "PDF released for AI-assisted extraction",
-        [("File", source.name), ("Reason", outcome.reason)],
+        [
+            ("File", source.name),
+            ("Reason", outcome.reason),
+            ("Would import", outcome_phrase(**outcome_fields(stop_outcome(outcome)))),
+        ],
     )
     typer.echo(_safe(str(payload.get("document_text", ""))))
     for table in payload.get("tables_preview", []):

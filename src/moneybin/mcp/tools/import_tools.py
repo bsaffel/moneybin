@@ -13,12 +13,14 @@ Tools:
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import inspect
 import json
 import logging
 import shlex
 import time
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -32,6 +34,7 @@ from moneybin import error_codes
 if TYPE_CHECKING:
     from collections.abc import Container, Sequence
 
+    from moneybin.repositories.import_log_repo import ImportOutcome
     from moneybin.services.import_confirmation import (
         AIAssistanceRequired,
         ConfirmationRequired,
@@ -56,7 +59,11 @@ from moneybin.adapters.refresh_adapters import (
 )
 from moneybin.adapters.rematch_report import retired_transfers_action
 from moneybin.config import get_settings
-from moneybin.database import get_database
+from moneybin.database import (
+    DatabaseKeyError,
+    DatabaseNotInitializedError,
+    get_database,
+)
 from moneybin.errors import RecoveryAction, UserError
 from moneybin.mcp._registration import register
 from moneybin.mcp.confirmation import (
@@ -422,7 +429,15 @@ def import_files(
     """
     from moneybin.protocol.import_envelope import mark_total_failure
     from moneybin.services.import_confirmation import ImportConfirmationRequiredError
-    from moneybin.services.import_service import ImportService
+    from moneybin.services.import_service import (
+        BatchImportResult,
+        ImportAttempt,
+        ImportResult,
+        ImportService,
+        confirmation_file_result,
+        failed_file_result,
+        imported_file_result,
+    )
 
     # Validate all paths upfront so a bad path fails before any service call.
     validated = [_validate_file_path(p) for p in paths]
@@ -466,24 +481,31 @@ def import_files(
         refresh_steps: RefreshStepOutcome | None = None
         transforms_applied = False
         transfers_retired = 0
-        # Track import_id BEFORE refresh so a hard exception from _refresh
+        # Hold the result BEFORE refresh so a hard exception from _refresh
         # (anything other than the soft refresh_result.applied=False path)
         # still surfaces the import_id to the failure handler — without
         # this, the agent loses the revert handle for the orphaned raw
         # load. The soft-failure path already preserves it via the else
         # branch's transforms_error wiring.
-        loaded_import_id: str | None = None
+        loaded: ImportResult | None = None
+        logged: tuple[ImportOutcome, int] | None = None
+        file_path = str(validated[0])
         try:
             with get_database(read_only=False) as db:
-                one = ImportService(db).import_file(
-                    validated[0],
-                    source_bytes=pdf_bytes,
-                    refresh=False,
-                    force=force,
-                    actor_kind="agent",
-                    account_bindings=account_bindings,
-                )
-                loaded_import_id = one.import_id
+                attempt = ImportAttempt(db, validated[0])
+                try:
+                    one = ImportService(db).import_file(
+                        validated[0],
+                        source_bytes=pdf_bytes,
+                        refresh=False,
+                        force=force,
+                        actor_kind="agent",
+                        account_bindings=account_bindings,
+                    )
+                except Exception:
+                    logged = attempt.logged()  # read while the database is open
+                    raise
+                loaded = one
                 # Gate rationale: see ImportResult.needs_refresh.
                 if refresh and one.needs_refresh:
                     from moneybin.orchestration.refresh import refresh as _refresh
@@ -503,28 +525,8 @@ def import_files(
             # with status="confirmation_required" and the proposal in
             # confirmation_payload. Callers parse data.files[i].status
             # regardless of path count.
-            from moneybin.services.import_confirmation import (
-                confirmation_payload_dict,
-            )
-            from moneybin.services.import_service import (
-                BatchImportResult,
-                PerFileResult,
-            )
-
-            file_path = str(validated[0])
-            # Same shape as the batch service path — see confirmation_payload_dict.
-            confirmation_payload = confirmation_payload_dict(e.outcome)
             batch = BatchImportResult(
-                per_file=[
-                    PerFileResult(
-                        path=file_path,
-                        status="confirmation_required",
-                        source_type=None,
-                        rows_loaded=0,
-                        import_id=None,
-                        confirmation_payload=confirmation_payload,
-                    )
-                ],
+                per_file=[confirmation_file_result(file_path, e)],
                 transforms_applied=False,
                 transforms_duration_seconds=None,
             )
@@ -539,45 +541,28 @@ def import_files(
             # generic MCP error envelope and lose the per-file failure
             # shape callers expect. Synthesize the same batch-style
             # failure record the multi-path branch produces.
-            #
-            # When the raw load already succeeded but a hard exception
-            # propagated from _refresh, loaded_import_id is non-None and
-            # the agent can still call import_revert on the orphaned raw
-            # rows. status stays "failed" because the user-visible operation
-            # didn't complete end-to-end.
-            from moneybin.services.import_service import (
-                BatchImportResult,
-                PerFileResult,
-                per_file_failure,
-            )
-
-            error_message, error_code, error_hint, error_details = per_file_failure(e)
-            if error_code is None and loaded_import_id is not None:
-                # The rows landed, so nothing here was a parse failure — the
-                # only work after the load is the refresh block above. Left
-                # unclassified, `mark_total_failure` falls back to
-                # IMPORT_PARSE_ERROR at the envelope level, which tells an
-                # agent to fix the file and re-import when the actual
-                # recoveries are retry-refresh or `import_revert` on the
-                # orphaned load (the `import_id` kept on the row below).
-                error_code = error_codes.REFRESH_MODEL_FAILED
+            failed = failed_file_result(file_path, e, logged)
+            if loaded is not None:
+                # The rows landed, so only the refresh after them raised: keep
+                # the import_id for import_revert and report what the import
+                # log records. status stays "failed" because the operation did
+                # not complete end to end. An unclassified error here is a
+                # refresh failure, not the parse error `mark_total_failure`
+                # would otherwise report.
+                landed = imported_file_result(file_path, loaded)
+                failed = replace(
+                    failed,
+                    import_id=loaded.import_id,
+                    error_code=failed.error_code or error_codes.REFRESH_MODEL_FAILED,
+                    outcome=landed.outcome,
+                    row_count=landed.row_count,
+                    row_kind=landed.row_kind,
+                )
             # Log the class name, never the message: a classified message is
             # user-safe but still names the path, and logs stay PII-free.
             logger.warning(f"Import failed for {validated[0]}: {type(e).__name__}")
             batch = BatchImportResult(
-                per_file=[
-                    PerFileResult(
-                        path=str(validated[0]),
-                        status="failed",
-                        source_type=None,
-                        rows_loaded=0,
-                        import_id=loaded_import_id,
-                        error=error_message,
-                        error_code=error_code,
-                        hint=error_hint,
-                        details=error_details,
-                    )
-                ],
+                per_file=[failed],
                 transforms_applied=False,
                 transforms_duration_seconds=None,
             )
@@ -587,25 +572,8 @@ def import_files(
             # transforms_error is populated above when refresh ran but failed;
             # the import_id stays attached so the agent can revert the raw
             # load even though core wasn't refreshed.
-            from moneybin.services.import_service import (
-                BatchImportResult,
-                PerFileResult,
-            )
-
             batch = BatchImportResult(
-                per_file=[
-                    PerFileResult(
-                        path=str(validated[0]),
-                        status="imported",
-                        source_type=one.file_type,
-                        rows_loaded=one.rows_loaded,
-                        import_id=one.import_id,
-                        sign_correction_suggested=one.sign_correction_suggested,
-                        sign_assumed=one.sign_assumed,
-                        sign_override_replayed=one.sign_override_replayed,
-                        accounts_created=one.accounts_created,
-                    )
-                ],
+                per_file=[imported_file_result(file_path, one)],
                 transforms_applied=transforms_applied,
                 transforms_duration_seconds=None,
                 transforms_error=transforms_error,
@@ -639,6 +607,9 @@ def import_files(
             confirmation_payload=cast(
                 ImportConfirmationPayload | None, r.confirmation_payload
             ),
+            outcome=r.outcome,
+            row_count=r.row_count,
+            row_kind=r.row_kind,
         )
         for r in batch.per_file
     ]
@@ -732,6 +703,7 @@ def import_files(
             transforms_error=batch.transforms_error,
             files=files,
             transfers_retired=batch.transfers_retired,
+            outcome_counts=batch.outcome_counts,
             **refresh_steps_fields(batch.refresh_steps),
         ),
         # confirmation_required entries carry sample rows + proposed mapping
@@ -777,7 +749,11 @@ def _import_preview_pdf(
         SignConventionProposal,
         confirmation_payload_dict,
     )
-    from moneybin.services.import_service import ImportService
+    from moneybin.services.import_service import (
+        ImportService,
+        outcome_fields,
+        stop_outcome,
+    )
 
     try:
         with get_database(read_only=False) as db:
@@ -812,6 +788,7 @@ def _import_preview_pdf(
                     "sign_sample_rows": payload["sign_sample_rows"],
                     "sign_positive_row_count": payload["sign_positive_row_count"],
                     "sign_negative_row_count": payload["sign_negative_row_count"],
+                    **outcome_fields(stop_outcome(e.outcome)),
                 },
                 actions=_sign_confirm_actions(
                     str(path),
@@ -839,6 +816,7 @@ def _import_preview_pdf(
                 "score": e.outcome.confidence.score,
                 "reason": e.outcome.reason,
                 "bridge_payload": bridge_payload,
+                **outcome_fields(stop_outcome(e.outcome)),
             },
             actions=[_bridge_confirm_action(payload_ref="bridge_payload")],
         )
@@ -852,8 +830,8 @@ def _import_preview_pdf(
             "deterministic": preview.deterministic,
             "decision_reason": preview.decision_reason,
             "confidence": preview.confidence,
-            "row_count": preview.row_count,
             "fingerprint": preview.fingerprint,
+            **outcome_fields(preview.outcome, preview.row_count),
         },
         actions=(
             ["Use import_files to import this PDF (loads to transactions)."]
@@ -922,14 +900,29 @@ def _import_preview_tabular(
     _prepared: TabularPreviewPreparation | None = None,
 ) -> ResponseEnvelope[ImportPreviewPayload]:
     """Render shared read-only preparation with the existing privacy envelope."""
+    from moneybin.services.import_service import ImportService, outcome_fields
     from moneybin.services.tabular_preparation import prepare_tabular_preview
 
+    if source_bytes is None:
+        source_bytes = _read_tabular_preview_bytes(path)
     plan, sample_values, disputed_rows, rows_read = (
         _prepared
         or prepare_tabular_preview(
             path, source_bytes=source_bytes, mapping=mapping, omit_fields=omit_fields
         )
     )
+    outcome: ImportOutcome = "needs_help"
+    if rows_read:
+        try:
+            with get_database(read_only=True) as db:
+                outcome = ImportService(db).predict_tabular_outcome(
+                    path,
+                    source_bytes=source_bytes,
+                    overrides=mapping,
+                    omitted_fields=frozenset(omit_fields or ()),
+                )
+        except (DatabaseNotInitializedError, DatabaseKeyError):
+            outcome = "needs_decision"  # accounts cannot be checked without one
     return build_envelope(
         data=ImportPreviewPayload(
             file=path.name,
@@ -956,6 +949,7 @@ def _import_preview_tabular(
             has_header=plan.has_header,
             rows_in_file=plan.rows_in_file,
             header_row_looks_like_data=plan.header_row_looks_like_data,
+            **outcome_fields(outcome, rows_read),
             header_position_ambiguous=plan.header_position_ambiguous,
             # DataClass.DESCRIPTION drives sensitivity-tier classification only
             # (privacy/redaction.py's _TRANSFORMS maps it to _passthrough), not
@@ -1162,77 +1156,80 @@ async def import_preview_coarse(
     result first; ``confirmation_token`` carries the person's relayed one-time
     consent back (pdf-disclosure-consent.md).
     """
-    path = _validate_file_path(file_path)
-    if path.suffix.lower() in {".ofx", ".qfx", ".qbo"}:
-        raise UserError(
-            "OFX/QFX/QBO files import directly with import_files; their "
-            "structured financial format has no column-mapping preview.",
-            code=error_codes.IMPORT_PREVIEW_DIRECT_IMPORT_REQUIRED,
-        )
+    from moneybin.services.import_service import (
+        preview_outcome_errors,
+        require_previewable,
+        would_import,
+    )
+
+    with preview_outcome_errors():
+        path = _validate_file_path(file_path)
+        await asyncio.to_thread(require_previewable, path)
     response: ResponseEnvelope[ImportPreviewPayload] | ResponseEnvelope[dict[str, Any]]
     reviewed_plan: dict[str, Any] | None = None
     disclosure_notice: str | None = None
-    if path.suffix.lower() == ".pdf":
-        if mapping is not None or omit_fields:
-            raise UserError(
-                "mapping and omit_fields are valid only for a tabular preview — a PDF has no "
-                "column-mapping proposal to override.",
-                code=error_codes.IMPORT_PREVIEW_CHANNEL_CONFLICT,
-            )
-        source_bytes = await asyncio.to_thread(_read_pdf_preview_bytes, path)
-        try:
-            response = await asyncio.to_thread(
-                _import_preview_pdf, path, source_bytes=source_bytes
-            )
-        except _PdfAIAssistancePendingError as pending:
-            try:
-                obtained = await obtain_disclosure_consent(
-                    pending=[replace(pending.proposal, file_path=file_path)],
-                    confirmation_token=confirmation_token,
-                    tool="import_preview",
+    with preview_outcome_errors():
+        if path.suffix.lower() == ".pdf":
+            if mapping is not None or omit_fields:
+                raise UserError(
+                    "mapping and omit_fields are valid only for a tabular preview — a PDF has no "
+                    "column-mapping proposal to override.",
+                    code=error_codes.IMPORT_PREVIEW_CHANNEL_CONFLICT,
                 )
-            except DisclosureConsentPendingError as needed:
-                return cast(
-                    ResponseEnvelope[ImportPreviewCoarsePayload],
-                    build_classified_envelope(
-                        ImportAIAssistanceRequiredPayload(
-                            consent_request=cast(
-                                ImportConsentRequest, needed.consent_request
-                            )
-                        ),
-                        actions=needed.actions,
-                    ),
-                )
-            # Same snapshot bytes as the consented call: content matches the binding.
+            source_bytes = await asyncio.to_thread(_read_pdf_preview_bytes, path)
             try:
                 response = await asyncio.to_thread(
-                    _import_preview_pdf,
-                    path,
-                    source_bytes=source_bytes,
-                    disclosure_consent=obtained.consent,
+                    _import_preview_pdf, path, source_bytes=source_bytes
                 )
-            except Exception:
-                await settle_after_error(obtained)
-                raise
-            # The yes is always audited; remembering waits for a real release.
-            await asyncio.to_thread(
-                settle_disclosure_consent,
-                obtained,
-                released="bridge_payload" in response.data,
+            except _PdfAIAssistancePendingError as pending:
+                try:
+                    obtained = await obtain_disclosure_consent(
+                        pending=[replace(pending.proposal, file_path=file_path)],
+                        confirmation_token=confirmation_token,
+                        tool="import_preview",
+                    )
+                except DisclosureConsentPendingError as needed:
+                    return cast(
+                        ResponseEnvelope[ImportPreviewCoarsePayload],
+                        build_classified_envelope(
+                            ImportAIAssistanceRequiredPayload(
+                                consent_request=cast(
+                                    ImportConsentRequest, needed.consent_request
+                                )
+                            ),
+                            actions=[*needed.actions, would_import("needs_help")],
+                        ),
+                    )
+                # Same snapshot bytes as the consented call: content matches the binding.
+                try:
+                    response = await asyncio.to_thread(
+                        _import_preview_pdf,
+                        path,
+                        source_bytes=source_bytes,
+                        disclosure_consent=obtained.consent,
+                    )
+                except Exception:
+                    await settle_after_error(obtained)
+                    raise
+                # The yes is always audited; remembering waits for a real release.
+                await asyncio.to_thread(
+                    settle_disclosure_consent,
+                    obtained,
+                    released="bridge_payload" in response.data,
+                )
+                disclosure_notice = obtained.notice
+        else:
+            if confirmation_token is not None:
+                raise UserError(
+                    "confirmation_token applies only to a PDF that needs AI assistance.",
+                    code=error_codes.MUTATION_INVALID_INPUT,
+                )
+            source_bytes, response, reviewed_plan = await asyncio.to_thread(
+                _prepare_tabular_preview_response,
+                path,
+                mapping=mapping,
+                omit_fields=omit_fields,
             )
-            disclosure_notice = obtained.notice
-    else:
-        if confirmation_token is not None:
-            raise UserError(
-                "confirmation_token applies only to a PDF that needs AI assistance.",
-                code=error_codes.MUTATION_INVALID_INPUT,
-            )
-        source_bytes, response, reviewed_plan = await asyncio.to_thread(
-            _prepare_tabular_preview_response,
-            path,
-            mapping=mapping,
-            omit_fields=omit_fields,
-        )
     require_no_pending_input()
     return await asyncio.to_thread(
         _stage_preview_coarse,
@@ -1259,7 +1256,13 @@ def _prepare_tabular_preview_response(
     prepared = prepare_tabular_preview(
         path, source_bytes=source_bytes, mapping=mapping, omit_fields=omit_fields
     )
-    response = _import_preview_tabular(path, _prepared=prepared)
+    response = _import_preview_tabular(
+        path,
+        source_bytes=source_bytes,
+        mapping=mapping,
+        omit_fields=omit_fields,
+        _prepared=prepared,
+    )
     return source_bytes, response, prepared[0].to_dict()
 
 
@@ -1287,6 +1290,7 @@ def _stage_preview_coarse(
         header_row_consumed_recovery_mcp,
         unreadable_date_recovery_mcp,
     )
+    from moneybin.services.import_service import would_import
 
     plan_is_unconfirmable = reviewed_plan is not None and (
         reviewed_plan["confidence"] == "low" or reviewed_plan["date_format"] is None
@@ -1320,7 +1324,9 @@ def _stage_preview_coarse(
         # A low tier (or an unread date column) is rejected at confirm time by
         # design, so pointing there would burn a guaranteed round trip plus a
         # full re-parse. The tier is already known here — name the correction.
-        if not plan_is_unconfirmable:
+        if not data["rows_read"]:
+            actions = ["No data rows were found; check the file or export it again."]
+        elif not plan_is_unconfirmable:
             actions = [
                 "Use import_confirm(preview_id=...) before the preview expires.",
             ]
@@ -1400,7 +1406,7 @@ def _stage_preview_coarse(
         # list: a header_position_ambiguous warning appended there is a
         # second entry the agent must still see, and reassigning `actions`
         # outright silently dropped it.
-        if not plan_is_unconfirmable:
+        if data["rows_read"] and not plan_is_unconfirmable:
             actions[0] = (
                 f"Use import_confirm(preview_id='{preview_id}') before the "
                 "preview expires."
@@ -1419,7 +1425,15 @@ def _stage_preview_coarse(
         ]
     return cast(
         ResponseEnvelope[ImportPreviewCoarsePayload],
-        build_classified_envelope(final_payload, actions=actions),
+        build_classified_envelope(
+            final_payload,
+            actions=[
+                *actions,
+                would_import(
+                    cast("ImportOutcome", data["outcome"]), int(data["row_count"])
+                ),
+            ],
+        ),
     )
 
 
@@ -2091,12 +2105,21 @@ def _run_import_confirm_attempt(
         ImportConfirmationRequiredError,
         confirmation_payload_dict,
     )
-    from moneybin.services.import_service import ImportService
+    from moneybin.services.import_service import (
+        SUCCESS_OUTCOMES,
+        ImportAttempt,
+        ImportService,
+        confirm_outcome_errors,
+        outcome_fields,
+    )
 
     observations = MetricObservations()
     bridge_result: Any | None = None
     result: Any | None = None
-    with get_database(read_only=False) as db:
+    with (
+        get_database(read_only=False) as db,
+        confirm_outcome_errors(ImportAttempt(db, path)),
+    ):
         repo = ImportPreviewsRepo(db)
         service = ImportService(db)
         live_identity = _file_identity(path)
@@ -2251,6 +2274,7 @@ def _run_import_confirm_attempt(
                         ImportPdfBridgeInvalidPayload(
                             kind="pdf_bridge_invalid",
                             preview_id=preview_id,
+                            **outcome_fields("needs_help"),
                             status="invalid",
                             reject_reason=bridge_result.reject_reason,
                             expected_row_count=bridge_result.expected_row_count,
@@ -2298,7 +2322,8 @@ def _run_import_confirm_attempt(
 
     from moneybin.services.inbox_service import InboxService
 
-    InboxService.for_active_profile_no_db().archive_confirmed_file(path)
+    if result is None or result.outcome in SUCCESS_OUTCOMES:
+        InboxService.for_active_profile_no_db().archive_confirmed_file(path)
     return bridge_result, result, import_id
 
 
@@ -2400,6 +2425,21 @@ def _import_confirm_coarse_confirmation_actions(
     return actions
 
 
+def _naming_the_outcome[**P, R](
+    fn: Callable[P, Awaitable[R]],
+) -> Callable[P, Coroutine[Any, Any, R]]:
+    """Name the outcome on every error a confirm raises."""
+
+    @functools.wraps(fn)
+    async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        from moneybin.services.import_service import confirm_outcome_errors
+
+        with confirm_outcome_errors():
+            return await fn(*args, **kwargs)
+
+    return wrapper
+
+
 @mcp_tool(
     read_only=False,
     idempotent=False,
@@ -2411,6 +2451,7 @@ def _import_confirm_coarse_confirmation_actions(
     # classify, not what survives masking.
     maximum_sensitivity=Sensitivity.CRITICAL,
 )
+@_naming_the_outcome
 async def import_confirm_coarse(
     preview_id: str,
     *,
@@ -2428,6 +2469,11 @@ async def import_confirm_coarse(
         ConfirmationRequired,
         ImportConfirmationRequiredError,
         confirmation_payload_dict,
+    )
+    from moneybin.services.import_service import (
+        outcome_fields,
+        require_rows_imported,
+        stop_outcome,
     )
 
     if (confirmation_token is None) != (approved_sign_convention is None):
@@ -2538,6 +2584,7 @@ async def import_confirm_coarse(
                     build_classified_envelope(
                         ImportConfirmRequiredPayload(
                             preview_id=preview_id,
+                            **outcome_fields(stop_outcome(outcome)),
                             **cast(Any, wire),
                         ),
                         actions=_import_confirm_coarse_confirmation_actions(
@@ -2639,15 +2686,19 @@ async def import_confirm_coarse(
     if bridge_result is not None:
         rows_loaded = bridge_result.rows_loaded
         merged_mapping: dict[str, str] = {}
+        saved = outcome_fields("imported", rows_loaded)
     else:
         if result is None:
             raise RuntimeError("tabular import produced no result")
+        require_rows_imported(result)
         rows_loaded = result.transactions
         merged_mapping = dict(result.field_mapping or {})
+        saved = outcome_fields(result.outcome, result.row_count)
     if bridge_result is not None:
         created = _created_account_rows(bridge_result.accounts_created)
         payload: Any = ImportPdfBridgeAppliedPayload(
             preview_id=preview_id,
+            **saved,
             import_id=import_id,
             rows_loaded=rows_loaded,
             merged_mapping=merged_mapping,
@@ -2660,6 +2711,7 @@ async def import_confirm_coarse(
         created = _created_account_rows(result.accounts_created)
         payload = ImportPdfSignAppliedPayload(
             preview_id=preview_id,
+            **saved,
             import_id=import_id,
             rows_loaded=rows_loaded,
             format_name=result.pdf_format_name,
@@ -2669,6 +2721,7 @@ async def import_confirm_coarse(
         created = _created_account_rows(result.accounts_created) if result else []
         payload = ImportTabularConfirmCoarsePayload(
             preview_id=preview_id,
+            **saved,
             import_id=import_id,
             rows_loaded=rows_loaded,
             merged_mapping=merged_mapping,
@@ -3029,7 +3082,9 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
             "MoneyBin returns one consent_request, or prompts the person "
             "directly. Relay its risk_statement verbatim; only on a yes repeat "
             "with confirmation_token, which covers that request only. "
-            "Consented PDFs return a preview_id for import_confirm.",
+            "Consented PDFs return a preview_id for import_confirm. Each file's "
+            "outcome is imported, needs_decision, needs_help, kept_as_tables "
+            "or unsupported.",
         ),
         (
             import_preview_coarse,
@@ -3046,7 +3101,8 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
             "sent until the person consents. Show them "
             "consent_request.risk_statement verbatim; only on a yes repeat with "
             "confirmation_token, which covers that request only. Only the account numbers, routing numbers and SSNs MoneyBin "
-            "identified are redacted.",
+            "identified are redacted. outcome, row_count and row_kind predict the "
+            "import (in error.details on refusal).",
         ),
         (
             import_confirm_coarse,
@@ -3063,7 +3119,9 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
             "(name, handle or id), or answer any number with "
             'account_bindings={ref: account or "new"}, where ref is a '
             "proposal's proposal_ref (@0 is the file's first source account). "
-            "account_metadata takes the same refs to name an account it mints.",
+            "account_metadata takes the same refs to name an account it mints. "
+            "Results carry outcome, row_count and row_kind, in error.details "
+            "on failure.",
         ),
         (
             import_status_coarse,
