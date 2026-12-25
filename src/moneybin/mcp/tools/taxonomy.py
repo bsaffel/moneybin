@@ -34,8 +34,9 @@ from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.protocol.pagination import (
     KeysetPosition,
-    decode_keyset_cursor,
-    encode_keyset_cursor,
+    paginate_keyset_from_tail,
+    read_cursor,
+    validate_tail_position,
 )
 from moneybin.protocol.write_contracts import (
     CategoryStateRequest,
@@ -71,32 +72,14 @@ def _taxonomy_position(
     filters: dict[str, object],
 ) -> KeysetPosition | None:
     """Decode and type-check a stable-ID taxonomy cursor."""
-    if cursor is None:
-        return None
-    try:
-        position = decode_keyset_cursor(
-            cursor,
-            namespace=_TAXONOMY_TOOL,
-            scope=_taxonomy_scope(view, filters),
-        )
-        if (
-            len(position.snapshot) != 1
-            or len(position.after) != 1
-            or not all(
-                type(value) is str for value in (*position.snapshot, *position.after)
-            )
-        ):
-            raise ValueError("invalid taxonomy key")
-        snapshot = cast(tuple[str], position.snapshot)
-        after = cast(tuple[str], position.after)
-        if after > snapshot:
-            raise ValueError("invalid taxonomy key order")
-        return position
-    except ValueError as exc:
-        raise UserError(
-            "Invalid taxonomy pagination cursor.",
-            code=error_codes.TAXONOMY_CURSOR_INVALID,
-        ) from exc
+    return read_cursor(
+        cursor,
+        namespace=_TAXONOMY_TOOL,
+        scope=_taxonomy_scope(view, filters),
+        code=error_codes.TAXONOMY_CURSOR_INVALID,
+        message="Invalid taxonomy pagination cursor.",
+        check=lambda position: validate_tail_position(position, key_length=1),
+    )
 
 
 def _taxonomy_envelope[T](
@@ -176,46 +159,9 @@ def _merchant_rows(
     return sorted(selected, key=lambda row: row.merchant_id)
 
 
-def _taxonomy_row_id(row: CategoryRow | MerchantRow) -> str:
+def _taxonomy_row_key(row: CategoryRow | MerchantRow) -> tuple[str]:
     """Return the stable identifier used by taxonomy pagination."""
-    return row.category_id if isinstance(row, CategoryRow) else row.merchant_id
-
-
-def _taxonomy_page[T: CategoryRow | MerchantRow](
-    rows: list[T],
-    *,
-    view: Literal["categories", "merchants"],
-    filters: dict[str, object],
-    limit: int,
-    position: KeysetPosition | None,
-) -> tuple[list[T], str | None, int]:
-    """Page stable IDs within the initial high-water boundary."""
-    if position is None:
-        eligible = rows
-        total_count = len(rows)
-        snapshot = (_taxonomy_row_id(rows[-1]),) if rows else None
-    else:
-        snapshot = cast(tuple[str], position.snapshot)
-        after = cast(tuple[str], position.after)
-        eligible = [
-            row for row in rows if after[0] < _taxonomy_row_id(row) <= snapshot[0]
-        ]
-        total_count = position.total
-    page = eligible[:limit]
-    if len(eligible) <= limit or not page or snapshot is None:
-        return page, None, total_count
-    after_id = _taxonomy_row_id(page[-1])
-    return (
-        page,
-        encode_keyset_cursor(
-            namespace=_TAXONOMY_TOOL,
-            scope=_taxonomy_scope(view, filters),
-            snapshot=snapshot,
-            after=(after_id,),
-            total=total_count,
-        ),
-        total_count,
-    )
+    return (row.category_id if isinstance(row, CategoryRow) else row.merchant_id,)
 
 
 def _taxonomy_actions(
@@ -270,22 +216,24 @@ def taxonomy_coarse(
                 include_inactive=bool(include_inactive),
                 query=canonical_query,
             )
-            page, next_cursor, total_count = _taxonomy_page(
+            page, next_cursor, total_count = paginate_keyset_from_tail(
                 rows,
-                view=view,
-                filters=filters,
                 limit=limit,
+                key_of=_taxonomy_row_key,
+                namespace=_TAXONOMY_TOOL,
+                scope=_taxonomy_scope(view, filters),
                 position=position,
             )
             payload: TaxonomyCoarsePayload = TaxonomyCategoriesView(rows=page)
             contract_type = TaxonomyCategoriesView
         else:
             rows = _merchant_rows(service, query=canonical_query)
-            page, next_cursor, total_count = _taxonomy_page(
+            page, next_cursor, total_count = paginate_keyset_from_tail(
                 rows,
-                view=view,
-                filters=filters,
                 limit=limit,
+                key_of=_taxonomy_row_key,
+                namespace=_TAXONOMY_TOOL,
+                scope=_taxonomy_scope(view, filters),
                 position=position,
             )
             payload = TaxonomyMerchantsView(rows=page)

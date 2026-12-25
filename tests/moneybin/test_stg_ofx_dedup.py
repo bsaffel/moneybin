@@ -1,14 +1,12 @@
 """Tests for OFX staging model Tier 2a dedup, new columns, and FITID supersession.
 
 The supersession tests execute the real model SQL against a stub DB: create the
-`raw`/`prep` schemas, seed `raw.ofx_transactions`, strip the MODEL() header, and
-create a view from the body. `stg_ofx__transactions` uses only DuckDB-native SQL,
-so it runs identically inside a plain connection.
+`raw`/`prep` schemas, seed `raw.ofx_transactions`, and install the rendered model
+as a view.
 """
 
 from __future__ import annotations
 
-import re
 from decimal import Decimal
 from pathlib import Path
 
@@ -18,7 +16,7 @@ from moneybin.database import SQLMESH_ROOT, Database
 from moneybin.extractors.ofx.extractor import (
     _FITID_COLLISION_MARKER,  # pyright: ignore[reportPrivateUsage]  # cross-language constant, pinned below
 )
-from tests.moneybin.db_helpers import link_raw_accounts
+from tests.moneybin.db_helpers import install_prep_view, link_raw_accounts
 
 _MODEL_FILE = SQLMESH_ROOT / "models" / "prep" / "stg_ofx__transactions.sql"
 _RAW_DDL_FILE = (
@@ -61,12 +59,7 @@ def _build_staging(db: Database) -> None:
     db.execute("CREATE SCHEMA IF NOT EXISTS raw")
     db.execute("CREATE SCHEMA IF NOT EXISTS prep")
     db.execute(_RAW_DDL_FILE.read_text())
-    body = re.sub(
-        r"^MODEL\s*\(.*?\);\s*", "", _MODEL_FILE.read_text(), flags=re.DOTALL
-    ).strip()
-    db.execute(
-        f"CREATE OR REPLACE VIEW prep.stg_ofx__transactions AS\n{body}"
-    )  # model body read from the repo, not user input
+    install_prep_view(db, "stg_ofx__transactions")
 
 
 def _insert_ofx_row(

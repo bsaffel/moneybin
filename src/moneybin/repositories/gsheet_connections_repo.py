@@ -16,14 +16,16 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Mapping
 from contextlib import ExitStack
 from datetime import datetime
 from typing import Any, Literal, cast
 
 from moneybin import error_codes
 from moneybin.errors import UserError
-from moneybin.exports.workbook_roles import workbook_role_lease
+from moneybin.exports.workbook_roles import (
+    audited_workbook_ids,
+    workbook_role_lease,
+)
 from moneybin.repositories.base import BaseRepo, quote_ident
 from moneybin.services.audit_service import AuditEvent
 from moneybin.services.request_lifetime import current_request_lifetime
@@ -104,22 +106,6 @@ def _decode_row(row: tuple[Any, ...]) -> dict[str, Any]:
     return out
 
 
-def _audit_workbook_ids(
-    before: Mapping[str, Any] | None,
-    after: Mapping[str, Any] | None,
-) -> tuple[str, ...]:
-    """Return every workbook role affected by an audited connection replay."""
-    return tuple(
-        sorted({
-            spreadsheet_id
-            for image in (before, after)
-            if image is not None
-            for spreadsheet_id in [cast(str | None, image.get("spreadsheet_id"))]
-            if spreadsheet_id is not None
-        })
-    )
-
-
 class GSheetConnectionsRepo(BaseRepo):
     """Audited CRUD over ``app.gsheet_connections``.
 
@@ -172,7 +158,7 @@ class GSheetConnectionsRepo(BaseRepo):
     ) -> AuditEvent | None:
         """Restore an inbound connection only while its workbook stays outbound-free."""
         with ExitStack() as stack:
-            for workbook_id in _audit_workbook_ids(
+            for workbook_id in audited_workbook_ids(
                 event.before_value, event.after_value
             ):
                 stack.enter_context(

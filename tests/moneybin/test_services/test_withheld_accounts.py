@@ -456,6 +456,47 @@ def test_every_staging_model_takes_account_id_from_the_link() -> None:
     assert len(checked) >= 15  # 12 changed here, 3 SimpleFIN
 
 
+def test_staging_models_match_accounts_by_the_shared_rule() -> None:
+    """A hand-written copy could drop a condition and link the wrong account."""
+    callers: set[str] = set()
+    for path in (SQLMESH_ROOT / "models" / "prep").glob("stg_*.sql"):
+        if path.stem in _MANUAL_MODELS:
+            continue
+        sql = path.read_text()
+        joins = len(re.findall(r"JOIN app\.account_links\b", sql))
+        assert sql.count("@accepted_account_link(") == joins, path.name
+        assert "'source_native'" not in sql, path.name
+        if joins:
+            callers.add(path.stem)
+    assert {"stg_ofx__accounts", "stg_plaid__opening_lots"} <= callers
+
+
+def test_the_shared_account_rule_checks_every_condition() -> None:
+    from moneybin.sqlmesh.macros.account_links import accepted_account_link
+
+    condition = accepted_account_link(
+        None,  # pyright: ignore[reportArgumentType]  # the rule never reads it
+        exp.column("al"),
+        exp.Literal.string("plaid"),
+        exp.column("source_origin", "a"),
+        exp.column("source_account_key", "a"),
+    )
+    assert condition.sql("duckdb") == (
+        "al.status = 'accepted' AND al.ref_kind = 'source_native' "
+        "AND al.source_type = 'plaid' AND al.source_origin = a.source_origin "
+        "AND al.ref_value = a.source_account_key"
+    )
+
+
+def test_the_opening_rebuild_expands_the_shared_account_rule() -> None:
+    """This query runs straight on DuckDB, which knows no SQLMesh macro."""
+    from moneybin.investments.opening_sql import opening_query
+
+    sql = opening_query("SELECT 1", "SELECT 1").sql(dialect="duckdb")
+    assert "@" not in sql
+    assert "al.ref_kind = 'source_native'" in sql
+
+
 @pytest.mark.parametrize(
     "projection",
     ["COALESCE(links.account_id, a.account_id) AS account_id", "a.account_id"],

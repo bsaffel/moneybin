@@ -13,7 +13,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import typer
 
@@ -25,6 +25,7 @@ from moneybin.adapters.pdf_disclosure_adapters import (
     pre_grant_text,
     remembered_notice,
 )
+from moneybin.adapters.pdf_disclosure_audit import record_disclosure
 from moneybin.cli.output import OutputFormat, emit_human_result, render_or_json
 from moneybin.cli.render import build_summary, compose_human_result, render_rows
 from moneybin.cli.utils import (
@@ -44,7 +45,6 @@ from moneybin.protocol.envelope import build_envelope
 from moneybin.services.import_confirmation import (
     AIAssistanceRequired,
     ConfirmationRequired,
-    DisclosureApproval,
     DisclosureConsent,
 )
 
@@ -57,34 +57,6 @@ class CLIConsent:
 
     consent: DisclosureConsent
     pending: tuple[AIAssistanceRequired, ...]
-
-
-def _record(
-    host: AIHost,
-    pending: Sequence[AIAssistanceRequired],
-    *,
-    outcome: Literal["approved", "declined", "expired"],
-    approved_via: DisclosureApproval,
-    remembered: bool = False,
-    grant_id: str | None = None,
-    refusal_code: str | None = None,
-    binding_id: str | None = None,
-    released: bool = False,
-) -> None:
-    from moneybin.services.import_service import ImportService
-
-    with get_database(read_only=False) as db:
-        ImportService(db).record_disclosure_decision(
-            host=host,
-            outcome=outcome,
-            approved_via=approved_via,
-            remembered=remembered,
-            grant_id=grant_id,
-            pending=pending,
-            refusal_code=refusal_code,
-            binding_id=binding_id,
-            released=released,
-        )
 
 
 def _receipt(title: str, pairs: Sequence[tuple[str, str]]) -> None:
@@ -118,7 +90,7 @@ def obtain_cli_disclosure_consent(
     one_time = frozenset({proposal.file_sha256})
 
     if allow_ai_disclosure is not None and allow_ai_disclosure != request_id:
-        _record(
+        record_disclosure(
             host,
             pending,
             outcome="expired",
@@ -177,7 +149,7 @@ def obtain_cli_disclosure_consent(
             default=False,
             err=True,
         ):
-            _record(
+            record_disclosure(
                 host,
                 pending,
                 outcome="declined",
@@ -223,7 +195,7 @@ def settle_cli_disclosure(obtained: CLIConsent, *, released: bool) -> str | None
     if not released and consent.approved_via == "remembered":
         return None
     grant_id = consent.grant_id if released else None
-    _record(
+    record_disclosure(
         consent.host,
         obtained.pending,
         outcome="approved",

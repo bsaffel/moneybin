@@ -49,8 +49,8 @@ from moneybin.protocol.pagination import (
     KeysetPosition,
     SortDirection,
     canonical_iso_timestamp,
-    decode_keyset_cursor,
     encode_keyset_cursor,
+    read_cursor,
     reject_inverted_keyset,
     validate_keyset_shape,
 )
@@ -472,23 +472,21 @@ def _export_status_section() -> ExportsStatus:
     return status_adapters.exports_status(readiness)
 
 
+_AUDIT_CURSOR_INVALID = "invalid audit cursor; restart pagination without a cursor"
+
+
 def _audit_position(
     cursor: str | None,
     view: Literal["events", "history"],
 ) -> KeysetPosition | None:
     """Decode an audit keyset cursor and reject malformed or cross-view reuse."""
-    if cursor is None:
-        return None
-    try:
-        return decode_keyset_cursor(
-            cursor,
-            namespace="system_audit",
-            scope={"view": view, "temporal_contract": 2},
-        )
-    except ValueError as exc:
-        raise ValueError(
-            "invalid audit cursor; restart pagination without a cursor"
-        ) from exc
+    return read_cursor(
+        cursor,
+        namespace="system_audit",
+        scope={"view": view, "temporal_contract": 2},
+        code=error_codes.INFRA_INVALID_INPUT,
+        message=_AUDIT_CURSOR_INVALID,
+    )
 
 
 def _audit_bounds(
@@ -506,8 +504,8 @@ def _audit_bounds(
             _AUDIT_KEY_DIRECTIONS,
         )
     except ValueError as exc:
-        raise ValueError(
-            "invalid audit cursor; restart pagination without a cursor"
+        raise UserError(
+            _AUDIT_CURSOR_INVALID, code=error_codes.INFRA_INVALID_INPUT
         ) from exc
     return (
         snapshot,

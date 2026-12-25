@@ -592,7 +592,7 @@ def _track_threads(
 
 _DISCLOSURE_DB_CALLS = [
     "_remembered_grant_id",
-    "_record",
+    "record_disclosure",
     "_remember",
     "_revoked_since",
 ]

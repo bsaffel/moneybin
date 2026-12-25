@@ -305,6 +305,17 @@ class ResponseEnvelope[T]:
         return json.dumps(self.to_dict(), cls=PayloadEncoder)
 
 
+def render_period(start: date | None, end: date | None) -> str | None:
+    """Word a selected date window for ``summary.period``; None when unbounded."""
+    if start is not None and end is not None:
+        return f"{start.isoformat()} to {end.isoformat()}"
+    if start is not None:
+        return f"from {start.isoformat()}"
+    if end is not None:
+        return f"through {end.isoformat()}"
+    return None
+
+
 def build_envelope(
     *,
     data: Any,

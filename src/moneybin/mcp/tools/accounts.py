@@ -65,6 +65,7 @@ from moneybin.protocol.envelope import (
     ResponseEnvelope,
     Unset,
     build_envelope,
+    render_period,
 )
 from moneybin.protocol.pagination import (
     InvalidKeysetCursorError,
@@ -72,8 +73,8 @@ from moneybin.protocol.pagination import (
     SortDirection,
     canonical_iso_date,
     canonicalize_keyset_element,
-    decode_keyset_cursor,
     paginate_keyset,
+    read_cursor,
     validate_keyset_position,
     validate_keyset_shape,
 )
@@ -615,32 +616,30 @@ def _coarse_position(
     date_index: int | None = None,
 ) -> KeysetPosition | None:
     """Decode one scope-bound cursor and validate its string key shape."""
-    if cursor is None:
-        return None
-    code = (
-        error_codes.ACCOUNT_CURSOR_INVALID
-        if tool == "accounts"
-        else error_codes.ACCOUNT_BALANCE_CURSOR_INVALID
-    )
-    try:
-        position = decode_keyset_cursor(
-            cursor,
-            namespace=tool,
-            scope={"filters": filters, "view": view},
-        )
+    key_types = (str,) * len(directions)
+
+    def check(position: KeysetPosition) -> KeysetPosition:
         # Shape before canonicalization: the temporal element is addressed by
         # index, so a short forged key must be rejected before it is indexed.
-        validate_keyset_shape(position, key_types=(str,) * len(directions))
+        validate_keyset_shape(position, key_types=key_types)
         if date_index is not None:
             position = canonicalize_keyset_element(
                 position, index=date_index, canonicalize=canonical_iso_date
             )
-        validate_keyset_position(
-            position, key_types=(str,) * len(directions), directions=directions
-        )
-    except ValueError as exc:
-        raise UserError("Invalid pagination cursor.", code=code) from exc
-    return position
+        validate_keyset_position(position, key_types=key_types, directions=directions)
+        return position
+
+    return read_cursor(
+        cursor,
+        namespace=tool,
+        scope={"filters": filters, "view": view},
+        code=(
+            error_codes.ACCOUNT_CURSOR_INVALID
+            if tool == "accounts"
+            else error_codes.ACCOUNT_BALANCE_CURSOR_INVALID
+        ),
+        check=check,
+    )
 
 
 def _keyset_page[T](
@@ -847,17 +846,6 @@ async def accounts_coarse(
     )
 
 
-def _history_period(start: _date | None, end: _date | None) -> str | None:
-    """Render the selected history window in envelope metadata."""
-    if start is not None and end is not None:
-        return f"{start.isoformat()} to {end.isoformat()}"
-    if start is not None:
-        return f"from {start.isoformat()}"
-    if end is not None:
-        return f"through {end.isoformat()}"
-    return None
-
-
 def _balance_actions(
     actions: list[str],
     *,
@@ -1028,7 +1016,7 @@ async def accounts_balances_coarse(
         total_count=total_count,
         returned_count=len(page),
         next_cursor=next_cursor,
-        period=_history_period(start, end) if view == "history" else None,
+        period=render_period(start, end) if view == "history" else None,
         display_currency=response.summary.display_currency,
         actions=_balance_actions(
             response.actions,

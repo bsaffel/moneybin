@@ -26,6 +26,13 @@ from decimal import Decimal
 import pandas as pd
 
 from moneybin.investments.cost_basis import LedgerEvent, resolve_cost_basis_method
+from moneybin.investments.model_cells import (
+    opt_date,
+    opt_decimal,
+    opt_str,
+    opt_timestamp,
+    row_dicts,
+)
 from moneybin.tables import INT_ACCOUNTS_MERGED, LOT_SELECTIONS, SECURITIES
 
 if t.TYPE_CHECKING:
@@ -35,63 +42,18 @@ MethodFor = Callable[[str, str], str]
 SelectionsFor = Callable[[str], list[tuple[str, Decimal]]]
 
 
-def _records(frame: pd.DataFrame) -> list[dict[str, object]]:
-    """DataFrame -> row dicts with typed cells.
-
-    ``fetchdf`` yields a DataFrame whose cell types pyright cannot infer; this
-    single cast localizes the Unknown so every downstream cell access is typed
-    ``object`` and flows cleanly into the ``_opt_*`` helpers.
-    """
-    return t.cast(
-        "list[dict[str, object]]",
-        frame.to_dict(orient="records"),  # pyright: ignore[reportUnknownMemberType]
-    )
-
-
-def _opt_str(value: object) -> str | None:
-    """A VARCHAR-cast cell -> ``str`` or ``None``.
-
-    Guards float ``NaN`` (which can surface when an all-NULL column comes back as
-    float64 rather than object dtype) via the not-equal-to-itself test — a
-    pandas-stub-free check that never trips on a real string.
-    """
-    if value is None:
-        return None
-    if isinstance(value, float) and value != value:
-        return None
-    return str(value)
-
-
-def _opt_decimal(value: object) -> Decimal | None:
-    """Exact Decimal from a VARCHAR-cast cell; ``None`` passes through."""
-    text = _opt_str(value)
-    return Decimal(text) if text is not None else None
-
-
-def _opt_date(value: object) -> date | None:
-    """Python ``date`` from a VARCHAR-cast DATE cell; ``None`` passes through."""
-    text = _opt_str(value)
-    return date.fromisoformat(text) if text is not None else None
-
-
 def _req_date(value: object) -> date:
     """A non-NULL DATE cell -> ``date``; raise on unexpected NULL.
 
     ``trade_date`` is ``NOT NULL`` in the ledger; a NULL here is a real data
     violation the engine must not silently absorb.
     """
-    parsed = _opt_date(value)
+    parsed = opt_date(value)
     if parsed is None:
         raise ValueError(
             "trade_date unexpectedly NULL in core.fct_investment_transactions"
         )
     return parsed
-
-
-def _opt_timestamp(value: object) -> datetime | None:
-    """Python ``datetime`` from a VARCHAR-cast TIMESTAMP cell; ``None`` passes."""
-    text = _opt_str(value)
-    return datetime.fromisoformat(text) if text is not None else None
 
 
 def _load_ledger(
@@ -131,33 +93,31 @@ def _load_ledger(
     events: list[LedgerEvent] = []
     group_updated_at: dict[tuple[str, str], datetime] = {}
     account_reconciliation: dict[str, str] = {}
-    for record in _records(frame):
-        account_id = _opt_str(record["account_id"])
+    for record in row_dicts(frame):
+        account_id = opt_str(record["account_id"])
         if account_id is None:
             # account_id is NOT NULL in the ledger; skip defensively.
             continue
         account_reconciliation[account_id] = str(record["reconciliation_status"])
-        security_id = _opt_str(record["security_id"])
+        security_id = opt_str(record["security_id"])
         events.append(
             LedgerEvent(
                 investment_transaction_id=str(record["investment_transaction_id"]),
                 account_id=account_id,
                 security_id=security_id,
                 trade_date=_req_date(record["trade_date"]),
-                original_acquisition_date=_opt_date(
-                    record["original_acquisition_date"]
-                ),
+                original_acquisition_date=opt_date(record["original_acquisition_date"]),
                 type=str(record["type"]),
-                quantity=_opt_decimal(record["quantity"]),
-                price=_opt_decimal(record["price"]),
-                amount=_opt_decimal(record["amount"]),
-                fees=_opt_decimal(record["fees"]),
-                currency_code=_opt_str(record["currency_code"]),
+                quantity=opt_decimal(record["quantity"]),
+                price=opt_decimal(record["price"]),
+                amount=opt_decimal(record["amount"]),
+                fees=opt_decimal(record["fees"]),
+                currency_code=opt_str(record["currency_code"]),
             )
         )
         # Only security-bearing events open lots (engine skips security_id NULL),
         # so the freshness map is keyed the same way the engine groups.
-        updated_at = _opt_timestamp(record["updated_at"])
+        updated_at = opt_timestamp(record["updated_at"])
         if security_id is not None and updated_at is not None:
             key = (account_id, security_id)
             current = group_updated_at.get(key)
@@ -174,7 +134,7 @@ def _load_method_for(context: ExecutionContext) -> MethodFor:
     )
     security_method: dict[str, str] = {}
     security_type: dict[str, str] = {}
-    for record in _records(securities):
+    for record in row_dicts(securities):
         sid = str(record["security_id"])
         security_type[sid] = str(record["security_type"])
         method = record["cost_basis_method"]
@@ -190,7 +150,7 @@ def _load_method_for(context: ExecutionContext) -> MethodFor:
     )
     account_default = {
         str(record["account_id"]): str(record["default_cost_basis_method"])
-        for record in _records(accounts)
+        for record in row_dicts(accounts)
     }
 
     def method_for(account_id: str, security_id: str) -> str:
@@ -217,8 +177,8 @@ def _load_selections_for(context: ExecutionContext) -> SelectionsFor:
         """  # noqa: S608  # LOT_SELECTIONS is a TableRef constant
     )
     selections: dict[str, list[tuple[str, Decimal]]] = {}
-    for record in _records(selections_frame):
-        quantity = _opt_decimal(record["quantity"])
+    for record in row_dicts(selections_frame):
+        quantity = opt_decimal(record["quantity"])
         if quantity is None:
             # quantity is NOT NULL in app.lot_selections; skip defensively.
             continue

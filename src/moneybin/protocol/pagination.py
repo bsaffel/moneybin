@@ -20,6 +20,7 @@ from datetime import date
 from functools import cmp_to_key
 from typing import Literal, cast
 
+from moneybin.errors import UserError
 from moneybin.temporal import format_utc, parse_utc
 
 type KeysetScalar = str | int | float | bool | None
@@ -120,6 +121,29 @@ def decode_keyset_cursor(
         after=tuple(cast(list[KeysetScalar], after_values)),
         total=total,
     )
+
+
+def read_cursor(
+    cursor: str | None,
+    *,
+    namespace: str,
+    scope: Mapping[str, object],
+    code: str,
+    message: str = "Invalid pagination cursor.",
+    check: Callable[[KeysetPosition], KeysetPosition] | None = None,
+) -> KeysetPosition | None:
+    """Decode a caller's cursor, or raise the tool's own ``UserError`` for a bad one.
+
+    ``check`` validates the decoded keys and returns the position to page from,
+    raising ``ValueError`` for a key no page of that tool could have minted.
+    """
+    if cursor is None:
+        return None
+    try:
+        position = decode_keyset_cursor(cursor, namespace=namespace, scope=scope)
+        return check(position) if check is not None else position
+    except ValueError as exc:
+        raise UserError(message, code=code) from exc
 
 
 def build_keyset_page[T](
@@ -280,11 +304,12 @@ def paginate_keyset[T](
     total the walk is pinned to.
 
     This is the *head*-snapshot convention: the snapshot is the first row in
-    display order and the walk runs away from it. ``investments``, ``taxonomy``
-    and ``privacy`` page the mirror convention — the snapshot is the *last* row
-    and the walk runs back toward it — which is self-consistent rather than
-    unguarded, and is deliberately not folded in here: doing so would change
-    which rows their cursors select.
+    display order and the walk runs away from it. ``investments`` and ``taxonomy``
+    page the mirror convention through :func:`paginate_keyset_from_tail`, and
+    ``privacy`` does in its own log reader: the snapshot is the *last* row and
+    the walk runs toward it. That is self-consistent rather than unguarded, and
+    is deliberately not folded in here: doing so would change which rows their
+    cursors select.
 
     Raises :class:`InvalidKeysetCursorError` only for a cursor this page rejects.
     A row key that cannot be ordered, or a failed encode, raises a plain
@@ -315,6 +340,61 @@ def paginate_keyset[T](
         snapshot = position.snapshot
         total_count = position.total
 
+    page = eligible[:limit]
+    if len(eligible) <= limit or not page:
+        return page, None, total_count
+    return (
+        page,
+        encode_keyset_cursor(
+            namespace=namespace,
+            scope=scope,
+            snapshot=snapshot,
+            after=key_of(page[-1]),
+            total=total_count,
+        ),
+        total_count,
+    )
+
+
+def validate_tail_position(
+    position: KeysetPosition, *, key_length: int
+) -> KeysetPosition:
+    """Reject a tail-snapshot position with a misshapen key or one past its end."""
+    validate_keyset_shape(position, key_types=(str,) * key_length)
+    ascending: tuple[SortDirection, ...] = ("asc",) * key_length
+    if compare_keyset(position.after, position.snapshot, ascending) > 0:
+        raise InvalidKeysetCursorError("keyset continuation passes its snapshot")
+    return position
+
+
+def paginate_keyset_from_tail[T](
+    rows: Sequence[T],
+    *,
+    limit: int,
+    key_of: Callable[[T], tuple[str, ...]],
+    namespace: str,
+    scope: Mapping[str, object],
+    position: KeysetPosition | None,
+) -> tuple[list[T], str | None, int]:
+    """Serve one page of rows walked by ascending id toward a tail snapshot.
+
+    The mirror of :func:`paginate_keyset`: page one freezes the *last* id, so a
+    row whose id sorts after it stays out of the walk, while one that sorts
+    into the unserved range appears. ``position`` must already have passed
+    :func:`validate_tail_position`.
+    """
+    ordered = sorted(rows, key=key_of)
+    if position is None:
+        if not ordered:
+            return [], None, 0
+        snapshot = key_of(ordered[-1])
+        eligible = ordered
+        total_count = len(ordered)
+    else:
+        snapshot = cast(tuple[str, ...], position.snapshot)
+        after = cast(tuple[str, ...], position.after)
+        eligible = [row for row in ordered if after < key_of(row) <= snapshot]
+        total_count = position.total
     page = eligible[:limit]
     if len(eligible) <= limit or not page:
         return page, None, total_count

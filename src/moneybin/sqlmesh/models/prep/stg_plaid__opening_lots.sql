@@ -317,11 +317,7 @@ SELECT
   a.snapshot_extracted_at AS created_at
 FROM all_rows AS a
 JOIN app.account_links AS al
-  ON al.status = 'accepted'
-  AND al.ref_kind = 'source_native'
-  AND al.source_type = 'plaid'
-  AND al.source_origin = a.source_origin
-  AND al.ref_value = a.source_account_key
+  ON @accepted_account_link(al, 'plaid', a.source_origin, a.source_account_key)
 LEFT JOIN app.security_links AS sl
   ON sl.status = 'accepted'
   AND sl.ref_kind = 'plaid_security_id'

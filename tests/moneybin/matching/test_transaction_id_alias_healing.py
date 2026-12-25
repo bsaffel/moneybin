@@ -20,7 +20,6 @@ without either mechanism working.
 from __future__ import annotations
 
 import hashlib
-import re
 import uuid
 from collections.abc import Generator
 from datetime import date, datetime
@@ -56,6 +55,7 @@ from tests.moneybin.db_helpers import (
     CORE_DIM_CATEGORIES_STUB_DDL,
     CORE_DIM_MERCHANTS_STUB_DDL,
 )
+from tests.moneybin.sqlmesh_model_helpers import rendered_model_sql
 
 _ACCOUNT = "acct_canonical"
 _ORIGIN = "testbank"
@@ -90,13 +90,8 @@ _PREP_MODELS = (
 
 
 def _model_body(layer: str, name: str) -> str:
-    """Strip the ``MODEL()`` header off a shipped model file, leaving its query.
-
-    Anchored on the header rather than the file start: several models carry a
-    leading ``/* */`` table comment that SQLMesh reads and DuckDB will not parse.
-    """
-    raw = (SQLMESH_ROOT / "models" / layer / f"{name}.sql").read_text()
-    return re.sub(r"^.*?\bMODEL\s*\(.*?\)\s*;\s*", "", raw, flags=re.DOTALL).strip()
+    """One shipped model's query as DuckDB SQL, project macros expanded."""
+    return rendered_model_sql(SQLMESH_ROOT / "models" / layer / f"{name}.sql")
 
 
 def _identity_hash(

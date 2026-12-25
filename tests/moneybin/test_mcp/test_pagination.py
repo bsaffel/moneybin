@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import base64
 import json
+from datetime import date
 
 import pytest
 
+from moneybin.errors import UserError
+from moneybin.protocol.envelope import render_period
 from moneybin.protocol.pagination import (
     InvalidKeysetCursorError,
     KeysetPosition,
@@ -14,7 +17,10 @@ from moneybin.protocol.pagination import (
     decode_keyset_cursor,
     encode_keyset_cursor,
     paginate_keyset,
+    paginate_keyset_from_tail,
+    read_cursor,
     validate_keyset_position,
+    validate_tail_position,
 )
 
 
@@ -596,3 +602,82 @@ def test_imported_term_history_pages_on_the_term() -> None:
     )
 
     assert _review_position(cursor, kind="source_categories", status="history")
+
+
+def _tail_page(
+    ids: list[str], *, position: KeysetPosition | None = None
+) -> tuple[list[str], str | None, int]:
+    return paginate_keyset_from_tail(
+        ids,
+        limit=2,
+        key_of=lambda row: (row,),
+        namespace="taxonomy",
+        scope={},
+        position=position,
+    )
+
+
+def test_tail_pages_stop_at_the_last_id_page_one_saw() -> None:
+    page, cursor, total = _tail_page(["d", "b", "a"])
+    assert (page, total) == (["a", "b"], 3)
+    assert cursor is not None
+
+    position = decode_keyset_cursor(cursor, namespace="taxonomy", scope={})
+    # "c" sorts into the unserved range and "e" past the snapshot.
+    assert _tail_page(["a", "b", "c", "d", "e"], position=position) == (
+        ["c", "d"],
+        None,
+        3,
+    )
+    assert _tail_page([]) == ([], None, 0)
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "after"),
+    [(("b",), ("c",)), ((1,), (1,)), (("b", "b"), ("a", "a"))],
+)
+def test_tail_position_rejects_keys_no_page_minted(
+    snapshot: tuple[str | int, ...], after: tuple[str | int, ...]
+) -> None:
+    with pytest.raises(InvalidKeysetCursorError):
+        validate_tail_position(
+            KeysetPosition(snapshot=snapshot, after=after, total=2), key_length=1
+        )
+
+
+def test_read_cursor_reports_a_bad_cursor_with_the_tools_own_code() -> None:
+    assert read_cursor(None, namespace="n", scope={}, code="tool_code") is None
+
+    cursor = encode_keyset_cursor(
+        namespace="n", scope={}, snapshot=("a",), after=("a",), total=1
+    )
+
+    def refuse(position: KeysetPosition) -> KeysetPosition:
+        raise ValueError("internal detail")
+
+    for value, check in (("not-base64", None), (cursor, refuse)):
+        with pytest.raises(UserError) as raised:
+            read_cursor(
+                value,
+                namespace="n",
+                scope={},
+                code="tool_code",
+                message="Bad cursor.",
+                check=check,
+            )
+        assert (raised.value.code, raised.value.message) == ("tool_code", "Bad cursor.")
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        (date(2026, 1, 1), date(2026, 2, 1), "2026-01-01 to 2026-02-01"),
+        (date(2026, 1, 1), None, "from 2026-01-01"),
+        (None, date(2026, 2, 1), "through 2026-02-01"),
+        (None, None, None),
+    ],
+)
+def test_render_period_names_the_bounds_it_has(
+    start: date | None, end: date | None, expected: str | None
+) -> None:
+    assert render_period(start, end) == expected

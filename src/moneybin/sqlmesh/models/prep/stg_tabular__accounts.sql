@@ -28,10 +28,6 @@ SELECT
   a.loaded_at
 FROM raw.tabular_accounts AS a
 JOIN app.account_links AS links
-  ON links.status = 'accepted'
-  AND links.ref_kind = 'source_native'
-  AND links.source_type = a.source_type
-  AND links.source_origin = a.source_origin
-  AND links.ref_value = a.account_id
+  ON @accepted_account_link(links, a.source_type, a.source_origin, a.account_id)
 LEFT JOIN seeds.account_type_map AS m
   ON m.alias = UPPER(NULLIF(TRIM(a.account_type), ''))
