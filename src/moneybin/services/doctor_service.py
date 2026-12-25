@@ -2875,23 +2875,11 @@ class DoctorService:
         definition of each check; doctor renders none of it itself, so a
         scenario run and a ``moneybin system doctor`` cannot disagree about
         what an audit means.
+
+        A malformed audit file raises instead of reporting ``skipped``: the
+        files ship with MoneyBin, so one is a broken build.
         """
-        try:
-            outcomes = run_standalone_audits(self._db)
-        except Exception as e:  # SQLMesh raises broad exceptions
-            # DEPRECATED: doctor-skip-on-any-exception
-            logger.warning(
-                f"Transform audit discovery failed: {type(e).__name__} "
-                f"at {exception_origin(e.__cause__ or e)}"
-            )
-            return [
-                InvariantResult(
-                    name="transform_audits_unavailable",
-                    status="skipped",
-                    detail=f"Transform audit discovery failed: {e}",
-                    affected_ids=[],
-                )
-            ]
+        outcomes = run_standalone_audits(self._db)
         results: list[InvariantResult] = []
         for outcome in outcomes:
             if outcome.error is not None:
