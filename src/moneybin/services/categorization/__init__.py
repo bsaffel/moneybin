@@ -82,6 +82,7 @@ from moneybin.services.categorization._shared import (
     CategorizationItem,
     CategorizationRuleInput,
     InternalMatchType,
+    RuleAuthor,
 )
 from moneybin.services.categorization._shared import (
     CategorizedBy as CategorizedBy,
@@ -442,6 +443,7 @@ class CategorizationService:
         self,
         items: Sequence[CategorizationRuleInput],
         *,
+        created_by: RuleAuthor,
         reapply: bool = False,
         actor: str = "system",
         allow_broad: bool = False,
@@ -461,12 +463,15 @@ class CategorizationService:
         ``actor`` is threaded to the audit rows
         (CLI/MCP pass their surface; default ``"system"``).
 
+        ``created_by`` is who authored the rules. It has no default, so a new
+        caller cannot inherit the wrong author.
+
         ``allow_broad`` overrides the unselective-``contains`` refusal (a
         pattern too short to discriminate) — see ``create_rules_core`` for
         why this differs from the auto-rule "broad" test.
         """
         result = self._applier.create_rules_core(
-            items, actor=actor, allow_broad=allow_broad
+            items, created_by=created_by, actor=actor, allow_broad=allow_broad
         )
         if reapply and result.created > 0:
             counts = self.categorize_pending()

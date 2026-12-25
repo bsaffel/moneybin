@@ -53,6 +53,9 @@ MatchType = CategorizationMatchType
 # the exemplar-merchant creation path in `_categorize_items_inner`.
 InternalMatchType = Literal["exact", "contains", "regex", "oneOf"]
 
+# Who authored a categorization rule: a person, or an AI proposing it.
+RuleAuthor = Literal["user", "ai"]
+
 _VALID_MATCH_TYPES: frozenset[MatchType] = CATEGORIZATION_MATCH_TYPES
 
 # OP_SCORES — adopted from Actual Budget's rules/rule-utils.ts. Higher score =

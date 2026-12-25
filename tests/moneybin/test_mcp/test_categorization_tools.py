@@ -821,7 +821,11 @@ class TestAllowBroadWiring:
         transactions_categorize_rules_create(rules=[self._RULE_DICT], allow_broad=True)
 
         mock_create_rules.assert_called_once_with(
-            [self._EXPECTED_ITEM], reapply=False, actor="mcp", allow_broad=True
+            [self._EXPECTED_ITEM],
+            reapply=False,
+            created_by="ai",
+            actor="mcp",
+            allow_broad=True,
         )
 
     @pytest.mark.unit
@@ -837,7 +841,11 @@ class TestAllowBroadWiring:
         transactions_categorize_rules_create(rules=[self._RULE_DICT])
 
         mock_create_rules.assert_called_once_with(
-            [self._EXPECTED_ITEM], reapply=False, actor="mcp", allow_broad=False
+            [self._EXPECTED_ITEM],
+            reapply=False,
+            created_by="ai",
+            actor="mcp",
+            allow_broad=False,
         )
 
     @pytest.mark.unit

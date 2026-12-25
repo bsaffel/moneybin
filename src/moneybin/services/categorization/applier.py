@@ -79,6 +79,7 @@ from moneybin.services.categorization._shared import (
     CategoryIdCache,
     InternalMatchType,
     MatcherKey,
+    RuleAuthor,
     canonical_matcher_key,
     is_unselective_contains,
     resolve_category_id,
@@ -816,6 +817,7 @@ class MatchApplier:
         self,
         items: Sequence[CategorizationRuleInput],
         *,
+        created_by: RuleAuthor,
         actor: str = "system",
         allow_broad: bool = False,
     ) -> RuleCreationResult:
@@ -832,7 +834,7 @@ class MatchApplier:
         from the dedup key. If found, returns the existing ``rule_id``
         and bumps the ``existing`` counter; otherwise INSERTs a fresh
         12-char UUID hex ``rule_id`` with ``is_active=true`` and
-        ``created_by='ai'``.
+        the caller's ``created_by``.
 
         Same matcher with a *different* category output is a **conflict**:
         the proposal is not activated, the refusal is recorded in
@@ -951,7 +953,7 @@ class MatchApplier:
                     category=item.category,
                     subcategory=item.subcategory,
                     priority=item.priority,
-                    created_by="ai",
+                    created_by=created_by,
                 )
                 if conflict is not None:
                     conflicts.append(conflict)
@@ -975,7 +977,7 @@ class MatchApplier:
                     subcategory=item.subcategory,
                     category_id=category_id,
                     priority=item.priority,
-                    created_by="ai",
+                    created_by=created_by,
                     actor=actor,
                 )
                 rule_id = event.target_id

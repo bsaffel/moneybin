@@ -96,7 +96,11 @@ def test_rules_create_allow_broad_forwards_true(
 
     assert result.exit_code == 0, result.output
     svc.create_rules.assert_called_once_with(
-        [_EXPECTED_ITEM], reapply=False, actor="cli", allow_broad=True
+        [_EXPECTED_ITEM],
+        reapply=False,
+        created_by="user",
+        actor="cli",
+        allow_broad=True,
     )
 
 
@@ -114,7 +118,11 @@ def test_rules_create_allow_broad_defaults_to_false(
 
     assert result.exit_code == 0, result.output
     svc.create_rules.assert_called_once_with(
-        [_EXPECTED_ITEM], reapply=False, actor="cli", allow_broad=False
+        [_EXPECTED_ITEM],
+        reapply=False,
+        created_by="user",
+        actor="cli",
+        allow_broad=False,
     )
 
 
