@@ -67,9 +67,14 @@ export, publish, approve or unlock anything.
 Send the current ETag in `If-Match` on every change to an existing session.
 Each POST requires its own `Idempotency-Key`. Repeating a validated request
 with the same key returns its original result without extending the idle
-deadline. Use a fresh key for a new attempt, including after a failed check.
-Each launch keeps up to 128 POST results in memory. At that limit, cancel
-and start again. Closing the launch discards the results and browser authority.
+deadline. Each launch keeps up to 128 POST results in memory. At that limit,
+cancel and start again. Closing the launch discards the results and browser
+authority.
+
+If `/checks` returns 503 (`unavailable`), the session revision stays unchanged.
+When `next_action` is `retry`, send a new POST to `/checks` with a fresh
+`Idempotency-Key` and the current ETag in `If-Match`. Repeating the original
+request with the same key only replays the 503.
 
 The sections below describe the full design. Live provisioning, publication,
 authorization, unlock and verification are deferred. Future live examples

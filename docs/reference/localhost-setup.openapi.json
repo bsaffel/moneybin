@@ -394,7 +394,7 @@
         }
       },
       "Error503": {
-        "description": "unavailable",
+        "description": "An `unavailable` response leaves the session revision unchanged. When `next_action` is `retry`, send a new POST to `/checks` with a fresh `Idempotency-Key` and the current ETag in `If-Match`. Repeating the original request with the same key only replays the 503.",
         "content": {
           "application/json": {
             "schema": {

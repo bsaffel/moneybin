@@ -106,6 +106,17 @@ def _operation(path: str, method: str) -> dict[str, Any]:
     return operation
 
 
+def _error_description(status: int) -> str:
+    if status == 503:
+        return (
+            "An `unavailable` response leaves the session revision unchanged. "
+            "When `next_action` is `retry`, send a new POST to `/checks` with a "
+            "fresh `Idempotency-Key` and the current ETag in `If-Match`. "
+            "Repeating the original request with the same key only replays the 503."
+        )
+    return ", ".join(code for code, (value, _) in ERRORS.items() if value == status)
+
+
 def openapi() -> dict[str, Any]:
     """Export the local contract without starting or registering a listener."""
     _, definitions = models_json_schema(
@@ -162,9 +173,7 @@ def openapi() -> dict[str, Any]:
             "schemas": schemas,
             "responses": {
                 f"Error{status}": {
-                    "description": ", ".join(
-                        code for code, (value, _) in ERRORS.items() if value == status
-                    ),
+                    "description": _error_description(status),
                     **_content("SetupError"),
                 }
                 for status in _ERROR_STATUSES
