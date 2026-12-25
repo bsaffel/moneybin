@@ -306,11 +306,25 @@ class RemoteAuthority:
                     self._grants.pop(request.grant.id, None)
                     self._revoked.discard(request.grant.id)
 
-    async def approve(self, approval: GrantApproval) -> RemoteGrant:
+    async def approve(
+        self, approval: GrantApproval, *, require_unapproved: bool = False
+    ) -> RemoteGrant:
         """Replace delegation only through a new explicit local approval."""
         async with self._administration:
+            if require_unapproved:
+                try:
+                    existing = await self._state.get_grant_record(approval.connection)
+                except (Exception, asyncio.CancelledError):
+                    await self._deny_after_storage_failure()
+                    raise
+                if existing is not None:
+                    raise RemoteAccessDeniedError(
+                        "Connection review is no longer current."
+                    )
             with self._mutex:
                 self._clock()
+                if approval.connection in self._denied_connections:
+                    raise RemoteAccessDeniedError("Connection has been withdrawn.")
                 if self._capacity_failed or self._storage_failed:
                     raise RemoteAccessDeniedError("Remote authority is unavailable.")
                 requests = tuple(

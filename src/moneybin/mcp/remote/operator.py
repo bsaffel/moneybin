@@ -57,6 +57,7 @@ class LocalOperator:
         database_path: Path,
         session_healthy: Callable[[], bool],
         verified_connection: Callable[[VerifiedConnection], Awaitable[bool]],
+        generation: str | None = None,
         connection_catalog: ConnectionCatalog | None = None,
         verify_key: Callable[[Path, SecretStore], None] | None = None,
         stop_requested: Callable[[], None] | None = None,
@@ -69,6 +70,7 @@ class LocalOperator:
         self._database_path = database_path
         self._session_healthy = session_healthy
         self._verified_connection = verified_connection
+        self._generation = generation
         self._connection_catalog = connection_catalog
         self._verify_key = verify_key or _verify_local_key
         self._commands = asyncio.Lock()
@@ -163,6 +165,11 @@ class LocalOperator:
                     ) from None
                 return self._status()
             else:
+                if (
+                    request.require_unapproved
+                    and request.expected_generation != self._generation
+                ):
+                    raise LocalControlError("Connection review is no longer current.")
                 approval = request.approval
                 connection = approval.connection
                 if (
@@ -174,7 +181,7 @@ class LocalOperator:
                     or not approval.operations <= supported_operations()
                     or not approval.classes
                     or not approval.classes
-                    <= frozenset(DataClass) - {DataClass.UNRESOLVED}
+                    <= frozenset(DataClass) - {DataClass.UNRESOLVED, DataClass.INTERNAL}
                     or not self._session_healthy()
                 ):
                     raise LocalControlError("Local approval terms are not authorized.")
@@ -183,7 +190,9 @@ class LocalOperator:
                     or not self._session_healthy()
                 ):
                     raise LocalControlError("Local approval terms are not authorized.")
-                grant = await self._authority.approve(approval)
+                grant = await self._authority.approve(
+                    approval, require_unapproved=request.require_unapproved
+                )
                 return {
                     "grant_id": grant.id,
                     "expires_at": grant.approval.expires_at.isoformat(),

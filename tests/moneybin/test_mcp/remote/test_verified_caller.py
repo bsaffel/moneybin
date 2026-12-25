@@ -42,7 +42,7 @@ async def test_remote_scope_never_inherits_local_exemption(
 
 
 @pytest.mark.parametrize(
-    "claim", ["claude-ai", None, "unknown", "cursor", ["claude-ai"]]
+    "claim", ["claude-ai", None, "unknown", "cursor", "chatgpt", "codex", ["claude-ai"]]
 )
 async def test_admission_uses_only_verified_callback_host_for_consent(
     authorized_request: tuple[RemoteAuthority, RemoteRequest],

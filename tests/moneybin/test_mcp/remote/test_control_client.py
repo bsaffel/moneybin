@@ -255,6 +255,51 @@ async def test_malformed_or_oversized_helper_output_is_bounded_and_reaped(
             assert children[0].returncode is not None
 
 
+@pytest.mark.parametrize(
+    ("generation", "require_unapproved"),
+    [(None, True), ("a" * 32, False), ("", True), ("a" * 31, True), ("G" * 32, True)],
+)
+async def test_review_approval_rejects_incomplete_or_invalid_guard_before_ipc(
+    deployment: ProfileDeployment, generation: str | None, require_unapproved: bool
+) -> None:
+    from pydantic import ValidationError
+
+    from tests.moneybin.test_mcp.remote.test_state import make_approval
+
+    with pytest.raises(ValidationError):
+        await client(deployment).approve(
+            make_approval(deployment),
+            expected_generation=generation,
+            require_unapproved=require_unapproved,
+        )
+
+
+async def test_review_approval_serializes_both_guards_for_the_deployment(
+    deployment: ProfileDeployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from moneybin.services.remote_access.control import ApproveRequest, ControlReply
+    from tests.moneybin.test_mcp.remote.test_state import make_approval
+
+    async def exchange(state_dir: Path, payload: bytes) -> ControlReply:
+        assert state_dir == deployment.state_dir
+        request = ApproveRequest.model_validate_json(payload)
+        assert request.deployment_digest == deployment.identity_digest
+        assert request.expected_generation == "a" * 32
+        assert request.require_unapproved is True
+        return ControlReply(
+            ok=True, result={"deployment_digest": deployment.identity_digest}
+        )
+
+    monkeypatch.setattr(
+        "moneybin.services.remote_access.control_client._exchange", exchange
+    )
+    await client(deployment).approve(
+        make_approval(deployment),
+        expected_generation="a" * 32,
+        require_unapproved=True,
+    )
+
+
 async def test_every_typed_method_uses_the_same_bound_channel(
     deployment: ProfileDeployment,
 ) -> None:

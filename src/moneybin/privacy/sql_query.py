@@ -31,6 +31,7 @@ from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.privacy.masked_views import is_stand_in, masked_views, table_classes
 from moneybin.privacy.sql_lineage import (
+    FAIL_CLOSED_CLASS,
     SchemaSnapshot,
     SqlParseError,
     SqlSchemaError,
@@ -511,6 +512,21 @@ def _pdf_text_allowed(
     except UserError:
         return False
     return True
+
+
+def query_read_classes(db: Database, sql: str) -> frozenset[DataClass]:
+    """Bound remote input permissions even when the projection is only a count."""
+    try:
+        tree = parse_cached(sql)
+        if is_data_query(tree):
+            snapshot = get_current_schema_snapshot(db)
+            read = input_columns(tree, expand_star(tree, snapshot), snapshot)
+            if read is not None:
+                return frozenset(column_class(key) or FAIL_CLOSED_CLASS for key in read)
+    except (SqlParseError, SqlSchemaError, AssertionError):
+        # As for query_read_tier, sqlglot may assert on unsupported scopes.
+        pass
+    return frozenset({FAIL_CLOSED_CLASS})
 
 
 def query_read_tier(db: Database, sql: str) -> Tier:

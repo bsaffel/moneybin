@@ -440,7 +440,15 @@ async def test_actual_dynamic_sql_retains_lineage_mask_before_remote_serializati
     from moneybin.database import get_database
     from moneybin.mcp.tools.sql import sql_query
 
-    authority, request = authorized_request
+    authority, original = authorized_request
+    approval = original.grant.approval.model_copy(
+        update={
+            "classes": frozenset({DataClass.ROUTING_NUMBER}),
+            "operations": frozenset({"sql_query.read"}),
+        }
+    )
+    await authority.approve(approval)
+    request = await authority.register_request(approval.connection, "sql_query.read")
     monkeypatch.setattr("moneybin.mcp.decorator.write_privacy_event", Mock())
     from collections.abc import Generator
     from contextlib import contextmanager
@@ -866,10 +874,12 @@ async def test_metadata_value_change_after_authorization_cannot_be_pinned(
 
 
 @pytest.mark.parametrize("at_send", [False, True])
-async def test_unresolved_class_blocks_the_whole_remote_result(
+@pytest.mark.parametrize("blocked", ["unresolved", "internal", "floored"])
+async def test_unreviewed_class_blocks_the_whole_remote_result(
     authorized_request: tuple[RemoteAuthority, RemoteRequest],
     monkeypatch: pytest.MonkeyPatch,
     at_send: bool,
+    blocked: str,
 ) -> None:
     from types import SimpleNamespace
 
@@ -887,10 +897,10 @@ async def test_unresolved_class_blocks_the_whole_remote_result(
         "fastmcp.server.dependencies.get_http_request",
         lambda: SimpleNamespace(scope={HOLDER_SCOPE_KEY: holder}),
     )
-    classes = frozenset({DataClass.RECORD_ID, DataClass.UNRESOLVED})
+    classes = frozenset({DataClass.RECORD_ID, DataClass(blocked)})
     envelope = build_envelope(
         data={"record_id": "record-1", "unknown": "SENTINEL"},
-        classes_returned=[item.value for item in classes],
+        classes_returned=[DataClass.RECORD_ID.value, blocked],
     )
     with remote_request_scope(authority, request, profile_id="alpha"):
         with pytest.raises(RemoteEgressDeniedError, match="not fully classified"):

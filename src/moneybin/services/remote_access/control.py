@@ -98,6 +98,14 @@ class ApproveRequest(_Request):
 
     command: Literal["approve"] = "approve"
     approval: GrantApproval
+    expected_generation: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    require_unapproved: bool = False
+
+    @model_validator(mode="after")
+    def _review_guards(self) -> Self:
+        if self.require_unapproved != (self.expected_generation is not None):
+            raise ValueError("Review approval requires both guards.")
+        return self
 
 
 ControlRequest = Annotated[

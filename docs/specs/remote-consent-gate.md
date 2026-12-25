@@ -152,6 +152,39 @@ An unknown, shared, loopback or mixed callback set needs independent client
 verification. Without that proof, Requirement 3 applies. App names and upstream
 identity claims cannot select a sharing grant.
 
+**Browser connection review (MB-32 and MB-397).** The trusted launcher retains
+one `moneybin.services.remote_access.review.ConnectionReview` for an expiring
+setup attempt. It must first correlate the OAuth result to that attempt, the
+selected profile, the expected assistant and the running generation. An
+unattributed callback or a newly appearing catalog row alone is insufficient.
+The local wizard owns browser authentication, CSRF protection and cancellation.
+No public MCP method or generic control proxy may create a review.
+
+- `review()` returns the recipient, profile, read operations, classes, purpose,
+  expiry, standing disclosure and opaque revision. Display these together in
+  the connection flow. The existing disclosure applies to the host across the
+  profile. Each connection has its own narrower limits.
+- `decide(attempt=…, revision=…, choice=…)` takes the attempt from the trusted
+  session. The browser supplies only the revision and `allow` or `decline`.
+  Both choices keep the device locked if it was locked. Allow enables report
+  reads covering amounts, balances and income and records any missing standing
+  disclosure. Decline permits Low report reads only, preserving any existing
+  app consent. Neither action grants writes or SQL access. A report filter must
+  also stay within the connection's approved input classes.
+- `close()` cancels a pending review. For a stale review, start a new review.
+  After submission the connection grant and the host ledger are separate
+  writes. A lost acknowledgement, cancellation during a write or a failed
+  readback can leave a partial decision. On `DecisionUnconfirmedError`, show
+  the owner the current connection and sharing state before recovery. Never
+  replay the decision, automatically grant access or silently withdraw a
+  shared consent. A new attempt requires a fresh connection if the old one
+  has already been approved or revoked.
+
+[OpenAI's callback documentation](https://developers.openai.com/plugins/build/auth)
+describes stable and connector-specific addresses. An allowlisted URL alone
+does not establish a distinct ChatGPT recipient. Until independently verified,
+these clients cannot use another app's sharing grant.
+
 **Sending the result.** MoneyBin rechecks the same grant before sending headers
 and again before the response body. If it was withdrawn, replaced or cannot be
 read, the protected body stays local.

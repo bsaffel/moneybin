@@ -21,10 +21,11 @@ from moneybin.database import Database, get_database
 from moneybin.errors import RecoveryAction, UserError
 from moneybin.mcp.remote.context import current_remote_context
 from moneybin.metrics.registry import MCP_SHARING_CONSENT_TOTAL
+from moneybin.privacy.authorization import DisclosureDeniedError
 from moneybin.privacy.disclosure import AIHost, remote_host_for_recipient_name
 from moneybin.privacy.sensitivity import Sensitivity, sensitivity_to_tier
-from moneybin.privacy.sql_query import query_read_tier
-from moneybin.privacy.taxonomy import Tier
+from moneybin.privacy.sql_query import query_read_classes, query_read_tier
+from moneybin.privacy.taxonomy import DataClass, Tier
 from moneybin.protocol.envelope import (
     ErrorDetail,
     ResponseEnvelope,
@@ -249,9 +250,38 @@ def require_consent_for_query(db: Database, sql: str) -> None:
     question about the amount.
     """
     gate = _active_gate.get()
-    if gate is None:
+    remote = current_remote_context()
+    if remote is not None:
+        classes = query_read_classes(db, sql)
+        # PDF row consent can turn a masked statement field into readable text.
+        if DataClass.PDF_STATEMENT_TEXT in classes:
+            classes = classes | {DataClass.DESCRIPTION}
+        try:
+            remote.authorize_disclosure(classes or frozenset({DataClass.AGGREGATE}))
+            # Output permission assumes Critical values are already masked.
+            # Even a masked column can affect which rows a filter counts.
+            approved = remote.request.grant.approval.classes
+            if (
+                gate is None
+                or classes.intersection({DataClass.INTERNAL, DataClass.UNRESOLVED})
+                or any(
+                    item.tier == Tier.CRITICAL and item not in approved
+                    for item in classes
+                )
+            ):
+                raise DisclosureDeniedError("Query inputs are not approved.")
+        except DisclosureDeniedError:
+            raise UserError(
+                "This connection does not have approval for all query inputs.",
+                code=error_codes.PRIVACY_SHARING_CONSENT_REQUIRED,
+                hint="Review the connection permissions locally.",
+            ) from None
+        tier = max((item.tier for item in classes), default=Tier.LOW)
+    elif gate is not None:
+        tier = query_read_tier(db, sql)
+    else:
         return
-    gate.read_tier = max(gate.read_tier, query_read_tier(db, sql))
+    gate.read_tier = max(gate.read_tier, tier)
     if gate.read_tier >= Tier.MEDIUM and not gate.granted(db):
         raise gate.refusal_error()
 

@@ -323,6 +323,7 @@ async def run_worker(
                 database_path=spec.database_path,
                 session_healthy=session_healthy,
                 verified_connection=proxy.is_known_connection,
+                generation=ownership.generation,
                 connection_catalog=proxy.connections,
                 verify_key=(
                     None

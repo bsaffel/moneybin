@@ -219,9 +219,21 @@ class RemoteOperatorClient:
         """Withdraw one grant or all grants."""
         return await self.request(RevokeRequest(grant_id=grant_id))
 
-    async def approve(self, approval: GrantApproval) -> dict[str, JsonValue]:
+    async def approve(
+        self,
+        approval: GrantApproval,
+        *,
+        expected_generation: str | None = None,
+        require_unapproved: bool = False,
+    ) -> dict[str, JsonValue]:
         """Submit explicit disclosure terms without creating a lease."""
-        return await self.request(ApproveRequest(approval=approval))
+        return await self.request(
+            ApproveRequest(
+                approval=approval,
+                expected_generation=expected_generation,
+                require_unapproved=require_unapproved,
+            )
+        )
 
     async def stop(self) -> dict[str, JsonValue]:
         """Request stop; exclusive ownership must separately prove quiescence."""

@@ -50,6 +50,7 @@ def service(
     *,
     healthy: Callable[[], bool] = lambda: True,
     known: bool = True,
+    generation: str | None = None,
     stop_requested: Callable[[], None] | None = None,
 ):
     module = importlib.import_module("moneybin.mcp.remote.operator")
@@ -65,9 +66,66 @@ def service(
         database_path=store.deployment.state_dir.parent / "synthetic.duckdb",
         session_healthy=healthy,
         verified_connection=verified,
+        generation=generation,
         verify_key=verify_key,
         stop_requested=stop_requested,
     )
+
+
+@pytest.mark.parametrize("generation", [None, "b" * 32])
+async def test_review_approval_requires_same_worker_generation(
+    store: RemoteStateStore, generation: str | None
+) -> None:
+    _, owner = service(store, generation=generation)
+    approval = make_approval(store.deployment).model_copy(
+        update={
+            "operations": frozenset({"reports.read"}),
+            "policy_version": DISCLOSURE_POLICY_VERSION,
+        }
+    )
+    request = ApproveRequest(
+        deployment_digest=store.deployment.identity_digest,
+        approval=approval,
+        expected_generation="a" * 32,
+        require_unapproved=True,
+    )
+    with pytest.raises(LocalControlError):
+        await owner.handle(request)
+    assert await store.get_grant_record(approval.connection) is None
+
+
+async def test_review_approval_cannot_replace_or_restore_a_grant(
+    store: RemoteStateStore,
+) -> None:
+    _, owner = service(store, generation="a" * 32)
+    approval = make_approval(store.deployment).model_copy(
+        update={
+            "operations": frozenset({"reports.read"}),
+            "policy_version": DISCLOSURE_POLICY_VERSION,
+        }
+    )
+    request = ApproveRequest(
+        deployment_digest=store.deployment.identity_digest,
+        approval=approval,
+        expected_generation="a" * 32,
+        require_unapproved=True,
+    )
+    outcomes = await asyncio.gather(
+        owner.handle(request), owner.handle(request), return_exceptions=True
+    )
+    assert sum(isinstance(result, dict) for result in outcomes) == 1
+    assert sum(isinstance(result, RemoteAccessDeniedError) for result in outcomes) == 1
+    grant = await store.get_grant(approval.connection)
+    assert grant is not None
+    await owner.handle(
+        RevokeRequest(
+            deployment_digest=store.deployment.identity_digest, grant_id=grant.id
+        )
+    )
+    with pytest.raises(RemoteAccessDeniedError):
+        await owner.handle(request)
+    revoked = await store.get_grant_record(approval.connection)
+    assert revoked is not None and revoked.revoked and revoked.id == grant.id
 
 
 async def test_safe_commands_never_verify_key_or_unlock(
@@ -233,7 +291,17 @@ async def test_interrupted_key_verification_never_creates_lease(
 
 
 @pytest.mark.parametrize(
-    "invalid", ["unknown", "policy", "operation", "empty", "class", "foreign"]
+    "invalid",
+    [
+        "unknown",
+        "policy",
+        "operation",
+        "empty",
+        "unresolved",
+        "internal",
+        "floored",
+        "foreign",
+    ],
 )
 async def test_approval_rejects_unverified_or_unbounded_terms(
     store: RemoteStateStore, invalid: str
@@ -255,9 +323,9 @@ async def test_approval_rejects_unverified_or_unbounded_terms(
         )
     elif invalid == "empty":
         approval = approval.model_copy(update={"operations": frozenset()})
-    elif invalid == "class":
+    elif invalid in {"unresolved", "internal", "floored"}:
         approval = approval.model_copy(
-            update={"classes": frozenset({DataClass.UNRESOLVED})}
+            update={"classes": frozenset({DataClass(invalid)})}
         )
     elif invalid == "foreign":
         approval = approval.model_copy(

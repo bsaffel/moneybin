@@ -97,7 +97,7 @@ def authorize_envelope(
         envelope.to_dict(), envelope.metadata_disclosures
     )
     classes = classes | metadata_classes
-    if DataClass.UNRESOLVED in classes:
+    if classes & {DataClass.UNRESOLVED, DataClass.INTERNAL}:
         raise RemoteEgressDeniedError("Remote output is not fully classified.")
     context.authorize_disclosure(classes)
     holder = _http_holder()
@@ -448,7 +448,7 @@ def mark_authorized_output(
             cast(dict[str, Any], document), holder.metadata_facts
         )
         classes = classes | metadata_classes
-        if DataClass.UNRESOLVED in classes:
+        if classes & {DataClass.UNRESOLVED, DataClass.INTERNAL}:
             raise RemoteEgressDeniedError("Remote output is not fully classified.")
         context = current_remote_context()
         if context is None or holder.request is not context.request:

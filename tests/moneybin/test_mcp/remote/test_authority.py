@@ -900,3 +900,48 @@ async def test_failed_approval_is_not_audited_as_approved(
         event["action"] != "remote.approved"
         for event in read_privacy_events({}, max_rows=10)
     )
+
+
+async def test_first_approval_cannot_replace_concurrent_or_revoked_grant(
+    tmp_path: Path,
+) -> None:
+    from tests.moneybin.test_mcp.remote.test_state import (
+        MemorySecrets,
+        make_approval,
+        make_deployment,
+    )
+
+    deployment = make_deployment(tmp_path)
+    store = await RemoteStateStore.initialize(
+        deployment, MemorySecrets(), max_size_bytes=67108864
+    )
+    try:
+        authority = RemoteAuthority(store, RemoteMCPConfig())
+        terms = make_approval(deployment)
+        results = await asyncio.gather(
+            authority.approve(terms, require_unapproved=True),
+            authority.approve(terms, require_unapproved=True),
+            return_exceptions=True,
+        )
+        assert sum(isinstance(r, RemoteAccessDeniedError) for r in results) == 1
+        [winner] = [r for r in results if isinstance(r, RemoteGrant)]
+        assert await store.get_grant_record(terms.connection) == winner
+        await authority.revoke(winner.id)
+        with pytest.raises(RemoteAccessDeniedError):
+            await authority.approve(terms, require_unapproved=True)
+        assert await store.get_grant(terms.connection) is None
+    finally:
+        await store.close()
+
+
+async def test_pending_review_loses_to_disconnect_before_first_grant(
+    authority: RemoteAuthority, state: RemoteStateStore, grant: RemoteGrant
+) -> None:
+    with (
+        patch.object(state, "get_grant_record", AsyncMock(return_value=None)),
+        patch.object(state, "put_grant", AsyncMock(return_value=grant)) as put,
+    ):
+        await authority.revoke_connection(grant.approval.connection)
+        with pytest.raises(RemoteAccessDeniedError):
+            await authority.approve(grant.approval, require_unapproved=True)
+        put.assert_not_awaited()

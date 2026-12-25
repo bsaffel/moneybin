@@ -43,6 +43,8 @@ FIXTURE_RECORD_ID = "11111111-1111-4111-8111-111111111111"
 
 CALLBACK = "https://client.example.test/callback"
 CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
+OPENAI_SHARED = "https://chatgpt.com/connector_platform_oauth_redirect"
+OPENAI_SPECIFIC = "https://chatgpt.com/connector/oauth/synthetic-connector"
 
 
 @pytest.fixture
@@ -107,7 +109,12 @@ async def harness(tmp_path: Path) -> AsyncGenerator[tuple[Any, ...]]:
         secret_store,
         state,
         authority,
-        approved_redirect_uris=(CALLBACK, CLAUDE_CALLBACK),
+        approved_redirect_uris=(
+            CALLBACK,
+            CLAUDE_CALLBACK,
+            OPENAI_SHARED,
+            OPENAI_SPECIFIC,
+        ),
         metadata_client=http,
     )
     client = OAuthClientInformationFull(
@@ -279,6 +286,10 @@ async def test_app_binding_requires_exact_deployment_config_and_authority(
     [
         ((CLAUDE_CALLBACK,), CLAUDE_CALLBACK, False, "claude-ai"),
         ((CALLBACK,), CALLBACK, False, None),
+        # Registration permits sign-in but the URL alone does not distinguish
+        # ChatGPT from other OpenAI clients or attest a specific connector.
+        ((OPENAI_SHARED,), OPENAI_SHARED, False, None),
+        ((OPENAI_SPECIFIC,), OPENAI_SPECIFIC, False, None),
         ((CLAUDE_CALLBACK, CALLBACK), CLAUDE_CALLBACK, False, None),
         ((CLAUDE_CALLBACK,), CALLBACK, False, None),
         ((CLAUDE_CALLBACK,), CLAUDE_CALLBACK, True, None),
