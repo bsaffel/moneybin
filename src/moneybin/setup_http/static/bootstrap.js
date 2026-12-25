@@ -3,7 +3,11 @@
   history.replaceState(null, "", "/");
   const status = document.getElementById("status");
   const cancel = document.getElementById("cancel");
-  const options = { mode: "same-origin", redirect: "error", cache: "no-store" };
+  const options = {
+    mode: "same-origin", redirect: "error", cache: "no-store",
+    // The page's no-referrer policy also nulls Origin. Omit Referer separately.
+    referrer: "", referrerPolicy: "same-origin",
+  };
 
   function restart() {
     status.textContent = "Setup is unavailable. Start setup again from the terminal.";

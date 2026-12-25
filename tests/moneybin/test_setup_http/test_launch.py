@@ -231,6 +231,7 @@ async def test_fragment_scrubbed_before_fetch_or_display(browser: Browser) -> No
         const assert = require('node:assert/strict');
         const vm = require('node:vm');
         const events = [];
+        const requests = [];
         let cancel;
         const element = {
           addEventListener(type, fn) { if (type === 'click') cancel = fn; },
@@ -242,12 +243,7 @@ async def test_fragment_scrubbed_before_fetch_or_display(browser: Browser) -> No
           document: {getElementById() {return element;}},
           async fetch(path, options) {
             events.push(options.method);
-            assert.equal(path, '/bootstrap');
-            assert.equal(options.redirect, 'error');
-            assert.equal(options.mode, 'same-origin');
-            const headers = new Headers(options.headers);
-            if (options.method === 'POST') assert.equal(headers.get('X-MoneyBin-Launch'), 'synthetic');
-            else assert.equal(headers.get('X-MoneyBin-Proof'), 'private');
+            requests.push(new Request(new URL(path, 'http://127.0.0.1:40201'), options));
             return {ok: true, json: async () => ({proof: 'private'})};
           },
         };
@@ -256,7 +252,16 @@ async def test_fragment_scrubbed_before_fetch_or_display(browser: Browser) -> No
           assert.deepEqual(events.slice(0, 2), ['scrub', 'POST']);
           assert.equal(page.proof, undefined);
           await cancel();
-          assert.ok(events.includes('DELETE'));
+          assert.deepEqual(requests.map(r => r.method), ['POST', 'DELETE']);
+          for (const request of requests) {
+            assert.equal(request.url, 'http://127.0.0.1:40201/bootstrap');
+            assert.equal(request.redirect, 'error');
+            assert.equal(request.mode, 'same-origin');
+            assert.equal(request.referrer, '');
+            assert.equal(request.referrerPolicy, 'same-origin');
+          }
+          assert.equal(requests[0].headers.get('X-MoneyBin-Launch'), 'synthetic');
+          assert.equal(requests[1].headers.get('X-MoneyBin-Proof'), 'private');
         })();
         """,
         ],
