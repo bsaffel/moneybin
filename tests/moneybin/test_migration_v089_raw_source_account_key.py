@@ -1,4 +1,4 @@
-"""V088 renames the source's account key in every imported raw table."""
+"""V089 renames the source's account key in every imported raw table."""
 
 from __future__ import annotations
 
@@ -20,8 +20,8 @@ from tests.moneybin.test_alpha_baseline import (
     _open,  # pyright: ignore[reportPrivateUsage]  # shared ladder helper
 )
 
-_V088: Any = importlib.import_module(
-    "moneybin.sql.migrations.V088__rename_raw_source_account_key"
+_V089: Any = importlib.import_module(
+    "moneybin.sql.migrations.V089__rename_raw_source_account_key"
 )
 _TABLES = (
     "ofx_accounts",
@@ -82,7 +82,7 @@ def _seed_row(db: Database, table: str, key: str) -> None:
 
 
 def _old_profile(path: Path, store: MagicMock) -> None:
-    """A profile as an earlier version left it: old names, no V088 stamp."""
+    """A profile as an earlier version left it: old names, no V089 stamp."""
     _open(path, store, upgrade=True).close()  # records the installed version
     db = _open(path, store)
     _as_ladder(db)
@@ -131,8 +131,8 @@ def test_read_only_open_upgrades_first(
 
 def test_fresh_profile_and_second_run_change_nothing(db: Database) -> None:
     before = db.execute("SELECT * FROM duckdb_columns() ORDER BY ALL").fetchall()
-    run_migration(db, _V088.migrate)
-    run_migration(db, _V088.migrate)
+    run_migration(db, _V089.migrate)
+    run_migration(db, _V089.migrate)
     assert (
         db.execute("SELECT * FROM duckdb_columns() ORDER BY ALL").fetchall() == before
     )
@@ -163,7 +163,7 @@ def test_reimport_after_upgrade_adds_no_transactions(
     assert len(before) == 3
 
     _restore_old_names(db)
-    run_migration(db, _V088.migrate)
+    run_migration(db, _V089.migrate)
     ((account_id,),) = db.execute("SELECT account_id FROM app.account_links").fetchall()
     ImportService(db).import_file(
         path, account=account_id, confirm=True, refresh=False, force=True
