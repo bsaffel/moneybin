@@ -4,19 +4,21 @@ Builds a SQLMesh-applied DB via ImportService and simulates a drifted live
 view, then asserts ``rebuild_outdated_models`` walks the full self-heal flow:
 detect drift → refresh → prerequisite-aware apply → re-verify. End-to-end
 "heal restores drift" relies on a real SQLMesh model-fingerprint change
-(the production trigger) which can't be reproduced from tmp_path without
-copying the model tree; that case lives in manual verification. This test
-guarantees the boot helper runs the heal pipeline under a live SQLMesh
+(the production trigger) which needs a copy of the model tree;
+``test_open_after_v089_rebuilds_views_built_on_the_old_column`` makes one. The
+first test guarantees the boot helper runs the heal pipeline under a live SQLMesh
 context and surfaces a clear error when the heal cannot resolve the
 divergence.
 """
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
+import duckdb
 import pytest
 
 from moneybin.database import Database, SchemaDriftError
@@ -156,3 +158,86 @@ def test_open_rebuilds_a_profile_whose_models_changed_without_a_new_column(
         assert versions[TRANSFORMS_COMPONENT] == project_fingerprint()
     db_module.register_model_rebuild_hook(None)
     assert applies == 1
+
+
+@pytest.mark.integration
+def test_open_after_v089_rebuilds_views_built_on_the_old_column(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V089 leaves views that read the old raw column broken; the open repairs them."""
+    import moneybin.database as db_module
+    from moneybin.migrations import TRANSFORMS_COMPONENT
+    from moneybin.orchestration.model_rebuild import rebuild_outdated_models
+    from moneybin.services.transform_service import TransformService
+
+    secret_store = MagicMock()
+    secret_store.get_key.return_value = "integration-test-key-0123456789abcdef"
+    db_path = tmp_path / "before_v089.duckdb"
+    mock_settings = MagicMock()
+    mock_settings.database.path = db_path
+    mock_settings.database.no_auto_upgrade = False
+    monkeypatch.setattr(db_module, "get_settings", lambda: mock_settings)
+    monkeypatch.setattr(db_module, "SecretStore", lambda: secret_store)
+
+    # The balances view as it was before V089, built over the old column name.
+    old_project = tmp_path / "sqlmesh"
+    shutil.copytree(db_module.SQLMESH_ROOT, old_project)
+    model = old_project / "models/prep/stg_plaid__balances.sql"
+    new_sql = model.read_text()
+    old_sql = new_sql.replace(
+        "  b.source_account_key,\n", "  b.account_id AS source_account_key,\n"
+    ).replace(
+        "b.source_origin, b.source_account_key)", "b.source_origin, b.account_id)"
+    )
+    assert old_sql.count("b.account_id") == 2
+    model.write_text(old_sql)
+
+    with Database(db_path, secret_store=secret_store, read_only=False) as db:
+        db.execute(
+            "ALTER TABLE raw.plaid_balances "
+            "RENAME COLUMN source_account_key TO account_id"
+        )
+        db.execute(
+            """
+            INSERT INTO raw.plaid_balances (
+                account_id, balance_date, current_balance, source_file,
+                source_type, source_origin
+            ) VALUES ('tok_9fK2', DATE '2026-01-31', 10, 'sync_1',
+                      'plaid', 'item_1')
+            """
+        )
+        db.execute(
+            """
+            INSERT INTO app.account_links (
+                link_id, account_id, ref_kind, ref_value, source_type,
+                source_origin, status, decided_by, decided_at
+            ) VALUES ('link00000001', 'acct00000001', 'source_native', 'tok_9fK2',
+                      'plaid', 'item_1', 'accepted', 'auto', CURRENT_TIMESTAMP)
+            """
+        )
+        with monkeypatch.context() as old_code:
+            old_code.setattr(db_module, "SQLMESH_ROOT", old_project)
+            assert TransformService(db).apply().applied
+        assert db.execute(
+            "DELETE FROM app.schema_migrations WHERE version = 89 RETURNING version"
+        ).fetchall() == [(89,)]
+        db.execute(
+            "UPDATE app.versions SET version = 'older' WHERE component = ?",
+            [TRANSFORMS_COMPONENT],
+        )
+
+    staged = "SELECT account_id, source_account_key FROM prep.stg_plaid__balances"
+    core_balances = "SELECT account_id FROM core.fct_balances"
+    with db_module.get_database(read_only=True) as db:
+        for query in (staged, core_balances):
+            with pytest.raises(duckdb.BinderException):
+                db.execute(query)
+
+    db_module.register_model_rebuild_hook(rebuild_outdated_models)
+    try:
+        with db_module.get_database(read_only=True) as db:
+            rows = db.execute(staged).fetchall()
+            db.execute(core_balances)
+    finally:
+        db_module.register_model_rebuild_hook(None)
+    assert rows == [("acct00000001", "tok_9fK2")]
