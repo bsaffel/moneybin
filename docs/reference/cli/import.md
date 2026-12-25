@@ -79,7 +79,7 @@ Usage: `moneybin import files [OPTIONS] {file_paths}...`
 | `--no-row-limit` | flag |  | Override row count limit |
 | `--no-size-limit` | flag |  | Override file size limit |
 | `--save-format / --no-save-format` | flag | `true` | Auto-save detected format for future imports (default: save) |
-| `--yes, -y` | flag |  | Auto-accept the top fuzzy account match without prompting |
+| `--yes, -y` | flag |  | Do not ask questions; anything that needs an answer stops the import |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--omit-field` | text, repeatable |  | Omit an optional destination field, repeatable. Tabular files only. |

@@ -58,7 +58,7 @@ def test_transform_failure_does_not_put_polars_text_on_the_wire(
     csv = tmp_path / "txns.csv"
     csv.write_text("Date,Description,Amount\n2024-01-15,Coffee,-4.50\n")
 
-    # auto_accept clears the unknown-layout confirmation gate, which is
+    # confirm=True clears the unknown-layout confirmation gate, which is
     # upstream of the transform stage under test and has its own coverage.
     with pytest.raises(ValueError) as raised:
         import_answering_gate(
@@ -67,7 +67,6 @@ def test_transform_failure_does_not_put_polars_text_on_the_wire(
             refresh=False,
             new_account="Checking",
             confirm=True,
-            auto_accept=True,
         )
 
     message, _code, _hint, _details = per_file_failure(raised.value)
@@ -156,9 +155,7 @@ def test_a_minted_accounts_name_drops_every_account_number_shape(
         f"Date,Description,Amount,Account\n2024-01-15,Coffee,-4.50,{label}\n"
     )
 
-    result = import_answering_gate(
-        ImportService(db), csv, refresh=False, confirm=True, auto_accept=True
-    )
+    result = import_answering_gate(ImportService(db), csv, refresh=False, confirm=True)
 
     created = result.accounts_created
     assert len(created) == 1, created
@@ -185,7 +182,6 @@ def test_unknown_account_metadata_key_does_not_list_the_real_keys(
             refresh=False,
             new_account=f"Checking {ACCTID}",
             confirm=True,
-            auto_accept=True,
             account_metadata={"mistyped-key": {"account_name": "Joint"}},
         )
 

@@ -7,11 +7,17 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from typer.core import TyperGroup
+from typer.main import get_command
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.import_cmd import app
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
-from moneybin.services.import_service import ImportRefreshError, ImportResult
+from moneybin.services.import_service import (
+    BatchImportResult,
+    ImportRefreshError,
+    ImportResult,
+)
 
 runner = CliRunner()
 
@@ -37,66 +43,36 @@ def csv_path(tmp_path: Path) -> Path:
     return p
 
 
-def test_import_file_passes_yes_flag_through(csv_path: Path) -> None:
-    """--yes is parsed and forwarded as auto_accept=True to the import service."""
-    captured: dict[str, Any] = {}
+def test_yes_help_says_it_stops_questions_and_accepts_nothing() -> None:
+    command = get_command(app)
+    assert isinstance(command, TyperGroup)
+    [yes] = [
+        param for param in command.commands["files"].params if "--yes" in param.opts
+    ]
 
-    def fake_run_import(**kwargs: Any) -> ImportResult:
-        captured.update(kwargs)
-        return ImportResult(file_path=str(kwargs["file_path"]), file_type="tabular")
+    assert getattr(yes, "help", None) == (
+        "Do not ask questions; anything that needs an answer stops the import"
+    )
 
+
+def test_yes_applies_to_several_files_without_a_warning(csv_path: Path) -> None:
+    other = csv_path.with_name("y.csv")
+    other.write_bytes(csv_path.read_bytes())
+    batch = BatchImportResult(
+        per_file=[], transforms_applied=False, transforms_duration_seconds=None
+    )
     with (
+        patch("moneybin.cli.utils.handle_cli_errors", _fake_db_ctx),
+        patch("moneybin.database.get_database", _fake_db_ctx),
         patch(
-            "moneybin.cli.utils.handle_cli_errors",
-            _fake_db_ctx,
+            "moneybin.services.import_service.ImportService.import_files",
+            return_value=batch,
         ),
-        patch(
-            "moneybin.database.get_database",
-            _fake_db_ctx,
-        ),
-        patch(
-            "moneybin.services.import_service.ImportService.import_file",
-            side_effect=fake_run_import,
-        ),
+        patch("moneybin.cli.commands.import_cmd.logger") as log,
     ):
-        result = runner.invoke(
-            app,
-            ["files", str(csv_path), "--new-account", "Test", "--yes"],
-        )
+        runner.invoke(app, ["files", str(csv_path), str(other), "--yes"])
 
-    assert result.exit_code == 0, result.output
-    assert captured.get("auto_accept") is True
-
-
-def test_import_file_default_auto_accept_false(csv_path: Path) -> None:
-    """Without --yes, auto_accept defaults to False."""
-    captured: dict[str, Any] = {}
-
-    def fake_run_import(**kwargs: Any) -> ImportResult:
-        captured.update(kwargs)
-        return ImportResult(file_path=str(kwargs["file_path"]), file_type="tabular")
-
-    with (
-        patch(
-            "moneybin.cli.utils.handle_cli_errors",
-            _fake_db_ctx,
-        ),
-        patch(
-            "moneybin.database.get_database",
-            _fake_db_ctx,
-        ),
-        patch(
-            "moneybin.services.import_service.ImportService.import_file",
-            side_effect=fake_run_import,
-        ),
-    ):
-        result = runner.invoke(
-            app,
-            ["files", str(csv_path), "--new-account", "Test"],
-        )
-
-    assert result.exit_code == 0, result.output
-    assert captured.get("auto_accept") is False
+    assert "Per-file flags" not in str(log.warning.call_args_list)
 
 
 def test_import_file_surfaces_sign_correction_warning(csv_path: Path) -> None:

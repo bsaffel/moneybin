@@ -641,7 +641,6 @@ def test_reimport_writes_single_accepted_source_native_link(
             refresh=False,
             force=True,
             confirm=True,
-            auto_accept=True,
         )
         assert result.import_id is not None
 
@@ -676,7 +675,6 @@ def test_single_account_csv_captures_last4_from_label(
         new_account="WF Checking (...1212)",
         refresh=False,
         confirm=True,
-        auto_accept=True,
     )
     masked = db.execute(
         """
@@ -700,9 +698,7 @@ def test_bare_tabular_source_account_states_no_label(
 
     propose_spy = mocker.spy(AccountResolver, "propose")
     svc = ImportService(db)
-    import_answering_gate(
-        svc, _STANDARD_CSV, refresh=False, confirm=True, auto_accept=True
-    )
+    import_answering_gate(svc, _STANDARD_CSV, refresh=False, confirm=True)
 
     [call] = propose_spy.call_args_list
     src = call.args[1]
@@ -730,7 +726,6 @@ def test_pinned_csv_import_keeps_the_files_own_key_on_the_raw_row(
         new_account="Primary Checking",
         refresh=False,
         confirm=True,
-        auto_accept=True,
     )
     minted = db.execute(
         """
@@ -750,7 +745,6 @@ def test_pinned_csv_import_keeps_the_files_own_key_on_the_raw_row(
         account=canonical_id,
         refresh=False,
         confirm=True,
-        auto_accept=True,
     )
 
     rows = db.execute(
@@ -3499,7 +3493,6 @@ def test_pinned_reimport_without_a_name_keeps_the_same_native_key(
         account="acct_pinned01",
         refresh=False,
         confirm=True,
-        auto_accept=True,
     )
     keys_first = db.execute(
         "SELECT DISTINCT account_id FROM raw.tabular_transactions "  # test input, not executing user SQL
@@ -3517,7 +3510,6 @@ def test_pinned_reimport_without_a_name_keeps_the_same_native_key(
         account="acct_pinned01",
         refresh=False,
         confirm=True,
-        auto_accept=True,
         force=True,
     )
 
@@ -3753,7 +3745,6 @@ def test_two_accounts_named_for_one_file_get_their_own_keys(
             new_account=label,
             refresh=False,
             confirm=True,
-            auto_accept=True,
             force=True,
         )
 
@@ -3787,7 +3778,6 @@ def test_a_label_with_no_ascii_alphanumerics_still_produces_its_own_key(
             new_account=label,
             refresh=False,
             confirm=True,
-            auto_accept=True,
             force=True,
         )
 
@@ -3833,7 +3823,6 @@ def test_a_third_pinned_reimport_of_a_growing_export_still_reuses_the_key(
             account="acct_pinned01",
             refresh=False,
             confirm=True,
-            auto_accept=True,
             force=count > 1,
         )
         keys_by_round.append(sorted(_pinned_keys_for(db, export)))

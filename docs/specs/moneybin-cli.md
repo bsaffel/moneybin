@@ -127,7 +127,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |     [--confirm/--no-confirm] [--confirm-sign]   Accept a mapping and separately approve an inferred tabular sign inversion
 |   |     [--sheet NAME]             Excel sheet selection
 |   |     [--refresh/--no-refresh]   Run post-load pipeline (default on)
-|   |     [--yes]                    Non-interactive mode
+|   |     [--yes]                    Do not ask; accepts no mapping or account match
 |   |     [--output text|json]       JSON emits the full ResponseEnvelope (incl. confirmation_required)
 |   |   On TTY with an unknown layout: interactive confirmation prompt.
 |   |   Non-TTY / --output json: returns confirmation_required envelope + exit 1.

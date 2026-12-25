@@ -58,7 +58,7 @@ The order below is what `ImportService._import_tabular_file` executes (`src/mone
    - `low` — any required field is missing. Raises `ValueError`; the import does not proceed.
 6. **Profile persistence.** When a detected mapping is accepted, it's saved as a user format in `app.tabular_formats` keyed by header signature, so subsequent files of the same shape skip to step 3 (first-match success).
 
-**`--yes` semantics — read before scripting.** `--yes` auto-accepts the top fuzzy match when an account label in the file is close to an existing account name. It does **NOT** auto-accept low-confidence first-time column mappings; a low-confidence mapping raises `ValueError` regardless. For unattended automation against an unknown export shape: run one interactive import first to save the format profile, then re-run with `--yes` against subsequent files.
+**`--yes` semantics — read before scripting.** `--yes` means "do not ask". It accepts nothing on your behalf: a first-time column mapping, or an account in the file that resembles one you already have, still stops the import and waits for you. For unattended automation against an unknown export shape: run one interactive import first to save the format profile and settle the account, then re-run with `--yes` against subsequent files.
 
 **Programmatic profile authoring is not exposed today.** New built-in profiles require a YAML file in `src/moneybin/data/tabular_formats/`; user formats are populated only via interactive smart-import acceptance and the `moneybin import formats list / show / delete` surface. There is no public API to register a format from outside the repo.
 
