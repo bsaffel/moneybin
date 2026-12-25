@@ -49,6 +49,10 @@ def quote_ident(name: str) -> str:
     return exp.to_identifier(name, quoted=True).sql("duckdb")
 
 
+#: A row's primary key: one value, or a tuple in ``pk_columns`` order.
+type RowKey = str | tuple[object, ...]
+
+
 class BaseRepo:
     """Base class for repositories that own protected ``app.*`` mutation SQL.
 
@@ -57,12 +61,14 @@ class BaseRepo:
 
     1. open (or join) a transaction via :meth:`_transaction`,
     2. read the full pre-mutation row,
-    3. perform the ``INSERT`` / ``UPDATE`` / ``DELETE``,
-    4. read the full post-mutation row (for ``INSERT`` / ``UPDATE``),
-    5. emit a paired audit row via :meth:`_emit_audit`,
+    3. write through :meth:`_audited_write` or :meth:`_audited_delete`, which
+       pair the statement with its audit row,
 
     returning the :class:`AuditEvent` so callers can thread its ``audit_id`` as
     ``parent_audit_id`` on subsequent mutations in the same user action.
+
+    Methods that change several rows per statement, or whose audit image is not
+    one row of ``table_ref``, write by hand and call :meth:`_emit_audit`.
     """
 
     #: Stable repository label for the ``app_mutation_audit_emitted_total`` metric.
@@ -76,6 +82,14 @@ class BaseRepo:
     #: ``transaction_tags`` = ``(transaction_id, tag)``) work uniformly. The undo
     #: engine builds its WHERE clause from these.
     pk_columns: ClassVar[tuple[str, ...]]
+
+    #: Every column of ``table_ref``, in the order an audit image lists them.
+    #: Read by :meth:`_read_row`, so by every repo that uses
+    #: :meth:`_audited_write` or :meth:`_audited_delete`.
+    columns: ClassVar[tuple[str, ...]]
+
+    #: Members of ``columns`` stored as JSON text, decoded for the audit image.
+    json_columns: ClassVar[frozenset[str]] = frozenset()
 
     #: Abstract repository bases opt out of concrete-table metadata validation.
     abstract: ClassVar[bool] = False
@@ -183,6 +197,105 @@ class BaseRepo:
             dependency_publication(self._db),
         ):
             yield
+
+    def _audited_write(
+        self,
+        sql: str,
+        params: list[Any],
+        *,
+        key: RowKey,
+        before: dict[str, Any] | None,
+        action: str,
+        actor: str,
+        parent_audit_id: str | None = None,
+        context: dict[str, Any] | None = None,
+    ) -> AuditEvent:
+        """Run one single-row ``INSERT``/``UPDATE`` and record its audit row.
+
+        Call inside :meth:`_transaction`. ``before`` has no default so that each
+        caller says what was there: :meth:`_require_row` for a row that must
+        exist, :meth:`_read_row` for an upsert, ``None`` for a new row. ``key``
+        locates the row *after* the write.
+        """
+        self._db.execute(sql, params)
+        after = self._require_row(key)
+        return self._emit_audit(
+            action=action,
+            target=(*self._audit_target, self._row_target_id(after)),
+            before=self._serialize_for_audit(before),
+            after=self._serialize_for_audit(after),
+            actor=actor,
+            parent_audit_id=parent_audit_id,
+            context=context,
+        )
+
+    def _audited_delete(
+        self,
+        before: dict[str, Any],
+        *,
+        action: str,
+        actor: str,
+        parent_audit_id: str | None = None,
+        context: dict[str, Any] | None = None,
+    ) -> AuditEvent:
+        """Delete the row ``before`` describes and record its audit row.
+
+        Call inside :meth:`_transaction`, with the full row just read there.
+        """
+        where, params = self._pk_where(before)
+        self._db.execute(
+            f"DELETE FROM {self.table_ref.full_name} WHERE {where}",  # noqa: S608  # TableRef + sqlglot-quoted pk; values parameterized
+            params,
+        )
+        return self._emit_audit(
+            action=action,
+            target=(*self._audit_target, self._row_target_id(before)),
+            before=self._serialize_for_audit(before),
+            after=None,
+            actor=actor,
+            parent_audit_id=parent_audit_id,
+            context=context,
+        )
+
+    def _decode_row(self, row: tuple[Any, ...]) -> dict[str, Any]:
+        """Map a fetched ``columns`` row to values, decoding ``json_columns``."""
+        out: dict[str, Any] = {}
+        for column, value in zip(self.columns, row, strict=True):
+            out[column] = (
+                json.loads(value)
+                if column in self.json_columns and isinstance(value, str)
+                else value
+            )
+        return out
+
+    def _read_row(self, key: RowKey) -> dict[str, Any] | None:
+        """Read one full row by primary key, or ``None``."""
+        cols = ", ".join(quote_ident(c) for c in self.columns)
+        where, params = self._pk_where(self._key_values(key))
+        row = self._db.execute(
+            f"SELECT {cols} FROM {self.table_ref.full_name} WHERE {where}",  # noqa: S608  # TableRef + sqlglot-quoted identifiers; values parameterized
+            params,
+        ).fetchone()
+        return None if row is None else self._decode_row(row)
+
+    def _require_row(self, key: RowKey) -> dict[str, Any]:
+        """Read one full row by primary key, or raise ``ValueError``.
+
+        So a mutation on a missing key raises instead of recording a change that
+        never happened.
+        """
+        row = self._read_row(key)
+        if row is None:
+            described = ", ".join(
+                f"{col}={value!r}" for col, value in self._key_values(key).items()
+            )
+            raise ValueError(f"{described} not found")
+        return row
+
+    def _key_values(self, key: RowKey) -> dict[str, Any]:
+        """Pair a primary key with ``pk_columns``."""
+        values = key if isinstance(key, tuple) else (key,)
+        return dict(zip(self.pk_columns, values, strict=True))
 
     def _emit_audit(
         self,
@@ -604,8 +717,6 @@ class LinkDecisionsRepoBase(BaseRepo):
     """
 
     abstract: ClassVar[bool] = True
-    columns: ClassVar[tuple[str, ...]]
-    json_columns: ClassVar[frozenset[str]]
     action_prefix: ClassVar[str]
     pending_order_by: ClassVar[tuple[str, ...]]
     pending_gauge_hook: ClassVar[Callable[[Database], None] | None] = None
@@ -620,17 +731,6 @@ class LinkDecisionsRepoBase(BaseRepo):
         hook = type(self).pending_gauge_hook
         if hook is not None:
             hook(self._db)
-
-    def _decode_row(self, row: tuple[Any, ...]) -> dict[str, Any]:
-        """Map a fetched decision row to values, decoding declared JSON columns."""
-        out: dict[str, Any] = {}
-        for column, value in zip(self.columns, row, strict=True):
-            out[column] = (
-                json.loads(value)
-                if column in self.json_columns and isinstance(value, str)
-                else value
-            )
-        return out
 
     def _columns_sql(self) -> str:
         """Quoted projection for this queue's full-row reads."""
