@@ -31,7 +31,13 @@ from moneybin.seeds import refresh_views
 from moneybin.services.matching_service import MatchingService
 from moneybin.services.refresh_outcome import StageOutcome
 from moneybin.sqlmesh_registry import project_fingerprint
-from moneybin.tables import DIM_ACCOUNTS, IMPORT_LOG, MODEL_FRESHNESS
+from moneybin.tables import (
+    DIM_ACCOUNTS,
+    EXCHANGE_RATE_COVERAGE,
+    EXCHANGE_RATES,
+    IMPORT_LOG,
+    MODEL_FRESHNESS,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +77,15 @@ _RAW_LANDING_COLUMNS: dict[str, str] = {
     "manual_investment_transactions": "created_at",
     "manual_transactions": "created_at",
 }
+
+# A write to these owes a rebuild of their own readers and nothing else, and the
+# writer does that itself, so their landings are compared with those readers
+# alone. Every other landing also owes matching, so it is held against the
+# whole warehouse and only a full refresh clears it.
+_RATE_LANDING_TABLES: frozenset[str] = frozenset({
+    EXCHANGE_RATE_COVERAGE.name,
+    EXCHANGE_RATES.name,
+})
 
 # Revisions and receipts commit atomically; only receipts carry landing time.
 _RAW_RECEIPT_COVERAGE: dict[str, str] = {
@@ -133,9 +148,7 @@ def _build_raw_landing_scan(
 ) -> str:
     """Compose the MAX-over-landing-times query from the declarations above.
 
-    The full-set form is emitted once at import so the hot path runs a fixed
-    string; ``_max_raw_landed_at`` rebuilds a narrowed one only when a table
-    is missing. Each arm projects the table's landing column and its import
+    Each arm projects the table's landing column and its import
     batch (NULL where the table has none) so one status filter covers every
     source.
     """
@@ -165,8 +178,6 @@ def _build_raw_landing_scan(
            OR import_id NOT IN (SELECT import_id FROM bad_imports)
     """  # identifiers come from the module constants above
 
-
-_RAW_LANDING_SCAN = _build_raw_landing_scan(_ALL_RAW_LANDING_COLUMNS)
 
 # SQLMesh calls a model *symbolic* when it never executes it, so it never
 # records an interval for one and `last_executed_at` stays NULL forever.
@@ -721,7 +732,8 @@ class TransformService:
         costs seconds. The apply side is the *oldest* model's execution time
         rather than the newest promotion of ``prod``, so a selective plan
         cannot clear the flag for models it never rebuilt — see
-        :meth:`_oldest_model_execution_at`.
+        :meth:`_oldest_model_execution_at`. Exchange rates are the exception:
+        see :data:`_RATE_LANDING_TABLES`.
 
         Landing and execution stamps are absolute UTC instants.
         ``last_apply_at`` and ``latest_import_at`` are display metadata;
@@ -732,15 +744,16 @@ class TransformService:
         # looks like between `db init` and its first refresh. Reporting that as
         # pending would make the flag permanently true on a healthy first run.
         missing_models = () if presence.never_built else presence.missing
-        landed_at = self._max_raw_landed_at()
-        applied_at = self._oldest_model_execution_at()
-
-        if landed_at is None:
-            raw_ahead = False
-        elif applied_at is None:
-            raw_ahead = True
-        else:
-            raw_ahead = landed_at > applied_at
+        registered = sqlmesh_registry.registered_model_names()
+        rate_readers = {
+            model
+            for table in _RATE_LANDING_TABLES
+            for model in sqlmesh_registry.relations_downstream_of(f"raw.{table}")
+            if model in registered
+        }
+        raw_ahead = self._landed_since_rebuild(
+            _ALL_RAW_LANDING_COLUMNS.keys() - _RATE_LANDING_TABLES, registered
+        ) or self._landed_since_rebuild(_RATE_LANDING_TABLES, rate_readers)
 
         from moneybin.investments.freshness import projection_pending
 
@@ -911,17 +924,30 @@ class TransformService:
             return None
         return row[0] if row and row[0] is not None else None
 
+    def _landed_since_rebuild(
+        self, tables: Collection[str], models: Collection[str]
+    ) -> bool:
+        """Whether one of *tables* gained a row after *models* were last rebuilt."""
+        landed_at = self._max_raw_landed_at(tables=tables)
+        if landed_at is None:
+            return False
+        rebuilt_at = self._oldest_model_execution_at(models)
+        return rebuilt_at is None or landed_at > rebuilt_at
+
     def _max_raw_landed_at(
-        self, *, for_models: Collection[str] | None = None
+        self,
+        *,
+        tables: Collection[str] = _ALL_RAW_LANDING_COLUMNS,
+        for_models: Collection[str] | None = None,
     ) -> datetime | None:
-        """Latest Raw landing, across the project unless scoped to model ancestors.
+        """Latest Raw landing in *tables*, optionally scoped to model ancestors.
 
         Excludes rows belonging to a reverted or failed import batch — a
         revert deletes its raw rows, but a failed ingest can leave rows
         behind, and those must not pin ``pending`` true forever. Tables that
         open no ``import_log`` batch (sync, price feeds) always pass.
         """
-        requested = set(_ALL_RAW_LANDING_COLUMNS)
+        requested = set(tables)
         if for_models is not None:
             requested.intersection_update(
                 _RAW_RECEIPT_COVERAGE.get(name[4:], name[4:])
@@ -931,13 +957,8 @@ class TransformService:
             )
         if not requested:
             return None
-        scan = (
-            _RAW_LANDING_SCAN
-            if for_models is None
-            else _build_raw_landing_scan(requested)
-        )
         try:
-            row = self._db.execute(scan).fetchone()
+            row = self._db.execute(_build_raw_landing_scan(requested)).fetchone()
         except duckdb.CatalogException:
             # One absent table must not blind the scan to the other sixteen.
             # Read-only opens never run `init_schemas`, so a raw table added
@@ -969,8 +990,8 @@ class TransformService:
         )
         return frozenset(raw_names & set(_ALL_RAW_LANDING_COLUMNS)), has_import_log
 
-    def _oldest_model_execution_at(self) -> datetime | None:
-        """When the least-recently-rebuilt SQLMesh model was last backfilled.
+    def _oldest_model_execution_at(self, models: Collection[str]) -> datetime | None:
+        """When the least-recently-rebuilt of *models* was last backfilled.
 
         The *oldest* model, not the newest promotion. SQLMesh finalizes the
         environment on every promotion of ``prod``, so a selective plan —
@@ -997,15 +1018,13 @@ class TransformService:
         backfilled. Every degraded path fails closed: ``freshness()`` has no
         catch of its own and sits on the ``system_status`` path.
         """
-        registered = sorted(sqlmesh_registry.registered_model_names())
-        if not registered:
-            # No declared models means the registry could not read the project
-            # at all. Reporting "nothing to rebuild" there is the fail-open
-            # this whole scan exists to close.
+        if not models:
+            # An empty set means the registry could not read the project, so it
+            # reads as never rebuilt rather than as nothing to rebuild.
             return None
         try:
             row = self._db.execute(
-                _oldest_execution_scan(len(registered)), registered
+                _oldest_execution_scan(len(models)), sorted(models)
             ).fetchone()
         except duckdb.Error:
             logger.debug("model-execution stamp read failed", exc_info=True)
