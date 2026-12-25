@@ -319,6 +319,12 @@ async def _consent(
 
 async def _callback(flow: _Flow, browser: httpx2.AsyncClient, client_id: str) -> str:
     location, fields = await _consent(flow, browser, client_id)
+    return await _complete_callback(flow, browser, location, fields)
+
+
+async def _complete_callback(
+    flow: _Flow, browser: httpx2.AsyncClient, location: str, fields: dict[str, str]
+) -> str:
     approved = await browser.post(location, data=fields)
     assert approved.status_code == 302, approved.text
     async with httpx2.AsyncClient(
@@ -714,3 +720,164 @@ async def test_verified_callback_requires_current_sharing_grant_on_real_transpor
             revoked = await read(refreshed["access_token"])
             assert "SYNTHETIC-AMOUNT" not in revoked.text
             assert calls == ["read"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ok",
+        "parallel",
+        "expired",
+        "wrong-client",
+        "chatgpt",
+        "bad-pkce",
+        "cancelled",
+        "clock-rollback",
+    ],
+)
+async def test_only_bound_oauth_transaction_can_finish_browser_review(
+    flow: _Flow, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from moneybin.services.remote_access.control import LocalControlError
+
+    callback = (
+        "https://chatgpt.com/connector_platform_oauth_redirect"
+        if case == "chatgpt"
+        else "https://claude.ai/api/mcp/auth_callback"
+    )
+    monkeypatch.setitem(globals(), "_CALLBACK", callback)
+    async with flow.browser() as (proxy, browser):
+        client_id = await _register(browser)
+        location, fields = await _consent(flow, browser, client_id)
+        attempt = secrets.token_urlsafe(32)
+        txn = fields["txn_id"]
+        if case in {"wrong-client", "chatgpt"}:
+            with pytest.raises(LocalControlError):
+                await proxy.bind_review_transaction(
+                    attempt=attempt,
+                    txn_id=txn,
+                    client_id="another" if case == "wrong-client" else client_id,
+                )
+            return
+        await proxy.bind_review_transaction(
+            attempt=attempt, txn_id=txn, client_id=client_id
+        )
+        with pytest.raises(LocalControlError):
+            await proxy.bind_review_transaction(
+                attempt=secrets.token_urlsafe(32), txn_id=txn, client_id=client_id
+            )
+        if case == "cancelled":
+            denied = await browser.get(
+                "/auth/callback", params={"error": "access_denied", "state": txn}
+            )
+            assert denied.status_code == 302
+            with pytest.raises(LocalControlError):
+                proxy.take_review_connection(attempt)
+            return
+        if case == "clock-rollback":
+            with time_machine.travel(datetime.now(UTC) - timedelta(seconds=30)):
+                with pytest.raises(LocalControlError):
+                    proxy.take_review_connection(attempt)
+            with pytest.raises(LocalControlError):
+                proxy.take_review_connection(attempt)
+            return
+        if case == "parallel":
+            other = await _callback(flow, browser, client_id)
+            other_token = await _exchange(flow, browser, client_id, other)
+            assert other_token.status_code == 200
+            assert proxy.take_review_connection(attempt) is None
+        code = await _complete_callback(flow, browser, location, fields)
+        assert proxy.take_review_connection(attempt) is None
+        if case == "expired":
+            with time_machine.travel(datetime.now(UTC) + timedelta(seconds=301)):
+                with pytest.raises(LocalControlError):
+                    proxy.take_review_connection(attempt)
+            return
+        response = await _exchange(
+            flow,
+            browser,
+            client_id,
+            code,
+            verifier="x" * 50 if case == "bad-pkce" else _VERIFIER,
+        )
+        if case == "bad-pkce":
+            assert response.status_code != 200
+            assert proxy.take_review_connection(attempt) is None
+            return
+        assert response.status_code == 200
+        connection = await _connection(proxy, response.json()["access_token"])
+        with pytest.raises(LocalControlError):
+            proxy.take_review_connection(secrets.token_urlsafe(32))
+        assert proxy.take_review_connection(attempt) == connection
+        assert await flow.state.get_grant(connection) is None
+        with pytest.raises(LocalControlError):
+            proxy.take_review_connection(attempt)
+
+
+async def test_bound_review_receipt_is_private_generation_scoped_and_one_use(
+    flow: _Flow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from pydantic import TypeAdapter
+
+    from moneybin.mcp.remote.operator import LocalOperator
+    from moneybin.services.remote_access import control_client
+    from moneybin.services.remote_access.control import (
+        ControlReply,
+        ControlRequest,
+        LocalControlError,
+    )
+
+    monkeypatch.setitem(
+        globals(), "_CALLBACK", "https://claude.ai/api/mcp/auth_callback"
+    )
+    async with flow.browser() as (proxy, browser):
+        client_id = await _register(browser)
+        location, fields = await _consent(flow, browser, client_id)
+        attempt = secrets.token_urlsafe(32)
+        await proxy.bind_review_transaction(
+            attempt=attempt, txn_id=fields["txn_id"], client_id=client_id
+        )
+        generation = "a" * 32
+        healthy = True
+        operator = LocalOperator(
+            flow.deployment,
+            flow.authority,
+            database_path=tmp_path / "unused.duckdb",
+            session_healthy=lambda: healthy,
+            verified_connection=proxy.is_known_connection,
+            generation=generation,
+            take_review_connection=proxy.take_review_connection,
+        )
+
+        async def exchange(directory: Path, payload: bytes) -> ControlReply:
+            assert directory == flow.deployment.state_dir
+            codec: TypeAdapter[ControlRequest] = TypeAdapter(ControlRequest)
+            request = codec.validate_json(payload)
+            assert attempt not in repr(request)
+            result = await operator.handle(request)
+            assert attempt not in str(result)
+            reply = ControlReply(ok=True, result=result)
+            return ControlReply.model_validate_json(reply.model_dump_json())
+
+        monkeypatch.setattr(control_client, "_exchange", exchange)
+        client = control_client.RemoteOperatorClient(flow.deployment)
+        assert (
+            await client.take_review_connection(attempt=attempt, generation=generation)
+            is None
+        )
+        code = await _complete_callback(flow, browser, location, fields)
+        token = await _exchange(flow, browser, client_id, code)
+        connection = await _connection(proxy, token.json()["access_token"])
+        with pytest.raises(LocalControlError):
+            await client.take_review_connection(attempt=attempt, generation="b" * 32)
+        healthy = False
+        with pytest.raises(LocalControlError):
+            await client.take_review_connection(attempt=attempt, generation=generation)
+        healthy = True
+        assert (
+            await client.take_review_connection(attempt=attempt, generation=generation)
+            == connection
+        )
+        with pytest.raises(LocalControlError):
+            await client.take_review_connection(attempt=attempt, generation=generation)
+        assert await flow.state.get_grant(connection) is None

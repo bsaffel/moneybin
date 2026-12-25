@@ -8,14 +8,17 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import re
 import secrets as random_secrets
+import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from importlib.metadata import version as package_version
 from typing import Any, Literal, cast
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from weakref import WeakValueDictionary
 
 import httpx2
@@ -51,6 +54,7 @@ from moneybin.secrets import (
     REMOTE_MCP_SIGNING_KEY,
     SecretStore,
 )
+from moneybin.services.remote_access.control import LocalControlError
 from moneybin.services.remote_access.credentials import load_remote_oidc_credential
 from moneybin.services.remote_access.models import (
     CONNECTION_PAGE_MAX_ITEMS,
@@ -72,6 +76,30 @@ def _fingerprint(token: str) -> str:
 
 def _unavailable() -> TokenError:
     return TokenError("invalid_grant", "Remote connection is unavailable.")
+
+
+@dataclass(repr=False)
+class _ReviewTransaction:
+    attempt_hash: str
+    txn_id: str
+    client_id: str
+    last_wall: float
+    deadline: float
+    monotonic_deadline: float
+    code_hash: str | None = None
+    receipt: VerifiedConnection | None = None
+
+    def current(self) -> bool:
+        wall = time.time()
+        if not (
+            self.last_wall <= wall < self.deadline
+            and time.monotonic() < self.monotonic_deadline
+        ):
+            # A clock rollback must never make an expired attempt usable again.
+            self.monotonic_deadline = float("-inf")
+            return False
+        self.last_wall = wall
+        return True
 
 
 class _Binding(BaseModel):
@@ -154,6 +182,7 @@ class RemoteOIDCProxy(OIDCProxy):
         self._discovery = discovery
         self._storage: AsyncKeyValue = storage
         self.transactions = storage
+        self._review: _ReviewTransaction | None = None
         self._redirects = frozenset(approved_redirect_uris)
         self._connection_locks: WeakValueDictionary[str, asyncio.Lock] = (
             WeakValueDictionary()
@@ -276,6 +305,51 @@ class RemoteOIDCProxy(OIDCProxy):
         await self.transactions.check_admission()
         return await super().authorize(client, params)
 
+    async def bind_review_transaction(
+        self, *, attempt: str, txn_id: str, client_id: str
+    ) -> None:
+        """Trusted continuation only. The browser proof must be verified before binding."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", attempt):
+            raise LocalControlError("Invalid review attempt.")
+        started, ticks = time.time(), time.monotonic()
+        txn, remaining = await self.transactions.ttl(
+            txn_id, collection=TRANSACTION_COLLECTION
+        )
+        if (
+            not txn
+            or not remaining
+            or txn.get("txn_id") != txn_id
+            or not client_id
+            or txn.get("client_id") != client_id
+            or txn.get("client_redirect_uri") != _CLAUDE_CALLBACK
+            or txn.get("resource") != self._deployment.resource_url
+            or (self._review is not None and self._review.current())
+        ):
+            raise LocalControlError("Connection review unavailable.")
+        self._review = _ReviewTransaction(
+            _fingerprint(attempt),
+            txn_id,
+            client_id,
+            started,
+            started + remaining,
+            ticks + remaining,
+        )
+
+    def take_review_connection(self, attempt: str) -> VerifiedConnection | None:
+        """Consume the exact verified receipt once. Pending exchanges give no identity."""
+        review = self._review
+        if (
+            not review
+            or not review.current()
+            or not random_secrets.compare_digest(
+                review.attempt_hash, _fingerprint(attempt)
+            )
+        ):
+            raise LocalControlError("Connection review unavailable.")
+        if review.receipt is not None:
+            self._review = None
+        return review.receipt
+
     async def _handle_idp_callback(
         self, request: Request
     ) -> HTMLResponse | RedirectResponse:
@@ -289,7 +363,30 @@ class RemoteOIDCProxy(OIDCProxy):
             return HTMLResponse("Authorization is unavailable.", status_code=400)
         try:
             async with asyncio.timeout(remaining):
-                return await super()._handle_idp_callback(request)
+                review = self._review
+                response = await super()._handle_idp_callback(request)
+                if (
+                    review is not None
+                    and review is self._review
+                    and review.current()
+                    and request.query_params.getlist("state") == [review.txn_id]
+                    and review.code_hash is None
+                ):
+                    target = response.headers.get("location", "")
+                    if (
+                        isinstance(response, RedirectResponse)
+                        and response.status_code == 302
+                        and target.startswith(_CLAUDE_CALLBACK + "?")
+                        and "error" not in request.query_params
+                    ):
+                        codes = parse_qs(
+                            urlsplit(target).query, keep_blank_values=True
+                        ).get("code", [])
+                        if len(codes) == 1 and codes[0]:
+                            review.code_hash = _fingerprint(codes[0])
+                    if review.code_hash is None:
+                        self._review = None
+                return response
         except TimeoutError:
             await self.transactions.delete(txn_id, collection=TRANSACTION_COLLECTION)
             return HTMLResponse("Authorization expired.", status_code=400)
@@ -513,11 +610,21 @@ class RemoteOIDCProxy(OIDCProxy):
                 tokens = await super().exchange_authorization_code(
                     client, authorization_code
                 )
-                await self._associate(
+                binding = await self._associate(
                     client,
                     tokens,
                     verified_host=await self._verified_host(client, authorization_code),
                 )
+                review = self._review
+                if (
+                    review is not None
+                    and review.current()
+                    and review.receipt is None
+                    and review.client_id == binding.connection.client_id
+                    and binding.verified_host == "claude-ai"
+                    and review.code_hash == _fingerprint(authorization_code.code)
+                ):
+                    review.receipt = binding.connection
                 return tokens
         except (Exception, asyncio.CancelledError) as error:
             # The maintained proxy/storage stack can raise provider-specific errors.

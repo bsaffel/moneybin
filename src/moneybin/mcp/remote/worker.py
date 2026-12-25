@@ -325,6 +325,7 @@ async def run_worker(
                 verified_connection=proxy.is_known_connection,
                 generation=ownership.generation,
                 connection_catalog=proxy.connections,
+                take_review_connection=proxy.take_review_connection,
                 verify_key=(
                     None
                     if verify_key is None

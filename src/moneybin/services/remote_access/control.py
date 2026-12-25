@@ -65,6 +65,14 @@ class ConnectionsRequest(_Request):
     after: str | None = Field(default=None, min_length=1, max_length=256)
 
 
+class ReviewReceiptRequest(_Request):
+    """Consume a single locally paired OAuth result without approving it."""
+
+    command: Literal["review_receipt"] = "review_receipt"
+    attempt: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$", repr=False)
+    expected_generation: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
 class LockRequest(_Request):
     """Invalidate local unlock authority and drain admitted work."""
 
@@ -111,6 +119,7 @@ class ApproveRequest(_Request):
 ControlRequest = Annotated[
     StatusRequest
     | ConnectionsRequest
+    | ReviewReceiptRequest
     | LockRequest
     | StopRequest
     | RevokeRequest

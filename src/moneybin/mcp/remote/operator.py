@@ -22,6 +22,7 @@ from moneybin.services.remote_access.control import (
     ControlRequest,
     LocalControlError,
     LockRequest,
+    ReviewReceiptRequest,
     RevokeRequest,
     StatusRequest,
     StopRequest,
@@ -58,6 +59,8 @@ class LocalOperator:
         session_healthy: Callable[[], bool],
         verified_connection: Callable[[VerifiedConnection], Awaitable[bool]],
         generation: str | None = None,
+        take_review_connection: Callable[[str], VerifiedConnection | None]
+        | None = None,
         connection_catalog: ConnectionCatalog | None = None,
         verify_key: Callable[[Path, SecretStore], None] | None = None,
         stop_requested: Callable[[], None] | None = None,
@@ -71,6 +74,7 @@ class LocalOperator:
         self._session_healthy = session_healthy
         self._verified_connection = verified_connection
         self._generation = generation
+        self._take_review_connection = take_review_connection
         self._connection_catalog = connection_catalog
         self._verify_key = verify_key or _verify_local_key
         self._commands = asyncio.Lock()
@@ -109,6 +113,30 @@ class LocalOperator:
         async with asyncio.timeout(CONTROL_DEADLINE_SECONDS), self._commands:
             if self._stopping and request.command in {"unlock", "approve"}:
                 raise LocalControlError("Local worker is stopping.")
+            if isinstance(request, ReviewReceiptRequest):
+                if (
+                    self._stopping
+                    or self._take_review_connection is None
+                    or request.expected_generation != self._generation
+                    or not self._session_healthy()
+                ):
+                    raise LocalControlError("Connection review unavailable.")
+                receipt = self._take_review_connection(request.attempt)
+                if receipt is not None and (
+                    receipt.issuer != self._deployment.identity_issuer
+                    or receipt.subject != self._deployment.owner_subject
+                    or receipt.resource != self._deployment.resource_url
+                    or not await self._verified_connection(receipt)
+                    or not self._session_healthy()
+                    or self._stopping
+                ):
+                    raise LocalControlError("Connection review unavailable.")
+                return {
+                    "generation": self._generation,
+                    "connection": None
+                    if receipt is None
+                    else receipt.model_dump(mode="json"),
+                }
             if isinstance(request, StatusRequest):
                 return self._status()
             if isinstance(request, ConnectionsRequest):

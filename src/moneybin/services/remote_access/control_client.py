@@ -9,8 +9,9 @@ import stat
 import sys
 from pathlib import Path
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
+from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.services.remote_access.control import (
     CONTROL_DEADLINE_SECONDS,
     CONTROL_MAX_BYTES,
@@ -20,6 +21,7 @@ from moneybin.services.remote_access.control import (
     ControlRequest,
     LocalControlError,
     LockRequest,
+    ReviewReceiptRequest,
     RevokeRequest,
     StatusRequest,
     StopRequest,
@@ -206,6 +208,31 @@ class RemoteOperatorClient:
             return ConnectionPage.model_validate(result)
         except ValueError:
             raise LocalControlError("Connection catalog is unavailable.") from None
+
+    async def take_review_connection(
+        self, *, attempt: str, generation: str
+    ) -> VerifiedConnection | None:
+        """Trusted launcher only. No identity is supplied by the browser."""
+        result = await self.request(
+            ReviewReceiptRequest(attempt=attempt, expected_generation=generation)
+        )
+        if result.get("generation") != generation or "connection" not in result:
+            raise LocalControlError("Invalid review receipt.")
+        if result["connection"] is None:
+            return None
+        try:
+            connection = VerifiedConnection.model_validate(
+                result["connection"], strict=True
+            )
+        except ValidationError:
+            raise LocalControlError("Invalid review receipt.") from None
+        if (
+            connection.issuer != self._deployment.identity_issuer
+            or connection.subject != self._deployment.owner_subject
+            or connection.resource != self._deployment.resource_url
+        ):
+            raise LocalControlError("Invalid review receipt.")
+        return connection
 
     async def lock(self) -> dict[str, JsonValue]:
         """Deny the lease and drain admitted publication."""
