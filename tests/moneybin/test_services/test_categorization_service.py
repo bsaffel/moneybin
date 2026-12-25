@@ -1544,6 +1544,57 @@ def test_categorize_items_uses_constant_number_of_db_calls(
     )
 
 
+def test_categorize_items_looks_up_each_category_once(
+    monkeypatch: pytest.MonkeyPatch, real_db: Database
+) -> None:
+    """The write, the auto-rule proposal, and the new merchant share one lookup."""
+    pairs = [("Food & Dining", "Coffee Shops"), ("Shopping", None)]
+    service = CategorizationService(real_db)
+    for category, subcategory in pairs:
+        service.create_category(category, subcategory=subcategory)
+    items: list[CategorizationItem] = []
+    for index in range(6):
+        real_db.execute(
+            """
+            INSERT INTO core.fct_transactions
+            (transaction_id, account_id, transaction_date, amount,
+             description, source_type, is_transfer)
+            VALUES (?, 'acct_test', '2026-05-10', -10.00, ?, 'ofx', false)
+            """,  # test input, not executing SQL
+            [f"t{index}", f"SYNTHETIC STORE {'ABCDEF'[index]}"],
+        )
+        category, subcategory = pairs[index % 2]
+        items.append(
+            CategorizationItem(
+                transaction_id=f"t{index}", category=category, subcategory=subcategory
+            )
+        )
+    lookups: list[list[Any]] = []
+    real_execute = real_db.execute
+
+    def counting_execute(query: str, params: list[Any] | None = None) -> object:
+        if query.startswith("SELECT category_id FROM core.dim_categories"):
+            lookups.append(list(params or []))
+        return real_execute(query, params)
+
+    monkeypatch.setattr(real_db, "execute", counting_execute)
+
+    result = service.categorize_items(items)
+
+    assert (result.applied, result.merchants_created) == (6, 6)
+    assert sorted(lookups, key=str) == sorted((list(p) for p in pairs), key=str)
+    stored = real_execute(
+        "SELECT category, COUNT(*), COUNT(category_id), COUNT(DISTINCT category_id) "
+        "FROM app.transaction_categories GROUP BY category ORDER BY category"
+    ).fetchall()
+    assert stored == [("Food & Dining", 3, 3, 1), ("Shopping", 3, 3, 1)]
+    proposals = real_execute(
+        "SELECT COUNT(*), COUNT(category_id) FROM app.proposed_rules"
+    ).fetchone()
+    assert proposals is not None
+    assert proposals[0] == proposals[1] > 0
+
+
 def test_categorize_items_dedupes_merchant_creation_within_batch(
     db: Database,
 ) -> None:

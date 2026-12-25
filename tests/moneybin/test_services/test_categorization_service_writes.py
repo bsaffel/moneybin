@@ -1996,7 +1996,7 @@ class TestBatchCategorizationWrites:
             return None
 
         monkeypatch.setattr(
-            "moneybin.services.categorization.applier.resolve_category_id",
+            "moneybin.services.categorization._shared.resolve_category_id",
             resolve_once,
         )
 
