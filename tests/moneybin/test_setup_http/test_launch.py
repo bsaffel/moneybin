@@ -1,0 +1,345 @@
+"""Synthetic loopback launches with a controlled browser and clock."""
+
+import asyncio
+import logging
+import shutil
+import socket
+import subprocess  # noqa: S404  # isolated bootstrap evaluation with Node
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+import httpx
+import pytest
+from starlette.background import BackgroundTask
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.routing import Route
+
+from moneybin.setup_http import launch_setup
+from moneybin.setup_http.security import SetupLaunch
+
+
+@dataclass
+class Browser:
+    """One synthetic listener and an HTTP cookie jar."""
+
+    launch: SetupLaunch
+    client: httpx.AsyncClient
+    now: float = 0
+
+    async def exchange(self) -> httpx.Response:
+        self.client.headers["Origin"] = str(self.client.base_url).rstrip("/")
+        result = await self.client.post("/bootstrap")
+        assert result.status_code == 200
+        self.client.headers["X-MoneyBin-Proof"] = result.json()["proof"]
+        return result
+
+
+@pytest.fixture
+async def browser() -> AsyncIterator[Browser]:
+    async def check(request: Request) -> Response:
+        async def fail() -> None:
+            raise RuntimeError(request.headers["X-MoneyBin-Proof"])
+
+        if request.url.path == "/error":
+            await fail()
+        if request.url.path == "/late-error":
+            return Response(status_code=204, background=BackgroundTask(fail))
+        if request.method == "DELETE":
+            request.state.launch.close("completed")
+        return Response(status_code=204, headers={"Access-Control-Allow-Origin": "*"})
+
+    owner: Browser | None = None
+    launch = SetupLaunch(40201, clock=lambda: owner.now if owner else 0)
+    app = launch.app([
+        Route("/check", check, methods=["GET", "POST", "DELETE"]),
+        Route("/error", check),
+        Route("/late-error", check),
+    ])
+    transport = httpx.ASGITransport(app=app)
+    origin, fragment = launch.url.split("/#")
+    async with httpx.AsyncClient(transport=transport, base_url=origin) as client:
+        client.headers["X-MoneyBin-Launch"] = fragment
+        owner = Browser(launch, client)
+        yield owner
+
+
+async def test_exchange_is_single_use_and_requires_both_proofs(
+    browser: Browser,
+) -> None:
+    client = browser.client
+    assert (await client.get("/check")).status_code == 401
+    response = await browser.exchange()
+    cookie = response.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=strict" in cookie
+    assert "domain=" not in cookie and "expires=" not in cookie
+    assert (await client.get("/check")).status_code == 204
+    assert (await client.post("/bootstrap")).status_code == 401
+    proof = client.headers.pop("X-MoneyBin-Proof")
+    assert (await client.get("/check")).status_code == 401
+    assert (await client.post("/check")).status_code == 401
+    client.headers["X-MoneyBin-Proof"] = proof
+    (cookie_name,) = client.cookies
+    client.cookies.clear()
+    assert (await client.get("/check")).status_code == 401
+    assert (await client.delete("/bootstrap")).status_code == 401
+    assert (await client.post("/bootstrap")).status_code == 401
+    assert browser.launch.outcome is None
+    other = SetupLaunch(40202)
+    origin, fragment = other.url.split("/#")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=other.app([])), base_url=origin
+    ) as second:
+        headers = {"Origin": origin, "X-MoneyBin-Launch": fragment}
+        assert (await second.post("/bootstrap", headers=headers)).status_code == 200
+        assert cookie_name not in second.cookies
+        assert (
+            await second.delete(
+                "/bootstrap", headers={**headers, "X-MoneyBin-Proof": proof}
+            )
+        ).status_code == 401
+
+
+@pytest.mark.parametrize("path, status", [("/error", 500), ("/late-error", 204)])
+async def test_handler_failure_cannot_leak_request_authority(
+    browser: Browser, path: str, status: int
+) -> None:
+    await browser.exchange()
+    result = await browser.client.get(path)
+    assert result.status_code == status
+    assert result.headers["cache-control"] == "no-store"
+    assert browser.client.headers["X-MoneyBin-Proof"] not in result.text
+    assert browser.launch.outcome == "blocked"
+
+
+async def test_workflow_completion_revokes_browser_access(browser: Browser) -> None:
+    await browser.exchange()
+    result = await browser.client.delete("/check")
+    assert result.status_code == 204
+    assert "access-control-allow-origin" not in result.headers
+    assert browser.launch.outcome == "completed"
+    assert (await browser.client.get("/check")).status_code == 410
+
+
+async def test_rejects_foreign_or_ambiguous_headers(browser: Browser) -> None:
+    client = browser.client
+    assert (await client.post("/bootstrap")).status_code == 403
+    client.headers["Origin"] = "http://127.0.0.1:40201"
+    for path in ("/bootstrap", "/check"):
+        for name, value in (
+            ("Host", "localhost:40201"),
+            ("Host", "127.0.0.1:40202"),
+            ("Origin", "http://127.0.0.1:40202"),
+            ("Origin", "null"),
+            ("X-Forwarded-Host", "evil.invalid"),
+        ):
+            assert (await client.post(path, headers={name: value})).status_code == 403
+        for name in (
+            "Host",
+            "Origin",
+            "X-MoneyBin-Launch" if path == "/bootstrap" else "X-MoneyBin-Proof",
+        ):
+            req = client.build_request("POST", path)
+            req.headers = httpx.Headers([
+                *req.headers.multi_items(),
+                (name, req.headers[name]),
+            ])
+            assert (await client.send(req)).status_code in (401, 403)
+        if path == "/bootstrap":
+            assert (
+                await client.post(path, headers={"X-MoneyBin-Launch": "wrong"})
+            ).status_code == 401
+            await browser.exchange()
+    assert (await client.post("/check")).status_code == 204
+    duplicate = client.build_request("POST", "/check")
+    duplicate.headers["cookie"] = "; ".join([duplicate.headers["cookie"]] * 2)
+    assert (await client.send(duplicate)).status_code == 401
+    del client.headers["Origin"]
+    assert (await client.get("/check")).status_code == 204
+    assert (await client.post("/check")).status_code == 403
+
+
+async def test_public_assets_and_denials_are_private(browser: Browser) -> None:
+    client = browser.client
+    assert (await client.get("/", headers={"Host": "evil.invalid"})).status_code == 403
+    assert (await client.get("/", headers={"Origin": "null"})).status_code == 403
+    for path, status in (("/", 200), ("/bootstrap.js", 200), ("/check", 401)):
+        result = await client.get(path)
+        assert result.status_code == status
+        assert client.headers["X-MoneyBin-Launch"] not in result.text
+        assert result.headers["cache-control"] == "no-store"
+        assert result.headers["referrer-policy"] == "no-referrer"
+        assert result.headers["x-frame-options"] == "DENY"
+        assert result.headers["cross-origin-resource-policy"] == "same-origin"
+        policy = result.headers["content-security-policy"]
+        for rule in (
+            "default-src 'none'",
+            "frame-ancestors 'none'",
+            "script-src 'self'",
+            "connect-src 'self'",
+        ):
+            assert rule in policy
+        assert "http:" not in policy and "https:" not in policy
+    preflight = await client.options(
+        "/bootstrap", headers={"Origin": "https://evil.invalid"}
+    )
+    assert preflight.status_code == 403
+    assert not any(k.startswith("access-control-") for k in preflight.headers)
+
+
+async def test_polling_and_failed_auth_never_extend_idle(browser: Browser) -> None:
+    browser.now = 59
+    await browser.exchange()
+    browser.now = 658
+    assert (await browser.client.get("/check")).status_code == 204
+    assert (
+        await browser.client.post("/check", headers={"X-MoneyBin-Proof": "x"})
+    ).status_code == 401
+    browser.now = 659
+    assert (await browser.client.post("/check")).status_code == 410
+    assert browser.launch.outcome == "expired"
+
+
+async def test_actions_extend_idle_but_absolute_deadline_wins(browser: Browser) -> None:
+    browser.now = 30
+    await browser.exchange()
+    for browser.now in (500, 1000, 1500, 1799):
+        assert (await browser.client.post("/check")).status_code == 204
+    browser.now = 1800
+    assert (await browser.client.get("/check")).status_code == 410
+
+
+async def test_bootstrap_expires_at_sixty_seconds(browser: Browser) -> None:
+    browser.now = 60
+    browser.client.headers["Origin"] = "http://127.0.0.1:40201"
+    assert (await browser.client.post("/bootstrap")).status_code == 410
+
+
+async def test_fragment_scrubbed_before_fetch_or_display(browser: Browser) -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required to exercise the JavaScript bootstrap")
+    page = await browser.client.get("/")
+    assert '<script src="/bootstrap.js"></script>' in page.text
+    script = await browser.client.get("/bootstrap.js")
+    subprocess.run(  # noqa: S603  # repository JS and a synthetic browser
+        [
+            node,
+            "-e",
+            """
+        const assert = require('node:assert/strict');
+        const vm = require('node:vm');
+        const events = [];
+        let cancel;
+        const element = {
+          addEventListener(type, fn) { if (type === 'click') cancel = fn; },
+          set textContent(value) { events.push('render'); },
+        };
+        const page = {
+          location: {hash: '#synthetic'},
+          history: {replaceState(_, __, url) {assert.equal(url, '/'); events.push('scrub');}},
+          document: {getElementById() {return element;}},
+          async fetch(path, options) {
+            events.push(options.method);
+            assert.equal(path, '/bootstrap');
+            assert.equal(options.redirect, 'error');
+            assert.equal(options.mode, 'same-origin');
+            const headers = new Headers(options.headers);
+            if (options.method === 'POST') assert.equal(headers.get('X-MoneyBin-Launch'), 'synthetic');
+            else assert.equal(headers.get('X-MoneyBin-Proof'), 'private');
+            return {ok: true, json: async () => ({proof: 'private'})};
+          },
+        };
+        (async () => {
+          await vm.runInNewContext(require('fs').readFileSync(0, 'utf8'), page);
+          assert.deepEqual(events.slice(0, 2), ['scrub', 'POST']);
+          assert.equal(page.proof, undefined);
+          await cancel();
+          assert.ok(events.includes('DELETE'));
+        })();
+        """,
+        ],
+        input=script.text,
+        text=True,
+        timeout=5,
+        check=True,
+    )
+
+
+@pytest.mark.integration
+async def test_prebound_browser_can_cancel_once(
+    caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="uvicorn.access")
+    opened: list[str] = []
+    ready = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def browser(url: str) -> bool:
+        address = urlsplit(url)
+        assert address.hostname == "127.0.0.1" and address.port
+        with socket.create_connection((address.hostname, address.port), timeout=1):
+            opened.append(url)
+        loop.call_soon_threadsafe(ready.set)
+        return True
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+        task = group.create_task(launch_setup(open_browser=browser))
+        await ready.wait()
+        (url,) = opened
+        origin, fragment = url.split("/#")
+        assert fragment and "?" not in url
+        async with httpx.AsyncClient(base_url=origin, trust_env=False) as client:
+            client.headers["Origin"] = origin
+            result = await client.post(
+                "/bootstrap", headers={"X-MoneyBin-Launch": fragment}
+            )
+            assert result.status_code == 200
+            proof = result.json()["proof"]
+            (cookie,) = result.cookies.values()
+            assert len({proof, cookie, fragment}) == 3
+            closed = await client.delete(
+                "/bootstrap", headers={"X-MoneyBin-Proof": proof}
+            )
+            assert closed.status_code == 204
+        assert await task == "cancelled"
+    assert len(opened) == 1
+    with pytest.raises(OSError):
+        await asyncio.open_connection("127.0.0.1", urlsplit(url).port)
+    out, err = capsys.readouterr()
+    for value in (fragment, proof, cookie):
+        assert value not in out + err + caplog.text
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("scenario", ["failed", "exception", "expired", "owner_exit"])
+async def test_listener_closes_without_a_browser_session(
+    scenario: str, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    now = 0.0
+    loop = asyncio.get_running_loop()
+    opened: asyncio.Future[str] = loop.create_future()
+
+    def browser(url: str) -> bool:
+        loop.call_soon_threadsafe(opened.set_result, url)
+        if scenario == "exception":
+            raise OSError(url)
+        return scenario != "failed"
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+        task = group.create_task(launch_setup(open_browser=browser, clock=lambda: now))
+        url = await opened
+        if scenario == "owner_exit":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        elif scenario == "expired":
+            now = 60
+            assert await task == "expired"
+        else:
+            assert await task == "blocked"
+    with pytest.raises(OSError):
+        await asyncio.open_connection("127.0.0.1", urlsplit(url).port)
+    out, err = capsys.readouterr()
+    assert urlsplit(url).fragment not in out + err + caplog.text

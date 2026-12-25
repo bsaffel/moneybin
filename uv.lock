@@ -1911,6 +1911,7 @@ dependencies = [
     { name = "typer" },
     { name = "tzdata" },
     { name = "tzlocal" },
+    { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
@@ -1986,6 +1987,7 @@ requires-dist = [
     { name = "typer", specifier = ">=0.29.4" },
     { name = "tzdata", specifier = "==2026.6" },
     { name = "tzlocal", specifier = "==5.4.4" },
+    { name = "uvicorn", specifier = ">=0.53.0" },
 ]
 
 [package.metadata.requires-dev]
