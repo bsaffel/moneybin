@@ -780,7 +780,7 @@ def execute_catalog_report(
     defer_truncation: bool = False,
     read_gate: Callable[[Database, str], None] | None = None,
     hide_account_numbers: bool = True,
-    **params: Any,
+    parameters: Mapping[str, Any] | None = None,
 ) -> CatalogReportExecution:
     """Execute a catalog runner once; do not apply terminal redaction.
 
@@ -788,9 +788,12 @@ def execute_catalog_report(
     reads (remote-consent-gate.md). ``hide_account_numbers=False`` runs a saved
     report on the stored values, for an export the person asked to leave
     unredacted; a packaged report's rows are masked later or not at all.
+    ``parameters`` is a mapping because a saved report's author picks the names,
+    and one may be spelled like an option here.
     """
     from moneybin.investments.freshness import require_current_query
 
+    params = dict(parameters or {})
     rq = spec.runner(db, **params)
     if read_gate is not None:
         read_gate(db, rq.sql)
@@ -920,5 +923,5 @@ def run_report(
 
     Fetches one extra row to detect truncation.
     """
-    execution = execute_catalog_report(spec, db, max_rows=max_rows, **params)
+    execution = execute_catalog_report(spec, db, max_rows=max_rows, parameters=params)
     return redact_catalog_execution(spec, execution)

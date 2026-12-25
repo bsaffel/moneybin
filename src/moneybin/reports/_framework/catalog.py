@@ -480,7 +480,7 @@ class ReportCatalog:
                 defer_truncation=defer_truncation,
                 read_gate=read_gate,
                 hide_account_numbers=hide_account_numbers,
-                **validated,
+                parameters=validated,
             )
         except Exception:
             USER_REPORT_RUNS_TOTAL.labels(tier=tier, outcome="error").inc()

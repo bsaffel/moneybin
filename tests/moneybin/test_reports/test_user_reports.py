@@ -305,6 +305,24 @@ def test_a_saved_report_runs_its_stored_sql_through_the_catalog(
     assert [row["account_id"] for row in result.records] == ["acct_11112222"]
 
 
+@pytest.mark.parametrize("name", ["hide_account_numbers", "max_rows", "spec", "_db"])
+def test_a_saved_parameter_may_share_a_name_with_an_execution_option(
+    service: UserReportsService, db: Database, name: str
+) -> None:
+    """The author picks the name, so an internal option must not reserve it."""
+    report_id = _create(
+        service,
+        query_sql=f"SELECT ${name} AS n",  # test input, a fixed name
+        params=[_param(name, int, required=True)],
+    )
+
+    result = get_report_catalog(db).execute(
+        db, report_id=report_id, parameters={name: 7}, limit=10
+    )
+
+    assert [dict(row) for row in result.records] == [{"n": 7}]
+
+
 def test_a_saved_report_hides_account_numbers_and_keeps_them_apart(
     service: UserReportsService, saved_db: Database
 ) -> None:

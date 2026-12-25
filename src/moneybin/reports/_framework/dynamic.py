@@ -223,7 +223,7 @@ def _synthesized_runner(query_sql: str, params: Sequence[ParamSpec]) -> Runner:
     """
     declared = {parameter.name: parameter for parameter in params}
 
-    def run(_db: Database, **values: Any) -> ReportQuery:
+    def run(_db: Database, /, **values: Any) -> ReportQuery:
         unknown = sorted(set(values) - set(declared))
         if unknown:
             raise UserError(
