@@ -619,7 +619,6 @@ def test_a_runner_backed_report_requires_every_required_parameter(
         report_id="test:needs_a_month",
         name="needs_a_month",
         view=TableRef("reports", "test_summary"),
-        classes=classes,
         parameter_classes={"month": DataClass.AGGREGATE},
         columns=output_columns(classes),
         semantics=TEST_SEMANTICS,

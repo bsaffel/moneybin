@@ -109,7 +109,6 @@ _SPEC = ReportSpec(
     ),
     columns=_COLUMNS,
     semantics=_SEMANTICS,
-    classes={column.name: column.data_class for column in _COLUMNS},
     examples=('reports(report_id="core:spending_trend")',),
 )
 _CATALOG_RESULT = CatalogReportResult(
@@ -425,7 +424,6 @@ def test_result_payload_never_recovers_raw_account_parameter_values() -> None:
         ),
         columns=(OutputColumn("value", "Aggregate value.", DataClass.AGGREGATE),),
         semantics=_SEMANTICS,
-        classes={"value": DataClass.AGGREGATE},
         examples=(),
     )
     execution = build_catalog_execution(

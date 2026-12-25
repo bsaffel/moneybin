@@ -72,8 +72,8 @@ def assert_acyclic(query: exp.Query, model_name: str) -> None:
     reports.* model or a core.* view: core/app columns have an independently
     authored ground truth (CLASSIFICATION), so reading them is never circular
     regardless of who reads them. reports.* columns have no such ground
-    truth — they ARE derivation's own output (or a hand-declared
-    ``@report(classes=...)`` verified against it) — so a model of either kind
+    truth — they ARE derivation's own output (or a class
+    declared on ``@report`` and verified against it) — so a model of either kind
     reading reports.* would make the derived map self-referential.
     """
     # A CTE reference parses with an empty db — but so does an *unqualified* read

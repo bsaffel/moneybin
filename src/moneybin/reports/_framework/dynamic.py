@@ -152,7 +152,6 @@ def spec_from_row(
             # `kind FULL` or join scheduled refresh. Promotion is M2P.3.
             view=None,
             runner=_synthesized_runner(query_sql, params),
-            classes={},
             columns=(),
             semantics=unknown_semantics(provenance=provenance),
             params=params,
