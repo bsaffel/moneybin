@@ -122,7 +122,7 @@ def sql_query_command(
         if output == OutputFormat.JSON:
             return
         if result.reads_stand_ins and not quiet:
-            typer.echo(f"💡 {hint}", err=True)
+            typer.echo(f"{get_terminal_policy().symbols.action} {hint}", err=True)
         if not result.columns:
             return
         inferred = infer_columns(result.columns, result.records, classes)

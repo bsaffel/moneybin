@@ -592,12 +592,13 @@ def accounts_resolve(
             no_pager=no_pager,
         )
         return
+    policy = get_terminal_policy(no_pager=no_pager)
     if not quiet and payload.matches[0].matched_on == "last_four":
         typer.echo(
-            "💡 Matched on the last four digits only, which several accounts can share.",
+            f"{policy.symbols.action} Matched on the last four digits only, which "
+            "several accounts can share.",
             err=True,
         )
-    policy = get_terminal_policy(no_pager=no_pager)
     view = column_view(
         _RESOLVE_COLUMNS, payload.matches, default=_RESOLVE_DEFAULT, wide=wide
     )

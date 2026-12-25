@@ -460,7 +460,7 @@ and registry SHA-256
 `cb0eb77a9091d95e928bac820297f4f47492a60dc87d4862a02852e245c04fc2`.
 The frozen baseline is 90,839 bytes with SHA-256
 `b789459f13f3e7e5caa476ca7d4d1e2fa4f19f9b107bc93f2edbceeeb2abe7a7`.
-The delta is -19,321 bytes (-21.3%). The deterministic estimate is 17,887
+The delta is -19,321 bytes (-21.3%). The deterministic estimate is 17,880
 metadata tokens; a percentage of context is
 recorded only with observed host/model evidence because this contract does not
 invent a context-window size.
