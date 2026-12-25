@@ -55,6 +55,35 @@ def test_yes_help_says_it_stops_questions_and_accepts_nothing() -> None:
     )
 
 
+@pytest.mark.parametrize(("flags", "asks"), [([], True), (["--yes"], False)])
+@pytest.mark.parametrize("files", [1, 2])
+def test_yes_stops_the_service_from_asking_on_a_terminal(
+    csv_path: Path, flags: list[str], asks: bool, files: int
+) -> None:
+    other = csv_path.with_name("y.csv")
+    other.write_bytes(csv_path.read_bytes())
+    paths = [str(csv_path), str(other)][:files]
+    service = "moneybin.services.import_service.ImportService"
+    batch = BatchImportResult(
+        per_file=[], transforms_applied=False, transforms_duration_seconds=None
+    )
+    one = ImportResult(file_path=str(csv_path), file_type="tabular")
+    with (
+        patch("moneybin.cli.utils.handle_cli_errors", _fake_db_ctx),
+        patch("moneybin.database.get_database", _fake_db_ctx),
+        patch(f"{service}.import_file", return_value=one) as single,
+        patch(f"{service}.import_files", return_value=batch) as several,
+        patch("moneybin.cli.commands.import_cmd.sys") as fake_sys,
+    ):
+        fake_sys.stdin.isatty.return_value = True
+        result = runner.invoke(app, ["files", *paths, *flags])
+
+    assert result.exit_code == 0, result.output
+    used = single if files == 1 else several
+    used.assert_called_once()
+    assert used.call_args.kwargs["interactive"] is asks
+
+
 def test_yes_applies_to_several_files_without_a_warning(csv_path: Path) -> None:
     other = csv_path.with_name("y.csv")
     other.write_bytes(csv_path.read_bytes())
@@ -70,8 +99,9 @@ def test_yes_applies_to_several_files_without_a_warning(csv_path: Path) -> None:
         ),
         patch("moneybin.cli.commands.import_cmd.logger") as log,
     ):
-        runner.invoke(app, ["files", str(csv_path), str(other), "--yes"])
+        result = runner.invoke(app, ["files", str(csv_path), str(other), "--yes"])
 
+    assert result.exit_code == 0, result.output
     assert "Per-file flags" not in str(log.warning.call_args_list)
 
 
