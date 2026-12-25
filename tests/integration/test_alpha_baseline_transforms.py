@@ -11,6 +11,7 @@ from moneybin.services.transform_service import TransformService
 from moneybin.synthetic.engine import GeneratorEngine
 from moneybin.synthetic.writer import SyntheticWriter
 from tests.integration.conftest import make_secret_store
+from tests.moneybin.db_helpers import start_with_migrations
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
@@ -59,7 +60,7 @@ def test_next_migration_then_transform_and_report(
     (ladder / "V083__add_probe.sql").write_text(
         "ALTER TABLE raw.ofx_accounts ADD COLUMN probe VARCHAR;"
     )
-    monkeypatch.setattr("moneybin.migrations._MIGRATIONS_DIR", ladder)
+    start_with_migrations(monkeypatch, ladder)
 
     db = _open(path, monkeypatch)
     try:
