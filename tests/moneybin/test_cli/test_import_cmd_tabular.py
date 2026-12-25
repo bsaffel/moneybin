@@ -22,6 +22,7 @@ from moneybin import error_codes
 from moneybin.cli.commands.import_cmd import app
 from moneybin.database import Database
 from moneybin.errors import UserError
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportResult, SavedFormatDeletePlan
 
 runner = CliRunner()
@@ -76,28 +77,12 @@ class TestImportFileAccountName:
 
         assert result.exit_code == 0
         mock_import_file.assert_called_once_with(
-            file_path=csv_file,
+            csv_file,
+            ImportRequest(new_account="Chase Checking"),
             source_bytes=csv_file.read_bytes(),
             refresh=True,
-            institution=None,
-            force=False,
             interactive=False,
-            account=None,
-            new_account="Chase Checking",
-            format_name=None,
-            overrides=None,
-            sign=None,
-            date_format=None,
-            number_format=None,
-            save_format=True,
-            sheet=None,
-            delimiter=None,
-            encoding=None,
-            no_row_limit=False,
-            no_size_limit=False,
-            confirm=False,
             actor_kind="human",
-            account_bindings=None,
         )
 
 

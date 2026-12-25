@@ -40,6 +40,7 @@ from moneybin.metrics.registry import (
 from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.import_log_repo import ImportOutcome
 from moneybin.services.account_resolution_types import AccountProposalDict
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     SUCCESS_OUTCOMES,
     VALUE_ERROR_CODES,
@@ -574,8 +575,8 @@ class InboxService:
                 hint = None
             import_result = importer.import_file(
                 str(src),
+                ImportRequest(account_label=hint),
                 refresh=False,
-                account_label=hint,
                 actor_kind=actor_kind,
                 unattended=True,
             )

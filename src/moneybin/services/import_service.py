@@ -135,6 +135,13 @@ from moneybin.services.import_confirmation import (
     TabularReadOptions,
     confirmation_payload_dict,
 )
+from moneybin.services.import_request import (
+    AccountBindings,
+    ImportRequest,
+    ProposalBindings,
+    is_proposal_ref,
+    proposal_ref,
+)
 from moneybin.services.ledger_overlap import probe_incoming_ledger_overlap
 from moneybin.services.refresh_outcome import RefreshStepOutcome
 from moneybin.tables import (
@@ -1890,55 +1897,8 @@ def _validate_account_metadata(metadata: dict[str, dict[str, str]] | None) -> No
         )
 
 
-_PROPOSAL_REF_PREFIX = "@"
-
-
-def proposal_ref(index: int) -> str:
-    """Positional referent for the ``index``-th source account in a file.
-
-    Every channel derives ``source_account_key`` from file content — an OFX
-    ``<ACCTID>``, a PDF document digest, or a tabular account-name column — and
-    that key is an ACCOUNT_IDENTIFIER, so a masking surface may hide it. A
-    caller reading the gate through one of those surfaces can see the proposal
-    but cannot reliably reproduce the key needed to answer it.
-
-    This names the account by position instead, which discloses nothing and is
-    reproducible from the same bytes on the answering call. It is a referent for
-    one exchange, not an identifier: MoneyBin already knows which account is
-    which, so the caller only has to point at one of the ones it just listed.
-
-    ``@`` rather than ``#`` because a binding is typed at a shell prompt —
-    ``--account-binding #0=new`` starts a comment and drops the rest of the
-    line.
-    """
-    return f"{_PROPOSAL_REF_PREFIX}{index}"
-
-
-def is_proposal_ref(key: str) -> bool:
-    """Whether a caller's binding/metadata key is a positional ref, not a raw key.
-
-    One definition, because two callers ask for opposite reasons and a
-    disagreement between them is a leak either way: ``_resolve_binding_targets``
-    asks so it can resolve refs against positions, and the CLI's sign recovery
-    asks so it can print refs and drop raw keys — that path has no proposals to
-    re-key from, and a raw ``source_account_key`` in ``actions[]`` sits outside
-    the redaction walk.
-    """
-    return key.startswith(_PROPOSAL_REF_PREFIX)
-
-
-@dataclass(frozen=True)
-class ProposalBindings:
-    """Path-keyed answers can name only positions, even if a source key looks like one."""
-
-    by_ref: dict[str, str]
-
-
-type _AccountBindings = dict[str, str] | ProposalBindings
-
-
 def _resolve_binding_targets(
-    source_accounts: list[SourceAccount], bindings: _AccountBindings
+    source_accounts: list[SourceAccount], bindings: AccountBindings
 ) -> list[str | None]:
     """Per-source-account binding target, accepting a raw key or a positional ref.
 
@@ -2091,7 +2051,7 @@ def _ratified_binding_refs(targets: list[str | None]) -> dict[str, str]:
 
 
 def _apply_account_bindings(
-    source_accounts: list[SourceAccount], bindings: _AccountBindings
+    source_accounts: list[SourceAccount], bindings: AccountBindings
 ) -> tuple[list[SourceAccount], list[str | None]]:
     """Fold each source account's binding into the resolver's input fields.
 
@@ -2612,27 +2572,20 @@ class ImportService:
     def _import_ofx(
         self,
         file_path: Path,
+        request: ImportRequest,
         *,
-        institution: str | None = None,
-        force: bool = False,
         interactive: bool = False,
-        account_bindings: _AccountBindings | None = None,
-        account_metadata: dict[str, dict[str, str]] | None = None,
     ) -> ImportResult:
         """Import an OFX/QFX/QBO file via the shared import-batch pipeline.
 
         Args:
             file_path: Path to the file.
-            institution: Override-when-missing flag — consulted only if the
-                resolution chain (FI/ORG → FID lookup → filename) yields nothing.
-            force: If True, allow re-importing a file that's already been imported.
-                The previous batch is left in place; this creates a new batch.
+            request: What the caller asked for. ``institution`` is consulted only
+                if the resolution chain (FI/ORG → FID lookup → filename) yields
+                nothing. ``force`` leaves the previous batch in place and creates
+                a new one. Account answers are keyed by OFX ``<ACCTID>`` or ref.
             interactive: If True, prompt for institution when the chain yields
                 nothing. False for --yes, MCP, and scripts.
-            account_bindings: Answers to a prior account-confirmation gate, keyed
-                by OFX ``<ACCTID>``: an existing account_id to adopt, or "new".
-            account_metadata: Name and settings for accounts this import
-                creates, keyed the same way.
 
         Returns:
             ImportResult with summary.
@@ -2656,7 +2609,7 @@ class ImportService:
         )
         from moneybin.metrics.registry import OFX_IMPORT_BATCHES
 
-        _validate_account_metadata(account_metadata)
+        _validate_account_metadata(request.account_metadata)
         # Canonicalize the path so relative + absolute + symlink-resolved
         # variants of the same file are detected as the same source.
         canonical_path = file_path.resolve()
@@ -2692,7 +2645,7 @@ class ImportService:
         # further down may *prompt*, which a file already imported should never
         # trigger.
         if repeat := self._already_imported(
-            canonical_path, "ofx", digest=digest, force=force
+            canonical_path, "ofx", digest=digest, force=request.force
         ):
             return repeat
 
@@ -2719,7 +2672,7 @@ class ImportService:
             source_origin = resolve_institution(
                 parsed_ofx,
                 file_path=canonical_path,
-                cli_override=institution,
+                cli_override=request.institution,
                 interactive=interactive,
             )
         except InstitutionResolutionError as e:
@@ -2735,11 +2688,13 @@ class ImportService:
         # import of the same account adopts via source_native without re-asking.
         resolver = AccountResolver(self._db, actor="system")
         source_accounts = ofx_source_accounts(parsed_ofx, source_origin)
-        metadata = _resolve_metadata_keys(source_accounts, account_metadata or {})
+        metadata = _resolve_metadata_keys(
+            source_accounts, request.account_metadata or {}
+        )
         source_accounts = self._gate_account_proposals(
             resolver,
             source_accounts,
-            account_bindings,
+            request.account_bindings,
             channel="ofx",
             incoming_transactions=incoming_ofx_transactions(parsed_ofx),
         )
@@ -3003,7 +2958,7 @@ class ImportService:
         self,
         resolver: AccountResolver,
         source_accounts: list[SourceAccount],
-        bindings: _AccountBindings | None,
+        bindings: AccountBindings | None,
         *,
         channel: Channel,
         resolved_mapping: dict[str, str] | None = None,
@@ -3185,7 +3140,7 @@ class ImportService:
             )
         )
 
-    def _resolve_bindings(self, bindings: _AccountBindings) -> _AccountBindings:
+    def _resolve_bindings(self, bindings: AccountBindings) -> AccountBindings:
         """Turn each binding's account name, handle or id into an ``account_id``.
 
         Blank values and spellings of ``"new"`` pass through for
@@ -3389,37 +3344,44 @@ class ImportService:
     def prepare_tabular_import(
         self,
         file_path: Path,
+        request: ImportRequest,
         *,
         source_bytes: bytes,
-        omitted_fields: frozenset[str] = frozenset(),
-        account: str | None = None,
-        new_account: str | None = None,
-        **options: Any,
+        reviewed_plan: ReviewedTabularPlan | None = None,
+        actor_kind: ActorKind = "human",
     ) -> PreparedTabularImport:
         """Prepare and propose accounts without any repository mutation."""
         if _detect_file_type(file_path) != "tabular":
             raise ValueError("Preparation requires a tabular file.")
-        account_id, account_name = self._select_account(account, new_account)
+        account_id, account_name = self._select_account(
+            request.account, request.new_account
+        )
         prepared = self._import_tabular(
             file_path,
+            request,
             source_bytes=source_bytes,
-            _omitted_fields=omitted_fields,
+            reviewed_plan=reviewed_plan,
             _prepare_only=True,
             emit_metrics=False,
+            actor_kind=actor_kind,
             account_id=account_id,
             account_name=account_name,
             name_given=account_name is not None,
-            **options,
         )
         return cast(PreparedTabularImport, prepared)
 
     def predict_tabular_outcome(
-        self, file_path: Path, *, source_bytes: bytes, **options: Any
+        self,
+        file_path: Path,
+        request: ImportRequest,
+        *,
+        source_bytes: bytes,
+        actor_kind: ActorKind = "human",
     ) -> tuple[ImportOutcome, int]:
         """The outcome and row count an import would report; writes nothing."""
         try:
             prepared = self.prepare_tabular_import(
-                file_path, source_bytes=source_bytes, **options
+                file_path, request, source_bytes=source_bytes, actor_kind=actor_kind
             )
         except ImportConfirmationRequiredError as exc:  # raised before the plan
             return stop_outcome(exc.outcome), 0
@@ -3436,39 +3398,26 @@ class ImportService:
     def _import_tabular(
         self,
         file_path: Path,
+        request: ImportRequest,
         *,
         source_bytes: bytes | None = None,
         reviewed_plan: ReviewedTabularPlan | None = None,
         account_name: str | None = None,
         name_given: bool = False,
         account_id: str | None = None,
-        format_name: str | None = None,
-        overrides: dict[str, str] | None = None,
-        _omitted_fields: frozenset[str] = frozenset(),
-        sign: str | None = None,
-        date_format_override: str | None = None,
-        number_format_override: str | None = None,
-        save_format: bool = True,
-        sheet: str | None = None,
-        delimiter: str | None = None,
-        encoding: str | None = None,
-        no_row_limit: bool = False,
-        no_size_limit: bool = False,
-        confirm: bool = False,
-        human_sign_confirmation: bool = False,
         actor_kind: "ActorKind" = "human",
-        account_bindings: _AccountBindings | None = None,
-        account_metadata: dict[str, dict[str, str]] | None = None,
         in_outer_txn: bool = False,
         emit_metrics: bool = True,
         observations: MetricObservations | None = None,
-        force: bool = False,
         _prepare_only: bool = False,
     ) -> ImportResult | PreparedTabularImport:
         """Import a tabular file through the five-stage pipeline.
 
         Args:
             file_path: Path to the file.
+            request: What the caller asked for and the answers given so far. An
+                unbound account gates when it carries weak candidates, for every
+                caller.
             source_bytes: Immutable source object to parse instead of reopening path.
             reviewed_plan: Persisted parse and mapping decisions to replay exactly.
             account_name: Account name for single-account files.
@@ -3476,35 +3425,10 @@ class ImportService:
                 account's name, so it is stored as typed. An inbox folder's
                 name is only a label.
             account_id: Id of an existing account (bypasses matching).
-            format_name: Explicit format name (bypass detection).
-            overrides: Field→column overrides.
-            sign: Sign convention override.
-            date_format_override: Date format override (strptime string).
-            number_format_override: Number format override.
-            save_format: Auto-save detected format for future imports.
-            sheet: Excel sheet name.
-            delimiter: Explicit delimiter.
-            encoding: Explicit encoding.
-            no_row_limit: Override row count limit.
-            no_size_limit: Override file size limit.
-            confirm: If True, acts as Accept signal to resolve_or_confirm.
-            human_sign_confirmation: Explicit human approval of an inferred
-                tabular sign inversion; independent of mapping acceptance.
             actor_kind: 'human' (always surfaces) or 'agent' (may self-accept at high tier).
-            account_bindings: Map of proposal_ref ("@0") or source_account_key ->
-                canonical account_id (adopt) or "new" (mint standalone),
-                ratifying the account-binding confirmation. An unbound account
-                gates when it carries weak candidates, for every caller.
-            account_metadata: Map of proposal_ref ("@0") or source_account_key
-                -> {account_name, account_subtype, last_four, currency_code}
-                captured into app.account_settings for accounts minted this
-                import. Same key vocabulary as account_bindings, because the
-                confirmation masks source_account_key and the ref is the only
-                referent a caller can read back from it.
             in_outer_txn: Join a caller-owned transaction for every write.
             emit_metrics: Emit Prometheus observations during this call.
             observations: Buffer observations for a caller-owned transaction.
-            force: Import a file some live batch already holds.
 
         Returns:
             ImportResult with summary.
@@ -3541,12 +3465,12 @@ class ImportService:
 
         # Fail fast on bad account_metadata before any DB writes — a later raise
         # mid-resolve would orphan account_links rows with no import batch.
-        _validate_account_metadata(account_metadata)
+        _validate_account_metadata(request.account_metadata)
 
-        if _omitted_fields:
+        if request.omitted_fields:
             from moneybin.services.import_confirmation import validate_omitted_fields
 
-            validate_omitted_fields(_omitted_fields, overrides)
+            validate_omitted_fields(request.omitted_fields, request.overrides)
             if reviewed_plan is not None:
                 raise ValueError(
                     "Optional omissions require a fresh tabular mapping, not a saved format or reviewed plan."
@@ -3557,8 +3481,8 @@ class ImportService:
         all_formats = merge_formats(builtin_formats, load_formats_from_db(self._db))
 
         matched_format: TabularFormat | None = None
-        if reviewed_plan is None and format_name:
-            matched_format = _selected_tabular_format(all_formats, format_name)
+        if reviewed_plan is None and request.format_name:
+            matched_format = _selected_tabular_format(all_formats, request.format_name)
 
         # Stage 1: Format detection — apply matched format's properties as
         # defaults. `import preview` resolves the same eight values from the
@@ -3577,11 +3501,11 @@ class ImportService:
         # headerless file loses its first row to the (0, True) fallback.
         read_settings = resolve_read_settings(
             matched_format,
-            delimiter=delimiter,
-            encoding=encoding,
-            sheet=sheet,
-            date_format=date_format_override,
-            number_format=number_format_override,
+            delimiter=request.delimiter,
+            encoding=request.encoding,
+            sheet=request.sheet,
+            date_format=request.date_format,
+            number_format=request.number_format,
         )
 
         # What a `header_row_consumed` retry has to repeat: this read, minus
@@ -3604,9 +3528,9 @@ class ImportService:
             sheet=read_settings.sheet,
             delimiter=read_settings.delimiter,
             encoding=read_settings.encoding,
-            no_row_limit=no_row_limit,
-            no_size_limit=no_size_limit,
-            force=force,
+            no_row_limit=request.no_row_limit,
+            no_size_limit=request.no_size_limit,
+            force=request.force,
         )
 
         # Digest before Phase 3 below, which commits account mappings and pending
@@ -3622,7 +3546,7 @@ class ImportService:
                 file_path,
                 "tabular",
                 digest=digest,
-                force=force,
+                force=request.force,
                 sheet=(
                     lambda: (
                         chosen_sheet
@@ -3643,7 +3567,7 @@ class ImportService:
                     format_override=read_settings.format_override,
                     delimiter_override=read_settings.delimiter,
                     encoding_override=read_settings.encoding,
-                    no_size_limit=no_size_limit,
+                    no_size_limit=request.no_size_limit,
                 )
                 read_result = read_file(
                     file_path,
@@ -3651,7 +3575,7 @@ class ImportService:
                     sheet=read_settings.sheet,
                     skip_rows=read_settings.skip_rows,
                     skip_trailing_patterns=read_settings.skip_trailing_patterns,
-                    no_row_limit=no_row_limit,
+                    no_row_limit=request.no_row_limit,
                     source_bytes=source_bytes,
                     declared_date_format=read_settings.date_format,
                 )
@@ -3669,7 +3593,7 @@ class ImportService:
                     format_info,
                     sheet=reviewed_plan.sheet,
                     skip_rows=reviewed_plan.skip_rows,
-                    no_row_limit=no_row_limit,
+                    no_row_limit=request.no_row_limit,
                     source_bytes=source_bytes,
                     has_header=reviewed_plan.has_header,
                 )
@@ -3682,19 +3606,19 @@ class ImportService:
         except Exception:
             if not _prepare_only:  # a preview writes nothing
                 read_options = (
-                    format_name,
-                    sheet,
-                    delimiter,
-                    encoding,
-                    date_format_override,
+                    request.format_name,
+                    request.sheet,
+                    request.delimiter,
+                    request.encoding,
+                    request.date_format,
                 )
                 self._log_failed_tabular_read(
                     file_path,
                     source_bytes,
                     caller_options=reviewed_plan is None
                     and any(option is not None for option in read_options),
-                    no_row_limit=no_row_limit,
-                    no_size_limit=no_size_limit,
+                    no_row_limit=request.no_row_limit,
+                    no_size_limit=request.no_size_limit,
                 )
             raise
 
@@ -3706,7 +3630,7 @@ class ImportService:
                     matched_format = fmt
                     break
 
-        if _omitted_fields and matched_format is not None:
+        if request.omitted_fields and matched_format is not None:
             raise ValueError(
                 "Optional omissions require a fresh tabular mapping, not a saved format or reviewed plan."
             )
@@ -3731,9 +3655,9 @@ class ImportService:
         if reviewed_plan is not None:
             declared_date_format = reviewed_plan.date_format
         elif matched_format:
-            declared_date_format = date_format_override or matched_format.date_format
+            declared_date_format = request.date_format or matched_format.date_format
         else:
-            declared_date_format = date_format_override
+            declared_date_format = request.date_format
 
         sign_evidence_header: str | None = None
         detected_flagged_fields: list[str] = []
@@ -3904,7 +3828,7 @@ class ImportService:
                 field_mapping=resolved.field_mapping,
                 confidence_tier=resolved.confidence,
                 df=df,
-                confirm=confirm,
+                confirm=request.confirm,
                 emit_metrics=emit_metrics,
                 observations=observations,
             )
@@ -3939,7 +3863,7 @@ class ImportService:
                 field_mapping=resolved.field_mapping,
                 confidence_tier=resolved.confidence,
                 df=df,
-                confirm=confirm,
+                confirm=request.confirm,
                 emit_metrics=emit_metrics,
                 observations=observations,
             )
@@ -3979,16 +3903,16 @@ class ImportService:
             mapping_result = detect_tabular_mapping(
                 df,
                 file_type=format_info.file_type,
-                date_format=date_format_override,
-                overrides=overrides,
-                omitted_fields=_omitted_fields,
+                date_format=request.date_format,
+                overrides=request.overrides,
+                omitted_fields=request.omitted_fields,
                 structural_red_flag=read_result.header_row_looks_like_data,
             )
             sign_evidence_header = mapping_result.sign_evidence_header
             detected_flagged_fields = [
                 field
                 for field in mapping_result.flagged_fields
-                if field not in (overrides or {})
+                if field not in (request.overrides or {})
             ]
             confidence = mapping_result.to_confidence(
                 t_high=bands.t_high, t_med=bands.t_med
@@ -4004,7 +3928,7 @@ class ImportService:
                 df,
                 file_type=format_info.file_type,
                 field_mapping=mapping_result.field_mapping,
-                date_format=date_format_override or mapping_result.date_format,
+                date_format=request.date_format or mapping_result.date_format,
             )
             proposed = ProposedMapping(
                 field_mapping=mapping_result.field_mapping,
@@ -4015,9 +3939,9 @@ class ImportService:
             )
 
             signal: Accept | Override | None
-            if overrides:
-                signal = Override(mapping=overrides)
-            elif confirm:
+            if request.overrides:
+                signal = Override(mapping=request.overrides)
+            elif request.confirm:
                 signal = Accept()
             else:
                 signal = None
@@ -4033,7 +3957,9 @@ class ImportService:
 
             required_fields = tabular_required_fields(
                 proposed_keys=set(proposed.field_mapping.keys()),
-                override_keys=set(overrides.keys()) if overrides else set(),
+                override_keys=set(request.overrides.keys())
+                if request.overrides
+                else set(),
             )
             # Every detection belongs in the histogram — the ones that never
             # reach resolve_or_confirm below *and* the ones that import
@@ -4081,13 +4007,13 @@ class ImportService:
             # this reads the identical rendered text instead of rebuilding
             # it. Skipped entirely when there's nothing to validate,
             # matching this validation's own no-op guard.
-            if date_format_override is not None:
+            if request.date_format is not None:
                 _validate_date_format_override(
                     proposed_samples_df,
                     mapping_result.field_mapping,
-                    date_format_override,
+                    request.date_format,
                 )
-            date_format_effective = date_format_override or mapping_result.date_format
+            date_format_effective = request.date_format or mapping_result.date_format
             if date_format_effective is None:
                 # A date column nothing could parse makes the plan unloadable at
                 # any tier: the transform drops every row and the import reports
@@ -4107,7 +4033,7 @@ class ImportService:
                     disposition="rollback",
                 )
                 _unreadable_date_ambiguous_header = (
-                    read_result.header_position_ambiguous and not confirm
+                    read_result.header_position_ambiguous and not request.confirm
                 )
                 raise ImportConfirmationRequiredError(
                     ConfirmationRequired(
@@ -4199,7 +4125,7 @@ class ImportService:
                 # first-contact confirmation request must name it before
                 # this classify_unconfirmable_plan call could see it.
                 _first_contact_ambiguous_header = (
-                    read_result.header_position_ambiguous and not confirm
+                    read_result.header_position_ambiguous and not request.confirm
                 )
                 raise ImportConfirmationRequiredError(
                     dataclasses.replace(
@@ -4274,7 +4200,7 @@ class ImportService:
                 field_mapping=outcome.field_mapping,
                 confidence_tier=confidence.tier,
                 df=df,
-                confirm=confirm,
+                confirm=request.confirm,
                 emit_metrics=emit_metrics,
                 observations=observations,
             )
@@ -4347,7 +4273,7 @@ class ImportService:
 
             if (
                 mapping_result.sign_needs_confirmation
-                and not sign
+                and not request.sign
                 and resolved.sign_convention != "negative_is_income"
             ):
                 # Presentation lives on the result, not the console: the CLI's
@@ -4376,7 +4302,7 @@ class ImportService:
         # once, against this same value (resolved.date_format), before
         # doing anything that reads their text — so this validates the
         # ALREADY-RENDERED frame, not stale native/mixed text.
-        final_date_format = date_format_override or resolved.date_format
+        final_date_format = request.date_format or resolved.date_format
         _validate_date_format_override(df, resolved.field_mapping, final_date_format)
 
         # All three branches converge here, and it sits ABOVE the success
@@ -4504,31 +4430,31 @@ class ImportService:
         # a function-local import binds the name for the WHOLE function, so
         # the header_row_consumed gate above — which reads it earlier — would
         # raise UnboundLocalError instead of reaching its confirmation.
-        if sign and sign not in get_args(SignConventionType):
+        if request.sign and request.sign not in get_args(SignConventionType):
             raise UserError(
-                f"Invalid sign convention: {sign!r}. "
+                f"Invalid sign convention: {request.sign!r}. "
                 f"Valid values: {list(get_args(SignConventionType))}.",
                 code=error_codes.IMPORT_INVALID_SIGN_CONVENTION,
             )
-        if number_format_override and number_format_override not in get_args(
+        if request.number_format and request.number_format not in get_args(
             NumberFormatType
         ):
             raise UserError(
-                f"Invalid number format: {number_format_override!r}. "
+                f"Invalid number format: {request.number_format!r}. "
                 f"Valid values: {list(get_args(NumberFormatType))}.",
                 code=error_codes.IMPORT_INVALID_NUMBER_FORMAT,
             )
-        if sign:
+        if request.sign:
             validate_explicit_sign_shape(
                 resolved.field_mapping,
-                cast(SignConventionType, sign),
+                cast(SignConventionType, request.sign),
             )
         detected_sign = resolved.sign_convention
-        if sign or date_format_override or number_format_override:
+        if request.sign or request.date_format or request.number_format:
             resolved = dataclasses.replace(
                 resolved,
-                sign_convention=cast(SignConventionType, sign)
-                if sign
+                sign_convention=cast(SignConventionType, request.sign)
+                if request.sign
                 else resolved.sign_convention,
                 # Reuses final_date_format (computed and validated above) —
                 # not a fresh `date_format_override or resolved.date_format`
@@ -4538,8 +4464,8 @@ class ImportService:
                 # impossible for the validated value and the applied value to
                 # diverge, not that today's logic happens to match.
                 date_format=final_date_format,
-                number_format=cast(NumberFormatType, number_format_override)
-                if number_format_override
+                number_format=request.number_format
+                if request.number_format
                 else resolved.number_format,
             )
 
@@ -4562,8 +4488,8 @@ class ImportService:
         try:
             self._gate_tabular_sign_convention(
                 detected_sign=detected_sign,
-                sign=sign,
-                human_sign_confirmation=human_sign_confirmation,
+                sign=request.sign,
+                human_sign_confirmation=request.human_sign_confirmation,
                 is_first_contact=matched_format is None,
                 evidence=sign_evidence_header
                 or resolved.field_mapping.get("amount", ""),
@@ -4607,7 +4533,7 @@ class ImportService:
             emit_metrics=emit_metrics,
             observations=observations,
         )
-        bindings = account_bindings or {}
+        bindings = request.account_bindings or {}
 
         # account_ids stamped on raw are source-NATIVE keys (DP-1); the resolver
         # writes the native->canonical app.account_links mapping as a side effect.
@@ -4844,7 +4770,9 @@ class ImportService:
 
         # Refs first: the confirmation masks source_account_key, so a caller on
         # a multi-account file can only key metadata by the ref it showed them.
-        metadata = _resolve_metadata_keys(source_accounts, account_metadata or {})
+        metadata = _resolve_metadata_keys(
+            source_accounts, request.account_metadata or {}
+        )
 
         # Phase 2 — gate on any account identity the caller hasn't ratified.
         # Raises ImportConfirmationRequiredError (no rows load) and returns the
@@ -5088,9 +5016,11 @@ class ImportService:
         # detector tier, so a user calling import_confirm with a complete
         # override on a low-tier file got their import to succeed but the
         # --save-format flag was silently ignored.
-        user_ratified_via_override = bool(overrides) or reviewed_plan is not None
+        user_ratified_via_override = (
+            bool(request.overrides) or reviewed_plan is not None
+        )
         if (
-            save_format
+            request.save_format
             and not matched_format
             and (
                 resolved.confidence in ("high", "medium") or user_ratified_via_override
@@ -5505,17 +5435,12 @@ class ImportService:
         self,
         file_path: Path,
         bridge_response: dict[str, Any],
+        request: ImportRequest,
         *,
-        save_format: bool = True,
-        account: str | None = None,
-        account_bindings: dict[str, str] | None = None,
-        account_metadata: dict[str, dict[str, str]] | None = None,
         source_bytes: bytes | None = None,
         in_outer_txn: bool = False,
         emit_metrics: bool = True,
         observations: MetricObservations | None = None,
-        confirm: bool = False,
-        force: bool = False,
     ) -> BridgeApplyResult:
         """Apply a driving agent's bridge response: validate, reconcile, load.
 
@@ -5549,24 +5474,17 @@ class ImportService:
             bridge_response: The agent's ``{recipe, rows}`` reply. Validated by
                 ``parse_bridge_response`` — a malformed shape or a recipe that
                 fails the security bounds (Req 9b) raises ``BridgeResponseError``.
-            save_format: Persist the recipe for future deterministic replay.
-                False mirrors ``--no-save-format`` (one-off / sensitive
-                statement; layout fingerprint never lands in ``app.pdf_formats``).
-            account: Name, handle or id of the existing account the statement
-                belongs to, as on ``import_file``.
-            account_bindings: Answers to a prior account-confirmation gate,
-                keyed by the statement's source-native account key.
-            account_metadata: Name and settings for each account being created,
-                keyed as ``account_bindings`` is.
+            request: Only ``save_format``, the account options, ``confirm`` and
+                ``force`` apply; the recipe carries the rest. ``save_format=False``
+                keeps the layout fingerprint out of ``app.pdf_formats``.
+                ``confirm`` is a person's approval of an inferred sign inversion.
             source_bytes: Immutable PDF object captured by the preview.
             in_outer_txn: Join a caller-owned transaction for every write.
             emit_metrics: Emit Prometheus observations during this call.
             observations: Buffer observations for a caller-owned transaction.
-            confirm: Human-only ratification of an inferred sign inversion.
-            force: Import a file some live batch already holds.
         """
-        _validate_account_metadata(account_metadata)
-        account_id, _ = self._select_account(account, None)
+        _validate_account_metadata(request.account_metadata)
+        account_id, _ = self._select_account(request.account, None)
         from moneybin.extractors.pdf.bridge import (
             BridgeResponseError,
             parse_bridge_response,
@@ -5615,7 +5533,7 @@ class ImportService:
             )
             raise
         if repeat := self._already_imported(
-            canonical, "pdf", digest=file_sha256, force=force
+            canonical, "pdf", digest=file_sha256, force=request.force
         ):
             return BridgeApplyResult(
                 outcome="already_imported",
@@ -5687,12 +5605,12 @@ class ImportService:
         decision = self._gate_pdf_sign_convention(
             decision,
             sign=None,
-            confirm=confirm,
+            confirm=request.confirm,
             emit_metrics=emit_metrics,
             observations=observations,
         )
         if (
-            confirm
+            request.confirm
             and decision.recipe is not None
             and decision.recipe.sign_convention == "negative_is_income"
             and not decision.card_markers
@@ -5730,11 +5648,13 @@ class ImportService:
             document_sha256=file_sha256,
             source_file=str(canonical),
         )
-        metadata = _resolve_metadata_keys([identity.source], account_metadata or {})
+        metadata = _resolve_metadata_keys(
+            [identity.source], request.account_metadata or {}
+        )
         gated = self._gate_account_proposals(
             pdf_resolver,
             [identity.source],
-            account_bindings,
+            request.account_bindings,
             channel="pdf",
             fallback_keys=identity.fallback_keys,
             incoming_transactions={
@@ -5766,7 +5686,7 @@ class ImportService:
             result=result,
             decision=decision,
             doc=doc,
-            save_format=save_format,
+            save_format=request.save_format,
             bound_source=gated[0],
             account_metadata=metadata.get(gated[0].source_account_key, {}),
             rung="bridge",
@@ -6354,22 +6274,17 @@ class ImportService:
     def _import_pdf(
         self,
         file_path: Path,
+        request: ImportRequest,
         *,
         source_bytes: bytes | None = None,
-        save_format: bool = True,
         account_id: str | None = None,
         actor_kind: "ActorKind" = "human",
         unattended: bool = False,
-        sign: str | None = None,
-        confirm: bool = False,
-        account_bindings: _AccountBindings | None = None,
-        account_metadata: dict[str, dict[str, str]] | None = None,
         include_unmaterialized_account_candidates: bool = False,
         in_outer_txn: bool = False,
         emit_metrics: bool = True,
         observations: MetricObservations | None = None,
         disclosure_consent: DisclosureConsent | None = None,
-        force: bool = False,
     ) -> ImportResult:
         """Import a native-text PDF via the Phase 2a routing state machine.
 
@@ -6391,15 +6306,15 @@ class ImportService:
 
         Args:
             file_path: Path to the PDF file.
+            request: What the caller asked for. ``save_format=False`` suppresses
+                every write to ``app.pdf_formats`` — the recipe save on first
+                contact AND the re-persist a ``sign`` triggers on a replay — so a
+                one-off or sensitive statement leaves no layout fingerprint.
+                ``sign`` is the recovery from a false-positive card detection
+                (see ``_gate_pdf_sign_convention``); ``confirm`` ratifies an
+                auto-derived credit-card inversion, which otherwise raises
+                ``ImportConfirmationRequiredError`` and loads nothing.
             source_bytes: Immutable PDF object to extract instead of reopening path.
-            save_format: When False, suppresses every write to
-                ``app.pdf_formats`` — the auto-derived recipe save on first
-                contact AND the recipe re-persist a ``sign=`` triggers on a
-                replay. Mirrors the tabular ``--no-save-format`` /
-                ``save_format=False`` semantics so a user/agent importing a
-                one-off or sensitive statement can avoid leaving (or mutating)
-                an ``app.pdf_formats`` row that fingerprints the layout for
-                future replays.
             account_id: Optional override for the account_id the rows are
                 attached to. Required when reconciliation passes via balances
                 alone (no account anchor captured) but the user still wants
@@ -6410,28 +6325,15 @@ class ImportService:
                 ``account_id`` semantics.
             include_unmaterialized_account_candidates: Include PDF accounts loaded
                 earlier in the current batch before the final core refresh.
-            account_bindings: Answers to a prior account-confirmation gate,
-                keyed by the statement's source-native account key: an existing
-                account_id to adopt, or "new".
-            account_metadata: Name and settings for each account being created,
-                keyed as ``account_bindings`` is.
             actor_kind: 'agent' when a driving agent that can fulfill a bridge
                 extraction is present (MCP, agent-driven CLI) — enables bridge
                 escalation. 'human'/default raises ``PDFNeedsExtractionError``.
             unattended: Nobody is present to act on the result; never builds a
                 bridge request, whatever ``actor_kind`` says.
-            sign: Override the detected sign convention (a
-                ``SignConventionType``). The in-band recovery from a
-                false-positive card detection — see
-                ``_gate_pdf_sign_convention``.
-            confirm: Ratify an auto-derived ``negative_is_income`` (credit-card)
-                inversion. Without it, such a statement raises
-                ``ImportConfirmationRequiredError`` and loads nothing.
             in_outer_txn: Join a caller-owned transaction for every write.
             emit_metrics: Emit Prometheus observations during this call.
             observations: Buffer observations for a caller-owned transaction.
             disclosure_consent: An adapter-verified consent; agent actors only.
-            force: Import a file some live batch already holds.
         """
         from moneybin.extractors.pdf.extractor import PDFExtractor
         from moneybin.extractors.pdf.routing import route_pdf_import
@@ -6439,7 +6341,7 @@ class ImportService:
         from moneybin.metrics.registry import PDF_IMPORT_TOTAL, PDF_SEED_ROWS_TOTAL
         from moneybin.tables import PDF_SEEDS
 
-        _validate_account_metadata(account_metadata)
+        _validate_account_metadata(request.account_metadata)
         canonical = file_path.resolve()
         result = ImportResult(file_path=str(canonical), file_type="pdf")
         resolved_alias = file_alias(canonical)
@@ -6464,7 +6366,7 @@ class ImportService:
         # Outside both try blocks: an unfinished earlier import is not a failed
         # read of the file.
         if repeat := self._already_imported(
-            canonical, "pdf", digest=file_sha256, force=force
+            canonical, "pdf", digest=file_sha256, force=request.force
         ):
             return repeat
         try:
@@ -6540,8 +6442,8 @@ class ImportService:
         # import_log row is stranded in "importing".
         decision = self._gate_pdf_sign_convention(
             decision,
-            sign=sign,
-            confirm=confirm,
+            sign=request.sign,
+            confirm=request.confirm,
             emit_metrics=emit_metrics,
             observations=observations,
         )
@@ -6559,7 +6461,7 @@ class ImportService:
         # a saved format would be told the convention came from a *saved* override
         # they are in fact supplying right now.
         if (
-            sign is None
+            request.sign is None
             and decision.recipe is not None
             and decision.recipe.sign_ratified
             and decision.matched_format_name is not None
@@ -6596,11 +6498,13 @@ class ImportService:
                 document_sha256=file_sha256,
                 source_file=str(canonical),
             )
-            metadata = _resolve_metadata_keys([identity.source], account_metadata or {})
+            metadata = _resolve_metadata_keys(
+                [identity.source], request.account_metadata or {}
+            )
             gated = self._gate_account_proposals(
                 pdf_resolver,
                 [identity.source],
-                account_bindings,
+                request.account_bindings,
                 channel="pdf",
                 fallback_keys=identity.fallback_keys,
                 incoming_transactions={
@@ -6642,10 +6546,10 @@ class ImportService:
                 result=result,
                 decision=decision,
                 doc=doc,
-                save_format=save_format,
+                save_format=request.save_format,
                 bound_source=pdf_bound,
                 account_metadata=pdf_metadata,
-                sign_override=sign,
+                sign_override=request.sign,
                 in_outer_txn=in_outer_txn,
                 emit_metrics=emit_metrics,
                 observations=observations,
@@ -7406,34 +7310,14 @@ class ImportService:
     def import_file(
         self,
         file_path: str | Path,
+        request: ImportRequest | None = None,
         *,
         source_bytes: bytes | None = None,
         reviewed_plan: ReviewedTabularPlan | None = None,
         refresh: bool = True,
-        institution: str | None = None,
-        force: bool = False,
         interactive: bool = False,
-        account: str | None = None,
-        new_account: str | None = None,
-        account_label: str | None = None,
-        format_name: str | None = None,
-        overrides: dict[str, str] | None = None,
-        _omitted_fields: frozenset[str] = frozenset(),
-        sign: str | None = None,
-        date_format: str | None = None,
-        number_format: str | None = None,
-        save_format: bool = True,
-        sheet: str | None = None,
-        delimiter: str | None = None,
-        encoding: str | None = None,
-        no_row_limit: bool = False,
-        no_size_limit: bool = False,
-        confirm: bool = False,
-        human_sign_confirmation: bool = False,
         actor_kind: ActorKind = "human",
         unattended: bool = False,
-        account_bindings: _AccountBindings | None = None,
-        account_metadata: dict[str, dict[str, str]] | None = None,
         in_outer_txn: bool = False,
         emit_metrics: bool = True,
         observations: MetricObservations | None = None,
@@ -7446,6 +7330,9 @@ class ImportService:
 
         Args:
             file_path: Path to the file to import.
+            request: What the caller asked for, plus any answers to an earlier
+                confirmation. Fields the file's type has no use for are ignored,
+                except account options, which are refused.
             source_bytes: Immutable source object to parse instead of reopening path.
             reviewed_plan: Persisted parse and mapping decisions to replay exactly.
             refresh: Whether to run the post-load refresh pipeline (matching +
@@ -7457,47 +7344,11 @@ class ImportService:
                 wrote nothing tabular and a full SQLMesh apply for no purpose
                 wastes a refresh cycle (and could raise on unrelated transform
                 failures even though no PDF data needs to propagate).
-            institution: Institution name override (OFX only). Auto-detected if
-                omitted.
-            force: Re-import even if the file has been imported before.
             interactive: Prompt for institution when resolution fails (OFX only).
-            account: Name, handle or id of the existing account a single-account
-                tabular or PDF file belongs to.
-            new_account: Name for the new account a single-account tabular file
-                belongs to. Refused when it already means an account.
-            account_label: What a single-account tabular file's surroundings call
-                its account, such as its inbox folder. Unlike ``new_account``,
-                it may be the label an existing account was imported under.
-            format_name: Explicit format name for tabular imports (bypasses
-                auto-detection).
-            overrides: Field→column overrides for tabular imports.
-            sign: Sign convention override. Tabular: overrides the detected
-                format. PDF: overrules the credit-card detector (the in-band
-                recovery from a false-positive inversion).
-            date_format: Date format override for tabular imports.
-            number_format: Number format override for tabular imports.
-            save_format: Auto-save detected format for future imports.
-            sheet: Excel sheet name for tabular imports.
-            delimiter: Explicit delimiter for tabular imports.
-            encoding: Explicit encoding for tabular imports.
-            no_row_limit: Override row count limit for tabular imports.
-            no_size_limit: Override file size limit for tabular imports.
-            confirm: Ratify the detected column mapping (tabular) or the
-                credit-card sign inversion (PDF).
-            human_sign_confirmation: Explicit human approval of an inferred
-                tabular sign inversion; never inferred from ``confirm``.
             actor_kind: 'human' (always surfaces) or 'agent' (may self-accept at high tier).
             unattended: Nobody is present to act on the result (inbox drain).
                 An unreadable PDF statement raises ``PDFNeedsExtractionError``
                 and never builds a bridge request, whatever ``actor_kind`` says.
-            account_bindings: Map of proposal_ref ("@0", the file's first source
-                account) or source_account_key -> existing account (adopt)
-                or "new" (mint standalone), ratifying the account-binding
-                confirmation. Honored on every channel — tabular, OFX and PDF
-                all raise the same gate.
-            account_metadata: Map of proposal_ref ("@0") or source_account_key
-                -> name and settings for accounts this import creates.
-                Honored on every channel.
             in_outer_txn: Join a caller-owned transaction for every write.
             emit_metrics: Emit Prometheus observations during this call.
             observations: Buffer observations for a caller-owned transaction.
@@ -7513,32 +7364,12 @@ class ImportService:
         """
         result = self._import_one(
             file_path,
+            request or ImportRequest(),
             source_bytes=source_bytes,
             reviewed_plan=reviewed_plan,
-            institution=institution,
-            force=force,
             interactive=interactive,
-            account=account,
-            new_account=new_account,
-            account_label=account_label,
-            format_name=format_name,
-            overrides=overrides,
-            _omitted_fields=_omitted_fields,
-            sign=sign,
-            date_format=date_format,
-            number_format=number_format,
-            save_format=save_format,
-            sheet=sheet,
-            delimiter=delimiter,
-            encoding=encoding,
-            no_row_limit=no_row_limit,
-            no_size_limit=no_size_limit,
-            confirm=confirm,
-            human_sign_confirmation=human_sign_confirmation,
             actor_kind=actor_kind,
             unattended=unattended,
-            account_bindings=account_bindings,
-            account_metadata=account_metadata,
             in_outer_txn=in_outer_txn,
             emit_metrics=emit_metrics,
             observations=observations,
@@ -7581,33 +7412,13 @@ class ImportService:
     def _import_one(
         self,
         file_path: str | Path,
+        request: ImportRequest,
         *,
         source_bytes: bytes | None = None,
         reviewed_plan: ReviewedTabularPlan | None = None,
-        institution: str | None = None,
-        force: bool = False,
         interactive: bool = False,
-        account: str | None = None,
-        new_account: str | None = None,
-        account_label: str | None = None,
-        format_name: str | None = None,
-        overrides: dict[str, str] | None = None,
-        _omitted_fields: frozenset[str] = frozenset(),
-        sign: str | None = None,
-        date_format: str | None = None,
-        number_format: str | None = None,
-        save_format: bool = True,
-        sheet: str | None = None,
-        delimiter: str | None = None,
-        encoding: str | None = None,
-        no_row_limit: bool = False,
-        no_size_limit: bool = False,
-        confirm: bool = False,
-        human_sign_confirmation: bool = False,
         actor_kind: ActorKind = "human",
         unattended: bool = False,
-        account_bindings: _AccountBindings | None = None,
-        account_metadata: dict[str, dict[str, str]] | None = None,
         include_unmaterialized_account_candidates: bool = False,
         in_outer_txn: bool = False,
         emit_metrics: bool = True,
@@ -7626,70 +7437,45 @@ class ImportService:
             raise FileNotFoundError(f"File not found: {path}")
 
         file_type = _detect_file_type(path)
-        if _omitted_fields and file_type != "tabular":
+        if request.omitted_fields and file_type != "tabular":
             raise ValueError("Optional omissions require a tabular import.")
         reject_unhonored_account_signals(
             file_type,
-            account=account,
-            new_account=new_account or account_label,
-            account_metadata=account_metadata,
+            account=request.account,
+            new_account=request.new_account or request.account_label,
+            account_metadata=request.account_metadata,
         )
-        account_id, given_name = self._select_account(account, new_account)
+        account_id, given_name = self._select_account(
+            request.account, request.new_account
+        )
         logger.info(f"Importing {_display_label(file_type, path)} file: {path}")
 
         if file_type == "ofx":
-            return self._import_ofx(
-                path,
-                institution=institution,
-                force=force,
-                interactive=interactive,
-                account_bindings=account_bindings,
-                account_metadata=account_metadata,
-            )
+            return self._import_ofx(path, request, interactive=interactive)
         if file_type == "tabular":
             tabular_result = self._import_tabular(
                 path,
+                request,
                 source_bytes=source_bytes,
                 reviewed_plan=reviewed_plan,
-                account_name=given_name or account_label,
+                account_name=given_name or request.account_label,
                 name_given=given_name is not None,
                 account_id=account_id,
-                format_name=format_name,
-                overrides=overrides,
-                _omitted_fields=_omitted_fields,
-                sign=sign,
-                date_format_override=date_format,
-                number_format_override=number_format,
-                save_format=save_format,
-                sheet=sheet,
-                delimiter=delimiter,
-                encoding=encoding,
-                no_row_limit=no_row_limit,
-                no_size_limit=no_size_limit,
-                confirm=confirm,
-                human_sign_confirmation=human_sign_confirmation,
                 actor_kind=actor_kind,
-                account_bindings=account_bindings,
-                account_metadata=account_metadata,
                 in_outer_txn=in_outer_txn,
                 emit_metrics=emit_metrics,
                 observations=observations,
-                force=force,
             )
             return cast(ImportResult, tabular_result)
 
         if file_type == "pdf":
             return self._import_pdf(
                 path,
+                request,
                 source_bytes=source_bytes,
-                save_format=save_format,
                 account_id=account_id,
                 actor_kind=actor_kind,
                 unattended=unattended,
-                sign=sign,
-                confirm=confirm,
-                account_bindings=account_bindings,
-                account_metadata=account_metadata,
                 include_unmaterialized_account_candidates=(
                     include_unmaterialized_account_candidates
                 ),
@@ -7697,18 +7483,16 @@ class ImportService:
                 emit_metrics=emit_metrics,
                 observations=observations,
                 disclosure_consent=disclosure_consent,
-                force=force,
             )
         raise ValueError(f"Unsupported file type: {file_type}")
 
     def import_files(
         self,
         paths: list[str | Path],
+        request: ImportRequest | None = None,
         *,
         refresh: bool = True,
-        force: bool = False,
         interactive: bool = False,
-        confirm: bool = False,
         actor_kind: ActorKind = "human",
         disclosure_consent: DisclosureConsent | None = None,
         account_bindings_by_path: Mapping[Path, dict[str, str]] | None = None,
@@ -7721,16 +7505,18 @@ class ImportService:
         SQLMesh failure the per-file outcomes are preserved and the error
         surfaces in ``transforms_error`` on the result envelope.
 
-        Account answers are keyed by the same validated paths as the batch.
-        For other per-file overrides (account_name, institution, format_name,
-        etc.) use ``import_file()`` for single
-        imports with overrides. ``disclosure_consent`` applies to every
-        bridge-eligible PDF in the call; without it each reports a content-free
-        ``ai_assistance_required`` confirmation.
+        ``request`` applies to every file, so it should carry only options that
+        make sense for all of them (``force``, ``confirm``); use
+        ``import_file()`` for anything that describes one file. Account answers
+        are keyed by the same validated paths as the batch.
+        ``disclosure_consent`` applies to every bridge-eligible PDF in the call;
+        without it each reports a content-free ``ai_assistance_required``
+        confirmation.
         """
         from moneybin.metrics.registry import IMPORT_BATCH_SIZE
 
         IMPORT_BATCH_SIZE.observe(len(paths))
+        shared = request or ImportRequest()
         bindings = account_bindings_by_path or {}
         per_file: list[PerFileResult] = []
         any_succeeded = False
@@ -7741,14 +7527,12 @@ class ImportService:
             try:
                 r = self._import_one(
                     path,
-                    force=force,
+                    replace(shared, account_bindings=ProposalBindings(bindings[path]))
+                    if path in bindings
+                    else shared,
                     interactive=interactive,
-                    confirm=confirm,
                     actor_kind=actor_kind,
                     include_unmaterialized_account_candidates=True,
-                    account_bindings=(
-                        ProposalBindings(bindings[path]) if path in bindings else None
-                    ),
                     disclosure_consent=disclosure_consent,
                 )
                 per_file.append(imported_file_result(str(path), r))
