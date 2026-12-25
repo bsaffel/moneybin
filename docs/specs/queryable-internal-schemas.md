@@ -27,7 +27,7 @@ strong guidance to prefer `core`/`app` for everything else.
 
 Masking stays sound because every queryable column resolves to a
 `DataClass` by a **declared** source — the `CLASSIFICATION` registry
-(`core`/`app`), each report's `@report(classes=…)` map (`reports`), or a
+(`core`/`app`), each report column's declared class (`reports`), or a
 short CRITICAL-column declaration for `raw`/`prep`. An undeclared `raw`/`prep`
 column is `INTERNAL` and returned as stored.
 
@@ -94,7 +94,7 @@ filter it ad hoc. Phase 1 closed that; Phase 2 closed the other two.
 | Data | How its columns get a `DataClass` |
 |---|---|
 | `core` / `app` | The `CLASSIFICATION` registry (unchanged source of truth) |
-| `reports.*` | Each report's **declared** `@report(classes=…)` map (ADR-013), reused as-is |
+| `reports.*` | Each column's class, **declared** on `@report` (ADR-013), reused as-is |
 | `raw` / `prep` fixed tables | A **short CRITICAL-column declaration** (account/routing numbers); all else → `INTERNAL`, returned as stored |
 | Google Sheets rows (`raw.gsheet_<alias>`) | No per-column declaration → returned as stored |
 | Rows stored from a PDF (`raw.pdf_seeds`, `raw.pdf_<alias>`) | Returned as stored, and over MCP only under a remembered PDF consent ([`pdf-disclosure-consent.md`](pdf-disclosure-consent.md) §5) |

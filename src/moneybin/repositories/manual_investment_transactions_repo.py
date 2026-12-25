@@ -50,6 +50,9 @@ class ManualInvestmentTransactionsRepo(BaseRepo):
     repository: ClassVar[str] = "manual_investment_transactions"
     table_ref: ClassVar[TableRef] = MANUAL_INVESTMENT_TRANSACTIONS
     pk_columns: ClassVar[tuple[str, ...]] = ("source_transaction_id",)
+    # Entry is audited once per batch; the rows are never edited afterwards.
+    target_id_columns: ClassVar[tuple[str, ...]] = ("import_id",)
+    watermark_columns: ClassVar[tuple[str, ...]] = ("created_at",)
 
     def _fetch_row(self, source_transaction_id: str) -> dict[str, Any] | None:
         return self._fetch_one(

@@ -141,13 +141,8 @@ class AccountIdReissueService:
         runs on and not the one the person was shown.
         """
         with operation():
-            self._db.begin()
-            try:
+            with self._db.transaction():
                 result = self._apply(self.plan())
-            except BaseException:
-                self._db.rollback()
-                raise
-            self._db.commit()
         ACCOUNT_IDS_REISSUED_TOTAL.labels(outcome="replaced").inc(result.replaced)
         ACCOUNT_IDS_REISSUED_TOTAL.labels(outcome="held").inc(result.held)
         logger.info(

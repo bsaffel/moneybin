@@ -8,21 +8,48 @@ minimal CREATE TABLE statements here.
 
 import uuid
 from collections.abc import Callable, Collection
+from contextlib import AbstractContextManager
 from datetime import datetime
+from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import duckdb
 import pytest
 import sqlglot
 from sqlglot import exp
 
+from moneybin import migrations
 from moneybin.database import SQLMESH_ROOT, Database
 from moneybin.tables import TableRef
+
+
+def mock_database() -> MagicMock:
+    """A mock ``Database`` whose ``transaction()`` calls its mocked begin/commit/rollback."""
+    db = MagicMock()
+
+    def transaction(*, join: bool = False) -> AbstractContextManager[None]:
+        return Database.transaction(db, join=join)
+
+    db.transaction = transaction
+    return db
+
 
 _MODEL_FRESHNESS_DDL = (
     "meta.model_freshness (model_name VARCHAR, last_changed_at TIMESTAMPTZ, "
     "last_applied_at TIMESTAMPTZ, last_executed_at TIMESTAMPTZ, model_kind VARCHAR)"
 )
+
+
+def start_with_migrations(monkeypatch: pytest.MonkeyPatch, directory: Path) -> None:
+    """Act as a process that started while *directory* held the migrations.
+
+    Call it again after changing the files to stand in for a restart.
+    """
+    monkeypatch.setattr(migrations, "_MIGRATIONS_DIR", directory)
+    monkeypatch.setattr(
+        migrations, "_startup_checksums", migrations.snapshot_checksums(directory)
+    )
 
 
 def record_sqlmesh_apply(db: Database, when: datetime) -> None:

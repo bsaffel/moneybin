@@ -3,7 +3,7 @@
 Mirrors :mod:`moneybin.services.matching_service`: a thin service that composes
 two Invariant-10 repos (``AccountLinksRepo`` and ``AccountLinkDecisionsRepo``)
 and coordinates multi-write atomic operations using the same
-``db.begin() / db.commit() / db.rollback()`` pattern.
+``Database.transaction()`` pattern.
 
 ``actor`` is the audit surface (``cli``/``mcp``); ``decided_by`` is the domain
 column (``user``/``system``/``auto``). The caller supplies both.
@@ -201,8 +201,8 @@ class AccountLinksService:
 
     Composes ``AccountLinkDecisionsRepo`` and ``AccountLinksRepo`` for all
     mutations (Invariant 10). Multi-step atomic operations use
-    ``db.begin()`` / ``db.commit()`` / ``db.rollback()`` with each repo method
-    called via ``in_outer_txn=True`` — the same pattern as
+    ``Database.transaction()`` with each repo method called via
+    ``in_outer_txn=True`` — the same pattern as
     :class:`~moneybin.services.matching_service.MatchingService.set_status`.
     """
 
@@ -230,23 +230,8 @@ class AccountLinksService:
     # ------------------------------------------------------------------
 
     def count_pending(self) -> int:
-        """Number of DISTINCT provisional accounts with pending, non-reversed decisions.
-
-        The review *unit* is the provisional account, not the raw decision row —
-        one provisional with two candidate proposals counts as one item, not two.
-        Returns 0 when the table does not yet exist.
-        """
-        try:
-            row = self._db.execute(
-                f"""
-                SELECT COUNT(DISTINCT provisional_account_id)
-                FROM {ACCOUNT_LINK_DECISIONS.full_name}
-                WHERE status = 'pending' AND reversed_at IS NULL
-                """,  # TableRef constant, no user values
-            ).fetchone()
-            return int(row[0]) if row else 0
-        except duckdb.CatalogException:
-            return 0
+        """Distinct provisional accounts awaiting review (fresh DB -> 0)."""
+        return self._decisions.count_pending()
 
     def pending(
         self,
@@ -270,7 +255,6 @@ class AccountLinksService:
             self._decisions.list_pending()
             if limit is None and decision_id is None
             else self._decisions.list_pending_groups(
-                group_columns=("provisional_account_id",),
                 item_id_columns=("provisional_account_id",),
                 limit=limit,
                 decision_id=decision_id,
@@ -652,7 +636,6 @@ class AccountLinksService:
         # (AccountResolver ← AccountLinkDecisionsRepo ← AccountLinksService would cycle).
         from moneybin.services.account_resolver import (
             AccountResolver,
-            refresh_account_link_pending_gauge,
         )
 
         resolver = AccountResolver(self._db, actor=self._actor)
@@ -683,8 +666,7 @@ class AccountLinksService:
         # Track unordered pairs written this run to avoid A→B + B→A double-writes.
         seen_pairs: set[frozenset[str]] = set()
 
-        self._db.begin()
-        try:
+        with self._db.transaction():
             for account_id in account_ids:
                 if account_id not in mergeable:
                     continue
@@ -732,12 +714,8 @@ class AccountLinksService:
                         in_outer_txn=True,
                     )
                     new_count += 1
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
 
-        refresh_account_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
         logger.info(f"Account-link backfill wrote {new_count} new pending decisions")
         return new_count
 
@@ -778,7 +756,6 @@ class AccountLinksService:
         """
         from moneybin.services.account_resolver import (
             AccountResolver,
-            refresh_account_link_pending_gauge,
         )
 
         if account_id == candidate_account_id:
@@ -855,17 +832,13 @@ class AccountLinksService:
             actor=self._actor,
             status="pending",
         )
-        refresh_account_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
         logger.info(f"Queued manual account-link proposal {decision_id} for review")
         return decision_id
 
     def record_committed_outer_decisions(self) -> None:
         """Refresh metrics after an enclosing transaction commits."""
-        from moneybin.services.account_resolver import (
-            refresh_account_link_pending_gauge,
-        )
-
-        refresh_account_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
 
     def set(  # mirrors the existing set_status verb shape; "set" is the surface verb
         self,
@@ -898,7 +871,7 @@ class AccountLinksService:
           Rejects every pending, non-reversed decision for the provisional
           account. No repoint — the provisional stays its own canonical account.
 
-        All writes run inside one ``db.begin()`` / ``db.commit()`` transaction
+        All writes run inside one ``Database.transaction()``
         (matching :meth:`MatchingService.set_status`). Each repo method is
         called with ``in_outer_txn=True`` so it joins the enclosing transaction
         instead of opening a nested one.
@@ -912,9 +885,7 @@ class AccountLinksService:
           uses (MUTATION_CONSTRAINT_VIOLATION). It can still be rejected.
         """
         collapsed = 0
-        if not in_outer_txn:
-            self._db.begin()
-        try:
+        with self._db.transaction(join=in_outer_txn):
             from moneybin.investments.dependency_publication import (
                 dependency_publication,
                 record_equivalence,
@@ -1137,12 +1108,6 @@ class AccountLinksService:
                             in_outer_txn=True,
                         )
 
-            if not in_outer_txn:
-                self._db.commit()
-        except BaseException:
-            if not in_outer_txn:
-                self._db.rollback()
-            raise
         # Only a merge that survived every write owes the disclosure. DuckDB
         # rolls a failed one back; a counter already folded into the instance
         # would not roll back with it, and the next merge here would report a
@@ -1152,11 +1117,7 @@ class AccountLinksService:
             return None
         # Accept/reject changed the pending count — refresh the gauge (only
         # reached on a successful commit; the except above re-raises).
-        from moneybin.services.account_resolver import (
-            refresh_account_link_pending_gauge,
-        )
-
-        refresh_account_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
         if target_account_id is None:
             return None
         self._name_reviews.refresh_pending_gauge()

@@ -80,6 +80,7 @@ class CategorizationDecisionsRepo(BaseRepo):
     repository = "categorization_decisions"
     table_ref = CATEGORIZATION_DECISIONS
     pk_columns = ("decision_id",)
+    watermark_columns = ("proposed_at", "decided_at", "reversed_at")
     # The accepted category/subcategory display snapshot. undo_event below
     # overrides the generic reverser for its own is_undo=False events (it only
     # ever toggles reversed_at/reversed_by, never rewrites these columns), but

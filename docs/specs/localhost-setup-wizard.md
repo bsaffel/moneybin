@@ -1,0 +1,237 @@
+# Localhost setup wizard
+
+> Type: Feature
+> Status: in-progress
+> Companions: [First-run setup](mcp-first-run-setup.md), [Capabilities](moneybin-capabilities.md), [Privacy and AI trust](privacy-and-ai-trust.md), [Export](export.md), [Observability](observability.md).
+
+## Milestone 1
+
+The first milestone guides local installation and snapshot export review.
+It keeps live access disabled. Its read-only inspection checks registration
+of the profile selected by the launcher. A missing profile or a directory
+without registration requires first-run setup. Inspection never creates or
+repairs a profile, opens its database or contacts an assistant.
+
+| Assistant | Local installation target | Snapshot | Live |
+|---|---|---|---|
+| Claude | `claude-desktop` | Export review only | Disabled |
+| ChatGPT | `chatgpt-desktop` | Export review only | Disabled |
+
+`inspect_setup` takes an explicit profile name, assistant, goal and launch
+context (`cli` or `harness`). It returns the normalized profile name, the
+selection, bounded checks and an optional handoff. Each check records its
+result, evidence source and any remedy. A handoff identifies the next step.
+It proves neither installation nor account eligibility. Capture and harness
+compatibility remain unknown. No snapshot is created or uploaded during
+inspection.
+
+The sections below describe the full design. Live provisioning, publication,
+authorization, unlock and verification are deferred. Future live examples
+describe proposed behavior and confer no authority in the first milestone.
+
+## Outcome and ownership
+
+An owner connects one existing self-hosted profile to an assistant from a
+temporary page on their Mac. They can tell who receives what, what remains
+available after quitting, and how to stop access. The wizard guides setup and
+verifies outcomes. The remote MCP runtime owns HTTPS, identity, authorization,
+profile isolation and shutdown. The dashboard integration owns capture,
+persistence and refresh. A successful connection proves neither dashboard
+creation nor refresh.
+
+The proposed entry point is `moneybin mcp remote setup --profile NAME`.
+Use the existing profile resolver. If no profile is registered, explain how
+to complete first-run setup and exit without creating one. Show the resolved
+profile before any change. Changing profiles requires a fresh invocation.
+Open the default browser once from a trusted local process. Offer a local
+terminal fallback if opening fails. An assistant may explain how to start
+setup. It never receives a setup link, approves access or initiates publication.
+
+The wizard requires no MoneyBin Cloud login. It adds no login item, menu bar,
+permanent API listener, shared gateway or new MCP tool. Its lifetime is
+independent of the owning MCP session. Finishing the wizard cannot leave a
+wizard-owned remote server running.
+
+## Owner journey
+
+Use the MoneyBin wordmark, shared color and typography tokens, labeled controls,
+visible focus and vault status bar. Follow the system theme, respect reduced
+motion and serve assets locally. Keep profile, step, current exposure and next
+action visible. Announce progress to assistive technology without moving focus.
+Use plain language first, with redacted technical details on demand.
+
+1. **Choose an assistant and goal.** Offer Claude and ChatGPT according to
+   verified capabilities. Explain disabled choices. An installed desktop app
+   does not establish account eligibility. Local assistant setup hands off to
+   existing client installation. Snapshot hands off to a scoped export review,
+   explains that a cloud copy survives disconnect and requires no tunnel or
+   identity enrollment. Never upload automatically. If capture is unverified,
+   offer export only. Only live access continues through remote provisioning.
+2. **Check this Mac.** Check the selected profile, supported helpers, private
+   storage, available owner session and required local communication. Show
+   which environment was tested. A CLI pass leaves harness compatibility
+   unknown until observed there. Explain the smallest verified permission and
+   recovery steps. Never change sandbox policy or suggest unrestricted access.
+3. **Secure the connection.** Explain that the address is public and protected
+   operations require approval. Show the intended profile and provider before
+   enrollment. Reuse valid configuration. Guide the owner through Tailscale,
+   any required administrator approval and private Pocket ID passkey enrollment.
+   Offer backup enrollment. Keep provider and system prompts authentic.
+   Observe results automatically. No secrets, client IDs or shell commands
+   need to be copied between providers. Require explicit approval before public
+   exposure. Do not count an identity receipt as proof of passkey enrollment.
+4. **Connect the assistant.** Release provisioning ownership before asking
+   the owner to start or reconnect their configured desktop client or foreground
+   CLI. Wait for the selected runtime to report verified readiness. If running
+   already, observe it without taking over. Offer one copy button for the
+   verified public MCP URL and host-specific guidance. Keep this page open
+   through OAuth. Verify the resulting connection against this attempt,
+   profile and expected client. If attribution is ambiguous, stop and explain.
+5. **Review access.** Show the actual recipient, purpose, read-only operations,
+   data classes, exclusions and expiry. Start with summaries. Never promise
+   restrictions the backend cannot enforce. Show provider consent, AI-host
+   disclosure, connection approval and local unlock as distinct decisions.
+   Guide the owner through any missing standing AI-host consent at a trusted
+   local boundary. The wizard cannot grant consent on the owner's behalf.
+   Integrate review into the trusted local browser flow.
+   Have the local operator confirm the exact connection terms and separately
+   request a bounded unlock. Declining leaves access denied. Never auto-renew.
+6. **Verify and finish.** Distinguish configured, reachable, signed in,
+   approved, unlocked and verified. Confirm a harmless authenticated probe
+   from the intended client and evaluate current permissions without fetching
+   financial rows. If the host requires a manual test, supply a short prompt
+   and wait for observed evidence. Offer a starter prompt for supported
+   dashboards. Explain how to lock, revoke and disable. Stopping the owning
+   session ends live access. A later session needs a fresh unlock.
+
+Example recovery copy: “Personal is configured. Open your desktop assistant
+on this Mac, then choose Check again.” If the cause is unknown, say what
+could not be verified. Never imply that a saved snapshot has refreshed.
+
+## Backend contracts
+
+These are proposed interfaces. All adapters call typed application services
+with an explicit caller, profile and authorization context. No CLI scraping,
+MCP loopback calls or direct database access from web handlers. Domain
+decisions stay in services. HTTP status, browser state and display strings stay
+in adapters. Services must not import MCP internals.
+
+| Proposed capability | Input and result | Existing seam or gap |
+|---|---|---|
+| `setup.inspect` | Selected profile, host, goal and launch context → bounded checks with pass, blocked or unknown, evidence source and remedy code | Reuse ProfileService registration checks. Add a read-only capability evaluator and host support matrix. |
+| `setup.prepare` | Confirmed intent and expected configuration revision → current phase, pending owner action or verified receipt | Adapt remote work in progress through create_identity_setup, resume_identity_setup and provision_private_identity. Add orchestration for ingress, enrollment verification and configuration readback. |
+| `connections.status` | Bound profile and expected deployment → runtime generation, availability, lock state, expiry and sanitized connection summaries | Adapt StatusRequest and ConnectionsRequest. Add correlation between the expected client, observed connection and current attempt. |
+| `connections.review` | Verified connection and preset → exact allowed terms, missing gates and review revision | Reuse ConsentService.active_host_grant and remote policy. Map approved terms to GrantApproval only at the trusted operator boundary. |
+| `setup.verify` | Attempt, generation and expected connection → probe result, current gate decisions and timestamp | Add nonfinancial client evidence. Separate transport success from permission to read data. |
+| `setup.close` | Finish, cancel or timeout → cleanup receipt and remaining actions | Release temporary resources, preserve durable enrollment, and report partial completion. Existing disable and withdrawal operations remain separate. |
+
+The local operator retains ApproveRequest and UnlockRequest. Never proxy the
+control socket through a generic HTTP route. Revalidate effective settings,
+owner identity, deployment generation, grant revision and expiry before each
+privileged action. If anything changes, invalidate the review and ask again.
+
+## First HTTP surface
+
+Use the repository's versioned resource conventions. All routes below are
+loopback-only in this feature. The first two are candidates for reuse in a
+future authenticated REST API. Access from other clients requires its own
+authentication, authorization and exposure review.
+
+| Method and path | Contract |
+|---|---|
+| GET `/api/v1/remote-access/status` | Read the bound profile's sanitized runtime status. Never start it. |
+| GET `/api/v1/connections` | Return bounded, paginated summaries for this profile. Omit tokens, upstream IDs, unrelated profiles and financial values. |
+| POST `/api/v1/admin/setup-sessions` | Create a workflow for an allowed assistant and mode. Return 201, Location and the initial representation. No publication. |
+| GET `/api/v1/admin/setup-sessions/{id}` | Read the current representation, ETag and suggested poll interval. Polling never triggers a transition or extends the idle deadline. |
+| POST `/api/v1/admin/setup-sessions/{id}/checks` | Run bounded checks and record the context tested. |
+| POST `/api/v1/admin/setup-sessions/{id}/preparations` | Start or reconcile only the reviewed preparation. Return 202 and a status location while pending. |
+| POST `/api/v1/admin/setup-sessions/{id}/publication-requests` | Prompt the owner to confirm the exact profile and address in the trusted local review. Return 202. Only the owner may enable that configuration. The owning runtime controls exposure. |
+| POST `/api/v1/admin/setup-sessions/{id}/operator-requests` | Request local review of a connection or a bounded unlock, one at a time. Return 202. Require the review revision and a separate local decision for each. |
+| GET `/api/v1/admin/setup-sessions/{id}/review` | Return effective terms for one verified connection, missing gates and review revision. |
+| POST `/api/v1/admin/setup-sessions/{id}/verifications` | Check evidence after an external action. Never infer success from a browser redirect. |
+| POST `/api/v1/admin/setup-sessions/{id}/finish` | Confirm the branch-specific result and close the wizard after acknowledgement. |
+| DELETE `/api/v1/admin/setup-sessions/{id}` | Cancel this attempt. Preserve existing connections, grants, profile and runtime. |
+
+Example live response while waiting for the owning client:
+
+```json
+{
+  "id": "example-attempt",
+  "revision": 4,
+  "assistant": "claude",
+  "mode": "live",
+  "phase": "waiting_for_runtime",
+  "next_action": "open_desktop",
+  "checks": [{"code": "harness_socket", "result": "unknown"}],
+  "access": {"connected": false, "approved": false, "unlocked": false},
+  "retry_after_seconds": 2
+}
+```
+
+The server derives the profile from the trusted launcher. Reject unknown
+fields, arbitrary paths, redirect destinations, commands and client-provided
+approval flags. Bind opaque IDs to the authenticated browser session. Require
+If-Match for changes to an existing workflow and an idempotency key for POST.
+Replay the same request with the original outcome while valid. Reject a key
+reused with different input. Reconcile uncertain provider outcomes before
+retrying. Return stable error codes and a safe next action. Use 400 for
+invalid input, 401 for missing browser authentication, 403 for denied action,
+404 for unrelated resources, 409 for conflicting ownership, 410 for expired
+attempts, 412 for stale revisions and 503 for unavailable dependencies.
+
+Publish a tested OpenAPI description alongside the implementation. Share
+status, pagination, error and revision schemas across future HTTP consumers.
+Test common capability outcomes against CLI and MCP where supported. Keep
+operator-only exclusions explicit. This issue adds no financial REST routes
+or general REST server.
+
+## Local boundary and recovery
+
+- Bind exclusively to an ephemeral IPv4 loopback port before opening the
+  browser. Reject unexpected Host and Origin values. Require anti-CSRF
+  proof on mutations. Disable cross-origin access, framing, remote assets,
+  caching and referrer disclosure. GET never changes configuration.
+- Exchange a short-lived, single-use launch capability for a session bound
+  to the initiating browser. Keep it out of query strings, logs, history
+  after bootstrap, analytics and MCP output. Remove any bootstrap fragment
+  before rendering. Use an HttpOnly, SameSite=Strict session cookie with a
+  per-launch name and an independent in-memory request proof. Cookies alone
+  cannot isolate localhost ports. Require a fresh launch after expiry.
+- Proposed defaults are 60 seconds for bootstrap, 10 minutes idle and
+  30 minutes absolute. Bound retries and polling. A lost tab eventually
+  expires. Cancel, owner-process exit and timeout close the listener and
+  stop only wizard-owned work. Never rely on a browser unload event.
+- Serialize changes per profile using existing ownership order. Keep no
+  configuration lock while waiting for a person. Reacquire and compare
+  revisions before commit. Reopen the existing setup journal only for an
+  exact binding. On resume recheck provider, configuration and runtime
+  evidence. Never persist browser authority or resume an unlock.
+- If previously approved changes survived interruption, list them and offer
+  the existing disable or recovery path. Never claim rollback without proof.
+  A blocked browser launch or loopback bind leaves local stdio available.
+- Record bounded local counters for started, completed, cancelled, expired,
+  blocked and resumed workflows, plus duration by phase and fixed error
+  category. Exclude identifiers, URLs, financial data and secrets. No
+  telemetry export. Keep access decisions in the existing privacy audit.
+
+## Acceptance
+
+1. Exercise both assistants against all three goals with synthetic profiles.
+   Unsupported combinations explain the limitation without provisioning.
+   Local and export-only routes never start remote services.
+2. Complete a keyboard-only run with a screen reader, including an external
+   approval, retry and return to the correct step. Verify dark and light
+   themes, reduced motion and accessible status changes.
+3. Demonstrate rejection of a second browser, replay, foreign origin, wrong
+   host, stale review, profile substitution and expired session. Verify that
+   public ingress cannot serve any wizard page or API.
+4. Interrupt each durable step and resume. Double-submit, race two tabs,
+   change the configuration and stop the owner during verification. Prove
+   no duplicate credentials, implicit grants, leaked listeners or cross-profile
+   effects. A different profile continues independently.
+5. Test missing consent, denied unlock, lost callbacks, expired leases and
+   unavailable hosts. A connection alone never earns a ready state. Confirm
+   finish preserves the owning runtime and quitting that runtime ends access.
+6. Validate HTTP examples and errors against OpenAPI and compare status and
+   policy decisions with the trusted CLI. Document minimum verified host
+   permissions, manual recovery and a no-browser path before claiming support.

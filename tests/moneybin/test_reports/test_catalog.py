@@ -120,7 +120,6 @@ def _sql_report(
         description="Test SQL report.",
         view=TableRef("reports", "test_summary"),
         runner=_sql_runner,
-        classes=_CLASSES,
         columns=_COLUMNS,
         semantics=_SEMANTICS,
         params=(
@@ -623,7 +622,6 @@ def test_sensitive_mapping_parameter_metadata_is_summarized_without_keys(
         description="Nested parameter report.",
         view=TableRef("reports", "test_nested"),
         runner=runner,
-        classes=_CLASSES,
         columns=_COLUMNS,
         semantics=_SEMANTICS,
         params=(
@@ -675,7 +673,6 @@ def test_low_mapping_parameter_metadata_retains_frozen_json_shape() -> None:
         runner=_sql_runner,
         columns=_COLUMNS,
         semantics=_SEMANTICS,
-        classes=_CLASSES,
         params=(
             ParamSpec(
                 "categories",
@@ -792,7 +789,7 @@ def test_an_extension_may_not_claim_the_user_namespace(
     would be presented on every surface as the caller's own saved report: listed
     under ``--tier user``, explained at MEDIUM as user-authored text, and — the
     part that matters — believed to carry a class map *derived* from its SQL. Its
-    ``classes={...}`` is declared by the package author instead, which is exactly
+    column classes are declared by the package author instead, which is exactly
     the "user-supplied class in the map" that `.claude/rules/reports.md` forbids.
     """
     monkeypatch.setattr(registry, "_extension_reports", {})

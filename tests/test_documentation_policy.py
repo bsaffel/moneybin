@@ -1182,15 +1182,16 @@ def _hidden_stub_count() -> int:
 
 
 def _doctor_investment_check_count() -> int:
-    """Length of the `investment_checks` list `DoctorService.run_all` runs.
+    """Investment checks `DoctorService.run_all` runs: its own list and the queries.
 
-    The list is local to the method, so it is read from the source rather
-    than by running the doctor against a database.
+    `investment_checks` is local to the method, so it is read from the source
+    rather than by running the doctor against a database.
     """
     import ast
     import inspect
     import textwrap
 
+    from moneybin.services.doctor_checks import INVESTMENT_ROW_CHECKS
     from moneybin.services.doctor_service import DoctorService
 
     tree = ast.parse(textwrap.dedent(inspect.getsource(DoctorService.run_all)))
@@ -1215,7 +1216,7 @@ def _doctor_investment_check_count() -> int:
     assert not any(isinstance(e, ast.Starred) for e in checks.elts), (
         "investment_checks unpacks a sequence; count it another way"
     )
-    return len(checks.elts)
+    return len(checks.elts) + len(INVESTMENT_ROW_CHECKS)
 
 
 def _duckdb_versions() -> tuple[tuple[int, ...], tuple[int, ...]]:

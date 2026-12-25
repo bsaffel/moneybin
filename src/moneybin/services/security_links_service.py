@@ -4,8 +4,7 @@ Mirrors :mod:`moneybin.services.merchant_links_service`: a thin service that
 composes audited repos (``SecuritiesRepo``, ``SecurityLinksRepo``,
 ``SecurityLinkDecisionsRepo``, ``LotSelectionsRepo``,
 ``ManualInvestmentTransactionsRepo``) and coordinates their writes inside one
-``db.begin()`` / ``db.commit()`` / ``db.rollback()`` transaction, each repo
-called with ``in_outer_txn=True``.
+``Database.transaction()``, each repo called with ``in_outer_txn=True``.
 
 ``accept_merge`` is the app-state cascade for a provisional-security merge.
 Within ONE transaction it re-points ``app.lot_selections`` at the survivor
@@ -149,14 +148,8 @@ class SecurityLinksService:
     # ------------------------------------------------------------------
 
     def count_pending(self) -> int:
-        """Distinct provider refs awaiting review (fresh DB -> 0).
-
-        Grouped unit, matching :meth:`pending`'s grouping — see
-        ``SecurityLinkDecisionsRepo.count_pending_provider_refs``. The
-        ``SECURITY_LINK_REVIEW_PENDING`` gauge counts a different unit (raw
-        decision rows); it does not go through this service.
-        """
-        return self._decisions.count_pending_provider_refs()
+        """Distinct provider refs awaiting review (fresh DB -> 0)."""
+        return self._decisions.count_pending()
 
     def list_pending(self) -> list[dict[str, Any]]:
         """Pending, non-reversed decisions ordered ``ref_value, decision_id``."""
@@ -182,7 +175,6 @@ class SecurityLinksService:
             self._decisions.list_pending()
             if limit is None and decision_id is None
             else self._decisions.list_pending_groups(
-                group_columns=("ref_kind", "ref_value"),
                 item_id_columns=("source_type", "ref_kind", "ref_value"),
                 limit=limit,
                 decision_id=decision_id,
@@ -498,9 +490,7 @@ class SecurityLinksService:
         same confirming safety check the merge path applies), or when that
         security no longer exists.
         """
-        if not in_outer_txn:
-            self._db.begin()
-        try:
+        with self._db.transaction(join=in_outer_txn):
             decision = self._require_pending(decision_id)
             self._require_bindable(decision, decision_id=decision_id, into=into)
             if verify_accept is not None:
@@ -528,12 +518,6 @@ class SecurityLinksService:
                 decided_by=decided_by,
                 parent_audit_id=event.audit_id,
             )
-            if not in_outer_txn:
-                self._db.commit()
-        except BaseException:
-            if not in_outer_txn:
-                self._db.rollback()
-            raise
         if in_outer_txn:
             return
 
@@ -544,11 +528,7 @@ class SecurityLinksService:
         )
         restate_after_accept(self._db)
 
-        from moneybin.services.security_resolver import (
-            refresh_security_link_pending_gauge,
-        )
-
-        refresh_security_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
 
     def reject_merge(
         self,
@@ -572,9 +552,7 @@ class SecurityLinksService:
 
         Raises ``UserError`` when the decision is unknown or not pending.
         """
-        if not in_outer_txn:
-            self._db.begin()
-        try:
+        with self._db.transaction(join=in_outer_txn):
             self._require_pending(decision_id)
             self._decisions.update_status(
                 decision_id,
@@ -583,33 +561,19 @@ class SecurityLinksService:
                 actor=self._actor,
                 in_outer_txn=True,
             )
-            if not in_outer_txn:
-                self._db.commit()
-        except BaseException:
-            if not in_outer_txn:
-                self._db.rollback()
-            raise
         if in_outer_txn:
             return
         SECURITY_LINK_DECISION_OUTCOMES_TOTAL.labels(outcome="rejected").inc()
         logger.info(f"security merge rejected: decision={decision_id}")
 
         # Rejecting changed the pending count — refresh the gauge.
-        from moneybin.services.security_resolver import (
-            refresh_security_link_pending_gauge,
-        )
-
-        refresh_security_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
 
     def record_committed_outer_outcomes(self, outcomes: tuple[str, ...]) -> None:
         """Record metrics after an enclosing transaction commits."""
         for outcome in outcomes:
             SECURITY_LINK_DECISION_OUTCOMES_TOTAL.labels(outcome=outcome).inc()
-        from moneybin.services.security_resolver import (
-            refresh_security_link_pending_gauge,
-        )
-
-        refresh_security_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
 
     def accept_merge(
         self,
@@ -676,9 +640,7 @@ class SecurityLinksService:
         - A lot selection cannot be remapped, or ``core`` is not materialized and
           selections exist (MUTATION_CONSTRAINT_VIOLATION).
         """
-        if not in_outer_txn:
-            self._db.begin()
-        try:
+        with self._db.transaction(join=in_outer_txn):
             from moneybin.investments.dependency_publication import (
                 dependency_publication,
                 record_equivalence,
@@ -792,12 +754,6 @@ class SecurityLinksService:
                     parent_audit_id=parent_audit_id,
                     in_outer_txn=True,
                 )
-            if not in_outer_txn:
-                self._db.commit()
-        except BaseException:
-            if not in_outer_txn:
-                self._db.rollback()
-            raise
         if in_outer_txn:
             return
 
@@ -813,11 +769,7 @@ class SecurityLinksService:
 
         # Accepting changed the pending count (the named decision plus its
         # auto-rejected siblings) — refresh the gauge.
-        from moneybin.services.security_resolver import (
-            refresh_security_link_pending_gauge,
-        )
-
-        refresh_security_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
 
     # ------------------------------------------------------------------
     # Internal helpers

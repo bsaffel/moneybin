@@ -34,7 +34,7 @@ from moneybin.cli.utils import (
 )
 from moneybin.database import get_database
 from moneybin.errors import UserError
-from moneybin.privacy.classified_envelope import classify
+from moneybin.privacy.classification import classify
 from moneybin.privacy.disclosure import AIHost, disclosure_request_id, risk_statement
 from moneybin.privacy.payloads.imports import (
     ImportAIAssistanceRequiredPayload,

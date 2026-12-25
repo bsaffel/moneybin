@@ -28,6 +28,7 @@ from moneybin.services.investment_service import (
     TAXONOMY,
 )
 from tests.moneybin.db_helpers import link_raw_accounts
+from tests.moneybin.doctor_helpers import run_row_check
 
 pytestmark = pytest.mark.integration
 
@@ -2356,7 +2357,7 @@ def test_item_reporting_zero_holdings_nulls_the_claim_and_surfaces_the_phantom(
     # NULL, not the stale 10 from the superseded sync_j1 snapshot.
     assert row == (Decimal("10"), None, None)
 
-    result = DoctorService(core_ledger)._run_investment_phantom_holdings()  # pyright: ignore[reportPrivateUsage]
+    result = run_row_check(core_ledger, "investment_phantom_holdings")
     assert result.status == "warn"
     assert result.affected_ids == ["mb21_zero_account:cat0000000d4"]
 

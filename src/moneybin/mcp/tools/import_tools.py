@@ -79,7 +79,7 @@ from moneybin.mcp.pdf_disclosure import (
     settle_after_error,
     settle_disclosure_consent,
 )
-from moneybin.privacy.classified_envelope import build_classified_envelope, classify
+from moneybin.privacy.classification import classify
 from moneybin.privacy.payloads.imports import (
     ImportAIAssistanceRequiredPayload,
     ImportAlreadyImportedPayload,
@@ -1233,8 +1233,8 @@ async def import_preview_coarse(
             except DisclosureConsentPendingError as needed:
                 return cast(
                     ResponseEnvelope[ImportPreviewCoarsePayload],
-                    build_classified_envelope(
-                        ImportAIAssistanceRequiredPayload(
+                    build_envelope(
+                        data=ImportAIAssistanceRequiredPayload(
                             consent_request=cast(
                                 ImportConsentRequest, needed.consent_request
                             )
@@ -1458,7 +1458,7 @@ def _stage_preview_coarse(
         ]
     return cast(
         ResponseEnvelope[ImportPreviewCoarsePayload],
-        build_classified_envelope(final_payload, actions=actions),
+        build_envelope(data=final_payload, actions=actions),
     )
 
 
@@ -1651,6 +1651,7 @@ def import_formats() -> ResponseEnvelope[ImportFormatsPayload]:
     kind, routing target, and replay statistics. Filter by ``type`` to narrow.
     Use ``import_preview`` to test a tabular format against a specific file.
     """
+    from moneybin.migrations import MigrationRestartRequiredError
     from moneybin.services.import_service import ImportService
 
     pdf_format_rows: list[ImportFormatEntry] = []
@@ -1661,6 +1662,9 @@ def import_formats() -> ResponseEnvelope[ImportFormatsPayload]:
         with get_database(read_only=True) as db:
             formats, builtin, pdf_formats = ImportService(db).list_formats()
             pdf_format_rows = [pdf_format_row(pf) for pf in pdf_formats]
+    except MigrationRestartRequiredError:
+        # Built-ins alone would hide the restart this server needs.
+        raise
     except Exception:
         from moneybin.extractors.tabular.formats import (
             load_builtin_formats,
@@ -1735,27 +1739,6 @@ def _import_status_position(
         ) from exc
 
 
-def _import_status_envelope(
-    data: ImportStatusCoarsePayload,
-    *,
-    contract_types: list[type[Any]],
-    total_count: int,
-    returned_count: int,
-    next_cursor: str | None,
-    actions: list[str],
-) -> ResponseEnvelope[ImportStatusCoarsePayload]:
-    """Build and redact a dynamically classified import-status envelope."""
-    return build_classified_envelope(
-        data,
-        contract_type=contract_types,
-        total_count=total_count,
-        returned_count=returned_count,
-        next_cursor=next_cursor,
-        actions=actions,
-        has_more=next_cursor is not None,
-    )
-
-
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.MEDIUM)
 def import_status_coarse(
     sections: list[Literal["imports", "formats", "inbox"]] | None = None,
@@ -1806,7 +1789,6 @@ def import_status_coarse(
         | ImportStatusFormatsSection
         | ImportStatusInboxSection
     ] = []
-    contract_types: list[type[Any]] = []
     total_count = 0
     returned_count = 0
     next_cursor: str | None = None
@@ -1858,7 +1840,6 @@ def import_status_coarse(
                     records = page.records
                     count = page.total_count
             selected.append(ImportStatusImportsSection(records=records))
-            contract_types.append(ImportStatusImportsSection)
             total_count += count
             returned_count += len(records)
             if import_id is None and page is not None and page.has_more:
@@ -1888,7 +1869,6 @@ def import_status_coarse(
                 return cast(ResponseEnvelope[ImportStatusCoarsePayload], response)
             formats = ImportStatusFormatsSection(formats=response.data.formats)
             selected.append(formats)
-            contract_types.append(ImportStatusFormatsSection)
             count = len(formats.formats)
             total_count += count
             returned_count += count
@@ -1902,7 +1882,6 @@ def import_status_coarse(
                 ignored=pending.ignored,
             )
             selected.append(inbox)
-            contract_types.append(ImportStatusInboxSection)
             count = len(inbox.would_process) + len(inbox.ignored)
             total_count += count
             returned_count += count
@@ -1924,12 +1903,16 @@ def import_status_coarse(
     if "imports" in requested:
         actions.append("Use import_files to import a new file")
     payload = ImportStatusCoarsePayload(sections=selected)
-    return _import_status_envelope(
-        payload,
-        contract_types=contract_types,
+    # The payload's type spans every section; declare only the requested ones.
+    classification = classify(*(type(section) for section in selected))
+    return build_envelope(
+        data=payload,
+        sensitivity=classification.sensitivity,
+        classes_returned=classification.classes_returned,
         total_count=stable_total,
         returned_count=returned_count,
         next_cursor=next_cursor,
+        has_more=next_cursor is not None,
         actions=list(dict.fromkeys(actions)),
     )
 
@@ -2270,8 +2253,8 @@ def _run_import_confirm_attempt(
                 observations.flush("rollback")
                 return cast(
                     ResponseEnvelope[ImportConfirmCoarsePayload],
-                    build_classified_envelope(
-                        ImportPdfBridgeInvalidPayload(
+                    build_envelope(
+                        data=ImportPdfBridgeInvalidPayload(
                             kind="pdf_bridge_invalid",
                             preview_id=preview_id,
                             status="invalid",
@@ -2584,8 +2567,8 @@ async def import_confirm_coarse(
                     wire.pop(sign_key, None)
                 return cast(
                     ResponseEnvelope[ImportConfirmCoarsePayload],
-                    build_classified_envelope(
-                        ImportConfirmRequiredPayload(
+                    build_envelope(
+                        data=ImportConfirmRequiredPayload(
                             preview_id=preview_id,
                             **cast(Any, wire),
                         ),
@@ -2789,8 +2772,8 @@ async def import_confirm_coarse(
     actions.extend(refresh_investment_hints(refresh_steps))
     return cast(
         ResponseEnvelope[ImportConfirmCoarsePayload],
-        build_classified_envelope(
-            payload,
+        build_envelope(
+            data=payload,
             actions=actions,
             recovery_actions=refresh_step_actions(
                 refresh_steps, apply_failed=transforms_error is not None

@@ -952,7 +952,6 @@ def test_pending_gauge_counts_distinct_provisionals(
     from moneybin.repositories.account_link_decisions_repo import (
         AccountLinkDecisionsRepo,
     )
-    from moneybin.services.account_resolver import refresh_account_link_pending_gauge
 
     # One provisional with two candidate decisions (two weak signals).
     repo = AccountLinkDecisionsRepo(db)
@@ -967,7 +966,7 @@ def test_pending_gauge_counts_distinct_provisionals(
             actor="system",
             match_reason="name",
         )
-    refresh_account_link_pending_gauge(db)
+    repo.refresh_pending_gauge()
     # Two decision rows, but one provisional → one review item.
     gauge = REGISTRY.get_sample_value("moneybin_account_link_review_pending")
     assert gauge == 1.0

@@ -1,0 +1,1 @@
+Updating MoneyBin while a server or app is still running it no longer leaves the database unusable. The running process now refuses a database update that arrived after it started, changes nothing, and asks you to restart it.

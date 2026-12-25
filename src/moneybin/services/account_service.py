@@ -958,8 +958,7 @@ class AccountService:
             return current, warnings
 
         target = dataclasses.replace(current, **cast(dict[str, Any], diff))
-        self._db.begin()
-        try:
+        with self._db.transaction():
             if "investment_source_type" in diff:
                 from moneybin.services.investment_membership_service import (
                     InvestmentMembershipService,
@@ -1020,10 +1019,6 @@ class AccountService:
                     actor=actor,
                     in_outer_txn=True,
                 )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         # No account id: a legacy one can be the bank's own account number.
         fields = sorted([*diff, *(["account_name"] if naming else [])])
         logger.info(f"Updated account settings: fields={fields}")

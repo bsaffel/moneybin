@@ -49,22 +49,6 @@ def _recompute_segment_totals(rows: list[dict[str, Any]], _currency: str) -> Non
     report_id=_REPORT_ID,
     name="net_worth_currencies",
     view=REPORTS_NET_WORTH_CURRENCIES,
-    classes={
-        "currency_code": DataClass.CURRENCY,
-        "home_currency_code": DataClass.CURRENCY,
-        "rate_source": DataClass.TXN_TYPE,
-        "balance_date": DataClass.TXN_DATE,
-        "rate_published_date": DataClass.TXN_DATE,
-        "account_count": DataClass.AGGREGATE,
-        "carried_forward_count": DataClass.AGGREGATE,
-        "unanchored_account_count": DataClass.AGGREGATE,
-        "total_assets": DataClass.BALANCE,
-        "total_liabilities": DataClass.BALANCE,
-        "net_worth": DataClass.BALANCE,
-        "total_assets_home": DataClass.BALANCE,
-        "total_liabilities_home": DataClass.BALANCE,
-        "net_worth_home": DataClass.BALANCE,
-    },
     parameter_classes={"from_date": DataClass.TXN_DATE, "to_date": DataClass.TXN_DATE},
     columns=(
         OutputColumn(

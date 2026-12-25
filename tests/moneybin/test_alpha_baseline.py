@@ -7,7 +7,6 @@ import os
 import subprocess  # noqa: S404  # the interruption test kills a real child process
 import sys
 import textwrap
-from collections.abc import Generator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -20,6 +19,7 @@ from moneybin.migrations import (
     discover_migrations,
     load_alpha_baseline,
 )
+from tests.moneybin.db_helpers import start_with_migrations
 
 KEY = "alpha-baseline-test-key"
 
@@ -103,12 +103,12 @@ def store() -> MagicMock:
 
 
 @pytest.fixture()
-def ladder_dir(tmp_path: Path) -> Generator[Path, None, None]:
+def ladder_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """An empty post-baseline ladder the runner reads instead of the shipped one."""
     directory = tmp_path / "ladder"
     directory.mkdir()
-    with patch("moneybin.migrations._MIGRATIONS_DIR", directory):
-        yield directory
+    start_with_migrations(monkeypatch, directory)
+    return directory
 
 
 @pytest.fixture()
@@ -305,12 +305,16 @@ def test_altered_fresh_stamp_warns(tmp_path: Path, store: MagicMock) -> None:
 
 
 def test_post_baseline_file_missing_still_warns(
-    tmp_path: Path, store: MagicMock, ladder_dir: Path
+    tmp_path: Path,
+    store: MagicMock,
+    ladder_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     next_migration = ladder_dir / "V083__add_probe.sql"
     next_migration.write_text(
         "ALTER TABLE app.user_merchants ADD COLUMN probe INTEGER;"
     )
+    start_with_migrations(monkeypatch, ladder_dir)
     path = tmp_path / "fresh.duckdb"
     _open(path, store, upgrade=True).close()
     next_migration.unlink()
@@ -326,7 +330,11 @@ def test_post_baseline_file_missing_still_warns(
 
 @pytest.mark.parametrize("path_kind", ["fresh", "ladder"])
 def test_next_migration_applies_on_both_paths_and_preserves_content(
-    tmp_path: Path, store: MagicMock, ladder_dir: Path, path_kind: str
+    tmp_path: Path,
+    store: MagicMock,
+    ladder_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    path_kind: str,
 ) -> None:
     path = tmp_path / f"{path_kind}.duckdb"
     db = _open(path, store)
@@ -339,6 +347,7 @@ def test_next_migration_applies_on_both_paths_and_preserves_content(
     (ladder_dir / "V083__add_probe.sql").write_text(
         "ALTER TABLE app.user_merchants ADD COLUMN probe INTEGER DEFAULT 7;"
     )
+    start_with_migrations(monkeypatch, ladder_dir)
     for _ in range(2):
         db = _open(path, store, upgrade=True)
         try:
@@ -354,7 +363,10 @@ def test_next_migration_applies_on_both_paths_and_preserves_content(
 
 
 def test_interrupted_next_migration_rolls_back_and_retries(
-    tmp_path: Path, store: MagicMock, ladder_db_path: Path
+    tmp_path: Path,
+    store: MagicMock,
+    ladder_db_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A process killed mid-migration leaves no trace; the next open applies it."""
     ladder = tmp_path / "killed"
@@ -381,11 +393,17 @@ def test_interrupted_next_migration_rolls_back_and_retries(
         import sys
         from pathlib import Path
         from unittest.mock import MagicMock, patch
+        from moneybin import migrations
         from moneybin.database import Database
 
         store = MagicMock()
         store.get_key.return_value = {KEY!r}
-        with patch("moneybin.migrations._MIGRATIONS_DIR", Path(sys.argv[1])):
+        ladder = Path(sys.argv[1])
+        with patch.multiple(
+            migrations,
+            _MIGRATIONS_DIR=ladder,
+            _startup_checksums=migrations.snapshot_checksums(ladder),
+        ):
             Database(Path(sys.argv[2]), read_only=False, secret_store=store, no_auto_upgrade=False)
         """
     )
@@ -398,8 +416,8 @@ def test_interrupted_next_migration_rolls_back_and_retries(
     )
     assert killed.returncode == 9, killed.stderr.decode()[-500:]
 
-    with patch("moneybin.migrations._MIGRATIONS_DIR", ladder):
-        db = _open(ladder_db_path, store, upgrade=True)
+    start_with_migrations(monkeypatch, ladder)
+    db = _open(ladder_db_path, store, upgrade=True)
     try:
         assert _content(db) == before
         assert db.execute(
@@ -449,7 +467,10 @@ def test_baseline_instants_stay_within_current_ddl() -> None:
 
 
 def test_instant_added_by_next_migration_reaches_the_runner(
-    ladder_db_path: Path, store: MagicMock, ladder_dir: Path
+    ladder_db_path: Path,
+    store: MagicMock,
+    ladder_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A schema file gaining an instant must not lock out the database it migrates."""
     from moneybin.temporal_contract import (
@@ -460,6 +481,7 @@ def test_instant_added_by_next_migration_reaches_the_runner(
     (ladder_dir / "V083__add_probe_at.sql").write_text(
         "ALTER TABLE app.user_merchants ADD COLUMN probe_at TIMESTAMPTZ;"
     )
+    start_with_migrations(monkeypatch, ladder_dir)
     with patch(
         "moneybin.temporal_contract._expected_instant_columns",
         return_value=_expected_instant_columns() | {added},
@@ -474,11 +496,15 @@ def test_instant_added_by_next_migration_reaches_the_runner(
 
 
 def test_failed_migration_with_unchanged_code_blocks_the_open(
-    ladder_db_path: Path, store: MagicMock, ladder_dir: Path
+    ladder_db_path: Path,
+    store: MagicMock,
+    ladder_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from moneybin.migrations import MigrationError
 
     (ladder_dir / "V083__broken.sql").write_text("THIS IS NOT SQL;")
+    start_with_migrations(monkeypatch, ladder_dir)
     for _ in range(2):
         with pytest.raises(MigrationError):
             _open(ladder_db_path, store, upgrade=True)

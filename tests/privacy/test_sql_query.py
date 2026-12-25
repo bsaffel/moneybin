@@ -1972,9 +1972,8 @@ def test_reports_net_worth_balance_columns_classify_high(
     membership, not the TIER of its declared columns — the identical
     "coverage guard checks presence, not depth" shape that let
     `uncategorized_queue.account_id` slip through unmasked in the first
-    place. This test closes that gap for `net_worth`'s BALANCE columns (now
-    declared via the generated `_derived_classes.py` module, Task 4's
-    replacement for the bridge) at unit speed, rather than relying solely on
+    place. This test closes that gap for `net_worth`'s BALANCE columns at unit
+    speed, rather than relying solely on
     `test_declared_classes_match_derivation`
     (`tests/privacy/test_report_class_derivation.py`).
     """
@@ -2002,37 +2001,14 @@ def test_reports_net_worth_balance_columns_classify_high(
     assert result.records[0]["net_worth"] == 125000.00
 
 
-def test_generated_classes_are_current() -> None:
-    """The checked-in generated module matches what derivation produces now.
-
-    Regenerate with: make generate-report-classes
-    """
-    from moneybin.privacy.report_class_derivation import derive_report_classes
-    from moneybin.reports._framework.registry import spec_of
-    from moneybin.reports.definitions import ALL_REPORTS
-    from moneybin.reports.definitions._derived_classes import (
-        DERIVED_REPORT_CLASSES,
-    )
-
-    derived = derive_report_classes()
-    runner_views = [spec_of(r).view for r in ALL_REPORTS]
-    runner_keys = {
-        (view.schema, view.name) for view in runner_views if view is not None
-    }
-    expected = {key: cols for key, cols in derived.items() if key not in runner_keys}
-    assert DERIVED_REPORT_CLASSES == expected, (
-        "Regenerate with: make generate-report-classes"
-    )
-
-
 def test_undeclared_deployed_column_fails_closed(
     populated_db: Database, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A deployed column with no declaration masks (coverage gap, not a query bug).
 
     ``undeclared_view`` is a real deployed ``reports.*`` view — its columns are
-    in the schema snapshot — but it has no ``@report(classes=...)`` declaration
-    and no bridge entry, so it is a genuine coverage gap. This is the shape of
+    in the schema snapshot — but no ``@report`` runner declares it,
+    so it is a genuine coverage gap. This is the shape of
     #330: the `reports` schema was widened to be queryable, but an undeclared
     column fell through to the permissive AGGREGATE fallback and returned
     unmasked. It must now fail closed instead.

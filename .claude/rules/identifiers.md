@@ -24,8 +24,8 @@ has already produced bugs that leak one while intending the other.
 
 | | `source_account_key` | `account_id`, `proposed_account_id` | `proposal_ref` (`@0`, `@1`) |
 |---|---|---|---|
-| **What it holds** | The source-native key — often the institution's, sometimes MoneyBin-synthesized or a copied pin (below) | MoneyBin's canonical id, or a throwaway preview id on the mint path (below). | A position in this file's full detected source-account list — always MoneyBin's (below) |
-| **Privacy class** | `ACCOUNT_IDENTIFIER` → CRITICAL (`imports.py:115`) | `RECORD_ID` (`imports.py:86`, `:108`, `:122`) | `RECORD_ID` (`imports.py:121`) |
+| **What it holds** | The source-native key — often the institution's, sometimes MoneyBin-synthesized or a copied pin (below) | MoneyBin's canonical id, or a throwaway preview id on the mint path (below) | A position in this file's full detected source-account list — always MoneyBin's (below) |
+| **Privacy class** (declared in `privacy/payloads/imports.py`) | `ACCOUNT_IDENTIFIER` → CRITICAL | `RECORD_ID` | `RECORD_ID` |
 | **Via MCP and `sql_query`** | Masked (`****6789`; `sql_query` adds a suffix, `****6789~a3b54a21`), except in the six `raw.plaid_*` tables, where it is Plaid's random token and is readable | Printed readably | Printed readably |
 | **Unconditionally safe to show?** | **No** | **Yes**, except hand-entered `raw.manual_*` rows from before ids were always minted, which can still hold a source number | **Yes** |
 
@@ -57,7 +57,7 @@ outside. Three rules follow:
   It is not, however, universally *bindable*: on OFX the source key is untrusted
   file content, so a key spelled `@0` is simultaneously one account's key and
   another's ref. `_resolve_binding_targets` refuses that rather than guess
-  (`import_service.py:1110-1118`) and sends the caller to the file itself — the
+  (`services/import_service.py`) and sends the caller to the file itself — the
   one place the raw key stays legible once the confirmation has masked it.
 - **Mask by declaration, never by pattern.** Only fields declared with an identifier data class are masked, so an account id belongs in a declared field (`account_ids`, `source_account_key`), not in prose (refusal hints are the one exception, below); labels, names, messages and local CLI output are free text, and nothing masks them on the way out. Logs are not local CLI output: never interpolate a caller's key or an `account_id` into a `logger` call; echo it to stderr instead.
 - **A refusal hint echoes only what the caller sent, plus opaque account ids.**

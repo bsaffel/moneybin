@@ -615,8 +615,8 @@ One boundary holds unchanged: the hand-authored `CLASSIFICATION` registry still 
 
 The `@mcp_tool` decorator gained a `dynamic_classification=True` mode (replacing the retired `unclassified=True` flag) for tools whose output column classification varies per call. In this mode:
 
-- The decorator does **not** stamp a static sensitivity value on the envelope — it trusts the tool's per-call `summary.sensitivity`.
-- The decorator does **not** run `redact_typed` (`sql_query` and saved reports run on masked views; built-in reports already applied `redact_records`).
+- The decorator derives `summary.sensitivity` and `classes_returned` from the returned payload's runtime type. A tool that passes `classes_returned` itself keeps its own values.
+- The decorator runs `redact_typed` on the payload, whether or not the tool named its classes. SQL and report rows declare no classes, so they are masked earlier: `sql_query` and saved reports run on masked views, and built-in reports apply `redact_records`.
 - The privacy log event reads `env.classes_returned` and `env.summary.sensitivity` from the per-call envelope instead of the static closure values.
 
 Both `sql_query` and `sql_schema` use `dynamic_classification=True`. `sql_schema` returns only schema metadata (no financial data) and sets `sensitivity="low"` / `classes_returned=["aggregate"]`.
@@ -682,7 +682,7 @@ by its decorator, and its report-derived result supplies the per-call tier.
 |---|---|---|---|
 | `transactions` | `TransactionService.get(limit=100)` | high (static) | ~100-row list |
 | `reports(report_id="core:spending_trend")` | Actual report route with terminal row redaction and audit bypassed only in the test raw path, vs the unchanged protected route | high | transaction-amount aggregates |
-| `accounts(view="list", limit=100)` | Registered `accounts_coarse` route; raw bypasses only `build_classified_envelope` terminal redaction and audit | dynamic, up to critical | ~4-row list (critical fields masked) |
+| `accounts(view="list", limit=100)` | Registered `accounts_coarse` route; raw bypasses only the decorator's redaction and audit | dynamic, up to critical | ~4-row list (critical fields masked) |
 | Budget status (test-only synthetic egress) | `BudgetService.status()` under `@mcp_tool`; setup creates one active `Housing & Utilities` budget through `BudgetService.set_budget()` | high | aggregate + nonempty per-budget rows; no public route is added |
 | `reports(report_id="core:net_worth_currencies")` | Actual report route with terminal row redaction and audit bypassed only in the test raw path, vs the unchanged protected route | high | balance time-series |
 

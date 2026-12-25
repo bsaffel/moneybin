@@ -349,8 +349,8 @@ the `ACCOUNT_LINK_*` family:
 - `MERCHANT_LINK_REVIEW_PENDING` (gauge) — distinct provider ids with `pending`
   decisions; refreshed at the resolver's propose pass and on
   `identity_links_decide(decisions=[...])`
-  accept/reject (kept honest in both directions, like
-  `refresh_account_link_pending_gauge`).
+  accept/reject, so it is correct in both directions. All three link queues
+  share `LinkDecisionsRepoBase.refresh_pending_gauge`.
 - `MERCHANT_RESOLUTION_OUTCOME_TOTAL` (counter, label `outcome ∈
   {adopted, auto_bound, proposed, minted}`) — one increment per resolved
   transaction, so the ladder's behavior is observable.

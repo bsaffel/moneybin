@@ -1073,7 +1073,6 @@ def test_reports_class_map_skips_a_spec_with_no_graph_backed_view(
         description="A saved report",
         view=None,
         runner=_runner,
-        classes={"n": DataClass.AGGREGATE},
         columns=(
             OutputColumn(name="n", description="n", data_class=DataClass.AGGREGATE),
         ),
