@@ -89,8 +89,10 @@ from a database you hold.
 - **You hold the file.** Your accounts live in one encrypted DuckDB file on your
   machine. File imports, the CLI, and SQL need no vendor account. MoneyBin sends
   no telemetry.
-- **Account numbers stay home.** Full account and routing numbers are masked
-  before a tool result leaves for the AI app. An account number reads `****1234`.
+- **Account-number fields are masked.** A field that holds an account or routing
+  number is masked before a tool result reaches the AI app. An account number
+  reads `****1234`. A number inside a description, a note, or an import preview
+  is not masked.
 - **The assistant sees the rows it asks for.** Amounts, dates, and descriptions
   reach a cloud assistant's provider. See
   [what the AI provider sees](docs/guides/what-the-ai-sees.md).
