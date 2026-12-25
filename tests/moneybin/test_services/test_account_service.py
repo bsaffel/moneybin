@@ -1570,6 +1570,145 @@ class TestAccountServiceResolve:
         assert payload.matches[0].confidence == 1.0
 
 
+def _link(db: Database, account_id: str, kind: str, value: str) -> None:
+    db.execute(
+        "INSERT INTO app.account_links (link_id, account_id, ref_kind, ref_value, "
+        "source_type, source_origin, status, decided_by, decided_at) "
+        "VALUES (?, ?, ?, ?, 'csv', 'example', 'accepted', 'auto', now())",
+        [f"{account_id}-{kind}", account_id, kind, value],
+    )
+
+
+class TestResolveByNumber:
+    """An account number finds its account without coming back."""
+
+    @pytest.fixture()
+    def numbered_db(self, extended_db: Database) -> Database:
+        # Three accounts share a last four: two with complete numbers on file
+        # and one that MoneyBin only knows by its last four.
+        for account_id, name in (
+            ("native", "Everyday"),
+            ("scoped", "Vacation"),
+            ("tail_only", "Card"),
+        ):
+            _insert_dim_account(extended_db, account_id, account_name=name)
+            extended_db.execute(
+                "UPDATE core.dim_accounts SET last_four = '5678' WHERE account_id = ?",
+                [account_id],
+            )
+        _link(extended_db, "native", "source_native", "000012345678")
+        _link(extended_db, "scoped", "full_number", "021000021:999945678")
+        _link(extended_db, "tail_only", "source_native", "card-slug")
+        return extended_db
+
+    @staticmethod
+    def _found(db: Database, query: str) -> list[tuple[str, str, float]]:
+        matches = AccountService(db).resolve(query).matches
+        return [(m.account_id, m.matched_on, m.confidence) for m in matches]
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        "query", ["000012345678", "12345678", "0000-1234-5678", " 1234 5678 "]
+    )
+    def test_a_complete_number_finds_only_its_account(
+        self, numbered_db: Database, query: str
+    ) -> None:
+        assert self._found(numbered_db, query) == [("native", "account_number", 1.0)]
+
+    @pytest.mark.unit
+    def test_a_scoped_number_is_found_without_its_scope(
+        self, numbered_db: Database
+    ) -> None:
+        assert self._found(numbered_db, "999945678") == [
+            ("scoped", "account_number", 1.0)
+        ]
+
+    @pytest.mark.unit
+    def test_an_unknown_number_offers_only_accounts_known_by_last_four(
+        self, numbered_db: Database
+    ) -> None:
+        assert self._found(numbered_db, "777705678") == [
+            ("tail_only", "last_four", 0.5)
+        ]
+        assert self._found(numbered_db, "777700000") == []
+
+    @pytest.mark.unit
+    def test_a_last_four_that_starts_with_zero_is_still_offered(
+        self, numbered_db: Database
+    ) -> None:
+        numbered_db.execute(
+            "UPDATE core.dim_accounts SET last_four = '0123' "
+            "WHERE account_id = 'tail_only'"
+        )
+        assert self._found(numbered_db, "00000123") == [("tail_only", "last_four", 0.5)]
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("ref_kind", "held", "offered"),
+        [
+            ("source_native", "00000123", False),
+            ("full_number", "bank:GB00TEST0123", False),
+            ("full_number", "bank:XXXX0123", True),
+            ("source_native", "opaque-id-0123", True),
+        ],
+    )
+    def test_a_different_complete_number_rules_an_account_out(
+        self, numbered_db: Database, ref_kind: str, held: str, offered: bool
+    ) -> None:
+        numbered_db.execute(
+            "UPDATE core.dim_accounts SET last_four = '0123' "
+            "WHERE account_id = 'native'"
+        )
+        numbered_db.execute(
+            "UPDATE app.account_links SET ref_kind = ?, ref_value = ? "
+            "WHERE account_id = 'native'",
+            [ref_kind, held],
+        )
+        expected = [("native", "last_four", 0.5)] if offered else []
+        assert self._found(numbered_db, "99990123") == expected
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("query", ["5678", "****5678", "x5678", "…5678"])
+    def test_a_last_four_returns_every_account_that_has_it(
+        self, numbered_db: Database, query: str
+    ) -> None:
+        assert self._found(numbered_db, query) == [
+            ("native", "last_four", 0.5),
+            ("scoped", "last_four", 0.5),
+            ("tail_only", "last_four", 0.5),
+        ]
+
+    @pytest.mark.unit
+    def test_a_spreadsheet_number_column_is_searched(
+        self, numbered_db: Database
+    ) -> None:
+        numbered_db.execute(
+            "INSERT INTO raw.tabular_accounts (account_id, account_name, "
+            "account_number, source_file, source_type, source_origin, import_id) "
+            "VALUES ('card-slug', 'Card', '4444-3333-5678', 'a.csv', 'csv', "
+            "'example', 'imp1')"
+        )
+        assert self._found(numbered_db, "444433335678") == [
+            ("tail_only", "account_number", 1.0)
+        ]
+
+    @pytest.mark.unit
+    def test_a_name_that_holds_digits_still_matches_as_a_name(
+        self, numbered_db: Database
+    ) -> None:
+        found = self._found(numbered_db, "Vacation 2026")
+        assert found[0][:2] == ("scoped", "name")
+
+    @pytest.mark.unit
+    def test_the_number_is_neither_returned_nor_logged(
+        self, numbered_db: Database, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level("DEBUG"):
+            payload = AccountService(numbered_db).resolve("000012345678")
+        assert "12345678" not in str(payload)
+        assert "12345678" not in caplog.text
+
+
 class TestResolveAccount:
     """One rule for picking an account: exact id, then any name it has had."""
 

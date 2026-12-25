@@ -1,5 +1,5 @@
 {
-  "sha256": "8344518c5c5e4f27582cceae36ea5c996d2bf073cc411654a70e6f7be68802ab",
+  "sha256": "6b3da3203143f62afea325e0bd953580b837a64a50377019c2305c9dd14851d7",
   "tool_count": 50,
   "tools": [
     {
@@ -16,7 +16,7 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "List accounts, inspect one account (name, handle or id), summarize the portfolio, or return resolution candidates. Amounts are in the currency named by summary.display_currency.",
+        "description": "List accounts, inspect one (name, handle or id), summarize the portfolio, or resolve a name or account number. A number is matched but never returned. Amounts are in the currency named by summary.display_currency.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -78,12 +78,12 @@
         "name": "accounts",
         "title": "Accounts"
       },
-      "description_bytes": 177,
+      "description_bytes": 213,
       "input_schema_bytes": 463,
       "name": "accounts",
       "other_bytes": 70,
       "output_schema_bytes": 0,
-      "total_bytes": 846
+      "total_bytes": 882
     },
     {
       "annotation_bytes": 89,
@@ -3496,7 +3496,7 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "Execute a read-only SQL query against the database. Supports SELECT, WITH, DESCRIBE, SHOW (not PRAGMA or EXPLAIN). Reaches core, app, reports, raw, and prep; meta and seeds are refused. Each output column is classified via SQL lineage; CRITICAL columns (account/routing numbers) are ALWAYS masked (****<last4>). core/app/reports declare a class for every column; raw and prep declare the account-identifier columns. Every other column is returned as stored, including raw.gsheet_* rows from a connected sheet. raw.pdf_* rows are refused until the person consents to share PDF content with this AI app; app.pdf_formats layout text reads ***** until then. Amounts use the accounting convention (negative=expense, positive=income); currency is in summary.display_currency. Call sql_schema (or read resource moneybin://schema) for tables, columns, and example queries.",
+        "description": "Execute a read-only SQL query against the database. Supports SELECT, WITH, DESCRIBE, SHOW (not PRAGMA or EXPLAIN). Reaches core, app, reports, raw, and prep; meta and seeds are refused. Account and routing numbers read as stand-ins (****5678~a3b54a21) that join only to other hidden columns; to find an account by number, use accounts(view='resolve'), not a filter. Other columns read as stored, including raw.gsheet_* rows from a connected sheet. raw.pdf_* rows are refused until the person consents to share PDF content with this AI app; app.pdf_formats layout text is hidden until then. Amounts use the accounting convention (negative=expense, positive=income); currency is in summary.display_currency. Call sql_schema (or read resource moneybin://schema) for tables, columns, and example queries.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -3513,12 +3513,12 @@
         "name": "sql_query",
         "title": "Sql Query"
       },
-      "description_bytes": 864,
+      "description_bytes": 800,
       "input_schema_bytes": 150,
       "name": "sql_query",
       "other_bytes": 72,
       "output_schema_bytes": 0,
-      "total_bytes": 1222
+      "total_bytes": 1158
     },
     {
       "annotation_bytes": 89,
@@ -5805,5 +5805,5 @@
       "total_bytes": 642
     }
   ],
-  "total_bytes": 71868
+  "total_bytes": 71840
 }

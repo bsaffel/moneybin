@@ -425,9 +425,9 @@ optional default category. Commands:
 ### `accounts`
 
 Account entities (dim records) plus per-account workflows. `accounts list`
-hides archived accounts by default. `accounts resolve <query>` fuzzy-matches a
-free-text reference (for example `"my Chase account"`) to ranked account-ID
-candidates; use it before any command that needs an account id. `accounts
+hides archived accounts by default. `accounts resolve <query>` ranks the
+accounts that a free-text reference (for example `"my Chase account"`) or an
+account number could mean; use it before any command that needs an account. `accounts
 balance show` gives the current or as-of balance per account, `balance
 history` a daily series with carry-forward interpolation, `balance assert
 <account> <date> <amount>` a point-in-time assertion that reconciles through
