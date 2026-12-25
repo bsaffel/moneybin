@@ -710,7 +710,7 @@ def test_pinned_csv_import_keeps_the_files_own_key_on_the_raw_row(
 ) -> None:
     """``--account`` states which account a file belongs to, not what it is called.
 
-    ``raw.tabular_accounts.account_id`` is contract-defined as the source's own
+    ``raw.tabular_accounts.source_account_key`` is contract-defined as the source's own
     key — the ``source_native`` ref ``prep.stg_tabular__accounts`` joins on.
     Overwriting it with the pinned canonical id makes one column mean two things
     by import flag, self-maps the link the pin writes, and blinds the

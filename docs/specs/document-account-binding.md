@@ -473,14 +473,14 @@ nullable" is not available until the key moves:
 
 | Table | Current primary key | After R10 and R13 |
 |---|---|---|
-| `raw_tabular_transactions.sql:33` | `(transaction_id, account_id, source_file)` | `(source_row_key, account_id, source_document_key)` |
-| `raw_tabular_accounts.sql:19` | `(account_id, source_file)` | `(account_id, source_document_key)` |
-| `raw_ofx_transactions.sql:19` | `(source_transaction_id, account_id, source_file)` | `(source_row_key, account_id, source_document_key)` |
-| `raw_ofx_accounts.sql:14` | `(account_id, source_file, extracted_at)` | `(account_id, source_document_key, extracted_at)` |
-| `raw_ofx_balances.sql:16` | `(account_id, statement_end_date, source_file)` | `(account_id, statement_end_date, source_document_key)` |
-| `raw_plaid_investment_holdings.sql:27` | `(account_id, security_id, source_origin, source_file)` | `(account_id, security_id, source_origin, source_document_key)` |
+| `raw_tabular_transactions.sql:33` | `(transaction_id, source_account_key, source_file)` | `(source_row_key, source_account_key, source_document_key)` |
+| `raw_tabular_accounts.sql:19` | `(source_account_key, source_file)` | `(source_account_key, source_document_key)` |
+| `raw_ofx_transactions.sql:19` | `(source_transaction_id, source_account_key, source_file)` | `(source_row_key, source_account_key, source_document_key)` |
+| `raw_ofx_accounts.sql:14` | `(source_account_key, source_file, extracted_at)` | `(source_account_key, source_document_key, extracted_at)` |
+| `raw_ofx_balances.sql:16` | `(source_account_key, statement_end_date, source_file)` | `(source_account_key, statement_end_date, source_document_key)` |
+| `raw_plaid_investment_holdings.sql:27` | `(source_account_key, security_id, source_origin, source_file)` | `(source_account_key, security_id, source_origin, source_document_key)` |
 | `raw_plaid_investment_holdings_snapshots.sql:22` | `(source_origin, source_file)` | `(source_origin, source_document_key)` |
-| `raw_plaid_investment_holding_lots.sql:18` | `(account_id, security_id, source_origin, lot_index, source_file)` | `(account_id, security_id, source_origin, lot_index, source_document_key)` |
+| `raw_plaid_investment_holding_lots.sql:18` | `(source_account_key, security_id, source_origin, lot_index, source_file)` | `(source_account_key, security_id, source_origin, lot_index, source_document_key)` |
 
 Each of these reads "one row per business key **per document**" — the schema
 has been asserting document identity all along and spelling it with a path.
@@ -753,7 +753,7 @@ its existing `DataClass.RECORD_ID` classification unconditionally true rather
 than true-only-where-a-link-exists.
 
 R4–R8 alone do **not** achieve this, and an earlier draft claimed they did. R4
-mints a `source_account_key`, which still lands in `raw.*.account_id` and is
+mints a `source_account_key`, which still lands in the raw row and is
 still passed through `COALESCE(links.account_id, <source>.account_id) AS
 account_id` in **thirteen** prep models —
 `stg_{ofx,tabular,plaid,manual}__transactions`,

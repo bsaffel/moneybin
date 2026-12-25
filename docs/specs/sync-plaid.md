@@ -85,7 +85,7 @@ The shipped DDL is colocated with the extractor:
 
 The three tables preserve Plaid's native values and pair their source-native
 key with required `source_origin` for connection-scoped deduplication. An
-account's `account_id` is the source-native key and can change on relink;
+account's `source_account_key` holds Plaid's `account_id` and can change on relink;
 `persistent_account_id`, when Plaid provides it, is the cross-relink identity
 reference. The transaction DDL reserves `to_amount` and `to_currency`, but the
 current `SyncTransaction` model and extractor schema do not populate them, so

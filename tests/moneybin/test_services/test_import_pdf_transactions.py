@@ -3168,7 +3168,7 @@ def test_account_id_pin_keeps_the_statements_own_key(
 
     The pin belongs in ``explicit_account_id`` alone. ``source_account_key``
     stays the document's own opaque key, so one accepted link points that key at
-    the pinned account and ``raw.tabular_accounts.account_id`` carries the key
+    the pinned account and ``raw.tabular_accounts.source_account_key`` carries the key
     rather than the canonical id.
 
     There is no self-map (``<id> -> <id>``) any more: that row only ever existed
