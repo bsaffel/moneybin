@@ -250,6 +250,10 @@ class CLITabularPreviewPayload:
     outcome: Annotated[str, DataClass.TXN_TYPE]
     row_count: Annotated[int, DataClass.AGGREGATE]
     row_kind: Annotated[str, DataClass.TXN_TYPE]
+    header_position_ambiguous: Annotated[bool, DataClass.AGGREGATE] = False
+    header_position_ambiguous_rows: Annotated[
+        list[dict[str, str]], DataClass.DESCRIPTION
+    ] = field(default_factory=list)
 
 
 @row_set(NO_ROW_SET)
@@ -357,7 +361,8 @@ class ImportPerFileRow:
     # bridge values receive the same redaction as import_preview.
     confirmation_payload: ImportConfirmationPayload | None = None
     # What the file came to, equal to `app.import_log.outcome` when the attempt
-    # wrote a row. Closed vocabulary (`IMPORT_OUTCOMES`) → TXN_TYPE.
+    # wrote a row. Closed vocabulary (`IMPORT_OUTCOMES`, plus `already_imported`
+    # for a repeat file, which writes none) → TXN_TYPE.
     outcome: Annotated[str | None, DataClass.TXN_TYPE] = None
     row_count: Annotated[int, DataClass.AGGREGATE] = 0
     # What `row_count` counts: "transactions" or "table_rows".

@@ -255,7 +255,11 @@ def would_import(outcome: ImportOutcome, row_count: int = 0) -> str:
 
 
 def outcome_error(
-    exc: Exception, *, outcome: ImportOutcome | None = None, hint: str | None = None
+    exc: Exception,
+    *,
+    outcome: ImportOutcome | None = None,
+    row_count: int = 0,
+    hint: str | None = None,
 ) -> UserError | None:
     """``exc`` as a user error naming its outcome, or None if unrecognized.
 
@@ -275,7 +279,7 @@ def outcome_error(
         classified.message,
         code=code,
         hint=" ".join(hints) or None,
-        details={**(classified.details or {}), **outcome_fields(outcome)},
+        details={**(classified.details or {}), **outcome_fields(outcome, row_count)},
         recovery_actions=classified.recovery_actions,
     )
 
@@ -1415,8 +1419,8 @@ def no_rows_reason(result: ImportResult) -> tuple[str, str, str]:
     )
 
 
-def _outcome_hint(outcome: ResultOutcome) -> str:
-    return f"Outcome: {outcome_phrase(**outcome_fields(outcome))}."
+def _outcome_hint(outcome: ResultOutcome, row_count: int = 0) -> str:
+    return f"Outcome: {outcome_phrase(**outcome_fields(outcome, row_count))}."
 
 
 # Refusals of the caller's answers: the file is fine, a person must answer again.
@@ -1445,13 +1449,19 @@ def confirm_outcome_errors(attempt: ImportAttempt | None = None) -> Generator[No
         if code is None:
             raise
         logged = attempt.logged() if attempt else None
+        row_count = 0
         if logged:
-            outcome = logged[0]
+            outcome, row_count = logged
         elif code.startswith(_REVIEW_AGAIN_PREFIXES):
             outcome = "needs_decision"
         else:
             outcome = failed_outcome(code)
-        error = outcome_error(exc, outcome=outcome, hint=_outcome_hint(outcome))
+        error = outcome_error(
+            exc,
+            outcome=outcome,
+            row_count=row_count,
+            hint=_outcome_hint(outcome, row_count),
+        )
         if error is None or error is exc:
             raise
         raise error from exc

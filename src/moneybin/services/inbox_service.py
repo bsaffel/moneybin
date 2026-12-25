@@ -604,11 +604,6 @@ class InboxService:
         else:
             transformable = import_result.file_type in ("ofx", "tabular")
         # An outcome the importer did not set is never reported as success.
-        if import_result.already_imported:
-            transformable = import_result.needs_refresh
-        else:
-            transformable = import_result.file_type in ("ofx", "tabular")
-        # An outcome the importer did not set is never reported as success.
         outcome: ResultOutcome = import_result.outcome or "needs_help"
         if outcome not in SUCCESS_OUTCOMES:
             self._handle_no_rows(

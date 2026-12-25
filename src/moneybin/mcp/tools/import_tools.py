@@ -450,6 +450,7 @@ def import_files(
         confirmation_file_result,
         failed_file_result,
         imported_file_result,
+        outcome_error,
     )
 
     # Validate all paths upfront so a bad path fails before any service call.
@@ -465,7 +466,11 @@ def import_files(
         if validated[0].exists():  # a missing path gets its row from the import
             # The batch importer reopens each path and may commit siblings. Pin
             # this single file across the disclosure preflight and the actual load.
-            pdf_bytes = _read_pdf_preview_bytes(validated[0])
+            try:
+                pdf_bytes = _read_pdf_preview_bytes(validated[0])
+            except UserError as exc:  # refused before any file row exists
+                named = outcome_error(exc, outcome="needs_help") or exc
+                raise named from exc
             try:
                 _import_preview_pdf(validated[0], source_bytes=pdf_bytes)
             except _PdfAIAssistancePendingError:

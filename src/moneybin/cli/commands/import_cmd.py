@@ -4154,7 +4154,10 @@ def import_preview(
         normalize_excel_date_columns_for_detection,
         read_file,
     )
-    from moneybin.services.import_confirmation import validate_omitted_fields
+    from moneybin.services.import_confirmation import (
+        disputed_row_fields,
+        validate_omitted_fields,
+    )
     from moneybin.services.import_service import (
         ImportService,
         outcome_fields,
@@ -4655,7 +4658,19 @@ def import_preview(
             predicted = "needs_decision"  # accounts cannot be checked without one
         failed = predicted in ("needs_help", "unsupported")
 
-        _emit_tabular_preview(source, df, final_field_mapping, predicted, output=output)
+        _emit_tabular_preview(
+            source,
+            df,
+            final_field_mapping,
+            predicted,
+            output=output,
+            ambiguous_header=read_result.header_position_ambiguous,
+            disputed_rows=disputed_row_fields(
+                read_result.header_position_ambiguous_rows,
+                read_result.header_position_ambiguous_header_cells,
+                final_field_mapping,
+            ),
+        )
         if output == OutputFormat.JSON:
             if failed:
                 raise typer.Exit(1)
@@ -4711,6 +4726,8 @@ def _emit_tabular_preview(
     outcome: ImportOutcome,
     *,
     output: OutputFormat,
+    ambiguous_header: bool = False,
+    disputed_rows: Sequence[dict[str, str]] = (),
 ) -> None:
     """Audit a tabular preview; under ``--output json``, also print it."""
     from moneybin.cli.output import render_or_json
@@ -4726,6 +4743,8 @@ def _emit_tabular_preview(
                 rows_read=len(df),
                 columns=list(df.columns),
                 mapping=dict(mapping),
+                header_position_ambiguous=ambiguous_header,
+                header_position_ambiguous_rows=list(disputed_rows),
                 **outcome_fields(outcome, len(df)),
             )
         ),

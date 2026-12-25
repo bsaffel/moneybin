@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from pytest import MonkeyPatch
@@ -19,14 +20,20 @@ from pytest_mock import MockerFixture
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.import_cmd import app
+from moneybin.config import get_settings
 from moneybin.database import get_database
+from moneybin.errors import UserError
 from moneybin.mcp.tools.import_tools import (
     import_confirm_coarse,
     import_files_coarse,
     import_preview_coarse,
 )
 from moneybin.orchestration.refresh import RefreshResult
-from moneybin.services.import_service import ImportResult, ImportService
+from moneybin.services.import_service import (
+    ImportResult,
+    ImportService,
+    confirm_outcome_errors,
+)
 from tests.moneybin.pdf_disclosure_helpers import use_mcp_host
 from tests.moneybin.pdf_statement_fixtures import (
     write_canary_statement_pdf,
@@ -559,6 +566,29 @@ async def test_an_unreadable_pdf_gets_a_row_when_the_client_answers_prompts(
     assert _log_row(source) == (expected, 0)
 
 
+async def test_an_oversize_pdf_refusal_names_needs_help(
+    files: Path, mocker: MockerFixture
+) -> None:
+    mocker.patch(
+        "moneybin.mcp.tools.import_tools.supports_direct_input", return_value=True
+    )
+    settings = get_settings()
+    limited = settings.import_.model_copy(update={"pdf_preview_size_limit_mb": 0})
+    mocker.patch(
+        "moneybin.config.get_settings",
+        return_value=settings.model_copy(update={"import_": limited}),
+    )
+
+    env = await import_files_coarse(paths=[str(files / "plain-text.pdf")])
+
+    assert env.error is not None
+    assert env.error.details == {
+        "outcome": "needs_help",
+        "row_count": 0,
+        "row_kind": "transactions",
+    }
+
+
 _MISSING = ("needs_help", 0, "transactions")
 
 
@@ -644,3 +674,31 @@ async def test_a_missing_pdf_gets_a_row_when_the_client_answers_prompts(
     [row] = json.loads(env.to_json())["data"]["files"]
     assert (row["status"], *_outcome(row)) == ("failed", *_MISSING)
     assert row["error_code"] == "infra_file_not_found"
+
+
+def test_confirm_error_keeps_the_logged_row_count() -> None:
+    attempt = MagicMock(logged=MagicMock(return_value=("imported", 3)))
+
+    with pytest.raises(UserError) as caught, confirm_outcome_errors(attempt):
+        raise UserError("boom", code="mutation_invalid_input")
+
+    assert caught.value.details == {
+        "outcome": "imported",
+        "row_count": 3,
+        "row_kind": "transactions",
+    }
+
+
+def test_cli_json_preview_flags_a_disputed_header(files: Path) -> None:
+    source = files / "data-before-header.csv"
+    source.write_text(
+        "2026-01-01,42.50,Coffee\n"
+        "2026-01-02,10.00,Tea\n"
+        "Date,Amount,Description\n"
+        "2026-01-03,5.00,Snack\n"
+    )
+
+    _, body = _cli_preview(source)
+
+    assert body["data"]["header_position_ambiguous"] is True
+    assert body["data"]["header_position_ambiguous_rows"]
