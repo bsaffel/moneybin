@@ -373,9 +373,10 @@ class MCPConfig(BaseModel):
         default=30.0,
         gt=0.0,
         description=(
-            "Hard wall-clock cap for any single MCP tool dispatch. On timeout, "
-            "the active DuckDB statement is interrupted and the connection is "
-            "reset so subsequent calls aren't wedged behind a stale write lock. "
+            "Hard wall-clock cap for any single MCP tool dispatch. Tools that can "
+            "rebuild tables get at least 180 seconds. On timeout, the active "
+            "DuckDB statement is interrupted and the connection is reset so "
+            "subsequent calls aren't wedged behind a stale write lock. "
             "Must be >= the write-lock wait so a timed-out write tool's worker "
             "can never acquire the lock and commit after the caller gave up."
         ),
