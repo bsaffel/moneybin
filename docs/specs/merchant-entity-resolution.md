@@ -177,6 +177,12 @@ transaction carrying a provider `merchant_entity_id`:
 - Rung 3 **never blocks categorization.** The transaction still categorizes via
   the normal name/LLM path (rung-3 only holds the durable *binding* for review),
   exactly as a pending account-merge proposal never orphans a transaction.
+- **An undone link is asked about, not remade** (MB-398). When the user has undone
+  a link from this id to this merchant, rung 2 and the harvest (Decision 7) propose
+  the pair once, with `match_reason='link_was_undone'`, instead of binding it.
+  `LinksRepoBase.was_undone` reads this from the audit log, because
+  `system audit undo` deletes the link row. A different merchant is new
+  information and may still bind.
 - Rung 4 makes Plaid a **merchant-identity source**, coherent with it being an
   account-identity source and with the existing `created_by='plaid'` enum value.
 - Rung 3 proposes the **single best name-match candidate** (`match_merchants` is
