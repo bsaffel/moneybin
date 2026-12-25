@@ -84,7 +84,6 @@ def _build_spec(
     report_id: str = "test:sample",
     name: str = "sample",
     view: TableRef = REPORTS_MERCHANT_ACTIVITY,
-    classes: dict[str, DataClass] | None = None,
     parameter_classes: Mapping[str, DataClass] = _PARAMETER_CLASSES,
     columns: tuple[OutputColumn, ...] = _COLUMNS,
     semantics: ReportSemantics = _SEMANTICS,
@@ -96,7 +95,6 @@ def _build_spec(
         report_id=report_id,
         name=name,
         view=view,
-        classes=_CLASSES if classes is None else classes,
         parameter_classes=parameter_classes,
         columns=columns,
         semantics=semantics,
@@ -238,7 +236,6 @@ def test_report_decorator_attaches_spec_and_returns_function() -> None:
         report_id="test:sample",
         name="sample",
         view=REPORTS_MERCHANT_ACTIVITY,
-        classes=_CLASSES,
         parameter_classes={"top": DataClass.AGGREGATE},
         columns=_COLUMNS,
         semantics=_SEMANTICS,
@@ -296,10 +293,10 @@ def test_build_spec_accepts_custom_table_ref() -> None:
     assert spec.domain == "merchants"
 
 
-def test_build_spec_rejects_empty_classes() -> None:
+def test_build_spec_rejects_empty_columns() -> None:
     # Every report must declare its column privacy contract (ADR-013).
-    with pytest.raises(ValueError, match="classes"):
-        _build_spec(classes={})
+    with pytest.raises(ValueError, match="columns"):
+        _build_spec(columns=())
 
 
 def test_build_spec_requires_exact_parameter_class_coverage() -> None:
@@ -396,21 +393,14 @@ def test_invalid_report_id_is_rejected() -> None:
         replace(_build_spec(), report_id="sample")
 
 
-def test_columns_and_classes_must_name_the_same_output_fields() -> None:
-    with pytest.raises(ValueError, match="columns and classes"):
-        replace(_build_spec(), columns=())
+def test_an_output_column_without_a_class_is_rejected() -> None:
+    with pytest.raises(TypeError, match="data_class"):
+        OutputColumn(name="value", description="Aggregate value.")  # type: ignore[call-arg]  # the omission under test
 
 
-def test_columns_and_classes_must_use_the_same_privacy_class() -> None:
-    mismatched = (
-        OutputColumn(
-            name="value",
-            description="Aggregate value.",
-            data_class=DataClass.TXN_AMOUNT,
-        ),
-    )
-    with pytest.raises(ValueError, match="columns and classes"):
-        replace(_build_spec(), columns=mismatched)
+def test_report_refuses_a_second_class_list() -> None:
+    with pytest.raises(TypeError, match="classes"):
+        report(classes={"value": DataClass.AGGREGATE})  # type: ignore[call-arg]  # the retired argument under test
 
 
 def test_a_delta_column_must_declare_its_polarity_at_construction() -> None:
@@ -643,7 +633,7 @@ def test_a_polarity_on_a_non_delta_is_refused() -> None:
 
 
 def test_duplicate_output_column_names_are_rejected() -> None:
-    with pytest.raises(ValueError, match="columns and classes"):
+    with pytest.raises(ValueError, match="more than once: value"):
         replace(_build_spec(), columns=(_COLUMNS[0], _COLUMNS[0]))
 
 
@@ -714,11 +704,8 @@ def test_a_callable_default_column_set_is_taken_on_trust() -> None:
     assert callable(spec.default_columns)
 
 
-def test_report_spec_defensively_freezes_classes() -> None:
-    classes = dict(_CLASSES)
-    spec = _build_spec(classes=classes)
-
-    classes["value"] = DataClass.TXN_AMOUNT
+def test_report_spec_classes_are_a_read_only_view_of_its_columns() -> None:
+    spec = _build_spec()
 
     assert spec.classes["value"] is DataClass.AGGREGATE
     with pytest.raises(TypeError):
@@ -740,7 +727,7 @@ def test_build_spec_records_class_downgrades() -> None:
 
 
 def test_build_spec_rejects_downgrade_for_unknown_column() -> None:
-    # A downgrade naming a column absent from `classes` is a stale declaration
+    # A downgrade naming a column absent from `columns` is a stale declaration
     # (e.g. the column was renamed or dropped) — must raise, not be ignored.
     with pytest.raises(ValueError, match="class_downgrades"):
         _build_spec(
@@ -760,7 +747,6 @@ def test_report_decorator_threads_class_downgrades() -> None:
         report_id="test:sample",
         name="sample",
         view=REPORTS_MERCHANT_ACTIVITY,
-        classes=_CLASSES,
         parameter_classes={"top": DataClass.AGGREGATE},
         columns=_COLUMNS,
         semantics=_SEMANTICS,

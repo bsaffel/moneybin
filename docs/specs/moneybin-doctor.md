@@ -28,9 +28,14 @@ Row-level invariants are defined as SQLMesh standalone named audits in `src/mone
 
 The runner accepts one file form only: an `AUDIT (...)` header that declares exactly `name` and `standalone TRUE`, then one `SELECT` with no SQLMesh macro or Jinja template. Any other file, or a name declared twice, raises `AuditDefinitionError` and stops the doctor run, because the files ship with MoneyBin and a broken one is a broken build. An audit whose query fails against the database is reported `skipped` on its own line and does not stop the others.
 
-Two additional checks that don't fit the "return violation rows" model (percentage thresholds, cross-layer counts) live as direct SQL in `DoctorService`.
+Checks that don't fit the "return violation rows" model (percentage thresholds, cross-layer counts) live as direct SQL in `DoctorService`.
 
-Adding a new invariant in the future: add a `.sql` file to `src/moneybin/sqlmesh/audits/` — `DoctorService` picks it up automatically with no Python changes.
+Adding an invariant:
+
+- A rule about the warehouse models is a `.sql` file in `src/moneybin/sqlmesh/audits/`; `DoctorService` picks it up with no Python changes.
+- A rule that is one query returning the offending rows, but needs a fixed message, a `warn` status, or relations that may not exist yet, is a `RowCheck` entry in `src/moneybin/services/doctor_checks.py`. The `app_*` foreign-key and bounds checks and most investment checks are entries there.
+- Audit coverage needs no entry. `DoctorService` checks the table of every repository class, using the `watermark_columns` and `target_id_columns` the class declares.
+- Anything else, such as a percentage threshold or several queries, is a method on `DoctorService`.
 
 ### Connection model
 

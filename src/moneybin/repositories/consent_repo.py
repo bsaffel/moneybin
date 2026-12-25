@@ -63,6 +63,7 @@ class ConsentRepo(BaseRepo):
 
     table_ref = AI_CONSENT_GRANTS
     pk_columns = ("grant_id",)
+    watermark_columns = ("granted_at", "revoked_at")
 
     def _require_admissible(self, row: dict[str, Any], event: AuditEvent) -> None:
         """Refuse to bring an AI app's consent back: only the person grants it."""

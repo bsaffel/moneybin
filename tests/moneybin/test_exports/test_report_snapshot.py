@@ -81,7 +81,6 @@ def _spec() -> ReportSpec:
         report_id="test:export",
         name="test_export",
         view=_VIEW,
-        classes=classes,
         parameter_classes={
             "top": DataClass.AGGREGATE,
             "account_number": DataClass.ACCOUNT_IDENTIFIER,
@@ -362,7 +361,6 @@ def test_a_redacted_builtin_report_export_keeps_its_reviewed_sql(
         report_id="test:saved",
         name="saved_export",
         view=_VIEW,
-        classes=classes,
         parameter_classes={},
         columns=output_columns(classes),
         semantics=TEST_SEMANTICS,
@@ -740,7 +738,6 @@ def test_prepare_report_exports_every_row_without_the_mcp_response_cap(
         runner=runner,
         columns=(OutputColumn("value", "Value.", DataClass.AGGREGATE),),
         semantics=TEST_SEMANTICS,
-        classes={"value": DataClass.AGGREGATE},
         examples=(),
     )
 
@@ -831,7 +828,6 @@ def test_prepare_report_uses_one_raw_execution_for_each_output_policy(
             ),
         ),
         semantics=TEST_SEMANTICS,
-        classes={"account_number": DataClass.ACCOUNT_IDENTIFIER},
         examples=(),
     )
     service = ExportService(db, report_catalog=ReportCatalog((spec,)))

@@ -24,6 +24,7 @@ class AccountNameReviewsRepo(BaseRepo):
     repository: ClassVar[str] = "account_name_reviews"
     table_ref: ClassVar[TableRef] = ACCOUNT_NAME_REVIEWS
     pk_columns: ClassVar[tuple[str, ...]] = ("account_id",)
+    watermark_columns: ClassVar[tuple[str, ...]] = ("opened_at", "decided_at")
 
     def _fetch_row(self, account_id: str) -> dict[str, Any] | None:
         return self._fetch_one(ACCOUNT_NAME_REVIEWS, _COLUMNS, "account_id", account_id)

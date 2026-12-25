@@ -852,7 +852,8 @@ def test_run_all_returns_expected_invariants(
     # + sync_completeness + sync_health + net_worth_stale_balance (MB-86).
     # + net_worth_unanchored_accounts (M2B.3).
     # + investment_event_members / investment_match_field_resolutions audit coverage.
-    assert len(report.invariants) == 73
+    # + audit coverage of the twelve repo tables that had none.
+    assert len(report.invariants) == 85
     names = [r.name for r in report.invariants]
     for name in (
         "sync_completeness",
@@ -900,64 +901,17 @@ def test_run_all_returns_expected_invariants(
     assert "account_archive_intent_ambiguous" in names
 
 
-_UNCOVERED_REPO_TABLES: Final = {
-    "app.ai_consent_grants": "watermark is GREATEST(granted_at, revoked_at)",
-    "app.categorization_decisions": (
-        "watermark spans proposed_at / decided_at / reversed_at"
-    ),
-    "app.category_source_map": "has updated_at; composite PK needs a pk_expr",
-    "app.export_destinations": "has updated_at",
-    "app.merchant_link_decisions": "watermark is GREATEST(decided_at, reversed_at)",
-    "app.merchant_links": "watermark is GREATEST(decided_at, reversed_at)",
-    "app.security_link_decisions": "watermark is GREATEST(decided_at, reversed_at)",
-    "app.security_links": "watermark is GREATEST(decided_at, reversed_at)",
-    "app.transaction_notes": "insert-shaped: created_at is the only timestamp",
-    "app.transaction_splits": "insert-shaped: created_at is the only timestamp",
-    "app.transaction_tags": "applied_at watermark; composite PK needs a pk_expr",
-    "raw.manual_investment_transactions": (
-        "raw.*, so the app_audit_coverage_* check name does not fit"
-    ),
-}
-"""Repos with no ``app_audit_coverage_*`` invariant — known gaps, not exemptions.
-
-Each reason names what closing it needs: 10 of the 12 lack the default
-``updated_at`` watermark, 5 need a new ``_ALLOWED_UPDATED_EXPRS`` entry, and the
-composite-PK ones need a ``pk_expr`` reconstructing exactly the ``target_id``
-their repo emits. That is a dozen independent correctness decisions, tracked as
-a follow-up rather than smuggled into an unrelated PR.
-"""
-
-
 @pytest.mark.unit
 def test_doctor_audit_coverage_matches_the_repo_registry(
     doctor_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every repo either has an audit-coverage invariant or an explicit reason.
-
-    The ``len(report.invariants)`` assertion above is one-sided: it fires
-    when you *add* an invariant and never when you *forget* one, so a new repo
-    could ship with its writes unverified and the suite would stay green. This
-    compares the live discovered repo set against the live invariant names.
-
-    Asserting set *equality* (not a subset) is what keeps
-    ``_UNCOVERED_REPO_TABLES`` from decaying into a permanent allowlist: wiring
-    a doctor call without deleting its entry fails here, and so does an entry
-    naming a repo that was renamed or removed.
-    """
+    """A full run reports each repository's audit coverage exactly once."""
     _use_audits(monkeypatch, _CLEAN_AUDITS)
     report = DoctorService(doctor_db).run_all()
 
-    covered = {r.name for r in report.invariants if r.name.startswith(_COVERAGE_PREFIX)}
-    uncovered = {
-        cls.table_ref.full_name
-        for cls in concrete_repo_classes()
-        if f"{_COVERAGE_PREFIX}{cls.table_ref.name}" not in covered
-    }
-
-    expected = set(_UNCOVERED_REPO_TABLES)
-    assert uncovered == expected, (
-        f"repos newly missing audit coverage: {sorted(uncovered - expected)}; "
-        f"stale _UNCOVERED_REPO_TABLES entries to delete: {sorted(expected - uncovered)}"
+    covered = [r.name for r in report.invariants if r.name.startswith(_COVERAGE_PREFIX)]
+    assert covered == sorted(
+        f"{_COVERAGE_PREFIX}{cls.table_ref.name}" for cls in concrete_repo_classes()
     )
 
 
@@ -1236,7 +1190,7 @@ def test_opening_lot_review_unbound_security_shows_provider_key(
 
     The view carries source_security_key precisely so the raw provider row
     stays addressable when the canonical id never resolved — the same
-    fallback ``_run_investment_unreported_holdings`` already applies.
+    fallback ``investment_unreported_holdings`` already applies.
     """
     create_core_tables(db)
     db.execute("CREATE SCHEMA IF NOT EXISTS prep")

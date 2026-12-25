@@ -36,6 +36,8 @@ class TransactionNotesRepo(BaseRepo):
 
     table_ref = TRANSACTION_NOTES
     pk_columns = ("note_id",)
+    # Edits do not move this, so the doctor sees only an unaudited insert.
+    watermark_columns = ("created_at",)
 
     def _fetch_row(self, note_id: str) -> dict[str, Any] | None:
         return self._fetch_one(TRANSACTION_NOTES, _NOTES_COLUMNS, "note_id", note_id)
