@@ -47,7 +47,6 @@ from moneybin.repositories.transaction_id_aliases_repo import TransactionIdAlias
 from moneybin.repositories.transaction_notes_repo import TransactionNotesRepo
 from moneybin.repositories.transaction_splits_repo import TransactionSplitsRepo
 from moneybin.repositories.transaction_tags_repo import TransactionTagsRepo
-from moneybin.services.doctor_service import DoctorService
 from moneybin.services.import_service import ImportService
 from moneybin.services.matching_service import MatchingService
 from tests.moneybin.db_helpers import (
@@ -56,6 +55,7 @@ from tests.moneybin.db_helpers import (
     CORE_DIM_CATEGORIES_STUB_DDL,
     CORE_DIM_MERCHANTS_STUB_DDL,
 )
+from tests.moneybin.doctor_helpers import run_row_check
 
 _ACCOUNT = "acct_canonical"
 _ORIGIN = "testbank"
@@ -78,6 +78,7 @@ _CURATION_TABLES = (
 # Every prep model between raw and core, in dependency order.
 _PREP_MODELS = (
     "stg_ofx__transactions",
+    "int_accounts__survivors",
     "stg_manual__transactions",
     "stg_tabular__transactions",
     "stg_plaid__transactions",
@@ -359,7 +360,7 @@ def _aliases(db: Database) -> dict[str, str]:
 
 def _categories_fk_status(db: Database) -> str:
     """The doctor's verdict on ``app_transaction_categories_fk``."""
-    return DoctorService(db)._run_transaction_categories_fk().status  # pyright: ignore[reportPrivateUsage]
+    return run_row_check(db, "app_transaction_categories_fk").status
 
 
 def _accept_dedup(
@@ -1082,7 +1083,7 @@ def _published_line_total(db: Database) -> Decimal:
 
 def _splits_fk_status(db: Database) -> str:
     """The doctor's verdict on ``app_transaction_splits_fk``."""
-    return DoctorService(db)._run_transaction_splits_fk().status  # pyright: ignore[reportPrivateUsage]
+    return run_row_check(db, "app_transaction_splits_fk").status
 
 
 class TestSplitsAreNeverMovedOntoAnAlreadySplitTransaction:

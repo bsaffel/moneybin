@@ -3,7 +3,7 @@
 Mirrors :mod:`moneybin.services.matching_service`: a thin service that composes
 two Invariant-10 repos (``AccountLinksRepo`` and ``AccountLinkDecisionsRepo``)
 and coordinates multi-write atomic operations using the same
-``db.begin() / db.commit() / db.rollback()`` pattern.
+``Database.transaction()`` pattern.
 
 ``actor`` is the audit surface (``cli``/``mcp``); ``decided_by`` is the domain
 column (``user``/``system``/``auto``). The caller supplies both.
@@ -124,7 +124,7 @@ _UNMOVED_SETTING_DEFAULTS: dict[str, Any] = {
 
 
 #: Moved settings whose change time a merge stamps, as a direct edit would.
-_MERGE_CHANGE_STAMPS = (
+MERGE_CHANGE_STAMPS = (
     ("investment_source_type", "investment_source_type_changed_at"),
     ("account_type", "account_type_changed_at"),
     ("account_subtype", "account_subtype_changed_at"),
@@ -175,7 +175,7 @@ def plan_settings_reconciliation(
     )
 
 
-def _resolve_display_name(db: Database, account_id: str) -> str:
+def _resolve_account_name(db: Database, account_id: str) -> str:
     """Return the account's current name; empty string when it has none.
 
     Thin alias that localizes the sole ``account_resolver`` seam to one place
@@ -184,16 +184,16 @@ def _resolve_display_name(db: Database, account_id: str) -> str:
     # Function-local for the same reason as run() below: a module-level import
     # of account_resolver cycles (AccountResolver <- AccountLinkDecisionsRepo
     # <- AccountLinksService).
-    from moneybin.services.account_resolver import fetch_display_name
+    from moneybin.services.account_resolver import fetch_account_name
 
-    return fetch_display_name(db, account_id)
+    return fetch_account_name(db, account_id)
 
 
-def _resolve_display_names(db: Database, account_ids: Iterable[str]) -> dict[str, str]:
-    """Batched twin of ``_resolve_display_name``."""
-    from moneybin.services.account_resolver import fetch_display_names
+def _resolve_account_names(db: Database, account_ids: Iterable[str]) -> dict[str, str]:
+    """Batched twin of ``_resolve_account_name``."""
+    from moneybin.services.account_resolver import fetch_account_names
 
-    return fetch_display_names(db, account_ids)
+    return fetch_account_names(db, account_ids)
 
 
 class AccountLinksService:
@@ -201,8 +201,8 @@ class AccountLinksService:
 
     Composes ``AccountLinkDecisionsRepo`` and ``AccountLinksRepo`` for all
     mutations (Invariant 10). Multi-step atomic operations use
-    ``db.begin()`` / ``db.commit()`` / ``db.rollback()`` with each repo method
-    called via ``in_outer_txn=True`` — the same pattern as
+    ``Database.transaction()`` with each repo method called via
+    ``in_outer_txn=True`` — the same pattern as
     :class:`~moneybin.services.matching_service.MatchingService.set_status`.
     """
 
@@ -295,7 +295,7 @@ class AccountLinksService:
             for d in decisions
         ]
         overlaps = dict(zip(pairs, probe_ledger_overlaps(self._db, pairs), strict=True))
-        names = _resolve_display_names(
+        names = _resolve_account_names(
             self._db, {account for pair in pairs for account in pair}
         )
         sizes = self._ledger_sizes(groups)
@@ -306,7 +306,7 @@ class AccountLinksService:
                 PendingLinkCandidate(
                     decision_id=d["decision_id"],
                     candidate_account_id=d["candidate_account_id"],
-                    candidate_display_name=names.get(d["candidate_account_id"], ""),
+                    candidate_account_name=names.get(d["candidate_account_id"], ""),
                     # match_signals is already decoded by list_pending(); cast for pyright.
                     signal=signal_from_match_signals(d["match_signals"]),
                     overlap=overlaps[(provisional_id, d["candidate_account_id"])],
@@ -316,7 +316,7 @@ class AccountLinksService:
             result.append(
                 PendingLinkGroup(
                     provisional_account_id=provisional_id,
-                    provisional_display_name=names.get(provisional_id, ""),
+                    provisional_account_name=names.get(provisional_id, ""),
                     candidates=candidates,
                     transactions=sizes.get(provisional_id, 0),
                 )
@@ -364,7 +364,7 @@ class AccountLinksService:
             row = None
         if row is not None:
             # Subtype before type, the way dim_accounts derives its own
-            # display_name: "checking" reads to a human where the canonical
+            # account_name: "checking" reads to a human where the canonical
             # "depository" does not.
             subtype = str(row[0]) if row[0] else (str(row[1]) if row[1] else None)
             currency = str(row[2]) if row[2] else None
@@ -387,7 +387,7 @@ class AccountLinksService:
         source_list: list[Any] = list(sources) if sources else []
         return AccountLedgerFacts(
             account_id=account_id,
-            display_name=_resolve_display_name(self._db, account_id),
+            account_name=_resolve_account_name(self._db, account_id),
             # Sorted because LIST() carries no order of its own, and the label it
             # feeds is compared against the other side's.
             source_types=tuple(sorted(str(s) for s in source_list if s)),
@@ -470,7 +470,7 @@ class AccountLinksService:
         has a name of its own: accepting moves its names to the survivor. An
         account with no name freezes as ``""``.
         """
-        names = _resolve_display_names(
+        names = _resolve_account_names(
             self._db,
             [
                 account_id
@@ -503,13 +503,13 @@ class AccountLinksService:
             row[f"{key}_account_id"]
             for row in rows
             for key in ("provisional", "candidate")
-            if row.get(f"{key}_display_name") is None and row.get(f"{key}_account_id")
+            if row.get(f"{key}_account_name") is None and row.get(f"{key}_account_id")
         ]
-        live = _resolve_display_names(self._db, unfrozen) if unfrozen else {}
+        live = _resolve_account_names(self._db, unfrozen) if unfrozen else {}
         for row in rows:
             for key in ("provisional", "candidate"):
-                if row.get(f"{key}_display_name") is None:
-                    row[f"{key}_display_name"] = live.get(
+                if row.get(f"{key}_account_name") is None:
+                    row[f"{key}_account_name"] = live.get(
                         row.get(f"{key}_account_id", ""), ""
                     )
         return rows
@@ -683,8 +683,7 @@ class AccountLinksService:
         # Track unordered pairs written this run to avoid A→B + B→A double-writes.
         seen_pairs: set[frozenset[str]] = set()
 
-        self._db.begin()
-        try:
+        with self._db.transaction():
             for account_id in account_ids:
                 if account_id not in mergeable:
                     continue
@@ -719,12 +718,12 @@ class AccountLinksService:
                         provisional_account_id=account_id,
                         candidate_account_id=candidate.account_id,
                         confidence_score=candidate.confidence,
-                        # value = matched candidate's display_name (schema intent:
+                        # value = matched candidate's account_name (schema intent:
                         # "which weak signal fired + its value"), mirroring import-time.
-                        # Internal field; the queue surfaces signal/display_name, not this.
+                        # Internal field; the queue surfaces signal/account_name, not this.
                         match_signals={
                             "signal": candidate.signal,
-                            "value": candidate.display_name,
+                            "value": candidate.account_name,
                         },
                         decided_by=decided_by,
                         actor=self._actor,
@@ -732,10 +731,6 @@ class AccountLinksService:
                         in_outer_txn=True,
                     )
                     new_count += 1
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
 
         refresh_account_link_pending_gauge(self._db)
         logger.info(f"Account-link backfill wrote {new_count} new pending decisions")
@@ -768,9 +763,9 @@ class AccountLinksService:
 
         Raises ``UserError`` when both ids name one account
         (MUTATION_INVALID_INPUT), either names no account this database knows —
-        ``AccountResolver.knows_account_id``, which reads the links table as
-        well as the dim so a just-imported account is nameable before the next
-        transform (MUTATION_NOT_FOUND) — a pending or accepted decision already
+        ``AccountResolver.knows_account_id``, which reads the links table, so a
+        just-imported account is nameable before the next transform
+        (MUTATION_NOT_FOUND) — a pending or accepted decision already
         covers the pair, or neither side can be absorbed (both
         MUTATION_CONSTRAINT_VIOLATION). A *rejected* pair is re-proposable: a
         past answer is not a permanent veto, and a reject is the cheapest
@@ -788,12 +783,9 @@ class AccountLinksService:
             )
 
         pair = [account_id, candidate_account_id]
-        # Both arms, via the resolver: an account an import just minted is in
-        # app.account_links and not yet in the SQLMesh-materialized dim, and
-        # that freshly imported duplicate is the one this hatch exists to
-        # recover. knows_account_id also declines an id whose links are all
-        # reversed — already merged away — which the dim alone still answers
-        # "yes" for until the next transform.
+        # Via the resolver, not the dim: a freshly imported duplicate has a link
+        # before it reaches the dim, and a merged-away account leaves the dim
+        # only at the next transform.
         resolver = AccountResolver(self._db, actor=self._actor)
         missing = [a for a in pair if not resolver.knows_account_id(a)]
         if missing:
@@ -852,7 +844,7 @@ class AccountLinksService:
             confidence_score=None,
             match_signals={
                 "signal": "manual",
-                "value": _resolve_display_name(self._db, survivor),
+                "value": _resolve_account_name(self._db, survivor),
             },
             decided_by=decided_by,
             actor=self._actor,
@@ -901,7 +893,7 @@ class AccountLinksService:
           Rejects every pending, non-reversed decision for the provisional
           account. No repoint — the provisional stays its own canonical account.
 
-        All writes run inside one ``db.begin()`` / ``db.commit()`` transaction
+        All writes run inside one ``Database.transaction()``
         (matching :meth:`MatchingService.set_status`). Each repo method is
         called with ``in_outer_txn=True`` so it joins the enclosing transaction
         instead of opening a nested one.
@@ -911,11 +903,11 @@ class AccountLinksService:
         - The decision is not in ``pending`` status (MUTATION_CONSTRAINT_VIOLATION).
         - ``target_account_id`` does not match the decision's ``candidate_account_id``
           (MUTATION_INVALID_INPUT).
+        - The candidate has no accepted link, so it is no account MoneyBin still
+          uses (MUTATION_CONSTRAINT_VIOLATION). It can still be rejected.
         """
         collapsed = 0
-        if not in_outer_txn:
-            self._db.begin()
-        try:
+        with self._db.transaction(join=in_outer_txn):
             from moneybin.investments.dependency_publication import (
                 dependency_publication,
                 record_equivalence,
@@ -944,6 +936,22 @@ class AccountLinksService:
                             f"decision {decision_id!r}; pass the decision's own "
                             "candidate_account_id as a confirming safety check.",
                             code=error_codes.MUTATION_INVALID_INPUT,
+                        )
+                    # An old proposal can name an id that is no longer, or never
+                    # was, an account: a source's account number, or an account
+                    # since merged away. Merging would write a link onto it.
+                    from moneybin.services.account_resolver import AccountResolver
+
+                    if not AccountResolver(self._db).knows_account_id(
+                        target_account_id
+                    ):
+                        raise UserError(
+                            f"Cannot apply merge for decision {decision_id!r}: the "
+                            "account it would merge into is not linked to any "
+                            "imported data.",
+                            code=error_codes.MUTATION_CONSTRAINT_VIOLATION,
+                            hint="Reject this proposal. If the two are one account, "
+                            "'moneybin accounts links run' proposes the merge again.",
                         )
                     # Re-point ALL accepted links for the provisional onto the
                     # candidate — not only source_native (the staging-JOIN key) but
@@ -1052,8 +1060,8 @@ class AccountLinksService:
                         status="accepted",
                         decided_by=decided_by,
                         actor=self._actor,
-                        provisional_display_name=accepted_names[0],
-                        candidate_display_name=accepted_names[1],
+                        provisional_account_name=accepted_names[0],
+                        candidate_account_name=accepted_names[1],
                         in_outer_txn=True,
                     )
                     # Auto-reject every other pending decision that touches the
@@ -1080,8 +1088,8 @@ class AccountLinksService:
                             status="rejected",
                             decided_by=decided_by,
                             actor=self._actor,
-                            provisional_display_name=sibling_names[sid][0],
-                            candidate_display_name=sibling_names[sid][1],
+                            provisional_account_name=sibling_names[sid][0],
+                            candidate_account_name=sibling_names[sid][1],
                             in_outer_txn=True,
                         )
                     # After every decision above has recorded the names it had.
@@ -1117,17 +1125,11 @@ class AccountLinksService:
                             status="rejected",
                             decided_by=decided_by,
                             actor=self._actor,
-                            provisional_display_name=rejected_names[did][0],
-                            candidate_display_name=rejected_names[did][1],
+                            provisional_account_name=rejected_names[did][0],
+                            candidate_account_name=rejected_names[did][1],
                             in_outer_txn=True,
                         )
 
-            if not in_outer_txn:
-                self._db.commit()
-        except BaseException:
-            if not in_outer_txn:
-                self._db.rollback()
-            raise
         # Only a merge that survived every write owes the disclosure. DuckDB
         # rolls a failed one back; a counter already folded into the instance
         # would not roll back with it, and the next merge here would report a
@@ -1165,7 +1167,7 @@ class AccountLinksService:
         # AccountService.settings_update would give it.
         now_row = self._db.execute("SELECT NOW()::TIMESTAMPTZ").fetchone()
         now = now_row[0] if now_row else None
-        for field_name, stamp in _MERGE_CHANGE_STAMPS:
+        for field_name, stamp in MERGE_CHANGE_STAMPS:
             if field_name in plan.moved:
                 row[stamp] = now
         self._settings.set(

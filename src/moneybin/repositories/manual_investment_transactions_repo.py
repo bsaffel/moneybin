@@ -10,7 +10,12 @@ from moneybin.investments.identity import manual_identity_sql
 from moneybin.repositories.base import BaseRepo
 from moneybin.repositories.security_links_repo import SecurityLinksRepo
 from moneybin.services.audit_service import AuditEvent
-from moneybin.tables import MANUAL_INVESTMENT_TRANSACTIONS, SECURITY_LINKS, TableRef
+from moneybin.tables import (
+    ACCOUNT_LINKS,
+    MANUAL_INVESTMENT_TRANSACTIONS,
+    SECURITY_LINKS,
+    TableRef,
+)
 from moneybin.temporal_contract import decode_audit_row, read_audit_temporal_policy
 
 _MANUAL_INVESTMENT_COLUMNS = (
@@ -45,6 +50,9 @@ class ManualInvestmentTransactionsRepo(BaseRepo):
     repository: ClassVar[str] = "manual_investment_transactions"
     table_ref: ClassVar[TableRef] = MANUAL_INVESTMENT_TRANSACTIONS
     pk_columns: ClassVar[tuple[str, ...]] = ("source_transaction_id",)
+    # Entry is audited once per batch; the rows are never edited afterwards.
+    target_id_columns: ClassVar[tuple[str, ...]] = ("import_id",)
+    watermark_columns: ClassVar[tuple[str, ...]] = ("created_at",)
 
     def _fetch_row(self, source_transaction_id: str) -> dict[str, Any] | None:
         return self._fetch_one(
@@ -127,6 +135,30 @@ class ManualInvestmentTransactionsRepo(BaseRepo):
                 undoes_operation_id=undoes_operation_id,
             )
 
+    def _same_account(self, raw: dict[str, Any], account_id: str) -> bool:
+        """Whether the captured id is the row's own, or replaced it.
+
+        ``db reissue-account-ids`` changes audit images but never Raw, and leaves
+        a link from the old id to the new one.
+        """
+        return (
+            raw["account_id"] == account_id
+            or self._db.execute(
+                f"""
+                SELECT 1 FROM {ACCOUNT_LINKS.full_name}
+                WHERE ref_kind = 'source_native' AND source_type = ?
+                  AND source_origin = ? AND ref_value = ? AND account_id = ?
+                """,  # noqa: S608  # TableRef constant, values parameterized
+                [
+                    raw["source_type"],
+                    raw["source_origin"],
+                    raw["account_id"],
+                    account_id,
+                ],
+            ).fetchone()
+            is not None
+        )
+
     def validate_legacy_event(self, event: AuditEvent) -> None:
         """Refuse incomplete or non-Security history before any cascade writes."""
         before, after = event.before_value, event.after_value
@@ -175,8 +207,14 @@ class ManualInvestmentTransactionsRepo(BaseRepo):
                 code=error_codes.RECOVERY_NO_PATH,
             )
         raw = self._serialize_for_audit(self._fetch_row(str(event.target_id)))
-        if raw is None or any(
-            raw.get(key) != after[key] for key in after if key != "security_id"
+        if (
+            raw is None
+            or any(
+                raw.get(key) != after[key]
+                for key in after
+                if key not in ("security_id", "account_id")
+            )
+            or not self._same_account(raw, str(after["account_id"]))
         ):
             raise UserError(
                 "Frozen manual observation no longer agrees with the captured history.",

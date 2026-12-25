@@ -7,8 +7,7 @@ composes this instead of raw SQL; reads stay in the service.
 
 The table has a **composite** primary key ``(account_id, assertion_date)``, but
 ``app.audit_log.target_id`` is a single string. The repo maps the pair to a
-composite ``target_id`` of ``"{account_id}|{assertion_date ISO}"``; the doctor's
-audit-coverage check projects the matching expression via its ``pk_expr`` hook.
+composite ``target_id`` of ``"{account_id}|{assertion_date ISO}"``.
 """
 
 from __future__ import annotations
@@ -32,12 +31,7 @@ _BALANCE_ASSERTIONS_COLUMNS = (
 
 
 def _target_id(account_id: str, assertion_date: date) -> str:
-    """Composite ``target_id`` for the ``(account_id, assertion_date)`` PK.
-
-    Must match the doctor coverage check's ``pk_expr``
-    (``account_id || '|' || CAST(assertion_date AS VARCHAR)``); DuckDB casts a
-    ``DATE`` to the same ``YYYY-MM-DD`` string ``date.isoformat()`` produces.
-    """
+    """Composite ``target_id``: ``pk_columns`` joined by ``target_id_separator``."""
     return f"{account_id}|{assertion_date.isoformat()}"
 
 

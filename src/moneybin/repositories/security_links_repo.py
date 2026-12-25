@@ -40,6 +40,7 @@ class SecurityLinksRepo(BaseRepo):
     repository: ClassVar[str] = "security_links"
     table_ref: ClassVar[TableRef] = SECURITY_LINKS
     pk_columns: ClassVar[tuple[str, ...]] = ("link_id",)
+    watermark_columns: ClassVar[tuple[str, ...]] = ("decided_at", "reversed_at")
 
     def _fetch_row(self, link_id: str) -> dict[str, Any] | None:
         return self._fetch_one(

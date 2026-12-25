@@ -76,7 +76,7 @@ def test_normal_refresh_text_shows_investment_pending_counts(
     assert "0 competing" in result.output
 
 
-def _successful_apply(_service: object) -> ApplyResult:
+def _successful_apply(_service: object, _session: object = None) -> ApplyResult:
     return ApplyResult(applied=True, duration_seconds=0.1)
 
 
@@ -473,7 +473,7 @@ def test_skipped_planner_and_failed_apply_retry_transform_without_cash_retry(
     def fail_cash(*args: object, **kwargs: object) -> None:
         raise RuntimeError("transient cash failure")
 
-    def fail_apply(_service: object) -> ApplyResult:
+    def fail_apply(_service: object, _session: object = None) -> ApplyResult:
         return ApplyResult(applied=False, duration_seconds=0.1, error="apply failed")
 
     monkeypatch.setattr(

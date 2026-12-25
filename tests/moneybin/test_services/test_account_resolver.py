@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 from unittest.mock import patch
+from uuid import UUID
 
 import pytest
 
@@ -16,12 +17,14 @@ from moneybin.extractors.account_identity import (
 )
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.account_names_repo import AccountNamesRepo
+from moneybin.services import account_resolver
 from moneybin.services.account_resolution_types import AccountProposal
 from moneybin.services.account_resolver import (
     _FALLBACK_CANDIDATE_CAP,  # pyright: ignore[reportPrivateUsage]
     AccountResolver,
-    fetch_display_name,
-    fetch_display_names,
+    fetch_account_name,
+    fetch_account_names,
+    new_account_id,
 )
 from tests.moneybin.db_helpers import create_core_tables, name_account
 
@@ -113,21 +116,17 @@ def test_a_merged_away_account_is_no_longer_known(db: Database) -> None:
 
 
 def test_a_merge_is_believed_before_core_catches_up(db: Database) -> None:
-    """The dim lags a merge, so a reversed link has to outrank it.
+    """The dim lags a merge, so it is not asked.
 
     The test above materializes ``core`` *after* the merge, which is the state
     only a refresh produces. The real one is the opposite: the merge path
     (``AccountLinksService.set``) repoints links and refreshes nothing but a
     metrics gauge, so ``dim_accounts`` still carries the merged-away row until
-    the next transform. The links arm correctly says "not accepted" and the dim
-    arm then answered "yes" anyway — reopening the same resurrection the
-    accepted-only filter was added to close, through the other arm.
+    the next transform. Asking it would answer "yes" and reopen the same
+    resurrection the accepted-only filter was added to close.
 
-    Links are the authority on an id they know: rows present but none accepted
-    means merged away, and the stale materialization does not get a vote. The
-    dim arm still answers for an id links have never seen — an account created
-    by sync or backfill rather than by import — which is the capability it
-    exists for.
+    Links are the only authority: rows present but none accepted means merged
+    away, and the stale materialization does not get a vote.
     """
     create_core_tables(db)
     resolver = AccountResolver(db, actor="system")
@@ -144,7 +143,7 @@ def test_a_merge_is_believed_before_core_catches_up(db: Database) -> None:
     )
     # Core has NOT been refreshed since the merge: the row is still there.
     db.conn.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name) VALUES (?, ?)",  # test fixture
+        "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_merged_away", "Stale Materialization"],
     )
 
@@ -158,8 +157,8 @@ def test_an_account_minted_this_batch_is_known_before_any_refresh(
 
     ``core.dim_accounts`` is SQLMesh-materialized and imports default to not
     refreshing, so a sibling file binding to the id the previous file just
-    minted can only be validated from ``app.account_links``. Isolates the links
-    arm: the dim exists and is empty.
+    minted can only be validated from ``app.account_links``. The dim exists and
+    is empty.
     """
     create_core_tables(db)
     resolver = AccountResolver(db, actor="system")
@@ -169,14 +168,25 @@ def test_an_account_minted_this_batch_is_known_before_any_refresh(
     assert resolver.knows_account_id(resolved.account_id) is True
 
 
-def test_an_account_only_in_the_dim_is_known(db: Database) -> None:
-    """An account predating app.account_links is known from the dim alone."""
-    create_core_tables(db)
-    _seed_dim_account(db, account_id="acct_legacy")
-    resolver = AccountResolver(db, actor="system")
+def test_an_account_only_in_the_dim_is_not_known(db: Database) -> None:
+    """Until the first refresh after an upgrade the dim can hold a bank's number.
 
-    assert resolver.knows_account_id("acct_legacy") is True
-    assert resolver.knows_account_id("acct_never_imported") is False
+    Accepting it as a pin or a binding would write that number into an accepted
+    link, and it would stay an account id for good.
+    """
+    create_core_tables(db)
+    _seed_dim_account(db, account_id="400012345678")
+
+    assert not AccountResolver(db, actor="system").knows_account_id("400012345678")
+
+
+def test_a_new_account_id_is_never_all_digits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Twelve digits could be an account number, so the reissue replaces them."""
+    draws = iter([UUID(int=0x123456789012 << 80), UUID(int=0xAB3456789012 << 80)])
+    monkeypatch.setattr(account_resolver.uuid, "uuid4", lambda: next(draws))
+    assert new_account_id() == "ab3456789012"
 
 
 def test_source_native_reimport_is_idempotent(db: Database) -> None:
@@ -373,7 +383,7 @@ def _seed_dim_account(
     account_id: str,
     last_four: str | None = None,
     institution_name: str | None = None,
-    display_name: str | None = None,
+    account_name: str | None = None,
     institution_slug: str | None = None,
 ) -> None:
     """Insert a minimal core.dim_accounts row (simulates a prior transform run).
@@ -382,22 +392,22 @@ def _seed_dim_account(
     seed a value that is already slug-shaped. Pass both explicitly to model the
     real dim, where the name is for display and the slug is for matching.
 
-    ``display_name`` is stored in ``app.account_names`` too, which is where the
+    ``account_name`` is stored in ``app.account_names`` too, which is where the
     resolver reads names from.
     """
     db.conn.execute(
         "INSERT INTO core.dim_accounts (account_id, last_four, institution_name, "
-        "institution_slug, display_name) VALUES (?, ?, ?, ?, ?)",  # test fixture insert
+        "institution_slug, account_name) VALUES (?, ?, ?, ?, ?)",  # test fixture insert
         [
             account_id,
             last_four,
             institution_name,
             institution_slug if institution_slug is not None else institution_name,
-            display_name or f"acct {account_id}",
+            account_name or f"acct {account_id}",
         ],
     )
     if AccountNamesRepo(db).current_name(account_id) is None:
-        name_account(db, account_id, display_name or f"acct {account_id}")
+        name_account(db, account_id, account_name or f"acct {account_id}")
     # What its source calls it, which a backfill proposal matches on.
     db.conn.execute("CREATE SCHEMA IF NOT EXISTS prep")
     db.conn.execute(
@@ -406,7 +416,7 @@ def _seed_dim_account(
     )
     db.conn.execute(
         "INSERT INTO prep.int_accounts__merged VALUES (?, ?)",
-        [account_id, display_name],
+        [account_id, account_name],
     )
 
 
@@ -472,13 +482,13 @@ def _alphanumeric_pdf_source(**overrides: Any) -> SourceAccount:
     return SourceAccount(**values)
 
 
-def test_display_names_come_from_the_stored_names(db: Database) -> None:
+def test_account_names_come_from_the_stored_names(db: Database) -> None:
     """One and many answer alike, and an id with no stored name is absent."""
     create_core_tables(db)
     name_account(db, "acct_a", "Everyday Spending")
 
-    assert fetch_display_name(db, "acct_a") == "Everyday Spending"
-    assert fetch_display_names(db, (i for i in ["acct_a", "acct_unknown"])) == {
+    assert fetch_account_name(db, "acct_a") == "Everyday Spending"
+    assert fetch_account_names(db, (i for i in ["acct_a", "acct_unknown"])) == {
         "acct_a": "Everyday Spending"
     }
 
@@ -509,7 +519,7 @@ def test_alphanumeric_pdf_proposal_is_review_only_and_does_not_surface_identifie
     proposal = AccountResolver(
         db, actor="system", include_unmaterialized_candidates=True
     ).propose(src)
-    payload = proposal.to_dict(proposal_ref="@0")
+    payload = proposal.to_dict(proposal_ref="@0", suggested_name="Example Checking")
 
     assert proposal.adopted_via is None
     assert proposal.requires_confirm is True
@@ -517,7 +527,7 @@ def test_alphanumeric_pdf_proposal_is_review_only_and_does_not_surface_identifie
     assert payload["candidates"] == [
         {
             "account_id": "acct_pending_pdf",
-            "display_name": "Chase Checking",
+            "account_name": "Chase Checking",
             "signal": "legacy_pdf_identity",
         }
     ]
@@ -592,7 +602,7 @@ def test_null_last_four_mint_is_quarantined_into_the_review_queue(
     """
     create_core_tables(db)
     _seed_dim_account(
-        db, account_id="acct_a", display_name="Chase Checking", institution_name="CHASE"
+        db, account_id="acct_a", account_name="Chase Checking", institution_name="CHASE"
     )
     resolver = AccountResolver(db, actor="system")
     resolved = resolver.resolve(
@@ -635,7 +645,7 @@ def test_a_blank_last_four_is_quarantined_like_a_missing_one(db: Database) -> No
     """
     create_core_tables(db)
     _seed_dim_account(
-        db, account_id="acct_a", display_name="Chase Checking", institution_name="CHASE"
+        db, account_id="acct_a", account_name="Chase Checking", institution_name="CHASE"
     )
     resolver = AccountResolver(db, actor="system")
     resolved = resolver.resolve(
@@ -662,7 +672,7 @@ def test_a_forced_quarantine_offers_every_account_however_many_exist(
     """
     create_core_tables(db)
     for i in range(_FALLBACK_CANDIDATE_CAP + 5):
-        _seed_dim_account(db, account_id=f"acct_{i:03d}", display_name=f"Account {i}")
+        _seed_dim_account(db, account_id=f"acct_{i:03d}", account_name=f"Account {i}")
     resolver = AccountResolver(db, actor="system")
     resolved = resolver.resolve(
         _src(source_label="Imported Statement", last_four=None, institution=None)
@@ -745,7 +755,7 @@ def test_known_last_four_with_no_signal_still_mints_silently(db: Database) -> No
     """
     create_core_tables(db)
     _seed_dim_account(
-        db, account_id="acct_a", display_name="Chase Checking", institution_name="CHASE"
+        db, account_id="acct_a", account_name="Chase Checking", institution_name="CHASE"
     )
     resolver = AccountResolver(db, actor="system")
     resolved = resolver.resolve(
@@ -767,7 +777,7 @@ def test_propose_quarantines_null_last_four_without_opting_into_fallback(
     """
     create_core_tables(db)
     _seed_dim_account(
-        db, account_id="acct_a", display_name="Chase Checking", institution_name="CHASE"
+        db, account_id="acct_a", account_name="Chase Checking", institution_name="CHASE"
     )
     resolver = AccountResolver(db, actor="system")
     proposal = resolver.propose(
@@ -787,7 +797,7 @@ def test_propose_quarantines_a_blank_last_four_without_opting_into_fallback(
     """
     create_core_tables(db)
     _seed_dim_account(
-        db, account_id="acct_a", display_name="Chase Checking", institution_name="CHASE"
+        db, account_id="acct_a", account_name="Chase Checking", institution_name="CHASE"
     )
     resolver = AccountResolver(db, actor="system")
     proposal = resolver.propose(
@@ -808,7 +818,7 @@ def test_fuzzy_name_writes_pending(db: Database) -> None:
             institution=None,
         )
     )
-    _seed_dim_account(db, account_id=first.account_id, display_name="Chase Checking")
+    _seed_dim_account(db, account_id=first.account_id, account_name="Chase Checking")
     second = resolver.resolve(
         _src(
             source_type="ofx",
@@ -829,7 +839,7 @@ def test_fuzzy_name_writes_pending(db: Database) -> None:
 
 
 def test_exact_name_match_writes_pending(db: Database) -> None:
-    """An exact display_name slug match is still weak -> pending, never auto-merge."""
+    """An exact account_name slug match is still weak -> pending, never auto-merge."""
     create_core_tables(db)
     resolver = AccountResolver(db, actor="system")
     first = resolver.resolve(
@@ -840,7 +850,7 @@ def test_exact_name_match_writes_pending(db: Database) -> None:
             institution=None,
         )
     )
-    _seed_dim_account(db, account_id=first.account_id, display_name="Savings Account")
+    _seed_dim_account(db, account_id=first.account_id, account_name="Savings Account")
     second = resolver.resolve(
         _src(
             source_type="ofx",
@@ -859,7 +869,7 @@ def test_exact_name_match_writes_pending(db: Database) -> None:
 def test_a_source_without_a_label_proposes_nothing_by_name(db: Database) -> None:
     """The name it is given is MoneyBin's suggestion, which is no evidence."""
     create_core_tables(db)
-    _seed_dim_account(db, account_id="acct_real_name", display_name="Checking")
+    _seed_dim_account(db, account_id="acct_real_name", account_name="Checking")
     resolved = AccountResolver(db, actor="system").resolve(
         _src(
             source_label=None,
@@ -869,13 +879,13 @@ def test_a_source_without_a_label_proposes_nothing_by_name(db: Database) -> None
         )
     )
     assert resolved.outcome == "minted_new"
-    assert resolved.display_name == "Checking 2"
+    assert resolved.account_name == "Checking 2"
 
 
 def test_a_label_matches_a_name_the_account_used_to_have(db: Database) -> None:
     """A rename must not hide a duplicate: the source still says the old name."""
     create_core_tables(db)
-    _seed_dim_account(db, account_id="acct_old", display_name="Everyday Spending")
+    _seed_dim_account(db, account_id="acct_old", account_name="Everyday Spending")
     AccountNamesRepo(db).rename("acct_old", "Household", actor="cli")
     resolved = AccountResolver(db, actor="system").resolve(
         _src(source_label="Everyday Spending", last_four=None, institution=None)
@@ -890,7 +900,7 @@ def test_a_second_import_leaves_the_name_alone(db: Database) -> None:
     first = resolver.resolve(_src(source_label="Everyday Spending"))
     again = resolver.resolve(_src(source_label="Renamed By The Bank"))
     assert again.account_id == first.account_id
-    assert fetch_display_name(db, first.account_id) == "Everyday Spending"
+    assert fetch_account_name(db, first.account_id) == "Everyday Spending"
 
 
 def test_institution_last4_writes_pending_never_merges(db: Database) -> None:
@@ -980,7 +990,7 @@ def test_renamed_csv_label_reassociates_via_last4_not_duplicate(db: Database) ->
         account_id=first.account_id,
         last_four="7777",
         institution_name="wells_fargo",
-        display_name="Everyday Spending",
+        account_name="Everyday Spending",
     )
     renamed = resolver.resolve(
         _src(
@@ -1026,7 +1036,7 @@ def test_reissued_card_matching_name_still_surfaces_for_review(db: Database) -> 
         account_id=first.account_id,
         last_four="1234",
         institution_name="chase",
-        display_name="Chase Sapphire",
+        account_name="Chase Sapphire",
     )
     reissued = resolver.resolve(
         _src(
@@ -1067,7 +1077,7 @@ def test_reissued_card_dissimilar_alias_surfaces_for_review(db: Database) -> Non
         account_id=first.account_id,
         last_four="1234",
         institution_name="chase",
-        display_name="chase-june-2026-statement",
+        account_name="chase-june-2026-statement",
     )
     reissued = resolver.resolve(
         _src(
@@ -1130,7 +1140,7 @@ def test_find_candidates_prefers_institution_last4_over_name(db: Database) -> No
 
     When institution+last4 match an existing dim account, the candidate pass
     returns an institution_last4 proposal and SUPPRESSES the weak name signal.
-    The seeded display_name deliberately equals the source account_name so the
+    The seeded account_name deliberately equals the source account_name so the
     name branch WOULD fire if not short-circuited — making the `no name candidate`
     assertion non-vacuous.
     """
@@ -1140,7 +1150,7 @@ def test_find_candidates_prefers_institution_last4_over_name(db: Database) -> No
         account_id="acct_ofx",
         last_four="1212",
         institution_name="WELLS FARGO",
-        display_name="WF Checking 1212",
+        account_name="WF Checking 1212",
     )
     resolver = AccountResolver(db, actor="system")
     candidates = resolver._find_candidates(  # type: ignore[reportPrivateUsage]  # pin candidate-pass precedence
@@ -1171,10 +1181,10 @@ def test_find_candidates_fallback_surfaces_accounts_when_no_signal(
     """
     create_core_tables(db)
     _seed_dim_account(
-        db, account_id="acct_a", display_name="Chase Checking", institution_name="CHASE"
+        db, account_id="acct_a", account_name="Chase Checking", institution_name="CHASE"
     )
     _seed_dim_account(
-        db, account_id="acct_b", display_name="Citi Savings", institution_name="CITI"
+        db, account_id="acct_b", account_name="Citi Savings", institution_name="CITI"
     )
     resolver = AccountResolver(db, actor="system")
     src = _src(source_label="Imported Statement", last_four=None, institution=None)
@@ -1191,7 +1201,7 @@ def test_find_candidates_no_fallback_by_default_keeps_backfill_quiet(
     """Fallback defaults False so the backfill link queue isn't flooded with all-accounts."""
     create_core_tables(db)
     _seed_dim_account(
-        db, account_id="acct_a", display_name="Chase Checking", institution_name="CHASE"
+        db, account_id="acct_a", account_name="Chase Checking", institution_name="CHASE"
     )
     resolver = AccountResolver(db, actor="system")
     src = _src(source_label="Imported Statement", last_four=None, institution=None)
@@ -1214,11 +1224,11 @@ def test_find_candidates_fallback_scopes_to_institution_when_known(
     _seed_dim_account(
         db,
         account_id="acct_chase",
-        display_name="Chase Checking",
+        account_name="Chase Checking",
         institution_name="CHASE",
     )
     _seed_dim_account(
-        db, account_id="acct_citi", display_name="Citi Savings", institution_name="CITI"
+        db, account_id="acct_citi", account_name="Citi Savings", institution_name="CITI"
     )
     resolver = AccountResolver(db, actor="system")
     src = _src(source_label="Imported Statement", last_four="0000", institution="chase")
@@ -1245,10 +1255,10 @@ def test_find_candidates_fallback_lists_all_when_institution_scope_empty(
     """
     create_core_tables(db)
     _seed_dim_account(
-        db, account_id="acct_wf1", display_name="WF Checking", institution_name="WF"
+        db, account_id="acct_wf1", account_name="WF Checking", institution_name="WF"
     )
     _seed_dim_account(
-        db, account_id="acct_wf2", display_name="WF Savings", institution_name="WF"
+        db, account_id="acct_wf2", account_name="WF Savings", institution_name="WF"
     )
     resolver = AccountResolver(db, actor="system")
     # institution resolves to a slug that matches no dim account (WF vs the
@@ -1269,7 +1279,7 @@ def test_propose_surfaces_fallback_pick_list_at_gate(db: Database) -> None:
     """propose(fallback=True) (the bare gate) returns existing accounts when nothing clears."""
     create_core_tables(db)
     _seed_dim_account(
-        db, account_id="acct_a", display_name="Chase Checking", institution_name="CHASE"
+        db, account_id="acct_a", account_name="Chase Checking", institution_name="CHASE"
     )
     resolver = AccountResolver(db, actor="system")
     proposal = resolver.propose(
@@ -1297,7 +1307,7 @@ def test_reissue_signal_outranks_the_fallback_pick_list(db: Database) -> None:
     _seed_dim_account(
         db,
         account_id="acct_a",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="1234",
     )
@@ -1330,7 +1340,7 @@ def test_propose_no_fallback_by_default_keeps_multi_account_mint_silent(
     """
     create_core_tables(db)
     _seed_dim_account(
-        db, account_id="acct_a", display_name="Chase Checking", institution_name="CHASE"
+        db, account_id="acct_a", account_name="Chase Checking", institution_name="CHASE"
     )
     resolver = AccountResolver(db, actor="system")
     proposal = resolver.propose(
@@ -1344,10 +1354,10 @@ def test_propose_existing_does_not_flood_with_fallback(db: Database) -> None:
     """Backfill returns None (no proposal) rather than an all-accounts fallback."""
     create_core_tables(db)
     _seed_dim_account(
-        db, account_id="acct_a", display_name="Chase Checking", institution_name="CHASE"
+        db, account_id="acct_a", account_name="Chase Checking", institution_name="CHASE"
     )
     _seed_dim_account(
-        db, account_id="acct_b", display_name="Citi Savings", institution_name="CITI"
+        db, account_id="acct_b", account_name="Citi Savings", institution_name="CITI"
     )
     resolver = AccountResolver(db, actor="system")
     assert resolver.propose_existing("acct_a") is None
@@ -1359,7 +1369,7 @@ def test_two_unnameable_accounts_do_not_propose_against_each_other(
     """Sharing "we cannot name this" is not evidence of being the same account.
 
     ``UNNAMED_ACCOUNT_LABEL`` is one string, so the moment two accounts both
-    reach the dim's terminal arm they carry an identical ``display_name``.
+    reach the dim's terminal arm they carry an identical ``account_name``.
     Reaching that arm means institution, subtype and type are all absent (a
     NULL institution alone empties every branch above it), so the
     institution+last4 rung -- which needs an institution -- is skipped by
@@ -1374,8 +1384,8 @@ def test_two_unnameable_accounts_do_not_propose_against_each_other(
     as the absence of a name rather than as a name two accounts share.
     """
     create_core_tables(db)
-    _seed_dim_account(db, account_id="nameless_a", display_name=UNNAMED_ACCOUNT_LABEL)
-    _seed_dim_account(db, account_id="nameless_b", display_name=UNNAMED_ACCOUNT_LABEL)
+    _seed_dim_account(db, account_id="nameless_a", account_name=UNNAMED_ACCOUNT_LABEL)
+    _seed_dim_account(db, account_id="nameless_b", account_name=UNNAMED_ACCOUNT_LABEL)
 
     resolver = AccountResolver(db, actor="system")
 
@@ -1395,14 +1405,14 @@ def test_propose_existing_does_not_emit_reissue_candidates(db: Database) -> None
     _seed_dim_account(
         db,
         account_id="acct_a",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="1234",
     )
     _seed_dim_account(
         db,
         account_id="acct_b",
-        display_name="Freedom Unlimited",
+        account_name="Freedom Unlimited",
         institution_name="CHASE",
         last_four="5678",
     )
@@ -1430,14 +1440,14 @@ def test_backfill_retypes_a_vetoed_name_match_as_a_reissue(db: Database) -> None
     _seed_dim_account(
         db,
         account_id="reissued_old",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="1234",
     )
     _seed_dim_account(
         db,
         account_id="reissued_new",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="5678",
     )
@@ -1463,14 +1473,14 @@ def test_a_vetoed_name_match_across_institutions_stays_dropped(db: Database) -> 
     _seed_dim_account(
         db,
         account_id="bank_one_checking",
-        display_name="Checking",
+        account_name="Checking",
         institution_name="CHASE",
         last_four="1234",
     )
     _seed_dim_account(
         db,
         account_id="bank_two_checking",
-        display_name="Checking",
+        account_name="Checking",
         institution_name="ALLY",
         last_four="5678",
     )
@@ -1501,21 +1511,21 @@ def test_a_coincidental_namesake_does_not_suppress_the_genuine_reissue(
     _seed_dim_account(
         db,
         account_id="reissued_old",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="1234",
     )
     _seed_dim_account(
         db,
         account_id="reissued_new",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="5678",
     )
     _seed_dim_account(
         db,
         account_id="unrelated_namesake",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="ALLY",
         last_four=None,
     )
@@ -1549,21 +1559,21 @@ def test_a_coincidental_last_four_does_not_suppress_the_genuine_name_match(
     _seed_dim_account(
         db,
         account_id="tabular_source",
-        display_name="Everyday Spending",
+        account_name="Everyday Spending",
         institution_name=None,
         last_four="7777",
     )
     _seed_dim_account(
         db,
         account_id="four_digit_collision",
-        display_name="Vacation Fund",
+        account_name="Vacation Fund",
         institution_name="ALLY",
         last_four="7777",
     )
     _seed_dim_account(
         db,
         account_id="genuine_twin",
-        display_name="Everyday Spending",
+        account_name="Everyday Spending",
         institution_name="CHASE",
         last_four=None,
     )
@@ -1590,21 +1600,21 @@ def test_a_corroborated_last_four_still_stands_alone(db: Database) -> None:
     _seed_dim_account(
         db,
         account_id="chase_source",
-        display_name="Everyday Spending",
+        account_name="Everyday Spending",
         institution_name="CHASE",
         last_four="7777",
     )
     _seed_dim_account(
         db,
         account_id="chase_twin",
-        display_name="Vacation Fund",
+        account_name="Vacation Fund",
         institution_name="CHASE",
         last_four="7777",
     )
     _seed_dim_account(
         db,
         account_id="namesake_elsewhere",
-        display_name="Everyday Spending",
+        account_name="Everyday Spending",
         institution_name="ALLY",
         last_four=None,
     )
@@ -1631,7 +1641,7 @@ def test_the_last_four_rung_is_capped_like_its_siblings(db: Database) -> None:
     _seed_dim_account(
         db,
         account_id="filler_source",
-        display_name="Everyday Spending",
+        account_name="Everyday Spending",
         institution_name=None,
         last_four="0000",
     )
@@ -1639,7 +1649,7 @@ def test_the_last_four_rung_is_capped_like_its_siblings(db: Database) -> None:
         _seed_dim_account(
             db,
             account_id=f"filler_{index:03d}",
-            display_name=f"Unrelated {index:03d}",
+            account_name=f"Unrelated {index:03d}",
             institution_name=None,
             last_four="0000",
         )
@@ -1666,7 +1676,7 @@ def test_the_cap_keeps_the_corroborated_match_over_bare_collisions(
     _seed_dim_account(
         db,
         account_id="chase_filler_source",
-        display_name="Everyday Spending",
+        account_name="Everyday Spending",
         institution_name="CHASE",
         last_four="0000",
     )
@@ -1674,14 +1684,14 @@ def test_the_cap_keeps_the_corroborated_match_over_bare_collisions(
         _seed_dim_account(
             db,
             account_id=f"filler_{index:03d}",
-            display_name=f"Unrelated {index:03d}",
+            account_name=f"Unrelated {index:03d}",
             institution_name=None,
             last_four="0000",
         )
     _seed_dim_account(
         db,
         account_id="zz_chase_twin",
-        display_name="Vacation Fund",
+        account_name="Vacation Fund",
         institution_name="CHASE",
         last_four="0000",
     )
@@ -1709,14 +1719,14 @@ def test_a_bare_last_four_does_not_suppress_the_reissue_sweep(db: Database) -> N
     _seed_dim_account(
         db,
         account_id="chase_old_card",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="1234",
     )
     _seed_dim_account(
         db,
         account_id="tabular_coincidence",
-        display_name="Everyday Spending",
+        account_name="Everyday Spending",
         institution_name=None,
         last_four="5678",
     )
@@ -1865,7 +1875,7 @@ def test_propose_surfaces_weak_candidate_without_writing(db: Database) -> None:
         account_id="wf_existing_01",
         last_four="1212",
         institution_name="wells_fargo",
-        display_name="WF Checking",
+        account_name="WF Checking",
     )
     resolver = AccountResolver(db, actor="system")
     src = _src()  # last_four="1212", institution="wells_fargo"
@@ -1875,7 +1885,7 @@ def test_propose_surfaces_weak_candidate_without_writing(db: Database) -> None:
     assert proposal.requires_confirm is True
     assert len(proposal.candidates) == 1
     assert proposal.candidates[0].signal == "institution_last4"
-    assert proposal.candidates[0].display_name == "WF Checking"
+    assert proposal.candidates[0].account_name == "WF Checking"
     # Zero side effects — no rows written
     n_links = db.conn.execute("SELECT count(*) FROM app.account_links").fetchone()
     assert n_links is not None and n_links[0] == 0
@@ -1920,7 +1930,7 @@ def test_partial_pdf_legacy_link_is_only_a_candidate(db: Database) -> None:
     create_core_tables(db)
     db.conn.execute(
         "INSERT INTO core.dim_accounts "  # test fixture
-        "(account_id, display_name, institution_slug, last_four) VALUES "
+        "(account_id, account_name, institution_slug, last_four) VALUES "
         "('acct_legacy_pdf', 'Legacy Chase account', 'chase', '9999'), "
         "('acct_current_pdf', 'Current Chase account', 'chase', '1234')"
     )
@@ -2090,7 +2100,7 @@ def test_current_pdf_signal_replaces_legacy_signal_for_same_account(
     create_core_tables(db)
     db.conn.execute(
         "INSERT INTO core.dim_accounts "  # test fixture
-        "(account_id, display_name, institution_slug, last_four) "
+        "(account_id, account_name, institution_slug, last_four) "
         "VALUES ('acct_pdf', 'Current Chase account', 'chase', '1234')"
     )
     AccountLinksRepo(db).insert(
@@ -2134,14 +2144,14 @@ def test_propose_existing_finds_candidates_excluding_self(db: Database) -> None:
         account_id="twin_a",
         last_four="9999",
         institution_name="chase",
-        display_name="Chase Checking A",
+        account_name="Chase Checking A",
     )
     _seed_dim_account(
         db,
         account_id="twin_b",
         last_four="9999",
         institution_name="chase",
-        display_name="Chase Checking B",
+        account_name="Chase Checking B",
     )
     resolver = AccountResolver(db, actor="system")
     proposal = resolver.propose_existing("twin_a")
@@ -2171,7 +2181,7 @@ def test_propose_existing_returns_none_when_no_candidates(db: Database) -> None:
         account_id="solo_acct",
         last_four="1111",
         institution_name="wells_fargo",
-        display_name="Solo Account",
+        account_name="Solo Account",
     )
     resolver = AccountResolver(db, actor="system")
     assert resolver.propose_existing("solo_acct") is None
@@ -2185,14 +2195,14 @@ def test_propose_existing_is_read_only(db: Database) -> None:
         account_id="ro_acct_a",
         last_four="5555",
         institution_name="bank_x",
-        display_name="RO Account A",
+        account_name="RO Account A",
     )
     _seed_dim_account(
         db,
         account_id="ro_acct_b",
         last_four="5555",
         institution_name="bank_x",
-        display_name="RO Account B",
+        account_name="RO Account B",
     )
     resolver = AccountResolver(db, actor="system")
     proposal = resolver.propose_existing("ro_acct_a")
@@ -2233,7 +2243,7 @@ def test_resolve_rolls_back_partial_writes_on_failure(db: Database) -> None:
     assert n is not None and n[0] == 0
 
 
-def test_institution_matching_compares_slugs_not_display_names(db: Database) -> None:
+def test_institution_matching_compares_slugs_not_account_names(db: Database) -> None:
     """A display name that slugifies away from its own slug must still match.
 
     `core.dim_accounts` carries a human-readable `institution_name` resolved
@@ -2258,7 +2268,7 @@ def test_institution_matching_compares_slugs_not_display_names(db: Database) -> 
         last_four="1111",
         institution_name="U.S. Bank",
         institution_slug="us_bank",
-        display_name="U.S. Bank Checking …1111",
+        account_name="U.S. Bank Checking …1111",
     )
 
     # Same institution, last four changed: only the reissue signal may fire, so
@@ -2299,7 +2309,7 @@ def test_institution_matching_canonicalizes_a_hand_written_name(db: Database) ->
         last_four="1111",
         institution_name="U.S. Bank",
         institution_slug="us_bank",
-        display_name="U.S. Bank Checking …1111",
+        account_name="U.S. Bank Checking …1111",
     )
 
     proposal = resolver.propose(
@@ -2308,7 +2318,7 @@ def test_institution_matching_canonicalizes_a_hand_written_name(db: Database) ->
             source_account_key="usb-checking",
             institution="U.S. Bank",
             last_four="1111",
-            # Deliberately unlike the dim's display_name: the name signal would
+            # Deliberately unlike the dim's account_name: the name signal would
             # otherwise answer for the institution signal under test.
             source_label="statement import",
         )
@@ -2342,7 +2352,7 @@ def test_name_signal_is_vetoed_when_both_last_fours_are_known_and_differ(
         last_four="3030",
         institution_name="WELLS FARGO",
         institution_slug="wells_fargo",
-        display_name="WF Checking 1212",  # equals the source name: the veto is the only thing suppressing it
+        account_name="WF Checking 1212",  # equals the source name: the veto is the only thing suppressing it
     )
     resolver = AccountResolver(db, actor="system")
 
@@ -2371,7 +2381,7 @@ def test_name_signal_survives_when_the_candidate_states_no_last_four(
         last_four=None,
         institution_name="WELLS FARGO",
         institution_slug="wells_fargo",
-        display_name="WF Checking 1212",
+        account_name="WF Checking 1212",
     )
     resolver = AccountResolver(db, actor="system")
 
@@ -2394,7 +2404,7 @@ def test_name_signal_survives_when_the_source_states_no_last_four(
         last_four="3030",
         institution_name="WELLS FARGO",
         institution_slug="wells_fargo",
-        display_name="WF Checking 1212",
+        account_name="WF Checking 1212",
     )
     resolver = AccountResolver(db, actor="system")
 
@@ -2421,7 +2431,7 @@ def test_a_vetoed_name_match_resurfaces_as_the_reissue_signal(db: Database) -> N
         last_four="3030",
         institution_name="WELLS FARGO",
         institution_slug="wells_fargo",
-        display_name="WF Checking 1212",
+        account_name="WF Checking 1212",
     )
     resolver = AccountResolver(db, actor="system")
 
@@ -2499,7 +2509,7 @@ def test_same_last_four_proposes_when_the_candidate_states_no_institution(
         account_id="from_csv",
         last_four="7777",
         institution_name=None,
-        display_name="…7777",
+        account_name="…7777",
     )
     resolver = AccountResolver(db, actor="system")
 
@@ -2557,7 +2567,7 @@ def test_the_same_last_four_at_two_stated_institutions_stays_distinct(
         account_id="at_chase",
         last_four="1212",
         institution_name="chase",
-        display_name="Chase credit card …1212",
+        account_name="Chase credit card …1212",
     )
     resolver = AccountResolver(db, actor="system")
 
@@ -2586,14 +2596,14 @@ def test_a_concurrent_ledger_is_not_proposed_as_a_reissue(db: Database) -> None:
     _seed_dim_account(
         db,
         account_id="card_a",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="1234",
     )
     _seed_dim_account(
         db,
         account_id="card_b",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="5678",
     )
@@ -2631,14 +2641,14 @@ def test_a_concurrent_span_holding_the_same_rows_still_proposes_the_pair(
     _seed_dim_account(
         db,
         account_id="twin_ofx",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="1234",
     )
     _seed_dim_account(
         db,
         account_id="twin_csv",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="5678",
     )
@@ -2678,14 +2688,14 @@ def test_a_twin_only_one_source_states_a_currency_for_still_proposes_the_pair(
     _seed_dim_account(
         db,
         account_id="twin_stated",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="1234",
     )
     _seed_dim_account(
         db,
         account_id="twin_unstated",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="5678",
     )
@@ -2727,14 +2737,14 @@ def test_two_stated_and_differing_currencies_still_refute_the_reissue(
     _seed_dim_account(
         db,
         account_id="usd_card",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="1234",
     )
     _seed_dim_account(
         db,
         account_id="eur_card",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="5678",
     )
@@ -2763,14 +2773,14 @@ def test_a_sequential_ledger_still_proposes_the_reissue(db: Database) -> None:
     _seed_dim_account(
         db,
         account_id="reissued_old",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="1234",
     )
     _seed_dim_account(
         db,
         account_id="reissued_new",
-        display_name="Sapphire Reserve",
+        account_name="Sapphire Reserve",
         institution_name="CHASE",
         last_four="5678",
     )
@@ -2802,7 +2812,7 @@ def test_a_reissue_survives_while_the_provisional_has_no_ledger_yet(
     _seed_dim_account(
         db,
         account_id="reissued_old",
-        display_name="WF Checking 1234",
+        account_name="WF Checking 1234",
         institution_name="wells_fargo",
         last_four="1234",
     )
@@ -2820,6 +2830,136 @@ def test_a_reissue_survives_while_the_provisional_has_no_ledger_yet(
         [resolved.pending_decision_ids[0]],
     ).fetchone()
     assert row == ("reissued_old", "institution_reissue")
+
+
+def _seed_plaid_account(
+    db: Database,
+    *,
+    account_id: str,
+    last_four: str,
+    name: str,
+    pull: str,
+    connection: str = "item_chase",
+    in_core: bool = True,
+) -> None:
+    """One Plaid account as its last pull left it, linked and published in core."""
+    db.execute(
+        "INSERT INTO raw.plaid_accounts (account_id, institution_name, name, mask, "
+        "source_file, source_origin) VALUES (?, 'Chase', ?, ?, ?, ?)",
+        [f"plaid_{account_id}", name, last_four, f"sync_{pull}", connection],
+    )
+    if not in_core:
+        return
+    AccountLinksRepo(db).insert(
+        link_id=f"link_{account_id}",
+        account_id=account_id,
+        ref_kind="source_native",
+        ref_value=f"plaid_{account_id}",
+        source_type="plaid",
+        source_origin=connection,
+        decided_by="auto",
+        actor="system",
+    )
+    _seed_dim_account(
+        db,
+        account_id=account_id,
+        account_name=name,
+        institution_name="chase",
+        last_four=last_four,
+    )
+
+
+def test_two_accounts_one_pull_delivered_are_not_proposed_as_a_reissue(
+    db: Database,
+) -> None:
+    """The bank listing both numbers at once refutes "one replaced the other".
+
+    Neither account has a ledger, so the sequence check has nothing to measure
+    and only the shared pull can drop the pair.
+    """
+    create_core_tables(db)
+    _seed_plaid_account(
+        db, account_id="checking", last_four="1234", name="Everyday", pull="job2"
+    )
+    _seed_plaid_account(
+        db, account_id="savings", last_four="5678", name="Everyday", pull="job2"
+    )
+
+    assert AccountResolver(db, actor="system").propose_existing("checking") is None
+
+
+@pytest.mark.parametrize(
+    ("old_pull", "old_connection"),
+    [
+        pytest.param("job1", "item_chase", id="dropped-from-the-latest-pull"),
+        pytest.param("job2", "item_chase_old", id="on-another-connection"),
+    ],
+)
+def test_accounts_not_delivered_together_still_propose_the_reissue(
+    db: Database, old_pull: str, old_connection: str
+) -> None:
+    """Raw keeps a replaced card's row, so a shared connection alone proves nothing."""
+    create_core_tables(db)
+    _seed_plaid_account(
+        db,
+        account_id="old_card",
+        last_four="1234",
+        name="Everyday",
+        pull=old_pull,
+        connection=old_connection,
+    )
+    _seed_plaid_account(
+        db, account_id="new_card", last_four="5678", name="Everyday", pull="job2"
+    )
+
+    proposal = AccountResolver(db, actor="system").propose_existing("old_card")
+
+    assert proposal is not None
+    assert [(c.account_id, c.signal) for c in proposal.candidates] == [
+        ("new_card", "institution_reissue")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("existing_pull", "outcome"),
+    [
+        pytest.param("job2", "minted_new", id="existing-still-delivered"),
+        pytest.param("job1", "pending_review", id="existing-gone"),
+    ],
+)
+def test_an_arriving_plaid_account_is_a_reissue_only_if_the_old_one_stopped(
+    db: Database, existing_pull: str, outcome: str
+) -> None:
+    """The same-institution sweep, which runs only for an arriving account."""
+    create_core_tables(db)
+    _seed_plaid_account(
+        db,
+        account_id="existing",
+        last_four="1234",
+        name="Rewards Card",
+        pull=existing_pull,
+    )
+    _seed_plaid_account(
+        db,
+        account_id="arriving",
+        last_four="5678",
+        name="Holiday Savings",
+        pull="job2",
+        in_core=False,
+    )
+
+    resolved = AccountResolver(db, actor="system").resolve(
+        _src(
+            source_type="plaid",
+            source_origin="item_chase",
+            source_account_key="plaid_arriving",
+            source_label="Holiday Savings",
+            last_four="5678",
+            institution="Chase",
+        )
+    )
+
+    assert resolved.outcome == outcome
 
 
 def test_untaught_key_warning_does_not_log_either_account_id(

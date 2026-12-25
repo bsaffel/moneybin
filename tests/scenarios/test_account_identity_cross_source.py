@@ -117,7 +117,7 @@ def test_cross_source_twins_collapse_to_canonical_accounts() -> None:
         # binding adopts above detection, so both sources share one canonical id.
         svc.import_file(
             _FIXTURES / "wf_checking.csv",
-            account_name="WF Checking",
+            new_account="WF Checking",
             account_bindings={"wf-checking": checking_id},
             confirm=True,
             actor_kind="human",
@@ -125,7 +125,7 @@ def test_cross_source_twins_collapse_to_canonical_accounts() -> None:
         )
         svc.import_file(
             _FIXTURES / "wf_savings.csv",
-            account_name="WF Savings",
+            new_account="WF Savings",
             account_bindings={"wf-savings": savings_id},
             confirm=True,
             actor_kind="human",
@@ -192,7 +192,7 @@ def test_csv_twin_gates_on_the_last4_bridge_for_every_actor(actor_kind: str) -> 
         proposal = _gated_proposal(
             svc,
             _FIXTURES / "wells_fargo_checking.csv",
-            account_name="WF Checking (...1111)",
+            new_account="WF Checking (...1111)",
             confirm=True,
             actor_kind=actor_kind,
             refresh=False,
@@ -236,7 +236,7 @@ def test_shared_last4_collision_surfaces_both_candidates_never_merges() -> None:
         proposal = _gated_proposal(
             svc,
             _FIXTURES / "wells_fargo_checking.csv",
-            account_name="WF (...1212)",
+            new_account="WF (...1212)",
             confirm=True,
             actor_kind="agent",
             refresh=False,
@@ -284,7 +284,7 @@ def test_csv_twin_matches_accepts_and_collapses_end_to_end() -> None:
         # 2) CSV twin, NO account_bindings -> the bridge fires and the import
         #    stops, naming the ofx account as its institution_last4 candidate.
         csv_kwargs = {
-            "account_name": "WF Checking (...1111)",
+            "new_account": "WF Checking (...1111)",
             "confirm": True,
             "actor_kind": "agent",
             "refresh": False,
@@ -352,7 +352,7 @@ def test_csv_first_then_ofx_matches_accepts_and_collapses_end_to_end() -> None:
         import_answering_gate(
             svc,
             _FIXTURES / "wells_fargo_checking.csv",
-            account_name="WF Checking (...1111)",
+            new_account="WF Checking (...1111)",
             confirm=True,
             actor_kind="agent",
             refresh=False,
@@ -432,7 +432,7 @@ def test_reissued_card_surfaces_a_reissue_candidate_through_real_import() -> Non
         proposal = _gated_proposal(
             svc,
             _FIXTURES / "wells_fargo_checking.csv",
-            account_name="Replacement Card (...9876)",
+            new_account="Replacement Card (...9876)",
             confirm=True,
             actor_kind="agent",
             refresh=False,
@@ -450,7 +450,7 @@ def test_reissued_card_surfaces_a_reissue_candidate_through_real_import() -> Non
 
 @pytest.mark.scenarios
 @pytest.mark.slow
-def test_tabular_display_name_lands_as_the_canonical_registry_slug() -> None:
+def test_tabular_account_name_lands_as_the_canonical_registry_slug() -> None:
     """A sheet's hand-written institution must reach the dim as the registry slug.
 
     `institution_slug` is the column account matching compares, and OFX fills it
@@ -588,7 +588,7 @@ def test_accepting_a_link_rematches_without_a_second_manual_step() -> None:
         # 2) The CSV twin arrives. The gate fires and names the ofx account —
         #    asserted so that answering it below is an answer, not a shortcut.
         csv_kwargs = {
-            "account_name": "WF Checking (...1111)",
+            "new_account": "WF Checking (...1111)",
             "confirm": True,
             "actor_kind": "agent",
             "refresh": False,
@@ -614,7 +614,7 @@ def test_accepting_a_link_rematches_without_a_second_manual_step() -> None:
         # 4) The precondition the incident ran into: two accounts, both ledgers
         #    intact, and the matcher blind to the pair rather than declining it.
         accounts = db.execute(
-            "SELECT account_id, display_name, institution_slug, last_four "
+            "SELECT account_id, account_name, institution_slug, last_four "
             "FROM core.dim_accounts ORDER BY account_id"
         ).fetchall()
         assert len(accounts) == 2, accounts

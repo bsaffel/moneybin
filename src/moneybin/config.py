@@ -174,6 +174,11 @@ def get_base_dir() -> Path:
     return (Path.home() / ".moneybin").resolve()
 
 
+def get_sync_schedule_dir(home: Path) -> Path:
+    """Metadata-only scheduling state, outside every profile database."""
+    return home / "sync-schedules"
+
+
 # Retired tabular env-var namespace. ``MoneyBinSettings.__init__`` errors out
 # if any key with this prefix appears in ``os.environ`` or the active dotenv
 # file — the knobs moved to ``MONEYBIN_PROVIDERS__TABULAR__*`` in Plan 1 of
@@ -221,7 +226,8 @@ class DatabaseConfig(BaseModel):
     )
     no_auto_upgrade: bool = Field(
         default=False,
-        description="Skip versioned migrations and SQLMesh migrate on startup. "
+        description="Skip versioned migrations, SQLMesh migrate, and the rebuild "
+        "of calculated tables after an update. "
         "Encryption and schema init still run.",
     )
 
@@ -367,9 +373,10 @@ class MCPConfig(BaseModel):
         default=30.0,
         gt=0.0,
         description=(
-            "Hard wall-clock cap for any single MCP tool dispatch. On timeout, "
-            "the active DuckDB statement is interrupted and the connection is "
-            "reset so subsequent calls aren't wedged behind a stale write lock. "
+            "Hard wall-clock cap for any single MCP tool dispatch. Tools that can "
+            "rebuild tables get at least 180 seconds. On timeout, the active "
+            "DuckDB statement is interrupted and the connection is reset so "
+            "subsequent calls aren't wedged behind a stale write lock. "
             "Must be >= the write-lock wait so a timed-out write tool's worker "
             "can never acquire the lock and commit after the caller gave up."
         ),
@@ -1561,38 +1568,6 @@ def get_current_profile(*, auto_resolve: bool = True) -> str:
             "No profile set. Call set_current_profile() before get_current_profile()."
         )
     return _current_profile
-
-
-def get_settings_for_profile(profile: str) -> MoneyBinSettings:
-    """Get settings for a specific user profile.
-
-    This is a convenience function that switches to the specified profile
-    and returns its settings. The profile change persists after this call.
-
-    Args:
-        profile: User profile name (e.g., 'alice', 'bob', 'household')
-                 Will be normalized to lowercase with hyphens
-
-    Returns:
-        MoneyBinSettings: The configuration instance for the specified profile
-
-    Raises:
-        ValueError: If required configuration is missing or invalid
-
-    Note:
-        This function changes the current profile via set_current_profile().
-        If you need the current profile to remain unchanged, consider saving
-        it first and restoring it after.
-    """
-    if not profile:
-        raise ValueError("Profile name cannot be empty")
-
-    # Switch to the requested profile
-    try:
-        set_current_profile(profile)
-        return get_settings()
-    except ValueError as e:
-        raise ValueError(f"Invalid profile name: {e}") from e
 
 
 def reload_settings(profile: str | None = None) -> MoneyBinSettings:

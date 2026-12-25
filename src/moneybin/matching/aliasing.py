@@ -676,16 +676,8 @@ def forward_rekeyed_transaction_ids(
         logger.debug("Transaction-id alias forwarding skipped: staging views absent")
         return AliasForwardResult()
 
-    if not in_outer_txn:
-        db.begin()
-    try:
+    with db.transaction(join=in_outer_txn):
         result = _forward(db, actor=actor)
-    except BaseException:
-        if not in_outer_txn:
-            db.rollback()
-        raise
-    if not in_outer_txn:
-        db.commit()
     return result
 
 

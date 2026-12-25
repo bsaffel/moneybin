@@ -64,13 +64,13 @@ class TestImportFileAccountName:
         mock_import_file: MagicMock,
         tmp_path: Path,
     ) -> None:
-        """--account-name is forwarded to the import service."""
+        """--new-account is forwarded to the import service."""
         csv_file = tmp_path / "test.csv"
         csv_file.write_text("Date,Amount,Description\n2025-01-01,100,Test\n")
 
         result = runner.invoke(
             app,
-            ["files", str(csv_file), "--account-name", "Chase Checking"],
+            ["files", str(csv_file), "--new-account", "Chase Checking"],
         )
 
         assert result.exit_code == 0
@@ -81,8 +81,8 @@ class TestImportFileAccountName:
             institution=None,
             force=False,
             interactive=False,
-            account_id=None,
-            account_name="Chase Checking",
+            account=None,
+            new_account="Chase Checking",
             format_name=None,
             overrides=None,
             sign=None,
@@ -94,7 +94,6 @@ class TestImportFileAccountName:
             encoding=None,
             no_row_limit=False,
             no_size_limit=False,
-            auto_accept=False,
             confirm=False,
             actor_kind="human",
             account_bindings=None,
@@ -213,7 +212,7 @@ class TestImportSignShapeValidation:
                 "amount=Amount",
                 "--sign",
                 "split_debit_credit",
-                "--account-id",
+                "--new-account",
                 "acct-single",
                 "--confirm",
                 "--no-save-format",
@@ -259,7 +258,7 @@ class TestImportSignShapeValidation:
                 "credit_amount=Credit",
                 "--sign",
                 "negative_is_expense",
-                "--account-id",
+                "--new-account",
                 "acct-split",
                 "--no-save-format",
             ],
@@ -1355,7 +1354,7 @@ class TestDeclaredDateFormatConfirmConverges:
         """Pull the `moneybin import confirm ...` command out of a printed action.
 
         Prefers the `--accept` hint; falls back to an `--account-binding`
-        recovery once mapping is settled. `<account_id|new>` is the CLI's own
+        recovery once mapping is settled. `<account|new>` is the CLI's own
         documented placeholder for "mint a new account" — substituted here the
         same way a human following the hint would.
         """
@@ -1367,7 +1366,7 @@ class TestDeclaredDateFormatConfirmConverges:
         )
         match = re.search(r"`(moneybin import confirm[^`]*)`", action)
         assert match, action
-        return match.group(1).replace("<account_id|new>", "new")
+        return match.group(1).replace("<account|new>", "new")
 
     def _run_printed_preview_commands(
         self,
@@ -1738,7 +1737,7 @@ class TestDeclaredDateFormatConfirmConverges:
                 "description=Description",
                 "--date-format",
                 "%d/%m/%Y",
-                "--account-id",
+                "--new-account",
                 "acct-iso",
                 "--confirm",
                 "--no-save-format",
@@ -1899,8 +1898,8 @@ class TestDeclaredDateFormatConfirmConverges:
             )
 
         assert result.exit_code == 1, result.output
-        match = re.search(r"`(moneybin import preview[^`]*)`", result.output)
-        assert match, result.output
+        match = re.search(r"`(moneybin import preview[^`]*)`", result.stderr)
+        assert match, result.stderr
         # The command carries the caller's read options, so it must not have
         # reached the log pipeline on its way to the terminal.
         assert "moneybin import preview" not in caplog.text, caplog.text

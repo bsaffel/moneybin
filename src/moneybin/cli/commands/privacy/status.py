@@ -51,18 +51,18 @@ def privacy_status(
             for g in status.active_grants
         ],
     )
+    render_or_json(
+        build_envelope(
+            data=payload,
+            actions=[
+                "Use `moneybin privacy grant <category>` to add consent",
+                "Use `moneybin privacy log` to see the consent history",
+            ],
+        ),
+        output,
+        cli_actor="privacy_status",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data=payload,
-                actions=[
-                    "Use `moneybin privacy grant <category>` to add consent",
-                    "Use `moneybin privacy log` to see the consent history",
-                ],
-            ),
-            output,
-            cli_actor="privacy_status",
-        )
         return
     parts: list[object] = [
         build_summary(

@@ -22,6 +22,7 @@ from moneybin.reports._framework.execute import (
     execute_catalog_report,
     redact_catalog_execution,
     run_report,
+    truncate_execution,
 )
 from moneybin.reports._framework.introspect import build_spec
 from moneybin.tables import TableRef
@@ -59,7 +60,6 @@ def _spec(
         report_id=f"test:{name}",
         name=name,
         view=_VIEW,
-        classes=declared,
         parameter_classes={"top": DataClass.AGGREGATE},
         columns=output_columns(declared),
         semantics=TEST_SEMANTICS,
@@ -87,7 +87,50 @@ def test_run_report_truncates(reports_db: Database) -> None:
     result = run_report(_spec(), reports_db, max_rows=1)
     assert result.truncated is True
     assert len(result.records) == 1
-    assert result.total_count == 2  # max_rows + 1 signals "at least one more"
+    assert result.total_count == 2
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "",
+        ";",
+        " WHERE ';' = ';'",
+        " -- all",
+        "; -- all",
+        ";; /* all; */",
+        " -- it's; all",
+    ],
+)
+def test_a_capped_report_counts_every_matching_row(db: Database, ending: str) -> None:
+    """``total_count`` is the true total, not the one row past the cap."""
+
+    def many(db: Database) -> ReportQuery:
+        """Ten rows, however the statement ends."""
+        return ReportQuery(f"SELECT i AS txn_count FROM range(10) t(i){ending}", [])  # noqa: S608  # building test input string
+
+    classes = {"txn_count": DataClass.AGGREGATE}
+    spec = build_spec(
+        many,
+        report_id="test:many",
+        name="many",
+        view=_VIEW,
+        parameter_classes={},
+        columns=output_columns(classes),
+        semantics=TEST_SEMANTICS,
+    )
+
+    capped = run_report(spec, db, max_rows=2)
+    assert (len(capped.records), capped.total_count) == (2, 10)
+    assert capped.truncated is True
+
+    # The converting path defers its cap, and must keep the count it was given.
+    deferred = execute_catalog_report(spec, db, max_rows=2, defer_truncation=True)
+    cut = truncate_execution(replace(deferred, pending_limit=2))
+    assert (len(cut.records), cut.total_count) == (2, 10)
+
+    whole = run_report(spec, db, max_rows=50)
+    assert (len(whole.records), whole.total_count) == (10, 10)
 
 
 def test_run_report_passes_params_to_runner(reports_db: Database) -> None:
@@ -101,7 +144,7 @@ def test_execute_catalog_report_exposes_raw_execution_before_public_redaction(
 ) -> None:
     spec = _spec()
 
-    raw = execute_catalog_report(spec, reports_db, max_rows=10, top=1)
+    raw = execute_catalog_report(spec, reports_db, max_rows=10, parameters={"top": 1})
     public = run_report(spec, reports_db, max_rows=10, top=1)
 
     assert raw.report_id == "test:summary"
@@ -152,7 +195,6 @@ def test_a_stale_saved_query_fails_without_echoing_its_sql(
         report_id="test:stale",
         name="stale",
         view=_VIEW,
-        classes=classes,
         parameter_classes={},
         columns=output_columns(classes),
         semantics=TEST_SEMANTICS,
@@ -221,7 +263,6 @@ def _home_basis_spec(name: str = "home_basis") -> ReportSpec:
         report_id=f"test:{name}",
         name=name,
         view=_VIEW,
-        classes=_OPEN_CLASSES,
         parameter_classes={"top": DataClass.AGGREGATE},
         columns=(
             OutputColumn("account_id", "Synthetic grain.", DataClass.RECORD_ID),

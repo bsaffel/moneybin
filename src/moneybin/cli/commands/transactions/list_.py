@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from decimal import Decimal
 from typing import cast
 
 import typer
@@ -27,7 +26,12 @@ from moneybin.cli.render import (
     Placeholder,
     build_rows,
 )
-from moneybin.cli.utils import generated_cli_command, get_terminal_policy
+from moneybin.cli.utils import (
+    generated_cli_command,
+    get_terminal_policy,
+    parse_cli_date,
+    parse_cli_decimal,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -98,13 +102,13 @@ def _list_actions(next_cursor: str | None, invocation: dict[str, object]) -> lis
 
 def transactions_list(
     accounts: list[str] = typer.Option(
-        [], "--account", help="Account ID or display name (repeatable)."
+        [], "--account", help="Account name, handle or id (repeatable)."
     ),
     date_from: str | None = typer.Option(
-        None, "--from", help="Start date ISO 8601, inclusive."
+        None, "--from", help="Start date YYYY-MM-DD, inclusive."
     ),
     date_to: str | None = typer.Option(
-        None, "--to", help="End date ISO 8601, inclusive."
+        None, "--to", help="End date YYYY-MM-DD, inclusive."
     ),
     categories: list[str] = typer.Option(
         [], "--category", help="Category filter (repeatable)."
@@ -138,21 +142,42 @@ def transactions_list(
     """List transactions with optional filters."""
     from moneybin.cli.utils import handle_cli_errors
     from moneybin.database import get_database
+    from moneybin.services.account_resolution_types import UNNAMED_ACCOUNT_LABEL
+    from moneybin.services.account_resolver import fetch_account_names
     from moneybin.services.transaction_service import TransactionService
 
     with handle_cli_errors():
+        # The service takes ISO strings and compares them inside DuckDB, so a
+        # mistyped date has to be refused here.
+        if date_from is not None:
+            date_from = parse_cli_date(date_from, "--from").isoformat()
+        if date_to is not None:
+            date_to = parse_cli_date(date_to, "--to").isoformat()
+        parsed_min = (
+            parse_cli_decimal(amount_min, "--amount-min")
+            if amount_min is not None
+            else None
+        )
+        parsed_max = (
+            parse_cli_decimal(amount_max, "--amount-max")
+            if amount_max is not None
+            else None
+        )
         with get_database(read_only=True) as db:
             result = TransactionService(db).get(
                 accounts=accounts or None,
                 date_from=date_from,
                 date_to=date_to,
                 categories=categories or None,
-                amount_min=Decimal(amount_min) if amount_min is not None else None,
-                amount_max=Decimal(amount_max) if amount_max is not None else None,
+                amount_min=parsed_min,
+                amount_max=parsed_max,
                 description=description,
                 uncategorized_only=uncategorized,
                 limit=limit,
                 cursor=cursor,
+            )
+            names = fetch_account_names(
+                db, (transaction.account_id for transaction in result.transactions)
             )
 
     from moneybin.privacy.payloads.transactions import (
@@ -226,7 +251,8 @@ def transactions_list(
             "amount",
             "currency",
             "category",
-            "account_id",
+            "account",
+            *(["account_id"] if wide else []),
         ]
         if not wide and policy.width <= 50:
             # A money amount and its denomination are one fact. Preserve both
@@ -235,9 +261,10 @@ def transactions_list(
             columns = ["transaction", "amount"]
         rows: list[tuple[object, ...]] = []
         for t in result.transactions:
+            account = names.get(t.account_id, UNNAMED_ACCOUNT_LABEL)
             values = {
                 "transaction": (
-                    f"{t.transaction_date} · {t.account_id} · {t.source_type} · "
+                    f"{t.transaction_date} · {account} · {t.source_type} · "
                     f"{t.description}"
                 ),
                 "date": t.transaction_date,
@@ -258,17 +285,12 @@ def transactions_list(
                 # substituted, so a category a person authored as
                 # `Uncategorized` is not counted as a missing one.
                 "category": t.category,
+                "account": account,
                 "account_id": t.account_id,
             }
             rows.append(tuple(values[column] for column in columns))
 
         return build_rows(
-            # `account_id`, not `account`: the column holds an id, and naming
-            # it what it is makes the join with `accounts list` visible rather
-            # than merely possible (requirement 28). The account's display name
-            # is deliberately absent — `TransactionRow` carries no account name,
-            # and adding one would change the payload requirement 8 keeps
-            # untouched.
             columns,
             rows,
             # A transaction amount is signed under the AGENTS.md convention —
@@ -295,8 +317,8 @@ def transactions_list(
             terminal=policy,
         )
 
+    render_or_json(envelope, output, cli_actor="transactions_list")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="transactions_list")
         return
     human = _human_result()
     if human is None:

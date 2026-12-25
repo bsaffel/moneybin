@@ -77,6 +77,17 @@ class BaseRepo:
     #: engine builds its WHERE clause from these.
     pk_columns: ClassVar[tuple[str, ...]]
 
+    #: Column(s) whose values, joined by :attr:`target_id_separator`, are the
+    #: audit ``target_id`` of a row. Defaults to ``pk_columns``. Undo rows and the
+    #: doctor's audit-coverage check both build the id from these, so they MUST
+    #: name what the forward mutations pass as ``target_id``.
+    target_id_columns: ClassVar[tuple[str, ...]]
+    target_id_separator: ClassVar[str] = "|"
+
+    #: Timestamp column(s) the repo's writes advance; the latest one is when the
+    #: row last changed. The doctor looks for an audit row at or after it.
+    watermark_columns: ClassVar[tuple[str, ...]] = ("updated_at",)
+
     #: Abstract repository bases opt out of concrete-table metadata validation.
     abstract: ClassVar[bool] = False
 
@@ -95,6 +106,13 @@ class BaseRepo:
     #: this only says which of THIS table's columns that rule applies to. See
     #: :meth:`_require_admissible`.
     _CATEGORY_TEXT_COLUMNS: ClassVar[tuple[str, ...]] = ()
+
+    #: Old column name to new, for columns a migration renamed. Audit images
+    #: keep the names they were captured with, so undo translates them.
+    renamed_columns: ClassVar[Mapping[str, str]] = {}
+
+    #: Columns a migration dropped, which undo leaves out of an older image.
+    dropped_columns: ClassVar[frozenset[str]] = frozenset()
 
     #: The one grandfathered non-``app`` table a ``BaseRepo`` subclass owns
     #: (MB-255). ``ManualInvestmentTransactionsRepo`` predates this guard and
@@ -134,6 +152,8 @@ class BaseRepo:
                 raise TypeError(
                     f"{cls.__name__} must set a class-level `{attr}` — {why}."
                 )
+        if not hasattr(cls, "target_id_columns"):
+            cls.target_id_columns = cls.pk_columns
         table_ref = cls.table_ref
         if (
             table_ref.schema != "app"
@@ -164,24 +184,18 @@ class BaseRepo:
     def _transaction(self, *, in_outer_txn: bool = False) -> Generator[None]:
         """Run the block in a transaction, or as a no-op inside a caller's txn.
 
-        ``in_outer_txn=True`` skips ``begin``/``commit``/``rollback`` so a service
-        (or another repo) that already opened a transaction can compose this
-        mutation into it — DuckDB does not support nested transactions.
+        ``in_outer_txn=True`` lets a service (or another repo) that already opened
+        a transaction compose this mutation into it. On top of
+        :meth:`Database.transaction` this publishes investment dependency
+        changes, which a service opening its own transaction does not do.
         """
         from moneybin.investments.dependency_publication import dependency_publication
 
-        if in_outer_txn:
-            with dependency_publication(self._db):
-                yield
-            return
-        self._db.begin()
-        try:
-            with dependency_publication(self._db):
-                yield
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
+        with (
+            self._db.transaction(join=in_outer_txn),
+            dependency_publication(self._db),
+        ):
+            yield
 
     def _emit_audit(
         self,
@@ -391,6 +405,7 @@ class BaseRepo:
                 if event.after_value is not None
                 else None
             )
+            before, after = self._current_columns(before), self._current_columns(after)
         except ValueError:
             raise UserError(
                 "Cannot undo: historical timestamps lack unambiguous accepted "
@@ -436,6 +451,16 @@ class BaseRepo:
                 is_undo=True,
                 undoes_operation_id=event.operation_id,
             )
+
+    def _current_columns(self, image: dict[str, Any] | None) -> dict[str, Any] | None:
+        """An audit image in today's columns, not those it was captured with."""
+        if image is None:
+            return None
+        return {
+            self.renamed_columns.get(key, key): value
+            for key, value in image.items()
+            if key not in self.dropped_columns
+        }
 
     def _not_null_columns(self) -> set[str]:
         """Column names of ``table_ref`` that reject NULL, from the live catalog.
@@ -532,13 +557,16 @@ class BaseRepo:
     def _row_target_id(self, row: dict[str, Any]) -> str:
         """The audit ``target_id`` for ``row`` — the row's own identity (row-grain).
 
-        Default: the single primary-key column. Repos with a composite key
-        override to flatten it to one string. This MUST mirror the value the
-        repo's forward mutations pass as ``target_id`` so undo rows and forward
-        rows scope to the same row (e.g. tag rename undo must land on the
-        pre-rename key, not the post-rename one).
+        This MUST mirror the value the repo's forward mutations pass as
+        ``target_id`` so undo rows and forward rows scope to the same row (e.g.
+        tag rename undo must land on the pre-rename key, not the post-rename
+        one). Otherwise ``UndoService``'s "block, don't cascade" guard finds no
+        later change and restores a stale value over a newer one. A ``date`` from
+        the live row and an ISO string from an audit payload give the same id.
         """
-        return str(row[self.pk_columns[0]])
+        return self.target_id_separator.join(
+            str(row[column]) for column in self.target_id_columns
+        )
 
     def _pk_where(self, row: dict[str, Any]) -> tuple[str, list[Any]]:
         """Build a ``col = ? AND …`` clause + params from ``pk_columns``."""

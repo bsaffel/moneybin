@@ -134,30 +134,12 @@
       "moneybin.services.user_reports_service.UserReportsService.delete"
     ],
     "observable_outcomes": [
-      "one audited app.user_reports row whose derived class map, parameter classes, and drift fingerprint are re-derived on every SQL or parameter change"
+      "one audited app.user_reports row whose query and parameters are checked together on every change to either"
     ],
     "exemption": {
       "surface": "mcp",
       "category": "admission-pending",
       "reason": "reports-dynamic.md R5 leaves every lifecycle verb unnamed on MCP until the bounded-registry admission record is complete"
-    }
-  },
-  {
-    "capability_id": "reports.reclassify",
-    "mcp_tools": [],
-    "cli_commands": [
-      "reports reclassify"
-    ],
-    "service_methods": [
-      "moneybin.services.user_reports_service.UserReportsService.reclassify"
-    ],
-    "observable_outcomes": [
-      "one audited, human-confirmed class downgrade that must drop the sensitivity tier, refusing an equal-tier weakening whatever the reason"
-    ],
-    "exemption": {
-      "surface": "mcp",
-      "category": "admission-pending",
-      "reason": "reports-dynamic.md R5 requires elicitation-backed confirmation before this capability can take an MCP identity; the admission record is outstanding"
     }
   },
   {
@@ -1008,6 +990,31 @@
     "exemption": null
   },
   {
+    "capability_id": "sync.schedule",
+    "mcp_tools": [],
+    "cli_commands": [
+      "sync schedule set",
+      "sync schedule show",
+      "sync schedule remove",
+      "sync schedule _run"
+    ],
+    "service_methods": [
+      "moneybin.services.sync_schedule.SyncScheduleService.set",
+      "moneybin.services.sync_schedule.SyncScheduleService.show",
+      "moneybin.services.sync_schedule.SyncScheduleService.remove",
+      "moneybin.services.sync_schedule.SyncScheduleService.run"
+    ],
+    "observable_outcomes": [
+      "one owned daily desktop job per home and profile, with explicit stale and partial states",
+      "durable coalesced attempt claims and bounded full-command completion receipts"
+    ],
+    "exemption": {
+      "surface": "mcp",
+      "category": "admission-pending",
+      "reason": "sync-overview.md Phase 2 keeps scheduling CLI-only until its bounded MCP capability is separately admitted under mcp-tool-surface-scaling.md; the admission record is outstanding. The hidden runner remains an internal revision-bound native callback."
+    }
+  },
+  {
     "capability_id": "sync.disconnect",
     "mcp_tools": [
       "sync_disconnect"
@@ -1204,22 +1211,27 @@
       "db unlock",
       "db key show",
       "db key rotate",
-      "db key export",
-      "db key import",
-      "db key verify"
+      "db key verify",
+      "sync key setup",
+      "sync key recover",
+      "sync key status"
     ],
     "service_methods": [
       "moneybin.secrets.SecretStore.get_key",
       "moneybin.secrets.SecretStore.set_key",
-      "moneybin.secrets.SecretStore.delete_key"
+      "moneybin.secrets.SecretStore.delete_key",
+      "moneybin.services.sync_key_service.SyncKeyService.setup",
+      "moneybin.services.sync_key_service.SyncKeyService.recover",
+      "moneybin.services.sync_key_service.SyncKeyService.status"
     ],
     "observable_outcomes": [
-      "database or sync key material is changed or verified without entering an LLM context"
+      "database or sync key material is changed or verified without entering an LLM context",
+      "the operator can check local sync key readiness without creating an identity pin"
     ],
     "exemption": {
       "surface": "mcp",
       "category": "secret-material",
-      "reason": "Passphrases, encryption keys, and key-derivation material must never transit the LLM context."
+      "reason": "Passphrases, encryption keys, recovery secrets, and key-derivation material must never transit the LLM context. Sync key setup and recovery require a local terminal. Status checks local key custody without disclosing key material."
     }
   },
   {
@@ -1232,6 +1244,7 @@
       "db info",
       "db backup",
       "db restore",
+      "db reissue-account-ids",
       "db lock",
       "db ps",
       "db kill",

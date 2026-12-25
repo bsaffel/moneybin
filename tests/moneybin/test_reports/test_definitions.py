@@ -23,6 +23,10 @@ from moneybin.reports._framework.contract import (
     bound_class,
     bound_value,
 )
+from moneybin.reports._framework.execute import (
+    execute_catalog_report,
+    redact_catalog_execution,
+)
 from moneybin.reports._framework.registry import spec_of
 from moneybin.reports.definitions import ALL_REPORTS
 from moneybin.reports.definitions._shared import CASHFLOW_GROUPINGS
@@ -33,6 +37,7 @@ from moneybin.reports.definitions.merchant_activity import merchant_activity
 from moneybin.reports.definitions.realized_fx import realized_fx
 from moneybin.reports.definitions.recurring_subscriptions import recurring_subscriptions
 from moneybin.reports.definitions.spending_trend import spending_trend
+from tests.moneybin.db_helpers import link_dim_accounts, name_account
 
 pytestmark = pytest.mark.unit
 
@@ -459,8 +464,9 @@ def _install_balance_drift(db: Database) -> None:
             ('A2', 'Beta', false),
             ('A3', 'Joint', false),
             ('A4', 'Joint', false)
-        ) AS t(account_id, display_name, archived)
+        ) AS t(account_id, account_name, archived)
     """)
+    link_dim_accounts(db)
     db.execute("CREATE SCHEMA IF NOT EXISTS reports")
     db.execute("""
         CREATE OR REPLACE VIEW reports.balance_drift AS
@@ -529,18 +535,11 @@ def test_balance_drift_resolves_account_id(db: Database) -> None:
     assert {r["account_id"] for r in rows} == {"A1"}
 
 
-def test_balance_drift_resolves_display_name(db: Database) -> None:
+def test_balance_drift_resolves_account_name(db: Database) -> None:
     _install_balance_drift(db)
+    name_account(db, "A2", "Beta")
     rows = _rows(db, balance_drift, account="Beta")
     assert {r["account_id"] for r in rows} == {"A2"}
-
-
-def test_balance_drift_ambiguous_account_raises(db: Database) -> None:
-    from moneybin.services.account_service import AmbiguousAccountError
-
-    _install_balance_drift(db)
-    with pytest.raises(AmbiguousAccountError):
-        balance_drift(db, account="Joint")
 
 
 def test_balance_drift_default_columns_keep_the_assertion_date() -> None:
@@ -634,7 +633,7 @@ def test_every_binding_a_shipped_runner_returns_declares_its_class(
     expected: tuple[str, ...],
 ) -> None:
     """A bare value would fail closed at render time; none should reach there."""
-    _install_balance_drift(db)  # supplies core.dim_accounts for resolve_strict
+    _install_balance_drift(db)  # supplies core.dim_accounts for the account lookup
 
     rq = runner(db, **kwargs)
 
@@ -1244,3 +1243,31 @@ def test_spending_prior_year_window_includes_leap_month_end(db: Database) -> Non
     query = spending_trend(db, from_month="2025-02", to_month="2025-02")
     assert query.sync_scope is not None
     assert (date(2024, 2, 1), date(2024, 2, 29)) in query.sync_scope.transaction_windows
+
+
+def test_an_empty_balance_drift_offers_an_assertion_not_a_narrower_filter(
+    db: Database,
+) -> None:
+    """Narrowing an empty report cannot help; recording a balance can."""
+    _install_balance_drift(db)
+    spec = spec_of(balance_drift)
+
+    def reasons(**params: Any) -> set[str]:
+        result = execute_catalog_report(spec, db, max_rows=10, parameters=params)
+        redacted = redact_catalog_execution(spec, result)
+        return {a.reason for a in redacted.actions if isinstance(a, NextStep)}
+
+    record = "recording a balance to check against"
+    assert "showing drift rows" in reasons()
+    assert record not in reasons()
+
+    db.execute(
+        "CREATE TABLE drift_shape AS SELECT * FROM reports.balance_drift WHERE false"
+    )
+    db.execute(
+        "CREATE OR REPLACE VIEW reports.balance_drift AS SELECT * FROM drift_shape"
+    )
+    assert record in reasons()
+    assert "showing drift rows" not in reasons()
+    # A filter may be what emptied it, so the advice would be a guess.
+    assert record not in reasons(status="drift")

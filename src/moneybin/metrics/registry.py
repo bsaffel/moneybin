@@ -709,10 +709,24 @@ ACCOUNT_NAMES_WRITTEN_TOTAL = Counter(
     ["origin"],
 )
 
+ACCOUNT_REFERENCES_TOTAL = Counter(
+    "moneybin_account_references_total",
+    "Account references resolved, by what matched (id, current_name, "
+    "former_name, missing) and surface (cli, mcp).",
+    ["outcome", "surface"],
+)
+
 ACCOUNT_NAME_REVIEWS_PENDING = Gauge(
     "moneybin_account_name_reviews_pending",
     "Accounts whose name MoneyBin made up or changed and has not settled with "
     "the user.",
+)
+
+ACCOUNT_IDS_REISSUED_TOTAL = Counter(
+    "moneybin_account_ids_reissued_total",
+    "Account ids MoneyBin did not issue, by what `db reissue-account-ids` did "
+    "with them (replaced, held).",
+    ["outcome"],
 )
 
 ACCOUNT_LINK_REVIEW_PENDING = Gauge(
@@ -944,6 +958,18 @@ audit_undo_rows_reversed_total = Counter(
 
 # ── Sync (moneybin-sync pull/connect lifecycle) ────────────────────────────
 
+SYNC_SCHEDULE_OPERATIONS_TOTAL = Counter(
+    "moneybin_sync_schedule_operations_total",
+    "Desktop schedule operations by mechanism and bounded outcome",
+    ["operation", "mechanism", "outcome"],
+)
+
+SYNC_SCHEDULE_ATTEMPTS_TOTAL = Counter(
+    "moneybin_sync_schedule_attempts_total",
+    "Desktop scheduled attempts by mechanism and bounded outcome",
+    ["mechanism", "outcome"],
+)
+
 SYNC_PULL_DURATION_SECONDS = Histogram(
     "moneybin_sync_pull_duration_seconds",
     "End-to-end duration of SyncService.pull() (trigger + fetch + load + remove).",
@@ -1014,6 +1040,12 @@ SYNC_PURGE_ROWS_DELETED = Counter(
     "moneybin_sync_purge_rows_deleted_total",
     "Raw rows deleted by a purging sync disconnect, per table.",
     ["table"],
+)
+
+SYNC_KEY_OUTCOMES = Counter(
+    "moneybin_sync_key_outcomes_total",
+    "Local key lifecycle outcomes using bounded operation and outcome labels.",
+    ["operation", "outcome"],
 )
 
 SYNC_SERVER_ADDRESS_OUTCOMES = Counter(
@@ -1118,50 +1150,6 @@ USER_REPORT_RUNS_TOTAL = Counter(
     "beside — one path, three tiers, is the claim this measures.",
     # tier: builtin | extension | user; outcome: ok | error
     ["tier", "outcome"],
-)
-
-USER_REPORT_UNRESOLVED_COLUMNS_TOTAL = Counter(
-    "moneybin_user_report_unresolved_columns_total",
-    # Read with the drift counter: together they say whether the invisible
-    # classification is invisible in practice, or whether users are quietly
-    # accumulating masked columns they never asked for.
-    "Columns a saved report's derivation could not resolve, counted per save.",
-)
-
-USER_REPORT_DRIFT_DETECTED_TOTAL = Counter(
-    "moneybin_user_report_drift_detected_total",
-    "Saved reports whose stored class map failed its fingerprint check at run "
-    "time, by what re-derivation concluded.",
-    # resolution: equal (the key moved but every class held) | failed_closed
-    ["resolution"],
-)
-
-USER_REPORT_RECLASSIFY_TOTAL = Counter(
-    "moneybin_user_report_reclassify_total",
-    # Watch this one for abuse rather than health: it is the only path that
-    # durably lowers a masking floor, so a rising confirm rate against a flat
-    # `declined` rate is the signal that the confirm has become a formality
-    # people click through. The two confirm outcomes are separate because
-    # `--yes` never increments `declined` — collapsed into one `confirmed`
-    # label, an assistant supplying the flag unasked is indistinguishable from
-    # the human it stands in for, which is the case this counter is watched for.
-    "Classification-downgrade attempts on a saved report, by outcome.",
-    # outcome: confirmed_prompt | confirmed_flag | declined | no_elicitation
-    #          | refused_not_weaker | refused_unknown_column
-    #          | refused_revision_moved | refused_derivation_moved
-    #          | refused_blank_reason | refused_reason_too_long
-    #          | refused_unrelated_drift
-    # The two `*_moved` labels report the same message to the caller and are
-    # deliberately separate here: one means the stored row was rewritten, the
-    # other that derivation's answer changed with the row untouched. Only the
-    # second can fire without any write, so collapsing them would hide the one
-    # that no concurrent writer explains.
-    # `refused_unrelated_drift` is a third thing again: the approved column is
-    # fine and something else moved — another output column, or one of the
-    # report's parameters — so a sustained rate here means
-    # saved reports are going stale faster than their owners re-save them —
-    # a backlog signal, not an abuse one.
-    ["outcome"],
 )
 
 
@@ -1405,6 +1393,8 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_account_link_review_pending": "Account identity resolution",
     "moneybin_account_link_confidence": "Account identity resolution",
     "moneybin_account_names_written": "Account identity resolution",
+    "moneybin_account_references": "Account identity resolution",
+    "moneybin_account_ids_reissued": "Account identity resolution",
     "moneybin_account_name_reviews_pending": "Account identity resolution",
     "moneybin_account_link_overlap_ratio": "Account identity resolution",
     "moneybin_account_link_overlap_probes": "Account identity resolution",
@@ -1448,7 +1438,10 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_sync_partial_scopes": "Sync",
     "moneybin_sync_disconnect_outcomes": "Sync",
     "moneybin_sync_purge_rows_deleted": "Sync",
+    "moneybin_sync_key_outcomes": "Sync",
     "moneybin_sync_server_address_outcomes": "Sync",
+    "moneybin_sync_schedule_operations": "Sync",
+    "moneybin_sync_schedule_attempts": "Sync",
     # Investments sync
     "moneybin_sync_investments_records_loaded": "Investments sync",
     "moneybin_investment_amount_drift_rows": "Investments sync",
@@ -1463,9 +1456,6 @@ METRIC_DOMAINS: dict[str, str] = {
     # User-created reports
     "moneybin_user_report_saves": "User-created reports",
     "moneybin_user_report_runs": "User-created reports",
-    "moneybin_user_report_unresolved_columns": "User-created reports",
-    "moneybin_user_report_drift_detected": "User-created reports",
-    "moneybin_user_report_reclassify": "User-created reports",
     # CLI text rendering
     "moneybin_cli_wide_requested": "CLI text rendering",
     "moneybin_cli_columns_omitted": "CLI text rendering",

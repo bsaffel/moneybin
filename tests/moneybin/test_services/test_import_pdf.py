@@ -10,7 +10,7 @@ import pytest
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.extractors.pdf.fingerprint import pdf_alias
+from moneybin.extractors.pdf.fingerprint import file_alias
 from moneybin.services.import_service import ImportService
 from tests.moneybin.pdf_statement_fixtures import write_holdings_pdf
 
@@ -26,7 +26,7 @@ def test_import_pdf_lands_as_seed(db: Database, holdings_pdf: Path) -> None:
     result = ImportService(db).import_file(holdings_pdf, refresh=False)
     assert result.file_type == "pdf"
     assert result.import_id is not None
-    # View name = "pdf_" + pdf_alias(None, fixture).
+    # View name = "pdf_" + file_alias(fixture).
     # For "holdings.pdf", that resolves to "pdf_holdings".
     row = db.execute("SELECT COUNT(*) FROM raw.pdf_holdings").fetchone()
     assert row is not None
@@ -90,14 +90,14 @@ def test_import_pdf_zero_rows_raises(db: Database, empty_statement_pdf: Path) ->
         "long_stem_truncated_with_hash_suffix",
     ],
 )
-def test_pdf_alias_resolves(filename: str, expected: str) -> None:
-    assert pdf_alias(Path(filename)) == expected
+def test_file_alias_resolves(filename: str, expected: str) -> None:
+    assert file_alias(Path(filename)) == expected
 
 
-def test_pdf_alias_long_stems_avoid_collision() -> None:
+def test_file_alias_long_stems_avoid_collision() -> None:
     """Distinct long filenames sharing a 59-char prefix get distinct aliases."""
-    a = pdf_alias(Path("bank_statement_checking_account_january_2024.pdf"))
-    b = pdf_alias(Path("bank_statement_checking_account_january_2025.pdf"))
+    a = file_alias(Path("bank_statement_checking_account_january_2024.pdf"))
+    b = file_alias(Path("bank_statement_checking_account_january_2025.pdf"))
     # Both inputs are <60 chars, so neither triggers truncation — they
     # naturally diverge. The collision case is for >59-char stems.
     assert a != b
@@ -105,8 +105,8 @@ def test_pdf_alias_long_stems_avoid_collision() -> None:
     # Now exercise the truncation path explicitly.
     long_a = "x" * 56 + "_january_2024"
     long_b = "x" * 56 + "_january_2025"
-    alias_a = pdf_alias(Path(long_a + ".pdf"))
-    alias_b = pdf_alias(Path(long_b + ".pdf"))
+    alias_a = file_alias(Path(long_a + ".pdf"))
+    alias_b = file_alias(Path(long_b + ".pdf"))
     assert len(alias_a) <= 59
     assert len(alias_b) <= 59
     assert alias_a != alias_b, (
@@ -153,7 +153,7 @@ def test_revert_preserves_view_when_other_imports_remain(
 
     svc = ImportService(db)
     result_a = svc.import_file(a, refresh=False)
-    result_b = svc.import_file(b, refresh=False)
+    result_b = svc.import_file(b, refresh=False, force=True)
     assert result_a.import_id is not None
     assert result_b.import_id is not None
 
@@ -193,7 +193,7 @@ def test_reimport_preserves_first_import_id_ownership(
         "SELECT import_id FROM raw.pdf_seeds WHERE alias = 'holdings'"
     ).fetchall()
 
-    result_b = svc.import_file(b, refresh=False)
+    result_b = svc.import_file(b, refresh=False, force=True)
     assert result_b.import_id is not None
     rows_after_b = db.execute(
         "SELECT import_id FROM raw.pdf_seeds WHERE alias = 'holdings'"
@@ -235,7 +235,7 @@ def test_reimport_does_not_inflate_rows_imported(
 
     svc = ImportService(db)
     result_a = svc.import_file(a, refresh=False)
-    result_b = svc.import_file(b, refresh=False)
+    result_b = svc.import_file(b, refresh=False, force=True)
     assert result_a.import_id is not None
     assert result_b.import_id is not None
 

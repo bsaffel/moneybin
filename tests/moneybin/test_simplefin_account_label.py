@@ -17,7 +17,7 @@ def test_simplefin_name_drops_the_number_without_changing_original_name(
     bind_account(db)
     materialize(db)
     assert db.execute(
-        "SELECT display_name FROM core.dim_accounts WHERE account_id='canonical'"
+        "SELECT account_name FROM core.dim_accounts WHERE account_id='canonical'"
     ).fetchone() == ("Checking",)
     assert db.execute(
         "SELECT name, json_extract_string(original_record, '$.name') FROM raw.simplefin_accounts"

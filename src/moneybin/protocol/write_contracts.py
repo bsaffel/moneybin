@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from moneybin.limits import (
+    ACCOUNT_REFERENCE_MAX_LEN,
     CATEGORY_NAME_MAX_LEN,
     DESCRIPTION_MAX_LEN,
     IDENTIFIER_MAX_LEN,
@@ -27,7 +28,7 @@ from moneybin.limits import (
     RULE_PRIORITY_MIN,
     SLUG_MAX_LEN,
 )
-from moneybin.vocabulary import CategorizationMatchType, ConsentFeatureCategory
+from moneybin.vocabulary import CategorizationMatchType
 
 
 def _reject_whitespace_only(value: str) -> str:
@@ -95,6 +96,11 @@ IdentifierString = Annotated[
     Field(min_length=1, max_length=IDENTIFIER_MAX_LEN),
     AfterValidator(_reject_whitespace_only),
 ]
+AccountReference = Annotated[
+    str,
+    Field(min_length=1, max_length=ACCOUNT_REFERENCE_MAX_LEN),
+    AfterValidator(_reject_whitespace_only),
+]
 CategoryName = Annotated[
     str,
     Field(min_length=1, max_length=CATEGORY_NAME_MAX_LEN),
@@ -139,7 +145,6 @@ SplitAmount = Annotated[
     ),
 ]
 MatchType = CategorizationMatchType
-FeatureCategory = ConsentFeatureCategory
 
 
 class _StrictRequest(BaseModel):
@@ -662,33 +667,6 @@ TaxonomyStateRequest = Annotated[
 ]
 
 
-class ConsentStateRequest(_StrictRequest):
-    """Declare consent for one feature category."""
-
-    model_config = ConfigDict(
-        json_schema_extra=_conditional_schema_extra(
-            _conditional_schema_branch("state", "granted"),
-            _conditional_schema_branch(
-                "state",
-                "revoked",
-                forbidden=("mode",),
-            ),
-        )
-    )
-
-    kind: Literal["consent"]
-    category: FeatureCategory
-    state: Literal["granted", "revoked"]
-    backend: IdentifierString | None = None
-    mode: Literal["persistent", "one-time"] | None = None
-
-    @model_validator(mode="after")
-    def _validate_state(self) -> Self:
-        if self.state == "revoked" and "mode" in self.model_fields_set:
-            raise ValueError("Revoked consent forbids mode")
-        return self
-
-
 class CategorizationRuleMatch(_StrictRequest):
     """Strict matching target for one categorization rule."""
 
@@ -696,7 +674,7 @@ class CategorizationRuleMatch(_StrictRequest):
     value: MerchantPattern
     min_amount: FiniteDecimal | None = None
     max_amount: FiniteDecimal | None = None
-    account_id: IdentifierString | None = None
+    account: AccountReference | None = None
 
     @model_validator(mode="after")
     def _validate_amount_bounds(self) -> Self:

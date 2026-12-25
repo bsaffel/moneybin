@@ -2,8 +2,7 @@
 
 R5 of ``docs/specs/reports-dynamic.md``. ``list`` and ``run`` are the CLI twins
 of the shipped ``reports`` MCP catalog/runner and serve every tier;
-``create`` / ``set`` / ``delete`` / ``reclassify`` are the lifecycle capability,
-which owns only the user tier because a built-in is a file in the repo.
+``create`` / ``set`` / ``delete`` are the lifecycle capability, which owns only the user tier because a built-in is a file in the repo.
 
 These are CLI-only by design: no MCP identity is named for a lifecycle verb.
 Each is a thin wrapper over :class:`UserReportsService`.
@@ -11,7 +10,6 @@ Each is a thin wrapper over :class:`UserReportsService`.
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 from typing import Any, Literal
 
@@ -35,6 +33,7 @@ from moneybin.cli.render import (
     build_summary,
     compose_human_result,
     format_instant,
+    infer_columns,
 )
 from moneybin.cli.utils import (
     format_cli_attention,
@@ -46,8 +45,6 @@ from moneybin.errors import UserError
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.temporal import parse_utc
-
-logger = logging.getLogger(__name__)
 
 _PARAM_BIND_HELP = (
     "Parameter value as key=value; repeat for multiple values. "
@@ -97,8 +94,8 @@ def reports_list(
         # one answer to "show me the hidden ones" across the CLI rather than one
         # per command group. The catalog always spans archived rows so they stay
         # runnable; this decides only what a *listing* shows.
-        with open_report_catalog() as (catalog, _):
-            payload = catalog_to_payload(catalog, include_archived=include_archived)
+        with open_report_catalog() as (catalog, db):
+            payload = catalog_to_payload(catalog, db, include_archived=include_archived)
 
     entries = [entry for entry in payload.reports if tier is None or entry.tier == tier]
     # After `--tier`, not before: the envelope has to describe the rows it
@@ -186,6 +183,7 @@ def reports_run(
     from moneybin.reports._framework.catalog import (
         get_report_catalog,
         profile_home_currency,
+        report_tier,
     )
     from moneybin.reports._framework.cli_register import (
         column_view,
@@ -246,6 +244,13 @@ def reports_run(
                 output=output,
                 display_currency=result.display_currency,
             )
+    framing: tuple[str, ...] = ()
+    if report_tier(spec) == "user":
+        # A saved report declares no rendering, so they are read exactly as `sql query` reads its own.
+        # An extension report that declares nothing still prints as stored.
+        inferred = infer_columns(result.columns, result.records, result.output_classes)
+        money, numeric, grouped = inferred.money, inferred.numeric, inferred.grouped
+        framing = inferred.framing
     render_report_result(
         result,
         output,
@@ -258,6 +263,7 @@ def reports_run(
         quiet=quiet,
         columns=view.columns,
         implied_currency=view.implied_currency,
+        framing=framing,
         placeholder=view.placeholder,
         fit=view.fit,
         optional=view.optional,
@@ -272,13 +278,11 @@ def reports_explain(
     quiet: bool = quiet_option,  # the evidence IS the output
     no_pager: bool = no_pager_option,
 ) -> None:
-    """Show a report's query, class map, lineage, freshness, and portability.
+    """Show a report's query, columns, lineage, and portability.
 
     Runs nothing. The query is returned in two forms: the executed form with
     parameters rendered as literals, and the stored template with placeholders
-    intact. A parameter classed above the lowest tier keeps its placeholder in
-    the executed form — rendering is not execution, so it never passes through
-    the redaction the report's own rows do.
+    intact. A built-in report's sensitive parameter keeps its placeholder in both.
     """
     from moneybin.cli.report_params import coerce_report_parameters
     from moneybin.reports._framework.catalog import get_report_catalog
@@ -320,7 +324,6 @@ def reports_explain(
                         if explanation.updated_at is not None
                         else "-",
                     ),
-                    ("Fingerprint", explanation.class_fingerprint or "-"),
                 ],
                 title="Report explanation",
             ),
@@ -342,13 +345,9 @@ def reports_explain(
             format_cli_attention(blocker, policy=policy)
             for blocker in explanation.graduation_blockers
         ]
-        # Echoed, not logged. The reason names the columns that moved, and a saved
-        # report's aliases are user-authored. No safe record is lost by dropping
-        # the log call: `_reresolved` already logs the drift where it is detected,
-        # in counts, and this path reaches it through `spec_from_row`.
-        if explanation.drift_reason:
+        if explanation.degraded_reason:
             disclosures.append(
-                format_cli_attention(explanation.drift_reason, policy=policy)
+                format_cli_attention(explanation.degraded_reason, policy=policy)
             )
         if explanation.withheld_parameters:
             disclosures.append(
@@ -397,9 +396,7 @@ def reports_explain(
                     for column in explanation.columns
                 ],
                 "lineage": list(explanation.lineage),
-                "class_fingerprint": explanation.class_fingerprint,
-                "drift_detected": explanation.drift_detected,
-                "drift_reason": explanation.drift_reason,
+                "degraded_reason": explanation.degraded_reason,
                 "updated_at": explanation.updated_at,
                 "graduation": explanation.graduation,
                 "graduation_blockers": list(explanation.graduation_blockers),
@@ -439,7 +436,7 @@ def reports_create(
 ) -> None:
     """Save a query as a durable report.
 
-    Classification is derived from the SQL and stored; you never declare it.
+    Its results hide account numbers the way `moneybin sql query` does.
     """
     from moneybin.cli.report_params import parse_parameter_declaration
     from moneybin.services.user_reports_service import UserReportsService
@@ -492,11 +489,7 @@ def reports_set(
 ) -> None:
     """Update one saved report: rename, re-describe, re-query, archive, restore.
 
-    Changing the SQL or the parameters re-derives the privacy contract; only new
-    SQL drops an approved classification downgrade. An approval covers one column
-    of one query, so a rewrite voids it while a re-declared parameter leaves both
-    unchanged — and an approval whose column now derives a different class stops
-    applying on its own.
+    Changing the SQL or the parameters checks the query again before saving.
     """
     from moneybin.cli.report_params import parse_parameter_declaration
     from moneybin.repositories.user_reports_repo import UNSET
@@ -614,8 +607,7 @@ def _confirm_delete(name: object, report_id: str) -> bool:
     non-TTY invocation without ``--yes`` produces. ``classify_user_error`` does
     not recognize ``Abort``, so letting it escape spends the interaction on a bare
     ``Aborted.`` — no error code, and no JSON envelope for a caller that asked for
-    one. Raised as a ``UserError`` instead, the same way
-    :func:`_prompt_for_downgrade` routes its own unaskable case.
+    one. Raised as a ``UserError`` instead.
 
     PATTERN: confirm-abort-envelope — confirmations must refuse when the active
     terminal policy cannot elicit an answer, before reading standard input.
@@ -634,167 +626,6 @@ def _confirm_delete(name: object, report_id: str) -> bool:
             code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
             hint="This surface had no way to ask. Re-run with --yes to confirm.",
         ) from e
-
-
-def _prompt_for_downgrade(
-    name: object, column: str, from_class: DataClass, to_class: DataClass
-) -> bool | None:
-    """Ask the human, or report that this surface could not ask.
-
-    ``typer.confirm`` aborts on EOF, which is what a piped or non-TTY invocation
-    without ``--yes`` produces. Letting that abort escape spends the interaction
-    on the word "Aborted!": no code, no envelope, no statement of what was
-    refused or why. Returning ``None`` routes it through the same refusal every
-    other caller gets — and counts it as a surface that could not ask rather
-    than as a human who said no.
-
-    ``from_class`` is the class derivation produces *now*, not the stored one.
-    Naming only the target class left the answer ambiguous exactly when it
-    mattered: an upstream reclassification writes nothing, so the stored
-    fingerprint still matches, and a downgrade read as ``txn_amount → aggregate``
-    could be ``routing_number → aggregate``.
-    """
-    if not get_terminal_policy().interactive:
-        return None
-    try:
-        return typer.confirm(
-            f"Permanently lower masking of {column!r} from {from_class.value} to "
-            f"{to_class.value} for {name}, on every future run?",
-            err=True,
-        )
-    except typer.Abort:
-        return None
-
-
-def reports_reclassify(
-    handle: str = typer.Argument(..., help="Report ID or name of a saved report."),
-    column: str = typer.Option(..., "--column", help="Output column to downgrade."),
-    to: str = typer.Option(..., "--to", help="The lower privacy class to apply."),
-    reason: str = typer.Option(
-        ..., "--reason", help="Why this column reveals less than its derived class."
-    ),
-    yes: bool = typer.Option(
-        False,
-        "--yes",
-        "-y",
-        help=(
-            "Confirm the downgrade without the prompt. This is a human decision: "
-            "an assistant driving this command must not supply it unasked."
-        ),
-    ),
-    output: OutputFormat = output_option,
-) -> None:
-    """Lower one column's masking floor, permanently, for this report.
-
-    Derivation over-classifies computed columns — a z-score derives as an amount
-    and masks. This is the escape hatch, and the only path that durably lowers
-    what is masked, so it requires explicit confirmation and is audited. The
-    downgrade must drop the sensitivity tier: a same-tier weakening (whole
-    masking to partial) is refused whatever the reason.
-    """
-    from moneybin.services.user_reports_service import UserReportsService
-
-    try:
-        to_class = DataClass(to)
-    except ValueError as e:
-        raise typer.BadParameter(
-            f"unknown privacy class {to!r}; one of: "
-            f"{', '.join(sorted(item.value for item in DataClass))}",
-            param_hint="--to",
-        ) from e
-    if not reason.strip():
-        # The service refuses this too — that is where the invariant lives. Here
-        # it is a usage error so it lands before the prompt: asking a human to
-        # approve a downgrade that cannot be stored spends the one interaction
-        # this command gets.
-        raise typer.BadParameter(
-            "a reason is required; it is the only record of why this column "
-            "reveals less than its derived class",
-            param_hint="--reason",
-        )
-
-    with handle_cli_errors(cli_actor="reports_reclassify"):
-        # Same ordering as `delete`, for the same reason: the writer lock must not
-        # be held across an interactive prompt.
-        with get_database(read_only=True) as db:
-            service = UserReportsService(db)
-            row = service.resolve(handle)
-            # Derived in the same read as the fingerprint, because that is the
-            # revision the prompt is about to describe. A plain read never
-            # refreshes the stored fingerprint, so it cannot report an upstream
-            # reclassification — only a fresh derivation can.
-            from_class = service.derived_class(row, column=column)
-        confirmed = (
-            True
-            if yes
-            else _prompt_for_downgrade(row["name"], column, from_class, to_class)
-        )
-        # Deliberately *not* short-circuited on `confirmed is False`, unlike
-        # `delete`'s exit-0 decline: the service is what distinguishes a human
-        # declining (`declined`) from a surface that could not ask
-        # (`no_elicitation`), and it can only count them if it sees the answer.
-        # Exiting 0 here would skip that increment, leaving the one metric that
-        # separates "users refuse downgrades" from "our prompt never reached a
-        # human" permanently reading zero. A refused downgrade is a recorded
-        # privacy gate rather than a cancelled mutation, so it keeps the error
-        # envelope and exit 1 that every other refusal on this path returns.
-        with get_database(read_only=False) as db:
-            outcome = UserReportsService(db).reclassify(
-                str(row["report_id"]),
-                column=column,
-                to_class=to_class,
-                reason=reason,
-                confirmed=confirmed,
-                # `actor="cli"` is the same either way, so the audit row would
-                # otherwise be identical whether Brandon answered the prompt or
-                # an assistant passed `--yes` on his behalf.
-                confirmed_via="flag" if yes else "prompt",
-                # The revision read *above*, before the prompt — the whole point
-                # is that the write connection re-resolves, so re-reading it here
-                # would pin the row to itself and guard nothing.
-                expected_fingerprint=str(row["class_fingerprint"]),
-                # And the class the prompt actually named, for the drift the
-                # fingerprint cannot see.
-                expected_from_class=from_class,
-                actor="cli",
-            )
-
-    def _render_text(_: ResponseEnvelope[Any]) -> None:
-        emit_human_result(
-            compose_human_result([
-                build_summary(
-                    [
-                        ("Report", str(row["name"])),
-                        ("Column", outcome.column),
-                        (
-                            "Change",
-                            f"{outcome.from_class.value} to {outcome.to_class.value}",
-                        ),
-                    ],
-                    title="Report classification updated",
-                )
-            ]),
-            policy=get_terminal_policy(),
-            finite_read=False,
-            receipt=True,
-        )
-
-    render_or_json(
-        build_envelope(
-            data={
-                "report_id": outcome.report_id,
-                "column": outcome.column,
-                "from": outcome.from_class.value,
-                "to": outcome.to_class.value,
-            },
-            sensitivity="medium",
-            classes_returned=_LIFECYCLE_CLASSES,
-        ),
-        output,
-        render_fn=_render_text,
-        cli_actor="reports_reclassify",
-        classes_returned=_LIFECYCLE_CLASSES,
-    )
 
 
 def _query_sql(sql: str | None, sql_file: Path | None) -> str:
@@ -825,22 +656,19 @@ def _query_sql(sql: str | None, sql_file: Path | None) -> str:
 def _render_save(
     outcome: Any, output: OutputFormat, *, cli_actor: str, verb: str
 ) -> None:
-    """Render one save outcome, including R3's non-blocking notes."""
+    """Render one save outcome."""
 
     def _render_text(_: ResponseEnvelope[Any]) -> None:
-        disclosures: list[str] = []
-        if outcome.unresolved_columns:
-            disclosures.append(
-                f"Attention: masked because no upstream class could be derived for "
-                f"{', '.join(outcome.unresolved_columns)}. "
-                "Project the underlying column directly to resolve it."
-            )
-        if outcome.cleared_downgrades:
-            disclosures.append(
-                f"Attention: cleared the approved downgrade for "
-                f"{', '.join(outcome.cleared_downgrades)}; the query changed. "
-                "Re-apply with `moneybin reports reclassify`."
-            )
+        disclosures = (
+            [
+                f"Attention: {', '.join(outcome.hidden_columns)} "
+                "read as stand-ins, not real account numbers, so filtering on a "
+                "full number finds nothing. `moneybin accounts resolve` finds an "
+                "account by its number."
+            ]
+            if outcome.hidden_columns
+            else []
+        )
         emit_human_result(
             compose_human_result(
                 [
@@ -856,24 +684,12 @@ def _render_save(
             receipt=True,
         )
 
-    # Echoed above, counted here. A saved report's output alias is user-authored
-    # text — `amazon_spend` is as plausible a merchant name as a column one — so the terminal gets the names
-    # and the durable record gets the identity and the shape. Logged outside
-    # `_render_text` so `--output json` records the event too.
-    if outcome.unresolved_columns or outcome.cleared_downgrades:
-        logger.warning(
-            f"user_report.{cli_actor} notes report_id={outcome.report_id} "
-            f"unresolved_columns={len(outcome.unresolved_columns)} "
-            f"cleared_downgrades={len(outcome.cleared_downgrades)}"
-        )
-
     render_or_json(
         build_envelope(
             data={
                 "report_id": outcome.report_id,
                 "name": outcome.name,
-                "unresolved_columns": list(outcome.unresolved_columns),
-                "cleared_downgrades": list(outcome.cleared_downgrades),
+                "hidden_columns": list(outcome.hidden_columns),
             },
             # `name` is user-authored text, classed USER_NOTE — the same tier the
             # stored column carries, not the AGGREGATE a built-in's name is.

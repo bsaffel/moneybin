@@ -53,9 +53,6 @@ _ACCEPTED: dict[str, set[str]] = {
         "token",
         "getattr(annotation, '__name__', annotation)",
         "', '.join(sorted(_PARAM_TYPES))",
-        "', '.join(sorted(SAVE_SCHEMAS))",
-        "data_class.value",
-        "data_class.tier.name",
     },
     "services/user_reports_service.py": {
         # The *field* name ("name", "description", "query_sql") and a constant —
@@ -63,8 +60,6 @@ _ACCEPTED: dict[str, set[str]] = {
         "field",
         "limit",
         "IDENTIFIER_MAX_LEN",
-        "to_class.value",
-        "from_class.value",
         # A minted opaque id (`uuid4[:12]`), not author text.
         "report.report_id",
     },

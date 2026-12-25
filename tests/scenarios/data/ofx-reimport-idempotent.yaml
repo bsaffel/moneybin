@@ -1,5 +1,5 @@
 scenario: ofx-reimport-idempotent
-description: "Re-import detection: importing the same OFX file twice without --force is rejected"
+description: "Re-import detection: importing the same OFX file twice without --force loads nothing"
 
 setup:
   persona: basic
@@ -10,16 +10,14 @@ setup:
     # First import succeeds and creates a single batch.
     - path: ofx/sample_minimal.ofx
       refresh: false
-    # Second import without force must fail with the canonical 'already imported' message.
+    # Second import without force succeeds as a no-op.
     - path: ofx/sample_minimal.ofx
       refresh: false
-      expect_failure: true
-      expect_error_substring: "already imported"
 
 pipeline:
   - import_file
 
-# Only one batch should exist after the second (rejected) attempt.
+# Only one batch should exist after the second attempt.
 assertions:
   - name: import_log_single_batch
     fn: assert_row_count_exact

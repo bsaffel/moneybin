@@ -25,9 +25,14 @@ from ..config import (
     register_profile_resolver,
     set_current_profile,
 )
+from ..database import register_model_rebuild_hook
 from ..observability import setup_observability
 from .navigation import LazyCommand, RootGroup, show_start_menu
-from .utils import resolve_profile, stash_cli_flags
+from .utils import (
+    rebuild_outdated_models_hook,
+    resolve_profile,
+    stash_cli_flags,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -220,6 +225,15 @@ def main_callback(
         return
 
     register_profile_resolver(resolve_profile)
+
+    # `refresh` and `transform` rebuild the models themselves, and `db` must work
+    # on a database that cannot be rebuilt. `mcp serve` is covered like any other
+    # command, so both surfaces upgrade a profile the same way.
+    register_model_rebuild_hook(
+        None
+        if ctx.invoked_subcommand in ("db", "refresh", "transform")
+        else rebuild_outdated_models_hook
+    )
 
     # The name above is only a hint: the profile directory has not been
     # checked and observability still points at no profile's log files. Say so

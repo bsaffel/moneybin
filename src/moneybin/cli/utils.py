@@ -404,24 +404,55 @@ def warn_match_decisions_committed(partial: MatchResult) -> None:
     )
 
 
-def parse_cli_date(value: str, flag: str) -> date:
+def abort_mistyped_value(
+    flag: str, expected: str, value: str, *, cli_actor: str | None = None
+) -> Never:
+    """Refuse one argument as a usage error, in the invocation's output format."""
+    abort_cli_error(
+        ValueError(f"{flag} must be {expected}, got {value!r}"),
+        output=_flags.output,
+        exit_code=2,
+        cli_actor=cli_actor,
+    )
+
+
+def parse_cli_date(value: str, flag: str, *, cli_actor: str | None = None) -> date:
     """Parse an ISO date, exiting 2 on a usage error rather than raising.
 
     ``flag`` names the argument in the message, so one helper can speak for a
-    positional (``DATE``) and an option (``--since``) alike.
+    positional (``PRICE_DATE``) and an option (``--since``) alike. ``cli_actor`` is
+    for a command whose audit actor predates ``derive_cli_actor``.
     """
     try:
         return datetime.strptime(
             value, "%Y-%m-%d"
         ).date()  # a calendar date, not an instant
     except ValueError:
-        typer.echo(
-            f"error: {flag} must be an ISO date (YYYY-MM-DD), got {value!r}", err=True
+        abort_mistyped_value(
+            flag, "an ISO date (YYYY-MM-DD)", value, cli_actor=cli_actor
         )
-        raise typer.Exit(2) from None
 
 
-def parse_cli_decimal(value: str, flag: str) -> Decimal:
+def parse_cli_timestamp(value: str, flag: str) -> datetime:
+    """Parse an ISO date or timestamp; one without an offset stays naive."""
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        abort_mistyped_value(
+            flag,
+            "an ISO date or timestamp (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)",
+            value,
+        )
+
+
+# The largest amount DECIMAL(18,2) holds. Prices and quantities have wider columns;
+# an exchange rate has a narrower one, which its service checks.
+_MAX_CLI_DECIMAL = Decimal("9999999999999999.99")
+
+
+def parse_cli_decimal(
+    value: str, flag: str, *, cli_actor: str | None = None
+) -> Decimal:
     """Parse a number as an exact, finite Decimal — never through float.
 
     The finite check is not belt-and-braces: ``Decimal`` parses ``"NaN"`` and
@@ -433,11 +464,16 @@ def parse_cli_decimal(value: str, flag: str) -> Decimal:
     try:
         parsed = Decimal(value)
     except InvalidOperation:
-        typer.echo(f"error: {flag} must be a decimal number, got {value!r}", err=True)
-        raise typer.Exit(2) from None
+        abort_mistyped_value(flag, "a decimal number", value, cli_actor=cli_actor)
     if not parsed.is_finite():
-        typer.echo(f"error: {flag} must be a finite number, got {value!r}", err=True)
-        raise typer.Exit(2) from None
+        abort_mistyped_value(flag, "a finite number", value, cli_actor=cli_actor)
+    if abs(parsed) > _MAX_CLI_DECIMAL:
+        abort_mistyped_value(
+            flag,
+            "a number with at most 16 digits before the decimal point",
+            value,
+            cli_actor=cli_actor,
+        )
     return parsed
 
 
@@ -623,6 +659,14 @@ def get_terminal_policy(
         no_pager=no_pager,
         settings=settings,
     )
+
+
+def rebuild_outdated_models_hook() -> None:
+    """Load the rebuild check only once a command opens a database."""
+    from moneybin.orchestration.model_rebuild import rebuild_outdated_models
+
+    # stderr, so JSON on stdout stays valid.
+    rebuild_outdated_models(announce=lambda message: typer.echo(message, err=True))
 
 
 def resolve_profile(*, read_only: bool = False) -> None:

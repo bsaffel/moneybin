@@ -14,11 +14,13 @@ enforce, so those live here too.
 from decimal import ROUND_HALF_UP, Decimal
 
 IDENTIFIER_MAX_LEN = 64
+#: A name, handle or id naming an existing account. Twice the 80 characters an
+#: account name may hold, so a loosely spelled name is not refused for length.
+ACCOUNT_REFERENCE_MAX_LEN = 160
 CATEGORY_NAME_MAX_LEN = 100
 MERCHANT_NAME_MAX_LEN = 200
 MERCHANT_PATTERN_MAX_LEN = 500
 DESCRIPTION_MAX_LEN = 2000
-#: Also bounds a report's stored reclassify ``reason`` — an audit annotation.
 NOTE_MAX_LEN = 2000
 SLUG_MAX_LEN = 100
 #: A saved report's stored SELECT. Generous next to the others because a real
@@ -33,14 +35,6 @@ REPORT_QUERY_MAX_LEN = 20_000
 #: parameter serializes to roughly 60-100 characters, so this admits dozens with
 #: generous defaults while keeping all three bounded.
 REPORT_PARAMS_MAX_LEN = 4_000
-#: A saved report's serialized `class_downgrades` block, not one entry of it.
-#: `reason` is already bounded per entry by `NOTE_MAX_LEN`, but the map grows one
-#: entry per downgraded column and the whole of it is copied into the before/after
-#: images every later mutation audits. An entry serializes to roughly 60
-#: characters plus its reason, so this admits four maximum-length reasons or
-#: around sixty ordinary one-sentence ones — well past any report that has had a
-#: human confirm a downgrade per column.
-REPORT_DOWNGRADES_MAX_LEN = 8_000
 #: Categorization-rule priority, lower runs first. Declared once because four
 #: boundaries enforce it — the rule-creation model, the declarative target
 #: contract, the MCP conflict-resolution request, and both CLI resolution paths.

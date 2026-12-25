@@ -12,6 +12,7 @@ from moneybin.config import ImportSettings, MoneyBinSettings
 from moneybin.database import Database
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.services.inbox_service import InboxService
+from tests.moneybin.db_helpers import name_account
 
 
 def _make_settings(tmp_path: Path, profile: str = "test") -> MoneyBinSettings:
@@ -144,7 +145,7 @@ class TestAtomicMove:
         final = inbox_service.move_to_outcome(
             src, outcome="processed", year_month="2026-05"
         )
-        assert final == inbox_service.processed_dir / "2026-05" / "a.csv"
+        assert final == inbox_service.root / "processed" / "2026-05" / "a.csv"
         assert final.read_text() == "data\n"
         assert not src.exists()
 
@@ -152,7 +153,7 @@ class TestAtomicMove:
         self, tmp_path: Path, inbox_service: InboxService
     ) -> None:
         inbox_service.ensure_layout()
-        dest = inbox_service.processed_dir / "2026-05"
+        dest = inbox_service.root / "processed" / "2026-05"
         dest.mkdir(parents=True)
         (dest / "a.csv").write_text("old\n")
 
@@ -168,7 +169,7 @@ class TestAtomicMove:
         self, tmp_path: Path, inbox_service: InboxService
     ) -> None:
         inbox_service.ensure_layout()
-        dest = inbox_service.processed_dir / "2026-05"
+        dest = inbox_service.root / "processed" / "2026-05"
         dest.mkdir(parents=True)
         (dest / "README").write_text("old\n")
 
@@ -231,7 +232,7 @@ class TestErrorSidecar:
         import yaml
 
         inbox_service.ensure_layout()
-        failed_dir = inbox_service.failed_dir / "2026-05"
+        failed_dir = inbox_service.root / "failed" / "2026-05"
         failed_dir.mkdir(parents=True)
         moved = failed_dir / "unknown.csv"
         moved.write_text("col1\n1\n")
@@ -303,7 +304,7 @@ class TestSyncHappyPath:
         assert entry["filename"] == "statement.csv"
         assert entry["transactions"] == 42
         assert not (svc.inbox_dir / "statement.csv").exists()
-        assert (svc.processed_dir / "2026-05" / "statement.csv").exists()
+        assert (svc.root / "processed" / "2026-05" / "statement.csv").exists()
         assert str(captured[0]["path"]).endswith("/inbox/statement.csv")
         # Per-file import must defer the refresh pipeline; sync runs it once at end.
         assert captured[0]["refresh"] is False
@@ -427,7 +428,7 @@ class TestSyncHappyPath:
                     transactions=3,
                     accounts_created=(
                         CreatedAccount(
-                            account_id="acct_new01", display_name="Chase Checking"
+                            account_id="acct_new01", account_name="Chase Checking"
                         ),
                     ),
                 )
@@ -450,7 +451,7 @@ class TestSyncHappyPath:
         # Projected to plain dicts, not CreatedAccount objects: the entry is
         # serialized straight into the CLI/MCP envelope.
         assert result.processed[0]["accounts_created"] == [
-            {"account_id": "acct_new01", "display_name": "Chase Checking"}
+            {"account_id": "acct_new01", "account_name": "Chase Checking"}
         ]
 
     def test_processed_entry_omits_accounts_created_when_nothing_was_minted(
@@ -530,7 +531,7 @@ class TestSyncHappyPath:
 
         svc.sync(year_month="2026-05")
 
-        assert captured_kwargs["account_name"] == "chase-checking"
+        assert captured_kwargs["account_label"] == "chase-checking"
 
     def test_an_unreadable_subfolder_file_fails_alone(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -538,7 +539,7 @@ class TestSyncHappyPath:
         """One unreadable file must not take the rest of the drain with it.
 
         Deciding whether to forward the folder hint means asking
-        ``honors_account_name``, which routes through ``_detect_file_type`` —
+        ``honors_new_account``, which routes through ``_detect_file_type`` —
         and its OFX sniff deliberately re-raises ``PermissionError`` rather than
         guessing from a suffix it could not verify. Asked *before* the per-file
         guard, that read error escapes ``_sync_one`` and aborts the whole drain,
@@ -570,14 +571,14 @@ class TestSyncHappyPath:
         (sub / "a-unreadable.ofx").write_text("OFXHEADER:100")
         (sub / "b-fine.ofx").write_text("OFXHEADER:100")
 
-        real_detect = mod.honors_account_name
+        real_detect = mod.honors_new_account
 
         def _detect(path: Path) -> bool:
             if path.name == "a-unreadable.ofx":
                 raise PermissionError(13, "Permission denied")
             return real_detect(path)
 
-        monkeypatch.setattr(mod, "honors_account_name", _detect)
+        monkeypatch.setattr(mod, "honors_new_account", _detect)
 
         result = svc.sync(year_month="2026-05")
 
@@ -595,9 +596,9 @@ class TestSyncHappyPath:
         """The hint is an inbox convention, not a caller signal, on every channel.
 
         ``_sync_one`` forwards the ``inbox/<account-slug>/`` folder name as
-        ``account_name`` for whatever it finds there, but ``account_name`` is
+        ``account_label`` for whatever it finds there, but a new account's name is
         honored only by tabular — ``_HONORED_ACCOUNT_SIGNALS`` gives ``ofx`` an
-        empty set and ``pdf`` only ``account_id``. So the refusal that exists to
+        empty set and ``pdf`` only ``account``. So the refusal that exists to
         stop a caller from *believing they chose* an account fires on a folder
         name the user never passed as a signal, and the drain files a valid
         statement under ``failed/``.
@@ -623,8 +624,8 @@ class TestSyncHappyPath:
                 file_type = "pdf" if path.endswith(".pdf") else "ofx"
                 reject_unhonored_account_signals(
                     file_type,
-                    account_id=kwargs.get("account_id"),  # type: ignore[arg-type]
-                    account_name=kwargs.get("account_name"),  # type: ignore[arg-type]
+                    account=kwargs.get("account"),  # type: ignore[arg-type]
+                    new_account=kwargs.get("new_account"),  # type: ignore[arg-type]
                 )
                 return ImportResult(
                     file_path=path, outcome="imported", file_type=file_type
@@ -828,6 +829,7 @@ class TestSyncFailure:
                                 "source_account_key": "unknown",
                                 "proposal_ref": "@0",
                                 "proposed_account_id": None,
+                                "suggested_name": "Example Checking",
                                 "is_new": True,
                                 "adopted_via": None,
                                 "requires_confirm": True,
@@ -1040,13 +1042,14 @@ class TestSyncFailure:
             "source_account_key": "unknown",
             "proposal_ref": "@0",
             "proposed_account_id": "prov123",
+            "suggested_name": "Example Checking",
             "is_new": True,
             "adopted_via": None,
             "requires_confirm": True,
             "candidates": [
                 {
                     "account_id": "acct_a",
-                    "display_name": "WF CHECKING …1212",
+                    "account_name": "WF CHECKING …1212",
                     "signal": "fallback",
                 }
             ],
@@ -1390,7 +1393,7 @@ class TestRecovery:
         db = MagicMock(spec=Database)
         svc = InboxService(db=db, settings=_make_settings(tmp_path))
         svc.ensure_layout()
-        ghost = svc.processed_dir / "staging-statement.csv"
+        ghost = svc.root / "processed" / "staging-statement.csv"
         ghost.write_text("partial\n")
 
         class FakeImportService:
@@ -1412,7 +1415,7 @@ class TestRecovery:
         result = svc.sync(year_month="2026-05")
 
         assert not ghost.exists()
-        final = svc.processed_dir / "2026-05" / "statement.csv"
+        final = svc.root / "processed" / "2026-05" / "statement.csv"
         assert final.exists()
         assert len(result.processed) == 1
 
@@ -1420,7 +1423,7 @@ class TestRecovery:
         db = MagicMock(spec=Database)
         svc = InboxService(db=db, settings=_make_settings(tmp_path))
         svc.ensure_layout()
-        ghost = svc.failed_dir / "staging-x.csv"
+        ghost = svc.root / "failed" / "staging-x.csv"
         ghost.write_text("partial\n")
 
         svc.recover_staging()
@@ -1440,7 +1443,9 @@ class TestRecovery:
 
         # Simulate first-leg rename: src → outcome/staging-<url-encoded-rel-path>
         # `chase-checking/march.csv` URL-encodes to `chase-checking%2Fmarch.csv`.
-        staging = inbox_service.processed_dir / "staging-chase-checking%2Fmarch.csv"
+        staging = (
+            inbox_service.root / "processed" / "staging-chase-checking%2Fmarch.csv"
+        )
         src.rename(staging)
         assert staging.exists()
         assert not src.exists()
@@ -1463,7 +1468,7 @@ class TestRecoveryEncoding:
         src = inbox_service.inbox_dir / "bank__may.csv"
         src.write_text("a,b\n1,2\n")
         # URL-encoded form preserves `__` as-is and ends with the original name.
-        staging = inbox_service.processed_dir / "staging-bank__may.csv"
+        staging = inbox_service.root / "processed" / "staging-bank__may.csv"
         src.rename(staging)
 
         recovered = inbox_service.recover_staging()
@@ -1479,7 +1484,7 @@ class TestRecoveryEncoding:
         """Decoded paths that escape inbox_dir are skipped, not moved."""
         inbox_service.ensure_layout()
         # URL-encoded "../../evil.csv":
-        evil = inbox_service.processed_dir / "staging-..%2F..%2Fevil.csv"
+        evil = inbox_service.root / "processed" / "staging-..%2F..%2Fevil.csv"
         evil.write_text("payload\n")
 
         recovered = inbox_service.recover_staging()
@@ -1495,7 +1500,7 @@ class TestRecoveryEncoding:
         """Fully-encoded `%2E%2E%2F` traversal is also caught by the guard."""
         inbox_service.ensure_layout()
         # Every byte percent-encoded — decodes to "../../escaped":
-        evil = inbox_service.processed_dir / "staging-%2E%2E%2F%2E%2E%2Fescaped"
+        evil = inbox_service.root / "processed" / "staging-%2E%2E%2F%2E%2E%2Fescaped"
         evil.write_text("payload\n")
 
         recovered = inbox_service.recover_staging()
@@ -1591,7 +1596,7 @@ class TestPendingSidecarAccountHint:
 
     When a file arrives via inbox/<account>/, the generated
     `moneybin import confirm` actions in the pending sidecar MUST include
-    `--account-name <hint>`. Without the subfolder hint a bare single-account
+    `--new-account <hint>`. Without the subfolder hint a bare single-account
     CSV elicits an ``account_confirmation``; the hint supplies the account
     identity directly so the suggested command resolves in one step.
     """
@@ -1619,14 +1624,14 @@ class TestPendingSidecarAccountHint:
             flagged=[],
             missing_required=[],
             unmapped_columns=[],
-            account_hint="chase-checking",
+            account_option="--new-account chase-checking",
         )
 
         import yaml
 
         payload = yaml.safe_load(sidecar.read_text())
         actions = payload["actions"]
-        assert all("--account-name chase-checking" in a for a in actions), actions
+        assert all("--new-account chase-checking" in a for a in actions), actions
 
     def test_every_sidecar_command_survives_a_path_with_spaces(
         self, tmp_path: Path
@@ -1847,7 +1852,7 @@ class TestPendingSidecarAccountHint:
 
         payload = yaml.safe_load(sidecar.read_text())
         actions = payload["actions"]
-        assert all("--account-name" not in a for a in actions), actions
+        assert all("--new-account" not in a for a in actions), actions
 
     def test_account_confirmation_sidecar_emits_binding_actions(
         self, tmp_path: Path
@@ -1882,6 +1887,7 @@ class TestPendingSidecarAccountHint:
                     "source_account_key": "statement",
                     "proposal_ref": "@0",
                     "proposed_account_id": None,
+                    "suggested_name": "Example Checking",
                     "is_new": True,
                     "adopted_via": None,
                     "requires_confirm": True,
@@ -1947,6 +1953,7 @@ class TestPendingSidecarAccountHint:
                     "source_account_key": "000123456789",
                     "proposal_ref": "@0",
                     "proposed_account_id": None,
+                    "suggested_name": "Example Checking",
                     "is_new": True,
                     "adopted_via": None,
                     "requires_confirm": True,
@@ -1963,10 +1970,10 @@ class TestPendingSidecarAccountHint:
         # Same reason, same table: `account_name` is tabular-only, so neither
         # the folder move nor the flag that names an account directly can be
         # offered here. A PDF statement is single-account by construction, so
-        # the `--account-name` suggestion would otherwise fire on essentially
+        # the `--new-account` suggestion would otherwise fire on essentially
         # every PDF account gate and fail with IMPORT_ACCOUNT_SIGNAL_UNSUPPORTED
         # when pasted.
-        assert all("--account-name" not in a for a in actions), actions
+        assert all("--new-account" not in a for a in actions), actions
         assert any("--account-binding" in a for a in actions), actions
 
     def test_account_confirmation_sidecar_never_writes_the_account_number(
@@ -2012,6 +2019,7 @@ class TestPendingSidecarAccountHint:
                     "source_account_key": acctid,
                     "proposal_ref": "@0",
                     "proposed_account_id": "prov12345678",
+                    "suggested_name": "Example Checking",
                     "is_new": True,
                     "adopted_via": None,
                     "requires_confirm": True,
@@ -2040,7 +2048,7 @@ class TestPendingSidecarAccountHint:
 
         The account gate is all-or-nothing: supplying only some keys re-prompts
         and persists nothing, so per-key commands could never complete. The
-        single-account --account-name shortcut is suppressed when >1 account.
+        single-account --new-account shortcut is suppressed when >1 account.
         """
         from pathlib import Path as _Path
 
@@ -2067,6 +2075,7 @@ class TestPendingSidecarAccountHint:
                     "source_account_key": "acct-a",
                     "proposal_ref": "@0",
                     "proposed_account_id": None,
+                    "suggested_name": "Example Checking",
                     "is_new": True,
                     "adopted_via": None,
                     "requires_confirm": True,
@@ -2076,6 +2085,7 @@ class TestPendingSidecarAccountHint:
                     "source_account_key": "acct-b",
                     "proposal_ref": "@1",
                     "proposed_account_id": None,
+                    "suggested_name": "Example Checking",
                     "is_new": True,
                     "adopted_via": None,
                     "requires_confirm": True,
@@ -2098,8 +2108,8 @@ class TestPendingSidecarAccountHint:
         assert "acct-a" not in confirm_cmds[0]
         assert "acct-b" not in confirm_cmds[0]
         assert "--accept" in confirm_cmds[0]
-        # No single-account --account-name shortcut when there are >1 accounts.
-        assert all("--account-name" not in a for a in actions), actions
+        # No single-account --new-account shortcut when there are >1 accounts.
+        assert all("--new-account" not in a for a in actions), actions
 
     def test_account_confirmation_collision_rekeys_to_moved_path(
         self, tmp_path: Path
@@ -2153,7 +2163,7 @@ class TestPendingSidecarAccountHint:
                         is_new=True,
                         candidates=(),
                         adopted_via=None,
-                    ).to_dict(proposal_ref="@0")
+                    ).to_dict(proposal_ref="@0", suggested_name="Example Checking")
                 ],
             )
         )
@@ -2220,7 +2230,7 @@ class TestSyncVanishedSource:
         assert entry["filename"] == "ghost.csv"
         assert entry["error_code"] == "import_error"
         assert "sidecar" not in entry  # no sidecar since file vanished
-        assert not (svc.failed_dir / "2026-05" / "ghost.csv").exists()
+        assert not (svc.root / "failed" / "2026-05" / "ghost.csv").exists()
 
 
 class TestArchiveConfirmedFile:
@@ -2241,7 +2251,8 @@ class TestArchiveConfirmedFile:
 
         assert final is not None
         assert (
-            final == inbox_service.processed_dir / "2026-06" / "BankExport-Checking.csv"
+            final
+            == inbox_service.root / "processed" / "2026-06" / "BankExport-Checking.csv"
         )
         assert final.exists()
         assert not src.exists()
@@ -2352,3 +2363,19 @@ class TestArchiveConfirmedFile:
         recovered = inbox_service.recover_staging()
         assert recovered == []
         assert not list(inbox_service.inbox_dir.rglob("*"))
+
+
+@pytest.mark.parametrize(
+    ("folder", "option"),
+    [
+        ("joint-checking", "--account joint-checking"),
+        ("travel-card", "--new-account travel-card"),
+        (None, None),
+    ],
+)
+def test_the_sidecar_option_says_whether_the_folder_names_an_account(
+    db: Database, tmp_path: Path, folder: str | None, option: str | None
+) -> None:
+    name_account(db, "acct_a", "Joint Checking")
+    svc = InboxService(db=db, settings=_make_settings(tmp_path))
+    assert svc._account_option(folder) == option  # pyright: ignore[reportPrivateUsage]  # the rendered hint

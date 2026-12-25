@@ -18,7 +18,7 @@ import httpx
 
 from moneybin import error_codes
 from moneybin.config import get_settings, reload_settings, setting_override
-from moneybin.connectors.sync_client import SyncClient
+from moneybin.connectors.sync_client import SyncClient, validate_server_url_transport
 from moneybin.connectors.sync_errors import SyncAPIError
 from moneybin.connectors.sync_models import DeviceAuthorizationChallenge
 from moneybin.errors import UserError
@@ -58,7 +58,7 @@ class LoginStart:
     outcome: Literal["unchanged", "saved", "replaced"]
 
 
-def normalize_server_url(raw: str) -> str:
+def normalize_server_url(raw: str, *, allow_path_encoding: bool = False) -> str:
     """Return ``raw`` as a bare http(s) address, or refuse it.
 
     Scheme and host are lowercased and a default port dropped, so one server
@@ -93,7 +93,9 @@ def normalize_server_url(raw: str) -> str:
     netloc = f"[{host}]" if ":" in host else host
     if port is not None and port != _DEFAULT_PORTS[scheme]:
         netloc = f"{netloc}:{port}"
-    return f"{scheme}://{netloc}{parts.path}"
+    normalized = f"{scheme}://{netloc}{parts.path}"
+    validate_server_url_transport(normalized, allow_path_encoding=allow_path_encoding)
+    return normalized
 
 
 def is_unencrypted(url: str) -> bool:
@@ -126,10 +128,11 @@ def _same_server(effective: str, url: str) -> bool:
         return False
 
 
-def _new_client(server_url: str) -> SyncClient:
+def _new_client(server_url: str, *, profile_id: str | None = None) -> SyncClient:
     # Scope the broker identity to the active profile so each profile
     # authenticates as a distinct user.
-    profile_id = get_or_create_profile_id(get_settings().profile_dir)
+    if profile_id is None:
+        profile_id = get_or_create_profile_id(get_settings().profile_dir)
     return SyncClient(server_url=server_url, profile_id=profile_id)
 
 
@@ -139,7 +142,7 @@ def _clear_credentials(client: SyncClient) -> None:
     SyncAuthService(client=client).logout()
 
 
-def build_sync_client() -> SyncClient:
+def build_sync_client(*, profile_id: str | None = None) -> SyncClient:
     """Construct a SyncClient for the configured address."""
     server_url = get_settings().sync.server_url
     # Falsy, not None: a blank override line must not build a hostless client.
@@ -154,7 +157,12 @@ def build_sync_client() -> SyncClient:
         )
     # Normalized so the issuer recorded beside a token pair matches however
     # the override happens to spell the same server.
-    return _new_client(normalize_server_url(server_url))
+    server_url = normalize_server_url(server_url, allow_path_encoding=True)
+    return (
+        _new_client(server_url, profile_id=profile_id)
+        if profile_id is not None
+        else _new_client(server_url)
+    )
 
 
 def plan_server_address(raw: str, *, surface: Surface = "cli") -> AddressPlan:

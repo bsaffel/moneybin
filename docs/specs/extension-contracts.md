@@ -388,7 +388,7 @@ short alias only when it resolves to exactly one stable ID.
 The `user:` namespace is reserved and `register_extension_reports` refuses it.
 `report_tier` reads the namespace to identify the one tier whose class map is
 *derived* from stored SQL rather than declared by an author, so an extension
-holding a `user:` ID would present its own declared `classes={...}` as a derived
+holding a `user:` ID would present its own declared column classes as a derived
 masking floor.
 
 ### Report semantic metadata
@@ -419,23 +419,24 @@ Worked example — the shipped `cash_flow` runner (`src/moneybin/reports/definit
 
 ```python
 @report(
+    report_id="core:cash_flow",
     name="cash_flow",
     view=REPORTS_CASH_FLOW,
-    classes={  # declared output-column privacy contract (ADR-013)
-        "year_month": DataClass.TXN_DATE,
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
-        "account_name": DataClass.USER_NOTE,
-        "category": DataClass.CATEGORY,
-        "inflow": DataClass.TXN_AMOUNT,
-        "outflow": DataClass.TXN_AMOUNT,
-        "net": DataClass.TXN_AMOUNT,
-        "txn_count": DataClass.AGGREGATE,
-    },
     parameter_classes={
         "from_month": DataClass.TXN_DATE,
         "to_month": DataClass.TXN_DATE,
         "by": DataClass.TXN_TYPE,
     },
+    # Each column is declared once: name, description, privacy class (ADR-013).
+    columns=(
+        OutputColumn("account_id", "Owning account identifier.", DataClass.RECORD_ID),
+        OutputColumn("account_name", "Account display name.", DataClass.USER_NOTE),
+        ...,  # category, currency_code, year_month, txn_count, inflow, outflow
+        OutputColumn(
+            "net", "Inflow plus outflow.", DataClass.TXN_AMOUNT, money_kind="flow"
+        ),
+    ),
+    semantics=ReportSemantics(...),
 )
 def cash_flow(
     db: Database,
@@ -619,7 +620,7 @@ How the parts map (introspection rules, `src/moneybin/reports/_framework/introsp
   `params.append(Binding(value, DataClass.TXN_DATE))`. This is a different
   question from `parameter_classes`, which classifies what the **user passes**.
   `balance_drift` declares `account: str` (free text, classified as the account
-  name it is) and binds `AccountService.resolve_strict(account)` — a minted
+  name it is) and binds `AccountService.resolve_account(account)` — a minted
   opaque `account_id`, `RECORD_ID`. The report-inspection surface renders only
   LOW-classed bindings as literals, so it reads the class off the binding rather
   than the signature; recovering it by position cannot work either, because
@@ -635,7 +636,7 @@ From the `ReportSpec`, the framework generates:
 
 At call time the framework validates parameters, executes the runner's
 `ReportQuery`, classifies each output column from the report's **declared
-`classes` map** (`src/moneybin/reports/_framework/classify.py`; an undeclared
+`columns`** (`src/moneybin/reports/_framework/classify.py`; an undeclared
 column fails closed), masks CRITICAL columns through the shared `redact_records`
 path — the **same redaction bottleneck `sql_query` uses** — and builds the
 standard response envelope (`src/moneybin/reports/_framework/execute.py`).
@@ -649,7 +650,7 @@ values; low-tier mappings retain their recursively frozen JSON shape. Exact
 mapping keys and values remain local to executor dispatch. Both surfaces build
 identical envelopes via the shared `ReportResult`.
 
-Report column classification is **declared, not lineage-derived** ([ADR-013](../decisions/013-report-classification-declared.md)). SQLMesh deploys each report view as a `SELECT * FROM <internal physical table>` pointer, so lineage on the deployed view body classifies the pointer (not the logic) and would leak; and provenance ≠ sensitivity for derived columns (a z-score of an amount is `AGGREGATE`, not `TXN_AMOUNT`). Reports are a fixed, first-party surface known at design time, so each declares its `column → DataClass` map on `@report` — on the same footing as the `CLASSIFICATION` registry that declares `core`/`app` base truth. A scenario test (`tests/scenarios/test_reports_classification.py`) asserts the declared map covers the real built view's columns and that `account_id` stays CRITICAL. (`sql_query` keeps using lineage — its correct home: an arbitrary agent query reading `core`/`app` directly. Its `raw`/`prep` reads resolve differently again, through the hand-written `INTERNAL_CRITICAL` map with every other column passing through, because those schemas have no per-column registry to trace back to.)
+Report column classification is **declared, not lineage-derived** ([ADR-013](../decisions/013-report-classification-declared.md)). SQLMesh deploys each report view as a `SELECT * FROM <internal physical table>` pointer, so lineage on the deployed view body classifies the pointer (not the logic) and would leak; and provenance ≠ sensitivity for derived columns (a z-score of an amount is `AGGREGATE`, not `TXN_AMOUNT`). Reports are a fixed, first-party surface known at design time, so each declares every column's `DataClass` on its `OutputColumn` — on the same footing as the `CLASSIFICATION` registry that declares `core`/`app` base truth. A scenario test (`tests/scenarios/test_reports_classification.py`) asserts the declared map covers the real built view's columns and that `account_id` stays CRITICAL. (`sql_query` keeps using lineage — its correct home: an arbitrary agent query reading `core`/`app` directly. Its `raw`/`prep` reads resolve differently again, through the hand-written `INTERNAL_CRITICAL` map with every other column passing through, because those schemas have no per-column registry to trace back to.)
 
 The six in-tree view-backed reports — `core:cash_flow`, `core:spending_trend`,
 `core:recurring_subscriptions`, `core:merchant_activity`, `core:large_transactions`, and
@@ -840,7 +841,7 @@ Same tier names; different evidence by extension type. Each row in the tables be
 
 | Tier | Requirement |
 |---|---|
-| **Bronze** | View compiles; `@report` runner introspects cleanly (docstring summary + at least one `Examples:` entry; first param `db`, rest keyword-only); report-catalog entry registers with complete metric semantics; **declares a complete `classes` column→DataClass map** covering every column the view exposes (the privacy contract — [ADR-013](../decisions/013-report-classification-declared.md); an undeclared column fails closed, and the real-views classification test enforces completeness) |
+| **Bronze** | View compiles; `@report` runner introspects cleanly (docstring summary + at least one `Examples:` entry; first param `db`, rest keyword-only); report-catalog entry registers with complete metric semantics; **declares a complete `columns` tuple**, each `OutputColumn` naming its `DataClass`, covering every column the view exposes (the privacy contract — [ADR-013](../decisions/013-report-classification-declared.md); an undeclared column fails closed, and the real-views classification test enforces completeness) |
 | **Silver** | Fixture-based tests verifying view shape; example queries in the runner's `Examples:` section; runner docstring `Args:` describes every parameter's semantics and the summary states the question(s) the report answers (2-3 sample invocations) |
 | **Gold** | Signed-publisher tied; performance benchmark documented (e.g., "<2s against 100k transactions"); `docs/guides/reports/<name>.md` user guide covers when-to-use, parameter combinations, sample output, MCP/CLI usage examples |
 | **Platinum** | Regression fixtures spanning at least one schema version; explicit schema-drift handling; documentation extended with cross-references to related reports, anti-patterns, composition examples, forward-compatible with future UI / MCP App component slot |

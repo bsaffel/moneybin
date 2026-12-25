@@ -740,7 +740,7 @@ class TestImportMutating:
             "import",
             "files",
             str(fixture),
-            "--account-name",
+            "--new-account",
             "smoke-acct",
             "--no-refresh",
             env=env,
@@ -768,7 +768,7 @@ class TestImportMutating:
             "confirm",
             str(fixture),
             "--accept",
-            "--account-name",
+            "--new-account",
             "smoke-acct",
             "--no-save-format",
             "--output",
@@ -893,10 +893,10 @@ class TestAccountsEntityOps:
 
     _ACCOUNT = _OFX_ACCOUNT_ID
 
-    def test_accounts_set_display_name_persists(
+    def test_accounts_set_account_name_persists(
         self, _accounts_with_data_template: Path, tmp_path: Path
     ) -> None:
-        """`accounts set --display-name` writes; no traceback."""
+        """`accounts set --account-name` writes; no traceback."""
         env = make_workflow_env_fast(
             tmp_path, "acct-rename", _accounts_with_data_template
         )
@@ -905,7 +905,7 @@ class TestAccountsEntityOps:
             "accounts",
             "set",
             account_id,
-            "--display-name",
+            "--account-name",
             "My Test Account",
             env=env,
         )
@@ -1089,11 +1089,28 @@ class TestBalanceAssertions:
         assert json.loads(result.stdout)["data"]["assertions"] == []
 
     def test_balance_delete_nonexistent_is_noop(
+        self, _accounts_with_data_template: Path, tmp_path: Path
+    ) -> None:
+        """Deleting an assertion that was never made exits 0 (no-op per spec)."""
+        env = make_workflow_env_fast(
+            tmp_path, "bal-del-noop", _accounts_with_data_template
+        )
+        result = run_cli(
+            "accounts",
+            "balance",
+            "assertion-delete",
+            _resolve_account_id(env),
+            "2000-01-01",
+            env=env,
+        )
+        result.assert_success()
+
+    def test_balance_delete_for_an_unknown_account_is_refused(
         self, _mutating_profile_template: Path, tmp_path: Path
     ) -> None:
-        """Balance delete for a nonexistent row exits 0 (silent no-op per spec)."""
+        """A mistyped account is an error, not a delete that found nothing."""
         env = make_workflow_env_fast(
-            tmp_path, "bal-del-noop", _mutating_profile_template
+            tmp_path, "bal-del-unknown", _mutating_profile_template
         )
         result = run_cli(
             "accounts",
@@ -1103,7 +1120,8 @@ class TestBalanceAssertions:
             "2000-01-01",
             env=env,
         )
-        result.assert_success()
+        assert result.exit_code == 1, result.output
+        assert "No account matches" in result.stderr
 
     def test_balance_list_empty_is_success(
         self, _mutating_profile_template: Path, tmp_path: Path
@@ -1699,7 +1717,7 @@ class TestCategoriesMappingsMutating:
             "confirm",
             str(FIXTURES_DIR / "tabular" / "chase_credit.csv"),
             "--accept",
-            "--account-name",
+            "--new-account",
             "cmap-acct",
             "--no-save-format",
             "--output",
@@ -2123,7 +2141,7 @@ class TestPrivacyConsent:
 
 
 class TestUserReports:
-    """`moneybin reports create/list/run/reclassify/set/delete` over a real DB.
+    """`moneybin reports create/list/run/set/delete` over a real DB.
 
     The saved query reads ``app.user_reports`` itself. That is a real permitted
     read (``app`` is inside the save allowlist), needs no SQLMesh build, and
@@ -2162,9 +2180,7 @@ class TestUserReports:
         assert [entry["report_id"] for entry in entries] == [report_id]
         assert entries[0]["tier"] == "user"
 
-        # The report returns its own row: derived classes let `name` through
-        # (USER_NOTE is MEDIUM and passthrough), so this also proves the class map
-        # is not over-masking.
+        # The report returns its own row, with nothing in it hidden.
         ran = run_cli("reports", "run", report_id, "--output", "json", env=env)
         ran.assert_success()
         rows = json.loads(ran.stdout)["data"]
@@ -2214,8 +2230,7 @@ class TestUserReports:
         assert by_column["name"]["upstream"] == "app.user_reports.name"
         assert by_column["name"]["origin"] == "upstream"
         assert evidence["lineage"] == ["app.user_reports"]
-        assert evidence["class_fingerprint"]
-        assert evidence["drift_detected"] is False
+        assert evidence["degraded_reason"] is None
         # `app.*` has an independently authored CLASSIFICATION ground truth, so a
         # named projection over it clears both materialization rules. The blocked
         # cases (a `reports.*` read, a star projection) are unit-tested; this is
@@ -2233,64 +2248,6 @@ class TestUserReports:
         assert pending["sql"] is None
         assert pending["sql_suppressed_by"] == ["wanted"]
         assert "$wanted" in pending["sql_template"]
-
-        downgraded = run_cli(
-            "reports",
-            "reclassify",
-            report_id,
-            "--column",
-            "name",
-            "--to",
-            "aggregate",
-            "--reason",
-            "A report name I wrote reveals nothing about my finances.",
-            "--yes",
-            "--output",
-            "json",
-            env=env,
-        )
-        downgraded.assert_success()
-        assert json.loads(downgraded.stdout)["data"]["from"] == "user_note"
-
-        # The audit row has to say a flag supplied that confirmation, not a human.
-        # `actor` is "cli" either way, so this field is the only thing standing
-        # between an assistant self-accepting a permanent masking downgrade and a
-        # human approving one — and it has to survive the JSON round-trip through
-        # `context_json` and the privacy payload to be worth anything.
-        trail = run_cli(
-            "system",
-            "audit",
-            "list",
-            "--target-id",
-            report_id,
-            "--action",
-            "user_report.set",
-            "--output",
-            "json",
-            env=env,
-        )
-        trail.assert_success()
-        events = json.loads(trail.stdout)["data"]
-        assert [event["context_json"] for event in events] == [
-            {"confirmed_via": "flag"}
-        ]
-
-        # An equal-tier weakening is refused whatever the reason: report_id is
-        # RECORD_ID, so there is no lower tier to move it to.
-        refused = run_cli(
-            "reports",
-            "reclassify",
-            report_id,
-            "--column",
-            "report_id",
-            "--to",
-            "aggregate",
-            "--reason",
-            "Trying to weaken a class that is already LOW.",
-            "--yes",
-            env=env,
-        )
-        assert refused.exit_code == 1, refused.output
 
         run_cli("reports", "set", report_id, "--archive", env=env).assert_success()
         active = run_cli(

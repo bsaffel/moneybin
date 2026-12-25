@@ -6,7 +6,7 @@ extractor may not import from ``services/`` — see
 a layer both ``extractors/`` and ``services/`` can import. This module keeps
 only the resolver-verdict types (``AccountCandidate``, ``AccountProposal``,
 ``ResolvedAccount``, the pending-link types) and the free-text matching
-helpers (``is_a_name``, ``matchable_account_name``), which depend on ``services.ledger_overlap`` (a
+helper (``is_a_name``), which depend on ``services.ledger_overlap`` (a
 DB-touching module) or exist only to serve ``AccountResolver``'s own
 service-layer contract.
 """
@@ -24,12 +24,12 @@ from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL
 from moneybin.services.ledger_overlap import LedgerOverlap
 
 
-def is_a_name(display_name: str | None) -> TypeGuard[str]:
+def is_a_name(account_name: str | None) -> TypeGuard[str]:
     """Whether a dim label identifies an account, or only says nothing names it.
 
     ``UNNAMED_ACCOUNT_LABEL`` is one fixed string, so every account that reaches
     the dim's terminal arm carries a byte-identical label while agreeing with
-    the others on nothing at all. Any code that treats ``display_name`` as an
+    the others on nothing at all. Any code that treats ``account_name`` as an
     identifying string has to ask this first, because on that label a string
     comparison reports a perfect match between two unrelated accounts:
 
@@ -46,40 +46,14 @@ def is_a_name(display_name: str | None) -> TypeGuard[str]:
     This is deliberately not a check for "looks unhelpful". A real name that
     happens to be vague is still the user's name for the account.
     """
-    return bool(display_name) and display_name != UNNAMED_ACCOUNT_LABEL
-
-
-def matchable_account_name(display_name: str | None) -> str:
-    """The name a reference may match an account by, or ``""`` when it has none.
-
-    Four candidate builders project accounts into the shared
-    ``resolve_entity_reference`` contract, which matches a reference against a
-    candidate's name. An account MoneyBin could not name has no name to offer,
-    and both spellings of that state -- the sentinel and empty -- compare equal
-    to themselves across unrelated accounts, so neither may sit in the slot.
-
-    **Never substitute the ``account_id``.** It is the obvious filler and it is
-    wrong twice over. ``EntityCandidate`` matches ids off ``entity_id``, so the
-    name slot buys no id resolution; and in a profile not refreshed since
-    staging began requiring a link, an unlinked account still carries its
-    source-native key as its ``account_id`` -- on OFX a real ``<ACCTID>``. ``AccountNotFoundError`` renders every candidate name into a
-    message that ``handle_cli_errors`` logs, whose safety rests on that message
-    being a fixed MoneyBin string, so an id here becomes an account number in
-    ``cli_YYYY-MM-DD.log``. Dropping the id from the dim's terminal name is the
-    whole point of the change this helper serves; putting it back one layer
-    down would undo it.
-
-    The candidate itself stays: ``entity_id`` still carries the id, so such an
-    account remains addressable exactly as before.
-    """
-    return display_name if is_a_name(display_name) else ""
+    return bool(account_name) and account_name != UNNAMED_ACCOUNT_LABEL
 
 
 class AccountCandidateDict(TypedDict):
     """Serialized shape of one ``AccountCandidate`` carried across the envelope."""
 
     account_id: str
-    display_name: str
+    account_name: str
     signal: str
     overlap_matched: NotRequired[int]
     overlap_comparable: NotRequired[int]
@@ -98,6 +72,7 @@ class AccountProposalDict(TypedDict):
     adopted_via: str | None
     requires_confirm: bool
     candidates: list[AccountCandidateDict]
+    suggested_name: str
 
 
 @dataclass(frozen=True)
@@ -117,7 +92,7 @@ class AccountCandidate:
     """
 
     account_id: str
-    display_name: str
+    account_name: str
     confidence: float
     # "legacy_pdf_identity" | "institution_last4" | "last_four" | "name" |
     # "institution_reissue" | "institution" | "fallback". The first five fired
@@ -176,22 +151,24 @@ class AccountProposal:
         """True when the proposal must be shown to the user before import proceeds."""
         return bool(self.candidates) or self.identity_unknown
 
-    def to_dict(self, *, proposal_ref: str) -> AccountProposalDict:
+    def to_dict(self, *, proposal_ref: str, suggested_name: str) -> AccountProposalDict:
         """Serialise to a typed dict for surface display.
 
-        Includes opaque ids, display_name, signal, and optional
+        Includes opaque ids, account_name, signal, and optional
         aggregate/date-window ledger-overlap evidence.
         Never exposes ref_value or other PII-bearing fields.
 
         ``proposal_ref`` is supplied by the caller rather than held on the
         proposal: it names this account's position in the file being imported,
         which is a fact about that import, not about the resolver's verdict.
+        ``suggested_name`` comes from the caller for the same reason: it is the
+        name the account gets if it is created and nobody types another.
         """
         candidates: list[AccountCandidateDict] = []
         for candidate in self.candidates:
             serialized: AccountCandidateDict = {
                 "account_id": candidate.account_id,
-                "display_name": candidate.display_name,
+                "account_name": candidate.account_name,
                 "signal": candidate.signal,
             }
             if candidate.overlap is not None:
@@ -219,6 +196,7 @@ class AccountProposal:
             "adopted_via": self.adopted_via,
             "requires_confirm": self.requires_confirm,
             "candidates": candidates,
+            "suggested_name": suggested_name,
         }
 
 
@@ -232,7 +210,7 @@ class ResolvedAccount:
     is_new: bool
     """True when a fresh canonical account was minted this call."""
 
-    display_name: str | None = None
+    account_name: str | None = None
     """The name a minted account was given; ``None`` for an existing one."""
 
     pending_decision_ids: tuple[str, ...] = ()
@@ -257,7 +235,7 @@ class PendingLinkCandidate:
 
     decision_id: str
     candidate_account_id: str
-    candidate_display_name: str
+    candidate_account_name: str
     # "institution_last4" | "last_four" | "name" | "institution_reissue" |
     # "manual" (a caller named the pair; no signal fired) — only these five.
     # Narrower than _Candidate.signal: this reads persisted decision rows, and
@@ -278,6 +256,6 @@ class PendingLinkGroup:
     """
 
     provisional_account_id: str
-    provisional_display_name: str
+    provisional_account_name: str
     candidates: tuple[PendingLinkCandidate, ...]
     transactions: int = 0

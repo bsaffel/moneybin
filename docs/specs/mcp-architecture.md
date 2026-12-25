@@ -309,7 +309,7 @@ Every tool returns a consistent envelope:
 Three sections:
 
 - **`summary`** — Metadata the AI needs to frame its response: counts, whether results are truncated, the time period covered, the sensitivity tier of the data returned, the currency amounts are denominated in. Always present, even on empty results.
-  - **`total_count` means every row matching the request**, not the number returned — `returned_count` already carries the page size. A caller sizing a backlog reads `total_count`, so a surface that reports its own page length there is wrong, not merely terse. This holds for the CLI's `--output json` as much as for MCP: both build the envelope through `moneybin.protocol.envelope`, and the same query must produce the same number on either surface. Where a bounded execution cannot know the true total (`reports`, `sql_query` — see Pagination), it is a lower bound paired with `has_more`.
+  - **`total_count` means every row matching the request**, not the number returned — `returned_count` already carries the page size. A caller sizing a backlog reads `total_count`, so a surface that reports its own page length there is wrong, not merely terse. This holds for the CLI's `--output json` as much as for MCP: both build the envelope through `moneybin.protocol.envelope`, and the same query must produce the same number on either surface. `reports` counts the rows its cap left out. `sql_query` cannot know the true total (see Pagination), so there it is a lower bound paired with `has_more`.
   - **`returned_count` counts the payload's declared row set.** A typed payload names the field that IS the collection it returned — `@row_set("rows")` — or declares `@row_set(NO_ROW_SET)` when no single field is that collection (a snapshot, a multi-bucket sync run, a write result), in which case the count is 1. The CLI's `--json-fields` projection reads the same declaration, so the field the count describes is the field the flag narrows. A payload that carries a collection and declares nothing raises rather than falling back to a guess: see `moneybin.protocol.row_set`.
 - **`data`** — The payload. Structured objects, never pre-formatted strings. Shape is tool-specific but consistent within a namespace (all `spending.*` tools return amounts in the same format with the same field names).
 - **`actions`** — Contextual next steps. Not prescriptive — the AI decides whether to surface them. Helps the AI discover composable follow-up tools without scanning the full tool catalog. Empty list when no follow-ups are relevant.
@@ -360,8 +360,10 @@ Tools return a configurable number of results (default varies by tool, respects 
 - **Bounded execution exceptions.** `reports` and `sql_query` execute
   caller-shaped queries without a declared immutable unique ordering key. They
   do not expose a cursor. `has_more` means the bounded result was truncated and
-  `total_count` is a lower bound; callers refine the query or rerun with a
-  higher limit. Bounded summary, detail, catalog, and status views likewise do
+  `total_count` is exact for `reports`, which counts the query it capped, and a
+  lower bound for `sql_query`; a report whose conversion merges rows after the
+  fetch can also only bound it. Callers refine the query or rerun with a higher
+  limit. Bounded summary, detail, catalog, and status views likewise do
   not become resumable collections. Ranked entity resolution is also bounded:
   mutable relevance/confidence ordering returns its exact total and truncation
   state without a cursor, and callers refine the query or increase the limit.

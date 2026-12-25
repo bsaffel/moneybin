@@ -102,7 +102,7 @@ compares `duckdb_columns()` against `CLASSIFICATION` in both directions.
 | (app, match_decisions) | account_id | RECORD_ID | opaque minted surrogate. |
 | (app, match_decisions) | account_id_b | RECORD_ID | second account in a transfer pair; same class as account_id. |
 | (app, match_decisions) | match_id | RECORD_ID | internal UUID PK for the decision row. |
-| (app, match_decisions) | source_transaction_id_a | RECORD_ID | transaction-level external ID (FITID, Plaid transaction_id, content hash); transaction-bound, not account-bound — rule 1 third bullet. |
+| (app, match_decisions) | source_transaction_id_a | ACCOUNT_IDENTIFIER | usually a transaction-level external ID (FITID, Plaid transaction_id, content hash), but a CSV row with its own id is stored as `<source account key>:<transaction id>`, and that key can be the account number. The partial mask keeps the end of the transaction id. The same applies to `source_transaction_id` in `prep.int_transactions__*` and to `from_`/`to_source_transaction_id` in `core.bridge_currency_conversions` and `reports.realized_fx`. |
 | (app, match_decisions) | source_transaction_id_b | RECORD_ID | same as `_a`. |
 | (app, proposed_rules) | category_id | RECORD_ID | FK to `core.dim_categories.category_id` (V014 dual-write). |
 | (app, proposed_rules) | proposed_rule_id | RECORD_ID | 12-char truncated UUID4 per identifiers.md. |
@@ -145,9 +145,9 @@ compares `duckdb_columns()` against `CLASSIFICATION` in both directions.
 | (schema, table) | column | class | justification |
 |---|---|---|---|
 | (app, account_link_decisions) | match_signals | COMPOSITE_IDENTIFIER | JSON weak-signal payload that may embed account digits (`institution_last4`). ACCOUNT_IDENTIFIER's partial mask would publish the tail of the *serialized JSON text* — whichever key sorts last — not the tail of a real value; COMPOSITE_IDENTIFIER masks WHOLE instead (issue #451). |
+| (app, account_names) | account_name | USER_NOTE | user-supplied free-text label; treat as user input rather than institution-supplied metadata. Same on `core.dim_accounts`. |
 | (app, account_settings) | archived, include_in_net_worth | TXN_TYPE | account-level state flags; no `BOOLEAN_FLAG` class exists, TXN_TYPE is the closest LOW-tier categorical bucket. Same applies to the mirror columns on `core.dim_accounts`. |
 | (app, account_settings) | archived_at | TXN_DATE | the date the account stopped being part of the position — a user-authored decision date about the account's lifecycle, not "when was this recorded" pipeline observability. Same rationale as `trade_date`/`balance_date` (see `dim_holdings.price_date`'s entry below, which draws the opposite distinction for a *market* date). Same on `core.dim_accounts`. |
-| (app, account_settings) | display_name | USER_NOTE | user-supplied free-text label; treat as user input rather than institution-supplied metadata. Same on `core.dim_accounts`. |
 | (app, account_settings) | holder_category | TXN_TYPE | `'personal' / 'business' / 'joint'` — low-cardinality categorical classifier. Same on `core.dim_accounts`. |
 | (app, account_settings) | last_four | INSTITUTION_ACCOUNT_NUMBER | last four digits of the account number; protecting the visible portion of the account number under the account-number class is the conservative read. Same on `core.dim_accounts`. |
 | (app, account_settings) | official_name | INSTITUTION | mirrors Plaid `official_name` (e.g. "Adv Plus Banking") — institution-side branding for the account, not a number; not actionable as an account-lookup key. |
@@ -282,8 +282,9 @@ The runtime mechanism that turns the registry into enforcement:
   signature accepts a `consent: ConsentSet | None` argument; in PR 2
   `consent` is always `None`, in PR 3 it carries the active grants.
 - **Privacy log** (`src/moneybin/privacy/log.py`):
-  `<profile>/privacy.log.jsonl` records one event per MCP tool call and
-  per CLI `--output json` invocation. Daily file rotation, `0o600` perms
+  `<profile>/privacy.log.jsonl` records one event per MCP tool call, per
+  CLI read in either output format, and per other CLI `--output json`
+  invocation. Daily file rotation, `0o600` perms
   on the file itself, fail-soft on disk errors (logged at WARN, never
   raised). Event schema: `{ts, actor, action, sensitivity,
   classes_returned, row_count}`.
@@ -301,14 +302,14 @@ The runtime mechanism that turns the registry into enforcement:
   `PayloadType` is a typed dataclass / Pydantic model / TypedDict whose
   fields carry `Annotated[..., DataClass.X]` markers. Bare-dict tools
   fail registration (privacy contract is import-time enforced).
-- **CLI `render_or_json` parity**: the same redactor + log writer run on
-  the CLI `--output json` path. The event log records the originating
+- **CLI `render_or_json` parity**: the same log writer runs in the CLI,
+  for text as well as `--output json`, because an AI host reads either.
+  Local CLI output is not redacted. The event log records the originating
   command as `cli.<command>`, derived from the click command path; the
   `cli_actor="<command>"` parameter overrides that where a shipped actor
   string predates the derivation. `handle_cli_errors` writes the same row
-  for a JSON-mode failure, under the same name.
-  Text output bypasses both (caller's render function owns formatting
-  and is expected to display only safe fields like `last_4`).
+  for a JSON-mode failure, under the same name; a text-mode failure
+  returns no data and writes none.
 - **Cross-layer drift test**
   (`tests/moneybin/test_privacy/test_annotated_registry_sync.py`):
   parametrized over every dataclass under
@@ -354,16 +355,112 @@ verified-local detection and CRITICAL-unmask path remain deferred.
 - `Annotated[..., DataClass.X]` propagation on service return types (PR 2).
 - Redaction engine (`redact_typed`, `redact_records`) (PR 2 / PR 4).
 - `privacy.log` JSONL writer (PR 2).
-- sqlglot lineage on `sql_query` (PR 4 — shipped; see "SQL surface lineage" section below).
+- The ad-hoc SQL surface (shipped; see "SQL surface" below).
 - Presidio integration for unstructured-text scrubbing (deferred).
 - MCP elicitation fallback when consent is missing (deferred).
 - Per-tool consent granularity (schema supports, UX deferred).
 - `ConsentSet` enrichment on the redaction path (deferred — enforcement gate).
 - Per-class HIGH/MEDIUM transforms beyond always-on CRITICAL masking (deferred).
 
-## SQL surface lineage (PR 4)
+## SQL surface
 
-The `sql_query` MCP tool accepts arbitrary read-only SQL, so its output columns have no static type annotations — the shape is determined by the caller's query. PR 4 closes the raw-SQL masking bypass by resolving each output column to a `DataClass` via sqlglot lineage, then applying the same `_TRANSFORMS` table that `redact_typed` uses.
+`sql_query` and `moneybin sql query` run read-only SQL the caller writes. They
+hide CRITICAL values **before the query runs**, not in its answer: the query
+runs against in-memory DuckDB views (`src/moneybin/privacy/masked_views.py`) in
+which every declared column is already masked. No spelling of a query can return,
+filter on or test a value it never sees, so nothing has to work out which output
+column came from which input.
+
+```mermaid
+flowchart LR
+  Q[Query] --> P[Parse, check the statement and schemas]
+  P --> V[Build a masked view for each table it names]
+  V --> R[Run with the in-memory catalog current]
+  R --> D[Drop the views, restore the catalog]
+```
+
+| Column | Reads as |
+|---|---|
+| Account number or identifier | Stand-in with its last four: `****5678~a3b54a21` |
+| Routing number, composite, unresolved, or undeclared in `core`/`app`/`reports` | Stand-in without digits: `*****~a3b54a21` |
+| `last_four`, `mask` | Its digits, `5678` |
+| PDF layout text before PDF consent | Stand-in without digits |
+| Everything else | As stored |
+
+The suffix is the start of a SHA-256 of a random per-process salt and the value.
+It keeps two accounts that share a last four apart, so `GROUP BY`, `DISTINCT` and
+joins between hidden columns answer correctly. The salt is never returned, so a
+caller cannot compute the suffix of a guess. A value of four characters or fewer
+shows no tail.
+
+**Rules the views depend on**
+
+- A name that includes the database (`moneybin.raw.ofx_accounts`) would bind to
+  the real table, so it is refused with `sql_schema_not_allowed`. So are the
+  functions that read a table named in a string.
+- Views are built only for the tables a query names: 2 to 6 ms on the demo
+  profile, against about 300 ms for all of them. A table with no view fails to
+  bind; it never falls back to the real one.
+- A deployed column with no declared class is masked whole and logged as a
+  `WARNING`.
+
+**What a query cannot do any more**
+
+- A filter on a full number matches nothing. `accounts(view="resolve",
+  query="<number>")` and `moneybin accounts resolve <number>` find the account
+  instead, without returning the number.
+- A hidden column joined to one that is stored in the clear matches nothing, such
+  as `core.bridge_currency_conversions.from_source_transaction_id` against
+  `raw.plaid_transactions.transaction_id`. The response's `actions` say that the
+  query read stand-ins.
+- A cast or JSON lookup on a hidden column fails; the error names the column.
+
+**Accepted limit: account search confirms a number it is given**
+
+Finding an account by its number says whether that number is on file, so a caller
+that already sees the last four could work through the missing digits one search
+at a time. Nothing limits the rate. This is accepted, because searching for a
+number the caller already holds is what the feature is for, and each search
+tests one number and never returns one. The guarantee is that MoneyBin does not
+send a stored number, not that a guess cannot be checked.
+
+### Tier and classes
+
+A result's tier and `classes_returned` describe every column the query **read**,
+filters and join conditions included, because a filter can answer a question about
+a value it never prints. The remote consent gate uses the same set
+([`remote-consent-gate.md`](remote-consent-gate.md)). A query that reads no column,
+such as `SELECT COUNT(*)`, is `AGGREGATE` (LOW).
+
+### What the masking protects against
+
+A CRITICAL value never reaches the caller through `sql_query`, by accident or by a
+query built to infer it one condition at a time (MB-392 closed the reconstruction
+limit MB-177 had documented). What remains visible is deliberate: the last four,
+the length of a stand-in, and whether two hidden values are equal. A number typed
+into a note, a description or a connected sheet is not a declared column and is
+returned as stored.
+
+- HIGH/MEDIUM/LOW columns (amounts, descriptions, dates, categories) pass through
+  in the clear, as the typed tools return them.
+- Two consent gates cover `sql_query`: PDF content (`pdf-disclosure-consent.md`),
+  and Medium or High data for an AI app connected over a network
+  (`remote-consent-gate.md`).
+- There are no degraded responses: a gated query is answered or refused.
+
+`core.*` and `app.*` classes come from `CLASSIFICATION`, `reports.*` from each
+report's declared `@report` map, and `raw.*`/`prep.*` from `INTERNAL_CRITICAL` over
+an `INTERNAL` (as stored) fallback.
+
+## Report column lineage
+
+`src/moneybin/privacy/sql_lineage.py` resolves each output column of a query to a
+`DataClass`. It backs the CI check of built-in reports' declared classes. Nothing
+masks an answer by it: `sql_query`, `moneybin sql query` and saved reports hide
+account numbers with the views above, and ask it only for the schema snapshot, the
+columns read, and what kind of data a column holds, to format money and to label
+`reports explain`. In this section, "masks" and "returns" describe the class it
+assigns.
 
 ### Approach
 
@@ -425,7 +522,7 @@ Ninety such arms recover a routing number in one query, at LOW.
 
 This is written down rather than closed, and the reason is that it is **not specific to this rule**. The counting-aggregate collapse has it identically: `COUNT(j.account_id)` over the same joins yields the same ninety bits, with no `IS NULL` anywhere, and has done since long before MB-102. `COUNT(col)` counts non-NULLs, which is the same one bit per row in a different spelling. Closing it for the newer spelling alone would leave two behaviours for one question — the failure mode `design-principles.md` names as the largest source of rot.
 
-What MB-102 changed is which spellings reach it, not whether it is reachable. Both spellings are deliberate reconstruction, which "What the masking protects against" below places out of scope (MB-179, closed 2026-09-18).
+What MB-102 changed is which spellings reach it, not whether it is reachable (MB-179, closed 2026-09-18). `sql_query` and saved reports are no longer exposed to it: their queries never see the value. What is left is a built-in report's source, which is reviewed.
 
 #### The cap is a claim about base columns
 
@@ -475,6 +572,10 @@ The binding scope is the nearest one whose `FROM` reads the name. It is found by
 
 The cost is that a column read through a pivot or a column-list alias always takes the conservative fallback, even where the rename or pivot happens to leave its value unchanged. Columns read from an ordinary table next to a pivot still resolve.
 
+One non-catalog source resolves on its own evidence. A `VALUES` column that holds a literal in every row holds only what the query's author typed, so it is `AGGREGATE` (LOW) even beside a catalog table: `v.n` in `FROM core.dim_accounts a, (VALUES (7)) AS v(n)`. The test is per position and allows only literals, signed or cast. A single row holding a column, subquery, function or placeholder there, or a repeated column name, keeps the conservative fallback.
+
+An output name that lineage sees more than once takes the combined class of every occurrence. `*` over a `NATURAL`, `SEMI` or `ANTI` join expands to both sides' column where DuckDB returns only one, so neither side may answer for the name alone.
+
 ### Conservative fallback
 
 When `resolve_output_classes` cannot resolve a projection (unresolvable alias, correlated subquery residual, opaque construct, or column absent from the snapshot), it takes the higher of two floors:
@@ -486,7 +587,8 @@ Floor 2 applies only when it *raises* the tier — floor 1 names a class the que
 
 If the query reads no classified table at all — a projection over a `VALUES` list, whose values are the caller's own literals rather than database data — the fallback is `AGGREGATE` (LOW). This means the resolver over-redacts rather than leaks.
 
-A second fail-closed path sits below lineage entirely, in `sql_query`: result columns are matched to classes **by name**, and a DuckDB result column absent from the lineage output means lineage never resolved it, so it takes `UNRESOLVED` too. It must not fall back to the max class *present* — the classes that happened to resolve cannot bound the classes that did not, and `COLUMNS`/`PIVOT`/`UNPIVOT`/`SUMMARIZE` each emit many runtime columns from a single projection.
+A saved report's column that DuckDB returns and lineage did not name is labelled
+`UNRESOLVED`, which there means "could not be traced", not "hidden".
 
 A `WARNING` log line records every fallback so operators can identify queries the resolver doesn't fully handle.
 
@@ -496,44 +598,25 @@ The snapshot cache key is the migration version integer from `SELECT MAX(version
 
 ### `redact_records` — shared masking bottleneck
 
-`src/moneybin/privacy/redaction.py` exports `redact_records(records, output_classes, consent=None)` as the dynamic-SQL counterpart to `redact_typed`. Both share `_TRANSFORMS`:
+`src/moneybin/privacy/redaction.py` exports `redact_records(records, output_classes, consent=None)` as the counterpart to `redact_typed` for report rows. Both share `_TRANSFORMS`:
 
 - `redact_typed` walks `Annotated[T, DataClass.X]` field metadata on typed payloads.
 - `redact_records` accepts an explicit `{column_name: DataClass}` map from the lineage resolver and applies `_TRANSFORMS` to each row's values by column name.
 
-Because both functions share the same `_TRANSFORMS` table, a change to how CRITICAL columns are masked (e.g., adding a HIGH/MEDIUM transform) automatically applies to both the typed surface and `sql_query`.
-
-### What the masking protects against
-
-Decided 2026-09-18 (MB-177). `sql_query` masking stops **accidental disclosure**: a query an agent writes to answer a question never returns a CRITICAL value unmasked. A projection that returns one is a bug and is fixed (MB-178).
-
-It does **not** hold against **deliberate reconstruction**, where a query is built to infer a CRITICAL value one bit at a time. Classification reads projections only, so a `WHERE`, `HAVING`, `JOIN … ON`, or `ORDER BY` condition over a CRITICAL column, or an outer join feeding a counting aggregate (see "The cap is not absolute" above), answers yes/no questions about the value at tier LOW. Recovering a 9-digit routing number takes about 90 such conditions written for that purpose. No agent reaches that by accident, and the person running the query already owns the database. Closing it would mean masking ordinary filters such as `WHERE last_four = '5678'`, or hiding CRITICAL values from the query engine entirely. DuckDB has no built-in column masking to build that on.
-
-Report a reconstruction path as a documented limit, not as a masking bug. Reopen the question if `sql_query` ever serves a caller other than the database owner's own agent.
-
-### Scope note (honest)
-
-**This PR is redaction-only.** Specifically:
-
-- CRITICAL-tier columns (`ACCOUNT_IDENTIFIER`, `INSTITUTION_ACCOUNT_NUMBER`, `ROUTING_NUMBER`, `UNRESOLVED`, `COMPOSITE_IDENTIFIER`) are **always masked** in `sql_query` results (`PDF_STATEMENT_TEXT` is masked until PDF consent), exactly as the typed tools mask them (account number → `****<last4>`, routing/unresolved/composite → `*****`).
-- HIGH/MEDIUM/LOW columns (amounts, descriptions, dates, categories) **pass through in the clear**, matching the current behavior of `transactions(account=..., start=..., end=..., merchant=..., category=..., min_amount=..., max_amount=..., text=..., limit=..., cursor=...)` and other typed tools.
-- Two consent gates cover `sql_query`: PDF content (`pdf-disclosure-consent.md`), and Medium or High data for an AI app connected over a network (`remote-consent-gate.md`). The second judges every column the query reads, filters included, not only its output.
-- There are **no degraded responses**: a gated query is answered or refused.
-
-Coverage boundary: lineage resolution covers all five schemas `sql_query` admits. `core.*` and `app.*` resolve through `CLASSIFICATION`, `reports.*` through each report's declared `@report` map, and `raw.*`/`prep.*` through `INTERNAL_CRITICAL` over an `INTERNAL` (passthrough) fallback (M2O.2) — the schema snapshot reads the same five, because a schema admitted at the gate but missing from the snapshot resolves no columns and floors at `AGGREGATE` (LOW, passthrough) rather than failing closed. A query reading no classified table at all — a projection over a `VALUES` list — still falls back to `AGGREGATE`.
+Because both functions share the same `_TRANSFORMS` table, a change to how CRITICAL columns are masked (e.g., adding a HIGH/MEDIUM transform) automatically applies to both the typed surface and reports.
 
 ### `reports.*` classification via the report framework
 
 `reports.*` views were previously out of scope here — neither registered in `CLASSIFICATION` nor reachable through `sql_query`. The report auto-generation framework now classifies the **report surface** without changing either: `src/moneybin/reports/_framework/classify.py` derives each view's `{column: DataClass}` map by running the *same* `resolve_output_classes` lineage on the view's defining SQL body (which reads `core.*`/`app.*`), caches it per `(view, schema version)`, then masks via the shared `redact_records` path. This is the "Option C" design — classify at the report-framework boundary by derivation, not by registering `reports.*` columns into `CLASSIFICATION`.
 
-One boundary holds unchanged: the hand-authored `CLASSIFICATION` registry still declares `core.*`/`app.*` base truth and gains no `reports.*` rows. `sql_query`'s allowed schemas have since moved twice — PR #330 admitted `reports.*`, and M2O.2 admitted `raw.*`/`prep.*` — and `_class_of_key` reads the declared `@report` map for `reports.*` columns when it does.
+One boundary holds unchanged: the hand-authored `CLASSIFICATION` registry still declares `core.*`/`app.*` base truth and gains no `reports.*` rows. `sql_query`'s allowed schemas have since moved twice — PR #330 admitted `reports.*`, and M2O.2 admitted `raw.*`/`prep.*` — and `column_class` reads the declared `@report` map for `reports.*` columns when it does.
 
 ### `sql_query` per-call classification mode
 
 The `@mcp_tool` decorator gained a `dynamic_classification=True` mode (replacing the retired `unclassified=True` flag) for tools whose output column classification varies per call. In this mode:
 
 - The decorator does **not** stamp a static sensitivity value on the envelope — it trusts the tool's per-call `summary.sensitivity`.
-- The decorator does **not** run `redact_typed` (the tool already applied `redact_records`).
+- The decorator does **not** run `redact_typed` (`sql_query` and saved reports run on masked views; built-in reports already applied `redact_records`).
 - The privacy log event reads `env.classes_returned` and `env.summary.sensitivity` from the per-call envelope instead of the static closure values.
 
 Both `sql_query` and `sql_schema` use `dynamic_classification=True`. `sql_schema` returns only schema metadata (no financial data) and sets `sensitivity="low"` / `classes_returned=["aggregate"]`.

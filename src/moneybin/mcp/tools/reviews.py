@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
@@ -18,6 +18,7 @@ from moneybin import error_codes
 from moneybin.adapters.matching_adapters import (
     match_history_row,
     match_pending_row,
+    matches_display_currency,
 )
 from moneybin.adapters.rematch_report import (
     rematch_actions,
@@ -59,6 +60,9 @@ from moneybin.privacy.payloads.reviews import (
     AccountLinkHistoryDetails,
     AccountLinkPendingDetails,
     AccountLinkReviewRow,
+    AccountNameHistoryDetails,
+    AccountNamePendingDetails,
+    AccountNameReviewRow,
     AutoRuleHistoryDetails,
     AutoRulePendingDetails,
     AutoRuleReviewRow,
@@ -79,10 +83,12 @@ from moneybin.privacy.payloads.reviews import (
     ReviewDecisionOutcome,
     ReviewQueueKind,
     ReviewsAccountLinksView,
+    ReviewsAccountNamesView,
     ReviewsAutoRulesView,
     ReviewsCategorizationView,
     ReviewsCoarsePayload,
     ReviewsDecidePayload,
+    ReviewsInvestmentMatchesView,
     ReviewsMatchesView,
     ReviewsMerchantLinksView,
     ReviewsRuleConflictsView,
@@ -104,7 +110,7 @@ from moneybin.privacy.payloads.reviews import (
 )
 from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.privacy.taxonomy import Tier
-from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
+from moneybin.protocol.envelope import UNSET, ResponseEnvelope, Unset, build_envelope
 from moneybin.protocol.pagination import (
     InvalidKeysetCursorError,
     KeysetPosition,
@@ -128,6 +134,7 @@ from moneybin.protocol.write_contracts import (
 )
 from moneybin.repositories.category_source_map_repo import CategorySourceMapRepo
 from moneybin.services.account_links_service import AccountLinksService
+from moneybin.services.account_name_reviews_service import AccountNameReviewsService
 from moneybin.services.account_resolution_types import UNNAMED_ACCOUNT_LABEL
 from moneybin.services.auto_rule_service import AutoRuleService
 from moneybin.services.categorization import (
@@ -147,22 +154,11 @@ from moneybin.services.review_decisions_service import (
     ReviewDecisionsService,
     ordinary_confirmation_state,
 )
+from moneybin.services.review_queues import REVIEW_QUEUES, ReviewQueue
 from moneybin.services.security_links_service import SecurityLinksService
 from moneybin.temporal import format_utc
 
 logger = logging.getLogger(__name__)
-
-_QUEUE_KINDS: tuple[ReviewQueueKind, ...] = (
-    "categorization",
-    "auto_rules",
-    "matches",
-    "investment_matches",
-    "rule_conflicts",
-    "account_links",
-    "merchant_links",
-    "security_links",
-    "source_categories",
-)
 
 
 def _text(value: object | None) -> str | None:
@@ -175,7 +171,7 @@ def _text(value: object | None) -> str | None:
 def _review_scope(kind: ReviewQueueKind, status: ReviewStatus) -> dict[str, object]:
     """Version only queues whose leading key denotes an instant."""
     scope: dict[str, object] = {"kind": kind, "status": status}
-    if status == "history" or kind in {"rule_conflicts", "investment_matches"}:
+    if _review_order(kind, status).leading == "instant":
         scope["temporal_contract"] = 2
     return scope
 
@@ -195,16 +191,16 @@ def _review_position(
     """Decode a keyset cursor and reject cross-queue or cross-status reuse."""
     if cursor is None:
         return None
-    types, directions = _review_key_contract(kind, status)
+    order = _review_order(kind, status)
     try:
         position = decode_keyset_cursor(
             cursor,
             namespace="reviews",
             scope=_review_scope(kind, status),
         )
-        validate_keyset_shape(position, key_types=types)
-        canonical = _canonical_review_position(position, kind=kind, status=status)
-        reject_inverted_keyset(canonical, directions)
+        validate_keyset_shape(position, key_types=order.types)
+        canonical = _canonical_review_position(position, order.leading)
+        reject_inverted_keyset(canonical, order.directions)
     except ValueError as exc:
         raise UserError(
             "Invalid review pagination cursor. Restart pagination without a cursor.",
@@ -214,10 +210,7 @@ def _review_position(
 
 
 def _canonical_review_position(
-    position: KeysetPosition,
-    *,
-    kind: ReviewQueueKind,
-    status: ReviewStatus,
+    position: KeysetPosition, leading: Literal["instant", "date"] | None
 ) -> KeysetPosition:
     """Normalize this queue's leading temporal key, if it has one.
 
@@ -225,17 +218,16 @@ def _canonical_review_position(
     categorization queue keys on a transaction *day*. Canonicalizing one as the
     other would rewrite the key into a spelling no row produces, so the page
     would match nothing at all rather than mis-order — which is why the shape
-    is declared per queue here rather than guessed from the value.
+    is declared per queue rather than guessed from the value.
     """
-    if status == "history" or kind in {"rule_conflicts", "investment_matches"}:
-        canonicalize = canonical_iso_timestamp
-    elif kind == "categorization":
-        canonicalize = canonical_iso_date
-    else:
+    if leading is None:
         return position
+    canonicalize = (
+        canonical_iso_timestamp if leading == "instant" else canonical_iso_date
+    )
 
     def normalize(value: str) -> str:
-        # `_review_ordering` substitutes "" for a row carrying no timestamp, so
+        # `_ReviewOrder.key` substitutes "" for a row carrying no timestamp, so
         # the empty key is one a page can mint and must survive normalization.
         return value if value == "" else canonicalize(value)
 
@@ -252,6 +244,7 @@ def _review_envelope[T](
     actions: list[str] | None = None,
     degraded: bool = False,
     degraded_reason: str | None = None,
+    display_currency: str | None | Unset = UNSET,
 ) -> ResponseEnvelope[T]:
     """Build and redact a dynamically classified review envelope."""
     return build_classified_envelope(
@@ -263,6 +256,7 @@ def _review_envelope[T](
         actions=actions,
         degraded=degraded,
         degraded_reason=degraded_reason,
+        display_currency=display_currency,
         has_more=next_cursor is not None,
     )
 
@@ -650,7 +644,7 @@ def _pending_account_link_rows(
         decision_id = payload.candidates[0].decision_id
         # Both, not either. The name is what an agent chooses by and the id is
         # what it acts on, so "name or id" left every row missing one of them.
-        label = payload.provisional_display_name or UNNAMED_ACCOUNT_LABEL
+        label = payload.provisional_account_name or UNNAMED_ACCOUNT_LABEL
         result.append(
             AccountLinkReviewRow(
                 decision_id=decision_id,
@@ -679,9 +673,9 @@ def _account_link_history_rows(
                 status=decision.status,
                 created_at=decision.decided_at,
                 summary=(
-                    f"{decision.provisional_display_name or UNNAMED_ACCOUNT_LABEL} "
+                    f"{decision.provisional_account_name or UNNAMED_ACCOUNT_LABEL} "
                     f"[{decision.provisional_account_id}] to "
-                    f"{decision.candidate_display_name or UNNAMED_ACCOUNT_LABEL} "
+                    f"{decision.candidate_account_name or UNNAMED_ACCOUNT_LABEL} "
                     f"[{decision.candidate_account_id}]: {decision.status}"
                 ),
                 details=AccountLinkHistoryDetails(decision=decision),
@@ -872,82 +866,296 @@ def _source_category_history_rows(
     return rows
 
 
-def _load_review_view(
-    db: Database,
-    *,
-    kind: ReviewQueueKind,
-    status: ReviewStatus,
-) -> ReviewsCoarsePayload:
-    """Load one complete normalized collection through its existing service."""
-    if kind == "investment_matches":
-        from moneybin.adapters.investment_matching_adapters import (
-            investment_review_view,
+def _pending_account_name_rows(
+    service: AccountNameReviewsService,
+) -> list[AccountNameReviewRow]:
+    """Project the accounts whose suggested names nobody has settled."""
+    return [
+        AccountNameReviewRow(
+            decision_id=item.account_id,
+            status="pending",
+            created_at=_text(item.opened_at),
+            summary=f"{item.account_name}: keep this name or give another",
+            details=AccountNamePendingDetails.from_domain(item),
         )
+        for item in service.pending()
+    ]
 
-        return investment_review_view(db, status)
-    if kind == "categorization":
-        service = CategorizationService(db)
-        rows = (
-            _pending_categorization_rows(service)
-            if status == "pending"
-            else _categorization_history_rows(service)
+
+def _account_name_history_rows(
+    service: AccountNameReviewsService,
+) -> list[AccountNameReviewRow]:
+    """Project the settled account names."""
+    return [
+        AccountNameReviewRow(
+            decision_id=item.account_id,
+            status=item.status,
+            created_at=_text(item.decided_at),
+            summary=(
+                f"{item.account_name}: {item.status}"
+                if item.account_name
+                else item.status
+            ),
+            details=AccountNameHistoryDetails(
+                account_id=item.account_id,
+                account_name=item.account_name,
+                decided_by=item.decided_by,
+            ),
         )
-        return ReviewsCategorizationView(status=status, rows=rows)
-    if kind == "auto_rules":
-        auto_rule_service = AutoRuleService(db)
-        rows = (
-            _pending_auto_rule_rows(auto_rule_service)
-            if status == "pending"
-            else _auto_rule_history_rows(auto_rule_service)
-        )
-        return ReviewsAutoRulesView(status=status, rows=rows)
-    if kind == "matches":
-        match_service = MatchingService(db)
-        rows = (
-            _pending_match_rows(match_service)
-            if status == "pending"
-            else _match_history_rows(match_service)
-        )
-        return ReviewsMatchesView(status=status, rows=rows)
-    if kind == "rule_conflicts":
-        conflict_service = CategorizationService(db)
-        rows = (
-            _pending_rule_conflict_rows(conflict_service)
-            if status == "pending"
-            else _rule_conflict_history_rows(conflict_service)
-        )
-        return ReviewsRuleConflictsView(status=status, rows=rows)
-    if kind == "account_links":
-        account_service = AccountLinksService(db, actor="mcp")
-        rows = (
-            _pending_account_link_rows(account_service)
-            if status == "pending"
-            else _account_link_history_rows(account_service)
-        )
-        return ReviewsAccountLinksView(status=status, rows=rows)
-    if kind == "merchant_links":
-        merchant_service = MerchantLinksService(db, actor="mcp")
-        rows = (
-            _pending_merchant_link_rows(merchant_service)
-            if status == "pending"
-            else _merchant_link_history_rows(merchant_service)
-        )
-        return ReviewsMerchantLinksView(status=status, rows=rows)
-    if kind == "source_categories":
-        source_service = CategorizationService(db)
-        rows = (
-            _pending_source_category_rows(source_service)
-            if status == "pending"
-            else _source_category_history_rows(source_service)
-        )
-        return ReviewsSourceCategoriesView(status=status, rows=rows)
-    security_service = SecurityLinksService(db, actor="mcp")
-    rows = (
-        _pending_security_link_rows(security_service)
-        if status == "pending"
-        else _security_link_history_rows(security_service)
+        for item in service.history()
+    ]
+
+
+def _investment_match_view(
+    db: Database, status: ReviewStatus
+) -> ReviewsInvestmentMatchesView:
+    from moneybin.adapters.investment_matching_adapters import investment_review_view
+
+    return investment_review_view(db, status)
+
+
+def _categorization_view(
+    db: Database, status: ReviewStatus
+) -> ReviewsCategorizationView:
+    rows = _by_status(
+        status, _pending_categorization_rows, _categorization_history_rows
     )
-    return ReviewsSecurityLinksView(status=status, rows=rows)
+    return ReviewsCategorizationView(
+        status=status, rows=rows(CategorizationService(db))
+    )
+
+
+def _auto_rules_view(db: Database, status: ReviewStatus) -> ReviewsAutoRulesView:
+    rows = _by_status(status, _pending_auto_rule_rows, _auto_rule_history_rows)
+    return ReviewsAutoRulesView(status=status, rows=rows(AutoRuleService(db)))
+
+
+def _matches_view(db: Database, status: ReviewStatus) -> ReviewsMatchesView:
+    rows = _by_status(status, _pending_match_rows, _match_history_rows)
+    return ReviewsMatchesView(status=status, rows=rows(MatchingService(db)))
+
+
+def _rule_conflicts_view(
+    db: Database, status: ReviewStatus
+) -> ReviewsRuleConflictsView:
+    rows = _by_status(status, _pending_rule_conflict_rows, _rule_conflict_history_rows)
+    return ReviewsRuleConflictsView(status=status, rows=rows(CategorizationService(db)))
+
+
+def _account_links_view(db: Database, status: ReviewStatus) -> ReviewsAccountLinksView:
+    rows = _by_status(status, _pending_account_link_rows, _account_link_history_rows)
+    return ReviewsAccountLinksView(
+        status=status, rows=rows(AccountLinksService(db, actor="mcp"))
+    )
+
+
+def _merchant_links_view(
+    db: Database, status: ReviewStatus
+) -> ReviewsMerchantLinksView:
+    rows = _by_status(status, _pending_merchant_link_rows, _merchant_link_history_rows)
+    return ReviewsMerchantLinksView(
+        status=status, rows=rows(MerchantLinksService(db, actor="mcp"))
+    )
+
+
+def _security_links_view(
+    db: Database, status: ReviewStatus
+) -> ReviewsSecurityLinksView:
+    rows = _by_status(status, _pending_security_link_rows, _security_link_history_rows)
+    return ReviewsSecurityLinksView(
+        status=status, rows=rows(SecurityLinksService(db, actor="mcp"))
+    )
+
+
+def _source_categories_view(
+    db: Database, status: ReviewStatus
+) -> ReviewsSourceCategoriesView:
+    rows = _by_status(
+        status, _pending_source_category_rows, _source_category_history_rows
+    )
+    return ReviewsSourceCategoriesView(
+        status=status, rows=rows(CategorizationService(db))
+    )
+
+
+def _account_names_view(db: Database, status: ReviewStatus) -> ReviewsAccountNamesView:
+    rows = _by_status(status, _pending_account_name_rows, _account_name_history_rows)
+    return ReviewsAccountNamesView(
+        status=status, rows=rows(AccountNameReviewsService(db))
+    )
+
+
+def _by_status[T](status: ReviewStatus, pending: T, history: T) -> T:
+    return pending if status == "pending" else history
+
+
+@dataclass(frozen=True, slots=True)
+class _ReviewOrder:
+    """The immutable paging key of one collection, in display order."""
+
+    types: tuple[type[object], ...]
+    directions: tuple[SortDirection, ...]
+    key: Callable[[Any], tuple[KeysetScalar, ...]]
+    leading: Literal["instant", "date"] | None = None
+    """What the first key element denotes, when it is a time."""
+
+
+_NEWEST_FIRST = _ReviewOrder(
+    types=(str, str),
+    directions=("desc", "asc"),
+    key=lambda row: (_instant_text(row.created_at), str(row.decision_id)),
+    leading="instant",
+)
+_BY_ID = _ReviewOrder(
+    types=(str,), directions=("asc",), key=lambda row: (str(row.decision_id),)
+)
+# The term itself, in both statuses: the pending count is mutable.
+_BY_TERM = _ReviewOrder(
+    types=(str, str, str, str),
+    directions=("asc", "asc", "asc", "asc"),
+    key=lambda row: (
+        str(row.details.source_type),
+        str(row.details.source_origin),
+        str(row.details.source_category_code),
+        str(row.details.source_subcategory_code or ""),
+    ),
+)
+
+_REVIEWS_DECIDE = "Use reviews_decide to decide a row from this queue"
+_IDENTITY_LINKS_DECIDE = "Use identity_links_decide to decide a row from this queue"
+
+
+@dataclass(frozen=True, slots=True)
+class _QueueRead:
+    """How this tool reads one queue, and what it tells the agent to do next."""
+
+    load: Callable[[Database, ReviewStatus], ReviewsCoarsePayload]
+    pending_order: _ReviewOrder
+    decide: str
+    history_order: _ReviewOrder = _NEWEST_FIRST
+    history_is_editable: bool = False
+
+
+# One entry per declared queue; a test holds this to ``REVIEW_QUEUES``.
+_QUEUE_READS: dict[ReviewQueueKind, _QueueRead] = {
+    "categorization": _QueueRead(
+        load=_categorization_view,
+        pending_order=_ReviewOrder(
+            types=(str, str),
+            directions=("desc", "desc"),
+            key=lambda row: (_text(row.created_at) or "", str(row.decision_id)),
+            leading="date",
+        ),
+        decide=_REVIEWS_DECIDE,
+    ),
+    "auto_rules": _QueueRead(
+        load=_auto_rules_view,
+        # trigger_count can change while a proposal is pending; the stable id
+        # is the only immutable ordering key currently projected by this queue.
+        pending_order=_BY_ID,
+        decide=_REVIEWS_DECIDE,
+    ),
+    "matches": _QueueRead(
+        load=_matches_view,
+        pending_order=_ReviewOrder(
+            types=(float, str),
+            directions=("desc", "asc"),
+            # 0.0 for an unscored (exact-id) match: a cursor key has to be a
+            # total order. It sorts, it is not reported — `data` carries the
+            # null.
+            key=lambda row: (
+                float(row.details.match.confidence_score or 0.0),
+                str(row.decision_id),
+            ),
+        ),
+        decide=_REVIEWS_DECIDE,
+    ),
+    "investment_matches": _QueueRead(
+        load=_investment_match_view,
+        pending_order=_NEWEST_FIRST,
+        decide=(
+            "Use reviews_decide with kind='investment_match' to decide one "
+            "Proposal; an accept names one field_choices entry for each of the "
+            "row's field_choices, and every decision needs the person's "
+            "confirmation"
+        ),
+    ),
+    "rule_conflicts": _QueueRead(
+        load=_rule_conflicts_view,
+        pending_order=_ReviewOrder(
+            types=(str, str),
+            directions=("asc", "asc"),
+            key=lambda row: (_instant_text(row.created_at), str(row.decision_id)),
+            leading="instant",
+        ),
+        decide=_REVIEWS_DECIDE,
+    ),
+    "account_links": _QueueRead(
+        load=_account_links_view,
+        pending_order=_ReviewOrder(
+            types=(str, str),
+            directions=("asc", "asc"),
+            key=lambda row: (
+                str(row.details.group.provisional_account_id),
+                str(row.decision_id),
+            ),
+        ),
+        decide=_IDENTITY_LINKS_DECIDE,
+    ),
+    "merchant_links": _QueueRead(
+        load=_merchant_links_view,
+        pending_order=_ReviewOrder(
+            types=(str, str, str),
+            directions=("asc", "asc", "asc"),
+            key=lambda row: (
+                str(row.details.group.source_type),
+                str(row.details.group.ref_value),
+                str(row.decision_id),
+            ),
+        ),
+        decide=_IDENTITY_LINKS_DECIDE,
+    ),
+    "security_links": _QueueRead(
+        load=_security_links_view,
+        pending_order=_ReviewOrder(
+            types=(str, str, str),
+            directions=("asc", "asc", "asc"),
+            key=lambda row: (
+                str(row.details.group.ref_kind),
+                str(row.details.group.ref_value),
+                str(row.decision_id),
+            ),
+        ),
+        decide=_IDENTITY_LINKS_DECIDE,
+    ),
+    "source_categories": _QueueRead(
+        load=_source_categories_view,
+        pending_order=_BY_TERM,
+        history_order=_BY_TERM,
+        # A curated term stays editable, so its history offers the same write.
+        history_is_editable=True,
+        decide=(
+            "Map, ignore, or remove a term with taxonomy_set(items=[{'kind': "
+            "'source_category', 'state': 'present' | 'ignored' | 'absent', ...}]), "
+            "passing the row's source_type, source_origin, source_category_code, "
+            "and source_subcategory_code"
+        ),
+    ),
+    "account_names": _QueueRead(
+        load=_account_names_view,
+        pending_order=_BY_ID,
+        decide=(
+            "Ask the user what to call each account, then accounts_set(account="
+            "<account_id>, account_name=<name>): a new name renames it, the "
+            "current name keeps it, and either closes the review"
+        ),
+    ),
+}
+
+
+def _review_order(kind: ReviewQueueKind, status: ReviewStatus) -> _ReviewOrder:
+    read = _QUEUE_READS[kind]
+    return read.pending_order if status == "pending" else read.history_order
 
 
 def _view_rows(
@@ -959,105 +1167,6 @@ def _view_rows(
     return list(view.rows)
 
 
-def _review_key_contract(
-    kind: ReviewQueueKind,
-    status: ReviewStatus,
-) -> tuple[tuple[type[object], ...], tuple[SortDirection, ...]]:
-    """Return the typed immutable ordering contract for one review queue."""
-    if kind == "source_categories":
-        # The term itself, in both statuses: the pending count is mutable.
-        return ((str, str, str, str), ("asc", "asc", "asc", "asc"))
-    if kind == "investment_matches":
-        return ((str, str), ("desc", "asc"))
-    if status == "history" or kind == "categorization":
-        return ((str, str), ("desc", "asc" if status == "history" else "desc"))
-    if kind == "auto_rules":
-        return ((str,), ("asc",))
-    if kind == "matches":
-        return ((float, str), ("desc", "asc"))
-    if kind == "rule_conflicts":
-        return ((str, str), ("asc", "asc"))
-    if kind == "account_links":
-        return ((str, str), ("asc", "asc"))
-    return ((str, str, str), ("asc", "asc", "asc"))
-
-
-def _review_ordering(
-    kind: ReviewQueueKind,
-    status: ReviewStatus,
-    row: Any,
-) -> tuple[tuple[KeysetScalar, ...], tuple[SortDirection, ...]]:
-    """Return one immutable queue key whose directions match display order."""
-    _, directions = _review_key_contract(kind, status)
-    if kind == "source_categories":
-        details = row.details
-        return (
-            (
-                str(details.source_type),
-                str(details.source_origin),
-                str(details.source_category_code),
-                str(details.source_subcategory_code or ""),
-            ),
-            directions,
-        )
-    if status == "history" or kind == "investment_matches":
-        return (
-            (_instant_text(row.created_at), str(row.decision_id)),
-            directions,
-        )
-    if kind == "categorization":
-        return (
-            (_text(row.created_at) or "", str(row.decision_id)),
-            directions,
-        )
-    if kind == "auto_rules":
-        # trigger_count can change while a proposal is pending; the stable id
-        # is the only immutable ordering key currently projected by this queue.
-        return ((str(row.decision_id),), directions)
-    if kind == "matches":
-        return (
-            (
-                # 0.0 for an unscored (exact-id) match: the keyset contract
-                # above declares this key `float`, and a cursor key has to be a
-                # total order. It sorts, it is not reported — `data` carries the
-                # null.
-                float(row.details.match.confidence_score or 0.0),
-                str(row.decision_id),
-            ),
-            directions,
-        )
-    if kind == "rule_conflicts":
-        return (
-            (_instant_text(row.created_at), str(row.decision_id)),
-            directions,
-        )
-    if kind == "account_links":
-        return (
-            (
-                str(row.details.group.provisional_account_id),
-                str(row.decision_id),
-            ),
-            directions,
-        )
-    if kind == "merchant_links":
-        return (
-            (
-                str(row.details.group.source_type),
-                str(row.details.group.ref_value),
-                str(row.decision_id),
-            ),
-            directions,
-        )
-    return (
-        (
-            str(row.details.group.ref_kind),
-            str(row.details.group.ref_value),
-            str(row.decision_id),
-        ),
-        directions,
-    )
-
-
 def _review_page(
     rows: list[Any],
     *,
@@ -1067,13 +1176,13 @@ def _review_page(
     position: KeysetPosition | None,
 ) -> tuple[list[Any], str | None]:
     """Page one evolving queue without depending on live-list offsets."""
-    _, directions = _review_key_contract(kind, status)
+    order = _review_order(kind, status)
     try:
         page, next_cursor, _ = paginate_keyset(
             rows,
             limit=limit,
-            key_of=lambda row: _review_ordering(kind, status, row)[0],
-            directions=directions,
+            key_of=order.key,
+            directions=order.directions,
             namespace="reviews",
             scope=_review_scope(kind, status),
             position=position,
@@ -1086,46 +1195,9 @@ def _review_page(
     return page, next_cursor
 
 
-def _review_count(
-    db: Database,
-    *,
-    kind: ReviewQueueKind,
-    status: ReviewStatus,
-) -> int:
+def _review_count(db: Database, queue: ReviewQueue, status: ReviewStatus) -> int:
     """Count one queue without materializing expensive row enrichments."""
-    if kind == "categorization" and status == "pending":
-        return CategorizationService(db).count_pending_review()
-    if kind == "auto_rules":
-        service = AutoRuleService(db)
-        return (
-            service.count_pending_proposals()
-            if status == "pending"
-            else service.count_proposal_history()
-        )
-    if kind == "rule_conflicts":
-        categorization = CategorizationService(db)
-        return (
-            categorization.count_rule_conflicts()
-            if status == "pending"
-            else categorization.count_rule_conflict_history()
-        )
-    if kind == "investment_matches":
-        # A status-filtered COUNT(*), not `_load_review_view` + len(): that
-        # path decodes every proposal's complete legs and evidence JSON, and
-        # a counts-only caller (`reviews(kind="summary")`) pays that cost
-        # twice — once for pending, once for history — for a number a bare
-        # count answers directly.
-        from moneybin.services.investment_matching_service import (
-            InvestmentMatchingService,
-        )
-
-        investment_service = InvestmentMatchingService(db)
-        return (
-            investment_service.count_pending()
-            if status == "pending"
-            else investment_service.count_history()
-        )
-    return len(_view_rows(_load_review_view(db, kind=kind, status=status)))
+    return queue.count_pending(db) if status == "pending" else queue.count_history(db)
 
 
 def _review_actions(
@@ -1136,33 +1208,14 @@ def _review_actions(
     next_cursor: str | None,
 ) -> list[str]:
     """Return queue-native decision and continuation actions."""
-    # History is checked first because it applies to every kind: no queue offers
-    # a decision over settled rows, so the review-only note would displace the
-    # one action that is useful there — the way back to the pending queue.
     actions: list[str] = []
     if status == "history":
         actions.append(
             f"Open the active queue with reviews(kind={kind!r}, status='pending')"
         )
-    # A curated term stays editable, so its history offers the same write.
-    if kind == "source_categories":
-        actions.append(
-            "Map, ignore, or remove a term with taxonomy_set(items=[{'kind': "
-            "'source_category', 'state': 'present' | 'ignored' | 'absent', ...}]), "
-            "passing the row's source_type, source_origin, source_category_code, "
-            "and source_subcategory_code"
-        )
-    elif status == "pending" and kind == "investment_matches":
-        actions.append(
-            "Investment matching is review-only; decisions are not available."
-        )
-    elif status == "pending":
-        decision_tool = (
-            "reviews_decide"
-            if kind in {"categorization", "auto_rules", "matches", "rule_conflicts"}
-            else "identity_links_decide"
-        )
-        actions.append(f"Use {decision_tool} to decide a row from this queue")
+    read = _QUEUE_READS[kind]
+    if status == "pending" or read.history_is_editable:
+        actions.append(read.decide)
     if next_cursor is not None:
         actions.append(
             f"Continue with reviews(kind={kind!r}, status={status!r}, "
@@ -1171,11 +1224,23 @@ def _review_actions(
     return actions
 
 
+def _pending_total(counts: list[ReviewCount], *, suggestions: bool) -> int:
+    """Sum the pending counts of the needed or the optional queues."""
+    kinds = {
+        queue.kind for queue in REVIEW_QUEUES if queue.is_suggestion is suggestions
+    }
+    return sum(
+        count.count
+        for count in counts
+        if count.status == "pending" and count.kind in kinds
+    )
+
+
 def _summary_actions() -> list[str]:
     """Return executable drill-down calls for every normalized collection."""
     return [
-        f"Open reviews(kind={kind!r}, status={status!r}, limit=100)"
-        for kind in _QUEUE_KINDS
+        f"Open reviews(kind={queue.kind!r}, status={status!r}, limit=100)"
+        for queue in REVIEW_QUEUES
         for status in ("pending", "history")
     ]
 
@@ -1188,18 +1253,7 @@ def _summary_actions() -> list[str]:
 # name the worst case this tool can actually return, not the common one.
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.CRITICAL)
 def reviews_coarse(
-    kind: Literal[
-        "summary",
-        "categorization",
-        "auto_rules",
-        "matches",
-        "investment_matches",
-        "rule_conflicts",
-        "account_links",
-        "merchant_links",
-        "security_links",
-        "source_categories",
-    ] = "summary",
+    kind: Literal["summary", ReviewQueueKind] = "summary",
     status: ReviewStatus = "pending",
     limit: Annotated[int, Field(strict=True, ge=1)] = 100,
     cursor: str | None = None,
@@ -1219,31 +1273,29 @@ def reviews_coarse(
         counts: list[ReviewCount] = []
         unavailable: list[QueueUnavailable] = []
         with get_database(read_only=True) as db:
-            for queue_kind in _QUEUE_KINDS:
+            for queue in REVIEW_QUEUES:
                 # Count each queue independently: one unreadable queue must not
                 # fail the whole summary.
                 try:
                     queue_counts = [
                         ReviewCount(
-                            kind=queue_kind,
+                            kind=queue.kind,
                             status=queue_status,
-                            count=_review_count(
-                                db,
-                                kind=queue_kind,
-                                status=queue_status,
-                            ),
+                            count=_review_count(db, queue, queue_status),
                         )
                         for queue_status in cast(
                             tuple[ReviewStatus, ...], ("pending", "history")
                         )
                     ]
                 except Exception as exc:  # degrade this queue only
-                    unavailable.append(_unavailable_queue(queue_kind, exc))
+                    unavailable.append(_unavailable_queue(queue.kind, exc))
                     continue
                 counts.extend(queue_counts)
         payload = ReviewsSummaryView(
             counts=counts,
             total=sum(count.count for count in counts),
+            pending_review=_pending_total(counts, suggestions=False),
+            suggestions=_pending_total(counts, suggestions=True),
             unavailable=unavailable,
         )
         degraded_reason = (
@@ -1262,7 +1314,7 @@ def reviews_coarse(
     queue_kind = kind
     position = _review_position(cursor, kind=queue_kind, status=status)
     with get_database(read_only=True) as db:
-        complete = _load_review_view(db, kind=queue_kind, status=status)
+        complete = _QUEUE_READS[queue_kind].load(db, status)
     rows = _view_rows(complete)
     page, next_cursor = _review_page(
         rows,
@@ -1284,6 +1336,14 @@ def reviews_coarse(
             limit=limit,
             next_cursor=next_cursor,
         ),
+        display_currency=matches_display_currency(
+            row.details.match
+            for row in page
+            if isinstance(row, MatchReviewRow)
+            and isinstance(row.details, MatchPendingDetails)
+        )
+        if queue_kind == "matches"
+        else UNSET,
     )
 
 
@@ -1294,13 +1354,17 @@ def register_review_coarse_reads(mcp: FastMCP) -> None:
         reviews_coarse,
         "reviews",
         "Return exact review counts or one normalized pending/history queue "
-        "with deterministic cursor pagination. kind='rule_conflicts' holds "
+        "with deterministic cursor pagination. kind='matches' pending rows hold "
+        "both transactions (account, date, amount, description; negative = "
+        "expense). kind='rule_conflicts' holds "
         "categorization rules refused because an active rule already matches "
         "the same transactions under a different category; each row names the "
         "rule deciding today and the category the refused rule wanted. "
         "kind='source_categories' holds category terms imported files carry: "
         "pending terms have no mapping yet, history holds mapped and ignored "
-        "terms; resolve either with taxonomy_set kind='source_category'.",
+        "terms; resolve either with taxonomy_set kind='source_category'. "
+        "kind='account_names' holds accounts MoneyBin named itself; settle one "
+        "with accounts_set account_name, new or unchanged.",
         privacy_actor="reviews",
     )
 
@@ -1753,9 +1817,9 @@ def _apply_identity_decisions(
     # MEDIUM, not CRITICAL, and reviewers have asked twice, so: the one
     # genuinely CRITICAL value this prompt could once render was
     # `raw.tabular_accounts.account_name` -- a file-supplied free-text label
-    # that can be a bare account number. `fetch_display_names` no longer
+    # that can be a bare account number. `fetch_account_names` no longer
     # returns it on any path, so every label the prompt can now show is either
-    # `core.dim_accounts.display_name` or the resolver's constructed
+    # `core.dim_accounts.account_name` or the resolver's constructed
     # institution + masked last four.
     #
     # What remains is the last-four evidence line, from
@@ -1834,7 +1898,7 @@ async def identity_links_decide_coarse(
     )
     operation_id = current_operation_id()
     # An accepted merge re-runs matching, and that pass can auto-merge rows
-    # without asking. Same disclosure as accounts_links_set, from one source.
+    # without asking.
     rematch = live.rematch
     actions = [
         *rematch_actions(rematch),

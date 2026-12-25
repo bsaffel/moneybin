@@ -75,8 +75,8 @@ def test_counting_aggregate_is_not_over_classified() -> None:
     assert derived[("reports", "net_worth")]["account_count"] is DataClass.AGGREGATE
 
 
-def test_balance_columns_derive_from_app_schema() -> None:
-    """balance_drift reads app.balance_assertions, which has no SQLMesh model.
+def test_asserted_balance_derives_as_a_balance() -> None:
+    """balance_drift reads its asserted balances from core.fct_balances.
 
     Asserts the CLASS, not the tier: BALANCE shares Tier.HIGH with TXN_AMOUNT,
     so a tier-only assertion passed even if the column derived as a transaction
@@ -117,7 +117,7 @@ def test_derivation_rejects_star_in_a_cte_body(tmp_path: Path) -> None:
     """``SELECT *`` is rejected anywhere, not just in the final projection.
 
     A star in a CTE body is equally underivable — nothing expands it, so
-    ``_output_index`` cannot name-match through it and the column degrades to a
+    ``_output_indexes`` cannot name-match through it and the column degrades to a
     silent fallback instead of the hard error this check exists to raise.
     """
     model = """
@@ -288,6 +288,7 @@ def test_core_excludes_views_the_deriver_cannot_resolve() -> None:
         "core.dim_accounts",  # reads prep.int_accounts__merged
         "core.dim_categories",  # reads seeds.categories
         "core.dim_holdings",  # reads prep.stg_plaid__investment_holdings* and core.fct_security_prices
+        "core.dim_holdings_broker_positions",  # reads prep.stg_plaid__investment_holdings*
         "core.dim_holdings_broker_reported",  # reads prep.stg_plaid__accounts and prep.stg_plaid__investment_holdings*
         "core.dim_securities",  # unaliased single-table SELECT (no qualify())
         "core.fct_balances",  # bare SELECT * inside a UNION ALL branch
@@ -340,13 +341,7 @@ def test_core_excludes_views_the_deriver_cannot_resolve() -> None:
 
 
 def _all_class_downgrades() -> dict[tuple[str, str], dict[str, str]]:
-    """(schema, table) -> {column: reason}, from every ``@report`` runner.
-
-    Runner-less views (``reports/definitions/_derived_classes.py``, generated)
-    carry no ``class_downgrades`` — a generated entry is derivation's own
-    answer, not a decorator-attached spec with an author-supplied override, so
-    there is nothing to downgrade *from* here.
-    """
+    """(schema, table) -> {column: reason}, from every ``@report`` runner."""
     from moneybin.reports._framework.registry import spec_of
     from moneybin.reports.definitions import ALL_REPORTS
 
@@ -489,8 +484,11 @@ def test_declared_classes_match_derivation() -> None:
 
     problems: list[str] = []
     for key, derived_cols in derived.items():
+        if key not in declared:
+            problems.append(f"{key[0]}.{key[1]}: no @report runner declares it")
+            continue
         for column, derived_class in derived_cols.items():
-            declared_class = declared.get(key, {}).get(column)
+            declared_class = declared[key].get(column)
             if declared_class is None:
                 problems.append(f"{key[0]}.{key[1]}.{column}: undeclared")
                 continue

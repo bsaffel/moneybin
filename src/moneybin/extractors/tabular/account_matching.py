@@ -4,7 +4,7 @@ Matches imported accounts against the full account registry using:
 1. Account number (strongest signal)
 2. Exact slug match on account name
 3. Fuzzy name matching (difflib.SequenceMatcher)
-4. Explicit --account-id bypass
+4. Explicit --account bypass
 """
 
 from collections.abc import Mapping, Sequence

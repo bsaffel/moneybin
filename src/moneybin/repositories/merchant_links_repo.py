@@ -36,6 +36,7 @@ class MerchantLinksRepo(BaseRepo):
     repository: ClassVar[str] = "merchant_links"
     table_ref: ClassVar[TableRef] = MERCHANT_LINKS
     pk_columns: ClassVar[tuple[str, ...]] = ("link_id",)
+    watermark_columns: ClassVar[tuple[str, ...]] = ("decided_at", "reversed_at")
 
     def _fetch_row(self, link_id: str) -> dict[str, Any] | None:
         return self._fetch_one(

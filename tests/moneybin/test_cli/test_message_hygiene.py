@@ -12,6 +12,7 @@ import ast
 from pathlib import Path
 
 import pytest
+import typer
 from typer._click import Command
 from typer.core import TyperGroup
 from typer.main import get_command
@@ -23,8 +24,7 @@ from moneybin.cli.commands.stubs import (
 )
 from moneybin.cli.main import app
 from tests.moneybin.test_mcp.test_capability_parity import (
-    UNIMPLEMENTED_CLI_INVOCATIONS,
-    UNIMPLEMENTED_EXIT_ONE_CLI_INVOCATIONS,
+    UNIMPLEMENTED_CLI_INVOCATIONS as STUB_INVOCATIONS,
 )
 
 runner = CliRunner()
@@ -33,25 +33,18 @@ runner = CliRunner()
 # rather than restated — `test_capability_parity` owns the one enumeration,
 # and it is the file a contributor adding a stub must already edit, so a stub
 # cannot reach that list while escaping the assertions below.
-STUB_COMMANDS = tuple(sorted(UNIMPLEMENTED_CLI_INVOCATIONS))
+ALL_STUB_COMMANDS = tuple(sorted(STUB_INVOCATIONS))
 
-# Whole-command stubs that predate the shared helper and exit 1 rather than 0.
-# MB-37 preserves exit codes, so the divergence is recorded, not unified.
-EXIT_ONE_STUB_COMMANDS = tuple(sorted(UNIMPLEMENTED_EXIT_ONE_CLI_INVOCATIONS))
-
-ALL_STUB_COMMANDS = STUB_COMMANDS + EXIT_ONE_STUB_COMMANDS
-
-# Groups whose every command is a stub. An empty group still promises a
-# capability the CLI does not have, which is the trust problem req 31 exists
-# to fix, so the group is hidden alongside its leaves.
-STUB_GROUPS = (
+# Stub-only groups stay hidden under requirement 31. The sync key group
+# stays hidden pending release, with its implemented commands available
+# through explicit group help.
+HIDDEN_GROUPS = (
     "budget",
     "sync key",
-    "sync schedule",
     "transactions categorize ml",
 )
 
-# A group holding both stubs and working commands stays visible — hiding it
+# A released group holding both stubs and working commands stays visible — hiding it
 # would take `db key show` and `db key rotate` out of --help with it.
 MIXED_GROUPS = ("db key",)
 
@@ -106,15 +99,15 @@ def test_stub_command_is_hidden_from_help(path: str) -> None:
     assert command.hidden, f"{path} is a stub and must not appear in --help"
 
 
-@pytest.mark.parametrize("path", STUB_GROUPS)
-def test_group_of_only_stubs_is_hidden(path: str) -> None:
-    """Hiding the leaves alone leaves a group that lists nothing."""
+@pytest.mark.parametrize("path", HIDDEN_GROUPS)
+def test_hidden_group_is_not_advertised(path: str) -> None:
+    """The parent help must omit groups that are unavailable or unreleased."""
     group = _walk_groups()[path]
 
-    assert group.hidden, f"`{path}` advertises a group with no working command"
+    assert group.hidden, f"`{path}` must stay hidden from parent help"
 
 
-@pytest.mark.parametrize("path", STUB_GROUPS)
+@pytest.mark.parametrize("path", HIDDEN_GROUPS)
 def test_hidden_group_is_still_invocable(path: str) -> None:
     """Hiding reserves the namespace; it does not remove it."""
     result = runner.invoke(app, [*path.split(), "--help"])
@@ -122,19 +115,36 @@ def test_hidden_group_is_still_invocable(path: str) -> None:
     assert result.exit_code == 0, result.output
 
 
+def test_sync_key_help_lists_implemented_commands_and_hides_rotation() -> None:
+    result = runner.invoke(app, ["sync", "key", "--help"])
+
+    assert result.exit_code == 0, result.output
+    words = set(result.stdout.split())
+    assert {"setup", "recover", "status"} <= words
+    assert "rotate" not in words
+
+
 @pytest.mark.parametrize("path", MIXED_GROUPS)
 def test_group_with_a_working_command_stays_visible(path: str) -> None:
-    """The other direction: a group is hidden for having no working command.
-
-    Without this, an implementation that hides every group containing any
-    stub passes the test above while deleting working commands from --help.
-    """
+    """One stub must not hide other released commands from help."""
     group = _walk_groups()[path]
 
     assert not group.hidden, f"`{path}` has working commands and must stay in --help"
     assert any(not command.hidden for command in group.commands.values()), (
         f"`{path}` was expected to hold at least one visible command"
     )
+
+
+def test_implemented_schedule_help_advertises_controls_and_hides_runner() -> None:
+    """Working schedule controls replace the old stub-only group contract."""
+    parent = runner.invoke(app, ["sync", "--help"])
+    assert parent.exit_code == 0, parent.output
+    assert "schedule" in parent.stdout
+    result = runner.invoke(app, ["sync", "schedule", "--help"])
+    assert result.exit_code == 0, result.output
+    for command in ("set", "show", "remove"):
+        assert command in result.stdout
+    assert "_run" not in result.stdout
 
 
 @pytest.mark.parametrize("path", PARTIALLY_IMPLEMENTED_COMMANDS)
@@ -156,12 +166,6 @@ def test_stub_name_absent_from_parent_help(path: str) -> None:
 
 
 # Arguments needed to reach each stub's body, from the same two maps.
-STUB_INVOCATIONS = {
-    **UNIMPLEMENTED_CLI_INVOCATIONS,
-    **UNIMPLEMENTED_EXIT_ONE_CLI_INVOCATIONS,
-}
-
-
 @pytest.mark.parametrize("path", ALL_STUB_COMMANDS)
 def test_stub_message_names_no_repo_path(path: str) -> None:
     """An installed user has no checkout, so a repo path is not a next action."""
@@ -194,22 +198,9 @@ def test_partial_command_not_implemented_branch_names_no_repo_path() -> None:
     assert ".md" not in combined
 
 
-@pytest.mark.parametrize("path", STUB_COMMANDS)
-def test_stub_exits_zero(path: str) -> None:
-    """A stub is an intentional no-op, not a runtime error (req 33)."""
-    result = runner.invoke(app, [*path.split(), *STUB_INVOCATIONS[path]])
-
-    assert result.exit_code == 0, result.output
-
-
-@pytest.mark.parametrize("path", EXIT_ONE_STUB_COMMANDS)
-def test_exit_one_stub_keeps_its_exit_code(path: str) -> None:
-    """The `db key` stubs shipped exiting 1; MB-37 preserves exit codes.
-
-    Unifying them on the 0 policy would be a public-contract change to a
-    published command, which this pull request is not making. The split is
-    pinned here so it stays a recorded decision rather than an accident.
-    """
+@pytest.mark.parametrize("path", ALL_STUB_COMMANDS)
+def test_stub_exits_one(path: str) -> None:
+    """The requested work was not done, and a script reads only the code (req 33)."""
     result = runner.invoke(app, [*path.split(), *STUB_INVOCATIONS[path]])
 
     assert result.exit_code == 1, result.output
@@ -242,7 +233,8 @@ def test_stub_message_survives_every_supported_log_level(
     one owns the channel the helper emits on.
     """
     with caplog.at_level(level, logger="moneybin.cli.commands.stubs"):
-        _not_implemented("scheduled sync")
+        with pytest.raises(typer.Exit):
+            _not_implemented("scheduled sync")
 
     err = capsys.readouterr().err
     assert "not yet implemented" in err.lower(), (

@@ -120,7 +120,9 @@ def _capture_page(captured: list[str]) -> _PageText:
 def _empty_warning_result(*_args: object, **_kwargs: object) -> SimpleNamespace:
     """Model a service read whose empty answer still needs a disclosure."""
     return SimpleNamespace(
-        rows=[], warnings=["investment_source_overlap: test disclosure"]
+        rows=[],
+        warnings=["investment_source_overlap: test disclosure"],
+        degraded_reason=None,
     )
 
 
@@ -1388,6 +1390,33 @@ _TABLE_COMMANDS = [
     ["investments", "gains"],
     ["investments", "lots", "list"],
 ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("with_rows", [True, False])
+def test_holdings_prints_the_employer_stock_warning(
+    runner: CliRunner, db: Database, with_rows: bool
+) -> None:
+    """The warning shows beneath a table and when the list is empty, even with -q."""
+    if with_rows:
+        _seed_one_position_everywhere(db, ticker="AAPL")
+    db.execute(
+        """
+        INSERT INTO app.securities (security_id, name, security_type, ticker)
+        VALUES ('sec_acme', 'Acme Corp', 'equity', 'ACME')
+        """
+    )
+    db.execute(
+        """
+        CREATE OR REPLACE VIEW core.dim_holdings_broker_positions AS
+        SELECT 'acct_brokerage' AS account_id, 'sec_acme' AS security_id,
+               0::DECIMAL(28,10) AS provider_reported_quantity,
+               NULL::DECIMAL(28,10) AS vested_quantity
+        """
+    )
+    result = runner.invoke(app, ["investments", "holdings", "-q"])
+    assert result.exit_code == 0, result.output
+    assert "ACME with 0 shares" in " ".join(result.output.split())
 
 
 class TestSecuritiesNamedByTicker:

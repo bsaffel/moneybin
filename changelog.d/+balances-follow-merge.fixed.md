@@ -1,0 +1,1 @@
+Balances you typed in now move to the surviving account when two accounts are merged, and move back if the merge is undone. If both accounts have a balance for the same date, the surviving account's is used and the other is kept. The next refresh also corrects accounts merged before this version.

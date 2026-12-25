@@ -51,7 +51,7 @@ asks once, states what it covers, and gets out of the way.
   that promises critical data "never leaves your machine" is **wrong** — the
   guarantee is *never unmasked*, which is a claim about mechanism rather than
   about completeness, and the code keeps it on every **declared** column. Scope
-  the copy there. `sql_query` also reads `raw` and `prep`, which declare 71
+  the copy there. `sql_query` also reads `raw` and `prep`, which declare 68
   columns and nothing else, so every other value there is returned as stored: a
   connected sheet's cells reach the AI unmasked, and so do rows stored from a
   PDF once the person has consented to that. Copy about those two schemas says

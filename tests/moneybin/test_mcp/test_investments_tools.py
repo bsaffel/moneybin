@@ -29,7 +29,6 @@ from moneybin.mcp.tools.investments import (
     investments_coarse,
     investments_lots_select,
     investments_record,
-    investments_securities,
     investments_securities_set,
     register_investment_coarse_reads,
     register_investments_tools,
@@ -816,37 +815,15 @@ async def test_investment_coarse_binds_resolved_security_id(
     assert [row.investment_transaction_id for row in response.data.rows] == ["evt_1"]
 
 
-class TestInvestmentsSecurities:
-    """Tests for the investments_securities MCP tool."""
+async def test_the_securities_catalog_is_low_sensitivity(mcp_db: Path) -> None:
+    """The catalog holds no balance or amount fields."""
+    _seed_investment_core()
+    _add_security(name="Apple Inc.", ticker="AAPL", security_type="equity")
 
-    @pytest.mark.unit
-    async def test_low_sensitivity_reference_data_only(self, mcp_db: Path) -> None:
-        """No BALANCE/TXN_AMOUNT fields on the catalog -> derived 'low'."""
-        _seed_investment_core()
-        _add_security(name="Apple Inc.", ticker="AAPL", security_type="equity")
-        result = investments_securities()
-        parsed = result.to_dict()
-        assert parsed["summary"]["sensitivity"] == "low"
-        assert len(parsed["data"]["rows"]) == 1
+    response = await investments_coarse(view="securities")
 
-    @pytest.mark.unit
-    async def test_type_filter_narrows_results(self, mcp_db: Path) -> None:
-        _seed_investment_core()
-        _add_security(
-            security_id="sec_eq",
-            name="Apple Inc.",
-            ticker="AAPL",
-            security_type="equity",
-        )
-        _add_security(
-            security_id="sec_fund",
-            name="Vanguard Total",
-            ticker="VTSAX",
-            security_type="mutual_fund",
-        )
-        result = investments_securities(security_type="mutual_fund")
-        rows = result.to_dict()["data"]["rows"]
-        assert [r["ticker"] for r in rows] == ["VTSAX"]
+    assert response.summary.sensitivity == "low"
+    assert len(response.data.rows) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1694,6 +1671,26 @@ class TestHoldingsValuation:
         assert result.data.rows[0].market_value is None
         assert result.data.rows[0].unrealized_gain is None
         assert "1" in result.data.warnings[0]
+
+    @pytest.mark.unit
+    async def test_zero_share_security_carries_the_employer_stock_warning(
+        self, mcp_db: Path
+    ) -> None:
+        _seed_investment_core()
+        sec = _add_security()
+        with get_database(read_only=False) as db:
+            db.execute(
+                f"""
+                CREATE OR REPLACE VIEW core.dim_holdings_broker_positions AS
+                SELECT '{_ACCOUNT}' AS account_id, '{sec}' AS security_id,
+                       0::DECIMAL(28,10) AS provider_reported_quantity,
+                       NULL::DECIMAL(28,10) AS vested_quantity
+                """  # test fixture view, minted test id
+            )
+        result = await investments_coarse(view="holdings")
+        assert result.data.rows == []
+        assert "with 0 shares" in result.data.warnings[0]
+        assert "separate manual account" in result.data.warnings[0]
 
     @pytest.mark.unit
     async def test_unreconciled_holding_publishes_and_degrades_the_envelope(

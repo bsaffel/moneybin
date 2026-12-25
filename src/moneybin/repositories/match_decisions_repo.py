@@ -86,6 +86,7 @@ class MatchDecisionsRepo(BaseRepo):
 
     table_ref = MATCH_DECISIONS
     pk_columns = ("match_id",)
+    watermark_columns = ("decided_at", "reversed_at")
 
     def _fetch_row(self, match_id: str) -> dict[str, Any] | None:
         return self._fetch_one(
@@ -438,49 +439,6 @@ class MatchDecisionsRepo(BaseRepo):
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
-
-    def accept_pending(
-        self,
-        *,
-        match_type: str | None = None,
-        decided_by: str,
-        actor: str,
-        in_outer_txn: bool = False,
-    ) -> list[str]:
-        """Accept every pending, non-reversed match (optionally filtered by type).
-
-        Bulk acceptance is the per-row ``update_status`` applied inside one
-        transaction, so each acceptance emits its own paired ``app.audit_log``
-        row (Invariant 10) and the batch is all-or-nothing. ``match_type`` is a
-        code-supplied filter (validated by the caller); ``decided_by`` is the
-        domain column, ``actor`` the audit surface.
-
-        Returns the ids it flipped rather than their count: a caller that also
-        runs the transfer reconciliation needs to know *which* rows were its
-        own, because the reconciliation can reverse one of them inside the same
-        transaction. Re-deriving that set from the filter would duplicate this
-        predicate and drift from it.
-        """
-        with self._transaction(in_outer_txn=in_outer_txn):
-            where = "WHERE match_status = 'pending' AND reversed_at IS NULL"
-            params: list[object] = []
-            if match_type is not None:
-                where += " AND match_type = ?"
-                params.append(match_type)
-            rows = self._db.execute(
-                f"SELECT match_id FROM {MATCH_DECISIONS.full_name} "  # noqa: S608  # TableRef + literal WHERE; value parameterized
-                f"{where} ORDER BY match_id",
-                params,
-            ).fetchall()
-            for (match_id,) in rows:
-                self.update_status(
-                    match_id,
-                    status="accepted",
-                    decided_by=decided_by,
-                    actor=actor,
-                    in_outer_txn=True,
-                )
-            return [match_id for (match_id,) in rows]
 
     def accept_ids(
         self,

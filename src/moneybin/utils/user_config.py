@@ -363,20 +363,3 @@ def ensure_default_profile() -> str:
     # so no separate init step is needed here.
 
     return profile_name
-
-
-def reset_user_config() -> None:
-    """Reset user configuration by deleting the config file.
-
-    This will prompt user for profile setup on next run.
-    """
-    config_path = get_user_config_path()
-
-    import typer
-
-    if config_path.exists():
-        config_path.unlink()
-        logger.info(f"Deleted user config: {config_path}")
-        typer.echo(f"✅ Reset user configuration: {config_path}")
-    else:
-        typer.echo("ℹ️  No user configuration to reset.")

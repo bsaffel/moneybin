@@ -734,7 +734,7 @@ because `source_row_key` reproduces their existing value byte for byte.
 ### Invariants (testable as refusals)
 
 **R14.** No `COALESCE`, `IFNULL`, or `CASE` may place a `source_account_key`
-into an `account_id` column, a `display_name` into a `source_account_key`, a
+into an `account_id` column, a `account_name` into a `source_account_key`, a
 `source_path` into any key, or a MoneyBin-derived value into
 `source_transaction_id`. A source-scan guard enforces this across
 `src/moneybin/sqlmesh/models/`, paired with a behavioural test that a resolved
@@ -2290,7 +2290,7 @@ ship today.
   (`engine.py:294-307`), so an uncertain pair is dropped instead of reviewed. A
   blank description scores `0.30 × 1.0 + 0.70 × 0.0 = 0.30` and vanishes. That
   is a matcher-posture decision reaching well beyond re-imports.
-- **`pdf_alias`** (`extractors/pdf/fingerprint.py`) still builds `raw.pdf_<alias>`
+- **`file_alias`** (`extractors/pdf/fingerprint.py`) still builds `raw.pdf_<alias>`
   view names from the filename stem. A naming surface, not identity — but a
   rename does create a second view.
 - **Promoting a recurring export to a registered format** at the moment the

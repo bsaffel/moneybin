@@ -15,8 +15,8 @@ from moneybin.database import get_database
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.tools.accounts import register_accounts_coarse_reads
-from moneybin.mcp.tools.gsheet import register_gsheet_coarse_reads
-from moneybin.mcp.tools.import_tools import register_import_coarse_reads
+from moneybin.mcp.tools.gsheet import register_gsheet_tools
+from moneybin.mcp.tools.import_tools import register_import_tools
 from moneybin.mcp.tools.investments import register_investment_coarse_reads
 from moneybin.mcp.tools.privacy import register_privacy_coarse_reads
 from moneybin.mcp.tools.system import register_system_coarse_reads
@@ -156,6 +156,7 @@ async def test_live_standard_read_selectors_render_exactly() -> None:
             "merchant_links",
             "security_links",
             "source_categories",
+            "account_names",
         },
         ("reviews", "status"): {"pending", "history"},
         ("taxonomy", "view"): {"categories", "merchants"},
@@ -397,7 +398,7 @@ async def test_accounts_coarse_tools_render_schema_contract() -> None:
         ("accounts", {}, "list", "critical"),
         (
             "accounts",
-            {"view": "detail", "reference": "CHECKING"},
+            {"view": "detail", "account": "ACC001"},
             "detail",
             "critical",
         ),
@@ -413,7 +414,7 @@ async def test_accounts_coarse_tools_render_schema_contract() -> None:
             "accounts_balances",
             {
                 "view": "history",
-                "reference": "CHECKING",
+                "account": "ACC001",
                 "start": "2025-01-01",
                 "end": "2025-12-31",
             },
@@ -468,7 +469,7 @@ async def test_accounts_coarse_transport_variants(
         ),
         (
             "accounts",
-            {"view": "detail", "reference": "CHECKING"},
+            {"view": "detail", "account": "ACC001"},
             "critical",
             {
                 "balance",
@@ -497,7 +498,7 @@ async def test_accounts_coarse_transport_variants(
         ),
         (
             "accounts_balances",
-            {"view": "history", "reference": "CHECKING"},
+            {"view": "history", "account": "ACC001"},
             "high",
             {"balance", "currency", "record_id", "txn_date", "txn_type"},
         ),
@@ -563,7 +564,7 @@ async def test_accounts_coarse_masks_sensitive_account_fields(
     detail = await _assert_canonical_variant(
         mcp,
         "accounts",
-        {"view": "detail", "reference": "ACC001"},
+        {"view": "detail", "account": "ACC001"},
         "detail",
     )
 
@@ -575,39 +576,19 @@ async def test_accounts_coarse_masks_sensitive_account_fields(
     assert detail["data"]["account"]["routing_number"] == "*****"
 
 
-async def test_accounts_coarse_raw_errors_are_canonical_and_sanitized(
+async def test_accounts_coarse_raw_missing_account_is_canonical(
     mcp_db: object,
 ) -> None:
-    from moneybin.database import get_database
-
-    with get_database(read_only=False) as db:
-        db.execute(
-            """
-            UPDATE core.dim_accounts
-            SET display_name = 'Savings'
-            WHERE account_id IN ('ACC001', 'ACC002')
-            """
-        )
     mcp = isolated_server(register_accounts_coarse_reads)
 
-    ambiguous = await _assert_canonical_error(
-        mcp,
-        "accounts",
-        {"view": "detail", "reference": "Savings"},
-        "entity_reference_ambiguous",
-    )
-    missing_reference = "secret-account-123456789"
     missing = await _assert_canonical_error(
         mcp,
         "accounts",
-        {"view": "detail", "reference": missing_reference},
-        "entity_reference_not_found",
+        {"view": "detail", "account": "Vacation Fund"},
+        "account_not_found",
     )
 
-    assert ambiguous["error"]["details"]["candidate_ids"] == ["ACC001", "ACC002"]
-    assert "Savings" not in ambiguous["error"]["message"]
-    assert missing["error"]["details"]["candidate_ids"] == []
-    assert missing_reference not in missing["error"]["message"]
+    assert "Vacation Fund" not in missing["error"]["message"]
 
 
 async def test_accounts_coarse_raw_cursors_reject_cross_filter_reuse(
@@ -671,7 +652,7 @@ async def test_accounts_coarse_raw_cursors_reject_cross_filter_reuse(
         "accounts_balances",
         {
             "view": "history",
-            "reference": "ACC001",
+            "account": "ACC001",
             "start": "2025-06-29",
             "end": "2025-06-30",
             "limit": 1,
@@ -683,7 +664,7 @@ async def test_accounts_coarse_raw_cursors_reject_cross_filter_reuse(
         "accounts_balances",
         {
             "view": "history",
-            "reference": "ACC001",
+            "account": "ACC001",
             "start": "2025-06-30",
             "end": "2025-06-30",
             "limit": 1,
@@ -705,7 +686,7 @@ async def test_accounts_coarse_raw_cursors_reject_cross_filter_reuse(
             "account_include_closed_not_allowed",
         ),
         (
-            {"view": "detail", "reference": "ACC001", "limit": 1},
+            {"view": "detail", "account": "ACC001", "limit": 1},
             "account_limit_not_allowed",
         ),
         ({"view": "summary", "limit": 1}, "account_limit_not_allowed"),
@@ -982,21 +963,14 @@ async def test_investment_and_transaction_raw_errors_are_sanitized(
 
     with get_database(read_only=False) as db:
         create_core_dim_stub_views(db)
-        db.execute(
-            """
-            UPDATE core.dim_accounts
-            SET display_name = 'Shared Account'
-            WHERE account_id IN ('ACC001', 'ACC002')
-            """
-        )
     investments_mcp = isolated_server(register_investment_coarse_reads)
     transactions_mcp = isolated_server(register_transaction_coarse_reads)
 
     investments_error = await _assert_canonical_error(
         investments_mcp,
         "investments",
-        {"view": "events", "account": "Shared Account"},
-        "entity_reference_ambiguous",
+        {"view": "events", "account": "Vacation Fund"},
+        "account_not_found",
     )
     missing_merchant = "secret-merchant-123456789"
     transactions_error = await _assert_canonical_error(
@@ -1006,11 +980,7 @@ async def test_investment_and_transaction_raw_errors_are_sanitized(
         "entity_reference_not_found",
     )
 
-    assert investments_error["error"]["details"]["candidate_ids"] == [
-        "ACC001",
-        "ACC002",
-    ]
-    assert "Shared Account" not in investments_error["error"]["message"]
+    assert "Vacation Fund" not in investments_error["error"]["message"]
     assert transactions_error["error"]["details"]["candidate_ids"] == []
     assert missing_merchant not in transactions_error["error"]["message"]
 
@@ -1041,8 +1011,8 @@ async def test_investment_and_transaction_coarse_reject_invalid_raw_arguments(
 
 
 async def test_import_gsheet_privacy_coarse_render_schema_contract() -> None:
-    import_mcp = isolated_server(register_import_coarse_reads)
-    gsheet_mcp = isolated_server(register_gsheet_coarse_reads)
+    import_mcp = isolated_server(register_import_tools)
+    gsheet_mcp = isolated_server(register_gsheet_tools)
     privacy_mcp = isolated_server(register_privacy_coarse_reads)
 
     import_tool = await listed_tool(import_mcp, "import_status")
@@ -1073,7 +1043,7 @@ async def test_import_gsheet_privacy_coarse_render_schema_contract() -> None:
 
 
 async def test_import_coarse_transport_variants(mcp_db: object) -> None:
-    mcp = isolated_server(register_import_coarse_reads)
+    mcp = isolated_server(register_import_tools)
 
     for sections, expected in (
         (["imports"], ["imports"]),
@@ -1115,7 +1085,7 @@ async def test_gsheet_coarse_transport_variants() -> None:
     service = MagicMock()
     service.list_connections.return_value = [connection]
     service.get.return_value = connection
-    mcp = isolated_server(register_gsheet_coarse_reads)
+    mcp = isolated_server(register_gsheet_tools)
 
     with patch("moneybin.mcp.tools.gsheet._build_connection_service") as build_service:
         build_service.return_value.__enter__.return_value = service
@@ -1149,11 +1119,11 @@ async def test_privacy_coarse_transport_variants(mcp_db: object) -> None:
 @pytest.mark.parametrize(
     ("name", "registrar", "arguments"),
     [
-        ("import_status", register_import_coarse_reads, {"sections": "imports"}),
-        ("import_status", register_import_coarse_reads, {"limit": "50"}),
-        ("import_status", register_import_coarse_reads, {"unknown": "value"}),
-        ("gsheet", register_gsheet_coarse_reads, {"view": "list"}),
-        ("gsheet", register_gsheet_coarse_reads, {"connection_id": 123}),
+        ("import_status", register_import_tools, {"sections": "imports"}),
+        ("import_status", register_import_tools, {"limit": "50"}),
+        ("import_status", register_import_tools, {"unknown": "value"}),
+        ("gsheet", register_gsheet_tools, {"view": "list"}),
+        ("gsheet", register_gsheet_tools, {"connection_id": 123}),
         ("privacy", register_privacy_coarse_reads, {"view": "events"}),
         ("privacy", register_privacy_coarse_reads, {"limit": "50"}),
         ("privacy", register_privacy_coarse_reads, {"unknown": "value"}),
@@ -1176,14 +1146,14 @@ async def test_import_gsheet_privacy_coarse_reject_invalid_raw_arguments(
     [
         (
             "import_status",
-            register_import_coarse_reads,
+            register_import_tools,
             {"sections": ["imports"]},
             "low",
             {"aggregate", "txn_type"},
         ),
         (
             "import_status",
-            register_import_coarse_reads,
+            register_import_tools,
             {"sections": ["formats"]},
             "medium",
             {
@@ -1197,7 +1167,7 @@ async def test_import_gsheet_privacy_coarse_reject_invalid_raw_arguments(
         ),
         (
             "gsheet",
-            register_gsheet_coarse_reads,
+            register_gsheet_tools,
             {},
             "medium",
             {
@@ -1266,8 +1236,8 @@ async def test_import_gsheet_privacy_coarse_emit_one_public_privacy_event(
 async def test_import_gsheet_privacy_incompatible_errors_are_canonical(
     mcp_db: object,
 ) -> None:
-    import_mcp = isolated_server(register_import_coarse_reads)
-    gsheet_mcp = isolated_server(register_gsheet_coarse_reads)
+    import_mcp = isolated_server(register_import_tools)
+    gsheet_mcp = isolated_server(register_gsheet_tools)
     privacy_mcp = isolated_server(register_privacy_coarse_reads)
 
     import_error = await _assert_canonical_error(

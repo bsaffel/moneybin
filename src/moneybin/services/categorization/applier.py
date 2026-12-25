@@ -6,7 +6,7 @@ Every write to ``app.transaction_categories``, ``app.user_merchants``,
 ``CategorizationMatcher`` (read-only) under the facade.
 
 Audit emission is scoped to the user-manual-edit path
-(``set_category`` / ``clear_category``). Bulk and automated writes are
+(``set_category_in_active_txn``). Bulk and automated writes are
 deliberately audit-silent today; broader coverage is tracked in the
 app-integrity Invariant 10 work and intentionally out of scope here.
 
@@ -27,8 +27,7 @@ import hashlib
 import json
 import logging
 import unicodedata
-from collections.abc import Callable, Generator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Literal, cast
@@ -70,13 +69,16 @@ from moneybin.services._validators import (
     validate_category_hierarchy,
     validate_category_text,
 )
+from moneybin.services.account_service import AccountNotFoundError, AccountService
 from moneybin.services.audit_service import AuditService
 from moneybin.services.categorization._shared import (
     PROVIDER_SOURCE_TYPE,
     SOURCE_PRIORITY,
     CategorizationRuleInput,
+    CategoryIdCache,
     InternalMatchType,
     MatcherKey,
+    RuleAuthor,
     canonical_matcher_key,
     is_unselective_contains,
     resolve_category_id,
@@ -486,7 +488,7 @@ class MatchApplier:
     """All writes to ``app.*`` categorization tables.
 
     Holds a ``Database`` handle plus an injected ``AuditService`` so the
-    user-manual-edit path can emit ``category.set`` / ``category.clear``
+    user-manual-edit path can emit ``category.set``
     events alongside the underlying mutation.
 
     The ``*_core`` methods (``create_merchant_core``, ``create_rules_core``,
@@ -514,50 +516,7 @@ class MatchApplier:
         self._tx_categories = TransactionCategoriesRepo(db, audit=audit)
         self._tx_splits = TransactionSplitsRepo(db, audit=audit)
 
-    @contextmanager
-    def _transaction(self) -> Generator[None]:
-        """Run the wrapped block inside a DB transaction; rollback on failure.
-
-        Rolls back on BaseException (incl. KeyboardInterrupt/SystemExit) so an
-        interrupt mid-write — e.g. between repository-owned category cascade
-        mutations — can't leave the transaction open. Same pattern as
-        BaseRepo._transaction; re-raised immediately, never swallowed.
-        """
-        self._db.begin()
-        try:
-            yield
-        except BaseException:
-            self._db.rollback()
-            raise
-        else:
-            self._db.commit()
-
     # -- Per-transaction category writes (audit emission) --
-
-    def set_category(
-        self,
-        transaction_id: str,
-        *,
-        category: str,
-        subcategory: str | None = None,
-        categorized_by: Literal["user"] = "user",
-        actor: str,
-    ) -> None:
-        """Upsert a transaction's user category and emit ``category.set`` audit.
-
-        Captures the prior row (or NULL) as ``before`` and the new shape as
-        ``after`` so the audit trail can reconstruct overwrites. Mutation +
-        audit row commit atomically. Resolution happens once, inside
-        :meth:`set_category_in_active_txn`.
-        """
-        with self._transaction():
-            self.set_category_in_active_txn(
-                transaction_id,
-                category=category,
-                subcategory=subcategory,
-                categorized_by=categorized_by,
-                actor=actor,
-            )
 
     def set_category_in_active_txn(
         self,
@@ -568,11 +527,9 @@ class MatchApplier:
         categorized_by: Literal["user"] = "user",
         actor: str,
         resolve_transaction_id: bool = True,
+        category_id: str | None = None,
     ) -> None:
-        """``set_category`` body without txn boundaries.
-
-        Use when the caller already owns a transaction and wants to batch
-        multiple category writes atomically with their own audit chain.
+        """Set one transaction's category inside the caller's transaction.
 
         ``categorized_by`` is restricted to ``"user"``. The user-manual-edit
         path is the only intended use; the direct ``INSERT ... ON CONFLICT``
@@ -583,7 +540,7 @@ class MatchApplier:
 
         ``resolve_transaction_id=True`` (default) resolves ``transaction_id``
         through the shared curation seam first (issue #538) — the safety net
-        for :meth:`set_category`'s single caller-supplied id. Safe for
+        for a caller-supplied id. Safe for
         ``TransactionService.create_manual_batch``'s pre-materialization write
         too: the resolver's liveness check also accepts a row still only in
         ``raw.manual_transactions`` (the manual entry's own raw insert,
@@ -596,10 +553,15 @@ class MatchApplier:
         would be exactly the per-row cost
         :func:`resolve_curation_transaction_id`'s own docstring calls
         disqualifying at batch scale, for zero benefit.
+
+        ``category_id`` is the id the caller already resolved the names to
+        (:func:`require_category_id`). Without it the names resolve
+        permissively, so an unknown one is stored as text with no id.
         """
         if resolve_transaction_id:
             transaction_id = resolve_curation_transaction_id(self._db, transaction_id)
-        category_id = resolve_category_id(self._db, category, subcategory)
+        if category_id is None:
+            category_id = resolve_category_id(self._db, category, subcategory)
         # Routes through the repo (paired audit, full before/after — Req 4).
         # in_outer_txn=True: the caller already owns the transaction.
         self._tx_categories.set(
@@ -611,22 +573,6 @@ class MatchApplier:
             actor=actor,
             in_outer_txn=True,
         )
-
-    def clear_category(self, transaction_id: str, *, actor: str) -> None:
-        """Delete a transaction's category row and emit ``category.clear`` audit.
-
-        Routes through the repo (full before-row capture, Req 4). No-op (and no
-        audit event) when no row exists. ``transaction_id`` is resolved
-        through the shared curation seam first (issue #538) — permissively
-        (``required=False``): clearing removes state rather than creating it,
-        so it must stay a safe no-op on an id that names no live transaction
-        (orphan cleanup) instead of refusing, per the seam's add-vs-remove
-        asymmetry (see :func:`resolve_curation_transaction_id`).
-        """
-        transaction_id = resolve_curation_transaction_id(
-            self._db, transaction_id, required=False
-        )
-        self._tx_categories.clear(transaction_id, actor=actor)
 
     # -- Merchant management --
 
@@ -642,6 +588,7 @@ class MatchApplier:
         exemplars: list[str] | None = None,
         actor: str = "system",
         in_outer_txn: bool = False,
+        category_ids: CategoryIdCache | None = None,
     ) -> str:
         """Insert a merchant mapping and return its ``merchant_id``.
 
@@ -668,6 +615,7 @@ class MatchApplier:
                 (e.g. ``"cli"``, ``"mcp"``); batch-path callers use the
                 ``"system"`` default.
             in_outer_txn: Join the caller's active transaction when true.
+            category_ids: The caller's batch cache, when it has one.
         """
         # The same two rules a split's (category, subcategory) takes, because
         # this pair is resolved against the same dim and then copied verbatim
@@ -685,7 +633,9 @@ class MatchApplier:
             raise UserError(str(exc), code=error_codes.MUTATION_INVALID_INPUT) from exc
         # Resolve the FK alongside the text snapshot (read; stays in the
         # service per Req 2). The repo owns the INSERT + audit.
-        category_id = resolve_category_id(self._db, category, subcategory)
+        category_id = (category_ids or CategoryIdCache(self._db)).resolve(
+            category, subcategory
+        )
         event = self._user_merchants.insert(
             raw_pattern=raw_pattern,
             match_type=match_type,
@@ -804,6 +754,7 @@ class MatchApplier:
         self,
         items: Sequence[CategorizationRuleInput],
         *,
+        created_by: RuleAuthor,
         actor: str = "system",
         allow_broad: bool = False,
     ) -> RuleCreationResult:
@@ -820,7 +771,7 @@ class MatchApplier:
         from the dedup key. If found, returns the existing ``rule_id``
         and bumps the ``existing`` counter; otherwise INSERTs a fresh
         12-char UUID hex ``rule_id`` with ``is_active=true`` and
-        ``created_by='ai'``.
+        the caller's ``created_by``.
 
         Same matcher with a *different* category output is a **conflict**:
         the proposal is not activated, the refusal is recorded in
@@ -855,14 +806,20 @@ class MatchApplier:
         # rules that predate the call.
         active: list[ActiveRule] = load_active_rules(self._db)
 
+        accounts = AccountService(self._db)
         for index, item in enumerate(items):
             try:
+                account_id = (
+                    accounts.resolve_account(item.account)
+                    if item.account is not None
+                    else None
+                )
                 key = canonical_matcher_key(
                     merchant_pattern=item.merchant_pattern,
                     match_type=item.match_type,
                     min_amount=item.min_amount,
                     max_amount=item.max_amount,
-                    account_id=item.account_id,
+                    account_id=account_id,
                 )
                 twin = next(
                     (
@@ -911,7 +868,7 @@ class MatchApplier:
                         # rule rather than an account- or amount-agnostic one.
                         # Strings, like every value here: `error_details` is
                         # `list[dict[str, str]]` on the MCP payload; "" is unset.
-                        "account_id": item.account_id or "",
+                        "account": item.account or "",
                         "min_amount": ""
                         if item.min_amount is None
                         else str(item.min_amount),
@@ -929,11 +886,11 @@ class MatchApplier:
                     match_type=item.match_type,
                     min_amount=item.min_amount,
                     max_amount=item.max_amount,
-                    account_id=item.account_id,
+                    account_id=account_id,
                     category=item.category,
                     subcategory=item.subcategory,
                     priority=item.priority,
-                    created_by="ai",
+                    created_by=created_by,
                 )
                 if conflict is not None:
                     conflicts.append(conflict)
@@ -952,12 +909,12 @@ class MatchApplier:
                     match_type=item.match_type,
                     min_amount=item.min_amount,
                     max_amount=item.max_amount,
-                    account_id=item.account_id,
+                    account_id=account_id,
                     category=item.category,
                     subcategory=item.subcategory,
                     category_id=category_id,
                     priority=item.priority,
-                    created_by="ai",
+                    created_by=created_by,
                     actor=actor,
                 )
                 rule_id = event.target_id
@@ -966,6 +923,9 @@ class MatchApplier:
                 created += 1
                 rule_ids.append(rule_id)
                 active = load_active_rules(self._db)
+            except AccountNotFoundError as e:
+                skipped += 1
+                error_details.append({"name": item.name, "reason": e.message})
             except Exception as e:  # DuckDB constraint errors are untyped
                 skipped += 1
                 logger.error(
@@ -1285,8 +1245,7 @@ class MatchApplier:
         verify: Callable[[RuleTargetPlan], None] | None = None,
     ) -> list[RuleTargetResult]:
         """Re-plan, verify live state, and apply every changed target atomically."""
-        self._db.begin()
-        try:
+        with self._db.transaction():
             live_plan = self.plan_rule_targets([item.target for item in plan.items])
             if verify is not None:
                 verify(live_plan)
@@ -1328,11 +1287,7 @@ class MatchApplier:
                         changed=item.action != "noop",
                     )
                 )
-            self._db.commit()
             return results
-        except BaseException:
-            self._db.rollback()
-            raise
 
     @staticmethod
     def _require_rule_id(rule_id: str | None) -> str:
@@ -1551,7 +1506,7 @@ class MatchApplier:
                     "Specify exactly one of category_id, new_category, or ignore",
                     code=error_codes.MUTATION_INVALID_INPUT,
                 )
-            with self._transaction():
+            with self._db.transaction():
                 source_type = self._curatable_source_type(
                     source_type, source_origin, category, subcategory
                 )
@@ -1616,7 +1571,7 @@ class MatchApplier:
             source_type, source_origin, category, subcategory = _normalized_source_term(
                 source_type, source_origin, category, subcategory
             )
-            with self._transaction():
+            with self._db.transaction():
                 source_type = self._curatable_source_type(
                     source_type, source_origin, category, subcategory
                 )
@@ -2653,8 +2608,7 @@ class MatchApplier:
         verify: Callable[[TaxonomyTargetPlan], None] | None = None,
     ) -> list[TaxonomyTargetResult]:
         """Re-preflight and apply one taxonomy batch atomically."""
-        self._db.begin()
-        try:
+        with self._db.transaction():
             plan = self.plan_taxonomy_targets(targets)
             if verify is not None:
                 verify(plan)
@@ -2743,25 +2697,19 @@ class MatchApplier:
                     force=target.force,
                     actor=actor,
                 )
-            self._db.commit()
-            # Recorded only after the transaction commits, so a rollback never counts.
-            for mapping in source_mappings.values():
-                CATEGORY_SOURCE_MAPPING_OUTCOMES_TOTAL.labels(
-                    outcome=mapping.outcome
-                ).inc()
-            return [
-                TaxonomyTargetResult(
-                    kind=item.kind,
-                    target_id=target_ids[index],
-                    state=item.target.state,
-                    changed=item.action != "noop",
-                    source_mapping=source_mappings.get(index),
-                )
-                for index, item in enumerate(plan.items)
-            ]
-        except BaseException:
-            self._db.rollback()
-            raise
+        # Recorded only after the transaction commits, so a rollback never counts.
+        for mapping in source_mappings.values():
+            CATEGORY_SOURCE_MAPPING_OUTCOMES_TOTAL.labels(outcome=mapping.outcome).inc()
+        return [
+            TaxonomyTargetResult(
+                kind=item.kind,
+                target_id=target_ids[index],
+                state=item.target.state,
+                changed=item.action != "noop",
+                source_mapping=source_mappings.get(index),
+            )
+            for index, item in enumerate(plan.items)
+        ]
 
     def toggle_category(
         self,
@@ -2834,7 +2782,7 @@ class MatchApplier:
                 category is referenced by at least one of the seven tracked
                 tables.
         """
-        with self._transaction():
+        with self._db.transaction():
             plan = self.plan_category_delete(category_id, force=force)
             self._apply_category_delete_plan(plan, force=force, actor=actor)
 
@@ -2853,6 +2801,7 @@ class MatchApplier:
         source_type: str = "internal",
         in_outer_txn: bool = False,
         resolve_transaction_id: bool = True,
+        category_ids: CategoryIdCache | None = None,
     ) -> WriteOutcome:
         """Insert or replace a categorization, respecting source precedence.
 
@@ -2874,6 +2823,9 @@ class MatchApplier:
         cost of the per-row alternative). This is an internal fast path, not
         a second resolution mechanism: it trusts the caller, it doesn't skip
         resolution's meaning.
+
+        ``category_ids`` is the same kind of fast path for the category: a loop
+        caller passes its batch cache so each category is looked up once.
 
         Returns:
             ``WriteOutcome.written=True`` if the write took effect (insert or
@@ -2905,7 +2857,9 @@ class MatchApplier:
         # the precedence-guarded upsert + paired audit; a precedence-skipped
         # write returns None (no mutation, no audit). Engine writes record their
         # source via categorized_by, so the audit actor is the batch ("system").
-        category_id = resolve_category_id(self._db, category, subcategory)
+        category_id = (category_ids or CategoryIdCache(self._db)).resolve(
+            category, subcategory
+        )
         event = self._tx_categories.upsert_guarded(
             transaction_id,
             category=category,
@@ -2968,7 +2922,7 @@ class MatchApplier:
             ),
         )
         prepared: list[dict[str, object]] = []
-        category_ids: dict[tuple[str, str | None], str | None] = {}
+        category_ids = CategoryIdCache(self._db)
         for categorization in categorizations:
             categorized_by = str(categorization["categorized_by"])
             if categorized_by not in SOURCE_PRIORITY:
@@ -2983,18 +2937,13 @@ class MatchApplier:
                     code=error_codes.TRANSACTION_REFERENCE_NOT_FOUND,
                 )
             transaction_id = resolved_ids[raw_transaction_id]
-            category_key = (
-                str(categorization["category"]),
-                cast("str | None", categorization["subcategory"]),
-            )
-            if category_key not in category_ids:
-                category_ids[category_key] = resolve_category_id(
-                    self._db, *category_key
-                )
             prepared.append({
                 **categorization,
                 "transaction_id": transaction_id,
-                "category_id": category_ids[category_key],
+                "category_id": category_ids.resolve(
+                    str(categorization["category"]),
+                    cast("str | None", categorization["subcategory"]),
+                ),
             })
         written = self._tx_categories.upsert_guarded_many(prepared, actor="system")
         skipped_ids = sorted(

@@ -14,7 +14,7 @@ The table and receipt excerpts below come from the family demo persona at a 100-
 uv run moneybin demo --persona family
 ```
 
-That build ends with a `Demo profile ready` receipt: 4 accounts saved, 2886 transactions saved, 2473 categorized, net worth 420,080.77, doctor clean — three calendar years ending on the last complete one, two bank accounts and two credit cards, seed 42. The seed fixes the figures within one calendar year: the window ends on the last complete year and `demo` has no option to pin it, so a rerun after January 1 shifts every date-bound number a year forward while the shapes hold.
+That build ends with a `Demo profile ready` receipt: 4 accounts saved, 2886 transactions saved, 2473 categorized, net worth 420,080.77, one doctor warning because the balances are more than 30 days old — three calendar years ending on the last complete one, two bank accounts and two credit cards, seed 42. The seed fixes the figures within one calendar year: the window ends on the last complete year and `demo` has no option to pin it, so a rerun after January 1 shifts every date-bound number a year forward while the shapes hold.
 
 ## The ten built-in reports
 
@@ -72,9 +72,9 @@ $ uv run moneybin reports net-worth --interval monthly --from-date 2025-01-01 --
 │ USD                │ 2025-07-31   │                       0 │ 362,791.60 │ +10,035.53 │
 │ USD                │ 2025-08-31   │                       0 │ 381,166.67 │ +18,375.07 │
 │ USD                │ 2025-09-30   │                       0 │ 390,621.39 │  +9,454.72 │
-│ USD                │ 2025-10-31   │                       0 │ 400,802.98 │ +10,181.59 │
-│ USD                │ 2025-11-30   │                       0 │ 410,815.53 │ +10,012.55 │
-│ USD                │ 2025-12-31   │                       0 │ 420,080.77 │  +9,265.24 │
+│ USD                │ 2025-10-31   │                       0 │ 400,767.89 │ +10,146.50 │
+│ USD                │ 2025-11-30   │                       0 │ 410,775.08 │ +10,007.19 │
+│ USD                │ 2025-12-31   │                       0 │ 420,080.77 │  +9,305.69 │
 └────────────────────┴──────────────┴─────────────────────────┴────────────┴────────────┘
 5 of 12 columns shown — --wide for all
 
@@ -171,10 +171,10 @@ Six months is 64 rows; July through November are trimmed here. Cash flow is sign
 
 ```console
 $ uv run moneybin reports recurring-subscriptions
-No rows matched recurring_subscriptions (min_confidence=0.5, status=active).
+recurring_subscriptions has no rows with its defaults (min_confidence=0.5, status=active).
 ```
 
-No rows, and the command names the filters it searched. `--status` defaults to `active`, and a stream counts as active while its last charge is within 60 days or two cadence intervals, whichever is longer; the demo's data ends on the last December 31, and this transcript was captured in September, when every stream had lapsed — rerun the demo in January and the same command lists them as active. On live data the default is what you want. Here, ask for everything:
+No rows, and the command names the defaults it searched with. `--status` defaults to `active`, and a stream counts as active while its last charge is within 60 days or two cadence intervals, whichever is longer; the demo's data ends on the last December 31, and this transcript was captured in December, when every stream had lapsed — rerun the demo in January and the same command lists them as active. On live data the default is what you want. Here, ask for everything:
 
 ```console
 $ uv run moneybin reports recurring-subscriptions --status all
@@ -262,9 +262,9 @@ Twenty-five rows come back on this persona (the default `--top`); twenty are tri
 
 ```console
 $ uv run moneybin reports balance-drift
-No rows matched balance_drift (status=all).
-› Filtering to one account: moneybin reports balance-drift --account '<name or id>'
-› Showing drift rows: moneybin reports balance-drift --status drift
+balance_drift has no rows with its defaults (status=all).
+› Recording a balance to check against:
+moneybin accounts balance assert '<account>' '<YYYY-MM-DD>' '<amount>'
 ```
 
 No rows on the demo, because drift needs an assertion: a balance you typed from a statement, recorded with `accounts balance assert`. Each assertion becomes one row comparing the asserted figure to the balance the transactions imply on that date, bucketed `clean`, `warning`, `drift`, `no-data`, or `currency-mismatch`. It is the report that tells you an import is missing rows.
@@ -342,7 +342,6 @@ Description: Monthly spending trend with MoM, YoY, and 3-month-trailing deltas.
 Reads:       reports.spending_trend
 Graduation:  already_materialized
 Updated:     -
-Fingerprint: -
 ┏━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━┓
 ┃ column           ┃ class      ┃ origin   ┃ upstream ┃
 ┡━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━┩
@@ -361,7 +360,7 @@ Fingerprint: -
 └──────────────────┴────────────┴──────────┴──────────┘
 ```
 
-The `SQL:` and `Template:` blocks that follow the table, the closing `Withheld from the rendered SQL (classed above the lowest tier): ?1, ?2` line, and the blank line plus the description's second paragraph, which wraps at this width, are trimmed here. `Updated` and `Fingerprint` print `-` because a built-in has neither. The SQL reads the `reports.spending_trend` view, which the [data model](../reference/data-model.md) documents column by column, and you can run it yourself with `moneybin sql query` once you replace each `?` with a literal: the date bounds stay withheld as `?` because their values carry a privacy class, and `sql query` binds nothing. The `class` column is what decides masking when the report leaves the machine through MCP or an export. `Graduation` says whether the report could be materialized as a view of its own; `Fingerprint`, on a saved report, is a hash over the SQL text, the classes of every column it reads, and the current masking policy for each of those classes; a run whose recomputed hash differs — the SQL was rewritten, even to the same shape, or a policy moved — re-derives the classes before serving anything.
+The `SQL:` and `Template:` blocks that follow the table, the closing `Withheld from the rendered SQL (classed above the lowest tier): ?1, ?2` line, and the blank line plus the description's second paragraph, which wraps at this width, are trimmed here. `Updated` prints `-` because a built-in has no edit date. The SQL reads the `reports.spending_trend` view, which the [data model](../reference/data-model.md) documents column by column, and you can run it yourself with `moneybin sql query` once you replace each `?` with a literal: the date bounds stay withheld as `?` because their values carry a privacy class, and `sql query` binds nothing. The `class` column is what decides masking when the report leaves the machine through MCP or an export. `Graduation` says whether the report could be materialized as a view of its own.
 
 ## JSON
 
@@ -372,7 +371,7 @@ $ uv run moneybin reports run core:recurring_subscriptions --param status=all --
 {
   "status": "ok",
   "summary": {
-    "total_count": 3,
+    "total_count": 9,
     "returned_count": 2,
     "has_more": true,
     "sensitivity": "high",
@@ -380,17 +379,17 @@ $ uv run moneybin reports run core:recurring_subscriptions --param status=all --
   },
   "data": [
     {
-      "merchant_id": "189ee82b6fbe",
+      "merchant_id": "08120b42996c",
       "merchant_normalized": "Mortgage Payment",
       "currency_code": "USD",
       "cadence": "monthly",
       "status": "inactive",
-      "first_seen": "2025-04-01",
+      "first_seen": "2025-07-01",
       "last_seen": "2025-12-01",
-      "interval_days_avg": 30.5,
-      "interval_days_stddev": 0.5345224838248488,
-      "confidence": 0.9618198225839394,
-      "occurrence_count": 9,
+      "interval_days_avg": 30.6,
+      "interval_days_stddev": 0.5477225575051665,
+      "confidence": 0.9608769601782023,
+      "occurrence_count": 6,
       "avg_amount": 2100.0,
       "annualized_cost": 25200.0
     },
@@ -400,12 +399,12 @@ $ uv run moneybin reports run core:recurring_subscriptions --param status=all --
       "currency_code": "USD",
       "cadence": "monthly",
       "status": "inactive",
-      "first_seen": "2025-04-05",
+      "first_seen": "2025-07-05",
       "last_seen": "2025-12-05",
-      "interval_days_avg": 30.5,
-      "interval_days_stddev": 0.5345224838248488,
-      "confidence": 0.9618198225839394,
-      "occurrence_count": 9,
+      "interval_days_avg": 30.6,
+      "interval_days_stddev": 0.5477225575051665,
+      "confidence": 0.9608769601782023,
+      "occurrence_count": 6,
       "avg_amount": 500.0,
       "annualized_cost": 6000.0
     }
@@ -414,7 +413,7 @@ $ uv run moneybin reports run core:recurring_subscriptions --param status=all --
 }
 ```
 
-`has_more` says the `--limit` cut the result, and while it is true `total_count` is a lower bound rather than the total: execution fetches one row past the cap and reports that, so the `3` above means at least three — the uncapped `--status all` run earlier on this page shows nine — and the exact count means a `--limit` above it (`reports run` caps at 1,000,000 rows even with no flag) or a `COUNT(*)` through `moneybin sql query`. Every column carries a privacy class — what it reveals: a merchant, an amount, an account id — that decides what is masked when the value leaves the machine through MCP or an export; `sensitivity` is the highest class among the returned columns, and the [MCP server guide](mcp-server.md) says what the server does with it. `display_currency` names the currency the amounts are in, and a converted read adds `applied_rates` and, when a row could not be priced, `degraded_reason`. The `›` lines become `actions`. The envelope's full contract is in the [CLI reference](cli-reference.md#output-envelopes).
+`has_more` says the `--limit` cut the result, and `total_count` is every row the report matches: `9` here, the same nine the uncapped `--status all` run earlier on this page shows. `reports run` caps at 1,000,000 rows even with no flag. Every column carries a privacy class — what it reveals: a merchant, an amount, an account id — that decides what is masked when the value leaves the machine through MCP or an export; `sensitivity` is the highest class among the returned columns, and the [MCP server guide](mcp-server.md) says what the server does with it. `display_currency` names the currency the amounts are in, and a converted read adds `applied_rates` and, when a row could not be priced, `degraded_reason`. The `›` lines become `actions`. The envelope's full contract is in the [CLI reference](cli-reference.md#output-envelopes).
 
 ## Save your own report
 
@@ -427,22 +426,22 @@ Report:    coffee
 Report ID: user:r4e8db8ea2568
 ```
 
-`currency_code` sits in the grouping key and the rank is taken within it, so a profile holding two currencies gets a top five per currency rather than one sum across both. Saving a report derives its privacy classes and checks nothing about its arithmetic, so keeping currencies apart in your own SQL is on you; the built-ins do it this same way. `--sql-file` takes the query from a file instead. Run it by name:
+`currency_code` sits in the grouping key and the rank is taken within it, so a profile holding two currencies gets a top five per currency rather than one sum across both. Saving a report checks that the query runs and nothing about its arithmetic, so keeping currencies apart in your own SQL is on you; the built-ins do it this same way. `--sql-file` takes the query from a file instead. Run it by name:
 
 ```console
 $ uv run moneybin reports run coffee --param "category=Food & Drink"
-┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┓
-┃ merchant_name ┃ currency_code ┃ spend    ┃
-┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━┩
-│ Costco        │ USD           │ -6441.18 │
-│ Trader Joe's  │ USD           │ -3260.58 │
-│ Kroger        │ USD           │ -2842.24 │
-│ Instacart     │ USD           │ -2391.18 │
-│ Whole Foods   │ USD           │ -2329.06 │
-└───────────────┴───────────────┴──────────┘
+┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━┓
+┃ merchant_name ┃ currency_code ┃     spend ┃
+┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━┩
+│ Costco        │ USD           │ −6,441.18 │
+│ Trader Joe's  │ USD           │ −3,260.58 │
+│ Kroger        │ USD           │ −2,842.24 │
+│ Instacart     │ USD           │ −2,391.18 │
+│ Whole Foods   │ USD           │ −2,329.06 │
+└───────────────┴───────────────┴───────────┘
 ```
 
-You never declare privacy classes. MoneyBin derives them from the SQL at save time — a column read from `core.fct_transactions.merchant_name` is a `merchant_name`, a sum over `amount` is a `txn_amount` — and stores them, so on `run`, `explain`, and the MCP tool a saved report masks exactly as a built-in does. A redacted export goes further, because a saved report's column names, parameter names, and SQL are your own text; the [Export](#export) section says what it withholds:
+You never declare anything about privacy. A saved report runs against views that already hide account and routing numbers, the way [`moneybin sql query`](sql-access.md) does: a full number reads as a stand-in such as `****5678~a3b54a21`, and every count, sum and score is the real answer. `reports create` names the hidden columns your query reads. Two things follow. A filter on a full number finds nothing, so use `moneybin accounts resolve` to find an account by its number and filter on its account ID. And the part after `~` changes from one run to the next, so don't store it. A redacted export goes further, because a saved report's column names, parameter names, and SQL are your own text; the [Export](#export) section says what it withholds:
 
 ```console
 $ uv run moneybin reports explain coffee --param "category=Food & Drink"
@@ -453,7 +452,6 @@ Description: Top merchants in one category
 Reads:       core.fct_transactions
 Graduation:  eligible
 Updated:     2026-09-27 12:01:40.543148
-Fingerprint: a5ff30ae3f62c0dd6368d61fbc135744746672b11e247952a2d8abfba8b35a71
 ┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 ┃ column        ┃ class         ┃ origin   ┃ upstream                            ┃
 ┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
@@ -465,7 +463,7 @@ Fingerprint: a5ff30ae3f62c0dd6368d61fbc135744746672b11e247952a2d8abfba8b35a71
 
 The `SQL:` and `Template:` lines under that table are trimmed above; they print the saved query in bound and template form, each on one line that is never wrapped or cropped however long the query is.
 
-A report may read `raw.*` or `prep.*` too, but those schemas declare few columns, so everything else is returned as stored, and an AI app needs your remembered PDF consent to run a report over `raw.pdf_*`. Keep saved reports on `core.*` and `reports.*` unless you have read [what the AI provider sees](what-the-ai-sees.md). When a derived class is stricter than the column deserves, `reports reclassify` lowers it for one column, with a `--reason`, and the change is audited.
+A report may read `raw.*` or `prep.*` too, but those schemas declare few columns, so everything else is returned as stored, and an AI app needs your remembered PDF consent to run a report over `raw.pdf_*`. Keep saved reports on `core.*` and `reports.*` unless you have read [what the AI provider sees](what-the-ai-sees.md).
 
 The rest of the lifecycle:
 
@@ -492,7 +490,7 @@ Report:    coffee
 Report ID: user:r4e8db8ea2568
 ```
 
-`reports set` also renames (`--name`), re-describes, and replaces the SQL or the parameters, re-deriving the privacy classes when it does. `--restore` unarchives. A delete is audited; `system audit undo` brings the report back.
+`reports set` also renames (`--name`), re-describes, and replaces the SQL or the parameters, checking the query again when it does. `--restore` unarchives. A delete is audited; `system audit undo` brings the report back.
 
 ## One display currency
 

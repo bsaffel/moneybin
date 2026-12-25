@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from decimal import Decimal
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -17,6 +18,7 @@ from moneybin.connectors.gsheet.connection_service import (
     rows_to_df,
 )
 from moneybin.connectors.gsheet.errors import GSheetError
+from moneybin.connectors.gsheet.pull_service import GSheetPullService
 from moneybin.connectors.gsheet.testing.fake_oauth_client import TestOAuthClient
 from moneybin.connectors.gsheet.testing.fake_sheets_client import (
     FakeSheetTab,
@@ -30,6 +32,8 @@ from moneybin.repositories.export_destinations_repo import ExportDestinationsRep
 from moneybin.repositories.gsheet_connections_repo import (
     GSheetConnectionExportDestinationConflictError,
 )
+from moneybin.services.account_id_reissue import AccountIdReissueService
+from moneybin.services.account_service import AccountNotFoundError
 from moneybin.services.withheld_accounts import withheld_accounts
 from moneybin.tables import (
     GSHEET_SEEDS,
@@ -46,11 +50,11 @@ def test_connect_rejects_an_unknown_account_id_before_the_sheets_api(
     oauth.revoke()
     sheets.inject_error_for("metadata", AssertionError("API must not be called"))
 
-    with pytest.raises(GSheetError, match="never creates one") as refused:
+    with pytest.raises(AccountNotFoundError) as refused:
         service.connect(
             ConnectionRequest(
                 url="https://docs.google.com/spreadsheets/d/ss1/edit#gid=0",
-                account_id="999900001111",
+                account="999900001111",
             )
         )
 
@@ -230,8 +234,7 @@ def test_connect_transactions_high_confidence(in_memory_db: Database) -> None:
     req = ConnectionRequest(
         url="https://docs.google.com/spreadsheets/d/ss1/edit#gid=0",
         adapter=None,
-        account_name="Chase Checking",
-        account_id="acct_chase",
+        new_account="Chase Checking",
         yes=True,
     )
     result = svc.connect(req)
@@ -248,8 +251,7 @@ def test_connect_inferred_inversion_requires_sign_before_write_or_pull(
     req = ConnectionRequest(
         url="https://docs.google.com/spreadsheets/d/ssCredit/edit#gid=0",
         adapter="transactions",
-        account_name="Card",
-        account_id="acct_card",
+        new_account="Card",
         yes=True,
     )
 
@@ -293,8 +295,7 @@ def test_connect_rejects_inferred_sign_from_discarded_amount_source(
                     "https://docs.google.com/spreadsheets/d/ssReplacedAmount/edit#gid=0"
                 ),
                 adapter="transactions",
-                account_name="Card",
-                account_id="acct_card",
+                new_account="Card",
                 column_mapping={"Other Amount": "amount"},
                 yes=True,
                 human_sign_confirmation=True,
@@ -321,8 +322,7 @@ def test_connect_explicit_negative_is_income_sign_succeeds(
         ConnectionRequest(
             url="https://docs.google.com/spreadsheets/d/ssCredit/edit#gid=0",
             adapter="transactions",
-            account_name="Card",
-            account_id="acct_card",
+            new_account="Card",
             sign="negative_is_income",
             yes=True,
             no_initial_pull=True,
@@ -352,8 +352,7 @@ def test_connect_rejects_split_sign_for_single_amount_before_write_or_pull(
                     "ssSingleSplitSign/edit#gid=0"
                 ),
                 adapter="transactions",
-                account_name="Card",
-                account_id="acct_card",
+                new_account="Card",
                 sign="split_debit_credit",
                 yes=True,
             )
@@ -374,8 +373,7 @@ def test_connect_yes_does_not_confirm_inferred_sign(
             ConnectionRequest(
                 url="https://docs.google.com/spreadsheets/d/ssCredit/edit#gid=0",
                 adapter="transactions",
-                account_name="Card",
-                account_id="acct_card",
+                new_account="Card",
                 yes=True,
                 no_initial_pull=True,
             )
@@ -392,8 +390,7 @@ def test_internal_human_sign_confirmation_succeeds_without_persisting_signal(
         ConnectionRequest(
             url="https://docs.google.com/spreadsheets/d/ssCredit/edit#gid=0",
             adapter="transactions",
-            account_name="Card",
-            account_id="acct_card",
+            new_account="Card",
             yes=True,
             human_sign_confirmation=True,
             no_initial_pull=True,
@@ -425,8 +422,7 @@ def test_split_debit_override_requires_human_then_loads_negative_expense(
     request = ConnectionRequest(
         url="https://docs.google.com/spreadsheets/d/ssSplitDebit/edit#gid=0",
         adapter="transactions",
-        account_name="Card",
-        account_id="acct_card",
+        new_account="Card",
         column_mapping={"Debit": "amount"},
         yes=True,
     )
@@ -472,8 +468,7 @@ def test_split_credit_override_retains_positive_income_polarity(
         ConnectionRequest(
             url="https://docs.google.com/spreadsheets/d/ssSplitCredit/edit#gid=0",
             adapter="transactions",
-            account_name="Card",
-            account_id="acct_card",
+            new_account="Card",
             column_mapping={"Credit": "amount"},
             yes=True,
         )
@@ -509,8 +504,7 @@ def test_split_override_with_unknown_source_role_requires_explicit_sign(
                     "https://docs.google.com/spreadsheets/d/ssSplitUnknown/edit#gid=0"
                 ),
                 adapter="transactions",
-                account_name="Card",
-                account_id="acct_card",
+                new_account="Card",
                 column_mapping={"Other Amount": "amount"},
                 yes=True,
             )
@@ -530,8 +524,7 @@ def test_reconnect_explicit_sign_bypasses_inferred_inversion_gate(
         ConnectionRequest(
             url=("https://docs.google.com/spreadsheets/d/ssReconnectSign/edit#gid=0"),
             adapter="transactions",
-            account_name="Card",
-            account_id="acct_card",
+            new_account="Card",
             yes=True,
             no_initial_pull=True,
         )
@@ -566,8 +559,7 @@ def test_reconnect_rejects_split_sign_for_single_amount_without_mutation(
                 "https://docs.google.com/spreadsheets/d/ssReconnectSplitSign/edit#gid=0"
             ),
             adapter="transactions",
-            account_name="Card",
-            account_id="acct_card",
+            new_account="Card",
             yes=True,
         )
     )
@@ -785,10 +777,10 @@ def test_connect_transactions_unbound_when_sheet_carries_account_column(
 def test_connect_transactions_resolves_account_name_to_id(
     in_memory_db: Database,
 ) -> None:
-    """account_name resolves via AccountService.resolve_strict at connect time.
+    """account_name resolves via AccountService.resolve_account at connect time.
 
     The dim_accounts view is SQLMesh-built and isn't materialized in the
-    in_memory_db fixture; mocking resolve_strict tests the *wiring* (that
+    in_memory_db fixture; mocking resolve_account tests the *wiring* (that
     connect calls the resolver and stores its result as account_id),
     which is what the surface contract guarantees. AccountService has
     its own tests for the SQL lookup logic.
@@ -800,42 +792,34 @@ def test_connect_transactions_resolves_account_name_to_id(
     req = ConnectionRequest(
         url="https://docs.google.com/spreadsheets/d/ss1/edit#gid=0",
         adapter="transactions",
-        account_name="Chase Checking",
+        account="Chase Checking",
         yes=True,
         no_initial_pull=True,
     )
     with patch(
-        "moneybin.services.account_service.AccountService.resolve_strict",
+        "moneybin.services.account_service.AccountService.resolve_account",
         return_value="acct_chase_check",
     ) as resolver:
         result = svc.connect(req)
-    resolver.assert_called_once_with("Chase Checking")
+    resolver.assert_called_once_with("Chase Checking", allow_archived=False)
     assert result.connection.account_id == "acct_chase_check"
-    assert result.connection.account_name == "Chase Checking"
+    assert result.connection.account_name is None
 
 
 def test_connect_transactions_account_name_not_found_surfaces_error(
     in_memory_db: Database,
 ) -> None:
     """Unknown account_name → AccountNotFoundError surfaces (UserError subclass)."""
-    from unittest.mock import patch
-
-    from moneybin.services.account_service import AccountNotFoundError
-
     svc, sheets, _ = _make_service(in_memory_db)
     sheets.register_workbook("ss1", _tiller_workbook())
     req = ConnectionRequest(
         url="https://docs.google.com/spreadsheets/d/ss1/edit#gid=0",
         adapter="transactions",
-        account_name="Nonexistent Account",
+        account="Nonexistent Account",
         yes=True,
     )
-    with patch(
-        "moneybin.services.account_service.AccountService.resolve_strict",
-        side_effect=AccountNotFoundError(query="Nonexistent Account", candidates=[]),
-    ):
-        with pytest.raises(AccountNotFoundError):
-            svc.connect(req)
+    with pytest.raises(AccountNotFoundError):
+        svc.connect(req)
 
 
 def _medium_confidence_workbook() -> FakeWorkbook:
@@ -861,8 +845,7 @@ def test_connect_transactions_medium_confidence_requires_yes(
     req = ConnectionRequest(
         url="https://docs.google.com/spreadsheets/d/ssM/edit#gid=0",
         adapter="transactions",
-        account_name="Chase Checking",
-        account_id="acct_chase",
+        new_account="Chase Checking",
         yes=False,
     )
     # Either rejected as ambiguous (medium) or low-confidence — both are
@@ -881,8 +864,7 @@ def test_reconnect_medium_confidence_requires_yes(in_memory_db: Database) -> Non
         ConnectionRequest(
             url="https://docs.google.com/spreadsheets/d/ssR/edit#gid=0",
             adapter="transactions",
-            account_name="Chase Checking",
-            account_id="acct_chase",
+            new_account="Chase Checking",
             yes=True,
             no_initial_pull=True,
         )
@@ -906,8 +888,7 @@ def test_reconnect_inferred_inversion_stops_before_update_or_pull(
         ConnectionRequest(
             url="https://docs.google.com/spreadsheets/d/ssR/edit#gid=0",
             adapter="transactions",
-            account_name="Chase Checking",
-            account_id="acct_chase",
+            new_account="Chase Checking",
             yes=True,
             no_initial_pull=True,
         )
@@ -942,8 +923,7 @@ def test_connect_no_initial_pull_skips_pull(in_memory_db: Database) -> None:
     req = ConnectionRequest(
         url="https://docs.google.com/spreadsheets/d/ss1/edit#gid=0",
         adapter="transactions",
-        account_name="Chase Checking",
-        account_id="acct_chase",
+        new_account="Chase Checking",
         yes=True,
         no_initial_pull=True,
     )
@@ -1125,8 +1105,7 @@ class TestGSheetPartialMergeColumnMapping:
         req = ConnectionRequest(
             url="https://docs.google.com/spreadsheets/d/ssPM/edit#gid=0",
             adapter="transactions",
-            account_name="Chase Checking",
-            account_id="acct_chase",
+            new_account="Chase Checking",
             # source→dest override: remap "Description" source col to "description" dest
             # (same result as detection, but exercises the partial-merge path)
             column_mapping={"Description": "description"},
@@ -1167,8 +1146,7 @@ class TestGSheetPartialMergeColumnMapping:
         req = ConnectionRequest(
             url="https://docs.google.com/spreadsheets/d/ssPM2/edit#gid=0",
             adapter="transactions",
-            account_name="Test",
-            account_id="acct_test",
+            new_account="Test",
             column_mapping={"ColB": "amount"},  # only amount; no transaction_date
             yes=True,
             no_initial_pull=True,
@@ -1185,8 +1163,7 @@ class TestGSheetPartialMergeColumnMapping:
         req = ConnectionRequest(
             url="https://docs.google.com/spreadsheets/d/ssPM3/edit#gid=0",
             adapter="transactions",
-            account_name="Chase Checking",
-            account_id="acct_chase",
+            new_account="Chase Checking",
             # "NoSuchCol" is not in the sheet headers.
             column_mapping={"NoSuchCol": "description"},
             yes=True,
@@ -1210,8 +1187,7 @@ class TestGSheetSharedConfidenceBands:
         req = ConnectionRequest(
             url="https://docs.google.com/spreadsheets/d/ssBands/edit#gid=0",
             adapter="transactions",
-            account_name="Chase Checking",
-            account_id="acct_chase",
+            new_account="Chase Checking",
             yes=False,  # no explicit acceptance — relies on high confidence
             no_initial_pull=True,
         )
@@ -1255,8 +1231,7 @@ class TestGSheetSharedConfidenceBands:
         req = ConnectionRequest(
             url="https://docs.google.com/spreadsheets/d/ssBands2/edit#gid=0",
             adapter="transactions",
-            account_name="Chase Checking",
-            account_id="acct_chase",
+            new_account="Chase Checking",
             yes=False,  # no explicit acceptance — high tier succeeds without --yes
             no_initial_pull=True,
         )
@@ -1472,8 +1447,7 @@ def test_connect_notes_renamed_duplicate_headers(in_memory_db: Database) -> None
     req = ConnectionRequest(
         url="https://docs.google.com/spreadsheets/d/ss1/edit#gid=0",
         adapter="transactions",
-        account_name="Chase Checking",
-        account_id="acct_chase",
+        new_account="Chase Checking",
         yes=True,
         no_initial_pull=True,
     )
@@ -1573,8 +1547,7 @@ def test_reconnect_notes_renamed_duplicate_headers(in_memory_db: Database) -> No
         ConnectionRequest(
             url="https://docs.google.com/spreadsheets/d/ssRDup/edit#gid=0",
             adapter="transactions",
-            account_name="Chase Checking",
-            account_id="acct_chase",
+            new_account="Chase Checking",
             yes=True,
             no_initial_pull=True,
         )
@@ -1622,8 +1595,7 @@ def test_connect_note_reflects_an_override_of_a_renamed_column(
     req = ConnectionRequest(
         url="https://docs.google.com/spreadsheets/d/ss1/edit#gid=0",
         adapter="transactions",
-        account_name="Chase Checking",
-        account_id="acct_chase",
+        new_account="Chase Checking",
         yes=True,
         no_initial_pull=True,
         column_mapping={"Amount_duplicated_0": "amount"},
@@ -1793,16 +1765,25 @@ def test_a_sheet_bound_to_an_unidentified_account_is_repaired_as_reported(
 
     def connect(url: str, account_id: str) -> str:
         return svc.connect(
-            ConnectionRequest(url=url, account_id=account_id, yes=True)
+            ConnectionRequest(url=url, account=account_id, yes=True)
         ).connection.connection_id
 
     # The legacy state: an unlinked account was listed under its source key when
     # the sheet was connected, and no longer is.
-    db.execute("INSERT INTO core.dim_accounts (account_id) VALUES (?)", [stale_key])
+    AccountLinksRepo(db).insert(
+        link_id="link-stale",
+        account_id=stale_key,
+        ref_kind="source_native",
+        ref_value=stale_key,
+        source_type="ofx",
+        source_origin="earlier-version",
+        decided_by="auto",
+        actor="test",
+    )
     stale = connect(
         "https://docs.google.com/spreadsheets/d/ss-stale/edit#gid=0", stale_key
     )
-    db.execute("DELETE FROM core.dim_accounts WHERE account_id = ?", [stale_key])
+    db.execute("DELETE FROM app.account_links WHERE account_id = ?", [stale_key])
 
     held = withheld_accounts(db)
     assert held.transaction_count == 1
@@ -1811,9 +1792,74 @@ def test_a_sheet_bound_to_an_unidentified_account_is_repaired_as_reported(
     ((connection_id, url),) = held.unidentified_sheets
     assert connection_id == stale
     assert f"moneybin gsheet disconnect {stale} --purge`" in held.summary
-    assert f"moneybin gsheet connect '{url}' --account-id <id>`" in held.summary
+    assert f"moneybin gsheet connect '{url}' --account <account>`" in held.summary
     assert stale_key not in held.summary
 
     svc.disconnect(stale, purge=True)
     connect(url, "acct-checking")
     assert not withheld_accounts(db)
+
+
+def test_connect_refuses_an_account_id_that_only_the_dim_holds(
+    in_memory_db: Database,
+) -> None:
+    """Before the first refresh, the dim can still list an old account number."""
+    number = "400012345678"
+    in_memory_db.execute(
+        "INSERT INTO core.dim_accounts (account_id) VALUES (?)", [number]
+    )
+    svc, sheets, _ = _make_service(in_memory_db)
+    sheets.register_workbook("ss-number", _tiller_workbook())
+    with pytest.raises(AccountNotFoundError) as refused:
+        svc.connect(
+            ConnectionRequest(
+                url="https://docs.google.com/spreadsheets/d/ss-number/edit#gid=0",
+                account=number,
+                yes=True,
+            )
+        )
+    assert number not in str(refused.value)
+
+
+def test_a_bound_sheet_keeps_its_row_ids_after_its_account_id_is_replaced(
+    in_memory_db: Database,
+) -> None:
+    db = in_memory_db
+    number = "400012345678"
+    AccountLinksRepo(db).insert(
+        link_id="link-number",
+        account_id=number,
+        ref_kind="source_native",
+        ref_value=number,
+        source_type="ofx",
+        source_origin="synthetic-bank",
+        decided_by="auto",
+        actor="test",
+    )
+    svc, sheets, oauth = _make_service(db)
+    sheets.register_workbook("ss-bound", _tiller_workbook())
+    connection_id = svc.connect(
+        ConnectionRequest(
+            url="https://docs.google.com/spreadsheets/d/ss-bound/edit#gid=0",
+            account=number,
+            yes=True,
+        )
+    ).connection.connection_id
+
+    def rows() -> list[Any]:
+        return db.execute(
+            "SELECT transaction_id, account_id FROM raw.tabular_transactions"
+        ).fetchall()
+
+    before = rows()
+    db.execute("DELETE FROM app.account_links WHERE source_type = 'seed'")
+    assert AccountIdReissueService(db).apply().replaced == 1
+    GSheetPullService(db=db, sheets_client=sheets, oauth_client=oauth).pull_connection(
+        connection_id
+    )
+
+    assert rows() == before
+    assert not withheld_accounts(db)
+    assert db.execute(
+        "SELECT COUNT(DISTINCT account_id) FROM app.account_links"
+    ).fetchone() == (1,)

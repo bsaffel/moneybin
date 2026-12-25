@@ -106,13 +106,13 @@ async def test_system_status_surfaces_schema_drift_when_columns_missing(
 ) -> None:
     """schema_drift block lists missing columns when drift is detected."""
     with get_database(read_only=False) as db:
-        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN display_name")
+        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN account_name")
     env = system_status()
     data = env.to_dict()["data"]
     assert data.get("schema_drift") is not None
     tables = data["schema_drift"]["tables"]
     entry = next(t for t in tables if t["name"] == "core.dim_accounts")
-    assert "display_name" in entry["missing_columns"]
+    assert "account_name" in entry["missing_columns"]
     assert data["schema_drift"]["remediation"] == "moneybin refresh"
 
 
@@ -120,79 +120,81 @@ async def test_system_status_surfaces_schema_drift_when_columns_missing(
 async def test_system_status_action_hint_for_schema_drift(mcp_db: object) -> None:
     """Actions array includes a refresh remediation hint when drift detected."""
     with get_database(read_only=False) as db:
-        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN display_name")
+        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN account_name")
     env = system_status()
     actions = env.to_dict()["actions"]
     assert any("drifted" in a for a in actions)
 
 
 @pytest.mark.unit
-def test_check_schema_at_boot_self_heals_drift(mcp_db: object, mocker: object) -> None:
+def test_rebuild_outdated_models_self_heals_drift(
+    mcp_db: object, mocker: object
+) -> None:
     """Drift triggers one apply() attempt and boot completes when it resolves."""
-    from moneybin.mcp.server import check_schema_at_boot
+    from moneybin.orchestration.model_rebuild import rebuild_outdated_models
     from moneybin.orchestration.refresh import RefreshResult
 
     with get_database(read_only=False) as db:
-        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN display_name")
+        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN account_name")
 
     def _fake_apply(db: Any, **kwargs: Any) -> RefreshResult:
         # Simulate SQLMesh restoring the dropped column.
-        db.execute("ALTER TABLE core.dim_accounts ADD COLUMN display_name VARCHAR")
+        db.execute("ALTER TABLE core.dim_accounts ADD COLUMN account_name VARCHAR")
         return RefreshResult(applied=True, duration_seconds=0.01)
 
     mocker.patch("moneybin.orchestration.refresh.refresh", _fake_apply)  # type: ignore[attr-defined]
 
-    check_schema_at_boot()
+    rebuild_outdated_models()
 
 
 @pytest.mark.unit
-def test_check_schema_at_boot_raises_when_heal_does_not_resolve(
+def test_rebuild_outdated_models_raises_when_heal_does_not_resolve(
     mcp_db: object, mocker: object
 ) -> None:
     """apply() succeeds but post-verify still finds drift → SchemaDriftError."""
     from moneybin.database import SchemaDriftError
-    from moneybin.mcp.server import check_schema_at_boot
+    from moneybin.orchestration.model_rebuild import rebuild_outdated_models
     from moneybin.orchestration.refresh import RefreshResult
 
     with get_database(read_only=False) as db:
-        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN display_name")
+        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN account_name")
 
     def _fake_apply(db: Any, **kwargs: Any) -> RefreshResult:
         return RefreshResult(applied=True, duration_seconds=0.01)
 
     mocker.patch("moneybin.orchestration.refresh.refresh", _fake_apply)  # type: ignore[attr-defined]
 
-    with pytest.raises(SchemaDriftError, match="persist after auto-heal"):
-        check_schema_at_boot()
+    with pytest.raises(SchemaDriftError, match="still outdated after a rebuild"):
+        rebuild_outdated_models()
 
 
 @pytest.mark.unit
-def test_check_schema_at_boot_propagates_apply_failure(
+def test_rebuild_outdated_models_propagates_apply_failure(
     mcp_db: object, mocker: object
 ) -> None:
     """apply() soft-fails (applied=False) → SchemaDriftError mentions the apply error."""
     from moneybin.database import SchemaDriftError
-    from moneybin.mcp.server import check_schema_at_boot
+    from moneybin.orchestration.model_rebuild import rebuild_outdated_models
     from moneybin.orchestration.refresh import RefreshResult
 
     with get_database(read_only=False) as db:
-        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN display_name")
+        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN account_name")
 
     def _failing_apply(db: Any, **kwargs: Any) -> RefreshResult:
         return RefreshResult(applied=False, duration_seconds=0.01, error="PlanError")
 
     mocker.patch("moneybin.orchestration.refresh.refresh", _failing_apply)  # type: ignore[attr-defined]
 
-    with pytest.raises(SchemaDriftError, match="Auto-heal failed.*PlanError"):
-        check_schema_at_boot()
+    with pytest.raises(SchemaDriftError, match="failed.*PlanError"):
+        rebuild_outdated_models()
 
 
 @pytest.mark.unit
-def test_check_schema_at_boot_silent_on_healthy(mcp_db: object) -> None:
-    """check_schema_at_boot returns silently when no drift detected."""
-    from moneybin.mcp.server import check_schema_at_boot
+def test_rebuild_outdated_models_silent_on_healthy(mcp_db: object) -> None:
+    """rebuild_outdated_models returns silently when no drift detected."""
+    from moneybin.orchestration.model_rebuild import rebuild_outdated_models
 
-    check_schema_at_boot()
+    rebuild_outdated_models()
 
 
 @pytest.mark.unit

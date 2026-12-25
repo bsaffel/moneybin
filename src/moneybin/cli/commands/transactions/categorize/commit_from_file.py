@@ -133,12 +133,12 @@ def categorize_commit_from_file(
 
     def _render_table(_: object) -> None:
         details = [
-            ("Applied", str(result.applied)),
-            ("Skipped", str(result.skipped)),
-            ("Failed", str(result.errors)),
+            ("Applied", result.applied),
+            ("Skipped", result.skipped),
+            ("Failed", result.errors),
         ]
         if result.merchants_created:
-            details.append(("Merchant mappings created", str(result.merchants_created)))
+            details.append(("Merchant mappings created", result.merchants_created))
         emit_human_result(
             compose_human_result(
                 [

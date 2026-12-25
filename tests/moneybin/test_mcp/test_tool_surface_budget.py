@@ -10,12 +10,9 @@ in a diff, not something a user discovers when their tools silently stop working
 """
 
 import asyncio
-import importlib
 import inspect
 import json
-from collections.abc import Callable
 from pathlib import Path
-from typing import cast
 
 import pytest
 from fastmcp.tools import FunctionTool
@@ -136,7 +133,7 @@ _REPLACED_TOOL_NAME_COHORTS = {
 _CANONICAL_CARRYING_WEIGHT_BYTES = {
     "system_status": (921, 2_728),
     "system_audit": (770, 1_961),
-    "accounts": (843, 2_244),
+    "accounts": (882, 2_244),
     "accounts_balances": (1_177, 2_790),
     # Grew 116 bytes when display conversion gave the holdings total a currency
     # to be denominated in: `data.total_market_value` is now published across
@@ -170,7 +167,11 @@ _CANONICAL_CARRYING_WEIGHT_BYTES = {
     # Plus 220 for the source_categories queue: one more `kind` enum member and
     # the sentence routing its terms to taxonomy_set, without which an agent
     # cannot tell that queue resolves through a write tool, not a decide tool.
-    "reviews": (1_207, 8_698),
+    # Plus 136 for the account_names queue, which also resolves through a write
+    # tool rather than a decide tool.
+    # Plus 109 so an agent knows a pending match already carries both transactions
+    # and need not look each one up, and which way their amounts are signed.
+    "reviews": (1_452, 8_698),
     "taxonomy": (689, 622),
     "import_status": (667, 1_239),
     "gsheet": (459, 1_018),
@@ -186,7 +187,7 @@ _CANONICAL_CARRYING_WEIGHT_BYTES = {
     # under a different category fails the *whole* batch with
     # `taxonomy_rule_conflict`. An agent that reads the refusal as a partial
     # failure retries the batch instead of opening the conflict queue.
-    "transactions_categorize_rules_set": (3_334, 2_672),
+    "transactions_categorize_rules_set": (3_332, 2_672),
     # The one cohort whose candidate now costs more than the four tools it
     # replaced (5,054 vs 2,568). The overrun includes disclosures the replaced
     # tools never owed. First: accepting a match can reverse a transfer the
@@ -281,21 +282,6 @@ _STANDARD_CALLBACK_NAMES = {
     "sql_query": "sql_query",
     "sql_schema": "sql_schema",
 }
-
-_DEREGISTERED_CALLBACK_MODULES = (
-    "moneybin.mcp.tools.accounts",
-    "moneybin.mcp.tools.categories",
-    "moneybin.mcp.tools.curation",
-    "moneybin.mcp.tools.gsheet",
-    "moneybin.mcp.tools.import_inbox",
-    "moneybin.mcp.tools.import_tools",
-    "moneybin.mcp.tools.investments",
-    "moneybin.mcp.tools.merchants",
-    "moneybin.mcp.tools.privacy",
-    "moneybin.mcp.tools.system",
-    "moneybin.mcp.tools.transactions",
-    "moneybin.mcp.tools.transactions_categorize",
-)
 
 # The declared counts live in `moneybin.mcp.surface` because `mcp install` cites them
 # in its Windsurf warning and cannot afford to boot the server to compute them. This
@@ -432,42 +418,6 @@ def test_surface_contract_enforces_description_budget_when_enabled() -> None:
 
 
 @pytest.mark.integration
-async def test_every_replaced_callback_is_explicitly_internal_and_unregistered() -> (
-    None
-):
-    """Every replaced cohort callback is inventoried and cannot be republished."""
-    callbacks: list[Callable[..., object]] = []
-    for module_name in _DEREGISTERED_CALLBACK_MODULES:
-        module = importlib.import_module(module_name)
-        module_callbacks = cast(
-            tuple[Callable[..., object], ...],
-            module._LEGACY_INTERNAL_CALLBACKS,
-        )
-        callbacks.extend(module_callbacks)
-
-        for callback in module_callbacks:
-            assert not any(name.startswith("_mcp_") for name in vars(callback))
-
-    expected_names = {
-        name for cohort in _REPLACED_TOOL_NAME_COHORTS.values() for name in cohort
-    }
-    assert {callback.__name__ for callback in callbacks} == expected_names
-    assert len(callbacks) == len(expected_names)
-
-    from moneybin.mcp.server import init_db, mcp
-
-    init_db()
-    live_callbacks: list[object] = []
-    for name in STANDARD_TOOL_NAMES:
-        tool = await mcp.get_tool(name)
-        assert isinstance(tool, FunctionTool)
-        live_callbacks.append(inspect.getclosurevars(tool.fn).nonlocals["fn"])
-    assert {id(callback) for callback in callbacks}.isdisjoint({
-        id(callback) for callback in live_callbacks
-    })
-
-
-@pytest.mark.integration
 def test_standard_surface_is_smaller_than_baseline() -> None:
     baseline = _load_inventory(BASELINE_PATH)
     standard = _inventory_server_sync()
@@ -494,6 +444,16 @@ def test_no_advertised_aliases() -> None:
     actual = {row.name for row in _inventory_server_sync().tools}
 
     assert actual == STANDARD_TOOL_NAMES
+
+
+def test_replaced_tool_names_are_not_published_again() -> None:
+    """Some replaced names live on as the tool that replaced them; the rest retired."""
+    replaced = frozenset[str]().union(*_REPLACED_TOOL_NAME_COHORTS.values())
+
+    retired = replaced - _REPLACED_TOOL_NAME_COHORTS.keys()
+
+    assert retired
+    assert retired.isdisjoint(STANDARD_TOOL_NAMES)
 
 
 @pytest.mark.integration

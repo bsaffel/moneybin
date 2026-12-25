@@ -22,7 +22,11 @@ from moneybin.cli.output import (
     render_or_json,
 )
 from moneybin.cli.render import build_rows, build_summary, compose_human_result
-from moneybin.cli.utils import get_terminal_policy, handle_cli_errors
+from moneybin.cli.utils import (
+    get_terminal_policy,
+    handle_cli_errors,
+    parse_cli_timestamp,
+)
 from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.orchestration.account_mutations import undo_operation
@@ -100,10 +104,10 @@ def system_audit_list(
         None, "--target-id", help="Filter by target_id"
     ),
     from_ts: str | None = typer.Option(
-        None, "--from", help="Filter occurred_at >= timestamp"
+        None, "--from", help="Only events at or after this ISO date or timestamp"
     ),
     to_ts: str | None = typer.Option(
-        None, "--to", help="Filter occurred_at <= timestamp"
+        None, "--to", help="Only events at or before this ISO date or timestamp"
     ),
     limit: int = typer.Option(100, "--limit", help="Max events to return"),
     output: OutputFormat = output_option,
@@ -113,6 +117,10 @@ def system_audit_list(
     """List audit events with filters."""
     from moneybin.services.audit_service import AuditService
 
+    if from_ts is not None:
+        from_ts = parse_cli_timestamp(from_ts, "--from").isoformat()
+    if to_ts is not None:
+        to_ts = parse_cli_timestamp(to_ts, "--to").isoformat()
     with handle_cli_errors():
         with get_database(read_only=True) as db:
             events = AuditService(db).list_events(
@@ -133,8 +141,8 @@ def system_audit_list(
         data=[e.to_dict() for e in events],
         sensitivity="high",
     )
+    render_or_json(envelope, output, cli_actor="system_audit_list")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="system_audit_list")
         return
     scope = _filter_scope(
         actor=actor,
@@ -203,8 +211,8 @@ def system_audit_show(
         data=[e.to_dict() for e in events],
         sensitivity="high",
     )
+    render_or_json(envelope, output, cli_actor="system_audit_show")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="system_audit_show")
         return
     emit_human_result(
         _audit_detail(events, title=f"Audit chain · {audit_id}"),
@@ -266,7 +274,7 @@ def system_audit_undo(
                             ("Undoable", "yes"),
                             (
                                 "Selected source events",
-                                str(detail.reversible_source_event_count),
+                                detail.reversible_source_event_count,
                             ),
                             (
                                 "Source tables",
@@ -324,7 +332,7 @@ def system_audit_history(
         None, "--domain", help="Filter to an action family (e.g. 'tag')"
     ),
     since: str | None = typer.Option(
-        None, "--since", help="Filter occurred_at >= timestamp"
+        None, "--since", help="Only events at or after this ISO date or timestamp"
     ),
     actor: str | None = typer.Option(None, "--actor", help="Filter by actor"),
     limit: int = typer.Option(50, "--limit", help="Max operations to return"),
@@ -341,6 +349,8 @@ def system_audit_history(
     """
     from moneybin.services.undo_service import UndoService
 
+    if since is not None:
+        since = parse_cli_timestamp(since, "--since").isoformat()
     with handle_cli_errors():
         with get_database(read_only=True) as db:
             operations = UndoService(db).history(
@@ -354,8 +364,8 @@ def system_audit_history(
     envelope = build_envelope(
         data=[dataclasses.asdict(o) for o in operations], sensitivity="low"
     )
+    render_or_json(envelope, output, cli_actor="system_audit_history")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="system_audit_history")
         return
     scope = _filter_scope(domain=domain, since=since, actor=actor)
     parts = [
@@ -425,8 +435,8 @@ def system_audit_get(
         },
         sensitivity="high",
     )
+    render_or_json(envelope, output, cli_actor="system_audit_get")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="system_audit_get")
         return
     state = "Undoable" if detail.can_undo else "Not undoable"
     if detail.undo_blocked_by:

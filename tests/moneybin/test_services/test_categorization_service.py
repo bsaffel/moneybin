@@ -19,14 +19,17 @@ from moneybin.errors import UserError
 from moneybin.repositories.category_source_map_repo import CategorySourceMapRepo
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.seeds import refresh_views
-from moneybin.services._text import normalize_description
+from moneybin.services._text import build_match_inputs, normalize_description
 from moneybin.services.categorization import (
     CategorizationItem,
     CategorizationService,
-    score_match_shape,
 )
 from moneybin.services.categorization.assist import (
     _amount_sign_label,  # pyright: ignore[reportPrivateUsage]  # tested directly
+)
+from moneybin.services.categorization.matcher import (
+    CategorizationMatcher,
+    match_merchants,
 )
 from moneybin.services.categorization.queries import CategorizationQueries
 from tests.moneybin.db_helpers import (
@@ -45,8 +48,20 @@ def create_merchant(db: Database, *args: object, **kwargs: object) -> str:
 def match_merchant(
     db: Database, description: str, *, memo: str | None = None
 ) -> dict[str, str | None] | None:
-    """Test shim — delegates to CategorizationService.match_merchant."""
-    return CategorizationService(db).match_merchant(description, memo=memo)
+    """Match one description the way the merchant pass matches each row."""
+    merchants = CategorizationMatcher(db).fetch_merchants()
+    assert merchants is not None
+    match_text, normalized_description, normalized_memo = build_match_inputs(
+        description, memo
+    )
+    return match_merchants(
+        match_text,
+        merchants,
+        normalized_description=normalized_description,
+        normalized_memo=normalized_memo,
+        description_present=bool(description),
+        memo_present=bool(memo),
+    )
 
 
 def apply_rules(db: Database) -> int:
@@ -139,7 +154,7 @@ def db_with_transactions(db: Database) -> Database:
     # `NOT is_transfer`). The fixture defaults the column to TRUE, so rows count
     # either way; the accounts and explicit is_transfer keep the data realistic.
     db.conn.execute("""
-        INSERT INTO core.dim_accounts (account_id, display_name, archived)
+        INSERT INTO core.dim_accounts (account_id, account_name, archived)
         VALUES ('ACC001', 'Checking', false), ('ACC002', 'Savings', false)
     """)
     db.conn.execute("""
@@ -226,25 +241,6 @@ class TestNormalizeDescriptionGoldens:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.unit
-def test_score_match_shape_oneof_and_exact_tie_at_10() -> None:
-    assert score_match_shape("oneOf") == 10
-    assert score_match_shape("exact") == 10
-
-
-@pytest.mark.unit
-def test_score_match_shape_contains_and_regex_score_zero() -> None:
-    assert score_match_shape("contains") == 0
-    assert score_match_shape("regex") == 0
-
-
-@pytest.mark.unit
-def test_score_match_shape_unknown_returns_zero() -> None:
-    """An unknown match type defaults to lowest specificity (forward-compat)."""
-    assert score_match_shape("nonexistent_type") == 0
-    assert score_match_shape("") == 0
-
-
 # ---------------------------------------------------------------------------
 # amount_sign labelling
 # ---------------------------------------------------------------------------
@@ -275,7 +271,7 @@ def test_amount_sign_label_zero_and_null_collapse_to_zero() -> None:
 
 
 class TestMatchesPattern:
-    """Tests for _matches_pattern() via match_merchant."""
+    """Match types and patterns, through the `match_merchant` helper above."""
 
     @pytest.mark.unit
     def test_exact_match(self, db: Database) -> None:
@@ -801,7 +797,7 @@ class TestGetCategorizationStats:
         # population that needs categorizing, so a categorization with no
         # surviving transaction is not counted as coverage at all.
         db.execute(
-            "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+            "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
             "VALUES ('acct', 'Checking', false)"
         )
         _insert_coverage_txn(db, "t_1", account_id="acct")
@@ -880,7 +876,7 @@ def db_with_coverage_population(db: Database) -> Database:
     for account_id, archived in (("ACC_OPEN", False), ("ACC_ARCHIVED", True)):
         db.execute(
             "INSERT INTO core.dim_accounts "
-            "(account_id, display_name, currency_code, archived) "
+            "(account_id, account_name, currency_code, archived) "
             "VALUES (?, ?, 'USD', ?)",
             [account_id, f"Account {account_id}", archived],
         )
@@ -1323,7 +1319,6 @@ def test_no_public_module_level_categorization_functions() -> None:
         "seed_categories",
         "get_stats",
         "get_categorization_stats",
-        "match_merchant",
         "apply_merchant_categories",
         "ensure_seed_table",
         "get_active_categories",
@@ -1345,7 +1340,6 @@ def test_service_exposes_consolidated_methods(real_db: Database) -> None:
         "apply_rules",
         "categorize_pending",
         "stats",
-        "match_merchant",
         "apply_merchant_categories",
         "get_active_categories",
         "categorization_stats",
@@ -1542,6 +1536,57 @@ def test_categorize_items_uses_constant_number_of_db_calls(
         "Expected exactly 1 batched description fetch, got "
         f"{len(description_queries)}:\n" + "\n".join(description_queries)
     )
+
+
+def test_categorize_items_looks_up_each_category_once(
+    monkeypatch: pytest.MonkeyPatch, real_db: Database
+) -> None:
+    """The write, the auto-rule proposal, and the new merchant share one lookup."""
+    pairs = [("Food & Dining", "Coffee Shops"), ("Shopping", None)]
+    service = CategorizationService(real_db)
+    for category, subcategory in pairs:
+        service.create_category(category, subcategory=subcategory)
+    items: list[CategorizationItem] = []
+    for index in range(6):
+        real_db.execute(
+            """
+            INSERT INTO core.fct_transactions
+            (transaction_id, account_id, transaction_date, amount,
+             description, source_type, is_transfer)
+            VALUES (?, 'acct_test', '2026-05-10', -10.00, ?, 'ofx', false)
+            """,  # test input, not executing SQL
+            [f"t{index}", f"SYNTHETIC STORE {'ABCDEF'[index]}"],
+        )
+        category, subcategory = pairs[index % 2]
+        items.append(
+            CategorizationItem(
+                transaction_id=f"t{index}", category=category, subcategory=subcategory
+            )
+        )
+    lookups: list[list[Any]] = []
+    real_execute = real_db.execute
+
+    def counting_execute(query: str, params: list[Any] | None = None) -> object:
+        if query.startswith("SELECT category_id FROM core.dim_categories"):
+            lookups.append(list(params or []))
+        return real_execute(query, params)
+
+    monkeypatch.setattr(real_db, "execute", counting_execute)
+
+    result = service.categorize_items(items)
+
+    assert (result.applied, result.merchants_created) == (6, 6)
+    assert sorted(lookups, key=str) == sorted((list(p) for p in pairs), key=str)
+    stored = real_execute(
+        "SELECT category, COUNT(*), COUNT(category_id), COUNT(DISTINCT category_id) "
+        "FROM app.transaction_categories GROUP BY category ORDER BY category"
+    ).fetchall()
+    assert stored == [("Food & Dining", 3, 3, 1), ("Shopping", 3, 3, 1)]
+    proposals = real_execute(
+        "SELECT COUNT(*), COUNT(category_id) FROM app.proposed_rules"
+    ).fetchone()
+    assert proposals is not None
+    assert proposals[0] == proposals[1] > 0
 
 
 def test_categorize_items_dedupes_merchant_creation_within_batch(
@@ -1767,7 +1812,7 @@ def test_categorize_assist_clamps_to_max_batch_size(
 
 
 class TestSetCategoryAudit:
-    """Audit emission for set_category / clear_category (Req 25-31)."""
+    """Audit emission for a user's category edit (Req 25-31)."""
 
     @pytest.fixture(autouse=True)
     def _live_transaction(self, db: Database) -> None:
@@ -1786,7 +1831,9 @@ class TestSetCategoryAudit:
     @pytest.mark.unit
     def test_set_category_emits_audit_event(self, db: Database) -> None:
         svc = CategorizationService(db)
-        svc.set_category("T1", category="Food", subcategory="Coffee", actor="cli")
+        svc.set_category_in_active_txn(
+            "T1", category="Food", subcategory="Coffee", actor="cli"
+        )
 
         rows = db.conn.execute(
             "SELECT action, target_table, target_id, before_value, after_value "
@@ -1815,67 +1862,16 @@ class TestSetCategoryAudit:
         assert cat_rows == [("Food", "Coffee", "user")]
 
     @pytest.mark.unit
-    def test_clear_category_emits_audit_with_after_null(self, db: Database) -> None:
-        svc = CategorizationService(db)
-        svc.set_category("T1", category="Food", actor="cli")
-        svc.clear_category("T1", actor="cli")
-
-        clear_rows = db.conn.execute(
-            "SELECT before_value, after_value FROM app.audit_log "
-            "WHERE action = 'category.clear'"
-        ).fetchall()
-        assert len(clear_rows) == 1
-        before, after = clear_rows[0]
-        assert after is None
-        import json as _json
-
-        b = _json.loads(before)
-        assert b["category"] == "Food"
-        # Row deleted.
-        cnt = db.conn.execute(
-            "SELECT COUNT(*) FROM app.transaction_categories WHERE transaction_id = ?",
-            ["T1"],
-        ).fetchone()
-        assert cnt is not None and cnt[0] == 0
-
-    @pytest.mark.unit
-    def test_clear_category_noop_when_absent_emits_no_event(self, db: Database) -> None:
-        """A live transaction with no category clears silently, emitting no event.
-
-        Uses a transaction that exists: this pins the *absent category* no-op,
-        distinct from an id naming no transaction at all — see
-        ``test_clear_category_against_unknown_id_stays_a_noop``.
-        """
-        svc = CategorizationService(db)
-        svc.clear_category("T1", actor="cli")
-        cnt = db.conn.execute(
-            "SELECT COUNT(*) FROM app.audit_log WHERE action = 'category.clear'"
-        ).fetchone()
-        assert cnt is not None and cnt[0] == 0
-
-    @pytest.mark.unit
-    def test_clear_category_against_unknown_id_stays_a_noop(self, db: Database) -> None:
-        """Clearing never refuses for liveness (add-vs-remove asymmetry, issue #538).
-
-        ``clear_category`` only deletes state, so an id naming no transaction
-        stays the idempotent no-op it always was — refusing here would block
-        orphan cleanup of curation stranded on a dead id (see
-        ``resolve_curation_transaction_id``'s ``required=False`` docstring).
-        """
-        svc = CategorizationService(db)
-        svc.clear_category("T-missing", actor="cli")  # must not raise
-        cnt = db.conn.execute(
-            "SELECT COUNT(*) FROM app.audit_log WHERE action = 'category.clear'"
-        ).fetchone()
-        assert cnt is not None and cnt[0] == 0
-
-    @pytest.mark.unit
     def test_set_category_overwrite_captures_before_and_after(
         self, db: Database
     ) -> None:
         svc = CategorizationService(db)
-        svc.set_category("T1", category="Food", actor="cli")
-        svc.set_category("T1", category="Travel", subcategory="Flights", actor="cli")
+        svc.set_category_in_active_txn(
+            "T1", category="Food", subcategory=None, actor="cli"
+        )
+        svc.set_category_in_active_txn(
+            "T1", category="Travel", subcategory="Flights", actor="cli"
+        )
 
         rows = db.conn.execute(
             "SELECT before_value, after_value FROM app.audit_log "
@@ -4231,7 +4227,7 @@ class TestPlaidCategorizerObservability:
         # `_insert_plaid_txn` means by "callers pass the same value used for
         # the matching core.fct_transactions row".
         db.execute(
-            "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+            "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
             "VALUES ('acct', 'Checking', false)"
         )
         _insert_coverage_txn(db, "t1", account_id="acct")
@@ -4662,7 +4658,7 @@ def test_count_uncategorized_counts_exactly_the_pending_queue(db: Database) -> N
     app.transaction_categories would have counted.
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_open', 'Checking', false), "
         "('acct_archived', 'Closed Card', true)"
     )
@@ -4703,7 +4699,7 @@ def test_pending_queue_names_each_row_currency(db: Database) -> None:
     happens to be" (`multi-currency.md` Requirement 5).
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_eu', 'Euro Card', false), ('acct_us', 'Checking', false)"
     )
     db.execute(
@@ -4747,7 +4743,7 @@ def test_pending_queue_flags_rows_with_an_unresolved_transfer_match(
     ``COALESCE(account_id_b, account_id)`` rather than a bare ``account_id``.
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_checking', 'Checking', false), "
         "('acct_savings', 'Savings', false)"
     )
@@ -4823,7 +4819,7 @@ def test_pending_queue_ignores_dedup_decisions_for_transfer_flag(
     both halves of the UNION independently.
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_checking', 'Checking', false)"
     )
     db.execute(
@@ -4922,7 +4918,7 @@ def test_pending_queue_degrades_when_matched_view_predates_a_column(
     to "nothing flagged."
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_checking', 'Checking', false)"
     )
     db.execute(
@@ -4958,7 +4954,7 @@ def test_impact_queue_spans_currencies_under_cap(db: Database) -> None:
     the bug.
     """
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_jp', 'Tokyo Card', false), ('acct_us', 'Checking', false)"
     )
     db.execute(
@@ -5009,7 +5005,7 @@ _PENDING_KEYS = [
 def test_pending_list_keeps_the_queue_columns_in_order(db: Database) -> None:
     """The MCP and CLI payloads read these keys; the view's removal changes none."""
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, archived) "
+        "INSERT INTO core.dim_accounts (account_id, account_name, archived) "
         "VALUES ('acct_open', 'Checking', false)"
     )
     db.execute(

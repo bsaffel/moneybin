@@ -536,7 +536,7 @@ def test_apply_bumps_version_when_format_preexists(
     assert first.format_name is not None
     assert first.rows_loaded == 2  # happy-path load works (not silently failing)
 
-    second = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response())
+    second = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response(), force=True)
     assert second.outcome == "applied"
     assert second.import_id is not None
     # The bump persisted a new recipe version, so format_name is reported (not
@@ -566,7 +566,9 @@ def test_apply_bump_updates_stored_recipe(
     # recipe still ties out and reaches the save branch.
     corrected = _valid_recipe_dict()
     corrected["fields"][1]["pattern"] = r"\S.*"
-    result = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response(recipe=corrected))
+    result = _apply_bridge(
+        db, _pdf_path(tmp_path), _bridge_response(recipe=corrected), force=True
+    )
     assert result.format_name is not None
 
     stored = db.conn.execute(
@@ -658,7 +660,7 @@ def _seed_chase_twin(db: Database, account_id: str = "acct_existing01") -> None:
     create_core_tables(db)
     db.conn.execute(
         "INSERT INTO core.dim_accounts "  # test fixture insert
-        "(account_id, display_name, institution_slug, last_four) "
+        "(account_id, account_name, institution_slug, last_four) "
         "VALUES (?, ?, ?, ?)",
         [account_id, "Chase Card", "chase", "1234"],
     )
@@ -736,7 +738,7 @@ def test_bridge_apply_reports_the_account_it_minted(
     # The name core.dim_accounts stores, so the caller can find the account
     # again under it — never the source_account_key (an account number on
     # several channels). See CreatedAccount's own contract.
-    assert created.display_name == "Chase"
+    assert created.account_name == "Chase"
     # The opaque canonical id, and it is the account the link actually points at.
     linked = db.conn.execute(
         "SELECT account_id FROM app.account_links "
@@ -744,3 +746,19 @@ def test_bridge_apply_reports_the_account_it_minted(
     ).fetchone()
     assert linked is not None
     assert created.account_id == linked[0]
+
+
+def test_a_repeated_bridge_response_is_a_no_op_until_forced(
+    db: Database, tmp_path: Path, stub_extract: list[PdfDocument]
+) -> None:
+    """The bridge channel answers a repeat as every other channel does."""
+    first = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response())
+    assert first.import_id is not None
+
+    repeat = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response())
+    assert (repeat.outcome, repeat.rows_loaded) == ("already_imported", 0)
+    assert repeat.import_id == first.import_id
+
+    forced = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response(), force=True)
+    assert forced.outcome == "applied"
+    assert forced.import_id != first.import_id

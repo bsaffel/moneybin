@@ -19,6 +19,7 @@ from prometheus_client import REGISTRY
 
 from moneybin import error_codes
 from moneybin.database import get_database
+from moneybin.extractors.account_identity import FirstName
 from moneybin.mcp.tools import reviews as reviews_module
 from moneybin.mcp.tools.reviews import (
     _identity_binding,  # pyright: ignore[reportPrivateUsage]
@@ -58,6 +59,9 @@ from moneybin.repositories.security_link_decisions_repo import (
 )
 from moneybin.repositories.security_links_repo import SecurityLinksRepo
 from moneybin.repositories.security_price_repo import SecurityPriceRepo
+from moneybin.repositories.transaction_categories_repo import (
+    TransactionCategoriesRepo,
+)
 from moneybin.services.account_links_service import AccountLinksService
 from moneybin.services.auto_rule_service import (
     AutoConfirmResult,
@@ -73,12 +77,16 @@ from moneybin.services.refresh_outcome import StageOutcome
 from moneybin.services.review_decisions_service import (
     IdentityDecisionPlan,
     IdentityDecisionPlanItem,
+    OrdinaryApplyOutcome,
+    OrdinaryDecisionPlanItem,
     ReviewDecisionsService,
 )
+from moneybin.services.review_queues import REVIEW_QUEUES, ReviewQueue
 from moneybin.services.undo_service import UndoService
 from tests.moneybin.db_helpers import (
     CORE_FCT_INVESTMENT_LOTS_DDL,
     CORE_FCT_INVESTMENT_TRANSACTIONS_DDL,
+    mock_database,
     name_account,
     simulate_pre_refresh_fct_transactions,
 )
@@ -170,15 +178,15 @@ def _identity_decision_status(kind: str, decision_id: str) -> str:
     return str(row[0])
 
 
-def _seed_identity_account(account_id: str, display_name: str) -> None:
+def _seed_identity_account(account_id: str, account_name: str) -> None:
     with get_database(read_only=False) as db:
         db.execute(
             """
             INSERT INTO core.dim_accounts (
-                account_id, account_type, institution_name, display_name
+                account_id, account_type, institution_name, account_name
             ) VALUES (?, 'CHECKING', 'Test Bank', ?)
             """,
-            [account_id, display_name],
+            [account_id, account_name],
         )
 
 
@@ -205,6 +213,7 @@ def _identity_account_setup(label: str) -> dict[str, str]:
     _seed_identity_account(provisional, f"Imported {label}")
     _seed_identity_account(candidate, f"Canonical {label}")
     _seed_identity_account_link(provisional, f"link-{label}")
+    _seed_identity_account_link(candidate, f"candidate-link-{label}")
     _insert_account_link_decision(
         decision_id=decision_id,
         provisional_account_id=provisional,
@@ -425,12 +434,52 @@ def _seed_identity_merchant_transaction(
         "account_links",
         "merchant_links",
         "security_links",
+        "account_names",
     ],
 )
 async def test_review_queue_uses_one_envelope(kind: str) -> None:
     response = await reviews_coarse(kind=kind, status="pending")  # type: ignore[arg-type]
     assert response.data.kind == kind
     assert response.data.status == "pending"
+
+
+async def test_account_name_queue_is_settled_by_accounts_set() -> None:
+    """The row says which account; accounts_set with the name closes it for good."""
+    from moneybin.mcp.tools.accounts import accounts_set
+    from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
+
+    with get_database(read_only=False) as db:
+        for account_id, name in (("ACC001", "Checking"), ("ACC002", "Savings")):
+            AccountNamesRepo(db).assign_first(
+                account_id, FirstName(name, "suggested", ask=True), actor="system"
+            )
+            db.execute(
+                "UPDATE core.dim_accounts SET account_name = ? WHERE account_id = ?",
+                [name, account_id],
+            )
+            AccountNameReviewsRepo(db).open(account_id, actor="system")
+
+    first = await reviews_coarse(kind="account_names", limit=1)
+    (row,) = first.data.rows
+    assert (row.decision_id, row.status) == ("ACC001", "pending")
+    assert row.details.account_id == "ACC001"
+    assert "accounts_set(account=" in " ".join(first.actions)
+    # The action points at the field; it never repeats a name.
+    assert row.details.account_name not in " ".join(first.actions)
+    assert first.summary.total_count == 2
+
+    kept = await accounts_set(account="ACC001", account_name=row.details.account_name)
+    assert kept.error is None
+
+    # The closed row does not shift the second page.
+    second = await reviews_coarse(
+        kind="account_names", limit=1, cursor=first.next_cursor
+    )
+    assert [r.decision_id for r in second.data.rows] == ["ACC002"]
+    history = await reviews_coarse(kind="account_names", status="history")
+    assert [(r.decision_id, r.status) for r in history.data.rows] == [
+        ("ACC001", "kept")
+    ]
 
 
 async def test_categorization_queue_reports_a_pre_refresh_fact() -> None:
@@ -467,6 +516,7 @@ async def test_review_summary_returns_exact_kind_status_matrix() -> None:
             "merchant_links",
             "security_links",
             "source_categories",
+            "account_names",
         )
         for status in ("pending", "history")
     }
@@ -485,12 +535,12 @@ async def test_review_summary_degrades_when_one_queue_is_unavailable(
     """
     real_count = reviews_module._review_count  # pyright: ignore[reportPrivateUsage]
 
-    def count_or_fail(db: object, *, kind: str, status: str) -> int:
-        if kind == "categorization":
+    def count_or_fail(db: object, queue: ReviewQueue, status: str) -> int:
+        if queue.kind == "categorization":
             raise duckdb.CatalogException(
                 "Table with name fct_transactions does not exist"
             )
-        return real_count(db, kind=kind, status=status)  # pyright: ignore[reportArgumentType]
+        return real_count(db, queue, status)  # pyright: ignore[reportArgumentType]
 
     monkeypatch.setattr(reviews_module, "_review_count", count_or_fail)
 
@@ -710,9 +760,36 @@ def _pending_match(match_id: str) -> dict[str, Any]:
         "source_transaction_id_b": f"{match_id}-b",
         "match_status": "pending",
         "component_key": match_id,
+        "transaction_a": None,
+        "transaction_b": None,
         "decided_by": "auto",
         "decided_at": "2026-07-18T12:00:00",
     }
+
+
+async def test_pending_match_rows_carry_both_transactions() -> None:
+    side = {
+        "account_id": "acct-1",
+        "account_name": "Everyday",
+        "transaction_date": date(2026, 3, 1),
+        "amount": Decimal("-500.00"),
+        "currency_code": "USD",
+        "description": "To savings",
+    }
+    with patch(
+        "moneybin.mcp.tools.reviews.MatchingService.get_pending",
+        return_value=[{**_pending_match("match-a"), "transaction_a": side}],
+    ):
+        response = await reviews_coarse(kind="matches", status="pending")
+
+    assert response.summary.display_currency == "USD"
+    match = response.to_dict()["data"]["rows"][0]["details"]["match"]
+    assert match["transaction_a"] == {
+        **side,
+        "transaction_date": "2026-03-01",
+        "amount": -500.0,
+    }
+    assert match["transaction_b"] is None
 
 
 async def test_review_pagination_is_stable_filter_bound_and_executable() -> None:
@@ -874,6 +951,7 @@ async def test_review_standard_registrar_renders_closed_contract() -> None:
             "merchant_links",
             "security_links",
             "source_categories",
+            "account_names",
         },
     )
     assert_literal_values(
@@ -925,8 +1003,20 @@ async def test_review_standard_registrar_renders_closed_contract() -> None:
         ),
         (
             "matches",
-            "low",
-            ["aggregate", "record_id", "timestamp_observability", "txn_type"],
+            # A tabular source id starts with the file's account key.
+            "critical",
+            [
+                "account_identifier",
+                "aggregate",
+                "currency",
+                "description",
+                "record_id",
+                "timestamp_observability",
+                "txn_amount",
+                "txn_date",
+                "txn_type",
+                "user_note",
+            ],
         ),
         (
             "rule_conflicts",
@@ -941,6 +1031,20 @@ async def test_review_standard_registrar_renders_closed_contract() -> None:
                 "record_id",
                 "timestamp_observability",
                 "txn_amount",
+                "txn_type",
+                "user_note",
+            ],
+        ),
+        (
+            "account_names",
+            "critical",
+            [
+                "aggregate",
+                "institution",
+                "institution_account_number",
+                "record_id",
+                "timestamp_observability",
+                "txn_date",
                 "txn_type",
                 "user_note",
             ],
@@ -1323,6 +1427,36 @@ async def test_a_batch_match_accept_reports_that_it_reconciled() -> None:
     assert response.data.results[0].status == "accepted"
     assert response.data.transfers_retired == 0
     assert not any("retired" in action for action in response.actions)
+
+
+async def test_a_batch_that_retired_a_transfer_names_the_way_back() -> None:
+    """The accept lost its own row and undid a transfer the user had accepted.
+
+    ``status`` is what committed, not what was asked for, or the agent reports
+    an accept that did not stand. The retirement leads ``actions`` because
+    reversing this batch does not restore the *other* transfer, and only a
+    match pass can re-propose over the legs that freed.
+    """
+    request = MatchDecisionRequest(
+        kind="match", decision_id="tx_stale00001", decision="accept"
+    )
+    outcome = OrdinaryApplyOutcome(
+        items=(
+            OrdinaryDecisionPlanItem(
+                request=request, changed=True, status="reversed", before_state={}
+            ),
+        ),
+        transfers_retired=2,
+    )
+
+    with patch.object(ReviewDecisionsService, "apply_ordinary", return_value=outcome):
+        response = await reviews_decide_coarse(decisions=[request])
+
+    assert response.data.results[0].status == "reversed"
+    assert response.data.transfers_retired == 2
+    assert "2 previously accepted transfer(s)" in response.actions[0]
+    assert "system_audit_undo()" in response.actions[0]
+    assert "refresh_run(steps=['match'])" in response.actions[0]
 
 
 async def test_a_batch_without_a_match_accept_runs_no_reconciliation() -> None:
@@ -1989,9 +2123,10 @@ async def test_categorization_history_uses_immutable_attempt_snapshot() -> None:
     with get_database(read_only=False) as db:
         service = CategorizationService(db)
         service.create_category("Changed Later", actor="test")
-        service.set_category(
+        service.set_category_in_active_txn(
             transaction_id,
             category="Changed Later",
+            subcategory=None,
             actor="test",
         )
 
@@ -2018,7 +2153,7 @@ async def test_categorization_clear_projects_next_versioned_attempt() -> None:
     )
     assert accepted.error is None
     with get_database(read_only=False) as db:
-        CategorizationService(db).clear_category(transaction_id, actor="test")
+        TransactionCategoriesRepo(db).clear(transaction_id, actor="test")
 
     pending = await reviews_coarse(kind="categorization", status="pending")
 
@@ -2081,13 +2216,15 @@ async def test_categorization_pending_uses_batch_attempt_projection() -> None:
 
     with patch.object(
         CategorizationService,
-        "review_decision_for_transaction",
-        side_effect=AssertionError("per-row decision lookup"),
-    ):
+        "project_pending_review_attempts",
+        autospec=True,
+        side_effect=CategorizationService.project_pending_review_attempts,
+    ) as projection:
         response = await reviews_coarse(kind="categorization", status="pending")
 
     assert response.error is None
     assert len(response.data.rows) == 1
+    projection.assert_called_once()
 
 
 @contextmanager
@@ -3088,7 +3225,7 @@ def test_identity_batch_rolls_back_before_outcome_metrics_on_late_failure() -> N
         ),
     ]
     plan = _identity_plan(decisions)
-    db = MagicMock()
+    db = mock_database()
     service = ReviewDecisionsService(db, actor="mcp")
 
     with (
@@ -3137,7 +3274,7 @@ def test_identity_batch_reruns_the_matcher_after_an_accepted_merge() -> None:
         ),
     ]
     plan = _identity_plan(decisions)
-    db = MagicMock()
+    db = mock_database()
     service = ReviewDecisionsService(db, actor="mcp")
 
     with (
@@ -3336,7 +3473,7 @@ async def _decide_with_rematch(
 async def test_identity_links_decide_reports_the_rematch_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The batch tool's payload carries the same three counts as the direct one."""
+    """The payload names what the match pass it triggered did."""
     envelope = await _decide_with_rematch(
         monkeypatch,
         RefreshResult(
@@ -3353,12 +3490,15 @@ async def test_identity_links_decide_reports_the_rematch_counts(
                     },
                 ),
             ),
+            transfers_retired=4,
         ),
     )
 
     assert envelope.data.rematch_auto_merged == 2
     assert envelope.data.rematch_pending_review == 5
     assert envelope.data.rematch_pending_transfers == 3
+    # A field, not only prose: an agent reads ``data`` before calling a merge clean.
+    assert envelope.data.rematch_transfers_retired == 4
     assert any("5 new duplicate" in action for action in envelope.actions)
     assert any("3 possible transfer" in action for action in envelope.actions)
 
@@ -3366,7 +3506,7 @@ async def test_identity_links_decide_reports_the_rematch_counts(
 async def test_identity_links_decide_flags_a_failed_rebuild(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A half-failed pass reaches the batch tool's actions, not just the direct one."""
+    """A half-failed pass reaches the envelope's actions."""
     envelope = await _decide_with_rematch(
         monkeypatch,
         RefreshResult(
@@ -3384,12 +3524,13 @@ async def test_identity_links_decide_flags_a_failed_rebuild(
 async def test_identity_links_decide_reports_no_rematch_when_none_ran(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No pass ran, so all three counts are absent rather than zero-as-fact."""
+    """No pass ran, so the counts are absent rather than zero-as-fact."""
     envelope = await _decide_with_rematch(monkeypatch, None)
 
     assert envelope.data.rematch_auto_merged is None
     assert envelope.data.rematch_pending_review is None
     assert envelope.data.rematch_pending_transfers is None
+    assert envelope.data.rematch_transfers_retired is None
 
 
 def test_identity_batch_emits_each_domain_metric_only_after_commit() -> None:
@@ -3411,7 +3552,7 @@ def test_identity_batch_emits_each_domain_metric_only_after_commit() -> None:
         ),
     ]
     plan = _identity_plan(decisions)
-    db = MagicMock()
+    db = mock_database()
     service = ReviewDecisionsService(db, actor="mcp")
 
     with (
@@ -3528,6 +3669,54 @@ def test_a_feed_key_bind_claims_no_transaction_and_no_lot() -> None:
     assert item.affected_ids["transactions"] == ()
     assert item.affected_ids["lots"] == ()
     assert item.affected_ids["securities"] == (setup["security"],)
+
+
+def test_a_bind_is_bound_to_the_competing_decisions_of_its_own_feed() -> None:
+    """Accepting one decision rejects every other one for the same feed and symbol.
+
+    A decision queued after the preview would be rejected without the person ever
+    seeing it, so it has to change what their approval is bound to. The same symbol
+    from another feed is never rejected, so it must not.
+    """
+    setup = _identity_feed_key_setup("rivals")
+    rival = _mint_identity_security(
+        name="Rival security", created_by="user", ticker="RIVL"
+    )
+    accept: list[IdentityDecisionRequest] = [
+        SecurityLinkDecisionRequest(
+            kind="security_link",
+            decision_id=setup["decision_id"],
+            decision="accept",
+            target_id=setup["security"],
+        )
+    ]
+
+    def binding() -> bytes:
+        with get_database(read_only=True) as db:
+            plan = ReviewDecisionsService(db, actor="mcp").plan_identity(accept)
+        return _identity_binding(accept, plan).canonical_bytes()
+
+    def queue(decision_id: str, source_type: str) -> None:
+        with get_database(read_only=False) as db:
+            SecurityLinkDecisionsRepo(db).insert(
+                decision_id=decision_id,
+                ref_kind="tiingo_ticker",
+                ref_value=setup["ref_value"],
+                source_type=source_type,
+                candidate_security_id=rival,
+                provider_ticker=setup["ref_value"],
+                provider_name="Rival security",
+                confidence_score=0.5,
+                match_reason="name_divergence",
+                actor="system",
+            )
+
+    before = binding()
+    queue("feed-other-source", "tiingo_iex")
+    assert binding() == before
+
+    queue("feed-same-source", "tiingo")
+    assert binding() != before
 
 
 def _snapshot_marks(item: IdentityDecisionPlanItem) -> list[object]:
@@ -3670,6 +3859,27 @@ async def test_identity_preview_absorbs_the_source_into_the_target(
     assert merge.survivor.transactions == 4
 
 
+async def test_identity_decision_for_an_unknown_id_is_refused_not_guessed(
+    mcp_db: object,
+) -> None:
+    """An unknown decision id is reported, never resolved to some other pair."""
+    setup = _identity_account_setup("unknown-decision")
+
+    refused = await identity_links_decide_coarse([
+        AccountLinkDecisionRequest(
+            kind="account_link",
+            decision_id="dec_does_not_exist",
+            decision="accept",
+            target_id=setup["candidate"],
+        )
+    ])
+
+    assert refused.error is not None
+    assert refused.error.details is not None
+    (reason,) = refused.error.details["errors"]
+    assert reason["code"] == "mutation_not_found"
+
+
 async def test_identity_preview_describes_every_account_merge_in_the_batch(
     mcp_db: object,
 ) -> None:
@@ -3800,20 +4010,26 @@ def _seed_rule_conflict() -> tuple[str, str]:
 
     with get_database(read_only=False) as db:
         service = CategorizationService(db)
-        created = service.create_rules([
-            CategorizationRuleInput(
-                name="Coffee",
-                merchant_pattern="STARBUCKS",
-                category="Food & Drink",
-            )
-        ])
-        refused = service.create_rules([
-            CategorizationRuleInput(
-                name="Coffee travel",
-                merchant_pattern="STARBUCKS",
-                category="Travel",
-            )
-        ])
+        created = service.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="Coffee",
+                    merchant_pattern="STARBUCKS",
+                    category="Food & Drink",
+                )
+            ],
+            created_by="user",
+        )
+        refused = service.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="Coffee travel",
+                    merchant_pattern="STARBUCKS",
+                    category="Travel",
+                )
+            ],
+            created_by="user",
+        )
     return created.rule_ids[0], refused.conflict_ids[0]
 
 
@@ -3952,22 +4168,44 @@ async def test_rule_conflict_decision_reprioritizes_beside_the_existing_rule() -
 def test_every_history_queue_offers_the_way_back_to_pending(kind: str) -> None:
     """No kind may lose the only navigation a settled queue can offer.
 
-    ``investment_matches`` used to be matched before ``status``, so its history
-    view answered with the review-only note and nothing else — the one kind an
-    agent could reach and then not leave. Decisions are unavailable over every
-    kind's history, so that note belongs to the pending branch alone.
+    Only a mapped imported term can still be edited there; every other kind's
+    decision hint belongs to the pending view alone.
     """
     actions = _review_actions(
         kind=cast(Any, kind), status="history", limit=10, next_cursor=None
     )
     assert f"reviews(kind={kind!r}, status='pending')" in " ".join(actions)
-    assert not any("review-only" in action for action in actions)
+    assert not any("_decide" in action for action in actions)
 
 
-def test_investment_matches_still_declares_review_only_while_pending() -> None:
-    """The note the reorder moved off history has to survive where it applies."""
+def test_pending_investment_matches_name_the_tool_that_decides_them() -> None:
     actions = _review_actions(
         kind="investment_matches", status="pending", limit=10, next_cursor=None
     )
-    assert any("review-only" in action for action in actions)
-    assert not any("reviews_decide" in action for action in actions)
+    assert any("reviews_decide" in action for action in actions)
+    assert not any("review-only" in action for action in actions)
+
+
+def test_every_declared_queue_can_be_read() -> None:
+    assert set(reviews_module._QUEUE_READS) == {  # pyright: ignore[reportPrivateUsage]
+        queue.kind for queue in REVIEW_QUEUES
+    }
+
+
+async def test_review_summary_counts_suggestions_apart() -> None:
+    with (
+        patch.object(AutoRuleService, "count_pending_proposals", return_value=2),
+        patch.object(AutoRuleService, "count_proposal_history", return_value=9),
+        patch.object(InvestmentMatchingService, "count_pending", return_value=3),
+        patch.object(InvestmentMatchingService, "count_history", return_value=0),
+    ):
+        response = await reviews_coarse()
+
+    needed = sum(
+        item.count
+        for item in response.data.counts
+        if item.status == "pending" and item.kind != "auto_rules"
+    )
+    assert needed >= 3
+    assert response.data.pending_review == needed
+    assert response.data.suggestions == 2

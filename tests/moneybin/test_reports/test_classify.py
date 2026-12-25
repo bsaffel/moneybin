@@ -28,7 +28,6 @@ def _spec(classes: Mapping[str, DataClass]) -> ReportSpec:
         description="t",
         view=TableRef("reports", "t"),
         runner=_stub_runner,
-        classes=classes,
         columns=output_columns(classes),
         semantics=TEST_SEMANTICS,
     )

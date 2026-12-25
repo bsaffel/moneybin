@@ -21,6 +21,8 @@ import pytest
 from pytest_mock import MockerFixture
 
 from moneybin.database import Database
+from moneybin.repositories import concrete_repo_classes
+from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.account_settings_repo import AccountSettingsRepo
 from moneybin.repositories.balance_assertions_repo import BalanceAssertionsRepo
 from moneybin.repositories.budgets_repo import BudgetsRepo
@@ -40,34 +42,20 @@ from moneybin.repositories.transaction_splits_repo import TransactionSplitsRepo
 from moneybin.repositories.user_categories_repo import UserCategoriesRepo
 from moneybin.repositories.user_merchants_repo import UserMerchantsRepo
 from moneybin.services.doctor_service import (
-    _BALANCE_ASSERTIONS_PK_EXPR,
-    _SECURITY_PRICE_OVERRIDES_PK_EXPR,
     DoctorReport,
     DoctorService,
 )
 from moneybin.tables import (
-    ACCOUNT_LINKS,
-    ACCOUNT_SETTINGS,
-    BALANCE_ASSERTIONS,
-    BUDGETS,
     CATEGORIZATION_RULES,
-    IMPORTS,
-    LOT_SELECTIONS,
-    MATCH_DECISIONS,
-    PDF_FORMATS,
     PROPOSED_RULES,
-    SECURITIES,
-    SECURITY_PRICE_OVERRIDES,
-    TABULAR_FORMATS,
-    TRANSACTION_CATEGORIES,
-    USER_CATEGORIES,
-    USER_MERCHANTS,
 )
 from tests.moneybin.db_helpers import (
     create_core_dim_stub_views,
     create_core_tables,
+    install_prep_view,
     name_account,
 )
+from tests.moneybin.doctor_helpers import run_row_check
 
 
 def _insert_rule(repo: CategorizationRulesRepo) -> str:
@@ -140,14 +128,14 @@ def _bypass_insert(
 
 def test_audit_coverage_flags_bypass_row(db: Database) -> None:
     _bypass_insert(db, category_id="bypass1", category="Sneaky")
-    result = DoctorService(db)._run_app_audit_coverage(USER_CATEGORIES, "category_id")
+    result = DoctorService(db)._run_app_audit_coverage(UserCategoriesRepo)
     assert result.status == "fail"
     assert "bypass1" in result.affected_ids
 
 
 def test_audit_coverage_passes_for_repo_mutated_row(db: Database) -> None:
     UserCategoriesRepo(db).insert(category="Proper", actor="user")
-    result = DoctorService(db)._run_app_audit_coverage(USER_CATEGORIES, "category_id")
+    result = DoctorService(db)._run_app_audit_coverage(UserCategoriesRepo)
     assert result.status == "pass"
     assert result.affected_ids == []
 
@@ -161,9 +149,7 @@ def test_audit_coverage_flags_account_links_bypass(db: Database) -> None:
         "('bypasslink', 'acct1', 'source_native', 'checking', 'ofx', 'wf', "
         "'accepted', 'auto', now()::TIMESTAMP)",
     )
-    result = DoctorService(db)._run_app_audit_coverage(
-        ACCOUNT_LINKS, "link_id", updated_expr="GREATEST(decided_at, reversed_at)"
-    )
+    result = DoctorService(db)._run_app_audit_coverage(AccountLinksRepo)
     assert result.status == "fail"
     assert "bypasslink" in result.affected_ids
 
@@ -171,16 +157,14 @@ def test_audit_coverage_flags_account_links_bypass(db: Database) -> None:
 def test_audit_coverage_ignores_rows_outside_lookback(db: Database) -> None:
     # A bypass row last touched 30 days ago is outside the default 7-day window.
     _bypass_insert(db, category_id="old1", category="Ancient", days_ago=30)
-    result = DoctorService(db)._run_app_audit_coverage(USER_CATEGORIES, "category_id")
+    result = DoctorService(db)._run_app_audit_coverage(UserCategoriesRepo)
     assert result.status == "pass"
 
 
 def test_audit_coverage_full_scans_all(db: Database) -> None:
     # full=True bypasses the lookback window so even old bypass rows are caught.
     _bypass_insert(db, category_id="old2", category="Ancient", days_ago=30)
-    result = DoctorService(db)._run_app_audit_coverage(
-        USER_CATEGORIES, "category_id", full=True
-    )
+    result = DoctorService(db)._run_app_audit_coverage(UserCategoriesRepo, full=True)
     assert result.status == "fail"
     assert "old2" in result.affected_ids
 
@@ -196,7 +180,7 @@ def test_audit_coverage_flags_audited_then_bypassed(db: Database) -> None:
         "SET updated_at = now()::TIMESTAMP + INTERVAL 1 DAY WHERE category_id = ?",
         [cid],
     )
-    result = DoctorService(db)._run_app_audit_coverage(USER_CATEGORIES, "category_id")
+    result = DoctorService(db)._run_app_audit_coverage(UserCategoriesRepo)
     assert result.status == "fail"
     assert cid in result.affected_ids
 
@@ -224,7 +208,7 @@ def test_user_categories_uniqueness_passes_when_distinct(db: Database) -> None:
 
 def test_audit_coverage_passes_for_repo_mutated_merchant(db: Database) -> None:
     _insert_merchant(UserMerchantsRepo(db), name="Amazon")
-    result = DoctorService(db)._run_app_audit_coverage(USER_MERCHANTS, "merchant_id")
+    result = DoctorService(db)._run_app_audit_coverage(UserMerchantsRepo)
     assert result.status == "pass"
 
 
@@ -234,7 +218,7 @@ def test_audit_coverage_flags_bypass_merchant(db: Database) -> None:
         "(merchant_id, match_type, canonical_name, created_by, updated_at) "
         "VALUES ('bypassM', 'oneOf', 'Sneaky', 'ai', now()::TIMESTAMP)"
     )
-    result = DoctorService(db)._run_app_audit_coverage(USER_MERCHANTS, "merchant_id")
+    result = DoctorService(db)._run_app_audit_coverage(UserMerchantsRepo)
     assert result.status == "fail"
     assert "bypassM" in result.affected_ids
 
@@ -269,15 +253,13 @@ def test_user_merchants_orphan_passes_for_recent_merchant(db: Database) -> None:
 
 def test_audit_coverage_passes_for_repo_mutated_rule(db: Database) -> None:
     _insert_rule(CategorizationRulesRepo(db))
-    result = DoctorService(db)._run_app_audit_coverage(CATEGORIZATION_RULES, "rule_id")
+    result = DoctorService(db)._run_app_audit_coverage(CategorizationRulesRepo)
     assert result.status == "pass"
 
 
 def test_audit_coverage_passes_for_repo_mutated_proposal(db: Database) -> None:
     _insert_proposal(ProposedRulesRepo(db))
-    result = DoctorService(db)._run_app_audit_coverage(
-        PROPOSED_RULES, "proposed_rule_id", updated_col="proposed_at"
-    )
+    result = DoctorService(db)._run_app_audit_coverage(ProposedRulesRepo)
     assert result.status == "pass"
 
 
@@ -287,9 +269,7 @@ def test_audit_coverage_flags_bypass_proposal(db: Database) -> None:
         "(proposed_rule_id, merchant_pattern, category, status, proposed_at) "
         "VALUES ('bypassP', 'P', 'Dining', 'tracking', now()::TIMESTAMP)"
     )
-    result = DoctorService(db)._run_app_audit_coverage(
-        PROPOSED_RULES, "proposed_rule_id", updated_col="proposed_at"
-    )
+    result = DoctorService(db)._run_app_audit_coverage(ProposedRulesRepo)
     assert result.status == "fail"
     assert "bypassP" in result.affected_ids
 
@@ -298,7 +278,7 @@ def test_proposed_rules_rule_fk_flags_dangling_reference(db: Database) -> None:
     repo = ProposedRulesRepo(db)
     pid = _insert_proposal(repo, status="pending")
     repo.mark_approved(pid, rule_id="ghostrule", actor="cli")  # no such rule
-    result = DoctorService(db)._run_proposed_rules_rule_fk()
+    result = run_row_check(db, "app_proposed_rules_rule_fk")
     assert result.status == "fail"
     assert pid in result.affected_ids
 
@@ -309,7 +289,7 @@ def test_proposed_rules_rule_fk_passes_for_resolved_and_null(db: Database) -> No
     approved = _insert_proposal(proposals, status="pending")
     proposals.mark_approved(approved, rule_id=rule_id, actor="cli")  # resolves
     _insert_proposal(proposals)  # rule_id stays NULL — not an FK violation
-    result = DoctorService(db)._run_proposed_rules_rule_fk()
+    result = run_row_check(db, "app_proposed_rules_rule_fk")
     assert result.status == "pass"
 
 
@@ -331,7 +311,7 @@ def test_proposed_rules_rule_fk_skips_only_missing_relation(
     status: str,
 ) -> None:
     mocker.patch.object(db, "execute", side_effect=raised)
-    result = DoctorService(db)._run_proposed_rules_rule_fk()
+    result = run_row_check(db, "app_proposed_rules_rule_fk")
     assert result.status == status
     assert "hunter2-secret-value" not in (result.detail or "")
     if status == "warn":
@@ -353,7 +333,7 @@ def test_query_failed_routing_on_real_duckdb_errors(db: Database) -> None:
         db.execute(f"SELECT rule_id FROM {PROPOSED_RULES.full_name}")  # noqa: S608  # TableRef constant in test input, not user SQL
     engine_message = str(raised.value)
 
-    warned = DoctorService(db)._run_proposed_rules_rule_fk()
+    warned = run_row_check(db, "app_proposed_rules_rule_fk")
     assert warned.status == "warn"
     detail = warned.detail or ""
     assert "BinderException" in detail
@@ -365,7 +345,7 @@ def test_query_failed_routing_on_real_duckdb_errors(db: Database) -> None:
     assert (report.failing, report.warning) == (0, 1)
 
     db.execute(f"DROP TABLE {CATEGORIZATION_RULES.full_name}")
-    skipped = DoctorService(db)._run_proposed_rules_rule_fk()
+    skipped = run_row_check(db, "app_proposed_rules_rule_fk")
     assert skipped.status == "skipped"
     assert skipped.detail == "FK check unavailable"
 
@@ -384,9 +364,7 @@ def test_audit_coverage_passes_for_repo_mutated_categorization(db: Database) -> 
         categorized_by="user",
         actor="cli",
     )
-    result = DoctorService(db)._run_app_audit_coverage(
-        TRANSACTION_CATEGORIES, "transaction_id", updated_col="categorized_at"
-    )
+    result = DoctorService(db)._run_app_audit_coverage(TransactionCategoriesRepo)
     assert result.status == "pass"
 
 
@@ -414,7 +392,7 @@ def test_transaction_categories_fk_flags_orphan(db: Database) -> None:
         categorized_by="user",
         actor="cli",
     )
-    result = DoctorService(db)._run_transaction_categories_fk()
+    result = run_row_check(db, "app_transaction_categories_fk")
     assert result.status == "fail"
     assert result.affected_ids == ["t_orphan"]
 
@@ -434,7 +412,7 @@ def test_transaction_categories_fk_passes_when_all_resolve(db: Database) -> None
         categorized_by="user",
         actor="cli",
     )
-    result = DoctorService(db)._run_transaction_categories_fk()
+    result = run_row_check(db, "app_transaction_categories_fk")
     assert result.status == "pass"
 
 
@@ -469,7 +447,7 @@ def test_transaction_splits_fk_flags_orphan(db: Database) -> None:
     _insert_split(repo, split_id="s_ok00000001", txn="t_ok")
     _insert_split(repo, split_id="s_orphan0001", txn="t_orphan")
 
-    result = DoctorService(db)._run_transaction_splits_fk()
+    result = run_row_check(db, "app_transaction_splits_fk")
 
     assert result.status == "fail"
     assert result.affected_ids == ["s_orphan0001"]
@@ -484,7 +462,7 @@ def test_transaction_splits_fk_passes_when_all_resolve(db: Database) -> None:
     )
     _insert_split(TransactionSplitsRepo(db), split_id="s_ok00000001", txn="t_ok")
 
-    result = DoctorService(db)._run_transaction_splits_fk()
+    result = run_row_check(db, "app_transaction_splits_fk")
 
     assert result.status == "pass"
 
@@ -536,18 +514,13 @@ def test_audit_coverage_passes_for_repo_mutated_tabular_format(db: Database) -> 
         last_used_at=None,
         actor="system",
     )
-    result = DoctorService(db)._run_app_audit_coverage(TABULAR_FORMATS, "name")
+    result = DoctorService(db)._run_app_audit_coverage(TabularFormatsRepo)
     assert result.status == "pass"
-
-
-_MATCH_DECISIONS_WATERMARK = "GREATEST(decided_at, reversed_at)"
 
 
 def test_audit_coverage_passes_for_repo_mutated_match_decision(db: Database) -> None:
     _insert_match(MatchDecisionsRepo(db), match_id="m1")
-    result = DoctorService(db)._run_app_audit_coverage(
-        MATCH_DECISIONS, "match_id", updated_expr=_MATCH_DECISIONS_WATERMARK
-    )
+    result = DoctorService(db)._run_app_audit_coverage(MatchDecisionsRepo)
     assert result.status == "pass"
 
 
@@ -562,9 +535,7 @@ def test_audit_coverage_flags_bypass_reverse_match_decision(db: Database) -> Non
         "SET reversed_at = now()::TIMESTAMP, reversed_by = 'user', "
         "match_status = 'reversed' WHERE match_id = 'mrev'"
     )
-    result = DoctorService(db)._run_app_audit_coverage(
-        MATCH_DECISIONS, "match_id", updated_expr=_MATCH_DECISIONS_WATERMARK
-    )
+    result = DoctorService(db)._run_app_audit_coverage(MatchDecisionsRepo)
     assert result.status == "fail"
     assert "mrev" in result.affected_ids
 
@@ -580,33 +551,15 @@ def test_audit_coverage_flags_bypass_decided_at_after_reverse(db: Database) -> N
         "UPDATE app.match_decisions "  # test input, not executing user SQL
         "SET decided_at = now()::TIMESTAMP + INTERVAL 1 HOUR WHERE match_id = 'mpost'"
     )
-    result = DoctorService(db)._run_app_audit_coverage(
-        MATCH_DECISIONS, "match_id", updated_expr=_MATCH_DECISIONS_WATERMARK
-    )
+    result = DoctorService(db)._run_app_audit_coverage(MatchDecisionsRepo)
     assert result.status == "fail"
     assert "mpost" in result.affected_ids
 
 
 def test_audit_coverage_passes_for_repo_mutated_import(db: Database) -> None:
     ImportsRepo(db).set("imp1", labels=["budget-2026"], actor="cli")
-    result = DoctorService(db)._run_app_audit_coverage(IMPORTS, "import_id")
+    result = DoctorService(db)._run_app_audit_coverage(ImportsRepo)
     assert result.status == "pass"
-
-
-def test_audit_coverage_rejects_non_allowlisted_updated_expr(db: Database) -> None:
-    # Defense-in-depth: a watermark expression outside the allowlist is refused
-    # before it can be spliced into SQL (security.md: allowlist dynamic SQL).
-    with pytest.raises(ValueError, match="updated_expr not in allowlist"):
-        DoctorService(db)._run_app_audit_coverage(
-            MATCH_DECISIONS, "match_id", updated_expr="decided_at); DROP TABLE x --"
-        )
-
-
-def test_audit_coverage_rejects_non_allowlisted_pk_expr(db: Database) -> None:
-    with pytest.raises(ValueError, match="pk_expr not in allowlist"):
-        DoctorService(db)._run_app_audit_coverage(
-            BALANCE_ASSERTIONS, "account_id", pk_expr="account_id); DROP TABLE x --"
-        )
 
 
 def test_match_decisions_account_fk_flags_orphan(db: Database) -> None:
@@ -617,7 +570,7 @@ def test_match_decisions_account_fk_flags_orphan(db: Database) -> None:
     repo = MatchDecisionsRepo(db)
     _insert_match(repo, match_id="m_ok", account_id="a1")
     _insert_match(repo, match_id="m_orphan", account_id="a_missing")
-    result = DoctorService(db)._run_match_decisions_account_fk()
+    result = run_row_check(db, "app_match_decisions_account_fk")
     assert result.status == "fail"
     assert result.affected_ids == ["m_orphan"]
 
@@ -630,7 +583,7 @@ def test_match_decisions_account_fk_flags_orphan_counterparty(db: Database) -> N
     repo = MatchDecisionsRepo(db)
     # account_id resolves, but the transfer counterparty account_id_b does not.
     _insert_match(repo, match_id="m_xfer", account_id="a1", account_id_b="a_missing")
-    result = DoctorService(db)._run_match_decisions_account_fk()
+    result = run_row_check(db, "app_match_decisions_account_fk")
     assert result.status == "fail"
     assert result.affected_ids == ["m_xfer"]
 
@@ -643,7 +596,7 @@ def test_match_decisions_account_fk_passes_when_all_resolve(db: Database) -> Non
     repo = MatchDecisionsRepo(db)
     _insert_match(repo, match_id="m1", account_id="a1")
     _insert_match(repo, match_id="m2", account_id="a1", account_id_b="a2")
-    result = DoctorService(db)._run_match_decisions_account_fk()
+    result = run_row_check(db, "app_match_decisions_account_fk")
     assert result.status == "pass"
 
 
@@ -709,16 +662,16 @@ def _upsert_settings(repo: AccountSettingsRepo, account_id: str) -> None:
 
 def test_audit_coverage_passes_for_repo_mutated_account_settings(db: Database) -> None:
     _upsert_settings(AccountSettingsRepo(db), "acct_cov")
-    result = DoctorService(db)._run_app_audit_coverage(ACCOUNT_SETTINGS, "account_id")
+    result = DoctorService(db)._run_app_audit_coverage(AccountSettingsRepo)
     assert result.status == "pass"
 
 
 def test_audit_coverage_flags_bypass_account_settings(db: Database) -> None:
     db.execute(
-        "INSERT INTO app.account_settings (account_id, display_name) "  # test input, not executing user SQL
+        "INSERT INTO app.account_settings (account_id, official_name) "  # test input, not executing user SQL
         "VALUES ('bypassA', 'Sneaky')"
     )
-    result = DoctorService(db)._run_app_audit_coverage(ACCOUNT_SETTINGS, "account_id")
+    result = DoctorService(db)._run_app_audit_coverage(AccountSettingsRepo)
     assert result.status == "fail"
     assert "bypassA" in result.affected_ids
 
@@ -727,9 +680,7 @@ def test_audit_coverage_passes_for_repo_mutated_balance_assertion(db: Database) 
     BalanceAssertionsRepo(db).set(
         "acct_cov", date(2026, 5, 1), balance=Decimal("10.00"), notes=None, actor="cli"
     )
-    result = DoctorService(db)._run_app_audit_coverage(
-        BALANCE_ASSERTIONS, "account_id", pk_expr=_BALANCE_ASSERTIONS_PK_EXPR
-    )
+    result = DoctorService(db)._run_app_audit_coverage(BalanceAssertionsRepo)
     assert result.status == "pass"
 
 
@@ -740,9 +691,7 @@ def test_audit_coverage_flags_bypass_balance_assertion(db: Database) -> None:
         "INSERT INTO app.balance_assertions (account_id, assertion_date, balance) "  # test input, not executing user SQL
         "VALUES ('bypassB', DATE '2026-05-01', 5.00)"
     )
-    result = DoctorService(db)._run_app_audit_coverage(
-        BALANCE_ASSERTIONS, "account_id", pk_expr=_BALANCE_ASSERTIONS_PK_EXPR
-    )
+    result = DoctorService(db)._run_app_audit_coverage(BalanceAssertionsRepo)
     assert result.status == "fail"
     assert "bypassB|2026-05-01" in result.affected_ids
 
@@ -755,7 +704,7 @@ def test_audit_coverage_passes_for_repo_mutated_budget(db: Database) -> None:
         start_month="2026-05",
         actor="cli",
     )
-    result = DoctorService(db)._run_app_audit_coverage(BUDGETS, "budget_id")
+    result = DoctorService(db)._run_app_audit_coverage(BudgetsRepo)
     assert result.status == "pass"
 
 
@@ -763,7 +712,7 @@ def test_audit_coverage_passes_for_repo_mutated_security(db: Database) -> None:
     SecuritiesRepo(db).upsert(
         security_id=None, name="Apple Inc.", security_type="equity", actor="cli"
     )
-    result = DoctorService(db)._run_app_audit_coverage(SECURITIES, "security_id")
+    result = DoctorService(db)._run_app_audit_coverage(SecuritiesRepo)
     assert result.status == "pass"
 
 
@@ -772,7 +721,7 @@ def test_audit_coverage_flags_bypass_security(db: Database) -> None:
         "INSERT INTO app.securities (security_id, name, security_type) "  # test input, not executing user SQL
         "VALUES ('bypass_sec', 'Sneaky Corp', 'equity')"
     )
-    result = DoctorService(db)._run_app_audit_coverage(SECURITIES, "security_id")
+    result = DoctorService(db)._run_app_audit_coverage(SecuritiesRepo)
     assert result.status == "fail"
     assert "bypass_sec" in result.affected_ids
 
@@ -786,9 +735,7 @@ def test_audit_coverage_passes_for_repo_mutated_lot_selection(db: Database) -> N
         selections=[("lot_a", Decimal("2"))],
         actor="cli",
     )
-    result = DoctorService(db)._run_app_audit_coverage(
-        LOT_SELECTIONS, "investment_transaction_id", updated_col="created_at"
-    )
+    result = DoctorService(db)._run_app_audit_coverage(LotSelectionsRepo)
     assert result.status == "pass"
 
 
@@ -798,9 +745,7 @@ def test_audit_coverage_flags_bypass_lot_selection(db: Database) -> None:
         "(investment_transaction_id, lot_id, quantity) "
         "VALUES ('bypass_sell', 'lot_x', 3)"
     )
-    result = DoctorService(db)._run_app_audit_coverage(
-        LOT_SELECTIONS, "investment_transaction_id", updated_col="created_at"
-    )
+    result = DoctorService(db)._run_app_audit_coverage(LotSelectionsRepo)
     assert result.status == "fail"
     assert "bypass_sell" in result.affected_ids
 
@@ -808,7 +753,7 @@ def test_audit_coverage_flags_bypass_lot_selection(db: Database) -> None:
 def test_account_settings_account_fk_flags_orphan(db: Database) -> None:
     create_core_tables(db)  # dim_accounts exists but empty
     _upsert_settings(AccountSettingsRepo(db), "ghost_acct")
-    result = DoctorService(db)._run_account_settings_account_fk()
+    result = run_row_check(db, "app_account_settings_account_fk")
     assert result.status == "fail"
     assert result.affected_ids == ["ghost_acct"]
 
@@ -821,7 +766,7 @@ def test_account_settings_account_fk_passes_when_resolved(db: Database) -> None:
         "VALUES ('real_acct', 'CHECKING', 'Bank', 'ofx')"
     )
     _upsert_settings(AccountSettingsRepo(db), "real_acct")
-    result = DoctorService(db)._run_account_settings_account_fk()
+    result = run_row_check(db, "app_account_settings_account_fk")
     assert result.status == "pass"
 
 
@@ -831,20 +776,22 @@ def test_dim_accounts_current_name_flags_an_account_without_one(db: Database) ->
         "INSERT INTO core.dim_accounts (account_id) VALUES ('acct_a'), ('acct_b')"
     )
     name_account(db, "acct_a", "Joint Checking")
-    result = DoctorService(db)._run_dim_accounts_current_name()
+    result = run_row_check(db, "dim_accounts_current_name")
     assert result.status == "fail"
     assert result.affected_ids == []
     assert result.account_ids == ["acct_b"]
     name_account(db, "acct_b", "Joint Checking")
-    assert DoctorService(db)._run_dim_accounts_current_name().status == "pass"
+    assert run_row_check(db, "dim_accounts_current_name").status == "pass"
 
 
 def test_balance_assertions_account_fk_flags_orphan(db: Database) -> None:
     create_core_tables(db)  # dim_accounts exists but empty
+    install_prep_view(db, "int_accounts__survivors")
+    install_prep_view(db, "int_balance_assertions__merged")
     BalanceAssertionsRepo(db).set(
         "ghost_acct", date(2026, 5, 1), balance=Decimal("9.00"), notes=None, actor="cli"
     )
-    result = DoctorService(db)._run_balance_assertions_account_fk()
+    result = run_row_check(db, "app_balance_assertions_account_fk")
     assert result.status == "fail"
     assert result.affected_ids == ["ghost_acct"]
 
@@ -858,7 +805,7 @@ def test_budgets_category_fk_flags_dangling_reference(db: Database) -> None:
         start_month="2026-05",
         actor="cli",
     )
-    result = DoctorService(db)._run_budgets_category_fk()
+    result = run_row_check(db, "app_budgets_category_fk")
     assert result.status == "fail"
     assert len(result.affected_ids) == 1
 
@@ -884,7 +831,7 @@ def test_budgets_category_fk_passes_for_resolved_and_null(db: Database) -> None:
         start_month="2026-05",
         actor="cli",
     )
-    result = DoctorService(db)._run_budgets_category_fk()
+    result = run_row_check(db, "app_budgets_category_fk")
     assert result.status == "pass"
 
 
@@ -986,13 +933,13 @@ def _save_pdf_format(repo: PdfFormatsRepo, *, name: str) -> None:
 
 def test_audit_coverage_passes_for_repo_mutated_pdf_format(db: Database) -> None:
     _save_pdf_format(PdfFormatsRepo(db), name="chase_checking")
-    result = DoctorService(db)._run_app_audit_coverage(PDF_FORMATS, "name")
+    result = DoctorService(db)._run_app_audit_coverage(PdfFormatsRepo)
     assert result.status == "pass"
 
 
 def test_audit_coverage_flags_bypass_pdf_format(db: Database) -> None:
     _bypass_pdf_format(db, name="bypass_pdf")
-    result = DoctorService(db)._run_app_audit_coverage(PDF_FORMATS, "name")
+    result = DoctorService(db)._run_app_audit_coverage(PdfFormatsRepo)
     assert result.status == "fail"
     assert "bypass_pdf" in result.affected_ids
 
@@ -1014,14 +961,14 @@ def test_pdf_formats_recipe_validity_passes_for_valid_recipe(db: Database) -> No
 
 def test_pdf_formats_bounds_flags_zero_version(db: Database) -> None:
     _bypass_pdf_format(db, name="bad_version", version=0)
-    result = DoctorService(db)._run_pdf_formats_bounds()
+    result = run_row_check(db, "app_pdf_formats_bounds")
     assert result.status == "fail"
     assert "bad_version" in result.affected_ids
 
 
 def test_pdf_formats_bounds_flags_negative_times_used(db: Database) -> None:
     _bypass_pdf_format(db, name="bad_count", times_used=-1)
-    result = DoctorService(db)._run_pdf_formats_bounds()
+    result = run_row_check(db, "app_pdf_formats_bounds")
     assert result.status == "fail"
     assert "bad_count" in result.affected_ids
 
@@ -1029,14 +976,14 @@ def test_pdf_formats_bounds_flags_negative_times_used(db: Database) -> None:
 def test_pdf_formats_bounds_flags_last_used_before_created(db: Database) -> None:
     # last_used_at literal in 2020 + created_at = now() → last_used_at < created_at.
     _bypass_pdf_format(db, name="time_reversed", last_used_at="2020-01-01 00:00:00")
-    result = DoctorService(db)._run_pdf_formats_bounds()
+    result = run_row_check(db, "app_pdf_formats_bounds")
     assert result.status == "fail"
     assert "time_reversed" in result.affected_ids
 
 
 def test_pdf_formats_bounds_passes_for_repo_saved_row(db: Database) -> None:
     _save_pdf_format(PdfFormatsRepo(db), name="sane_bounds")
-    result = DoctorService(db)._run_pdf_formats_bounds()
+    result = run_row_check(db, "app_pdf_formats_bounds")
     assert result.status == "pass"
 
 
@@ -1245,19 +1192,15 @@ def _bypass_price_override(db: Database, *, security_id: str) -> None:
 
 
 def test_audit_coverage_flags_price_override_bypass(db: Database) -> None:
-    """A raw write to the price-mark table must be caught by the composite pk_expr.
+    """A raw write to the price-mark table must be caught by its composite id.
 
     ``app.security_price_overrides`` is protected under Invariant 10, and its
     three-column PK means coverage only works if the check projects the same
-    composite ``target_id`` ``SecurityPriceRepo`` emits. Registering the table
-    with the single-column fallback would silently never match.
+    composite ``target_id`` ``SecurityPriceRepo`` emits. Declaring the
+    first column alone would silently never match.
     """
     _bypass_price_override(db, security_id="bypasssec001")
-    result = DoctorService(db)._run_app_audit_coverage(
-        SECURITY_PRICE_OVERRIDES,
-        "security_id",
-        pk_expr=_SECURITY_PRICE_OVERRIDES_PK_EXPR,
-    )
+    result = DoctorService(db)._run_app_audit_coverage(SecurityPriceRepo)
     assert result.status == "fail"
     assert "bypasssec001|2026-07-12|USD" in result.affected_ids
 
@@ -1271,70 +1214,21 @@ def test_audit_coverage_passes_for_repo_mutated_price_override(db: Database) -> 
         note=None,
         actor="cli",
     )
-    result = DoctorService(db)._run_app_audit_coverage(
-        SECURITY_PRICE_OVERRIDES,
-        "security_id",
-        pk_expr=_SECURITY_PRICE_OVERRIDES_PK_EXPR,
-    )
+    result = DoctorService(db)._run_app_audit_coverage(SecurityPriceRepo)
     assert result.status == "pass"
     assert result.affected_ids == []
 
 
-def test_price_override_coverage_is_registered_in_the_app_integrity_sweep(
-    db: Database,
-) -> None:
-    """The check must run as part of the sweep, not only when called directly.
+def test_every_repo_table_has_audit_coverage(db: Database) -> None:
+    """The sweep covers exactly the repo registry, and every check can run.
 
-    Registering the pk_expr in the allowlist without adding the call site would
-    leave the table uncovered in every real ``doctor`` run while the two tests
-    above still passed.
+    A check whose declared watermark or ``target_id`` column does not exist
+    warns that it could not run instead of returning a verdict.
     """
-    _bypass_price_override(db, security_id="sweepsec0001")
-    names = {
-        r.name
-        for r in DoctorService(db)._run_app_integrity(full=True)
-        if r.status == "fail"
-    }
-    assert "app_audit_coverage_security_price_overrides" in names
-
-
-# Twelve repo-wrapped tables predate this guard and have no audit-coverage check
-# (verified byte-identical on origin/main). The guard pins the gap by EQUALITY so
-# the set can only shrink: a newly repo-ified table that forgets its coverage
-# call fails here rather than joining the list silently. Removing an entry is the
-# fix; adding one needs a reason.
-_AUDIT_COVERAGE_GAPS = frozenset({
-    "ai_consent_grants",
-    "categorization_decisions",
-    "category_source_map",
-    "export_destinations",
-    "manual_investment_transactions",
-    "merchant_link_decisions",
-    "merchant_links",
-    "security_link_decisions",
-    "security_links",
-    "transaction_notes",
-    "transaction_splits",
-    "transaction_tags",
-})
-
-
-def test_every_repo_table_has_audit_coverage_or_a_named_exemption(
-    db: Database,
-) -> None:
-    """Enumerate the live repo registry, not the coverage list's own membership.
-
-    ``app.profile_settings`` reached review with a repo, a migration, and an MCP
-    tool but no coverage call, because the only assertions were ``"...x" in
-    names`` — a shape that fires when someone adds a table and never when someone
-    forgets one.
-    """
-    from moneybin.repositories import concrete_repo_classes
-
-    covered = {
-        r.name.removeprefix("app_audit_coverage_")
+    results = {
+        r.name.removeprefix("app_audit_coverage_"): r.status
         for r in DoctorService(db)._run_app_integrity(full=False)
         if r.name.startswith("app_audit_coverage_")
     }
-    uncovered = {c.table_ref.name for c in concrete_repo_classes()} - covered
-    assert uncovered == _AUDIT_COVERAGE_GAPS
+    assert set(results) == {c.table_ref.name for c in concrete_repo_classes()}
+    assert not {name for name, status in results.items() if status == "warn"}

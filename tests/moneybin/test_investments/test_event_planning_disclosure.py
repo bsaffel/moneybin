@@ -1,6 +1,6 @@
 """Review disclosure and eligibility share the complete constrained solve."""
 
-from moneybin.investments.event_planning import build_plan
+from moneybin.investments.event_planning import evaluate_plan
 from tests.moneybin.test_investments.test_event_planning import planning_inputs
 
 
@@ -24,16 +24,16 @@ def test_fixed_relationship_in_competing_component_is_not_auto_eligible() -> Non
         "right_source_event_key": "e",
         "right_native_reference": "e",
     })
-    plan = build_plan(headers, legs, evidence)
+    plan = evaluate_plan(headers, legs, evidence).proposals
     fixed = next(proposal for proposal in plan if proposal.members == ("a", "b"))
     assert not fixed.is_competing
     assert not fixed.auto_eligible
 
 
 def test_competing_review_lists_alternatives_and_no_current_ledger_change() -> None:
-    plan = build_plan(
+    plan = evaluate_plan(
         *planning_inputs(("manual", "one", "one"), (("a", "b"), ("a", "c")))
-    )
+    ).proposals
     ab = next(proposal for proposal in plan if proposal.members == ("a", "b"))
     assert ab.alternatives == (("a", "c"),)
     assert ab.downstream_effects["golden_membership_changed"] is False

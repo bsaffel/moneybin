@@ -32,9 +32,9 @@ from moneybin.errors import UserError
 from moneybin.mcp.tools.gsheet import (
     gsheet_coarse,
     gsheet_connect_coarse,
-    register_gsheet_coarse_reads,
     register_gsheet_tools,
 )
+from moneybin.protocol.envelope import build_error_envelope
 
 
 def _make_connection(
@@ -111,16 +111,6 @@ async def test_register_gsheet_tools_registers_expected_tools() -> None:
 
 
 @pytest.mark.unit
-async def test_register_gsheet_coarse_reads_is_standard_and_isolated() -> None:
-    srv = FastMCP("test")
-    register_gsheet_coarse_reads(srv)
-
-    names = {t.name for t in await srv._list_tools()}  # pyright: ignore[reportPrivateUsage]
-
-    assert names == {"gsheet"}
-
-
-@pytest.mark.unit
 async def test_register_gsheet_workflow_tools_excludes_fragmented_aliases() -> None:
     srv = FastMCP("test")
     gsheet_module.register_gsheet_workflow_tools(srv)
@@ -148,8 +138,8 @@ async def test_gsheet_workflow_schemas_are_strict_and_target_state_based() -> No
         "force_reauth",
         "adapter",
         "alias",
-        "account_name",
-        "account_id",
+        "new_account",
+        "account",
         "column_mapping",
         "confirm_mapping",
         "accept_seed_fallback",
@@ -177,8 +167,8 @@ async def test_gsheet_workflow_schemas_are_strict_and_target_state_based() -> No
     [
         ("adapter", "transactions"),
         ("alias", "budget"),
-        ("account_name", "Checking"),
-        ("account_id", "acct_1"),
+        ("new_account", "Checking"),
+        ("account", "acct_1"),
         ("column_mapping", {"Date": "transaction_date"}),
         ("confirm_mapping", True),
         ("accept_seed_fallback", True),
@@ -204,7 +194,7 @@ async def test_gsheet_connect_force_reauth_offloads_oauth(
 ) -> None:
     oauth = MagicMock()
     mock_build.return_value = oauth
-    mock_reconnect.return_value = gsheet_module.build_error_envelope(
+    mock_reconnect.return_value = build_error_envelope(
         error=UserError("Reconnect unavailable.", code="GSHEET_RECONNECT_UNAVAILABLE")
     )
 
@@ -385,8 +375,8 @@ async def test_gsheet_write_tool_schemas_hide_sign_confirmation_inputs() -> None
         "force_reauth",
         "adapter",
         "alias",
-        "account_name",
-        "account_id",
+        "new_account",
+        "account",
         "column_mapping",
         "confirm_mapping",
         "accept_seed_fallback",
@@ -540,8 +530,8 @@ async def test_gsheet_connect_elicits_human_then_retries_sign_internally(
         url=url,
         adapter="transactions",
         alias="card feed",
-        account_name="Owner's Card",
-        account_id="acct card",
+        new_account="Owner's Card",
+        account="acct card",
         column_mapping=column_mapping,
         yes=True,
         accept_seed_fallback=True,
@@ -570,8 +560,8 @@ async def test_gsheet_connect_elicits_human_then_retries_sign_internally(
     assert cli_tokens[-2:] == ["--sign", "negative_is_income"]
     assert cli_tokens[cli_tokens.index("--adapter") + 1] == "transactions"
     assert cli_tokens[cli_tokens.index("--alias") + 1] == "card feed"
-    assert cli_tokens[cli_tokens.index("--account-name") + 1] == "Owner's Card"
-    assert cli_tokens[cli_tokens.index("--account-id") + 1] == "acct card"
+    assert cli_tokens[cli_tokens.index("--new-account") + 1] == "Owner's Card"
+    assert cli_tokens[cli_tokens.index("--account") + 1] == "acct card"
     serialized_mapping = cli_tokens[cli_tokens.index("--column-mapping") + 1]
     assert json.loads(serialized_mapping) == column_mapping
     assert _parse_column_mapping(serialized_mapping) == column_mapping
@@ -611,7 +601,7 @@ async def test_gsheet_connect_split_debit_override_uses_private_human_retry(
     await gsheet_connect(
         url="https://docs.google.com/spreadsheets/d/card/edit#gid=0",
         adapter="transactions",
-        account_id="acct_card",
+        account="acct_card",
         column_mapping={"Debit": "amount"},
         yes=True,
     )
@@ -740,7 +730,7 @@ async def test_gsheet_pull_single_connection(mock_build: MagicMock) -> None:
 async def test_gsheet_collection_returns_actions_on_drift(
     mock_build: MagicMock,
 ) -> None:
-    """The gsheet noun-only collection read surfaces reconnect hints for drift."""
+    """The default collection read surfaces a reconnect hint per drifted sheet."""
     healthy = _make_connection(connection_id="conn_ok", status="healthy")
     drifted = _make_connection(
         connection_id="conn_drift",
@@ -751,10 +741,8 @@ async def test_gsheet_collection_returns_actions_on_drift(
     service.list_connections.return_value = [healthy, drifted]
     mock_build.return_value.__enter__.return_value = service
 
-    from moneybin.mcp.tools.gsheet import gsheet
-
-    envelope = gsheet()
-    assert envelope.summary.sensitivity == "low"
+    envelope = await gsheet_coarse()
+    assert envelope.summary.sensitivity == "medium"
     rows = envelope.data.connections
     assert len(rows) == 2
     # Only the drifted connection should have a reconnect hint.
@@ -851,62 +839,6 @@ async def test_gsheet_coarse_unknown_status_id_is_sanitized(
 # ---------------------------------------------------------------------------
 # gsheet_status — connection rows' highest class is DESCRIPTION → Tier.MEDIUM
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
-@patch("moneybin.mcp.tools.gsheet._build_connection_service")
-async def test_gsheet_status_single_connection(mock_build: MagicMock) -> None:
-    """gsheet_status(connection_id=...) returns the single connection."""
-    conn = _make_connection()
-    service = MagicMock()
-    service.get.return_value = conn
-    mock_build.return_value.__enter__.return_value = service
-
-    from moneybin.mcp.tools.gsheet import gsheet_status
-
-    envelope = gsheet_status(connection_id="conn_abc")
-    assert envelope.summary.sensitivity == "low"
-    rows = envelope.data.connections
-    assert rows[0].connection_id == "conn_abc"
-    service.get.assert_called_once_with("conn_abc")
-
-
-@pytest.mark.unit
-@patch("moneybin.mcp.tools.gsheet._build_connection_service")
-async def test_gsheet_status_unknown_connection_returns_error(
-    mock_build: MagicMock,
-) -> None:
-    """gsheet_status on an unknown id returns an error envelope (does not raise)."""
-    service = MagicMock()
-    service.get.return_value = None
-    mock_build.return_value.__enter__.return_value = service
-
-    from moneybin.mcp.tools.gsheet import gsheet_status
-
-    envelope = gsheet_status(connection_id="bogus")
-    parsed = envelope.to_dict()
-    assert parsed["status"] == "error"
-    assert parsed["error"]["code"] == "infra_not_found"
-    assert parsed["data"] == []
-
-
-@pytest.mark.unit
-@patch("moneybin.mcp.tools.gsheet._build_connection_service")
-async def test_gsheet_status_surfaces_drift_hint(mock_build: MagicMock) -> None:
-    """gsheet_status surfaces gsheet_reconnect hint for drift_detected rows."""
-    drifted = _make_connection(
-        connection_id="conn_drift",
-        status="drift_detected",
-        last_status_reason="Header reworded",
-    )
-    service = MagicMock()
-    service.get.return_value = drifted
-    mock_build.return_value.__enter__.return_value = service
-
-    from moneybin.mcp.tools.gsheet import gsheet_status
-
-    envelope = gsheet_status(connection_id="conn_drift")
-    assert any("gsheet_connect" in a and "conn_drift" in a for a in envelope.actions)
 
 
 # ---------------------------------------------------------------------------
@@ -1044,53 +976,6 @@ async def test_gsheet_reconnect_timeout_does_not_retry(
 # ---------------------------------------------------------------------------
 # gsheet_disconnect — ids + status only → Tier.LOW
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
-@patch("moneybin.mcp.tools.gsheet._build_connection_service")
-async def test_gsheet_disconnect_with_purge_param(mock_build: MagicMock) -> None:
-    """gsheet_disconnect(connection_id, purge=True) reports purged=True."""
-    service = MagicMock()
-    mock_build.return_value.__enter__.return_value = service
-
-    from moneybin.mcp.tools.gsheet import gsheet_disconnect
-
-    envelope = gsheet_disconnect(connection_id="conn_abc", purge=True)
-    service.disconnect.assert_called_once_with("conn_abc", purge=True, actor="mcp")
-    assert envelope.summary.sensitivity == "low"
-    assert envelope.data.purged is True
-    assert envelope.data.status == "purged"
-
-
-@pytest.mark.unit
-@patch("moneybin.mcp.tools.gsheet._build_connection_service")
-async def test_gsheet_disconnect_soft_default(mock_build: MagicMock) -> None:
-    """gsheet_disconnect defaults to soft-disconnect."""
-    service = MagicMock()
-    mock_build.return_value.__enter__.return_value = service
-
-    from moneybin.mcp.tools.gsheet import gsheet_disconnect
-
-    envelope = gsheet_disconnect(connection_id="conn_abc")
-    service.disconnect.assert_called_once_with("conn_abc", purge=False, actor="mcp")
-    assert envelope.data.purged is False
-    assert envelope.data.status == "disconnected"
-
-
-@pytest.mark.unit
-@patch("moneybin.mcp.tools.gsheet._build_connection_service")
-async def test_gsheet_disconnect_unknown_connection_returns_error(
-    mock_build: MagicMock,
-) -> None:
-    """gsheet_disconnect on a non-existent id with purge=True returns error envelope."""
-    service = MagicMock()
-    service.disconnect.side_effect = ValueError("Unknown connection: bogus")
-    mock_build.return_value.__enter__.return_value = service
-
-    from moneybin.mcp.tools.gsheet import gsheet_disconnect
-
-    with pytest.raises(ValueError, match="Unknown connection"):
-        gsheet_disconnect(connection_id="bogus", purge=True)
 
 
 @pytest.mark.unit

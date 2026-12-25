@@ -1149,11 +1149,11 @@ class TestCheckCoreSchemaDrift:
         from tests.moneybin.db_helpers import create_core_tables_raw
 
         create_core_tables_raw(db.conn)
-        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN display_name")
+        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN account_name")
 
         drift = check_core_schema_drift(db)
         assert "core.dim_accounts" in drift
-        assert "display_name" in drift["core.dim_accounts"]
+        assert "account_name" in drift["core.dim_accounts"]
 
     def test_check_core_schema_drift_perf(self, db: Database) -> None:
         """Drift check is fast enough to run at every server boot."""

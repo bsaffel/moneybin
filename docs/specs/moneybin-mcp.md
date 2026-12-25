@@ -66,17 +66,17 @@ safety family without duplicating FastMCP's drifting JSON schema.
 
 | Tool | Selector or discriminator | Intent | Safety family |
 |---|---|---|---|
-| `system_status` | `detail`, `sections` | Orientation and pending-work inventory | Read / dynamic / up to critical / status-derived |
+| `system_status` | `detail`, `sections` | Orientation and pending-work inventory; `reviews` carries `pending_review`, `suggestions`, and `queues`, one count per `reviews` kind | Read / dynamic / up to critical / status-derived |
 | `system_audit` | `audit_id`, `cursor`, `limit`, `operation_id`, `view` | Audited mutation history | Read / dynamic / up to high / audit-derived |
 | `system_audit_undo` | `operation_id` | Reverse one undoable operation | Audited recovery / at least low |
 | `profile` |  | Active profile metadata and managed settings | Read / at least low |
 | `profile_set` | `display_currency_targets`, `home_currency`, `reporting_timezone` | Set profile currency and reporting-calendar settings | Audited write / at least low |
 | `reports` | `display_currency`, `limit`, `parameters`, `report_id` | Catalog or execute a registered report | Read / dynamic / up to critical / report-derived |
-| `accounts` | `cursor`, `include_closed`, `limit`, `query`, `reference`, `view` | Account collection | Read / dynamic / up to critical / view-derived |
-| `accounts_set` | `account_id`, `account_subtype`, `account_type`, `clear_fields`, `confirmation_token`, `credit_limit`, `currency_code`, `default_cost_basis_method`, `display_name`, `holder_category`, `include_in_net_worth`, `investment_source_type`, `is_archived`, `last_four`, `official_name` | Account target state | Audited write / at least critical |
-| `accounts_balances` | `as_of`, `cursor`, `end`, `limit`, `reference`, `start`, `threshold`, `view` | Balance projection and reconciliation | Read / dynamic / up to high / balance-derived |
+| `accounts` | `account`, `cursor`, `include_closed`, `limit`, `query`, `view` | Account collection | Read / dynamic / up to critical / view-derived |
+| `accounts_set` | `account`, `account_name`, `account_subtype`, `account_type`, `clear_fields`, `confirmation_token`, `credit_limit`, `currency_code`, `default_cost_basis_method`, `holder_category`, `include_in_net_worth`, `investment_source_type`, `is_archived`, `last_four`, `official_name` | Account target state | Audited write / at least critical |
+| `accounts_balances` | `account`, `as_of`, `cursor`, `end`, `limit`, `start`, `threshold`, `view` | Balance projection and reconciliation | Read / dynamic / up to high / balance-derived |
 | `accounts_balance_assert` | `account`, `amount`, `as_of`, `confirmation_token`, `state` | Record a balance assertion | Audited write / at least medium |
-| `accounts_links_run` | `account_id`, `candidate_account_id` | Propose account merges — sweep, or one named pair | Audited write / at least low |
+| `accounts_links_run` | `account`, `candidate_account` | Propose account merges — sweep, or one named pair | Audited write / at least low |
 | `investments` | `account`, `cursor`, `end`, `limit`, `open_only`, `security`, `start`, `view` | Holdings and ledger projection | Read / dynamic / up to high / view-derived |
 | `investments_record` | `events` | Record an investment event | Audited write / at least low |
 | `investments_securities_set` | `coingecko_id`, `cost_basis_method`, `currency_code`, `cusip`, `exchange`, `figi`, `is_cash_equivalent`, `isin`, `name`, `security_id`, `security_type`, `ticker` | Securities-catalog target state | Audited write / at least low |
@@ -84,19 +84,19 @@ safety family without duplicating FastMCP's drifting JSON schema.
 | `transactions` | `account`, `category`, `cursor`, `end`, `limit`, `max_amount`, `merchant`, `min_amount`, `start`, `text` | Transaction projection | Read / at least high |
 | `transactions_create` | `transactions` | Create a manual transaction | Audited write / at least low |
 | `transactions_annotate` | `confirmation_token`, `requests` | Batch stable-ID note lifecycle, tag/split target states, and tag rename | Audited write / non-idempotent / dynamically destructive / at least low |
-| `transactions_categorize_assist` | `account_filter`, `date_range`, `limit` | Scrubbed categorization candidates | Read / scrubbed / at least medium |
+| `transactions_categorize_assist` | `accounts`, `date_range`, `limit` | Scrubbed categorization candidates | Read / scrubbed / at least medium |
 | `transactions_categorize_commit` | `items` | Commit reviewed categorizations | Confirmed write / at least low |
 | `transactions_categorize_run` | `methods`, `operation` | Run categorization engines | Audited workflow / at least low |
 | `transactions_categorize_rules` | `view` | Current categorization rules | Read / at least high |
 | `transactions_categorize_rules_set` | `confirmation_token`, `rules` | Rule target state; fails the whole batch with `taxonomy_rule_conflict` when a target claims an active rule's matcher under a different category | Confirmed write / at least low |
-| `reviews` | `cursor`, `kind`, `limit`, `status` | Pending/history queues, including current blast-radius evidence for pending `kind='auto_rules'` rows, both sides of each `kind='rule_conflicts'` row, and `kind='source_categories'` (unmapped imported category terms pending; mapped and ignored terms in history) | Read / dynamic / up to critical / queue-derived |
-| `reviews_decide` | `decisions` | Resolve ordinary, investment-match, auto-rule, or rule-conflict review items; investment rejections require human Elicitation and accepts remain unavailable; `kind='auto_rule'` carries proposal-scoped `allow_broad` (an accept refused by the broad or short-pattern guard stays `pending`, `changed: false`, with a result `reason` naming the guard; a batch that applied nothing returns `status: "error"` with code `mutation_constraint_violation` and `details.refused_broad` / `refused_unselective`, still carrying `data.results[]`, while a partial batch stays `ok`), `kind='rule_conflict'` takes `replace` / `reprioritize` / `cancel` | Confirmed write / at least high |
+| `reviews` | `cursor`, `kind`, `limit`, `status` | Pending/history queues; `kind='summary'` reports `pending_review` (items that need the person) apart from `suggestions` (optional ones), beside per-queue counts. Includes both transactions of each pending `kind='matches'` row, current blast-radius evidence for pending `kind='auto_rules'` rows, both sides of each `kind='rule_conflicts'` row, and `kind='source_categories'` (unmapped imported category terms pending; mapped and ignored terms in history), and `kind='account_names'` (accounts whose name MoneyBin wrote, held back while a merge is undecided; `accounts_set` with a new or the current `account_name` settles one) | Read / dynamic / up to critical / queue-derived |
+| `reviews_decide` | `decisions` | Resolve ordinary, investment-match, auto-rule, or rule-conflict review items; investment decisions require human Elicitation, and an accept must answer every observed field conflict; `kind='auto_rule'` carries proposal-scoped `allow_broad` (an accept refused by the broad or short-pattern guard stays `pending`, `changed: false`, with a result `reason` naming the guard; a batch that applied nothing returns `status: "error"` with code `mutation_constraint_violation` and `details.refused_broad` / `refused_unselective`, still carrying `data.results[]`, while a partial batch stays `ok`), `kind='rule_conflict'` takes `replace` / `reprioritize` / `cancel` | Confirmed write / at least high |
 | `identity_links_decide` | `confirmation_token`, `decisions` | Resolve identity links | Confirmed write / at least medium (prompt-disclosed) |
 | `taxonomy` | `cursor`, `include_inactive`, `limit`, `query`, `view` | Read taxonomy projections | Read / dynamic / up to medium / view-derived |
 | `taxonomy_set` | `confirmation_token`, `items` | Taxonomy target state: `category`, `merchant`, and `source_category` items; a `source_category` item maps an imported term to a category (by id, or by name including one the same batch creates), ignores it, or removes its mapping, and its result reports `categorized` / `recategorized` | Audited write / at least low |
-| `import_files` | `account_bindings`, `confirmation_token`, `force`, `paths`, `refresh` | Import files | Audited workflow / at least critical / file-derived |
+| `import_files` | `account_bindings`, `account_bindings_by_path`, `account_metadata`, `confirmation_token`, `force`, `paths`, `refresh` | Import files | Audited workflow / at least critical / file-derived |
 | `import_preview` | `confirmation_token`, `file_path`, `mapping`, `omit_fields` | Stage and inspect an import proposal | Staged write (`readOnlyHint=false`, `idempotentHint=false`) / dynamic / up to critical / file-derived |
-| `import_confirm` | `account_bindings`, `account_id`, `account_metadata`, `account_name`, `approved_sign_convention`, `bridge_response`, `confirmation_token`, `preview_id`, `save_format` | Ratify an import proposal | Confirmed write / dynamic / up to critical / preview-derived |
+| `import_confirm` | `account`, `account_bindings`, `account_metadata`, `approved_sign_convention`, `bridge_response`, `confirmation_token`, `force`, `new_account`, `preview_id`, `refresh`, `save_format` | Ratify an import proposal, then refresh | Confirmed write / dynamic / up to critical / preview-derived |
 | `import_status` | `cursor`, `import_id`, `limit`, `sections` | Import lifecycle status | Read / dynamic / up to medium / import-derived |
 | `import_revert` | `confirmation_token`, `format_name`, `import_id`, `operation` | Revert an import batch or delete a saved format | Confirmed destructive / at least low — rollback is permanent with no undo; format deletion is audited and `system_audit_undo`-recoverable |
 | `import_inbox_sync` | `refresh` | Drain the import inbox | Audited workflow / at least critical |
@@ -106,7 +106,7 @@ safety family without duplicating FastMCP's drifting JSON schema.
 | `sync_pull` | `connection_id`, `force`, `history_start`, `institution`, `job_id`, `local_only`, `provider`, `refresh` | Pull linked-provider data | External mutation / at least medium |
 | `sync_disconnect` | `confirmation_token`, `connection_id`, `institution`, `mode`, `provider_item_id`, `state` | Disconnect provider or credentials; `state="absent"` also purges a Plaid item's local rows | Institution disconnect is a confirmed destructive write; logout is recoverable / at least medium |
 | `gsheet` | `connection_id`, `view` | Google Sheets connections | Read / dynamic / up to medium / connection-derived |
-| `gsheet_connect` | `accept_seed_fallback`, `account_id`, `account_name`, `adapter`, `alias`, `column_mapping`, `confirm_mapping`, `connection_id`, `force_reauth`, `no_initial_pull`, `url` | Bind user-controlled storage | Credential flow / dynamic / up to medium / connection-derived |
+| `gsheet_connect` | `accept_seed_fallback`, `account`, `adapter`, `alias`, `column_mapping`, `confirm_mapping`, `connection_id`, `force_reauth`, `new_account`, `no_initial_pull`, `url` | Bind user-controlled storage | Credential flow / dynamic / up to medium / connection-derived |
 | `gsheet_pull` | `connection_id` | Pull sheet data | External mutation / at least medium |
 | `gsheet_disconnect` | `confirmation_token`, `connection_id`, `state` | Disconnect or purge a sheet binding | Destructive write / dynamic / up to medium / connection-derived |
 | `privacy` | `cursor`, `limit`, `view` | Privacy and consent projection | Read / dynamic / up to low / privacy-derived |
@@ -139,7 +139,9 @@ variants remain individually idempotent.
 
 ### Ranked account resolution
 
-`accounts(view="resolve", query=..., limit=...)` is a bounded ranked search.
+`accounts(view="resolve", query=..., limit=...)` is a bounded ranked search over
+account names and account numbers; `matched_on` says which matched, and the number
+is never returned.
 It returns candidates in confidence-descending, stable-account-ID order and
 reports an exact total plus `has_more` when `limit` truncates the result. It
 does not issue or accept a cursor for this view: confidence is derived from
@@ -264,6 +266,16 @@ recovery, and confirmation contracts.
   and a merge re-keys a whole account's transaction history, the case
   `design-principles.md` places at the top of the confirmation bar. Merchant-
   and security-link accepts keep the token path: neither re-keys a transaction.
+- `import_files` answers account proposals with `account_bindings` for one
+  file or `account_bindings_by_path` for one or more. Each path has its own
+  `proposal_ref` namespace. Supply the chosen account's name, handle or ID,
+  or `"new"` for each answer. The tool rejects ambiguous routing
+  before loading any file. Other failures remain per file. See
+  [batch account confirmation](../guides/data-import.md#answering-account-questions-over-mcp).
+- An account confirmation carries a `suggested_name` for each account the file
+  could create. `account_metadata={"@0": {"account_name": ...}}` with the binding
+  `new` settles the name; without it the account is named as usual, and joins
+  `reviews(kind='account_names')` when MoneyBin had to make the name up.
 - `import_confirm` requires human approval for a proposed sign change on
   tabular files, deterministic PDFs and PDF bridge responses. When the request
   supports a native form, MoneyBin uses either server-to-client elicitation

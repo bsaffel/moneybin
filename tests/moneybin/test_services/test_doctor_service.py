@@ -8,8 +8,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import Generator
-from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Final
 from unittest.mock import MagicMock
 
@@ -17,6 +16,7 @@ import pytest
 from prometheus_client import REGISTRY
 from pytest_mock import MockerFixture
 
+from moneybin.audits.runner import AuditDefinitionError
 from moneybin.config import get_settings
 from moneybin.database import SQLMESH_ROOT, Database
 from moneybin.metrics.registry import (
@@ -138,7 +138,7 @@ def doctor_db(db: Database) -> Database:
         INSERT INTO core.dim_accounts (
             account_id, routing_number, account_type, institution_name,
             institution_fid, source_type, source_file, extracted_at, loaded_at,
-            updated_at, display_name, currency_code,
+            updated_at, account_name, currency_code,
             archived, include_in_net_worth
         ) VALUES ('ACC1', '111', 'CHECKING', 'Bank', 'fid', 'ofx',
                   'a.qfx', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
@@ -231,17 +231,9 @@ def _insert_match_decision(
     )
 
 
-def _make_mock_ctx(audits: dict[str, tuple[str, str]]) -> Any:
-    """Build a mock SQLMesh Context where each audit renders to given SQL."""
-    mock_ctx = MagicMock()
-    audit_mocks = {}
-    for name, (sql, _dialect) in audits.items():
-        audit = MagicMock()
-        audit.name = name
-        audit.render_audit_query.return_value.sql.return_value = sql
-        audit_mocks[name] = audit
-    mock_ctx.standalone_audits = audit_mocks
-    return mock_ctx
+def _use_audits(monkeypatch: pytest.MonkeyPatch, queries: dict[str, str]) -> None:
+    """Make the audit runner see ``queries`` instead of the shipped audit files."""
+    monkeypatch.setattr("moneybin.audits.runner.load_audit_queries", lambda: queries)
 
 
 _FK_SQL = """
@@ -269,9 +261,9 @@ _TRANSFER_SQL = """
 """  # test SQL
 
 _CLEAN_AUDITS = {
-    "fct_transactions_fk_integrity": (_FK_SQL, "duckdb"),
-    "fct_transactions_sign_convention": (_SIGN_SQL, "duckdb"),
-    "bridge_transfers_balanced": (_TRANSFER_SQL, "duckdb"),
+    "fct_transactions_fk_integrity": _FK_SQL,
+    "fct_transactions_sign_convention": _SIGN_SQL,
+    "bridge_transfers_balanced": _TRANSFER_SQL,
 }
 
 
@@ -279,13 +271,7 @@ _CLEAN_AUDITS = {
 def test_transaction_count_returns_correct_count(
     doctor_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     svc = DoctorService(doctor_db)
     report = svc.run_all(verbose=False)
     assert report.transaction_count == 2
@@ -295,13 +281,7 @@ def test_transaction_count_returns_correct_count(
 def test_fk_integrity_passes_clean_data(
     doctor_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     svc = DoctorService(doctor_db)
     report = svc.run_all()
     fk = next(r for r in report.invariants if r.name == "fct_transactions_fk_integrity")
@@ -328,13 +308,7 @@ def test_fk_integrity_fails_orphaned_account(
          'DEBIT', false, 'USD', 'ofx', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
          2026, 2, 1, 6, '2026-02', '2026-Q1')
     """)  # test input, not user data
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     svc = DoctorService(doctor_db)
     report = svc.run_all(verbose=True)
     fk = next(r for r in report.invariants if r.name == "fct_transactions_fk_integrity")
@@ -360,13 +334,7 @@ def test_sign_convention_fails_null_amount(
          'DEBIT', false, 'USD', 'ofx', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
          2026, 3, 1, 6, '2026-03', '2026-Q1')
     """)  # test input, not user data
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     svc = DoctorService(doctor_db)
     report = svc.run_all(verbose=True)
     sign = next(
@@ -399,13 +367,7 @@ def test_sign_convention_passes_zero_amount(
          'DEBIT', false, 'USD', 'ofx', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
          2026, 3, 1, 6, '2026-03', '2026-Q1')
     """)  # test input, not user data
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     svc = DoctorService(doctor_db)
     report = svc.run_all(verbose=True)
     sign = next(
@@ -433,13 +395,7 @@ def test_verbose_false_returns_empty_affected_ids(
          'DEBIT', false, 'USD', 'ofx', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
          2026, 4, 1, 2, '2026-04', '2026-Q2')
     """)  # test input, not user data
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     svc = DoctorService(doctor_db)
     report = svc.run_all(verbose=False)
     fk = next(r for r in report.invariants if r.name == "fct_transactions_fk_integrity")
@@ -453,13 +409,7 @@ def _dedup_result(db: Database, monkeypatch: pytest.MonkeyPatch) -> InvariantRes
     Goes through the public ``run_all()`` like every other test in this file, so
     the dedup_reconciliation wiring is exercised end-to-end.
     """
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     report = DoctorService(db).run_all()
     return next(r for r in report.invariants if r.name == "dedup_reconciliation")
 
@@ -775,13 +725,7 @@ def test_categorization_coverage_passes_when_all_categorized(
         SET category = 'Food & Drink'
         WHERE transaction_id IN ('T1', 'T2')
     """)  # test input, not user data
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     svc = DoctorService(doctor_db)
     report = svc.run_all()
     cat = next(r for r in report.invariants if r.name == "categorization_coverage")
@@ -809,7 +753,7 @@ def test_categorization_coverage_ignores_archived_accounts(
     """)  # test input, not user data
     doctor_db.execute(
         "INSERT INTO core.dim_accounts "
-        "(account_id, display_name, currency_code, archived) "
+        "(account_id, account_name, currency_code, archived) "
         "VALUES ('ACC_CLOSED', 'Closed Card', 'USD', TRUE)"
     )
     for i in range(10):
@@ -831,13 +775,7 @@ def test_categorization_coverage_ignores_archived_accounts(
             [f"T_CLOSED_{i}"],
         )
     derive_is_categorizable(doctor_db)
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     svc = DoctorService(doctor_db)
     report = svc.run_all()
 
@@ -852,13 +790,7 @@ def test_categorization_coverage_warns_when_below_50pct(
     doctor_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # T1 and T2 have no category (default NULL) — 0% categorized → warn
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     svc = DoctorService(doctor_db)
     report = svc.run_all()
     cat = next(r for r in report.invariants if r.name == "categorization_coverage")
@@ -877,13 +809,7 @@ def test_categorization_coverage_warns_when_below_50pct(
 def test_run_all_returns_expected_invariants(
     doctor_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     svc = DoctorService(doctor_db)
     report = svc.run_all()
     # 3 sqlmesh audits + dedup_reconciliation + categorization + 31 app.* integrity
@@ -926,7 +852,8 @@ def test_run_all_returns_expected_invariants(
     # + sync_completeness + sync_health + net_worth_stale_balance (MB-86).
     # + net_worth_unanchored_accounts (M2B.3).
     # + investment_event_members / investment_match_field_resolutions audit coverage.
-    assert len(report.invariants) == 72
+    # + audit coverage of the twelve repo tables that had none.
+    assert len(report.invariants) == 85
     names = [r.name for r in report.invariants]
     for name in (
         "sync_completeness",
@@ -974,70 +901,17 @@ def test_run_all_returns_expected_invariants(
     assert "account_archive_intent_ambiguous" in names
 
 
-_UNCOVERED_REPO_TABLES: Final = {
-    "app.ai_consent_grants": "watermark is GREATEST(granted_at, revoked_at)",
-    "app.categorization_decisions": (
-        "watermark spans proposed_at / decided_at / reversed_at"
-    ),
-    "app.category_source_map": "has updated_at; composite PK needs a pk_expr",
-    "app.export_destinations": "has updated_at",
-    "app.merchant_link_decisions": "watermark is GREATEST(decided_at, reversed_at)",
-    "app.merchant_links": "watermark is GREATEST(decided_at, reversed_at)",
-    "app.security_link_decisions": "watermark is GREATEST(decided_at, reversed_at)",
-    "app.security_links": "watermark is GREATEST(decided_at, reversed_at)",
-    "app.transaction_notes": "insert-shaped: created_at is the only timestamp",
-    "app.transaction_splits": "insert-shaped: created_at is the only timestamp",
-    "app.transaction_tags": "applied_at watermark; composite PK needs a pk_expr",
-    "raw.manual_investment_transactions": (
-        "raw.*, so the app_audit_coverage_* check name does not fit"
-    ),
-}
-"""Repos with no ``app_audit_coverage_*`` invariant — known gaps, not exemptions.
-
-Each reason names what closing it needs: 10 of the 12 lack the default
-``updated_at`` watermark, 5 need a new ``_ALLOWED_UPDATED_EXPRS`` entry, and the
-composite-PK ones need a ``pk_expr`` reconstructing exactly the ``target_id``
-their repo emits. That is a dozen independent correctness decisions, tracked as
-a follow-up rather than smuggled into an unrelated PR.
-"""
-
-
 @pytest.mark.unit
 def test_doctor_audit_coverage_matches_the_repo_registry(
     doctor_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every repo either has an audit-coverage invariant or an explicit reason.
-
-    The ``len(report.invariants)`` assertion above is one-sided: it fires
-    when you *add* an invariant and never when you *forget* one, so a new repo
-    could ship with its writes unverified and the suite would stay green. This
-    compares the live discovered repo set against the live invariant names.
-
-    Asserting set *equality* (not a subset) is what keeps
-    ``_UNCOVERED_REPO_TABLES`` from decaying into a permanent allowlist: wiring
-    a doctor call without deleting its entry fails here, and so does an entry
-    naming a repo that was renamed or removed.
-    """
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    """A full run reports each repository's audit coverage exactly once."""
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     report = DoctorService(doctor_db).run_all()
 
-    covered = {r.name for r in report.invariants if r.name.startswith(_COVERAGE_PREFIX)}
-    uncovered = {
-        cls.table_ref.full_name
-        for cls in concrete_repo_classes()
-        if f"{_COVERAGE_PREFIX}{cls.table_ref.name}" not in covered
-    }
-
-    expected = set(_UNCOVERED_REPO_TABLES)
-    assert uncovered == expected, (
-        f"repos newly missing audit coverage: {sorted(uncovered - expected)}; "
-        f"stale _UNCOVERED_REPO_TABLES entries to delete: {sorted(expected - uncovered)}"
+    covered = [r.name for r in report.invariants if r.name.startswith(_COVERAGE_PREFIX)]
+    assert covered == sorted(
+        f"{_COVERAGE_PREFIX}{cls.table_ref.name}" for cls in concrete_repo_classes()
     )
 
 
@@ -1061,13 +935,7 @@ def test_fk_detail_message_contains_count(
          'DEBIT', false, 'USD', 'ofx', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
          2026, 5, 2, 5, '2026-05', '2026-Q2')
     """)  # test input, not user data
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     svc = DoctorService(doctor_db)
     report = svc.run_all()
     fk = next(r for r in report.invariants if r.name == "fct_transactions_fk_integrity")
@@ -1103,13 +971,7 @@ def test_bridge_transfers_balanced_fails_unbalanced_pair(
             date_offset_days, amount
         ) VALUES ('XFR1', 'DEBIT1', 'CREDIT1', 0, 100.00)
     """)  # test input, not user data
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     svc = DoctorService(doctor_db)
     report = svc.run_all(verbose=True)
     xfr = next(r for r in report.invariants if r.name == "bridge_transfers_balanced")
@@ -1118,24 +980,15 @@ def test_bridge_transfers_balanced_fails_unbalanced_pair(
 
 
 @pytest.mark.unit
-def test_sqlmesh_discovery_failure_emits_skipped_invariant(
-    doctor_db: Database, monkeypatch: pytest.MonkeyPatch
+def test_malformed_audit_file_stops_the_report(
+    doctor_db: Database, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    @contextmanager
-    def _failing_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        msg = "SQLMesh config not found"
-        raise RuntimeError(msg)
-        yield  # unreachable; satisfies the generator type @contextmanager requires
+    """A broken audit file must not degrade to a ``skipped`` line and exit 0."""
+    (tmp_path / "orphans.sql").write_text("AUDIT (name orphans);\nSELECT 1")
+    monkeypatch.setattr("moneybin.audits.runner._AUDITS_DIR", tmp_path)
 
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _failing_ctx)
-    svc = DoctorService(doctor_db)
-    report = svc.run_all()
-    skipped = next(
-        (r for r in report.invariants if r.name == "transform_audits_unavailable"), None
-    )
-    assert skipped is not None
-    assert skipped.status == "skipped"
-    assert "SQLMesh" in (skipped.detail or "")
+    with pytest.raises(AuditDefinitionError, match="standalone TRUE"):
+        DoctorService(doctor_db).run_all()
 
 
 # ---------------------------------------------------------------------------
@@ -1156,13 +1009,7 @@ def _investment_result(
     db: Database, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> InvariantResult:
     """Run the full doctor report (SQLMesh mocked) and return the named investment invariant."""
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     report = DoctorService(db).run_all()
     return next(r for r in report.invariants if r.name == name)
 
@@ -1343,7 +1190,7 @@ def test_opening_lot_review_unbound_security_shows_provider_key(
 
     The view carries source_security_key precisely so the raw provider row
     stays addressable when the canonical id never resolved — the same
-    fallback ``_run_investment_unreported_holdings`` already applies.
+    fallback ``investment_unreported_holdings`` already applies.
     """
     create_core_tables(db)
     db.execute("CREATE SCHEMA IF NOT EXISTS prep")
@@ -2610,13 +2457,7 @@ def test_run_all_includes_investment_checks(
     Holds even when the underlying prep/core views don't exist yet — the
     checks report ``skipped``, they don't vanish from the report.
     """
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     report = DoctorService(doctor_db).run_all()
     names = [r.name for r in report.invariants]
     assert "investment_staging_rejects" in names
@@ -2646,7 +2487,7 @@ def test_investment_checks_bind_to_real_transform_output(db: Database) -> None:
     ``core.fct_investment_transactions`` would silently degrade every
     investment check to ``skipped`` while the rest of the doctor report
     stayed green — the exact failure mode this task exists to prevent.
-    Every other test in this module mocks ``sqlmesh_context`` and fabricates
+    Every other test in this module fakes the audit queries and fabricates
     the underlying tables by hand; this is the one test that runs a real
     ``TransformService.apply()`` (materializing the actual SQLMesh views)
     and a real (unmocked) ``DoctorService.run_all()`` against them, proving
@@ -3551,13 +3392,7 @@ def test_missing_registered_model_fails_an_invariant(
     was never materialised leaves nothing to notice. Breaks if the invariant
     compares against the catalog instead of the registered set.
     """
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     # `doctor_db` already builds `core.fct_transactions`, which no `db init`
     # creates — that alone marks the warehouse as built, staging layer or not.
     svc = DoctorService(doctor_db)
@@ -3584,16 +3419,11 @@ def test_unreadable_catalog_reports_unavailable_not_a_fresh_profile(
     healthy state and a remedy that will not help. The invariant catches its
     own failure and says so, matching every other `_run_*` method.
     """
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
 
     def _raise(*_args: object, **_kwargs: object) -> object:
         raise RuntimeError("catalog unreadable")
 
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     monkeypatch.setattr("moneybin.services.doctor_service.model_presence", _raise)
 
     report = DoctorService(doctor_db).run_all()
@@ -3617,13 +3447,7 @@ def test_model_presence_passes_when_every_registered_model_exists(
     invariant cannot ship green while flipping `moneybin system doctor` to
     exit 1 on every warehouse.
     """
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     # Declare only models this fixture genuinely builds, so a pass is real
     # rather than an artifact of an empty registered set.
     monkeypatch.setattr(
@@ -3647,13 +3471,7 @@ def _currency_result(
     doctor_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> InvariantResult:
     """Run the doctor and return the currency_integrity invariant."""
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     report = DoctorService(doctor_db).run_all()
     return next(r for r in report.invariants if r.name == "currency_integrity")
 
@@ -4099,7 +3917,7 @@ def _insert_overlap_account(
         INSERT INTO core.dim_accounts (
             account_id, account_type, institution_name, institution_slug,
             source_type, source_file, extracted_at, loaded_at, updated_at,
-            display_name, currency_code, archived, include_in_net_worth
+            account_name, currency_code, archived, include_in_net_worth
         ) VALUES (?, 'CHECKING', 'Bank', ?, ?, 'a.qfx',
                   CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
                   ?, 'USD', FALSE, TRUE)
@@ -4210,13 +4028,7 @@ def _insert_account_link_decision(
 
 def _overlap_result(db: Database, monkeypatch: pytest.MonkeyPatch) -> InvariantResult:
     """Run the full doctor report (SQLMesh mocked) and return the overlap invariant."""
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     report = DoctorService(db).run_all()
     return next(r for r in report.invariants if r.name == "duplicate_account_overlap")
 
@@ -4328,7 +4140,7 @@ def test_currency_integrity_overlap_message_names_the_pair_and_fallback(
     assert "DUP_B:DUP_A" in detail, detail
     assert "moneybin accounts links run DUP_B DUP_A" in detail, detail
     # Scoped to the new two-id fallback command this test adds — the
-    # message's other, pre-existing `<decision_id> --into <account_id>`
+    # message's other, pre-existing `<decision_id> --into <account>`
     # placeholder text is illustrative prose, not a literal invocation, and
     # is out of scope here.
     assert_published_commands_resolve("`moneybin accounts links run DUP_B DUP_A`")
@@ -4382,7 +4194,7 @@ def test_currency_integrity_overlap_message_names_a_fallback_for_every_pair(
     assert "moneybin accounts links run DUP_F DUP_E" in detail, detail
     # Scoped to the two new two-id fallback commands, matching the sibling
     # single-pair test above — the message's other, pre-existing
-    # `<decision_id> --into <account_id>` placeholder text is illustrative
+    # `<decision_id> --into <account>` placeholder text is illustrative
     # prose, not a literal invocation, and is out of scope here.
     assert_published_commands_resolve("`moneybin accounts links run DUP_B DUP_A`")
     assert_published_commands_resolve("`moneybin accounts links run DUP_F DUP_E`")
@@ -4844,13 +4656,7 @@ def test_currency_integrity_isolates_a_distinctness_query_failure(
         raise RuntimeError("simulated app.account_link_decisions failure")
 
     monkeypatch.setattr(DoctorService, "_query_distinctness_decided_pairs", _boom)
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
 
     report = DoctorService(doctor_db).run_all()  # must not raise
 
@@ -4993,8 +4799,7 @@ def test_currency_integrity_sanitizes_an_unsafe_id(
     # account than the one in the database. The unaltered id keeps its place, so
     # the command still says which account the placeholder resolves against.
     assert (
-        "`moneybin accounts links run <unknown-currency-account-id> DUP_CANON`"
-        in detail
+        "`moneybin accounts links run <unknown-currency-account> DUP_CANON`" in detail
     ), detail
     assert "links run ****1098" not in detail, detail
     # A masked id cannot be pasted back, so the message has to say where the
@@ -5062,7 +4867,7 @@ def test_currency_integrity_neutralizes_injection_chars_in_a_published_id(
     assert "AB_C_D_E" in detail, detail
     assert "*" not in detail.split("each pair shown as ")[1].split(" (")[0], detail
     assert (
-        "`moneybin accounts links run <unknown-currency-account-id> DUP_SAFE`" in detail
+        "`moneybin accounts links run <unknown-currency-account> DUP_SAFE`" in detail
     ), detail
     assert "links run AB_C_D_E" not in detail, detail
     assert result.affected_ids is not None
@@ -5114,13 +4919,13 @@ def test_currency_integrity_publishes_a_runnable_command_for_a_dashed_id(
     assert result.status == "fail"
     detail = result.detail or ""
     assert (
-        "`moneybin accounts links run <unknown-currency-account-id> DUP_SAFE`" in detail
+        "`moneybin accounts links run <unknown-currency-account> DUP_SAFE`" in detail
     ), detail
     # Drop the leading-dash rule and the id stops counting as altered, so the
     # real `-12-34` is published instead of a placeholder and this reds.
     assert "links run -12-34" not in detail, detail
     # Scoped to `links run` rather than the whole detail: the sibling
-    # `accounts links set <decision_id> --into <account_id>` cannot go through
+    # `accounts links set <decision_id> --into <account>` cannot go through
     # this helper at all, because filtering its placeholders leaves `--into` to
     # swallow the `--help` the helper appends. That is a gap in the helper, not
     # in this message.
@@ -5200,7 +5005,7 @@ def test_currency_integrity_mixed_branches_enumerate_the_same_accounts(
     # Both branches populated on one result — the case nothing else covered.
     assert "Separately, 1 pair(s)" in detail, detail
     # Scoped rather than whole-detail: the review_pairs branch's own sibling
-    # `accounts links set <decision_id> --into <account_id>` cannot go
+    # `accounts links set <decision_id> --into <account>` cannot go
     # through the helper at all (see test_currency_integrity_publishes_a_
     # runnable_command_for_a_dashed_id).
     assert_published_commands_resolve("`moneybin accounts links run MIX_V MIX_W`")
@@ -5776,10 +5581,10 @@ def test_currency_integrity_pending_pair_routes_away_from_dead_end_command(
     assert "`moneybin accounts links run DUP_B DUP_A`" not in detail, detail
     assert "1 pair(s) already have a pending account-link decision" in detail, detail
     assert "DUP_A:DUP_B" in detail or "DUP_B:DUP_A" in detail, detail
-    assert "moneybin accounts links set <decision_id> --into <account_id>" in detail, (
+    assert "moneybin accounts links set <decision_id> --into <account>" in detail, (
         detail
     )
-    # `accounts links set <decision_id> --into <account_id>` cannot go
+    # `accounts links set <decision_id> --into <account>` cannot go
     # through the helper (see test_currency_integrity_publishes_a_runnable_
     # command_for_a_dashed_id) — scoped to `accounts links pending`, which can.
     assert_published_commands_resolve("`moneybin accounts links pending`")
@@ -5837,7 +5642,7 @@ def test_currency_integrity_pending_pair_names_the_pair_when_mixed_with_review(
     assert "already have a pending account-link decision" in detail, detail
     assert "PEND_A:PEND_B" in detail or "PEND_B:PEND_A" in detail, detail
     assert "moneybin accounts links pending" in detail, detail
-    assert "moneybin accounts links set <decision_id> --into <account_id>" in detail, (
+    assert "moneybin accounts links set <decision_id> --into <account>" in detail, (
         detail
     )
 
@@ -6321,13 +6126,7 @@ def _unproposed_result(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> InvariantResult:
     """Run the full doctor report (SQLMesh mocked) and return the unproposed check."""
-    mock_ctx = _make_mock_ctx(_CLEAN_AUDITS)
-
-    @contextmanager
-    def _fake_ctx(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield mock_ctx
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", _fake_ctx)
+    _use_audits(monkeypatch, _CLEAN_AUDITS)
     report = DoctorService(db).run_all()
     return next(
         r for r in report.invariants if r.name == "unproposed_cross_source_duplicates"
@@ -7081,19 +6880,3 @@ def test_skipped_check_logs_engine_error_type_without_its_text(
     assert "SYNTHETIC CAFE" not in caplog.text
     assert "ZQ7X" not in caplog.text
     assert "Traceback" not in caplog.text
-
-
-def test_audit_discovery_log_omits_engine_error_text(
-    mocker: MockerFixture, caplog: pytest.LogCaptureFixture
-) -> None:
-    mocker.patch(
-        "moneybin.services.doctor_service.run_standalone_audits",
-        side_effect=RuntimeError("bad 'SYNTHETIC CAFE ZQ7X'"),
-    )
-    service = DoctorService(mocker.MagicMock())
-
-    with caplog.at_level("DEBUG"):
-        service._run_sqlmesh_audits(verbose=False)  # pyright: ignore[reportPrivateUsage]
-
-    assert "SYNTHETIC CAFE" not in caplog.text
-    assert "Transform audit discovery failed: RuntimeError at" in caplog.text
