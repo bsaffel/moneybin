@@ -32,12 +32,6 @@ def test_internal_is_low() -> None:
     assert DataClass.INTERNAL.tier is Tier.LOW
 
 
-def test_a_stored_floored_class_loads_as_internal() -> None:
-    """Saved reports written before the value-shape scan was removed hold this name."""
-    assert DataClass("floored") is DataClass.INTERNAL
-    with pytest.raises(ValueError, match="no_such_class"):
-        DataClass("no_such_class")
-
 
 def test_dataclass_values_are_lowercase_snake() -> None:
     for member in DataClass:

@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -60,10 +61,8 @@ logger = logging.getLogger(__name__)
 # internal — no consumer need has surfaced.
 #
 # Admitting a schema here is only half the gate: `get_current_schema_snapshot`
-# must ALSO cover it, or lineage resolves none of its columns, the conservative
-# floor finds no classified table in scope, and every value comes back at
-# AGGREGATE (LOW, passthrough) — including the declared CRITICAL ones. The two
-# lists move together.
+# must ALSO cover it, or no masked view is built for its tables and every query
+# over them fails to bind. The two lists move together.
 ALLOWED_QUERY_SCHEMAS = frozenset({"core", "app", "reports", "raw", "prep"})
 
 # --- Read-only / file-access safety gate -----------------------------------
@@ -330,7 +329,12 @@ def _shown_schema(tree: exp.Expr) -> str | None:
     return None
 
 
-def _refuse_disallowed_schemas(tree: exp.Expr, snapshot: SchemaSnapshot) -> None:
+def refuse_disallowed_schemas(
+    tree: exp.Expr,
+    snapshot: SchemaSnapshot,
+    *,
+    code: str = error_codes.SQL_SCHEMA_NOT_ALLOWED,
+) -> None:
     """Raise unless every schema ``tree`` reaches is an allowed one.
 
     Shared by the data and metadata paths so both refuse the same targets with
@@ -343,7 +347,7 @@ def _refuse_disallowed_schemas(tree: exp.Expr, snapshot: SchemaSnapshot) -> None
     if any(table.catalog for table in tree.find_all(exp.Table)):
         raise UserError(
             "Name a table as <schema>.<table>, without the database name.",
-            code=error_codes.SQL_SCHEMA_NOT_ALLOWED,
+            code=code,
             hint=SCHEMA_DISCOVERY_HINT,
         )
     shown = _shown_schema(tree)
@@ -355,7 +359,7 @@ def _refuse_disallowed_schemas(tree: exp.Expr, snapshot: SchemaSnapshot) -> None
         raise UserError(
             "Queries are limited to these schemas: "
             f"{', '.join(sorted(ALLOWED_QUERY_SCHEMAS))}.",
-            code=error_codes.SQL_SCHEMA_NOT_ALLOWED,
+            code=code,
             # State the RULE, not a sample of the complement. An earlier hint
             # enumerated refused schemas — a few of roughly ten — which reads as
             # exhaustive and leaves an agent no reason to expect `sqlmesh__core.…`
@@ -529,26 +533,25 @@ def query_read_tier(db: Database, sql: str) -> Tier:
 
 
 def display_classes(
-    db: Database, query: str, result: SqlQueryResult
+    db: Database, query: str, columns: Sequence[str]
 ) -> dict[str, DataClass]:
     """The class of each result column, for choosing how a terminal prints it.
 
     Never for masking: the views already did that, and lineage can miss a column.
     """
-    if result.is_metadata:
-        return {}
     snapshot = get_current_schema_snapshot(db)
     try:
-        classes = resolve_output_classes(
-            expand_star(parse_cached(query), snapshot), snapshot, query
-        )
-    # The query already ran, so tracing it can only cost the formatting.
+        tree = parse_cached(query)
+        if not is_data_query(tree):
+            return {}
+        classes = resolve_output_classes(expand_star(tree, snapshot), snapshot, query)
+    # DuckDB already accepted the query, so this can only cost the formatting.
     except (SqlParseError, SqlSchemaError, AssertionError):
         return {}
-    if len(classes) == len(result.columns):
+    if len(classes) == len(columns):
         # DuckDB and sqlglot name an unaliased expression differently.
-        return dict(zip(result.columns, classes.values(), strict=True))
-    return {name: classes[name] for name in result.columns if name in classes}
+        return dict(zip(columns, classes.values(), strict=True))
+    return {name: classes[name] for name in columns if name in classes}
 
 
 def _columns_read(
@@ -560,6 +563,82 @@ def _columns_read(
         return read
     tables = tables_in_scope(tree, snapshot)
     return {key for key in snapshot.columns if key[:2] in tables}
+
+
+@dataclass(frozen=True)
+class MaskedQuery:
+    """What one data query reads, and the masked views it must run against."""
+
+    views: Mapping[tuple[str, str], Mapping[str, DataClass]]
+    classes: Mapping[tuple[str, str, str], DataClass]
+    """The class of every column the query reads, filters included."""
+
+    @property
+    def classes_read(self) -> frozenset[DataClass]:
+        """The classes alone, for the envelope and audit."""
+        return frozenset(self.classes.values())
+
+    @property
+    def stand_ins(self) -> tuple[str, ...]:
+        """``schema.table.column`` for each one that reads as a stand-in."""
+        return tuple(
+            ".".join(key)
+            for key, data_class in self.classes.items()
+            if is_stand_in(key[2], data_class)
+        )
+
+    @property
+    def failure_hint(self) -> str | None:
+        """Why a cast may fail. Column names only, never a value."""
+        hidden = [
+            ".".join(key)
+            for key, data_class in self.classes.items()
+            if data_class.tier is Tier.CRITICAL
+        ]
+        if not hidden:
+            return None
+        return (
+            f"{', '.join(hidden)} read as stand-ins, so a "
+            "cast or JSON lookup on them fails."
+        )
+
+    def applied(self, db: Database) -> AbstractContextManager[None]:
+        """Bind table names to the masked views inside the block."""
+        return masked_views(db, self.views, schemas=ALLOWED_QUERY_SCHEMAS)
+
+
+def refuse_aliased_unpivot(tree: exp.Expr) -> None:
+    """Refuse a shape sqlglot logs the SQL of, then asserts on, in qualify()."""
+    for subquery in tree.find_all(exp.Subquery):
+        source = subquery.unnest()
+        if subquery.alias and isinstance(source, exp.Pivot) and source.unpivot:
+            raise UserError(
+                "Aliased standalone UNPIVOT queries are unsupported.",
+                code=error_codes.SQL_INVALID_QUERY,
+            )
+
+
+def mask_query(
+    tree: exp.Expr,
+    expanded: exp.Expr,
+    snapshot: SchemaSnapshot,
+    *,
+    pdf_text_allowed: bool = False,
+) -> MaskedQuery:
+    """Plan the views for a query that ``refuse_disallowed_schemas`` accepted."""
+    views = {
+        key: table_classes(*key, snapshot, pdf_text_allowed=pdf_text_allowed)
+        for key in sorted(tables_in_scope(tree, snapshot))
+        if key[0] in ALLOWED_QUERY_SCHEMAS
+    }
+    return MaskedQuery(
+        views=views,
+        classes={
+            key: views[key[:2]][key[2]]
+            for key in sorted(_columns_read(tree, expanded, snapshot))
+            if key[:2] in views
+        },
+    )
 
 
 def execute_sql_query(
@@ -610,7 +689,7 @@ def execute_sql_query(
     # reach the CLI as an unhandled traceback (handle_cli_errors passes types it
     # doesn't recognize straight through) carrying DuckDB's message, which can
     # quote the query verbatim — the exact leak the `str(e)` note below guards.
-    hidden: list[str] = []
+    masked: MaskedQuery | None = None
     try:
         snapshot = get_current_schema_snapshot(db)
 
@@ -632,7 +711,7 @@ def execute_sql_query(
             # table node. Skipping the gate here let `DESCRIBE raw.x` describe
             # a table `SELECT ... FROM raw.x` refuses, so the same secret had a
             # gated spelling and an ungated one.
-            _refuse_disallowed_schemas(tree, snapshot)
+            refuse_disallowed_schemas(tree, snapshot)
             # A PDF view's column names are the document's own table headers.
             if reads_pdf_seeds(tree, snapshot):
                 pdf_row_gate()
@@ -650,40 +729,23 @@ def execute_sql_query(
 
         from moneybin.investments.freshness import require_current_query
 
-        # sqlglot logs the SQL during scope traversal, then asserts in qualify()
-        # because the aliased UNPIVOT body is not a Selectable.
-        for subquery in tree.find_all(exp.Subquery):
-            source = subquery.unnest()
-            if subquery.alias and isinstance(source, exp.Pivot) and source.unpivot:
-                raise UserError(
-                    "Aliased standalone UNPIVOT queries are unsupported.",
-                    code=error_codes.SQL_INVALID_QUERY,
-                )
-
+        refuse_aliased_unpivot(tree)
         require_current_query(db, query)
         qtree = expand_star(tree, snapshot)
-        _refuse_disallowed_schemas(qtree, snapshot)
+        refuse_disallowed_schemas(qtree, snapshot)
         if read_gate is not None:
             read_gate(db, query)
         if reads_pdf_seeds(tree, snapshot):
             pdf_row_gate()
-        read = _columns_read(tree, qtree, snapshot)
-        tables = tables_in_scope(tree, snapshot)
-        pdf_text_allowed = _pdf_text_allowed(tables, snapshot, pdf_row_gate)
-        views = {
-            key: table_classes(*key, snapshot, pdf_text_allowed=pdf_text_allowed)
-            for key in sorted(tables)
-            if key[0] in ALLOWED_QUERY_SCHEMAS
-        }
-        classes = {
-            key: views[key[:2]][key[2]] for key in sorted(read) if key[:2] in views
-        }
-        hidden = [
-            ".".join(key)
-            for key, data_class in classes.items()
-            if data_class.tier is Tier.CRITICAL
-        ]
-        with masked_views(db, views, schemas=ALLOWED_QUERY_SCHEMAS):
+        masked = mask_query(
+            tree,
+            qtree,
+            snapshot,
+            pdf_text_allowed=_pdf_text_allowed(
+                tables_in_scope(tree, snapshot), snapshot, pdf_row_gate
+            ),
+        )
+        with masked.applied(db):
             columns, rows, truncated = _fetch(db, query, max_rows)
     # SqlSchemaError comes from the lineage qualify step; CatalogException from
     # DuckDB at execute time for an unknown TABLE; BinderException from DuckDB
@@ -749,13 +811,7 @@ def execute_sql_query(
         raise UserError(
             "Query execution failed.",
             code=error_codes.SQL_QUERY_ERROR,
-            # Column names only: a cast or JSON lookup meets the mask, not the value.
-            hint=(
-                f"{', '.join(hidden)} read as stand-ins, so a "
-                "cast or JSON lookup on them fails."
-                if hidden
-                else None
-            ),
+            hint=masked.failure_hint if masked is not None else None,
         ) from e
 
     records = [
@@ -768,14 +824,12 @@ def execute_sql_query(
     return SqlQueryResult(
         records=records,
         columns=columns,
-        classes_read=frozenset(classes.values()),
+        classes_read=masked.classes_read,
         # total_count > returned makes has_more true downstream. We don't pay
         # for an exact COUNT(*); +1 signals "at least one more row".
         total_count=max_rows + 1 if truncated else len(records),
         truncated=truncated,
-        reads_stand_ins=any(
-            is_stand_in(key[2], data_class) for key, data_class in classes.items()
-        ),
+        reads_stand_ins=bool(masked.stand_ins),
     )
 
 

@@ -1,10 +1,9 @@
 """Run a report: execute the runner's query, classify, redact, summarize.
 
-The steps every tier's rows pass through — built-in, extension, and user-created
-alike (R7 of ``docs/specs/reports-dynamic.md``). It mirrors ``execute_sql_query``
-— same ``redact_records`` / ``derive_query_tier`` bottleneck — but the SQL comes
-from a report runner and the per-column classes come from the report's declared
-map (see ``classify``) rather than live lineage on a user query.
+The steps every tier's rows pass through (R7 of ``docs/specs/reports-dynamic.md``).
+Account numbers are hidden in one of two ways. A packaged report's rows are masked
+by its declared column classes (see ``classify``). A saved report's SQL is the
+user's own, so it runs against masked views, exactly as ``sql_query`` does.
 
 Production reaches these steps through ``ReportCatalog.execute``, which owns
 reference resolution and parameter validation; the single ``reports`` MCP tool
@@ -16,6 +15,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import date
 from types import MappingProxyType
@@ -31,7 +31,8 @@ from moneybin.errors import NextStep, RecoveryAction, UserError, next_step_text
 from moneybin.privacy.payloads.sync_completeness import SyncCompleteness
 from moneybin.privacy.redaction import MaskStrength, mask_strength, redact_records
 from moneybin.privacy.sensitivity import tier_to_sensitivity
-from moneybin.privacy.sql_lineage import derive_query_tier
+from moneybin.privacy.sql_lineage import SqlSchemaError, derive_query_tier
+from moneybin.privacy.sql_query import STAND_IN_NOTE, MaskedQuery
 from moneybin.privacy.taxonomy import DataClass, Tier
 from moneybin.protocol.envelope import (
     ResponseEnvelope,
@@ -50,6 +51,7 @@ from moneybin.reports._framework.contract import (
     bound_value,
 )
 from moneybin.reports._framework.convert import convert_records, rates_pricing
+from moneybin.reports._framework.derive import column_classes, plan_saved_query
 from moneybin.services.currency_service import CurrencyService, ResolvedRate
 from moneybin.sql_digest import sql_digest
 
@@ -91,11 +93,11 @@ class ReportResult:
     # denomination, and a literal here would speak for every report that never
     # mentions currency at all (multi-currency.md Requirement 5).
     display_currency: str | None = None
-    #: R4's drift state, set by ``ReportCatalog.execute`` for a saved report whose
-    #: stored class map went stale. Never true for a packaged tier: a built-in is
-    #: a file in the repo and has no stored map to go stale.
     degraded: bool = False
     degraded_reason: str | None = None
+    #: The class of every column a saved report's SQL read, filters included.
+    #: ``None`` for a packaged report, whose ``output_classes`` say it.
+    classes_read: frozenset[DataClass] | None = None
     #: The rates behind these rows' converted amounts, empty when none were
     #: converted. Rides the response only — never the durable log, which is why
     #: ``degraded_reason`` still names no date (see ``convert._missing_reason``).
@@ -113,9 +115,12 @@ class ReportResult:
     @property
     def classes_returned(self) -> list[str]:
         """Sorted data-class values for the envelope/audit."""
-        if not self.output_classes:
-            return ["aggregate"]
-        return sorted({c.value for c in self.output_classes.values()})
+        classes = (
+            set(self.output_classes.values())
+            if self.classes_read is None
+            else self.classes_read
+        )
+        return sorted(c.value for c in classes) or ["aggregate"]
 
     def to_envelope(self) -> ResponseEnvelope[Any]:
         """Build the standard response envelope from this result.
@@ -169,6 +174,8 @@ class CatalogReportExecution:
     columns: list[str]
     column_types: list[str]
     output_classes: dict[str, DataClass]
+    """Masks a packaged report's rows. For a saved report it only says how to
+    print and label a column, and ``UNRESOLVED`` means untraced, not hidden."""
     tier: Tier
     total_count: int
     truncated: bool
@@ -207,6 +214,10 @@ class CatalogReportExecution:
     #: ``on_converted`` — see ``truncate_execution``.
     reporting_date: date | None = None
     pending_limit: int | None = None
+    #: See ``ReportResult.classes_read``.
+    classes_read: frozenset[DataClass] | None = None
+    #: Whether a column a saved report read holds stand-ins for real identifiers.
+    reads_stand_ins: bool = False
     on_converted: RecomputeDerived | None = None
     """The report's own repair for values *derived* from its money columns.
 
@@ -484,11 +495,14 @@ def build_catalog_execution(
     period: str | None = None,
     defer_truncation: bool = False,
     total_count: int | None = None,
+    traced: tuple[MaskedQuery, dict[str, DataClass]] | None = None,
 ) -> CatalogReportExecution:
     """Build one raw, classified execution from already-fetched rows.
 
     ``total_count`` is every row the query matches, for a caller that fetched
     only part of them.
+
+    ``traced`` is what a saved report read and the class of each result column.
 
     ``defer_truncation`` keeps ``max_rows`` as the fetch bound while leaving the
     rows uncut, for a caller that must run ``on_converted`` over the whole
@@ -503,7 +517,12 @@ def build_catalog_execution(
     # nominal `ReportSpec`; the cast keeps `classify_columns`' existing public
     # signature (which takes `ReportSpec`) stable while this function's
     # fail-closed undeclared-column behavior stays reachable from either type.
-    col_classes = classify_columns(cast(ReportSpec, spec), columns)
+    col_classes = (
+        classify_columns(cast(ReportSpec, spec), columns)
+        if traced is None
+        else traced[1]
+    )
+    classes_read = None if traced is None else traced[0].classes_read
     # A report that declares one currency field is authoritative about its own
     # denomination, including when the answer is "no single one". A mixed-unit
     # report deliberately declares no single field, even when one of its amount
@@ -521,8 +540,8 @@ def build_catalog_execution(
     # and buy no safety, since the narrower claim was never wrong.
     declared_currency_columns = {
         name
-        for name, data_class in spec.classes.items()
-        if data_class is DataClass.CURRENCY and name in columns
+        for name, data_class in col_classes.items()
+        if data_class is DataClass.CURRENCY
     }
     currency_column = spec.semantics.currency
     if (
@@ -543,7 +562,13 @@ def build_catalog_execution(
         columns=columns,
         column_types=column_types,
         output_classes=col_classes,
-        tier=derive_query_tier(col_classes),
+        tier=(
+            derive_query_tier(col_classes)
+            if classes_read is None
+            else max((c.tier for c in classes_read), default=Tier.LOW)
+        ),
+        classes_read=classes_read,
+        reads_stand_ins=traced is not None and bool(traced[0].stand_ins),
         total_count=len(records) if total_count is None else total_count,
         default_scope=all(
             not parameter.required
@@ -645,16 +670,17 @@ def redact_catalog_execution(
     spec: _CatalogSpec,
     execution: CatalogReportExecution,
 ) -> CatalogReportResult:
-    """Apply the existing terminal report redaction to a raw execution."""
-    redacted = redact_records(
-        execution.records,
-        execution.output_classes,
-        consent=None,
+    """Mask a packaged report's rows; a saved report's arrive already masked."""
+    is_saved = execution.classes_read is not None
+    redacted = (
+        execution.records
+        if is_saved
+        else redact_records(execution.records, execution.output_classes, consent=None)
     )
 
     # R3: masked output self-explains. Appended rather than inserted — a runner
     # that positions its own hints did so deliberately.
-    masked = masked_columns(execution.output_classes)
+    masked = () if is_saved else masked_columns(execution.output_classes)
     unwanted = "empty" if redacted else "rows"
     actions = [
         action
@@ -663,6 +689,8 @@ def redact_catalog_execution(
     ]
     if masked:
         actions.append(inspection_hint(execution.report_id, masked))
+    if execution.reads_stand_ins:
+        actions.append(STAND_IN_NOTE)
 
     # The same shape for the other silently-empty result: a report that declares
     # a home-basis column on a profile that has chosen no home currency returns
@@ -699,6 +727,7 @@ def redact_catalog_execution(
         home_currency=_priced_home_currency(execution),
         recovery_actions=execution.recovery_actions,
         sync_completeness=execution.sync_completeness,
+        classes_read=execution.classes_read,
     )
 
 
@@ -714,6 +743,35 @@ def _as_subquery(sql: str) -> str:
     return sql[: tokens[-1].end + 1] if tokens else sql
 
 
+def _fetch_rows(
+    db: Database,
+    sql: str,
+    bindings: dict[str, Any] | list[Any],
+    *,
+    max_rows: int | None,
+) -> tuple[list[str], list[str], list[dict[str, Any]], int]:
+    """Column names, column types, rows, and how many rows the query matches."""
+    cursor = db.execute(sql, bindings)
+    descriptions = cursor.description or []
+    columns = [str(description[0]) for description in descriptions]
+    column_types = [
+        str(description[1]) if len(description) > 1 else "UNKNOWN"
+        for description in descriptions
+    ]
+    rows = cursor.fetchall() if max_rows is None else cursor.fetchmany(max_rows + 1)
+    records = [dict(zip(columns, row, strict=False)) for row in rows]
+    # Counted only when the cap cut the result, so a complete read pays nothing.
+    total_count = len(records)
+    if max_rows is not None and total_count > max_rows:
+        counted = db.execute(
+            f"SELECT COUNT(*) FROM ({_as_subquery(sql)})",  # noqa: S608  # the report query that just ran, with the same bindings
+            bindings,
+        ).fetchone()
+        if counted is not None:
+            total_count = max(total_count, int(counted[0]))
+    return columns, column_types, records, total_count
+
+
 def execute_catalog_report(
     spec: ReportSpec,
     db: Database,
@@ -721,12 +779,15 @@ def execute_catalog_report(
     max_rows: int | None,
     defer_truncation: bool = False,
     read_gate: Callable[[Database, str], None] | None = None,
+    hide_account_numbers: bool = True,
     **params: Any,
 ) -> CatalogReportExecution:
     """Execute a catalog runner once; do not apply terminal redaction.
 
     ``read_gate`` raises to refuse the report's SQL before it runs, from what it
-    reads (remote-consent-gate.md).
+    reads (remote-consent-gate.md). ``hide_account_numbers=False`` runs a saved
+    report on the stored values, for an export the person asked to leave
+    unredacted; a packaged report's rows are masked later or not at all.
     """
     from moneybin.investments.freshness import require_current_query
 
@@ -743,9 +804,19 @@ def execute_catalog_report(
         if isinstance(rq.params, Mapping)
         else [bound_value(item) for item in rq.params]
     )
+    masked: MaskedQuery | None = None
     try:
-        cursor = db.execute(rq.sql, bindings)
-    except duckdb.Error as e:
+        if spec.is_saved:
+            masked = plan_saved_query(db, rq.sql)
+        with (
+            masked.applied(db)
+            if masked is not None and hide_account_numbers
+            else nullcontext()
+        ):
+            columns, column_types, records, total_count = _fetch_rows(
+                db, rq.sql, bindings, max_rows=max_rows
+            )
+    except (duckdb.Error, SqlSchemaError) as e:
         # A saved report's SQL is user-authored, and DuckDB's binder error echoes
         # the statement it failed to bind — inline literals included. The MCP
         # wrapper masks an unclassified failure, but `handle_cli_errors` re-raises
@@ -761,24 +832,10 @@ def execute_catalog_report(
             "upstream table or column it reads may have been renamed or removed; "
             "`moneybin reports explain` shows what it reads.",
             code=error_codes.REPORT_QUERY_EXECUTION_FAILED,
+            hint=masked.failure_hint
+            if masked is not None and hide_account_numbers
+            else None,
         ) from e
-    descriptions = cursor.description or []
-    columns = [str(description[0]) for description in descriptions]
-    column_types = [
-        str(description[1]) if len(description) > 1 else "UNKNOWN"
-        for description in descriptions
-    ]
-    rows = cursor.fetchall() if max_rows is None else cursor.fetchmany(max_rows + 1)
-    records = [dict(zip(columns, row, strict=False)) for row in rows]
-    # Counted only when the cap cut the result, so a complete read pays nothing.
-    total_count = len(records)
-    if max_rows is not None and total_count > max_rows:
-        counted = db.execute(
-            f"SELECT COUNT(*) FROM ({_as_subquery(rq.sql)})",  # noqa: S608  # the report query that just ran, with the same bindings
-            bindings,
-        ).fetchone()
-        if counted is not None:
-            total_count = max(total_count, int(counted[0]))
     execution = build_catalog_execution(
         spec,
         parameters=cast(Mapping[str, JsonValue], params),
@@ -791,6 +848,9 @@ def execute_catalog_report(
         max_rows=max_rows,
         defer_truncation=defer_truncation,
         total_count=total_count,
+        traced=None
+        if masked is None
+        else (masked, column_classes(db, rq.sql, columns)),
     )
     scope = rq.sync_scope
     if scope is None:
@@ -858,8 +918,7 @@ def run_report(
 ) -> CatalogReportResult:
     """Execute ``spec``'s runner with ``params`` and return redacted results.
 
-    Fetches one extra row to detect truncation, classifies each output column
-    via the report's view, and masks CRITICAL columns before returning.
+    Fetches one extra row to detect truncation.
     """
     execution = execute_catalog_report(spec, db, max_rows=max_rows, **params)
     return redact_catalog_execution(spec, execution)

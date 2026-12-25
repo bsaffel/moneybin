@@ -134,30 +134,12 @@
       "moneybin.services.user_reports_service.UserReportsService.delete"
     ],
     "observable_outcomes": [
-      "one audited app.user_reports row whose derived class map, parameter classes, and drift fingerprint are re-derived on every SQL or parameter change"
+      "one audited app.user_reports row whose query and parameters are checked together on every change to either"
     ],
     "exemption": {
       "surface": "mcp",
       "category": "admission-pending",
       "reason": "reports-dynamic.md R5 leaves every lifecycle verb unnamed on MCP until the bounded-registry admission record is complete"
-    }
-  },
-  {
-    "capability_id": "reports.reclassify",
-    "mcp_tools": [],
-    "cli_commands": [
-      "reports reclassify"
-    ],
-    "service_methods": [
-      "moneybin.services.user_reports_service.UserReportsService.reclassify"
-    ],
-    "observable_outcomes": [
-      "one audited, human-confirmed class downgrade that must drop the sensitivity tier, refusing an equal-tier weakening whatever the reason"
-    ],
-    "exemption": {
-      "surface": "mcp",
-      "category": "admission-pending",
-      "reason": "reports-dynamic.md R5 requires elicitation-backed confirmation before this capability can take an MCP identity; the admission record is outstanding"
     }
   },
   {

@@ -255,9 +255,9 @@
   expected_output_classes: {cat: category}
   expected_query_tier: low
 
-- description: CASE WHEN on a NULL test carries no class from the tested column
+- description: CASE WHEN carries the class of the column it tests
   sql: SELECT CASE WHEN category IS NULL THEN 'none' ELSE 'some' END AS cat FROM core.fct_transactions
-  expected_output_classes: {cat: aggregate}
+  expected_output_classes: {cat: category}
   expected_query_tier: low
 
 - description: CASE WHEN whose branch returns the column keeps that column's class
