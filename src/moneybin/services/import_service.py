@@ -2110,7 +2110,13 @@ class ImportService:
         return True
 
     def _already_imported(
-        self, path: Path, file_type: str, *, digest: str, force: bool
+        self,
+        path: Path,
+        file_type: str,
+        *,
+        digest: str,
+        force: bool,
+        sheet: Callable[[], str | None] | None = None,
     ) -> ImportResult | None:
         """The no-op result for a file some finished batch holds, else None.
 
@@ -2118,10 +2124,22 @@ class ImportService:
         importing a file twice is safe and must not read as an error. Two cases
         still raise, because calling them done could hide missing rows: a batch
         that never finished, and a batch at this path with no recorded digest.
+
+        ``sheet`` names the worksheet an Excel import would read, so the other
+        sheets of an imported workbook still load. It runs only on a match,
+        because naming the default sheet opens the workbook.
         """
         if force:
             return None
         existing = self._import_log.find_existing_import(str(path), file_sha256=digest)
+        if (
+            existing is not None
+            and sheet is not None
+            and self._import_log.find_existing_import("", file_sha256=digest)
+        ):
+            existing = self._import_log.find_existing_import(
+                "", file_sha256=digest, source_sheet=sheet() or ""
+            )
         if existing is None:
             return None
         existing_id, existing_status = existing
@@ -3040,6 +3058,7 @@ class ImportService:
             save_format_to_db,
         )
         from moneybin.extractors.tabular.readers import (
+            default_excel_sheet,
             normalize_excel_date_columns_after_mapping,
             read_file,
         )
@@ -3132,9 +3151,21 @@ class ImportService:
         # Ahead of the read and every confirmation: a file already imported needs
         # no parse options, mapping, sign or account. A preview writes nothing,
         # so it may show any file.
+        chosen_sheet = reviewed_plan.sheet if reviewed_plan else read_settings.sheet
         if not _prepare_only and (
             repeat := self._already_imported(
-                file_path, "tabular", digest=digest, force=force
+                file_path,
+                "tabular",
+                digest=digest,
+                force=force,
+                sheet=(
+                    lambda: (
+                        chosen_sheet
+                        or default_excel_sheet(file_path, source_bytes=source_bytes)
+                    )
+                )
+                if file_path.suffix.lower() in (".xlsx", ".xls")
+                else None,
             )
         ):
             return repeat
@@ -4414,6 +4445,7 @@ class ImportService:
             format_name=matched_format.name if matched_format else None,
             format_source=format_source,
             file_sha256=digest,
+            source_sheet=read_result.sheet_used,
         )
         result.import_id = import_id
         self._note_attempt(

@@ -212,7 +212,7 @@ moneybin import files ~/Downloads/statement.qfx --institution "Wells Fargo"
 
 You almost never need step 4 — only if your bank uses a non-standard FID the importer can't auto-resolve.
 
-**Re-import safety.** Importing a file twice is safe, in every format. The import log hashes the raw file bytes, so it recognizes a copy or a renamed download, and a second run opens no batch:
+**Re-import safety.** Importing a file twice is safe, in every format. The import log hashes the raw file bytes, so it recognizes a copy or a renamed download, and a second run opens no batch. An Excel workbook counts once per sheet, so `--sheet` still loads a sheet you haven't imported:
 
 ```console
 $ moneybin import files savings.ofx

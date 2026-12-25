@@ -2307,7 +2307,7 @@
   ]
  },
  "sql/schema/app_import_log.sql": {
-  "sha256": "59793985706b6b7d326ebef6c3afd8bbb9abd23eea019f2fa04da5d75c39458a",
+  "sha256": "0512a6348c7e1c23f49d6d5abdbe920acb24b83c3564f3b20e553603e9d9e835",
   "plan": [
    {
     "schema_name": "app",
@@ -2402,6 +2402,14 @@
      [
       "file_sha256",
       "SHA-256 over the source file bytes; identifies the same document across renames and moves. NULL for batches imported before this column existed"
+     ],
+     [
+      "outcome",
+      "What the import produced: imported (transactions loaded), needs_decision (waiting on the user), needs_help (stopped short; an AI assistant or the user must act), kept_as_tables (document stored as raw table rows, no transactions), unsupported (nothing MoneyBin can read). rows_imported counts transactions for imported and table rows for kept_as_tables. NULL while importing, and for batches that closed before this column existed"
+     ],
+     [
+      "source_sheet",
+      "Worksheet an Excel import read; one workbook can be imported once per sheet. NULL for other files, for legacy .xls read on its default sheet, and for batches imported before this column existed"
      ]
     ]
    }

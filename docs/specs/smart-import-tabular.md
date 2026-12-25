@@ -733,7 +733,8 @@ CREATE TABLE app.import_log (
     started_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- When the import batch began
     completed_at TIMESTAMPTZ,                     -- When the import batch finished (NULL if still running or failed)
     reverted_at TIMESTAMPTZ,                      -- When the import was reverted (NULL if not reverted)
-    outcome VARCHAR                               -- Added in V083, see smart-import-recovery.md: imported, needs_decision, needs_help, kept_as_tables, unsupported
+    outcome VARCHAR,                              -- Added in V083, see smart-import-recovery.md: imported, needs_decision, needs_help, kept_as_tables, unsupported
+    source_sheet VARCHAR                          -- Added in V087: the worksheet an Excel import read, so another sheet of the same workbook is not a repeat
 );
 ```
 

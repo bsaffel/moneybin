@@ -4,6 +4,7 @@ import shutil
 from pathlib import Path
 from unittest.mock import patch
 
+import openpyxl
 import pytest
 
 from moneybin.database import Database
@@ -90,6 +91,34 @@ def test_a_repeated_file_needs_no_read_options(db: Database, tmp_path: Path) -> 
     )
 
     assert service.import_file(path, refresh=False).import_id == first.import_id
+
+
+def test_each_sheet_of_a_workbook_imports_once(db: Database, tmp_path: Path) -> None:
+    path = tmp_path / "accounts.xlsx"
+    workbook = openpyxl.Workbook()
+    workbook.remove(workbook.active)  # type: ignore[arg-type]  # a new workbook has one
+    for sheet, rows in (("Checking", 6), ("Savings", 4)):
+        ws = workbook.create_sheet(sheet)
+        ws.append(["Date", "Description", "Amount"])
+        for day in range(1, rows + 1):
+            ws.append([f"2026-03-{day:02d}", f"{sheet} payment {day}", -day])
+    workbook.save(path)
+    service = ImportService(db)
+
+    def load(sheet: str | None) -> ImportResult:
+        return import_answering_gate(
+            service, path, refresh=False, confirm=True, sheet=sheet
+        )
+
+    largest = load(None)
+    other = load("Savings")
+    assert not other.already_imported
+    assert (largest.rows_loaded, other.rows_loaded) == (6, 4)
+
+    # Naming the default sheet, and leaving out the name, reach the same batch.
+    for sheet, first in ((None, largest), ("Checking", largest), ("Savings", other)):
+        again = service.import_file(path, refresh=False, sheet=sheet)
+        assert (again.already_imported, again.import_id) == (True, first.import_id)
 
 
 @pytest.mark.parametrize("pending", [True, False])
