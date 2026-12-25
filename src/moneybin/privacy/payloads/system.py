@@ -1,4 +1,4 @@
-"""Typed payload dataclasses for transform, system, and refresh surfaces.
+"""Typed payload dataclasses for the system and refresh surfaces.
 
 Each field carries ``Annotated[T, DataClass.X]`` metadata so the Phase 6
 middleware can derive sensitivity via ``derive_tier`` without inspecting
@@ -13,12 +13,6 @@ Tier derivation summary:
   RECORD_ID derive Tier.LOW. DESCRIPTION and USER_NOTE derive Tier.MEDIUM;
   payloads that include either class inherit that tier.
 
-  - ``TransformStatusPayload``      → Tier.LOW (RECORD_ID + TXN_TYPE + TIMESTAMP_OBSERVABILITY)
-  - ``TransformPlanPayload``        → Tier.LOW (model name lists = RECORD_ID, bool = TXN_TYPE)
-  - ``TransformValidationError``    → Tier.MEDIUM (message = DESCRIPTION)
-  - ``TransformValidatePayload``    → Tier.MEDIUM (via TransformValidationError)
-  - ``TransformAuditRow``           → Tier.MEDIUM (detail = DESCRIPTION)
-  - ``TransformAuditPayload``       → Tier.MEDIUM (via TransformAuditRow)
   - ``SystemStatusAccountsInfo``    → Tier.LOW (AGGREGATE only)
   - ``SystemStatusTransactionsInfo``→ Tier.LOW (AGGREGATE + TIMESTAMP_OBSERVABILITY only)
   - ``SchemaDriftTable``            → Tier.LOW (RECORD_ID + TXN_TYPE)
@@ -32,7 +26,6 @@ Tier derivation summary:
   - ``SystemDoctorPayload``         → Tier.MEDIUM (via InvariantResultPayload)
   - ``RefreshRunPayload``           → Tier.MEDIUM (error = DESCRIPTION)
   - ``SystemAuditEventPayload``     → Tier.HIGH (masked before_value, after_value = TXN_AMOUNT)
-  - ``SystemAuditPayload``          → Tier.HIGH (via SystemAuditEventPayload)
 """
 
 from __future__ import annotations
@@ -57,32 +50,9 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class TransformStatusPayload:
-    """Payload for ``transform_status`` — SQLMesh environment + freshness."""
-
-    environment: Annotated[str, DataClass.RECORD_ID]
-    initialized: Annotated[bool, DataClass.TXN_TYPE]
-    last_apply_at: Annotated[str | None, DataClass.TIMESTAMP_OBSERVABILITY]
-    pending: Annotated[bool, DataClass.TXN_TYPE]
-    latest_import_at: Annotated[str | None, DataClass.TIMESTAMP_OBSERVABILITY]
-
-
 # ---------------------------------------------------------------------------
 # transform_plan payload
 # ---------------------------------------------------------------------------
-
-
-@row_set(NO_ROW_SET)
-@dataclass(frozen=True, slots=True)
-class TransformPlanPayload:
-    """Payload for ``transform_plan`` — pending SQLMesh model change sets."""
-
-    has_changes: Annotated[bool, DataClass.TXN_TYPE]
-    directly_modified: Annotated[list[str], DataClass.RECORD_ID]
-    indirectly_modified: Annotated[list[str], DataClass.RECORD_ID]
-    added: Annotated[list[str], DataClass.RECORD_ID]
-    removed: Annotated[list[str], DataClass.RECORD_ID]
 
 
 # ---------------------------------------------------------------------------
@@ -90,45 +60,9 @@ class TransformPlanPayload:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class TransformValidationError:
-    """One parse/resolve error from ``transform_validate``."""
-
-    model: Annotated[str, DataClass.RECORD_ID]
-    message: Annotated[str, DataClass.DESCRIPTION]
-
-
-@row_set(NO_ROW_SET)
-@dataclass(frozen=True, slots=True)
-class TransformValidatePayload:
-    """Payload for ``transform_validate`` — parse/resolve check result."""
-
-    valid: Annotated[bool, DataClass.TXN_TYPE]
-    errors: list[TransformValidationError]
-
-
 # ---------------------------------------------------------------------------
 # transform_audit payload
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class TransformAuditRow:
-    """One per-audit result row from ``transform_audit``."""
-
-    name: Annotated[str, DataClass.RECORD_ID]
-    status: Annotated[str, DataClass.TXN_TYPE]
-    detail: Annotated[str | None, DataClass.DESCRIPTION]
-
-
-@row_set("audits")
-@dataclass(frozen=True, slots=True)
-class TransformAuditPayload:
-    """Payload for ``transform_audit`` — SQLMesh data-quality audit results."""
-
-    passed: Annotated[int, DataClass.AGGREGATE]
-    failed: Annotated[int, DataClass.AGGREGATE]
-    audits: list[TransformAuditRow]
 
 
 # ---------------------------------------------------------------------------
@@ -593,7 +527,7 @@ class RefreshRunPayload:
 
 @dataclass(frozen=True, slots=True)
 class SystemAuditEventPayload:
-    """One audit log event row inside SystemAuditPayload.
+    """One audit log event row.
 
     ``before_value`` and ``after_value`` are masked per column before they reach
     this payload (``audit_event_payload``). What survives can carry financial
@@ -636,14 +570,6 @@ def audit_event_payload(event: AuditEvent) -> SystemAuditEventPayload:
         is_undo=masked.is_undo,
         undoes_operation_id=masked.undoes_operation_id,
     )
-
-
-@row_set("events")
-@dataclass(frozen=True, slots=True)
-class SystemAuditPayload:
-    """Payload for ``system_audit`` — filtered audit log events."""
-
-    events: list[SystemAuditEventPayload]
 
 
 # ---------------------------------------------------------------------------

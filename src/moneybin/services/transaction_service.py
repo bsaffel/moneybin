@@ -1929,10 +1929,9 @@ class TransactionService:
         )
         targets: list[_GranularSplitTarget] = []
         for idx, s in enumerate(splits):
-            # A malformed split is bad input to a write, so it carries the same
-            # code its MCP twin raises for the identical shape checks
-            # (`mcp.tools.curation._prepare_splits`) rather than falling
-            # through the classifier to an infra-shaped code.
+            # A malformed split is bad input to a write, so it carries an input
+            # code rather than falling through the classifier to an infra-shaped
+            # one.
             if "amount" not in s:
                 raise UserError(
                     f"splits[{idx}] missing required 'amount'",

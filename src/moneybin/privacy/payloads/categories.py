@@ -13,16 +13,10 @@ Tier derivation summary:
   - ``MerchantRow``              → Tier.MEDIUM (MERCHANT_NAME fields)
   - ``MerchantsPayload``         → Tier.MEDIUM (via MerchantRow)
   - ``MerchantCreatePayload``    → Tier.LOW (RECORD_ID + TXN_TYPE)
-  - ``MerchantsCreatePayload``   → Tier.LOW (AGGREGATE only — counts + opaque dicts)
 
 ``merchants`` returns raw_pattern and canonical_name, both MERCHANT_NAME
 (Tier.MEDIUM). Write-result payloads (create, set, delete) carry only counts
 and IDs — all Tier.LOW.
-
-Design note: ``MerchantsCreatePayload.error_details`` uses ``list[dict[str, str]]``
-(not a typed ``ErrorDetailRow``) so the introspection walker does not recurse
-into MERCHANT_NAME fields inside the nested class, keeping the write-result
-payload at Tier.LOW — matching the ``CategorizeCommitPayload`` pattern.
 """
 
 from __future__ import annotations
@@ -31,7 +25,7 @@ from dataclasses import dataclass
 from typing import Annotated
 
 from moneybin.privacy.taxonomy import DataClass
-from moneybin.protocol.row_set import NO_ROW_SET, row_set
+from moneybin.protocol.row_set import row_set
 
 # ---------------------------------------------------------------------------
 # categories tool — list all categories
@@ -158,19 +152,3 @@ class MerchantCreatePayload:
 # ---------------------------------------------------------------------------
 # merchants_create — batch creation result
 # ---------------------------------------------------------------------------
-
-
-@row_set(NO_ROW_SET)
-@dataclass(frozen=True, slots=True)
-class MerchantsCreatePayload:
-    """Payload for ``merchants_create`` — batch creation result.
-
-    Top-level fields are AGGREGATE (Tier.LOW). ``error_details`` uses
-    ``list[dict[str, str]]`` (not a typed nested dataclass) so the
-    introspection walker does not recurse into MERCHANT_NAME fields,
-    keeping derive_tier at Tier.LOW — matching CategorizeCommitPayload.
-    """
-
-    created: Annotated[int, DataClass.AGGREGATE]
-    skipped: Annotated[int, DataClass.AGGREGATE]
-    error_details: Annotated[list[dict[str, str]], DataClass.AGGREGATE]
