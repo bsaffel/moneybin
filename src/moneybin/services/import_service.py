@@ -249,9 +249,14 @@ def outcome_phrase(outcome: str | None, row_count: int, row_kind: str) -> str:
     return f"{outcome}, {row_count} {noun}{'' if row_count == 1 else 's'}"
 
 
+REPEAT_NOT_CHECKED = "Preview does not check whether this file was already imported."
+
+
 def would_import(outcome: ImportOutcome, row_count: int = 0) -> str:
     """A preview's prediction, worded as something that has not happened."""
-    return f"Would import: {outcome_phrase(**outcome_fields(outcome, row_count))}"
+    text = f"Would import: {outcome_phrase(**outcome_fields(outcome, row_count))}"
+    # A repeat file is a no-op on import, so only a row-landing prediction can mislead.
+    return f"{text}. {REPEAT_NOT_CHECKED}" if outcome in SUCCESS_OUTCOMES else text
 
 
 def outcome_error(

@@ -3891,6 +3891,8 @@ def _preview_pdf(
         confirmation_payload_dict,
     )
     from moneybin.services.import_service import (
+        REPEAT_NOT_CHECKED,
+        SUCCESS_OUTCOMES,
         PdfPreviewResult,
         outcome_fields,
         outcome_phrase,
@@ -4052,6 +4054,8 @@ def _preview_pdf(
             outcome_phrase(**outcome_fields(preview.outcome, preview.row_count)),
         ),
     ]
+    if preview.outcome in SUCCESS_OUTCOMES:
+        pairs.append(("Repeat check", REPEAT_NOT_CHECKED))
     if preview.fingerprint:
         issuer = preview.fingerprint.get("issuer", "unknown")
         pairs.append(("Layout", f"issuer={issuer}"))
@@ -4159,6 +4163,8 @@ def import_preview(
         validate_omitted_fields,
     )
     from moneybin.services.import_service import (
+        REPEAT_NOT_CHECKED,
+        SUCCESS_OUTCOMES,
         ImportService,
         outcome_fields,
         outcome_phrase,
@@ -4687,6 +4693,8 @@ def import_preview(
             "Would import",
             outcome_phrase(**outcome_fields(predicted, len(df))),
         ))
+        if predicted in SUCCESS_OUTCOMES:
+            preview_metadata.append(("Repeat check", REPEAT_NOT_CHECKED))
 
         # Show sample rows
         sample_n = min(5, len(df))

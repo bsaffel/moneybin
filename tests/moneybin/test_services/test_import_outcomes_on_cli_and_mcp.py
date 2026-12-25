@@ -288,6 +288,7 @@ def _outcome(row: dict[str, Any]) -> tuple[str, int, str]:
 
 
 Preview = Callable[[Path], Awaitable[dict[str, Any]]]
+_REPEAT_CAVEAT = "Preview does not check whether this file was already imported."
 
 
 def _cli_preview(path: Path) -> tuple[int, dict[str, Any]]:
@@ -337,7 +338,23 @@ def test_cli_preview_exit_code_and_wording(files: Path, name: str) -> None:
     # OFX has no preview step, so asking for one is refused whatever it holds.
     failed = outcome in ("needs_help", "unsupported") or name.endswith(".ofx")
     assert (exit_code, text.exit_code) == ((1, 1) if failed else (0, 0))
-    assert f"Would import: {outcome}, " in " ".join(text.output.split())
+    words = " ".join(text.output.split())
+    assert f"Would import: {outcome}, " in words
+    # Only a prediction that rows would land can be wrong about a repeat file.
+    assert (_REPEAT_CAVEAT in words) == (outcome in ("imported", "kept_as_tables"))
+
+
+@pytest.mark.parametrize("name", _PREVIEWS)
+async def test_mcp_preview_says_repeat_files_are_not_checked(
+    files: Path, name: str
+) -> None:
+    outcome, _ = _PREVIEWS[name]
+
+    env = await import_preview_coarse(file_path=str(files / name))
+
+    assert (_REPEAT_CAVEAT in env.to_json()) == (
+        outcome in ("imported", "kept_as_tables")
+    )
 
 
 @dataclass(frozen=True)
