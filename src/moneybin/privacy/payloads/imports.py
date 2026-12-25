@@ -1126,10 +1126,9 @@ class ImportConfirmRequiredPayload(BaseModel):
     """A non-sign confirmation the confirm call could not resolve on its own.
 
     Typed rather than a raw dict because ``import_confirm`` is
-    ``dynamic_classification=True``: the decorator does not redact on the
-    tool's behalf, so an untyped envelope would ship
-    ``account_proposals[].source_account_key`` (ACCOUNT_IDENTIFIER → CRITICAL)
-    unmasked and record no ``classes_returned``.
+    ``dynamic_classification=True``: the decorator masks by the payload's own
+    type, which is what covers ``account_proposals[].source_account_key``
+    (ACCOUNT_IDENTIFIER → CRITICAL), and refuses one that declares no classes.
     """
 
     model_config = ConfigDict(frozen=True)
