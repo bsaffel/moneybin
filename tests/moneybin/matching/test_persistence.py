@@ -18,7 +18,6 @@ from moneybin.matching.persistence import (
     count_matches_settled_since,
     count_pending_matches,
     get_active_dedup_edges,
-    get_active_matches,
     get_match_decision,
     get_match_log,
     get_pending_matches,
@@ -64,47 +63,6 @@ def _create_test_match(
         actor="system",
     )
     return mid
-
-
-class TestGetActiveMatches:
-    """Tests for get_active_matches."""
-
-    def test_returns_accepted_non_reversed(self, db: Database) -> None:
-        match_id = _create_test_match(db)
-        matches = get_active_matches(db)
-        assert len(matches) == 1
-        assert matches[0]["match_id"] == match_id
-
-    def test_excludes_reversed_matches(self, db: Database) -> None:
-        match_id = _create_test_match(db)
-        MatchDecisionsRepo(db).reverse(match_id, reversed_by="user", actor="cli")
-        matches = get_active_matches(db)
-        assert len(matches) == 0
-
-    def test_excludes_pending_matches(self, db: Database) -> None:
-        _create_test_match(db, status="pending", stid_a="p1", stid_b="p2")
-        matches = get_active_matches(db)
-        assert len(matches) == 0
-
-    def test_excludes_rejected_matches(self, db: Database) -> None:
-        _create_test_match(db, status="rejected", stid_a="r1", stid_b="r2")
-        matches = get_active_matches(db)
-        assert len(matches) == 0
-
-    def test_filters_by_match_type(self, db: Database) -> None:
-        _create_test_match(
-            db,
-            stid_a="t1",
-            stid_b="t2",
-            confidence=0.95,
-            match_type="transfer",
-            match_tier=None,
-            account_id_b="acct2",
-        )
-        dedup_matches = get_active_matches(db, match_type="dedup")
-        transfer_matches = get_active_matches(db, match_type="transfer")
-        assert len(dedup_matches) == 0
-        assert len(transfer_matches) == 1
 
 
 class TestGetActiveDedupEdges:

@@ -935,16 +935,3 @@ class OFXExtractor:
                 "source_origin": pl.String,
             }
         )
-
-
-def extract_ofx_file(
-    file_path: Path | str,
-    *,
-    import_id: str,
-    source_origin: str,
-) -> dict[str, pl.DataFrame]:
-    """Convenience function to extract data from an OFX/QFX/QBO file."""
-    extractor = OFXExtractor()
-    return extractor.extract_from_file(
-        Path(file_path), import_id=import_id, source_origin=source_origin
-    )

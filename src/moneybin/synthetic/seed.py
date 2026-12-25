@@ -22,10 +22,6 @@ class SeededRandom:
     def __init__(self, seed: int) -> None:  # noqa: D107  # args documented in class docstring
         self._rng = random.Random(seed)  # noqa: S311  # deterministic test data, not cryptography
 
-    def uniform(self, a: float, b: float) -> float:
-        """Uniform random float in [a, b]."""
-        return self._rng.uniform(a, b)
-
     def randint(self, a: int, b: int) -> int:
         """Random integer in [a, b] inclusive."""
         return self._rng.randint(a, b)
@@ -63,27 +59,6 @@ class SeededRandom:
         mu = math.log(mean**2 / math.sqrt(variance + mean**2))
         sigma = math.sqrt(math.log(1 + variance / mean**2))
         return self._rng.lognormvariate(mu, sigma)
-
-    def poisson(self, lam: float) -> int:
-        """Poisson-distributed random non-negative integer.
-
-        Uses Knuth's algorithm for small lambda values.
-
-        Args:
-            lam: Expected value (lambda) of the distribution.
-
-        Returns:
-            A non-negative integer.
-        """
-        if lam <= 0:
-            return 0
-        big_l = math.exp(-lam)
-        k = 0
-        p = 1.0
-        while p > big_l:
-            k += 1
-            p *= self._rng.random()
-        return k - 1
 
     def gauss(self, mu: float, sigma: float) -> float:
         """Gaussian (normal) random float.
@@ -140,7 +115,3 @@ class SeededRandom:
     def sample(self, items: list[Any], k: int) -> list[Any]:
         """Random sample of k items without replacement."""
         return self._rng.sample(items, k)
-
-    def shuffle(self, items: list[Any]) -> None:
-        """In-place shuffle of a list."""
-        self._rng.shuffle(items)

@@ -306,8 +306,7 @@ class ReportCatalog:
         if duplicate_ids:
             raise ValueError(f"duplicate report_id: {', '.join(duplicate_ids)}")
         self._reports = ordered
-        self._name_collisions = _name_collisions(ordered)
-        for report_ids in self._name_collisions.values():
+        for report_ids in _name_collisions(ordered).values():
             # The name itself is withheld: a saved report is named by its user,
             # and `amazon-spend` is both a plausible name and a merchant name
             # `.claude/rules/security.md` forbids in a log file. The IDs are
@@ -337,20 +336,6 @@ class ReportCatalog:
     def status(self, report_id: str) -> ReportStatus:
         """Stored-row state for one report; all-default for the packaged tiers."""
         return self._status.get(report_id, _NO_STATUS)
-
-    def name_collisions(self) -> Mapping[str, tuple[str, ...]]:
-        """Names claimed by more than one report, mapped to the claiming IDs.
-
-        R5's mutation-time checks cannot cover every collision: upgrading
-        MoneyBin can add a built-in whose name a user already took, and neither
-        path calls a lifecycle mutation. So the assembled registry is validated
-        here rather than trusted, and a collision is surfaced instead of
-        silently resolved — shadowing the user's report hides their work behind
-        an upgrade they did not ask for, and shadowing the built-in makes a
-        shipped report vanish with no visible cause. Both stay resolvable by
-        ``report_id``; only the contested *name* stops resolving.
-        """
-        return self._name_collisions
 
     def resolve(self, report_id: str) -> ReportSpec:
         """Resolve an exact full ID or an unambiguous short report name."""

@@ -2440,7 +2440,7 @@ class TestCurationTransactionIdResolution:
     #
     # Coverage that the coarse batch pipeline behind the `transactions_annotate`
     # MCP tool resolves a superseded id exactly like the granular writers above
-    # — the seam previously covered only add_note/add_tags/add_split/set_category
+    # — the seam previously covered only add_note/add_tags/add_split/category writes
     # via their own direct methods, leaving the batch path unresolved.
 
     @pytest.mark.unit

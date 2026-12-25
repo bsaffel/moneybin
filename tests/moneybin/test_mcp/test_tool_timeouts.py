@@ -457,9 +457,6 @@ async def test_timeout_marks_request_cancelled_before_waiting_in_executor(
         def wait_for_publication(self) -> None:
             assert self.cancelled
 
-        def cancel_and_wait(self) -> None:
-            raise AssertionError("cancellation must be marked before executor wait")
-
     monkeypatch.setattr(decorator, "RequestLifetime", TrackingLifetime)
 
     @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)

@@ -135,7 +135,6 @@ Legacy rows imported before this change have `import_id = NULL`. They appear in 
 - `src/moneybin/sql/schema/raw_ofx_*.sql` — add new columns to DDL.
 - `src/moneybin/extractors/ofx_extractor.py` — populate new columns in extracted DataFrames; remove `institution_name` parameter (replaced by resolution chain).
 - `src/moneybin/services/import_service.py` — `_import_ofx` orchestrates resolve → batch → write → finalize; `_detect_file_type` adds `.qbo` and magic-byte sniffing.
-- `src/moneybin/utils/file.py` — `copy_to_raw()` accepts `qbo` (lands in `data/raw/ofx/`).
 - `src/moneybin/loaders/tabular_loader.py` — call sites for batch lifecycle migrate to `import_log` module; tabular-specific code stays.
 - `src/moneybin/cli/commands/import_cmd.py` — `--institution` flag changes contract (override-when-missing); `import revert` learns OFX dispatch.
 - `src/moneybin/mcp/tools/import_tools.py` — `import_files` uses automatic institution resolution without adding an MCP override property.
@@ -365,7 +364,7 @@ Two PRs, sequential, both off branch `feat/smart-import-financial`:
 ### PR 2 — "Format coverage + ship"
 
 **Scope:**
-- `.qbo` extension routing in `_detect_file_type` and `copy_to_raw()`.
+- `.qbo` extension routing in `_detect_file_type`.
 - QBO fixtures from 2+ institutions in `tests/fixtures/ofx/`.
 - Seven new OFX/QBO scenario tests in `tests/scenarios/`.
 - Synthetic data generator emits QBO variants.

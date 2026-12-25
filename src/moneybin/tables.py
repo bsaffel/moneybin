@@ -121,8 +121,6 @@ INVESTMENT_SOURCE_PROJECTION = TableRef(
 INVESTMENT_OPENING_PROJECTION = TableRef(
     "prep", "int_investment_events__opening_projection"
 )
-ALIAS_INVESTMENT_EVENT_IDS = TableRef("core", "alias_investment_event_ids")
-ALIAS_INVESTMENT_TRANSACTION_IDS = TableRef("core", "alias_investment_transaction_ids")
 SEED_SOURCE_PRIORITY = TableRef("app", "seed_source_priority")
 
 # -- App account-identity tables (M1S) --
@@ -187,17 +185,12 @@ FCT_REALIZED_FX_GAINS = TableRef("core", "fct_realized_fx_gains")
 # lands with the report rungs this spec's spine feeds), so there is no
 # schema-catalog example query to write. Promote to audience="interface"
 # alongside that work.
-STG_EXCHANGE_RATES = TableRef("prep", "stg_exchange_rates")
-FCT_EXCHANGE_RATES = TableRef("core", "fct_exchange_rates")
 FCT_EXCHANGE_RATES_DAILY = TableRef("core", "fct_exchange_rates_daily")
-FCT_EXCHANGE_RATES_EFFECTIVE = TableRef("core", "fct_exchange_rates_effective")
 
 # -- Seed tables (materialized by SQLMesh from CSV) --
 SEED_CATEGORIES = TableRef("seeds", "categories")
 SEED_CATEGORY_SOURCE_MAP = TableRef("seeds", "category_source_map")
 SEED_EXCHANGE_MIC_MAP = TableRef("seeds", "exchange_mic_map")
-SEED_ACCOUNT_TYPE_MAP = TableRef("seeds", "account_type_map")
-SEED_INSTITUTIONS = TableRef("seeds", "institutions")
 SEED_PRICE_SOURCE_MAP = TableRef("seeds", "price_source_map")
 
 # -- Prep / staging models (built by SQLMesh transforms) --
@@ -207,12 +200,9 @@ INT_TRANSACTIONS_MERGED = TableRef("prep", "int_transactions__merged")
 INT_ACCOUNTS_MERGED = TableRef("prep", "int_accounts__merged")
 INT_ACCOUNTS_SURVIVORS = TableRef("prep", "int_accounts__survivors")
 INT_BALANCE_ASSERTIONS_MERGED = TableRef("prep", "int_balance_assertions__merged")
-STG_OFX_ACCOUNTS = TableRef("prep", "stg_ofx__accounts")
-STG_PLAID_ACCOUNTS = TableRef("prep", "stg_plaid__accounts")
 STG_PLAID_TRANSACTIONS = TableRef("prep", "stg_plaid__transactions")
 STG_SIMPLEFIN_TRANSACTIONS = TableRef("prep", "stg_simplefin__transactions")
 STG_SECURITY_PRICES = TableRef("prep", "stg_security_prices")
-STG_TABULAR_ACCOUNTS = TableRef("prep", "stg_tabular__accounts")
 
 # Diagnostic-only staging views read by DoctorService (Layer Rule 2 in
 # architecture-shared-primitives.md licenses the prep.* read, not the literal
@@ -226,7 +216,6 @@ STG_PLAID_INVESTMENT_TRANSACTIONS = TableRef(
     "prep", "stg_plaid__investment_transactions"
 )
 STG_PLAID_INVESTMENT_HOLDINGS = TableRef("prep", "stg_plaid__investment_holdings")
-INT_MANUAL_INVESTMENT_IDENTITY = TableRef("prep", "int_manual__investment_identity")
 STG_PLAID_OPENING_LOT_REVIEW = TableRef("prep", "stg_plaid__opening_lot_review")
 
 # -- Meta schema (cross-source provenance + lineage) --

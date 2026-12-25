@@ -357,12 +357,6 @@ with get_database(read_only=False) as db:
 **`mcp/server.py` changes**
 
 - Remove `get_db()` (no persistent connection to expose).
-- `table_exists()`: open its own `read_only=True` connection:
-  ```python
-  def table_exists(table: TableRef) -> bool:
-      with get_database(read_only=True) as db:
-          ...
-  ```
 - `init_db()`: remove `get_database()` warm-up call; just call `register_core_tools()`.
 - `close_db()`: remove `close_database()` call.
 
@@ -487,7 +481,7 @@ The periodic flush (MCP stream, every 5 minutes) calls `flush_metrics()` unchang
 | File | Change summary |
 |---|---|
 | `src/moneybin/database.py` | All Phase 1 changes |
-| `src/moneybin/mcp/server.py` | Remove `get_db()`, update `init_db()`/`close_db()`/`table_exists()` |
+| `src/moneybin/mcp/server.py` | Remove `get_db()`, update `init_db()`/`close_db()` |
 | `src/moneybin/mcp/decorator.py` | No change (uses `interrupt_and_reset_database()` which still exists) |
 | `src/moneybin/mcp/resources.py` | The single read-only `moneybin://schema` resource |
 | `src/moneybin/mcp/tools/accounts.py` | Mixed: classify per tool |

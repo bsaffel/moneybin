@@ -262,7 +262,6 @@ This spec ships a new doc explaining the project-wide identifier conventions, si
 - Inclusion / archive orthogonality: `settings_update(A, include_in_net_worth=False)` does not touch `archived`; `settings_update(A, archived=True)` does not touch `include_in_net_worth`, and an explicit `include_in_net_worth` passed in the same call as `archived=True` wins.
 - Soft-validation classifier: `is_canonical_subtype("checking")` TRUE, `is_canonical_subtype("chequing")` FALSE, `suggest_subtype("chequing") == "checking"`.
 - Field length / format constraints: writes exceeding bounds raise typed errors at the service boundary (each constraint gets a test).
-- Backward-compat delegates: `rename` / `set_include_in_net_worth` / `archive` / `unarchive` still exist as thin one-line delegates to `settings_update` for internal callers; tests of the delegates assert the `archived_at` stamp/clear is reached through the unified path.
 
 ### Tier 2 — CLI (`tests/moneybin/test_cli/test_accounts.py`)
 

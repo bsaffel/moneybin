@@ -593,7 +593,7 @@ Mutating service methods write the audit event in the same DuckDB transaction as
 | `tag.add`, `tag.remove`, `tag.rename` (parent), `tag.rename_row` (child) | `TransactionService.add_tags`, `remove_tags`, `rename_tag` |
 | `split.add`, `split.remove`, `split.clear` | `TransactionService.add_split`, `remove_split`, `clear_splits` |
 | `import.set` (full-row labels upsert) | `ImportService.{add,remove,set}_labels` → `ImportsRepo.set` (Invariant 10; supersedes the per-label `import_label.add`/`import_label.remove` events) |
-| `category.set`, `category.clear` | `CategorizationService` (extension; existing service emits) |
+| `category.set`, `category.clear` | `TransactionCategoriesRepo` (every category write goes through it) |
 | `merchant.create`, `merchant.set` | merchant service (extension) |
 | `rule.create`, `rule.update`, `rule.delete` | rule service (extension) |
 | `ai.external_call` | AI provider boundary (replaces direct write to retired `app.ai_audit_log` table) |

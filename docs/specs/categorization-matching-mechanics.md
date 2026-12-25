@@ -121,7 +121,7 @@ so the system cannot turn a single correction into a broad, silent rule:
 
 Higher score wins; tie-broken by `created_at ASC`. This replaces the current ad-hoc `CASE match_type WHEN 'exact' THEN 1 WHEN 'contains' THEN 2 WHEN 'regex' THEN 3` ordering. The amount-bounded operators (`isApprox` / `between` / `gt` / `gte` / `lt` / `lte`) were originally specified but never implemented — they are excluded from the OP_SCORES table until amount-bounded rules ship.
 
-Implementation: `score_match_shape(rule)` in `src/moneybin/services/categorization/_shared.py`. The score is rendered into the merchants-fetch `ORDER BY` SQL via `match_shape_case_sql()` so the Python and SQL ladders cannot drift.
+Implementation: `match_shape_case_sql()` in `src/moneybin/services/categorization/_shared.py` renders these scores into the merchants-fetch `ORDER BY` SQL.
 
 ### Exemplar accumulation
 
@@ -338,7 +338,7 @@ Existing metrics (`CATEGORIZE_BULK_*`, `CATEGORIZE_ASSIST_*`) remain unchanged.
 
 Per `.claude/rules/testing.md`, features that cross subsystem boundaries need coverage at every applicable layer:
 
-- **Unit:** `match_text` construction; `score_match_shape`; precedence-comparison correctness (table-test all 8 × 8 source combinations against expected outcomes); exemplar dedup; redactor behavior on `memo`.
+- **Unit:** `match_text` construction; precedence-comparison correctness (table-test all 8 × 8 source combinations against expected outcomes); exemplar dedup; redactor behavior on `memo`.
 - **Service:** `categorize_assist` projects all expected fields; `bulk_categorize` accumulates exemplars and triggers `categorize_pending`; `write_categorization` honors precedence.
 - **Integration:** Two-cycle `assist → apply` on a fixture dataset reproduces the snowball; precedence locks survive a re-import; user manual edit is immune to subsequent `categorize_pending`.
 - **Scenario:** `tests/scenarios/data/categorize-snowball-rolls.yaml` — full live-flow simulation.

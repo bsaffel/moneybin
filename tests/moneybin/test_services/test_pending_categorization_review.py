@@ -453,15 +453,15 @@ def test_interactive_category_selection_preserves_exact_taxonomy_target(
     ):
         item = load_items("categorize", 1)[0]
         result = apply_decision(item, "accept", get_terminal_policy())
-    history = service.list_categorization_history()
+    stored = db.execute("SELECT category_id FROM app.transaction_categories").fetchall()
     if change == "unchanged":
         assert result is True
         apply.assert_called_once()
-        assert len(history) == 1 and history[0]["category_id"] == selected_id
+        assert stored == [(selected_id,)]
         attempt = CategorizationDecisionsRepo(db).fetch_by_id(item.item_id)
         assert attempt is not None and attempt["status"] == "accepted"
     else:
         assert result is False
         apply.assert_not_called()
-        assert history == []
+        assert stored == []
         assert CategorizationDecisionsRepo(db).fetch_by_id(item.item_id) is None

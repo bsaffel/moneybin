@@ -460,15 +460,15 @@ class TestAccountServiceMutators:
     @pytest.mark.unit
     def test_rename_inserts(self, test_db: Database) -> None:
         svc = AccountService(test_db)
-        result = svc.rename("acct_a", "Checking")
+        result, _ = svc.settings_update("acct_a", actor="cli", account_name="Checking")
         assert result.account_name == "Checking"
 
     @pytest.mark.unit
     def test_a_name_cannot_be_cleared(self, test_db: Database) -> None:
         svc = AccountService(test_db)
-        svc.rename("acct_a", "Checking")
+        svc.settings_update("acct_a", actor="cli", account_name="Checking")
         with pytest.raises(UserError):
-            svc.rename("acct_a", "")
+            svc.settings_update("acct_a", actor="cli", account_name="")
         assert AccountNamesRepo(test_db).current_name("acct_a") == "Checking"
 
     @pytest.mark.unit
@@ -489,8 +489,8 @@ class TestAccountServiceMutators:
     @pytest.mark.unit
     def test_include_idempotent(self, test_db: Database) -> None:
         svc = AccountService(test_db)
-        svc.set_include_in_net_worth("acct_a", True)
-        svc.set_include_in_net_worth("acct_a", True)
+        svc.settings_update("acct_a", actor="cli", include_in_net_worth=True)
+        svc.settings_update("acct_a", actor="cli", include_in_net_worth=True)
         loaded = svc._load_settings("acct_a")
         assert loaded is not None
         assert loaded.include_in_net_worth is True
@@ -498,7 +498,7 @@ class TestAccountServiceMutators:
     @pytest.mark.unit
     def test_archive_does_not_cascade_to_include(self, test_db: Database) -> None:
         svc = AccountService(test_db)
-        result = svc.archive("acct_a")
+        result, _ = svc.settings_update("acct_a", actor="cli", archived=True)
         assert result.archived is True
         # include_in_net_worth is untouched — no cascade.
         assert result.include_in_net_worth is True
@@ -509,8 +509,8 @@ class TestAccountServiceMutators:
         self, test_db: Database
     ) -> None:
         svc = AccountService(test_db)
-        svc.archive("acct_a")
-        result = svc.unarchive("acct_a")
+        svc.settings_update("acct_a", actor="cli", archived=True)
+        result, _ = svc.settings_update("acct_a", actor="cli", archived=False)
         assert result.archived is False
         assert result.archived_at is None
         assert result.include_in_net_worth is True  # never touched
@@ -519,9 +519,9 @@ class TestAccountServiceMutators:
     def test_rearchive_does_not_move_archived_at(self, test_db: Database) -> None:
         """A second archive() while already archived keeps the first date."""
         svc = AccountService(test_db)
-        first = svc.archive("acct_a")
+        first, _ = svc.settings_update("acct_a", actor="cli", archived=True)
         # A no-op re-archive should not restamp the date.
-        second = svc.archive("acct_a")
+        second, _ = svc.settings_update("acct_a", actor="cli", archived=True)
         assert second.archived_at == first.archived_at
 
     @pytest.mark.unit
@@ -530,15 +530,15 @@ class TestAccountServiceMutators:
     ) -> None:
         """Archive and unarchive stamp it; a re-archive or a rename does not."""
         svc = AccountService(test_db)
-        archived = svc.archive("acct_a")
+        archived, _ = svc.settings_update("acct_a", actor="cli", archived=True)
         assert archived.archived_changed_at is not None
 
-        repeated = svc.archive("acct_a")
+        repeated, _ = svc.settings_update("acct_a", actor="cli", archived=True)
         renamed, _ = svc.settings_update("acct_a", actor="cli", account_name="Main")
         assert repeated.archived_changed_at == archived.archived_changed_at
         assert renamed.archived_changed_at == archived.archived_changed_at
 
-        restored = svc.unarchive("acct_a")
+        restored, _ = svc.settings_update("acct_a", actor="cli", archived=False)
         assert restored.archived_changed_at is not None
         assert restored.archived_changed_at > archived.archived_changed_at
 
@@ -1287,25 +1287,25 @@ class TestMutatorAccountValidation:
     def test_rename_rejects_unknown_account(self, extended_db: Database) -> None:
         svc = AccountService(extended_db)
         with pytest.raises(UserError, match="Account not found"):
-            svc.rename("ACCTO1_typo", "new name")
+            svc.settings_update("ACCTO1_typo", actor="cli", account_name="new name")
 
     @pytest.mark.unit
     def test_set_include_rejects_unknown_account(self, extended_db: Database) -> None:
         svc = AccountService(extended_db)
         with pytest.raises(UserError, match="Account not found"):
-            svc.set_include_in_net_worth("ACCTO1_typo", False)
+            svc.settings_update("ACCTO1_typo", actor="cli", include_in_net_worth=False)
 
     @pytest.mark.unit
     def test_archive_rejects_unknown_account(self, extended_db: Database) -> None:
         svc = AccountService(extended_db)
         with pytest.raises(UserError, match="Account not found"):
-            svc.archive("ACCTO1_typo")
+            svc.settings_update("ACCTO1_typo", actor="cli", archived=True)
 
     @pytest.mark.unit
     def test_unarchive_rejects_unknown_account(self, extended_db: Database) -> None:
         svc = AccountService(extended_db)
         with pytest.raises(UserError, match="Account not found"):
-            svc.unarchive("ACCTO1_typo")
+            svc.settings_update("ACCTO1_typo", actor="cli", archived=False)
 
     @pytest.mark.unit
     def test_settings_update_rejects_unknown_account(
@@ -1314,60 +1314,6 @@ class TestMutatorAccountValidation:
         svc = AccountService(extended_db)
         with pytest.raises(UserError, match="Account not found"):
             svc.settings_update("ACCTO1_typo", actor="cli", official_name="New Name")
-
-
-class TestAccountResolution:
-    """Tests for the AccountResolution dataclass."""
-
-    @pytest.mark.unit
-    def test_to_dict_shape(self) -> None:
-        """AccountResolution.to_dict produces the agent-facing JSON shape."""
-        from moneybin.services.account_service import AccountResolution
-
-        r = AccountResolution(
-            account_id="abc123",
-            account_name="Chase Checking",
-            account_subtype="checking",
-            institution_name="Chase",
-            confidence=0.876,
-        )
-        assert r.to_dict() == {
-            "account_id": "abc123",
-            "account_name": "Chase Checking",
-            "account_subtype": "checking",
-            "institution_name": "Chase",
-            "confidence": 0.876,
-        }
-
-    @pytest.mark.unit
-    def test_rounds_confidence_to_three_decimals(self) -> None:
-        """Confidence is rounded to 3 decimals at serialization."""
-        from moneybin.services.account_service import AccountResolution
-
-        r = AccountResolution(
-            account_id="x",
-            account_name="X",
-            account_subtype=None,
-            institution_name=None,
-            confidence=0.123456789,
-        )
-        assert r.to_dict()["confidence"] == 0.123
-
-    @pytest.mark.unit
-    def test_preserves_nulls(self) -> None:
-        """Null subtypes/institution serialize as null (not omitted)."""
-        from moneybin.services.account_service import AccountResolution
-
-        r = AccountResolution(
-            account_id="x",
-            account_name="X",
-            account_subtype=None,
-            institution_name=None,
-            confidence=1.0,
-        )
-        d = r.to_dict()
-        assert d["account_subtype"] is None
-        assert d["institution_name"] is None
 
 
 class TestAccountServiceResolve:
@@ -1771,7 +1717,7 @@ class TestResolveAccount:
     @pytest.mark.unit
     def test_an_archived_account_resolves(self, named_db: Database) -> None:
         svc = AccountService(named_db)
-        svc.archive("acct_a")
+        svc.settings_update("acct_a", actor="cli", archived=True)
         assert svc.resolve_account("joint-checking") == "acct_a"
         assert svc.resolve_account("acct_a") == "acct_a"
 
@@ -1780,7 +1726,7 @@ class TestResolveAccount:
     def test_an_operation_that_needs_an_open_account_says_it_is_archived(
         self, named_db: Database, reference: str
     ) -> None:
-        AccountService(named_db).archive("acct_a")
+        AccountService(named_db).settings_update("acct_a", actor="cli", archived=True)
         with pytest.raises(UserError, match="archived") as excinfo:
             AccountService(named_db).resolve_account(reference, allow_archived=False)
         assert excinfo.value.code == error_codes.ACCOUNT_ARCHIVED

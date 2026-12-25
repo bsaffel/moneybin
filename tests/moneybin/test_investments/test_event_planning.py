@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from moneybin.investments.event_planning import build_plan
+from moneybin.investments.event_planning import evaluate_plan
 
 
 def planning_inputs(
@@ -74,7 +74,7 @@ def planning_inputs(
 
 
 def test_unique_exact_proposal_is_measurement_only_auto_eligible() -> None:
-    plan = build_plan(*planning_inputs())
+    plan = evaluate_plan(*planning_inputs()).proposals
     assert len(plan) == 1
     assert plan[0].members == ("a", "b")
     assert plan[0].auto_eligible is True
@@ -82,9 +82,9 @@ def test_unique_exact_proposal_is_measurement_only_auto_eligible() -> None:
 
 
 def test_neighbor_chain_does_not_create_ineligible_n_way_endpoints() -> None:
-    plan = build_plan(
+    plan = evaluate_plan(
         *planning_inputs(("manual", "one", "two"), (("a", "b"), ("b", "c")))
-    )
+    ).proposals
     assert {p.members for p in plan} == {("a", "b"), ("b", "c")}
     assert all(p.is_competing and not p.auto_eligible for p in plan)
 
@@ -94,45 +94,45 @@ def test_n_way_uses_weakest_pair_and_coverage_first() -> None:
         ("manual", "one", "two"), (("a", "b"), ("b", "c"), ("a", "c"))
     )
     inputs[2][-1]["is_exact_economic_identity"] = False
-    plan = build_plan(*inputs)
+    plan = evaluate_plan(*inputs).proposals
     assert [(p.members, p.confidence_band, p.auto_eligible) for p in plan] == [
         (("a", "b", "c"), "fuzzy", False)
     ]
 
 
 def test_same_source_origin_cannot_form_proposal_even_with_pair_evidence() -> None:
-    assert build_plan(*planning_inputs(("one", "one"))) == ()
+    assert evaluate_plan(*planning_inputs(("one", "one"))).proposals == ()
 
 
 def test_ineligible_adapter_event_cannot_form_proposal() -> None:
     inputs = planning_inputs()
     inputs[0][0]["is_match_eligible"] = False
-    assert build_plan(*inputs) == ()
+    assert evaluate_plan(*inputs).proposals == ()
 
 
 def test_total_leg_correspondence_required() -> None:
     inputs = planning_inputs()
     inputs[0][0]["member_count"] = 2
-    assert build_plan(*inputs) == ()
+    assert evaluate_plan(*inputs).proposals == ()
 
 
 def test_fingerprints_ignore_input_order_and_display_metadata() -> None:
     inputs = planning_inputs()
-    before = build_plan(*inputs)[0]
+    before = evaluate_plan(*inputs).proposals[0]
     inputs[0].reverse()
     inputs[1].reverse()
     inputs[1][0]["account_account_name"] = "Changed label"
     inputs[1][0]["account_updated_at"] = "later"
-    after = build_plan(*inputs)[0]
+    after = evaluate_plan(*inputs).proposals[0]
     assert before.relationship_fingerprint == after.relationship_fingerprint
     assert before.candidate_graph_fingerprint == after.candidate_graph_fingerprint
 
 
 def test_new_alternative_changes_graph_but_not_relationship_fingerprint() -> None:
-    old = build_plan(*planning_inputs())[0]
-    new = build_plan(
+    old = evaluate_plan(*planning_inputs()).proposals[0]
+    new = evaluate_plan(
         *planning_inputs(("manual", "plaid", "plaid"), (("a", "b"), ("a", "c")))
-    )
+    ).proposals
     ab = next(p for p in new if p.members == ("a", "b"))
     assert old.relationship_fingerprint == ab.relationship_fingerprint
     assert old.candidate_graph_fingerprint != ab.candidate_graph_fingerprint
@@ -141,7 +141,7 @@ def test_new_alternative_changes_graph_but_not_relationship_fingerprint() -> Non
 
 def test_revision_and_identity_generation_change_relationship() -> None:
     inputs = planning_inputs()
-    old = build_plan(*inputs)[0].relationship_fingerprint
+    old = evaluate_plan(*inputs).proposals[0].relationship_fingerprint
     for field in (
         "observation_version",
         "account_identity_generation",
@@ -150,12 +150,12 @@ def test_revision_and_identity_generation_change_relationship() -> None:
     ):
         changed = deepcopy(inputs)
         changed[1][0][field] = "changed"
-        assert build_plan(*changed)[0].relationship_fingerprint != old
+        assert evaluate_plan(*changed).proposals[0].relationship_fingerprint != old
 
 
 def test_rejected_pair_prunes_unchanged_superset_but_not_other_pair() -> None:
     inputs = planning_inputs(("manual", "one", "two"), (("a", "c"),))
-    ac = build_plan(*inputs)[0]
+    ac = evaluate_plan(*inputs).proposals[0]
     rejection = {
         "status": "rejected",
         "members": ac.members,
@@ -164,17 +164,17 @@ def test_rejected_pair_prunes_unchanged_superset_but_not_other_pair() -> None:
     inputs = planning_inputs(
         ("manual", "one", "two"), (("a", "b"), ("a", "c"), ("b", "c"))
     )
-    plan = build_plan(*inputs, decisions=[rejection])
+    plan = evaluate_plan(*inputs, decisions=[rejection]).proposals
     assert {p.members for p in plan} == {("a", "b"), ("b", "c")}
-    assert build_plan(*inputs)[0].members == ("a", "b", "c")
+    assert evaluate_plan(*inputs).proposals[0].members == ("a", "b", "c")
 
 
 def test_rejected_n_way_does_not_decompose_into_pair_rejections() -> None:
     inputs = planning_inputs(
         ("manual", "one", "two"), (("a", "b"), ("a", "c"), ("b", "c"))
     )
-    abc = build_plan(*inputs)[0]
-    plan = build_plan(
+    abc = evaluate_plan(*inputs).proposals[0]
+    plan = evaluate_plan(
         *inputs,
         decisions=[
             {
@@ -183,7 +183,7 @@ def test_rejected_n_way_does_not_decompose_into_pair_rejections() -> None:
                 "relationship_fingerprint": abc.relationship_fingerprint,
             }
         ],
-    )
+    ).proposals
     assert {p.members for p in plan} == {("a", "b"), ("a", "c"), ("b", "c")}
 
 
@@ -193,7 +193,7 @@ def test_explicit_dates_issue_stable_observed_choice_ids() -> None:
     inputs[1][1]["trade_date_basis"] = "explicit"
     inputs[1][1]["trade_date"] = date(2026, 1, 11)
     inputs[2][0]["trade_date_conflict"] = True
-    first = build_plan(*inputs)[0]
+    first = evaluate_plan(*inputs).proposals[0]
     assert not first.auto_eligible
     assert len(first.field_choices) == 1
     conflict = first.field_choices[0]
@@ -201,7 +201,7 @@ def test_explicit_dates_issue_stable_observed_choice_ids() -> None:
     assert conflict["conflict_id"]
     assert len({choice["choice_id"] for choice in conflict["choices"]}) == 2
     inputs[1].reverse()
-    assert build_plan(*inputs)[0].field_choices == first.field_choices
+    assert evaluate_plan(*inputs).proposals[0].field_choices == first.field_choices
 
 
 def test_original_acquisition_date_disagreement_is_always_material() -> None:
@@ -209,6 +209,6 @@ def test_original_acquisition_date_disagreement_is_always_material() -> None:
     inputs[1][0]["original_acquisition_date"] = date(2020, 1, 1)
     inputs[1][1]["original_acquisition_date"] = date(2020, 1, 2)
     inputs[2][0]["original_acquisition_date_conflict"] = True
-    plan = build_plan(*inputs)
+    plan = evaluate_plan(*inputs).proposals
     assert plan[0].field_choices[0]["field"] == "original_acquisition_date"
     assert not plan[0].auto_eligible

@@ -391,30 +391,6 @@ class AccountNotFoundError(UserError):
         )
 
 
-@dataclass(frozen=True, slots=True)
-class AccountResolution:
-    """A single fuzzy-match candidate from AccountService.resolve().
-
-    See docs/specs/moneybin-mcp.md §accounts_resolve.
-    """
-
-    account_id: str
-    account_name: str
-    account_subtype: str | None
-    institution_name: str | None
-    confidence: float
-
-    def to_dict(self) -> dict[str, Any]:
-        """Serialize to plain dict for JSON / envelope transport."""
-        return {
-            "account_id": self.account_id,
-            "account_name": self.account_name,
-            "account_subtype": self.account_subtype,
-            "institution_name": self.institution_name,
-            "confidence": round(self.confidence, 3),
-        }
-
-
 def assert_account_exists(db: Database, account_id: str) -> None:
     """Raise UserError if account_id is not in core.dim_accounts.
 
@@ -782,51 +758,6 @@ class AccountService:
         return self._load_settings(account_id) or AccountSettings(
             account_id=account_id, account_name=self._names.current_name(account_id)
         )
-
-    def rename(
-        self, account_id: str, account_name: str, *, actor: str = "system"
-    ) -> AccountSettings:
-        """Give the account a new current name.
-
-        Deprecated: prefer ``settings_update(account_name=...)``. Kept as a
-        thin delegate for internal callers that haven't migrated; ``actor``
-        defaults to ``"system"`` (the programmatic-caller convention from
-        ``MatchApplier.add_merchant``) since no surface drives this path.
-        """
-        settings, _ = self.settings_update(
-            account_id, account_name=account_name, actor=actor
-        )
-        return settings
-
-    def set_include_in_net_worth(
-        self, account_id: str, include: bool, *, actor: str = "system"
-    ) -> AccountSettings:
-        """Toggle include_in_net_worth flag. Idempotent.
-
-        Deprecated: prefer ``settings_update(include_in_net_worth=...)``.
-        """
-        settings, _ = self.settings_update(
-            account_id, include_in_net_worth=include, actor=actor
-        )
-        return settings
-
-    def archive(self, account_id: str, *, actor: str = "system") -> AccountSettings:
-        """Set archived=TRUE and stamp archived_at with today's date.
-
-        include_in_net_worth is untouched -- archiving no longer cascades to
-        it. Deprecated: prefer ``settings_update(archived=True)``.
-        """
-        settings, _ = self.settings_update(account_id, archived=True, actor=actor)
-        return settings
-
-    def unarchive(self, account_id: str, *, actor: str = "system") -> AccountSettings:
-        """Set archived=FALSE and clear archived_at back to NULL.
-
-        include_in_net_worth is untouched -- it was never changed by
-        archiving. Deprecated: prefer ``settings_update(archived=False)``.
-        """
-        settings, _ = self.settings_update(account_id, archived=False, actor=actor)
-        return settings
 
     def settings_update(
         self,

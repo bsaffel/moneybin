@@ -465,7 +465,7 @@ def test_transferred_lot_freshness_includes_corrected_origin() -> None:
 
 
 def test_transferred_lot_freshness_includes_destination_method_change() -> None:
-    result = sqlmesh_loader._derive_currency_accounting(  # pyright: ignore[reportPrivateUsage]
+    result = sqlmesh_loader.derive_currency_accounting(
         (_conversion(updated_at=T1),),
         (),
         {"acct-eur-2": "average"},
@@ -1412,7 +1412,7 @@ def test_cleared_account_method_uses_its_change_stamp() -> None:
     assert "from prep.int_accounts__merged" in query
     assert "audit_log" not in query
 
-    result = sqlmesh_loader._derive_currency_accounting(  # pyright: ignore[reportPrivateUsage]
+    result = sqlmesh_loader.derive_currency_accounting(
         (_conversion(updated_at=T1),),
         (),
         methods,

@@ -8,11 +8,11 @@ from moneybin.config import MatchingSettings
 from moneybin.database import Database
 from moneybin.matching.engine import MatchResult, TransactionMatcher
 from moneybin.matching.persistence import (
-    get_active_matches,
     get_pending_matches,
 )
 from moneybin.matching.scoring import CandidatePair
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
+from tests.moneybin.db_helpers import active_match_decisions
 from tests.moneybin.matching.conftest import create_matcher_tables as _create_test_table
 from tests.moneybin.matching.conftest import insert_matcher_row as _insert
 
@@ -186,7 +186,7 @@ class TestRunTierAssignment:
         )
 
         assert result.auto_merged == 1
-        matches = get_active_matches(db, match_type="dedup")
+        matches = active_match_decisions(db, match_type="dedup")
         assert [m["source_transaction_id_b"] for m in matches] == ["z"]
 
 
@@ -429,7 +429,7 @@ class TestTransactionMatcher:
         assert result1.auto_merged == 1
 
         # Undo and reject
-        matches = get_active_matches(db, match_type="dedup")
+        matches = active_match_decisions(db, match_type="dedup")
         repo = MatchDecisionsRepo(db)
         repo.reverse(matches[0]["match_id"], reversed_by="user", actor="cli")
         repo.update_status(
@@ -736,7 +736,7 @@ class TestCrossSourceAgreementGate:
         result = matcher.run()
         assert result.auto_merged == 1
 
-        matches = get_active_matches(db, match_type="dedup")
+        matches = active_match_decisions(db, match_type="dedup")
         assert len(matches) == 1
         signals = matches[0]["match_signals"]
         if isinstance(signals, str):
@@ -960,7 +960,7 @@ class TestRepeatedSourceRows:
     def _edges(db: Database) -> list[tuple[str, str]]:
         return [
             (m["source_transaction_id_a"], m["source_transaction_id_b"])
-            for m in get_active_matches(db)
+            for m in active_match_decisions(db)
         ]
 
     def test_every_further_copy_shares_one_decision(self, db: Database) -> None:

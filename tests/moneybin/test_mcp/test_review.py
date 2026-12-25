@@ -59,6 +59,9 @@ from moneybin.repositories.security_link_decisions_repo import (
 )
 from moneybin.repositories.security_links_repo import SecurityLinksRepo
 from moneybin.repositories.security_price_repo import SecurityPriceRepo
+from moneybin.repositories.transaction_categories_repo import (
+    TransactionCategoriesRepo,
+)
 from moneybin.services.account_links_service import AccountLinksService
 from moneybin.services.auto_rule_service import (
     AutoConfirmResult,
@@ -2087,9 +2090,10 @@ async def test_categorization_history_uses_immutable_attempt_snapshot() -> None:
     with get_database(read_only=False) as db:
         service = CategorizationService(db)
         service.create_category("Changed Later", actor="test")
-        service.set_category(
+        service.set_category_in_active_txn(
             transaction_id,
             category="Changed Later",
+            subcategory=None,
             actor="test",
         )
 
@@ -2116,7 +2120,7 @@ async def test_categorization_clear_projects_next_versioned_attempt() -> None:
     )
     assert accepted.error is None
     with get_database(read_only=False) as db:
-        CategorizationService(db).clear_category(transaction_id, actor="test")
+        TransactionCategoriesRepo(db).clear(transaction_id, actor="test")
 
     pending = await reviews_coarse(kind="categorization", status="pending")
 
@@ -2179,13 +2183,15 @@ async def test_categorization_pending_uses_batch_attempt_projection() -> None:
 
     with patch.object(
         CategorizationService,
-        "review_decision_for_transaction",
-        side_effect=AssertionError("per-row decision lookup"),
-    ):
+        "project_pending_review_attempts",
+        autospec=True,
+        side_effect=CategorizationService.project_pending_review_attempts,
+    ) as projection:
         response = await reviews_coarse(kind="categorization", status="pending")
 
     assert response.error is None
     assert len(response.data.rows) == 1
+    projection.assert_called_once()
 
 
 @contextmanager

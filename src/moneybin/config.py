@@ -1570,38 +1570,6 @@ def get_current_profile(*, auto_resolve: bool = True) -> str:
     return _current_profile
 
 
-def get_settings_for_profile(profile: str) -> MoneyBinSettings:
-    """Get settings for a specific user profile.
-
-    This is a convenience function that switches to the specified profile
-    and returns its settings. The profile change persists after this call.
-
-    Args:
-        profile: User profile name (e.g., 'alice', 'bob', 'household')
-                 Will be normalized to lowercase with hyphens
-
-    Returns:
-        MoneyBinSettings: The configuration instance for the specified profile
-
-    Raises:
-        ValueError: If required configuration is missing or invalid
-
-    Note:
-        This function changes the current profile via set_current_profile().
-        If you need the current profile to remain unchanged, consider saving
-        it first and restoring it after.
-    """
-    if not profile:
-        raise ValueError("Profile name cannot be empty")
-
-    # Switch to the requested profile
-    try:
-        set_current_profile(profile)
-        return get_settings()
-    except ValueError as e:
-        raise ValueError(f"Invalid profile name: {e}") from e
-
-
 def reload_settings(profile: str | None = None) -> MoneyBinSettings:
     """Reload settings from environment variables.
 

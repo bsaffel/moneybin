@@ -21,7 +21,7 @@ from moneybin.matching.persistence import (
 )
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.services.audit_service import AuditService
-from moneybin.services.matching_service import MatchingService
+from moneybin.services.matching_service import BulkAcceptOutcome, MatchingService
 from moneybin.tables import MATCH_DECISIONS, TableRef
 from tests.moneybin.test_mcp.schema_assertions import (
     assert_recovery_actions_executable,
@@ -319,14 +319,19 @@ def test_get_pending_reports_unloaded_sides_before_the_first_transform(
     assert row["transaction_b"] is None
 
 
-def test_accept_all_pending_accepts_and_counts(db: Database) -> None:
+def _accept_all_pending(db: Database) -> BulkAcceptOutcome:
+    service = MatchingService(db)
+    return service.accept_previewed(service.preview_pending(limit=100), actor="cli")
+
+
+def test_accept_previewed_accepts_and_counts(db: Database) -> None:
     _seed(db, "q1", "pending")
     _seed(db, "q2", "pending")
     _seed(db, "q3", "accepted")
-    outcome = MatchingService(db).accept_all_pending()
+    outcome = _accept_all_pending(db)
     assert outcome.accepted == 2
-    # No transfer decisions in this fixture, so the reconciliation the bulk
-    # accept now runs has nothing to invalidate and nothing of its own to undo.
+    # No transfer decisions in this fixture, so the reconciliation a bulk
+    # accept runs has nothing to invalidate and nothing of its own to undo.
     assert outcome.transfers_retired == 0
     assert outcome.reversed_by_reconciliation == 0
     assert _status_of(db, "q1") == "accepted"
@@ -460,38 +465,14 @@ def test_accept_previewed_reports_committed_effects_when_restatement_fails(
     assert _status_of(db, "selected") == "accepted"
 
 
-def test_accept_all_pending_keeps_its_existing_restatement_error_behavior(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The bounded receipt does not change legacy bulk callers' exception contract."""
-    _seed(db, "selected", "pending")
-
-    def _fail_restatement(*_args: object, **_kwargs: object) -> None:
-        raise UserError(
-            "The match decision was committed, but the reports that read it could "
-            "not be rebuilt.",
-            code=error_codes.REFRESH_MODEL_FAILED,
-        )
-
-    monkeypatch.setattr(
-        "moneybin.services.restate.restate_after_match_effects",
-        _fail_restatement,
-    )
-
-    with pytest.raises(UserError, match="could not be rebuilt"):
-        MatchingService(db).accept_all_pending(actor="cli")
-
-    assert _status_of(db, "selected") == "accepted"
-
-
 @pytest.mark.parametrize("match_type", ["transfer", "dedup"])
-def test_accept_all_pending_restates_match_decisions(
+def test_accept_previewed_restates_match_decisions(
     db: Database, monkeypatch: pytest.MonkeyPatch, match_type: str
 ) -> None:
     _seed(db, "bulk-match", "pending", match_type=match_type)
     restated = _record_restatements(monkeypatch)
 
-    MatchingService(db).accept_all_pending(match_type=match_type)
+    _accept_all_pending(db)
 
     assert restated == [(db, [MATCH_DECISIONS], "match decision")]
 
@@ -525,12 +506,14 @@ def test_set_status_application_effects_match_persisted_outcome(db: Database) ->
     assert _retirement_count() - before == 1
 
 
-def test_accept_all_application_effects_match_persisted_outcome(db: Database) -> None:
+def test_accept_previewed_application_effects_match_persisted_outcome(
+    db: Database,
+) -> None:
     """Bulk acceptance reports only standing reversals and audits all effects."""
     keep_id, drop_id, dedup_id = _seed_transfer_collision_fixture(db)
     before = _retirement_count()
 
-    outcome = MatchingService(db).accept_all_pending(actor="cli")
+    outcome = _accept_all_pending(db)
 
     assert outcome.accepted == 1
     assert outcome.reversed_by_reconciliation == 0
@@ -584,7 +567,7 @@ def test_set_status_does_not_record_metrics_when_commit_fails(
     assert _retirement_count() == before
 
 
-def test_accept_all_does_not_record_metrics_when_commit_fails(
+def test_accept_previewed_does_not_record_metrics_when_commit_fails(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A failed bulk commit rolls back rows and emits no durable metric."""
@@ -597,7 +580,7 @@ def test_accept_all_does_not_record_metrics_when_commit_fails(
     monkeypatch.setattr(db, "commit", _fail_commit)
 
     with pytest.raises(RuntimeError, match="commit failed"):
-        MatchingService(db).accept_all_pending(actor="cli")
+        _accept_all_pending(db)
 
     assert {
         keep_id: _status_of(db, keep_id),
@@ -653,10 +636,11 @@ def test_set_status_returns_the_application_effects_outcome(
     assert outcome.transfers_retired == 5
 
 
-def test_accept_all_returns_the_application_effects_outcome(
+def test_accept_previewed_returns_the_application_effects_outcome(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The bulk outcome is derived from the finalized boundary effect."""
+    _seed(db, "seam-bulk", "pending")
     effects = MatchApplicationEffects(
         changes=(
             MatchStatusChange("one", "accepted", "pending", "accepted", True),
@@ -670,7 +654,7 @@ def test_accept_all_returns_the_application_effects_outcome(
         def __init__(self, *_args: object, **_kwargs: object) -> None:
             pass
 
-        def accept_pending(self, *_args: object, **_kwargs: object) -> None:
+        def accept_ids(self, *_args: object, **_kwargs: object) -> None:
             pass
 
         def finalize(self) -> MatchApplicationEffects:
@@ -682,7 +666,7 @@ def test_accept_all_returns_the_application_effects_outcome(
         raising=False,
     )
 
-    outcome = MatchingService(db).accept_all_pending()
+    outcome = _accept_all_pending(db)
 
     assert outcome.accepted == 2
     assert outcome.reversed_by_reconciliation == 1

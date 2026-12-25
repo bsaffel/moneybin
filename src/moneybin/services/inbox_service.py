@@ -205,14 +205,6 @@ class InboxService:
         self._settings = settings
 
     @classmethod
-    def for_active_profile(cls) -> InboxService:
-        """Construct an InboxService against the active profile with a live DB."""
-        from moneybin.config import get_settings
-        from moneybin.database import get_database
-
-        return cls(db=get_database(read_only=False), settings=get_settings())
-
-    @classmethod
     def for_active_profile_no_db(cls) -> InboxService:
         """Construct an InboxService for read-only filesystem operations.
 
@@ -233,16 +225,6 @@ class InboxService:
     def inbox_dir(self) -> Path:
         """Drop-zone where users place files awaiting import."""
         return self.root / "inbox"
-
-    @property
-    def processed_dir(self) -> Path:
-        """Archive root for successfully imported files."""
-        return self.root / "processed"
-
-    @property
-    def failed_dir(self) -> Path:
-        """Quarantine root for files whose import raised."""
-        return self.root / "failed"
 
     @property
     def pending_dir(self) -> Path:

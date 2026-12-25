@@ -587,9 +587,6 @@ class SecretStore:
     - set_key(name, value): write to keychain
     - delete_key(name): clear from keychain
 
-    One operation for env-var-only secrets (API keys, server credentials):
-    - get_env(name): env var → SecretNotFoundError
-
     Each ``SecretStore`` is scoped to a single profile — its keychain entries
     live under ``service="moneybin-<profile>"``. Passing ``profile=None``
     falls back to the current profile (set via ``set_current_profile``).
@@ -678,18 +675,6 @@ class SecretStore:
             else " Run `moneybin sync login`."
         )
         raise SecretNotFoundError(f"Secret '{name}' not found.{guidance}")
-
-    def get_env(self, name: str) -> str:
-        """Retrieve a configuration secret from its global environment name."""
-        if _scheduled_backend is not None:
-            raise SecretNotFoundError(
-                "Scheduled sync requires OS keychain credentials."
-            )
-        env_var = f"{_ENV_PREFIX}{name}"
-        value = os.environ.get(env_var)
-        if value is not None:
-            return value
-        raise SecretNotFoundError(f"Secret '{name}' not found. Set env var {env_var}.")
 
     def has_keychain_entry(self, name: str) -> bool:
         """Check keychain presence without consulting environment fallback."""
