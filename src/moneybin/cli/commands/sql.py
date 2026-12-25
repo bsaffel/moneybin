@@ -1,8 +1,8 @@
-"""moneybin sql — privacy-safe ad-hoc SQL (lineage + CRITICAL masking).
+"""moneybin sql — ad-hoc SQL with account numbers hidden.
 
 The agent/operator path for ad-hoc SQL that runs through the SAME privacy
 enforcement as the ``sql_query`` MCP tool: read-only gate, allowlisted-schema
-restriction, sqlglot column lineage, and CRITICAL masking. Contrast
+restriction, and views that hide account numbers before the query runs. Contrast
 with ``moneybin db query`` / ``db shell`` / ``db ui``, which are raw,
 unmasked direct-DB access (they emit an operator-bypass banner pointing
 here).
@@ -34,13 +34,13 @@ logger = logging.getLogger(__name__)
 
 app = typer.Typer(
     no_args_is_help=True,
-    help="Privacy-safe ad-hoc SQL (lineage classification + CRITICAL masking).",
+    help="Ad-hoc SQL with account numbers hidden.",
 )
 
 
 @app.callback()
 def _sql_group() -> None:  # pyright: ignore[reportUnusedFunction]  # Typer keeps the reference
-    """Privacy-safe ad-hoc SQL (lineage classification + CRITICAL masking).
+    """Ad-hoc SQL with account numbers hidden.
 
     A group callback keeps ``query`` an explicit subcommand — without it Typer
     collapses a single-command group, which would change the invocation to
@@ -62,11 +62,12 @@ def sql_query_command(
     DESCRIBE, and SHOW are allowed (PRAGMA and EXPLAIN are not), limited to the
     ``core``, ``app``, ``reports``, ``raw``, and ``prep`` schemas — DESCRIBE is
     held to that same schema limit, so a catalog statement cannot inspect a table
-    the data path won't read. Each output column is classified via SQL lineage;
-    a column declared CRITICAL (account/routing numbers) is ALWAYS masked
-    (****<last4>), exactly like the typed tools and the ``sql_query`` MCP tool.
-    ``raw`` and ``prep`` declare the columns built to hold an account
-    identifier. Every other column, in every schema, is shown as stored.
+    the data path won't read. Account and routing numbers are hidden before the
+    query runs, as in the ``sql_query`` MCP tool: an account number reads as a
+    stand-in (****5678~a3b54a21) that changes on every run, a routing number the
+    same way without its digits, and ``last_four`` as its digits. A filter on a full number matches
+    nothing; use ``moneybin accounts resolve <number>``. Every other column, in
+    every schema, is shown as stored.
 
     Amounts use the accounting convention: negative = expense, positive = income.
 
@@ -79,7 +80,11 @@ def sql_query_command(
         get_max_rows,
         tier_to_sensitivity,
     )
-    from moneybin.privacy.sql_query import allow_pdf_rows, execute_sql_query
+    from moneybin.privacy.sql_query import (
+        STAND_IN_NOTE,
+        allow_pdf_rows,
+        execute_sql_query,
+    )
 
     # render_or_json stays inside handle_cli_errors so a rendering/serialization
     # failure (e.g. an unusual DuckDB column type) surfaces as a clean CLI error
@@ -89,12 +94,17 @@ def sql_query_command(
             result = execute_sql_query(
                 db, query, max_rows=get_max_rows(), pdf_row_gate=allow_pdf_rows
             )
+        hint = (
+            f"{STAND_IN_NOTE} To find an account by its number, run "
+            "'moneybin accounts resolve <number>'."
+        )
         envelope: ResponseEnvelope[Any] = build_envelope(
             data=result.records,
             sensitivity=tier_to_sensitivity(result.tier).value,
             total_count=result.total_count,
             returned_count=len(result.records),
             classes_returned=result.classes_returned,
+            actions=[hint] if result.reads_stand_ins else None,
         )
 
         render_or_json(
@@ -106,6 +116,8 @@ def sql_query_command(
         )
         if output == OutputFormat.JSON:
             return
+        if result.reads_stand_ins and not quiet:
+            typer.echo(f"💡 {hint}", err=True)
         if not result.columns:
             return
         numeric = tuple(

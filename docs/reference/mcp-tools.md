@@ -7,7 +7,7 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 
 | Tool | Purpose | Access | Sensitivity |
 |---|---|---|---|
-| [`accounts`](#accounts) | List accounts, inspect one account (name, handle or id), summarize the portfolio, or return resolution candidates. | read-only, idempotent | up to `critical` |
+| [`accounts`](#accounts) | List accounts, inspect one (name, handle or id), summarize the portfolio, or resolve a name or account number. | read-only, idempotent | up to `critical` |
 | [`accounts_balance_assert`](#accounts_balance_assert) | Declare a manual balance assertion present or absent for one resolved account and date. | write, destructive, idempotent | at least `medium` |
 | [`accounts_balances`](#accounts_balances) | Return balances by date, history, assertions, or reconciliation deltas. | read-only, idempotent | up to `high` |
 | [`accounts_links_run`](#accounts_links_run) | Propose account merges: sweep for duplicates, or link two accounts. | write, not idempotent | at least `low` |
@@ -60,7 +60,7 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 
 ### accounts
 
-List accounts, inspect one account (name, handle or id), summarize the portfolio, or return resolution candidates. Amounts are in the currency named by summary.display_currency.
+List accounts, inspect one (name, handle or id), summarize the portfolio, or resolve a name or account number. A number is matched but never returned. Amounts are in the currency named by summary.display_currency.
 
 Access: read-only, idempotent. Sensitivity: up to `critical`.
 
@@ -638,7 +638,7 @@ explicit priority, ``cancel`` leaves live state alone.
 
 ### sql_query
 
-Execute a read-only SQL query against the database. Supports SELECT, WITH, DESCRIBE, SHOW (not PRAGMA or EXPLAIN). Reaches core, app, reports, raw, and prep; meta and seeds are refused. Each output column is classified via SQL lineage; CRITICAL columns (account/routing numbers) are ALWAYS masked (****\<last4>). core/app/reports declare a class for every column; raw and prep declare the account-identifier columns. Every other column is returned as stored, including raw.gsheet_* rows from a connected sheet. raw.pdf_* rows are refused until the person consents to share PDF content with this AI app; app.pdf_formats layout text reads ***** until then. Amounts use the accounting convention (negative=expense, positive=income); currency is in summary.display_currency. Call sql_schema (or read resource moneybin://schema) for tables, columns, and example queries.
+Execute a read-only SQL query against the database. Supports SELECT, WITH, DESCRIBE, SHOW (not PRAGMA or EXPLAIN). Reaches core, app, reports, raw, and prep; meta and seeds are refused. Account and routing numbers read as stand-ins (****5678~a3b54a21) that join only to other hidden columns; to find an account by number, use accounts(view='resolve'), not a filter. Other columns read as stored, including raw.gsheet_* rows from a connected sheet. raw.pdf_* rows are refused until the person consents to share PDF content with this AI app; app.pdf_formats layout text is hidden until then. Amounts use the accounting convention (negative=expense, positive=income); currency is in summary.display_currency. Call sql_schema (or read resource moneybin://schema) for tables, columns, and example queries.
 
 Access: read-only, idempotent. Sensitivity: up to `critical`.
 

@@ -22,7 +22,6 @@ from moneybin import error_codes
 from moneybin.cli.commands.sql import app
 from moneybin.database import Database
 from moneybin.privacy.sql_query import SqlQueryResult, allow_pdf_rows
-from moneybin.privacy.taxonomy import DataClass, Tier
 from moneybin.tables import FCT_TRANSACTION_PROVENANCE
 from tests.moneybin.db_helpers import (
     apply_core_table_comments,
@@ -103,12 +102,9 @@ def test_sql_wall_time_cli_output_preserves_clock_and_masking(output: str) -> No
     assert "021000021" not in result.output
     if output == "json":
         payload = json.loads(result.output)
-        assert payload["data"] == [
-            {
-                "wall_time": "2026-10-01T00:00:00.000000",
-                "routing_number": "*****",
-            }
-        ]
+        [row] = payload["data"]
+        assert row["wall_time"] == "2026-10-01T00:00:00.000000"
+        assert row["routing_number"].startswith("*****~")
 
 
 @pytest.mark.usefixtures("_patched")
@@ -149,8 +145,7 @@ def test_query_text_marks_a_truncated_total_unknown_under_quiet(
         return SqlQueryResult(
             records=[{"value": 1}],
             columns=["value"],
-            output_classes={"value": DataClass.AGGREGATE},
-            tier=Tier.LOW,
+            classes_read=frozenset(),
             total_count=101,
             truncated=True,
         )

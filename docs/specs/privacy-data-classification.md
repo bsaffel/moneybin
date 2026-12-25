@@ -355,16 +355,101 @@ verified-local detection and CRITICAL-unmask path remain deferred.
 - `Annotated[..., DataClass.X]` propagation on service return types (PR 2).
 - Redaction engine (`redact_typed`, `redact_records`) (PR 2 / PR 4).
 - `privacy.log` JSONL writer (PR 2).
-- sqlglot lineage on `sql_query` (PR 4 — shipped; see "SQL surface lineage" section below).
+- The ad-hoc SQL surface (shipped; see "SQL surface" below).
 - Presidio integration for unstructured-text scrubbing (deferred).
 - MCP elicitation fallback when consent is missing (deferred).
 - Per-tool consent granularity (schema supports, UX deferred).
 - `ConsentSet` enrichment on the redaction path (deferred — enforcement gate).
 - Per-class HIGH/MEDIUM transforms beyond always-on CRITICAL masking (deferred).
 
-## SQL surface lineage (PR 4)
+## SQL surface
 
-The `sql_query` MCP tool accepts arbitrary read-only SQL, so its output columns have no static type annotations — the shape is determined by the caller's query. PR 4 closes the raw-SQL masking bypass by resolving each output column to a `DataClass` via sqlglot lineage, then applying the same `_TRANSFORMS` table that `redact_typed` uses.
+`sql_query` and `moneybin sql query` run read-only SQL the caller writes. They
+hide CRITICAL values **before the query runs**, not in its answer: the query
+runs against in-memory DuckDB views (`src/moneybin/privacy/masked_views.py`) in
+which every declared column is already masked. No spelling of a query can return,
+filter on or test a value it never sees, so nothing has to work out which output
+column came from which input.
+
+```mermaid
+flowchart LR
+  Q[Query] --> P[Parse, check the statement and schemas]
+  P --> V[Build a masked view for each table it names]
+  V --> R[Run with the in-memory catalog current]
+  R --> D[Drop the views, restore the catalog]
+```
+
+| Column | Reads as |
+|---|---|
+| Account number or identifier | Stand-in with its last four: `****5678~a3b54a21` |
+| Routing number, composite, unresolved, or undeclared in `core`/`app`/`reports` | Stand-in without digits: `*****~a3b54a21` |
+| `last_four`, `mask` | Its digits, `5678` |
+| PDF layout text before PDF consent | Stand-in without digits |
+| Everything else | As stored |
+
+The suffix is the start of a SHA-256 of a random per-process salt and the value.
+It keeps two accounts that share a last four apart, so `GROUP BY`, `DISTINCT` and
+joins between hidden columns answer correctly. The salt is never returned, so a
+caller cannot compute the suffix of a guess. A value of four characters or fewer
+shows no tail.
+
+**Rules the views depend on**
+
+- A name that includes the database (`moneybin.raw.ofx_accounts`) would bind to
+  the real table, so it is refused with `sql_schema_not_allowed`. So are the
+  functions that read a table named in a string.
+- Views are built only for the tables a query names: 2 to 6 ms on the demo
+  profile, against about 300 ms for all of them. A table with no view fails to
+  bind; it never falls back to the real one.
+- A deployed column with no declared class is masked whole and logged as a
+  `WARNING`.
+
+**What a query cannot do any more**
+
+- A filter on a full number matches nothing. `accounts(view="resolve",
+  query="<number>")` and `moneybin accounts resolve <number>` find the account
+  instead, without returning the number.
+- A hidden column joined to one that is stored in the clear matches nothing, such
+  as `core.bridge_currency_conversions.from_source_transaction_id` against
+  `raw.plaid_transactions.transaction_id`. The response's `actions` say that the
+  query read stand-ins.
+- A cast or JSON lookup on a hidden column fails; the error names the column.
+
+### Tier and classes
+
+A result's tier and `classes_returned` describe every column the query **read**,
+filters and join conditions included, because a filter can answer a question about
+a value it never prints. The remote consent gate uses the same set
+([`remote-consent-gate.md`](remote-consent-gate.md)). A query that reads no column,
+such as `SELECT COUNT(*)`, is `AGGREGATE` (LOW).
+
+### What the masking protects against
+
+A CRITICAL value never reaches the caller through `sql_query`, by accident or by a
+query built to infer it one condition at a time (MB-392 closed the reconstruction
+limit MB-177 had documented). What remains visible is deliberate: the last four,
+the length of a stand-in, and whether two hidden values are equal. A number typed
+into a note, a description or a connected sheet is not a declared column and is
+returned as stored.
+
+- HIGH/MEDIUM/LOW columns (amounts, descriptions, dates, categories) pass through
+  in the clear, as the typed tools return them.
+- Two consent gates cover `sql_query`: PDF content (`pdf-disclosure-consent.md`),
+  and Medium or High data for an AI app connected over a network
+  (`remote-consent-gate.md`).
+- There are no degraded responses: a gated query is answered or refused.
+
+`core.*` and `app.*` classes come from `CLASSIFICATION`, `reports.*` from each
+report's declared `@report` map, and `raw.*`/`prep.*` from `INTERNAL_CRITICAL` over
+an `INTERNAL` (as stored) fallback.
+
+## Report column lineage
+
+`src/moneybin/privacy/sql_lineage.py` resolves each output column of a query to a
+`DataClass`. It classifies the columns of saved reports and backs the CI check of
+built-in reports' declared classes. `sql_query` used it to mask answers until
+MB-392 and now takes only its schema snapshot and the set of columns read. In this
+section, "masks" and "returns" describe a saved report's columns.
 
 ### Approach
 
@@ -426,7 +511,7 @@ Ninety such arms recover a routing number in one query, at LOW.
 
 This is written down rather than closed, and the reason is that it is **not specific to this rule**. The counting-aggregate collapse has it identically: `COUNT(j.account_id)` over the same joins yields the same ninety bits, with no `IS NULL` anywhere, and has done since long before MB-102. `COUNT(col)` counts non-NULLs, which is the same one bit per row in a different spelling. Closing it for the newer spelling alone would leave two behaviours for one question — the failure mode `design-principles.md` names as the largest source of rot.
 
-What MB-102 changed is which spellings reach it, not whether it is reachable. Both spellings are deliberate reconstruction, which "What the masking protects against" below places out of scope (MB-179, closed 2026-09-18).
+What MB-102 changed is which spellings reach it, not whether it is reachable. Both spellings are deliberate reconstruction in a report its own author saves (MB-179, closed 2026-09-18). `sql_query` is no longer exposed to it: its queries never see the value.
 
 #### The cap is a claim about base columns
 
@@ -491,7 +576,7 @@ Floor 2 applies only when it *raises* the tier — floor 1 names a class the que
 
 If the query reads no classified table at all — a projection over a `VALUES` list, whose values are the caller's own literals rather than database data — the fallback is `AGGREGATE` (LOW). This means the resolver over-redacts rather than leaks.
 
-A second fail-closed path sits below lineage entirely, in `sql_query`: result columns are matched to classes **by name**, and a DuckDB result column absent from the lineage output means lineage never resolved it, so it takes `UNRESOLVED` too. It must not fall back to the max class *present* — the classes that happened to resolve cannot bound the classes that did not, and `COLUMNS`/`PIVOT`/`UNPIVOT`/`SUMMARIZE` each emit many runtime columns from a single projection.
+A second fail-closed path sits below lineage entirely, in `reports/_framework/derive.py`: result columns are matched to classes **by name**, and a DuckDB result column absent from the lineage output means lineage never resolved it, so it takes `UNRESOLVED` too. It must not fall back to the max class *present* — the classes that happened to resolve cannot bound the classes that did not, and `COLUMNS`/`PIVOT`/`UNPIVOT`/`SUMMARIZE` each emit many runtime columns from a single projection.
 
 A `WARNING` log line records every fallback so operators can identify queries the resolver doesn't fully handle.
 
@@ -501,44 +586,25 @@ The snapshot cache key is the migration version integer from `SELECT MAX(version
 
 ### `redact_records` — shared masking bottleneck
 
-`src/moneybin/privacy/redaction.py` exports `redact_records(records, output_classes, consent=None)` as the dynamic-SQL counterpart to `redact_typed`. Both share `_TRANSFORMS`:
+`src/moneybin/privacy/redaction.py` exports `redact_records(records, output_classes, consent=None)` as the counterpart to `redact_typed` for report rows. Both share `_TRANSFORMS`:
 
 - `redact_typed` walks `Annotated[T, DataClass.X]` field metadata on typed payloads.
 - `redact_records` accepts an explicit `{column_name: DataClass}` map from the lineage resolver and applies `_TRANSFORMS` to each row's values by column name.
 
-Because both functions share the same `_TRANSFORMS` table, a change to how CRITICAL columns are masked (e.g., adding a HIGH/MEDIUM transform) automatically applies to both the typed surface and `sql_query`.
-
-### What the masking protects against
-
-Decided 2026-09-18 (MB-177). `sql_query` masking stops **accidental disclosure**: a query an agent writes to answer a question never returns a CRITICAL value unmasked. A projection that returns one is a bug and is fixed (MB-178).
-
-It does **not** hold against **deliberate reconstruction**, where a query is built to infer a CRITICAL value one bit at a time. Classification reads projections only, so a `WHERE`, `HAVING`, `JOIN … ON`, or `ORDER BY` condition over a CRITICAL column, or an outer join feeding a counting aggregate (see "The cap is not absolute" above), answers yes/no questions about the value at tier LOW. Recovering a 9-digit routing number takes about 90 such conditions written for that purpose. No agent reaches that by accident, and the person running the query already owns the database. Closing it would mean masking ordinary filters such as `WHERE last_four = '5678'`, or hiding CRITICAL values from the query engine entirely. DuckDB has no built-in column masking to build that on.
-
-Report a reconstruction path as a documented limit, not as a masking bug. Reopen the question if `sql_query` ever serves a caller other than the database owner's own agent.
-
-### Scope note (honest)
-
-**This PR is redaction-only.** Specifically:
-
-- CRITICAL-tier columns (`ACCOUNT_IDENTIFIER`, `INSTITUTION_ACCOUNT_NUMBER`, `ROUTING_NUMBER`, `UNRESOLVED`, `COMPOSITE_IDENTIFIER`) are **always masked** in `sql_query` results (`PDF_STATEMENT_TEXT` is masked until PDF consent), exactly as the typed tools mask them (account number → `****<last4>`, routing/unresolved/composite → `*****`).
-- HIGH/MEDIUM/LOW columns (amounts, descriptions, dates, categories) **pass through in the clear**, matching the current behavior of `transactions(account=..., start=..., end=..., merchant=..., category=..., min_amount=..., max_amount=..., text=..., limit=..., cursor=...)` and other typed tools.
-- Two consent gates cover `sql_query`: PDF content (`pdf-disclosure-consent.md`), and Medium or High data for an AI app connected over a network (`remote-consent-gate.md`). The second judges every column the query reads, filters included, not only its output.
-- There are **no degraded responses**: a gated query is answered or refused.
-
-Coverage boundary: lineage resolution covers all five schemas `sql_query` admits. `core.*` and `app.*` resolve through `CLASSIFICATION`, `reports.*` through each report's declared `@report` map, and `raw.*`/`prep.*` through `INTERNAL_CRITICAL` over an `INTERNAL` (passthrough) fallback (M2O.2) — the schema snapshot reads the same five, because a schema admitted at the gate but missing from the snapshot resolves no columns and floors at `AGGREGATE` (LOW, passthrough) rather than failing closed. A query reading no classified table at all — a projection over a `VALUES` list — still falls back to `AGGREGATE`.
+Because both functions share the same `_TRANSFORMS` table, a change to how CRITICAL columns are masked (e.g., adding a HIGH/MEDIUM transform) automatically applies to both the typed surface and reports.
 
 ### `reports.*` classification via the report framework
 
 `reports.*` views were previously out of scope here — neither registered in `CLASSIFICATION` nor reachable through `sql_query`. The report auto-generation framework now classifies the **report surface** without changing either: `src/moneybin/reports/_framework/classify.py` derives each view's `{column: DataClass}` map by running the *same* `resolve_output_classes` lineage on the view's defining SQL body (which reads `core.*`/`app.*`), caches it per `(view, schema version)`, then masks via the shared `redact_records` path. This is the "Option C" design — classify at the report-framework boundary by derivation, not by registering `reports.*` columns into `CLASSIFICATION`.
 
-One boundary holds unchanged: the hand-authored `CLASSIFICATION` registry still declares `core.*`/`app.*` base truth and gains no `reports.*` rows. `sql_query`'s allowed schemas have since moved twice — PR #330 admitted `reports.*`, and M2O.2 admitted `raw.*`/`prep.*` — and `_class_of_key` reads the declared `@report` map for `reports.*` columns when it does.
+One boundary holds unchanged: the hand-authored `CLASSIFICATION` registry still declares `core.*`/`app.*` base truth and gains no `reports.*` rows. `sql_query`'s allowed schemas have since moved twice — PR #330 admitted `reports.*`, and M2O.2 admitted `raw.*`/`prep.*` — and `column_class` reads the declared `@report` map for `reports.*` columns when it does.
 
 ### `sql_query` per-call classification mode
 
 The `@mcp_tool` decorator gained a `dynamic_classification=True` mode (replacing the retired `unclassified=True` flag) for tools whose output column classification varies per call. In this mode:
 
 - The decorator does **not** stamp a static sensitivity value on the envelope — it trusts the tool's per-call `summary.sensitivity`.
-- The decorator does **not** run `redact_typed` (the tool already applied `redact_records`).
+- The decorator does **not** run `redact_typed` (`sql_query` runs on masked views; reports already applied `redact_records`).
 - The privacy log event reads `env.classes_returned` and `env.summary.sensitivity` from the per-call envelope instead of the static closure values.
 
 Both `sql_query` and `sql_schema` use `dynamic_classification=True`. `sql_schema` returns only schema metadata (no financial data) and sets `sensitivity="low"` / `classes_returned=["aggregate"]`.

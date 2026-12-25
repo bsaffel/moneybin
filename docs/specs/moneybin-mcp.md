@@ -139,7 +139,9 @@ variants remain individually idempotent.
 
 ### Ranked account resolution
 
-`accounts(view="resolve", query=..., limit=...)` is a bounded ranked search.
+`accounts(view="resolve", query=..., limit=...)` is a bounded ranked search over
+account names and account numbers; `matched_on` says which matched, and the number
+is never returned.
 It returns candidates in confidence-descending, stable-account-ID order and
 reports an exact total plus `has_more` when `limit` truncates the result. It
 does not issue or accept a cursor for this view: confidence is derived from

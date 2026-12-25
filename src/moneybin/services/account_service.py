@@ -19,13 +19,14 @@ from decimal import Decimal
 from difflib import SequenceMatcher, get_close_matches
 from functools import lru_cache
 from importlib import resources
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from moneybin import error_codes
 from moneybin.database import Database, has_column
 from moneybin.errors import UserError
 from moneybin.extractors.account_identity import (
     account_handle,
+    normalize_account_identifier,
 )
 from moneybin.investments.source_overlap import (
     INVESTMENT_SOURCE_TYPES,
@@ -51,9 +52,11 @@ from moneybin.services.mutation_context import current_surface
 from moneybin.services.profile_settings_service import ProfileSettingsService
 from moneybin.sqlmesh_freshness import restating_columns
 from moneybin.tables import (
+    ACCOUNT_LINKS,
     ACCOUNT_SETTINGS,
     DIM_ACCOUNTS,
     FCT_TRANSACTIONS,
+    TABULAR_ACCOUNTS,
 )
 
 if TYPE_CHECKING:
@@ -64,6 +67,11 @@ logger = logging.getLogger(__name__)
 # Sentinel for explicit field-clearing in settings_update.
 # Distinct from None ("no change") and from a real value ("write this value").
 CLEAR: object = object()
+
+# "5678", "****5678", "x5678", "...5678": a query that gives only a last four.
+_LAST_FOUR_QUERY = re.compile(r"[\s*•xX.…-]*(\d{4})")
+# Below the shared match threshold: a last four alone needs confirming.
+_LAST_FOUR_CONFIDENCE = 0.5
 
 
 # Plaid's documented account subtype list (https://plaid.com/docs/api/accounts/).
@@ -1156,9 +1164,11 @@ class AccountService:
         return self._load_or_default(account_id), warnings
 
     def resolve(self, query: str, limit: int | None = 5) -> AccountResolvePayload:
-        """Fuzzy-match a free-text query against core.dim_accounts.
+        """Find accounts by a free-text name or by an account number.
 
-        Scores each account against account_name, account_subtype, and
+        A query holding four or more digits is tried as an account number first
+        (see :meth:`_match_number`); one made only of digits is never compared
+        with names. Otherwise scores each account against account_name, account_subtype, and
         institution_name using difflib.SequenceMatcher. Returns the top-`limit`
         matches sorted by confidence descending, then stable account ID.
         ``limit=None`` returns every match; ``limit < 1`` returns an empty payload.
@@ -1175,6 +1185,33 @@ class AccountService:
             FROM {DIM_ACCOUNTS.full_name}
             """
         ).fetchall()
+
+        by_number = self._match_number(query_clean)
+        if by_number is not None:
+            matched_on, account_ids = by_number
+            found = [
+                AccountResolutionItem(
+                    account_id=account_id,
+                    account_name=account_name,
+                    account_subtype=account_subtype,
+                    institution_name=institution_name,
+                    confidence=1.0
+                    if matched_on == "account_number"
+                    else _LAST_FOUR_CONFIDENCE,
+                    handle=account_handle(account_name)
+                    if is_a_name(account_name)
+                    else None,
+                    matched_on=matched_on,
+                )
+                for account_id, account_name, account_subtype, institution_name in sorted(
+                    rows
+                )
+                if account_id in account_ids
+            ]
+            logger.info(f"Resolved number query: {len(found)} accounts")
+            return AccountResolvePayload(
+                matches=found if limit is None else found[:limit]
+            )
 
         scored: list[AccountResolutionItem] = []
         for account_id, account_name, account_subtype, institution_name in rows:
@@ -1216,6 +1253,65 @@ class AccountService:
             f"{len(scored)} candidates, returning {len(top)}"
         )
         return AccountResolvePayload(matches=top)
+
+    def _match_number(
+        self, query: str
+    ) -> tuple[Literal["account_number", "last_four"], set[str]] | None:
+        """Accounts a number query names, or None when it isn't one.
+
+        A complete number matches exactly, ignoring punctuation and leading
+        zeros. Failing that, accounts whose last four agree are possible
+        matches, but only those with no complete number on file: one that has
+        a different number is not the account.
+        """
+        wanted = normalize_account_identifier(query)
+        if sum(character.isdigit() for character in wanted) < 4:
+            return None
+        last_four = _LAST_FOUR_QUERY.fullmatch(query)
+
+        numbers: dict[str, set[str]] = {}
+        if last_four is None:
+            wanted = wanted.lstrip("0")
+            for account_id, value in self._db.execute(
+                f"""
+                SELECT account_id, ref_value
+                FROM {ACCOUNT_LINKS.full_name}
+                WHERE status = 'accepted'
+                  AND ref_kind IN ('source_native', 'full_number')
+                UNION
+                SELECT links.account_id, a.account_number
+                FROM {TABULAR_ACCOUNTS.full_name} AS a
+                JOIN {ACCOUNT_LINKS.full_name} AS links
+                  ON links.status = 'accepted'
+                  AND links.ref_kind = 'source_native'
+                  AND links.source_type = a.source_type
+                  AND links.source_origin = a.source_origin
+                  AND links.ref_value = a.account_id
+                WHERE a.account_number IS NOT NULL
+                """  # TableRef constants only
+            ).fetchall():
+                # A scoped reference is "<routing or institution>:<number>".
+                number = normalize_account_identifier(value.rpartition(":")[2])
+                numbers.setdefault(account_id, set()).add(number.lstrip("0"))
+            exact = {
+                account_id for account_id, held in numbers.items() if wanted in held
+            }
+            if exact:
+                return "account_number", exact
+            if not wanted.isdigit():
+                return None
+
+        tail = last_four.group(1) if last_four else wanted[-4:]
+        complete = {
+            account_id
+            for account_id, held in numbers.items()
+            if any(number.isdigit() and len(number) > 4 for number in held)
+        }
+        rows = self._db.execute(
+            f"SELECT account_id FROM {DIM_ACCOUNTS.full_name} WHERE last_four = ?",  # TableRef constant
+            [tail],
+        ).fetchall()
+        return "last_four", {row[0] for row in rows} - complete
 
     def resolve_account(self, reference: str, *, allow_archived: bool = True) -> str:
         """The ``account_id`` a person or an agent means by ``reference``.

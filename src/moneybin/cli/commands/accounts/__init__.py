@@ -525,6 +525,7 @@ _RESOLVE_COLUMNS: list[tuple[str, Callable[[AccountResolutionItem], object]]] = 
     ("handle", lambda m: m.handle),
     ("subtype", lambda m: m.account_subtype),
     ("institution", lambda m: m.institution_name),
+    ("matched_on", lambda m: m.matched_on.replace("_", " ")),
     ("confidence", lambda m: Decimal(str(m.confidence)).quantize(Decimal("0.001"))),
     ("account_id", lambda m: m.account_id),
 ]
@@ -534,7 +535,7 @@ _RESOLVE_DEFAULT = ("account", "handle", "subtype", "institution", "confidence")
 @app.command("resolve")
 def accounts_resolve(
     query: str = typer.Argument(
-        ..., help="Free-text account reference (e.g., 'my Chase account')"
+        ..., help="Part of an account's name, or its account number"
     ),
     limit: int = typer.Option(
         5,
@@ -548,9 +549,11 @@ def accounts_resolve(
     wide: bool = wide_option,
     no_pager: bool = no_pager_option,
 ) -> None:
-    """Search accounts by free text and rank the candidates.
+    """Search accounts by free text or account number and rank the candidates.
 
     Fuzzy-matches against account_name, account_subtype, and institution_name.
+    An account number matches exactly; when MoneyBin holds only an account's
+    last four digits, it is listed as a possible match on those.
     Commands that take an account need its exact name, handle or id; use this
     when you only remember roughly what it is called. ``--wide`` adds the
     account_id.
@@ -589,6 +592,11 @@ def accounts_resolve(
             no_pager=no_pager,
         )
         return
+    if not quiet and payload.matches[0].matched_on == "last_four":
+        typer.echo(
+            "💡 Matched on the last four digits only, which several accounts can share.",
+            err=True,
+        )
     policy = get_terminal_policy(no_pager=no_pager)
     view = column_view(
         _RESOLVE_COLUMNS, payload.matches, default=_RESOLVE_DEFAULT, wide=wide

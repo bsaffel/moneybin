@@ -119,6 +119,10 @@ class AccountResolutionItem:
     confidence: Annotated[float, DataClass.AGGREGATE]
     handle: Annotated[str | None, DataClass.USER_NOTE] = None
     """The name as typed on a command line, such as ``joint-checking``."""
+    matched_on: Annotated[
+        Literal["name", "account_number", "last_four"], DataClass.AGGREGATE
+    ] = "name"
+    """What the query matched. ``last_four`` alone can fit several accounts."""
 
 
 @row_set("matches")

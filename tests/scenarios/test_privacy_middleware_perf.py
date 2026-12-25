@@ -62,13 +62,8 @@ from moneybin.privacy import classified_envelope
 from moneybin.privacy.payloads.accounts import AccountsCoarsePayload
 from moneybin.privacy.payloads.budget import BudgetStatusPayload
 from moneybin.privacy.payloads.transactions import TransactionGetPayload
-from moneybin.privacy.redaction import redact_records, redact_typed
-from moneybin.privacy.sql_lineage import (
-    expand_star,
-    get_current_schema_snapshot,
-    parse_cached,
-    resolve_output_classes,
-)
+from moneybin.privacy.redaction import redact_typed
+from moneybin.privacy.sql_query import execute_sql_query
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.reports._framework import execute as report_execute
 from moneybin.services.budget_service import BudgetService
@@ -497,57 +492,33 @@ def _audit_event_count() -> int:
     return sum(1 for _ in path.open())
 
 
-# Representative agent query: mixes a CRITICAL column (masked) with HIGH/LOW/
-# MEDIUM columns (passthrough), so the lineage flow exercises resolution +
-# redaction, not just parsing.
-_LINEAGE_PERF_SQL = (
-    "SELECT account_id, amount, category, transaction_date "
-    "FROM core.fct_transactions LIMIT 100"
-)
+# A CRITICAL column (last_four) beside others that show as stored, so the flow
+# builds a masking view and not just a pass-through one.
+_SQL_PERF_QUERY = "SELECT account_id, last_four, currency_code FROM core.dim_accounts"
 
 
 @pytest.mark.perf
-def test_sql_query_lineage_overhead_within_budget() -> None:
-    """The sqlglot lineage + redaction PR 4 adds to sql_query stays under budget.
-
-    sql_query has no pre-privacy baseline entry — before PR 4 it did no
-    classification at all. So instead of a delta-vs-baseline, this measures the
-    overhead PR 4 introduced *directly*: the same query run two ways — raw fetch
-    (what sql_query did before) vs. the full lineage path (snapshot + parse +
-    expand + resolve + redact_records, what it does now). The overhead is the
-    difference, judged against the project's standard per-flow caps. The budget
-    is independently derived (the PR's own contract: lineage adds ≤ P50_BUDGET_MS
-    p50), not a paste of observed numbers.
-    """
+def test_sql_query_masking_overhead_within_budget() -> None:
+    """What ``sql_query`` adds to running the same SQL directly stays under budget."""
 
     def _raw() -> object:
         with get_database(read_only=True) as db:
-            result = db.execute(_LINEAGE_PERF_SQL)
-            columns = [d[0] for d in result.description]
-            rows = result.fetchall()
-        return [dict(zip(columns, r, strict=False)) for r in rows]
+            return db.execute(_SQL_PERF_QUERY).fetchall()
 
-    def _with_lineage() -> object:
+    def _masked() -> object:
         with get_database(read_only=True) as db:
-            snapshot = get_current_schema_snapshot(db)
-            tree = expand_star(parse_cached(_LINEAGE_PERF_SQL), snapshot)
-            output_classes = resolve_output_classes(tree, snapshot, _LINEAGE_PERF_SQL)
-            result = db.execute(_LINEAGE_PERF_SQL)
-            columns = [d[0] for d in result.description]
-            rows = result.fetchall()
-        records = [dict(zip(columns, r, strict=False)) for r in rows]
-        return redact_records(records, output_classes)
+            return execute_sql_query(db, _SQL_PERF_QUERY, max_rows=100)
 
     raw = measure_flow("sql_query_raw", _raw, iterations=ITERATIONS)
-    lineage = measure_flow("sql_query_lineage", _with_lineage, iterations=ITERATIONS)
-    overhead_p50 = lineage.p50_ms - raw.p50_ms
-    overhead_p95 = lineage.p95_ms - raw.p95_ms
+    masked = measure_flow("sql_query_masked", _masked, iterations=ITERATIONS)
+    overhead_p50 = masked.p50_ms - raw.p50_ms
+    overhead_p95 = masked.p95_ms - raw.p95_ms
 
     assert overhead_p50 <= P50_BUDGET_MS, (
-        f"sql_query lineage overhead p50 {overhead_p50:+.2f}ms exceeds cap "
-        f"{P50_BUDGET_MS}ms (raw {raw.p50_ms:.2f}ms, lineage {lineage.p50_ms:.2f}ms)"
+        f"sql_query overhead p50 {overhead_p50:+.2f}ms exceeds cap "
+        f"{P50_BUDGET_MS}ms (raw {raw.p50_ms:.2f}ms, masked {masked.p50_ms:.2f}ms)"
     )
     assert overhead_p95 <= P95_BUDGET_MS, (
-        f"sql_query lineage overhead p95 {overhead_p95:+.2f}ms exceeds cap "
-        f"{P95_BUDGET_MS}ms (raw {raw.p95_ms:.2f}ms, lineage {lineage.p95_ms:.2f}ms)"
+        f"sql_query overhead p95 {overhead_p95:+.2f}ms exceeds cap "
+        f"{P95_BUDGET_MS}ms (raw {raw.p95_ms:.2f}ms, masked {masked.p95_ms:.2f}ms)"
     )

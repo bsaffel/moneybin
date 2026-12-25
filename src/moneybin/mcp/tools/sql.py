@@ -21,7 +21,7 @@ from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.pdf_disclosure import has_pdf_row_consent, require_pdf_row_consent
 from moneybin.mcp.sharing_consent import require_consent_for_query
 from moneybin.privacy.sensitivity import Sensitivity, get_max_rows, tier_to_sensitivity
-from moneybin.privacy.sql_query import execute_sql_query
+from moneybin.privacy.sql_query import STAND_IN_NOTE, execute_sql_query
 from moneybin.protocol.envelope import (
     ResponseEnvelope,
     build_envelope,
@@ -43,9 +43,12 @@ def sql_query(query: str) -> ResponseEnvelope[Any]:
     Amounts use the accounting convention: negative = expense, positive = income.
     Currency is named in summary.display_currency.
 
-    Privacy: each output column is resolved to its data class via SQL lineage
-    (sqlglot). CRITICAL columns (account/routing numbers) are ALWAYS masked
-    (****<last4>). ``core``/``app``/``reports`` declare a class for every
+    Privacy: account and routing numbers are hidden before the query runs, so
+    no query returns one and a filter on a full number matches nothing. An
+    account number reads as a stand-in (``****5678~a3b54a21``) that stays the
+    same while the server runs and matches the same number in other hidden
+    columns; routing numbers and stored JSON show no digits (``*****~a3b54a21``); ``last_four``
+    reads as its digits. ``core``/``app``/``reports`` declare a class for every
     deployed column; ``raw``/``prep`` declare the columns built to hold an
     account identifier. Everything else is returned as stored. ``raw.pdf_*``
     tables hold rows stored from a PDF and are refused until this AI app has a
@@ -77,6 +80,12 @@ def sql_query(query: str) -> ResponseEnvelope[Any]:
         total_count=result.total_count,
         returned_count=len(result.records),
         classes_returned=result.classes_returned,
+        actions=[
+            f"{STAND_IN_NOTE} To find an account by its number, call "
+            "accounts(view='resolve', query='<number>')."
+        ]
+        if result.reads_stand_ins
+        else None,
     )
 
 
@@ -309,13 +318,12 @@ def register_sql_tools(mcp: FastMCP) -> None:
         "Execute a read-only SQL query against the database. "
         "Supports SELECT, WITH, DESCRIBE, SHOW (not PRAGMA or EXPLAIN). "
         "Reaches core, app, reports, raw, and prep; meta and seeds are refused. "
-        "Each output column is classified via SQL lineage; CRITICAL columns "
-        "(account/routing numbers) are ALWAYS masked (****<last4>). "
-        "core/app/reports declare a class for every column; raw and prep declare the "
-        "account-identifier columns. Every other column is returned as stored, "
+        "Account and routing numbers read as stand-ins (****5678~a3b54a21) that "
+        "join only to other hidden columns; to find an account by number, use "
+        "accounts(view='resolve'), not a filter. Other columns read as stored, "
         "including raw.gsheet_* rows from a connected sheet. raw.pdf_* rows are "
         "refused until the person consents to share PDF content with this AI app; "
-        "app.pdf_formats layout text reads ***** until then. "
+        "app.pdf_formats layout text is hidden until then. "
         "Amounts use the accounting convention (negative=expense, positive=income); "
         "currency is in summary.display_currency. "
         "Call sql_schema (or read resource moneybin://schema) for tables, "
