@@ -538,9 +538,13 @@ def display_classes(
     if result.is_metadata:
         return {}
     snapshot = get_current_schema_snapshot(db)
-    classes = resolve_output_classes(
-        expand_star(parse_cached(query), snapshot), snapshot, query
-    )
+    try:
+        classes = resolve_output_classes(
+            expand_star(parse_cached(query), snapshot), snapshot, query
+        )
+    # The query already ran, so tracing it can only cost the formatting.
+    except (SqlParseError, SqlSchemaError, AssertionError):
+        return {}
     if len(classes) == len(result.columns):
         # DuckDB and sqlglot name an unaliased expression differently.
         return dict(zip(result.columns, classes.values(), strict=True))

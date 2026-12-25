@@ -10,8 +10,13 @@ import pytest
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.privacy import masked_views
-from moneybin.privacy.sql_query import SqlQueryResult, execute_sql_query
+from moneybin.privacy import masked_views, sql_query
+from moneybin.privacy.sql_lineage import SqlSchemaError
+from moneybin.privacy.sql_query import (
+    SqlQueryResult,
+    display_classes,
+    execute_sql_query,
+)
 
 _ONE = "111122225678"
 _TWO = "999988885678"
@@ -131,6 +136,20 @@ def test_naming_the_database_inside_a_string_is_refused(
     with pytest.raises(UserError) as refused:
         _run(links_db, sql.format(catalog=row[0]))
     assert refused.value.code == error_codes.SQL_SCHEMA_NOT_ALLOWED
+
+
+@pytest.mark.parametrize("error", [AssertionError, SqlSchemaError])
+def test_a_query_that_cannot_be_traced_still_prints(
+    links_db: Database, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    sql = "SELECT account_id FROM app.account_links"
+    result = _run(links_db, sql)
+
+    def untraceable(*_: object) -> None:
+        raise error("shape")
+
+    monkeypatch.setattr(sql_query, "resolve_output_classes", untraceable)
+    assert display_classes(links_db, sql, result) == {}
 
 
 def test_the_salt_cannot_be_read(

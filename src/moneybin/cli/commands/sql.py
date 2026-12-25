@@ -64,8 +64,8 @@ def sql_query_command(
     the data path won't read. Account and routing numbers are hidden before the
     query runs, as in the ``sql_query`` MCP tool: an account number reads as a
     stand-in (****5678~a3b54a21) that changes on every run, a routing number the
-    same way without its digits, and ``last_four`` as its digits. A filter on a full number matches
-    nothing; use ``moneybin accounts resolve <number>``. Every other column, in
+    same way without its digits, and ``last_four`` as its digits. A filter on a
+    full number matches nothing; use ``moneybin accounts resolve <number>``. Every other column, in
     every schema, is shown as stored.
 
     Amounts use the accounting convention: negative = expense, positive = income.

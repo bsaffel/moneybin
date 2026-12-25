@@ -47,8 +47,8 @@ def sql_query(query: str) -> ResponseEnvelope[Any]:
     no query returns one and a filter on a full number matches nothing. An
     account number reads as a stand-in (``****5678~a3b54a21``) that stays the
     same while the server runs and matches the same number in other hidden
-    columns; routing numbers and stored JSON show no digits (``*****~a3b54a21``); ``last_four``
-    reads as its digits. ``core``/``app``/``reports`` declare a class for every
+    columns; routing numbers and stored JSON show no digits
+    (``*****~a3b54a21``); ``last_four`` reads as its digits. ``core``/``app``/``reports`` declare a class for every
     deployed column; ``raw``/``prep`` declare the columns built to hold an
     account identifier. Everything else is returned as stored. ``raw.pdf_*``
     tables hold rows stored from a PDF and are refused until this AI app has a
