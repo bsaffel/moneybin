@@ -19,6 +19,7 @@ rather than per-method discipline:
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import date, datetime
@@ -26,6 +27,7 @@ from decimal import Decimal
 from typing import Any, ClassVar, cast
 
 import duckdb
+from prometheus_client import Gauge
 from sqlglot import exp
 
 from moneybin import error_codes
@@ -37,6 +39,8 @@ from moneybin.services.audit_service import AuditEvent, AuditService
 from moneybin.tables import TableRef
 from moneybin.temporal import format_utc
 from moneybin.temporal_contract import decode_audit_row, read_audit_temporal_policy
+
+logger = logging.getLogger(__name__)
 
 
 def quote_ident(name: str) -> str:
@@ -605,7 +609,7 @@ class LinkDecisionsRepoBase(BaseRepo):
     """Shared audited mechanics for link-decision review queues.
 
     Concrete queues provide their table shape, action prefix, review ordering,
-    and optional pending-gauge refresher. Domain-specific decision input and
+    review unit, and pending gauge. Domain-specific decision input and
     transition validation remain on the concrete repositories.
     """
 
@@ -614,7 +618,9 @@ class LinkDecisionsRepoBase(BaseRepo):
     json_columns: ClassVar[frozenset[str]]
     action_prefix: ClassVar[str]
     pending_order_by: ClassVar[tuple[str, ...]]
-    pending_gauge_hook: ClassVar[Callable[[Database], None] | None] = None
+    #: Columns naming what one review item is about; its candidates may be tied.
+    review_unit: ClassVar[tuple[str, ...]]
+    pending_gauge: ClassVar[Gauge]
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         """Treat concrete decision queues as concrete while keeping this base abstract."""
@@ -622,10 +628,19 @@ class LinkDecisionsRepoBase(BaseRepo):
         super().__init_subclass__(**kwargs)
 
     def refresh_pending_gauge(self) -> None:
-        """Refresh this queue's metric after an undo restores decision rows."""
-        hook = type(self).pending_gauge_hook
-        if hook is not None:
-            hook(self._db)
+        """Set this queue's gauge to :meth:`count_pending`; log a failure, never raise.
+
+        Callers refresh after their decision commits, so raising would report a
+        saved decision as an error, and skip any work the caller still has to do.
+        """
+        try:
+            self.pending_gauge.set(self.count_pending())
+        except Exception as exc:  # telemetry must not fail a committed decision
+            # Type, not message: a DuckDB error can carry the database path.
+            logger.warning(
+                f"Could not refresh the {self.table_ref.name} pending gauge: "
+                f"{type(exc).__name__}"
+            )
 
     def _decode_row(self, row: tuple[Any, ...]) -> dict[str, Any]:
         """Map a fetched decision row to values, decoding declared JSON columns."""
@@ -796,7 +811,6 @@ class LinkDecisionsRepoBase(BaseRepo):
     def list_pending_groups(
         self,
         *,
-        group_columns: tuple[str, ...],
         item_id_columns: tuple[str, ...],
         limit: int | None = None,
         decision_id: str | None = None,
@@ -804,10 +818,9 @@ class LinkDecisionsRepoBase(BaseRepo):
         """Read complete selected groups before decoding or display enrichment."""
         if limit is not None and limit <= 0:
             return []
-        if not group_columns or not set(group_columns + item_id_columns) <= set(
-            self.columns
-        ):
+        if not set(item_id_columns) <= set(self.columns):
             raise ValueError("Review grouping must use declared repository columns")
+        group_columns = self.review_unit
         group_sql = ", ".join(quote_ident(column) for column in group_columns)
         order_sql = ", ".join(quote_ident(column) for column in self.pending_order_by)
         # A legacy group's displayed source is its first decision's source.
@@ -852,12 +865,18 @@ class LinkDecisionsRepoBase(BaseRepo):
             return []
         return [self._decode_row(row) for row in rows]
 
-    def _count_pending(self) -> int:
-        """Return pending queue depth, treating an uninitialized queue as empty."""
+    def count_pending(self) -> int:
+        """Return how many items await review, treating a missing table as empty.
+
+        Tied candidates for one ``review_unit`` are one item, as in
+        :meth:`list_pending_groups`.
+        """
+        unit_sql = ", ".join(quote_ident(column) for column in self.review_unit)
         try:
             row = self._db.execute(
-                f"SELECT COUNT(*) FROM {self.table_ref.full_name} "  # noqa: S608  # TableRef constant
-                "WHERE status = 'pending'"
+                f"SELECT COUNT(*) FROM (SELECT DISTINCT {unit_sql} "  # noqa: S608  # TableRef + code-supplied quoted columns
+                f"FROM {self.table_ref.full_name} "
+                "WHERE status = 'pending' AND reversed_at IS NULL)"
             ).fetchone()
         except duckdb.CatalogException:
             return 0

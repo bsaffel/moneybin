@@ -29,7 +29,6 @@ from moneybin.extractors.tabular.account_matching import AccountMatch, match_acc
 from moneybin.metrics.observations import MetricObservations, record_observation
 from moneybin.metrics.registry import (
     ACCOUNT_LINK_CONFIDENCE,
-    ACCOUNT_LINK_REVIEW_PENDING,
 )
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
@@ -42,7 +41,6 @@ from moneybin.services.account_resolution_types import (
 )
 from moneybin.services.ledger_overlap import fetch_ledger_spans, probe_ledger_overlap
 from moneybin.tables import (
-    ACCOUNT_LINK_DECISIONS,
     ACCOUNT_LINKS,
     ACCOUNT_NAMES,
     DIM_ACCOUNTS,
@@ -61,42 +59,6 @@ def new_account_id() -> str:
     while (account_id := uuid.uuid4().hex[:12]).isdigit():
         pass
     return account_id
-
-
-def refresh_account_link_pending_gauge(db: Database) -> None:
-    """Set ACCOUNT_LINK_REVIEW_PENDING from the live review-queue depth.
-
-    Called at the two sites that change the count: the resolver's candidate
-    pass (adds proposals) and ``AccountLinksService.set`` (accept/reject clears
-    them). Keeps the gauge honest in both directions rather than only counting
-    up. Counts DISTINCT provisional accounts — the review *unit* is the
-    provisional, not the raw decision row — so the gauge matches
-    ``AccountLinksService.count_pending`` and the queue users actually see.
-
-    Best-effort by construction. Two of its callers refresh this gauge in the
-    post-commit tail of an accepted merge, immediately before the rematch that
-    keeps that merge's newly co-resident duplicates from going unproposed
-    (``AccountLinksService.set`` and, on the batched path,
-    ``record_committed_outer_decisions``). Propagating a metrics failure there
-    would skip the rematch while the accept stayed committed — and an accepted
-    decision is refused on a retry, so the duplicates would wait for an
-    unrelated refresh with nothing reporting it. A stale gauge is the far
-    cheaper loss, so the gauge is what gives way.
-    """
-    try:
-        row = db.execute(
-            f"SELECT COUNT(DISTINCT provisional_account_id) "  # TableRef constant, no user input
-            f"FROM {ACCOUNT_LINK_DECISIONS.full_name} "
-            "WHERE status = 'pending' AND reversed_at IS NULL"
-        ).fetchone()
-        ACCOUNT_LINK_REVIEW_PENDING.set(int(row[0]) if row else 0)
-    except Exception as exc:  # telemetry must not abort its caller's tail
-        # Type, not message: this query names the profile database, so a DuckDB
-        # connection or encryption error can carry that path into the durable
-        # log.
-        logger.warning(
-            f"Could not refresh the account-link pending gauge: {type(exc).__name__}"
-        )
 
 
 def fetch_account_name(db: Database, account_id: str) -> str:
@@ -424,11 +386,9 @@ class AccountResolver:
             )
             pending_ids.append(decision_id)
         if self._observations is not None:
-            self._observations.callback(
-                lambda: refresh_account_link_pending_gauge(self._db)
-            )
+            self._observations.callback(self._decisions.refresh_pending_gauge)
         elif self._emit_metrics:
-            refresh_account_link_pending_gauge(self._db)
+            self._decisions.refresh_pending_gauge()
         return ResolvedAccount(
             account_id=account_id,
             is_new=True,

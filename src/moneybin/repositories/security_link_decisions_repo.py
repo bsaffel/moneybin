@@ -13,12 +13,11 @@ this table flows through this repo, which pairs the write with an
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
 from typing import Any, ClassVar
 
-import duckdb
+from prometheus_client import Gauge
 
-from moneybin.database import Database
+from moneybin.metrics.registry import SECURITY_LINK_REVIEW_PENDING
 from moneybin.repositories.base import LinkDecisionsRepoBase
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import SECURITY_LINK_DECISIONS, TableRef
@@ -42,15 +41,6 @@ _SECURITY_LINK_DECISIONS_COLUMNS = (
 )
 
 
-def _refresh_security_link_pending_gauge(db: Database) -> None:
-    """Avoid a repository-to-service import cycle until the gauge is needed."""
-    from moneybin.services.security_resolver import (
-        refresh_security_link_pending_gauge,
-    )
-
-    refresh_security_link_pending_gauge(db)
-
-
 class SecurityLinkDecisionsRepo(LinkDecisionsRepoBase):
     """Audited CRUD over ``app.security_link_decisions``."""
 
@@ -61,9 +51,8 @@ class SecurityLinkDecisionsRepo(LinkDecisionsRepoBase):
     json_columns: ClassVar[frozenset[str]] = frozenset({"match_signals"})
     action_prefix: ClassVar[str] = "security_link_decision"
     pending_order_by: ClassVar[tuple[str, ...]] = ("ref_value", "decision_id")
-    pending_gauge_hook: ClassVar[Callable[[Database], None] | None] = (
-        _refresh_security_link_pending_gauge
-    )
+    review_unit: ClassVar[tuple[str, ...]] = ("ref_kind", "ref_value")
+    pending_gauge: ClassVar[Gauge] = SECURITY_LINK_REVIEW_PENDING
 
     def insert(
         self,
@@ -165,41 +154,3 @@ class SecurityLinkDecisionsRepo(LinkDecisionsRepoBase):
         return self._list_with_status(
             status="rejected", order_by=("ref_value", "decision_id")
         )
-
-    def count_pending_provider_refs(self) -> int:
-        """Distinct (ref_kind, ref_value) pairs with pending decisions (fresh DB -> 0).
-
-        The review unit is the provider ref, not the raw decision row —
-        ``pending()`` groups tied candidates for the same ref into one group
-        (``security_links_service.py::pending`` docstring), so this must count
-        the same unit or ``total_count``/``returned_count`` disagree
-        (MB-175 review). Mirrors ``count_pending_merchant_link_decisions``'s
-        distinct-pair count. Used by ``SecurityLinksService.count_pending``
-        (the envelope). For the raw decision-row count the
-        ``SECURITY_LINK_REVIEW_PENDING`` gauge needs, see
-        :meth:`count_pending_decisions`.
-        """
-        try:
-            row = self._db.execute(
-                f"""
-                SELECT COUNT(*) FROM (
-                    SELECT DISTINCT ref_kind, ref_value
-                    FROM {self.table_ref.full_name}
-                    WHERE status = 'pending'
-                )
-                """,  # noqa: S608  # TableRef constant, no user values
-            ).fetchone()
-        except duckdb.CatalogException:
-            return 0
-        return int(row[0]) if row else 0
-
-    def count_pending_decisions(self) -> int:
-        """Raw pending decision-row count, ties counted individually (fresh DB -> 0).
-
-        Distinct from :meth:`count_pending_provider_refs`: one provider ref
-        with two tied candidates counts as 2 here and 1 there. This is the
-        unit ``refresh_security_link_pending_gauge`` needs for
-        ``SECURITY_LINK_REVIEW_PENDING`` — a Prometheus counter over rows, not
-        review groups.
-        """
-        return self._count_pending()

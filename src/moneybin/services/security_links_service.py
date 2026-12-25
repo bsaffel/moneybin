@@ -149,14 +149,8 @@ class SecurityLinksService:
     # ------------------------------------------------------------------
 
     def count_pending(self) -> int:
-        """Distinct provider refs awaiting review (fresh DB -> 0).
-
-        Grouped unit, matching :meth:`pending`'s grouping — see
-        ``SecurityLinkDecisionsRepo.count_pending_provider_refs``. The
-        ``SECURITY_LINK_REVIEW_PENDING`` gauge counts a different unit (raw
-        decision rows); it does not go through this service.
-        """
-        return self._decisions.count_pending_provider_refs()
+        """Distinct provider refs awaiting review (fresh DB -> 0)."""
+        return self._decisions.count_pending()
 
     def list_pending(self) -> list[dict[str, Any]]:
         """Pending, non-reversed decisions ordered ``ref_value, decision_id``."""
@@ -182,7 +176,6 @@ class SecurityLinksService:
             self._decisions.list_pending()
             if limit is None and decision_id is None
             else self._decisions.list_pending_groups(
-                group_columns=("ref_kind", "ref_value"),
                 item_id_columns=("source_type", "ref_kind", "ref_value"),
                 limit=limit,
                 decision_id=decision_id,
@@ -544,11 +537,7 @@ class SecurityLinksService:
         )
         restate_after_accept(self._db)
 
-        from moneybin.services.security_resolver import (
-            refresh_security_link_pending_gauge,
-        )
-
-        refresh_security_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
 
     def reject_merge(
         self,
@@ -595,21 +584,13 @@ class SecurityLinksService:
         logger.info(f"security merge rejected: decision={decision_id}")
 
         # Rejecting changed the pending count — refresh the gauge.
-        from moneybin.services.security_resolver import (
-            refresh_security_link_pending_gauge,
-        )
-
-        refresh_security_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
 
     def record_committed_outer_outcomes(self, outcomes: tuple[str, ...]) -> None:
         """Record metrics after an enclosing transaction commits."""
         for outcome in outcomes:
             SECURITY_LINK_DECISION_OUTCOMES_TOTAL.labels(outcome=outcome).inc()
-        from moneybin.services.security_resolver import (
-            refresh_security_link_pending_gauge,
-        )
-
-        refresh_security_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
 
     def accept_merge(
         self,
@@ -813,11 +794,7 @@ class SecurityLinksService:
 
         # Accepting changed the pending count (the named decision plus its
         # auto-rejected siblings) — refresh the gauge.
-        from moneybin.services.security_resolver import (
-            refresh_security_link_pending_gauge,
-        )
-
-        refresh_security_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
 
     # ------------------------------------------------------------------
     # Internal helpers
