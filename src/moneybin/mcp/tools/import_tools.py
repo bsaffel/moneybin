@@ -959,10 +959,11 @@ def _import_preview_tabular(
         )
     )
     outcome: ImportOutcome = "needs_help"
+    importable = 0
     if rows_read:
         try:
             with get_database(read_only=True) as db:
-                outcome = ImportService(db).predict_tabular_outcome(
+                outcome, importable = ImportService(db).predict_tabular_outcome(
                     path,
                     source_bytes=source_bytes,
                     overrides=mapping,
@@ -996,7 +997,7 @@ def _import_preview_tabular(
             has_header=plan.has_header,
             rows_in_file=plan.rows_in_file,
             header_row_looks_like_data=plan.header_row_looks_like_data,
-            **outcome_fields(outcome, rows_read),
+            **outcome_fields(outcome, importable),
             header_position_ambiguous=plan.header_position_ambiguous,
             # DataClass.DESCRIPTION drives sensitivity-tier classification only
             # (privacy/redaction.py's _TRANSFORMS maps it to _passthrough), not

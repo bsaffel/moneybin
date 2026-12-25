@@ -920,10 +920,14 @@ class PdfPreviewResult:
     row_count: int
     """Transactions, or table rows when the document is not a statement."""
     fingerprint: dict[str, Any] | None = None
+    account_unconfirmed: bool = False
+    """True when an import would stop to ask which account this is."""
 
     @property
     def outcome(self) -> ImportOutcome:
         """What an import of this document would report."""
+        if self.account_unconfirmed:
+            return "needs_decision"
         return "imported" if self.deterministic else "kept_as_tables"
 
 
@@ -1074,6 +1078,7 @@ class PreparedTabularImport:
 
     plan: ReviewedTabularPlan
     confirmation: ConfirmationRequired | None = None
+    importable_rows: int = 0  # rows the transform accepts
 
 
 def declared_date_format_reads_column(
@@ -3363,22 +3368,23 @@ class ImportService:
 
     def predict_tabular_outcome(
         self, file_path: Path, *, source_bytes: bytes, **options: Any
-    ) -> ImportOutcome:
-        """The outcome importing this tabular file would report; writes nothing."""
+    ) -> tuple[ImportOutcome, int]:
+        """The outcome and row count an import would report; writes nothing."""
         try:
             prepared = self.prepare_tabular_import(
                 file_path, source_bytes=source_bytes, **options
             )
         except ImportConfirmationRequiredError as exc:  # raised before the plan
-            return stop_outcome(exc.outcome)
+            return stop_outcome(exc.outcome), 0
         except Exception as exc:
             code = failure_code(exc)
             if code is None:
                 raise
-            return failed_outcome(code)
+            return failed_outcome(code), 0
         if prepared.confirmation is not None:
-            return stop_outcome(prepared.confirmation)
-        return "imported"
+            return stop_outcome(prepared.confirmation), 0
+        rows = prepared.importable_rows
+        return ("imported" if rows else "needs_help"), rows
 
     def _import_tabular(
         self,
@@ -4824,7 +4830,22 @@ class ImportService:
             raise
 
         if _prepare_only:
-            return PreparedTabularImport(prepared_plan)
+            # Count what the load would accept; rejection ignores the account.
+            accepted = transform_dataframe(
+                df=df,
+                field_mapping=resolved.field_mapping,
+                date_format=resolved.date_format,
+                sign_convention=resolved.sign_convention,
+                number_format=resolved.number_format,
+                account_id="preview",
+                source_file=str(file_path),
+                source_type=source_type,
+                source_origin=source_origin,
+                import_id="preview",
+            )
+            return PreparedTabularImport(
+                prepared_plan, importable_rows=len(accepted.transactions)
+            )
 
         # Phase 3 — resolve (writes native->canonical mapping + pending decisions),
         # then capture any caller-supplied metadata for accounts minted this import.
@@ -5368,6 +5389,9 @@ class ImportService:
                 confidence=decision.confidence,
                 row_count=len(decision.rows),
                 fingerprint=_redacted_fingerprint(doc, decision, file_sha256),
+                account_unconfirmed=self._pdf_account_unconfirmed(
+                    canonical, decision, file_sha256
+                ),
             )
 
         if decision.reason in _BRIDGE_ELIGIBLE_REASONS:
@@ -5394,6 +5418,37 @@ class ImportService:
             row_count=sum(1 for _ in doc.iter_rows()),
             fingerprint=_redacted_fingerprint(doc, decision, file_sha256),
         )
+
+    def _pdf_account_unconfirmed(
+        self, canonical: Path, decision: "RouteDecision", file_sha256: str
+    ) -> bool:
+        """Whether the import's account gate would stop; writes nothing."""
+        resolver = AccountResolver(self._db, actor="system")
+        identity = _pdf_source_account(
+            decision,
+            resolver=resolver,
+            resolved_alias=file_alias(canonical),
+            account_id_override=None,
+            document_sha256=file_sha256,
+            source_file=str(canonical),
+        )
+        try:
+            self._gate_account_proposals(
+                resolver,
+                [identity.source],
+                None,
+                channel="pdf",
+                fallback_keys=identity.fallback_keys,
+                incoming_transactions={
+                    identity.source.source_account_key: incoming_pdf_transactions(
+                        decision
+                    )
+                },
+                emit_metrics=False,
+            )
+        except ImportConfirmationRequiredError:
+            return True
+        return False
 
     def apply_pdf_bridge_response(
         self,

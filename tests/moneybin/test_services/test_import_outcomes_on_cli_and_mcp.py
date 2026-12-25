@@ -719,3 +719,21 @@ def test_cli_json_preview_flags_a_disputed_header(files: Path) -> None:
 
     assert body["data"]["header_position_ambiguous"] is True
     assert body["data"]["header_position_ambiguous_rows"]
+
+
+@pytest.mark.parametrize(("bad_rows", "outcome"), [(1, "imported"), (2, "needs_help")])
+async def test_preview_does_not_count_rows_the_import_rejects(
+    files: Path, preview_path: Preview, bad_rows: int, outcome: str
+) -> None:
+    source = files / "known.csv"
+    text = source.read_text()
+    for good in ["01/05/2026", "01/06/2026"][:bad_rows]:
+        text = text.replace(good, "13/45/2026")
+    source.write_text(text)
+
+    predicted = _result_fields(await preview_path(source))
+
+    imported = await import_files_coarse(paths=[str(source)], refresh=False)
+    [row] = json.loads(imported.to_json())["data"]["files"]
+    assert (row["outcome"], row["row_count"]) == (outcome, 2 - bad_rows)
+    assert _outcome(predicted) == _outcome(row)

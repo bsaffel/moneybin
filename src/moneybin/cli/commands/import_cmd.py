@@ -4319,7 +4319,7 @@ def import_preview(
 
         if len(df) == 0:
             logger.warning(format_cli_attention(f"No data rows found in {source.name}"))
-            _emit_tabular_preview(source, df, {}, "needs_help", output=output)
+            _emit_tabular_preview(source, df, {}, "needs_help", 0, output=output)
             if output != OutputFormat.JSON:
                 typer.echo(would_import("needs_help"))
             raise typer.Exit(1)
@@ -4646,7 +4646,9 @@ def import_preview(
         # The import's own gates, run read-only, decide what it would report.
         try:
             with get_database(read_only=True) as preview_db:
-                predicted = ImportService(preview_db).predict_tabular_outcome(
+                predicted, importable = ImportService(
+                    preview_db
+                ).predict_tabular_outcome(
                     source,
                     source_bytes=source.read_bytes(),
                     omitted_fields=omissions,
@@ -4662,6 +4664,7 @@ def import_preview(
                 )
         except (DatabaseNotInitializedError, DatabaseKeyError):
             predicted = "needs_decision"  # accounts cannot be checked without one
+            importable = 0
         failed = predicted in ("needs_help", "unsupported")
 
         _emit_tabular_preview(
@@ -4669,6 +4672,7 @@ def import_preview(
             df,
             final_field_mapping,
             predicted,
+            importable,
             output=output,
             ambiguous_header=read_result.header_position_ambiguous,
             disputed_rows=disputed_row_fields(
@@ -4691,7 +4695,7 @@ def import_preview(
 
         preview_metadata.append((
             "Would import",
-            outcome_phrase(**outcome_fields(predicted, len(df))),
+            outcome_phrase(**outcome_fields(predicted, importable)),
         ))
         if predicted in SUCCESS_OUTCOMES:
             preview_metadata.append(("Repeat check", REPEAT_NOT_CHECKED))
@@ -4732,6 +4736,7 @@ def _emit_tabular_preview(
     df: Any,
     mapping: Mapping[str, str],
     outcome: ImportOutcome,
+    row_count: int,
     *,
     output: OutputFormat,
     ambiguous_header: bool = False,
@@ -4753,7 +4758,7 @@ def _emit_tabular_preview(
                 mapping=dict(mapping),
                 header_position_ambiguous=ambiguous_header,
                 header_position_ambiguous_rows=list(disputed_rows),
-                **outcome_fields(outcome, len(df)),
+                **outcome_fields(outcome, row_count),
             )
         ),
         output,
