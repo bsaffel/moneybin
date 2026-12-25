@@ -14,19 +14,9 @@ service's pre-existing not-found contract.
 
 from __future__ import annotations
 
-from typing import Any
-
 from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import TRANSACTION_NOTES
-
-_NOTES_COLUMNS = (
-    "note_id",
-    "transaction_id",
-    "text",
-    "author",
-    "created_at",
-)
 
 
 class TransactionNotesRepo(BaseRepo):
@@ -36,11 +26,15 @@ class TransactionNotesRepo(BaseRepo):
 
     table_ref = TRANSACTION_NOTES
     pk_columns = ("note_id",)
+    columns = (
+        "note_id",
+        "transaction_id",
+        "text",
+        "author",
+        "created_at",
+    )
     # Edits do not move this, so the doctor sees only an unaudited insert.
     watermark_columns = ("created_at",)
-
-    def _fetch_row(self, note_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(TRANSACTION_NOTES, _NOTES_COLUMNS, "note_id", note_id)
 
     def add(
         self,
@@ -58,20 +52,16 @@ class TransactionNotesRepo(BaseRepo):
         truncated UUID4) so the write is deterministic and testable.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {TRANSACTION_NOTES.full_name}
                     (note_id, transaction_id, text, author)
                 VALUES (?, ?, ?, ?)
                 """,  # noqa: S608  # TableRef + parameterized values
                 [note_id, transaction_id, text, actor],
-            )
-            after = self._fetch_row(note_id)
-            return self._emit_audit(
-                action="note.add",
-                target=(*self._audit_target, note_id),
+                key=note_id,
                 before=None,
-                after=self._serialize_for_audit(after),
+                action="note.add",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -90,19 +80,15 @@ class TransactionNotesRepo(BaseRepo):
         Raises ``LookupError`` if ``note_id`` is unknown.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(note_id)
+            before = self._read_row(note_id)
             if before is None:
                 raise LookupError(f"note_id={note_id} not found")
-            self._db.execute(
+            return self._audited_write(
                 f"UPDATE {TRANSACTION_NOTES.full_name} SET text = ? WHERE note_id = ?",  # noqa: S608  # TableRef + parameterized values
                 [text, note_id],
-            )
-            after = self._fetch_row(note_id)
-            return self._emit_audit(
+                key=note_id,
+                before=before,
                 action="note.edit",
-                target=(*self._audit_target, note_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -120,18 +106,12 @@ class TransactionNotesRepo(BaseRepo):
         Raises ``LookupError`` if ``note_id`` is unknown.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(note_id)
+            before = self._read_row(note_id)
             if before is None:
                 raise LookupError(f"note_id={note_id} not found")
-            self._db.execute(
-                f"DELETE FROM {TRANSACTION_NOTES.full_name} WHERE note_id = ?",  # noqa: S608  # TableRef + parameterized value
-                [note_id],
-            )
-            return self._emit_audit(
+            return self._audited_delete(
+                before,
                 action="note.delete",
-                target=(*self._audit_target, note_id),
-                before=self._serialize_for_audit(before),
-                after=None,
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -167,18 +147,14 @@ class TransactionNotesRepo(BaseRepo):
             ]
             events: list[AuditEvent] = []
             for note_id in note_ids:
-                before = self._require(self._fetch_row(note_id), "note_id", note_id)
-                self._db.execute(
-                    f"UPDATE {TRANSACTION_NOTES.full_name} "  # noqa: S608  # TableRef + parameterized values
-                    f"SET transaction_id = ? WHERE note_id = ?",
-                    [new_transaction_id, note_id],
-                )
                 events.append(
-                    self._emit_audit(
+                    self._audited_write(
+                        f"UPDATE {TRANSACTION_NOTES.full_name} "  # noqa: S608  # TableRef + parameterized values
+                        f"SET transaction_id = ? WHERE note_id = ?",
+                        [new_transaction_id, note_id],
+                        key=note_id,
+                        before=self._require_row(note_id),
                         action="note.repoint_transaction",
-                        target=(*self._audit_target, note_id),
-                        before=self._serialize_for_audit(before),
-                        after=self._serialize_for_audit(self._fetch_row(note_id)),
                         actor=actor,
                         parent_audit_id=parent_audit_id,
                     )
