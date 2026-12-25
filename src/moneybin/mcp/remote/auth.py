@@ -72,7 +72,7 @@ from moneybin.services.remote_access.state import RemoteStateError, RemoteStateS
 _TOKEN_BINDINGS = "moneybin-remote-token-bindings"  # noqa: S105  # collection name only
 _CONNECTIONS = "moneybin-remote-connections"
 _ADMITTED_FASTMCP_VERSION = "4.1.6"
-_CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
+CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
 
 
 def _unavailable() -> TokenError:
@@ -313,7 +313,7 @@ class RemoteOIDCProxy(OIDCProxy):
         ):
             return await super().authorize(client, params)
         if pairing.claimed or tuple(map(str, client.redirect_uris or ())) != (
-            _CLAUDE_CALLBACK,
+            CLAUDE_CALLBACK,
         ):
             self._clear_pairing()
             return await super().authorize(client, params)
@@ -347,7 +347,7 @@ class RemoteOIDCProxy(OIDCProxy):
             or not valid_pairing_origin(origin)
             or self._active_pairing() is not None
             or (self._review and self._review.current())
-            or _CLAUDE_CALLBACK not in self._redirects
+            or CLAUDE_CALLBACK not in self._redirects
         ):
             raise LocalControlError("Browser pairing unavailable.")
         self._review = None
@@ -403,7 +403,7 @@ class RemoteOIDCProxy(OIDCProxy):
             or txn.get("txn_id") != txn_id
             or not client_id
             or txn.get("client_id") != client_id
-            or txn.get("client_redirect_uri") != _CLAUDE_CALLBACK
+            or txn.get("client_redirect_uri") != CLAUDE_CALLBACK
             or txn.get("resource") != self._deployment.resource_url
             or (self._review is not None and self._review.current())
         ):
@@ -494,7 +494,7 @@ class RemoteOIDCProxy(OIDCProxy):
                     if (
                         isinstance(response, RedirectResponse)
                         and response.status_code == 302
-                        and target.startswith(_CLAUDE_CALLBACK + "?")
+                        and target.startswith(CLAUDE_CALLBACK + "?")
                         and "error" not in request.query_params
                     ):
                         codes = parse_qs(
@@ -660,8 +660,8 @@ class RemoteOIDCProxy(OIDCProxy):
         if (
             not client.client_id
             or code.client_id != client.client_id
-            or str(code.redirect_uri) != _CLAUDE_CALLBACK
-            or tuple(map(str, client.redirect_uris or ())) != (_CLAUDE_CALLBACK,)
+            or str(code.redirect_uri) != CLAUDE_CALLBACK
+            or tuple(map(str, client.redirect_uris or ())) != (CLAUDE_CALLBACK,)
         ):
             return None
         registered = await self.get_client(client.client_id)

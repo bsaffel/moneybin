@@ -8,7 +8,10 @@ from dataclasses import dataclass, field
 
 from pydantic import SecretStr
 
+from moneybin.config import MoneyBinSettings, get_base_dir
+from moneybin.mcp.remote.auth import CLAUDE_CALLBACK
 from moneybin.mcp.remote.guardian_job import (
+    GuardianRequest,
     HandoffError,
     guardian_session,
     readiness_record,
@@ -21,9 +24,45 @@ from moneybin.mcp.remote.processes import OwnedProcess
 from moneybin.mcp.remote.session import ChildPlan, SessionGuardian, SessionGuardianError
 from moneybin.mcp.remote.worker import WorkerSpec
 from moneybin.mcp.remote.worker_launch import worker_guardian_factory
+from moneybin.services.profile_config import canonical_profile_directory
 from moneybin.services.remote_access.control_client import RemoteOperatorClient
 from moneybin.services.remote_access.launch_gate import ProfileLaunch
+from moneybin.services.remote_access.models import ProfileDeployment
 from moneybin.services.remote_access.supervisor import ProfileOwnership
+from moneybin.utils.user_config import normalize_profile_name
+
+_NATIVE_CALLBACKS = (CLAUDE_CALLBACK,)
+
+
+def native_request(profile: str) -> GuardianRequest:
+    """Snapshot a selected profile for either caller. Admission rechecks under lock."""
+    try:
+        if normalize_profile_name(profile) != profile:
+            raise ValueError
+        home = get_base_dir()
+        directory = canonical_profile_directory(home / "profiles" / profile)
+        settings = MoneyBinSettings(profile=profile)
+        if settings.profile != profile or settings.profile_dir != directory:
+            raise ValueError
+        config = settings.mcp.remote
+        deployment = ProfileDeployment.model_validate({
+            "profile_id": profile,
+            "resource_url": config.resource_url,
+            "identity_issuer": config.identity_issuer,
+            "owner_subject": config.owner_subject,
+            "state_dir": config.state_dir,
+        })
+        return GuardianRequest(
+            home=home,
+            spec=WorkerSpec(
+                deployment=deployment,
+                config=config,
+                database_path=settings.database.path,
+                approved_redirect_uris=_NATIVE_CALLBACKS,
+            ),
+        )
+    except (OSError, ValueError, RuntimeError):
+        raise SessionGuardianError("Remote profile is unavailable.") from None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -49,6 +88,8 @@ async def native_session(
         def build(
             launch: ProfileLaunch, spec: WorkerSpec, reader: int
         ) -> SessionGuardian:
+            if spec.approved_redirect_uris != _NATIVE_CALLBACKS:
+                raise SessionGuardianError("Native callback policy mismatch.")
             owner = launch.owner
             runtime = resolve(owner, spec)
             ingress = runtime.recipe.ingress

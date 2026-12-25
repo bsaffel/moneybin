@@ -40,6 +40,7 @@ from tests.moneybin.test_services.test_remote_launch_gate import saved_profile
         "failed-ack",
         "ok",
         "foreign",
+        "extra-callback",
         "wrong-node",
         "drift",
         "readback",
@@ -76,13 +77,19 @@ async def test_native_session(
             deployment=deployment,
             config=config,
             database_path=database,
-            approved_redirect_uris=("https://client.example.test/callback",),
+            approved_redirect_uris=("https://claude.ai/api/mcp/auth_callback",)
+            + (
+                ("https://client.example.test/callback",)
+                if case == "extra-callback"
+                else ()
+            ),
         ),
     )
     events: list[str] = []
     status: dict[str, Any] = {}
 
     def resolve(owner: ProfileOwnership, spec: WorkerSpec) -> NativeRuntime:
+        assert case != "extra-callback"
         assert spec == request.spec
         ingress = replace(
             recipe.ingress,
@@ -220,7 +227,7 @@ async def test_native_session(
                 right, request.binding(), resolve, startup_timeout=3
             ) as guardian:
                 assert guardian.running
-        if case in {"foreign", "wrong-node", "occupied"}:
+        if case in {"foreign", "wrong-node", "occupied", "extra-callback"}:
             assert not events
         else:
             expected = ["pocket", "caddy", "worker"]
@@ -232,3 +239,40 @@ async def test_native_session(
             assert events == expected
             lock.assert_awaited_once()
         assert not database.exists()
+
+
+def test_native_request_from_existing_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from moneybin.mcp.remote.native_session import native_request
+
+    home = tmp_path.resolve() / "home"
+    monkeypatch.setenv("MONEYBIN_HOME", str(home))
+    profile, deployment, config, database = saved_profile(home, home / "state")
+    request = native_request(profile)
+    assert request.home == home
+    assert request.spec == WorkerSpec(
+        deployment=deployment,
+        config=config,
+        database_path=database,
+        approved_redirect_uris=("https://claude.ai/api/mcp/auth_callback",),
+    )
+    assert native_request(profile).session != request.session
+    assert not database.exists()
+    assert not deployment.state_dir.exists()
+
+
+@pytest.mark.parametrize("profile", ["", "../outside", "missing", "synthetic-launch"])
+def test_native_request_refuses_unconfigured_or_disabled_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    from moneybin.mcp.remote.native_session import native_request
+
+    home = tmp_path.resolve() / "home"
+    monkeypatch.setenv("MONEYBIN_HOME", str(home))
+    _, deployment, _, database = saved_profile(home, home / "state", enabled=False)
+    with pytest.raises(SessionGuardianError, match="Remote profile is unavailable"):
+        native_request(profile)
+    assert not database.exists()
+    assert not deployment.state_dir.exists()
+    assert not (home / "profiles" / "missing").exists()
