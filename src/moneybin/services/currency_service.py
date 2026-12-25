@@ -24,7 +24,6 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 import duckdb
-import polars as pl
 
 from moneybin import error_codes
 from moneybin.connectors.feed_errors import FeedError, FeedUnreachableError
@@ -86,14 +85,6 @@ MAX_BACKWARD_RESOLUTION_DAYS = 14
 #: that with slack while a wider hole is likelier a gap in the cache than a closed
 #: market. ``core.fct_exchange_rates_daily`` hard-codes the same bound.
 MAX_MARKET_CLOSURE_DAYS = 7
-
-_RAW_RATE_SCHEMA = {
-    "from_currency": pl.Utf8,
-    "to_currency": pl.Utf8,
-    "rate_date": pl.Date,
-    "rate": pl.Decimal(RATE_PRECISION, RATE_SCALE),
-    "source_type": pl.Utf8,
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -481,6 +472,8 @@ class CurrencyService:
         """
         if not observations:
             return 0
+        import polars as pl  # polars is not cold-start cheap
+
         frame = pl.DataFrame(
             [
                 {
@@ -492,7 +485,13 @@ class CurrencyService:
                 }
                 for observation in observations
             ],
-            schema=_RAW_RATE_SCHEMA,
+            schema={
+                "from_currency": pl.Utf8,
+                "to_currency": pl.Utf8,
+                "rate_date": pl.Date,
+                "rate": pl.Decimal(RATE_PRECISION, RATE_SCALE),
+                "source_type": pl.Utf8,
+            },
         )
         written = self._db.ingest_dataframe(
             EXCHANGE_RATES.full_name, frame, on_conflict="ignore"

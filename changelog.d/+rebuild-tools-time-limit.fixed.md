@@ -1,0 +1,1 @@
+AI tools that rebuild tables now have 180 seconds to finish instead of 30, so a refresh, an import or a balance edit no longer times out on a larger profile. A longer `MONEYBIN_MCP__TOOL_TIMEOUT_SECONDS` still applies to every tool.

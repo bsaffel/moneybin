@@ -139,7 +139,10 @@ def migrate_apply(
             pairs = [("Saved state", "Saved scope is unknown")]
         else:
             pairs = [
-                ("Applied migrations", f"{result.applied_count} migration(s) applied"),
+                (
+                    "Applied migrations",
+                    f"{result.applied_count:,} migration(s) applied",
+                ),
                 (
                     "Remaining state",
                     "Unknown; migration and transform-state freshness is unknown",
@@ -151,7 +154,7 @@ def migrate_apply(
 
     if post_apply_error is not None and not result.failed:
         pairs = [
-            ("Applied migrations", f"{result.applied_count} migration(s) applied"),
+            ("Applied migrations", f"{result.applied_count:,} migration(s) applied"),
             ("Failure", post_apply_error.message),
             (
                 "Remaining state",
@@ -167,7 +170,7 @@ def migrate_apply(
 
     if result.failed:
         pairs = [
-            ("Applied migrations", f"{result.applied_count} migration(s) applied"),
+            ("Applied migrations", f"{result.applied_count:,} migration(s) applied"),
             ("Failed migration", result.failed_migration or "Unknown"),
             ("Failure", result.error_message or "Unknown failure"),
         ]
@@ -191,7 +194,10 @@ def migrate_apply(
         _emit_migration_text(
             "Migration apply partially completed",
             [
-                ("Applied migrations", f"{result.applied_count} migration(s) applied"),
+                (
+                    "Applied migrations",
+                    f"{result.applied_count:,} migration(s) applied",
+                ),
                 ("Transform state repair", "Failed"),
                 ("Remaining state", "Transform state remains stale"),
                 ("Next step", "moneybin db migrate status"),
@@ -204,7 +210,7 @@ def migrate_apply(
     pairs = [
         (
             "Applied migrations",
-            f"{result.applied_count} migration(s) applied"
+            f"{result.applied_count:,} migration(s) applied"
             if result.applied_count
             else "No pending migrations",
         )

@@ -35,6 +35,7 @@ from moneybin.cli.render import (
     build_summary,
     compose_human_result,
     format_instant,
+    infer_columns,
 )
 from moneybin.cli.utils import (
     format_cli_attention,
@@ -186,6 +187,7 @@ def reports_run(
     from moneybin.reports._framework.catalog import (
         get_report_catalog,
         profile_home_currency,
+        report_tier,
     )
     from moneybin.reports._framework.cli_register import (
         column_view,
@@ -246,6 +248,14 @@ def reports_run(
                 output=output,
                 display_currency=result.display_currency,
             )
+    framing: tuple[str, ...] = ()
+    if report_tier(spec) == "user":
+        # A saved report's columns carry a derived class and no rendering
+        # declaration, so they are read exactly as `sql query` reads its own.
+        # An extension report that declares nothing still prints as stored.
+        inferred = infer_columns(result.columns, result.records, result.output_classes)
+        money, numeric, grouped = inferred.money, inferred.numeric, inferred.grouped
+        framing = inferred.framing
     render_report_result(
         result,
         output,
@@ -258,6 +268,7 @@ def reports_run(
         quiet=quiet,
         columns=view.columns,
         implied_currency=view.implied_currency,
+        framing=framing,
         placeholder=view.placeholder,
         fit=view.fit,
         optional=view.optional,

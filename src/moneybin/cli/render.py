@@ -24,9 +24,10 @@ from __future__ import annotations
 import os
 import re
 import sys
+import textwrap
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from enum import StrEnum
 from itertools import accumulate
@@ -38,11 +39,13 @@ if TYPE_CHECKING:
     from rich.console import RenderableType
 
     from moneybin.cli.terminal import TerminalPolicy
+    from moneybin.privacy.taxonomy import DataClass
     from moneybin.reports._framework.contract import MoneyKind, Polarity
 
 __all__ = [
     "UNCATEGORIZED_LABEL",
     "ColumnView",
+    "InferredColumns",
     "Money",
     "MoneyWithCurrency",
     "Placeholder",
@@ -57,6 +60,7 @@ __all__ = [
     "format_money",
     "format_instant",
     "format_percent",
+    "infer_columns",
     "render_human_text",
     "render_note",
     "render_rows",
@@ -73,6 +77,7 @@ it keeps a CLI amount and a web amount the same string.
 _TERMINAL_ESCAPE = re.compile(
     r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|.)"
 )
+_NUMBER = re.compile(r"-?(?:\d[\d,]*(?:\.\d+)?|\d+(?:\.\d+)?[eE][+-]?\d+)")
 _TERMINAL_CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 
 
@@ -213,6 +218,127 @@ def format_percent(value: object, *, minus: str = MINUS) -> str:
     if pct == 0:
         return "0.0%"
     return f"{minus if pct < 0 else '+'}{abs(pct):,}%"
+
+
+def _format_number(value: object, *, grouped: bool, minus: str) -> str:
+    """Stringify a number that is not an amount, at the precision it holds.
+
+    Never rounds. It decides only spelling: the terminal's minus rather than
+    ASCII's, so a share count and the amount beside it sign themselves alike,
+    and never an exponent, which ``str`` gives a zero ``DECIMAL(28,10)``
+    (``0E-10``). Text that is not a number, such as ``-`` for absent, passes
+    through.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        value = str(value)
+    if isinstance(value, str):
+        if not _NUMBER.fullmatch(value):
+            return value
+        text = format(Decimal(value), "f") if "e" in value.lower() else value
+    elif isinstance(value, bool) or not isinstance(value, int | Decimal):
+        return str(value)
+    elif isinstance(value, Decimal):
+        if not value.is_finite():
+            return str(value)
+        text = format(value, ",f" if grouped else "f")
+    else:
+        text = format(value, ",d" if grouped else "d")
+    return f"{minus}{text[1:]}" if text.startswith("-") else text
+
+
+@dataclass(frozen=True, slots=True)
+class InferredColumns:
+    """The declarations :func:`infer_columns` reads off an undeclared result."""
+
+    money: dict[str, Money]
+    numeric: tuple[str, ...]
+    grouped: tuple[str, ...]
+    framing: tuple[str, ...]
+
+
+def infer_columns(
+    columns: Sequence[str],
+    records: Sequence[Mapping[str, object]],
+    classes: Mapping[str, DataClass],
+) -> InferredColumns:
+    """Declare the columns of a result no author declared.
+
+    ``sql query`` and a saved report run arbitrary SQL, so nobody said which
+    columns are money. The privacy class derived from the query does: an amount
+    class marks a column that *can* be money. It also covers share counts and
+    per-unit prices, which must keep their stored places, so a column is money
+    only when its values hold cents: ``DECIMAL`` at two places or fewer, or a
+    computed float that does not round away to ``0.00``.
+
+    The kind is always ``balance``, the neutral one. ``SUM(ABS(amount))`` is
+    positive spending, and a ``+`` or a colour would call it income.
+
+    Dates and ids are never grouped: a year is not a count of 2,025.
+    """
+    from moneybin.privacy.taxonomy import MONEY_CLASSES, DataClass
+
+    money: dict[str, Money] = {}
+    numeric: list[str] = []
+    grouped: list[str] = []
+    rounded: list[str] = []
+    names_currency = False
+    for name in columns:
+        values = [v for record in records if (v := record.get(name)) is not None]
+        data_class = classes.get(name)
+        if data_class is DataClass.CURRENCY and any(
+            isinstance(value, str) for value in values
+        ):
+            names_currency = True
+        if not any(
+            isinstance(value, int | float | Decimal) and not isinstance(value, bool)
+            for value in values
+        ):
+            continue
+        if data_class in MONEY_CLASSES and all(_holds_cents(v) for v in values):
+            money[name] = Money("balance")
+            if any(
+                isinstance(v, float) and abs(v - round(v, 2)) > 1e-6 for v in values
+            ):
+                rounded.append(name)
+            continue
+        numeric.append(name)
+        if data_class not in (DataClass.TXN_DATE, DataClass.RECORD_ID):
+            grouped.append(name)
+    return InferredColumns(
+        money=money,
+        numeric=tuple(numeric),
+        grouped=tuple(grouped),
+        # Both said rather than guessed. The SQL may have summed several
+        # currencies, and an averaged unit price is indistinguishable from an
+        # averaged amount: DuckDB returns both as a DOUBLE of the same class.
+        framing=(
+            *(
+                ("currency not selected; add currency_code to name it",)
+                if money and not names_currency
+                else ()
+            ),
+            *(
+                (
+                    f"{', '.join(rounded)} rounded to 2 places; "
+                    "--output json has every digit",
+                )
+                if rounded
+                else ()
+            ),
+        ),
+    )
+
+
+def _holds_cents(value: object) -> bool:
+    """Whether two decimal places can state this value without misreading it."""
+    if isinstance(value, Decimal):
+        exponent = value.as_tuple().exponent
+        return isinstance(exponent, int) and exponent >= -2
+    if isinstance(value, float):
+        return not 0 < abs(value) < 0.005
+    return False
 
 
 def color_enabled(stream: object, env: Mapping[str, str]) -> bool:
@@ -537,8 +663,9 @@ def build_rows(
     ``numeric`` names the columns that hold a bare number that is not an
     amount — a share count, a per-unit price, an FX rate, a match score. They
     are right-aligned (requirement 9 covers every numeric column, not only
-    amounts) and never fold, matching ``money``'s no-fold guarantee. Values
-    print exactly as stored — no grouping — because many `numeric=` columns
+    amounts) and never fold, matching ``money``'s no-fold guarantee. Every
+    stored digit prints — no rounding, no exponent, no grouping, and the same
+    minus glyph a money column uses — because many `numeric=` columns
     already carry a deliberately un-grouped precision (`fx list`'s rate,
     `investments holdings`' avg cost) that thousands-grouping would not change
     the digits of but would visually clutter for no reason.
@@ -665,9 +792,16 @@ def build_rows(
         absent_at = columns.index(placeholder.column)
         absent_as = placeholder.value
 
+    date_columns: set[int] = set()
+
     def rendered_rows() -> Iterable[tuple[list[RenderableType], bool]]:
         zone = reporting_timezone
         for row in rows:
+            date_columns.update(
+                i
+                for i, value in enumerate(row)
+                if isinstance(value, date) and not isinstance(value, datetime)
+            )
             if zone is None and any(isinstance(value, datetime) for value in row):
                 from moneybin.database import get_database
                 from moneybin.repositories.profile_settings_repo import (
@@ -682,6 +816,7 @@ def build_rows(
                 declared,
                 absent_at,
                 absent_as,
+                numeric=frozenset(declared_numeric),
                 grouped=frozenset(grouped or ()) & declared_numeric,
                 percent=frozenset(percent or ()) & declared_numeric,
                 minus=terminal.minus,
@@ -784,6 +919,14 @@ def build_rows(
         rendered += 1
         if absent and count_absent:
             flagged += 1
+    # A date is one token: folded, `2025-06-10` reads `2025-0` above `6-10`.
+    # Set once the rows have been seen, because only the values say which
+    # columns hold dates and this path otherwise streams.
+    for at, i in enumerate(kept):
+        if i in date_columns:
+            column = table.columns[at + (gap is not None and at > gap)]
+            column.no_wrap = True
+            column.overflow = "ellipsis"
     # Rich holds every cell now, so let a buffered measurement copy go before
     # rendering allocates its own.
     del cells_source
@@ -881,7 +1024,7 @@ def render_rows(
 
 
 def build_summary(
-    pairs: Sequence[tuple[str, str]],
+    pairs: Sequence[tuple[str, str | int]],
     *,
     title: str | None = None,
     terminal: TerminalPolicy | None = None,
@@ -892,20 +1035,22 @@ def build_summary(
     ``min_label_width`` holds the value column still across receipts whose
     longest label differs by outcome.
 
+    An ``int`` value is a count and is grouped by thousands here, so no receipt
+    formats its own; an integer that is not a count (a seed, a year) arrives as
+    ``str``.
+
     A long single-token value (an id, a path) that does not fit beside its
-    label moves to a line of its own, whole, the moment that line is wide
-    enough to hold it — Rich's own greedy wrap, no special casing needed. A
-    value wider than the terminal itself has no line that could hold it and
-    folds; that is deliberate. Folding a path is lossless (join the lines and
-    it is the path again), while marking it truncated with ``…`` discards the
-    one thing the reader came for — `import files`' ``Saved:`` path under a
-    deep temporary directory lost its filename that way. Numbers get the
-    ellipsis treatment in `build_rows` because a partial number misreads as a
-    whole one; a partial path cannot.
+    label moves to a line of its own, whole. One wider than the terminal
+    itself is written unbroken and left for the terminal to wrap: a newline
+    inserted mid-path is a character the path does not have, so it breaks when
+    copied and never matches a search. It is never cut with ``…`` either, which
+    would discard the filename. Numbers get the ellipsis treatment in
+    `build_rows` because a partial number misreads as a whole one.
 
     Each pair is its own `Text` (a `Group`, not one combined multi-line
     `Text`) so one line's wrap never depends on another's.
     """
+    from rich.cells import cell_len
     from rich.console import Group
     from rich.text import Text
 
@@ -922,10 +1067,25 @@ def build_summary(
         title_line.append(title, style=str(Style.HIERARCHY))
         lines.append(title_line)
     for label, value in pairs:
+        # A bool is an int to Python and to pyright, and would print as `1`.
+        count = isinstance(value, int) and not isinstance(value, bool)
+        text = f"{value:,}" if count else str(value)
         line = Text()
         line.append(f"{label}:", style=str(Style.CONTEXT))
+        if any(cell_len(token) > terminal.width for token in text.split()):
+            lines.append(line)
+            lines.extend(
+                Text(part, overflow="ignore")
+                for part in textwrap.wrap(
+                    text,
+                    terminal.width,
+                    break_long_words=False,
+                    break_on_hyphens=False,
+                )
+            )
+            continue
         line.append(" " * (width - len(label) - 1))
-        line.append(f" {value}")
+        line.append(f" {text}")
         lines.append(line)
     return Group(*lines)
 
@@ -984,15 +1144,15 @@ def compose_human_result(
 
 
 def render_summary(
-    pairs: Sequence[tuple[str, str]],
+    pairs: Sequence[tuple[str, str | int]],
     *,
     title: str | None = None,
     terminal: TerminalPolicy | None = None,
 ) -> None:
     """Render labelled scalars to stdout as aligned pairs (requirement 3).
 
-    Values are pre-rendered strings — amounts arrive already through
-    :func:`format_money`, so this renderer never stringifies one itself.
+    Amounts arrive already through :func:`format_money`, so this renderer never
+    stringifies one itself; an ``int`` is a count, grouped by thousands.
 
     ``title`` heads the block when a command prints more than one of them and
     the reader needs to know which is which; `stats` emits one per metric
@@ -1012,7 +1172,7 @@ def render_summary(
         width=terminal.width,
         force_terminal=terminal.style,
         color_system="standard" if terminal.style else None,
-    ).print(build_summary(pairs, title=title, terminal=terminal))
+    ).print(build_summary(pairs, title=title, terminal=terminal), crop=False)
 
 
 def render_note(message: str, *, quiet: bool = False, warn: bool = False) -> None:
@@ -1060,6 +1220,7 @@ def _cells(
     absent_at: int | None = None,
     absent_as: str = "",
     *,
+    numeric: Sequence[str] | frozenset[str] = (),
     grouped: Sequence[str] | frozenset[str] = (),
     percent: Sequence[str] | frozenset[str] = (),
     minus: str = MINUS,
@@ -1113,12 +1274,10 @@ def _cells(
                 )
             elif name in percent and not isinstance(value, bool):
                 cells.append(Text(format_percent(value, minus=minus)))
-            elif (
-                name in grouped
-                and not isinstance(value, bool)
-                and isinstance(value, (int, Decimal))
-            ):
-                cells.append(Text(f"{value:,}"))
+            elif name in numeric:
+                cells.append(
+                    Text(_format_number(value, grouped=name in grouped, minus=minus))
+                )
             else:
                 cells.append(Text("" if value is None else str(value)))
             continue

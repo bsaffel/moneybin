@@ -1019,9 +1019,8 @@ class TransformService:
         catch of its own and sits on the ``system_status`` path.
         """
         if not models:
-            # No declared models means the registry could not read the project
-            # at all. Reporting "nothing to rebuild" there is the fail-open
-            # this whole scan exists to close.
+            # An empty set means the registry could not read the project, so it
+            # reads as never rebuilt rather than as nothing to rebuild.
             return None
         try:
             row = self._db.execute(

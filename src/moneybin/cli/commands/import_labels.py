@@ -141,7 +141,7 @@ def import_labels_list(
                     return
                 parts: list[object] = [
                     build_summary(
-                        [("Import", import_id), ("Labels", str(len(labels)))],
+                        [("Import", import_id), ("Labels", len(labels))],
                         title="Import labels",
                     )
                 ]
@@ -182,7 +182,7 @@ def import_labels_list(
         return
     parts = [
         build_summary(
-            [("Distinct labels", str(len(rows)))],
+            [("Distinct labels", len(rows))],
             title="Import labels",
         )
     ]

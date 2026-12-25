@@ -12,7 +12,7 @@ Guarantee every MCP tool call returns within a bounded wall-clock time with a st
 
 A `import_inbox_sync` call hung the MoneyBin MCP server for 30+ minutes against a profile with five QBO files from one bank in the inbox. The client (Claude Code) had no way to recover — MCP tool calls are synchronous from the agent's perspective, so the agent blocked on a response that never arrived. Worse, the first interrupted call appears to have left a DuckDB transaction open, so the reconnected server's next call immediately deadlocked behind the orphaned write lock.
 
-Realistic SQLMesh-on-DuckDB workloads at personal-finance scale (tens of thousands to low millions of rows) complete in 1–10 seconds, with 30 seconds being a generous worst case. A multi-minute response means the server is deadlocked or in a runaway loop, not doing legitimate work.
+Reads and small writes at personal-finance scale finish in a few seconds. Rebuilding tables takes longer, because SQLMesh loads the whole project first: on a small synthetic profile, a refresh with nothing new took 23–30 seconds and rebuilding after one changed input took 8–24. A response that takes many minutes means the server is deadlocked or in a runaway loop, not doing legitimate work.
 
 Related code: `src/moneybin/mcp/` (tool registration and dispatch), `src/moneybin/database.py` (DuckDB connection management).
 
@@ -26,10 +26,16 @@ Related code: `src/moneybin/mcp/` (tool registration and dispatch), `src/moneybi
    reopen cleanly. A synchronous body already running in a worker thread may
    continue to natural return; timeout is not transactional cancellation.
 6. The configured cap defaults to 30 seconds. The decorator supports explicit,
-   code-reviewed per-tool overrides; the shipped 180-second overrides are
-   `gsheet_connect`, `gsheet_disconnect`, `sync_disconnect`, `sync_pull`,
-   `identity_links_decide`, `import_confirm`, `import_revert`, `accounts_set`,
-   `system_audit_undo`, and `investments_record`.
+   code-reviewed per-tool limits. Every tool that can rebuild tables gets 180
+   seconds: `accounts_balance_assert`, `accounts_set`, `gsheet_disconnect`,
+   `identity_links_decide`, `import_confirm`, `import_files`,
+   `import_inbox_sync`, `import_revert`, `investments_lots_select`,
+   `investments_record`, `investments_securities_set`, `profile_set`,
+   `refresh_run`, `reviews_decide`, `sync_disconnect`, `sync_pull`,
+   `system_audit_undo`, and `transactions_create`. So does `gsheet_connect`,
+   which waits on Google. `export_run` and `exports_set` get 300 seconds. A
+   per-tool limit is a floor: a higher configured cap wins. A test requires
+   every new write tool to state whether it can start a rebuild.
 7. Tools that already complete in well under the cap are unchanged in behavior; the timeout is invisible on the happy path.
 8. **The cap bounds machine work, not human deliberation.** Time a call spends
    waiting on a confirmation prompt is excluded from it: the deadline pauses for
@@ -57,7 +63,7 @@ Related code: `src/moneybin/mcp/` (tool registration and dispatch), `src/moneybi
 No schema changes. Two configuration fields:
 
 - `MoneyBinSettings.mcp.tool_timeout_seconds: float = 30.0` (env: `MONEYBIN_MCP__TOOL_TIMEOUT_SECONDS`). Validated to be `>=` the write-lock wait (`config.DEFAULT_WRITE_LOCK_MAX_WAIT_SECONDS`, the `get_database` `max_wait` default). A shorter cap would let a timed-out write tool's uncancellable thread-pool worker acquire the lock and commit after the caller already received the timeout envelope; requiring `timeout >= wait` guarantees the worker has stopped queuing by the time the caller gives up. See [`database-writer-coordination.md`](database-writer-coordination.md).
-- `MoneyBinSettings.mcp.elicitation_wait_seconds: float = 120.0` (env: `MONEYBIN_MCP__ELICITATION_WAIT_SECONDS`). How long a confirmation prompt waits for a human before the call gives up on the prompt. Deliberately not derived from `tool_timeout_seconds`: 10 of the 16 confirm sites run at the 30-second default, which is not a human-scale answer window, and raising those caps to suit a human would also hand a genuinely hung statement the same longer leash.
+- `MoneyBinSettings.mcp.elicitation_wait_seconds: float = 120.0` (env: `MONEYBIN_MCP__ELICITATION_WAIT_SECONDS`). How long a confirmation prompt waits for a human before the call gives up on the prompt. Deliberately not derived from `tool_timeout_seconds`: some confirm sites run at the 30-second default, which is not a human-scale answer window, and raising those caps to suit a human would also hand a genuinely hung statement the same longer leash.
 
 ## Implementation Plan
 
@@ -75,10 +81,10 @@ No schema changes. Two configuration fields:
 ### Key Decisions
 
 - **One configurable default with bounded overrides.** The 30-second setting
-  covers ordinary calls. Long-running connector, identity-decision, confirm,
-  revert, account-settings, audit-undo, and investment-recording workflows use
-  180 seconds in their decorators; overrides are code constants, not
-  user-configurable registry sprawl. Account classification changes and their
+  covers ordinary calls. Tools that can rebuild tables and long-running
+  connector workflows use 180 seconds in their decorators; overrides are code
+  constants, not user-configurable registry sprawl. Raising the setting above a
+  tool's own limit raises that tool too. Account classification changes and their
   reversals rebuild the models that read the setting, then run local matching
   and categorization. A second rebuild runs only if matching accepts or retires
   a decision. The explicit
@@ -139,8 +145,8 @@ No new tools. The error envelope gains a structured `error` object on the timeou
   "error": {
     "kind": "timed_out",
     "tool": "import_inbox_sync",
-    "elapsed_s": 30.0,
-    "timeout_s": 30.0
+    "elapsed_s": 180.0,
+    "timeout_s": 180.0
   }
 }
 ```

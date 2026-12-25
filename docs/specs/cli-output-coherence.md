@@ -172,7 +172,9 @@ Numbered, each independently testable.
    emits a Rich table to **stdout**.
 3. `render_summary` is the only way a command prints a labelled scalar block
    (`Net worth: …`, `Assets: …`). It emits aligned label/value pairs to
-   **stdout**.
+   **stdout**. An `int` value is a count, grouped by thousands; an integer that
+   is not a count (a seed) is passed as text. A path wider than the terminal
+   goes on its own line with no newline inserted into it.
 4. `render_note` is the only way a command prints an informational status line. It
    emits to **stderr** and is suppressed by `-q/--quiet`. Result framing
    (requirement 10) is not a note and does not travel this path.
@@ -362,6 +364,20 @@ Numbered, each independently testable.
     milestone's own transcript surfaced it, and a percent contract (places,
     and whether the column carries `%` or a ratio) is the natural companion to
     the money contract rather than a second idiom invented later.
+
+    **Resolved for every other number by the shared formatter.** A `numeric=`
+    column prints each stored digit, unrounded, with the terminal's minus and
+    never an exponent, so a share count of `−120` and the amount beside it sign
+    themselves alike and a zero `DECIMAL(28,10)` no longer reads `0E-10`.
+
+    **Columns nobody declared are inferred.** `sql query` and a saved report run
+    arbitrary SQL. `infer_columns` reads their derived privacy class: an amount
+    class whose values all hold cents renders as `balance` money, a finer value
+    (a unit price) keeps its stored places, and a table with an amount column
+    and no currency column says so on the framing line. A computed `DOUBLE`
+    such as `AVG(amount)` rounds to two places and the framing line names the
+    column, because an averaged unit price looks identical. An extension report that
+    declares nothing still prints as stored, because its author could declare.
 
     **Resolved by the percent declaration.** A report column storing a ratio
     declares `OutputColumn(percent=True)` (a refinement of `numeric`, exclusive

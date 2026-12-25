@@ -149,7 +149,7 @@ def _prepare_splits(splits: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # ---------- tools ----------
 
 
-@mcp_tool(read_only=False, idempotent=False)
+@mcp_tool(read_only=False, idempotent=False, timeout_seconds=180.0)
 def transactions_create(
     transactions: list[dict[str, Any]],
 ) -> ResponseEnvelope[ManualBatchPayload]:
