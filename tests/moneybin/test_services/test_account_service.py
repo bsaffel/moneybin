@@ -257,107 +257,6 @@ class TestPreV063SchemaToleranceOnReadOnlyOpen:
         assert detail.archived_at is None
 
 
-class TestPreV063SchemaToleranceOnAccountSettingsWrite:
-    """A write-mode open must tolerate account_settings predating archived_at.
-
-    Codex PR #596 P2 (thread ``PRRT_kwDOPjlNiM6h1iuP``, anchored
-    ``account_service.py:430``). Unlike the read-only ``dim_accounts`` case
-    above, ``Database.__init__``
-    calls ``init_schemas()`` (``CREATE TABLE IF NOT EXISTS``, a no-op on an
-    existing table) unconditionally in EVERY open, before the explicit
-    ``no_auto_upgrade`` gate decides whether pending migrations run at all --
-    so a profile opened with ``no_auto_upgrade=True`` never gets V063 applied,
-    not just transiently until the next migration run.
-    """
-
-    @pytest.fixture()
-    def pre_v063_rw_db(
-        self, test_db: Database, mock_secret_store: MagicMock
-    ) -> Generator[Database, None, None]:
-        """A real write-mode Database reopened over account_settings missing archived_at."""
-        test_db.execute("ALTER TABLE app.account_settings DROP COLUMN archived_at")
-        db_path = test_db.path
-        test_db.close()
-        rw_db = Database(
-            db_path,
-            secret_store=mock_secret_store,
-            no_auto_upgrade=True,
-            read_only=False,
-        )
-        yield rw_db
-        rw_db.close()
-
-    @pytest.mark.unit
-    def test_load_settings_succeeds(self, pre_v063_rw_db: Database) -> None:
-        repo = AccountSettingsRepo(pre_v063_rw_db)
-        repo.set(
-            account_id="acct_a",
-            official_name=None,
-            last_four=None,
-            account_subtype=None,
-            holder_category=None,
-            currency_code=None,
-            credit_limit=None,
-            archived=False,
-            archived_at=None,
-            include_in_net_worth=True,
-            default_cost_basis_method=None,
-            investment_source_type=None,
-            investment_source_type_changed_at=None,
-            archived_changed_at=None,
-            currency_code_changed_at=None,
-            default_cost_basis_method_changed_at=None,
-            actor="cli",
-        )
-        loaded = AccountService(pre_v063_rw_db)._load_settings("acct_a")
-        assert loaded is not None
-        assert loaded.archived_at is None
-
-    @pytest.mark.unit
-    def test_settings_update_succeeds(self, pre_v063_rw_db: Database) -> None:
-        """The full `accounts set` path -- Codex's exact reported entry point.
-
-        `_load_or_default` reaches `_load_settings` before the write, and the
-        write itself flows through `AccountSettingsRepo.set`.
-        """
-        svc = AccountService(pre_v063_rw_db)
-        settings, warnings = svc.settings_update(
-            "acct_a", actor="cli", account_name="Renamed"
-        )
-        assert settings.account_name == "Renamed"
-        assert warnings == []
-
-    @pytest.mark.unit
-    def test_settings_update_archive_reports_persisted_state(
-        self, pre_v063_rw_db: Database
-    ) -> None:
-        """archived_at in the response must match what was actually written.
-
-        claude[bot]'s review of PR #596 commit ``036ee53d`` (review body,
-        anchored ``account_service.py:858``, no inline thread -- GitHub
-        rejected that anchor as outside the diff's commentable range): on
-        this exact catalog shape, ``AccountSettingsRepo.set()`` has no
-        ``archived_at`` column to write into and silently drops it, but
-        ``settings_update`` built its returned ``AccountSettings`` from
-        ``dataclasses.replace(current, archived_at=date.today())`` computed
-        BEFORE the write ran -- so the response claimed a stamped date the
-        row never received, and a following read reported ``None``. The
-        prior test in this class (``test_settings_update_succeeds``) only
-        renamed ``account_name`` and never drove an ``archived=True``
-        transition, so nothing caught this.
-        """
-        svc = AccountService(pre_v063_rw_db)
-        settings, warnings = svc.settings_update("acct_a", actor="cli", archived=True)
-        assert warnings == []
-        assert settings.archived is True
-        # Never date.today() -- the write path had no column to persist it into.
-        assert settings.archived_at is None
-
-        reloaded = svc._load_settings("acct_a")
-        assert reloaded is not None
-        assert settings.archived_at == reloaded.archived_at
-
-
 class TestAccountSettingsModel:
     """Tests for AccountSettings dataclass construction and validation."""
 
@@ -860,18 +759,6 @@ class TestAccountServiceMutators:
 class TestInvestmentSourceChoice:
     """``investment_source_type`` on ``settings_update`` (investment-source-choice.md)."""
 
-    @pytest.fixture()
-    def pre_v069_rw_db(self, test_db: Database) -> Database:
-        """Project the already-open UTC fixture onto the pre-V069 catalog."""
-        test_db.execute(
-            "ALTER TABLE app.account_settings "
-            "DROP COLUMN investment_source_type_changed_at"
-        )
-        test_db.execute(
-            "ALTER TABLE app.account_settings DROP COLUMN investment_source_type"
-        )
-        return test_db
-
     def test_set_saves_and_stamps_change_time(
         self, test_db: Database, restate: MagicMock
     ) -> None:
@@ -949,21 +836,6 @@ class TestInvestmentSourceChoice:
         assert svc._load_settings("acct_a") is None
         restate.assert_not_called()
 
-    def test_source_choice_on_unmigrated_catalog_is_refused(
-        self, pre_v069_rw_db: Database, restate: MagicMock
-    ) -> None:
-        svc = AccountService(pre_v069_rw_db)
-        with pytest.raises(UserError) as caught:
-            svc.settings_update("acct_a", actor="cli", investment_source_type="manual")
-
-        assert caught.value.code == "infra_database_upgrade_required"
-        assert svc._load_settings("acct_a") is None
-        # Every other settings write keeps working on the same catalog.
-        renamed, _ = svc.settings_update("acct_a", actor="cli", account_name="Renamed")
-        assert renamed.account_name == "Renamed"
-        assert renamed.investment_source_type is None
-        restate.assert_not_called()
-
     @pytest.mark.parametrize("account_type", [None, "investment"])
     def test_source_and_currency_change_restate_account_settings_once(
         self, test_db: Database, restate: MagicMock, account_type: str | None
@@ -987,15 +859,6 @@ class TestInvestmentSourceChoice:
         svc.settings_update("acct_a", actor="cli", investment_source_type="plaid")
 
         assert svc.investment_source_type("acct_a") == "plaid"
-
-    def test_reader_is_none_on_unmigrated_catalog(
-        self, pre_v069_rw_db: Database
-    ) -> None:
-        AccountService(pre_v069_rw_db).settings_update(
-            "acct_a", actor="cli", account_name="Renamed"
-        )
-
-        assert AccountService(pre_v069_rw_db).investment_source_type("acct_a") is None
 
 
 class TestSettingsUpdateExtended:
@@ -2088,23 +1951,6 @@ class TestCanonicalTypeOverride:
         assert error.value.code == "refresh_model_failed"
         saved = service._load_settings("acct_a")
         assert saved is not None and saved.to_dict()["account_type"] == "credit"
-
-
-@pytest.mark.parametrize("value", ["credit", CLEAR])
-def test_type_change_requires_upgrade_but_legacy_settings_work(
-    test_db: Database, value: object
-) -> None:
-    test_db.execute(
-        "ALTER TABLE app.account_settings DROP COLUMN IF EXISTS account_type"
-    )
-    service = AccountService(test_db)
-    saved, _ = service.settings_update("acct_a", actor="cli", account_name="Legacy")
-    assert saved.account_name == "Legacy"
-    with pytest.raises(UserError) as error:
-        service.settings_update("acct_a", actor="cli", account_type=value)
-    assert error.value.code == "infra_database_upgrade_required"
-    saved, _ = service.settings_update("acct_a", actor="cli", holder_category="joint")
-    assert saved.account_name == "Legacy" and saved.holder_category == "joint"
 
 
 @pytest.mark.usefixtures("live_restate")

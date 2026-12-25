@@ -459,27 +459,7 @@ def _statement_key(text: str) -> str:
 # Every entry carries a `# why` comment; entries are asserted by set
 # equality against the live scan (`test_allowlist_has_no_dead_entries`), so
 # a stale entry fails as loudly as a new violation.
-TABLE_LITERAL_ALLOWLIST: frozenset[tuple[str, str, str, str]] = frozenset({
-    # `refresh_views` drops two pre-migration legacy view names during its
-    # backward-compat upgrade path. `app.categories` and `app.merchants`
-    # predate today's `core.dim_categories` / `core.dim_merchants` (CATEGORIES
-    # / MERCHANTS) and were retired by the V006/V032 migrations — they have
-    # no current TableRef *by design*: tables.py is a registry of live,
-    # current names, and the whole point of these two statements is to strip
-    # away a name that no longer exists in that registry. Giving them a
-    # TableRef would misrepresent them as live tables. Clause type is `DROP`
-    # (both are `DROP VIEW IF EXISTS ...`) — sqlglot represents `IF EXISTS`
-    # as a modifier on the `Drop` node, not a distinct clause.
-    ("src/moneybin/seeds.py", "DROP", "app.categories", "df05543d3c74"),
-    ("src/moneybin/seeds.py", "DROP", "app.merchants", "b5e4415a12b7"),
-    # NOT a retired-view drop — `app.merchants` here is read live, inside the
-    # pre-V006 backward-compat passthrough that wraps the legacy TABLE (still
-    # a BASE TABLE, not yet migrated to `app.user_merchants`) so
-    # categorization reads keep working before V006 runs. It has no
-    # TableRef because tables.py registers only the *current* schema shape;
-    # this statement exists specifically to read the pre-migration one.
-    ("src/moneybin/seeds.py", "FROM", "app.merchants", "3a45782f6cb3"),
-})
+TABLE_LITERAL_ALLOWLIST: frozenset[tuple[str, str, str, str]] = frozenset()
 
 
 # Placeholder substituted for each f-string interpolation hole in

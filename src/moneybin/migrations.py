@@ -377,7 +377,6 @@ class MigrationRunner:
         # The manifest describes only the shipped ladder, not a custom directory.
         self._baseline = None if migrations_dir else load_alpha_baseline()
         self._cached_migrations: list[Migration] | None = None
-        self._tracking_schema_bootstrapped = False
 
     @property
     def _migrations(self) -> list[Migration]:
@@ -385,29 +384,6 @@ class MigrationRunner:
         if self._cached_migrations is None:
             self._cached_migrations = discover_migrations(self._migrations_dir)
         return self._cached_migrations
-
-    def _ensure_tracking_schema(self) -> None:
-        """Add app.schema_migrations.content_hash on pre-V013 DBs.
-
-        The runner's self-heal logic queries content_hash before V013 has had
-        a chance to add it on databases created before this column existed
-        — including from inside the very ``pending()`` call that decides
-        whether V013 should run. Bootstrap the column here so the query
-        never references a missing identifier. Idempotent.
-        """
-        if self._tracking_schema_bootstrapped:
-            return
-        row = self._db.execute(
-            "SELECT 1 FROM duckdb_columns() "
-            "WHERE schema_name = 'app' "
-            "AND table_name = 'schema_migrations' "
-            "AND column_name = 'content_hash'"
-        ).fetchone()
-        if row is None:
-            self._db.execute(
-                f"ALTER TABLE {SCHEMA_MIGRATIONS.full_name} ADD COLUMN content_hash VARCHAR"
-            )
-        self._tracking_schema_bootstrapped = True
 
     def check_drift(self) -> list[DriftWarning]:
         """Check for checksum drift between applied migrations and current files.
@@ -530,7 +506,6 @@ class MigrationRunner:
         Self-heal-eligible rows are skipped — ``apply_one`` clears them on
         retry.
         """
-        self._ensure_tracking_schema()
         rows = self._db.execute(
             f"SELECT version, filename, content_hash FROM {SCHEMA_MIGRATIONS.full_name} "  # noqa: S608  # TableRef constant
             "WHERE success = FALSE ORDER BY version"
@@ -613,7 +588,6 @@ class MigrationRunner:
         stuck rows — check_stuck() raises for those before apply_all gets
         here.
         """
-        self._ensure_tracking_schema()
         rows = self._db.execute(
             f"SELECT version, success, content_hash FROM {SCHEMA_MIGRATIONS.full_name}"  # noqa: S608  # TableRef constant
         ).fetchall()
@@ -681,7 +655,6 @@ class MigrationRunner:
             MigrationError: If a stuck row blocks the retry, or if the
                 migration itself fails.
         """
-        self._ensure_tracking_schema()
         existing = self._db.execute(
             f"SELECT success, content_hash FROM {SCHEMA_MIGRATIONS.full_name} WHERE version = ?",  # noqa: S608  # TableRef constant
             [migration.version],

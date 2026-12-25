@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from moneybin import error_codes
-from moneybin.database import Database, has_column
+from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.investments.event_choices import validate_selection
 from moneybin.investments.event_planning import PlanningResult, Proposal, evaluate_plan
@@ -112,19 +112,18 @@ class InvestmentMatchingService:
         before the transform.
         """
         legs = INVESTMENT_EVENT_LEGS.full_name
-        candidate = "is_candidate"
-        if has_column(self._db, ACCOUNT_SETTINGS, "investment_source_type"):
-            chosen = f"""
-                SELECT source_event_key FROM {legs}
-                WHERE account_id IN (
-                    SELECT account_id FROM {ACCOUNT_SETTINGS.full_name}
-                    WHERE investment_source_type IS NOT NULL
-                )
-            """  # fixed TableRefs
-            candidate += (
-                f" AND left_source_event_key NOT IN ({chosen})"
-                f" AND right_source_event_key NOT IN ({chosen})"
+        chosen = f"""
+            SELECT source_event_key FROM {legs}
+            WHERE account_id IN (
+                SELECT account_id FROM {ACCOUNT_SETTINGS.full_name}
+                WHERE investment_source_type IS NOT NULL
             )
+        """  # fixed TableRefs
+        candidate = (
+            "is_candidate"
+            f" AND left_source_event_key NOT IN ({chosen})"
+            f" AND right_source_event_key NOT IN ({chosen})"
+        )
         # The evidence view compares every pair of legs, so it is read once and
         # its event keys select the headers and legs.
         evidence = self._rows(INVESTMENT_EVENT_EVIDENCE, candidate)

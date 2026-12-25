@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from moneybin import error_codes
-from moneybin.database import Database, has_column
+from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.investments.event_curation import (
     CurationRemap,
@@ -44,8 +44,6 @@ from moneybin.tables import (
     DIM_ACCOUNTS,
     FCT_INVESTMENT_TRANSACTIONS,
     INVESTMENT_EVENT_LEGS,
-    INVESTMENT_EVENT_MEMBERS,
-    INVESTMENT_MATCH_DECISIONS,
     LOT_SELECTIONS,
     SECURITIES,
 )
@@ -813,18 +811,9 @@ class InvestmentMembershipService:
 
         has_history = self._members.has_history()
         decisions = InvestmentMatchDecisionsRepo(self._db)
-        pending = (
-            [row for row in decisions.all_rows() if row["status"] == "pending"]
-            if has_column(self._db, INVESTMENT_MATCH_DECISIONS, "proposal_id")
-            else []
-        )
+        pending = [row for row in decisions.all_rows() if row["status"] == "pending"]
         if not has_history and not pending:
             return
-        if not has_column(self._db, INVESTMENT_EVENT_MEMBERS, "membership_id"):
-            raise UserError(
-                "Investment planning state requires a database upgrade before dependency changes.",
-                code=error_codes.INFRA_DATABASE_UPGRADE_REQUIRED,
-            )
         active = self._members.active_members()
         observed = read_rows(
             self._db, f"SELECT * FROM {INVESTMENT_EVENT_LEGS.full_name}"

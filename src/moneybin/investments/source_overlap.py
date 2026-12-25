@@ -82,15 +82,6 @@ def investment_source_overlap(db: Database) -> list[str]:
     choice is ``stale_source_choice_accounts``'s question. Reads
     ``app.account_settings`` directly because it runs before any transform.
     """
-    unchosen = ""
-    if has_column(db, ACCOUNT_SETTINGS, "investment_source_type"):
-        unchosen = f"""
-        AND NOT EXISTS (
-            SELECT 1 FROM {ACCOUNT_SETTINGS.full_name} AS s
-            WHERE s.account_id = p.account_id
-              AND s.investment_source_type IS NOT NULL
-        )
-        """  # noqa: S608  # TableRef constant
     rows = db.execute(
         f"""
         WITH {_scope_ctes()}
@@ -99,7 +90,12 @@ def investment_source_overlap(db: Database) -> list[str]:
         WHERE EXISTS (
             SELECT 1 FROM manual_identity AS m
             WHERE COALESCE(m.account_id, m.frozen_account_id) = p.account_id
-        ) {unchosen}
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM {ACCOUNT_SETTINGS.full_name} AS s
+            WHERE s.account_id = p.account_id
+              AND s.investment_source_type IS NOT NULL
+        )
         ORDER BY p.account_id
         """,  # noqa: S608  # TableRef constants
     ).fetchall()
@@ -112,12 +108,10 @@ def stale_source_choice_accounts(db: Database) -> list[str]:
     The choice (or its clearing) commits before the ledger restates, so a failed
     restate leaves the settings ahead of the tables. Three signals: the dim row
     lags the settings, a ledger row predates the change, or a row of another
-    source remains. Empty before the models are built or on an unmigrated catalog.
+    source remains. Empty before the models are built.
     """
     if not (
-        has_column(db, ACCOUNT_SETTINGS, "investment_source_type")
-        and has_column(db, ACCOUNT_SETTINGS, "investment_source_type_changed_at")
-        and has_column(db, DIM_ACCOUNTS, "investment_source_type")
+        has_column(db, DIM_ACCOUNTS, "investment_source_type")
         and has_column(db, DIM_ACCOUNTS, "investment_source_type_changed_at")
         and has_column(db, FCT_INVESTMENT_TRANSACTIONS, "source_type")
         and has_column(db, FCT_INVESTMENT_TRANSACTIONS, "updated_at")
@@ -207,17 +201,15 @@ def investment_source_evidence(
 
 def investment_source_choice_counts(db: Database) -> dict[str, int]:
     """Accounts per chosen source type; every accepted type is a key, zeros included."""
-    counts: dict[str, int] = {}
-    if has_column(db, ACCOUNT_SETTINGS, "investment_source_type"):
-        rows = db.execute(
-            f"""
-            SELECT investment_source_type, COUNT(*)
-            FROM {ACCOUNT_SETTINGS.full_name}
-            WHERE investment_source_type IS NOT NULL
-            GROUP BY 1
-            """  # noqa: S608  # TableRef constant
-        ).fetchall()
-        counts = {str(source): int(n) for source, n in rows}
+    rows = db.execute(
+        f"""
+        SELECT investment_source_type, COUNT(*)
+        FROM {ACCOUNT_SETTINGS.full_name}
+        WHERE investment_source_type IS NOT NULL
+        GROUP BY 1
+        """  # noqa: S608  # TableRef constant
+    ).fetchall()
+    counts = {str(source): int(n) for source, n in rows}
     return {source: counts.get(source, 0) for source in sorted(INVESTMENT_SOURCE_TYPES)}
 
 
