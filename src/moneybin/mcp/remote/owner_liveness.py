@@ -7,6 +7,7 @@ import fcntl
 import math
 import os
 import re
+import select
 import stat
 import threading
 import time
@@ -53,6 +54,8 @@ class OwnerLiveness:
         if not math.isfinite(max_age) or not 0 < max_age <= MAX_OWNER_AGE_SECONDS:
             raise ValueError("Owner liveness must expire within three seconds.")
         _validate_pipe(read_fd, os.O_RDONLY)
+        self._hangup = select.poll()
+        self._hangup.register(read_fd, select.POLLIN)
         self._fd: int | None = read_fd
         self._max_age = max_age
         self._monotonic = monotonic
@@ -102,6 +105,13 @@ class OwnerLiveness:
                         self._last_stamp = stamp
                     if len(self._buffer) >= _MAX_RECORD_BYTES:
                         raise ValueError
+                # A final heartbeat can remain readable after owner death.
+                # Darwin requires POLLIN interest to report pipe hangup.
+                if any(
+                    mask & (select.POLLHUP | select.POLLERR | select.POLLNVAL)
+                    for _, mask in self._hangup.poll(0)
+                ):
+                    raise ValueError
                 finished = self._monotonic()
                 latest = (
                     self._initial_stamp

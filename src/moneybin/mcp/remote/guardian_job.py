@@ -8,6 +8,7 @@ import hashlib
 import math
 import os
 import plistlib
+import re
 import secrets
 import socket
 import stat
@@ -110,6 +111,14 @@ async def caller_session(
     The yielded event signals guardian loss, never readiness. Losing the
     guardian must not cancel an otherwise healthy local stdio session.
     """
+    async with _heartbeat_session(peer, request) as (lost, _):
+        yield lost
+
+
+@asynccontextmanager
+async def _heartbeat_session(
+    peer: socket.socket, request: GuardianRequest
+) -> AsyncGenerator[tuple[asyncio.Event, OwnerHeartbeatWriter]]:
     loop = asyncio.get_running_loop()
     lost = asyncio.Event()
     timer: asyncio.TimerHandle | None = None
@@ -140,9 +149,57 @@ async def caller_session(
         heartbeat.write()
         timer = loop.call_later(HEARTBEAT_INTERVAL_SECONDS / 2, tick)
         try:
-            yield lost
+            yield lost, heartbeat
         finally:
             timer.cancel()
+
+
+def readiness_record(binding: str, generation: str) -> bytes:
+    """Encode the request digest and admitted profile generation only."""
+    if not re.fullmatch("[a-f0-9]{64}", binding) or not re.fullmatch(
+        "[a-f0-9]{32}", generation
+    ):
+        raise HandoffError("Invalid guardian readiness.")
+    return f"{binding} {generation}\n".encode("ascii")
+
+
+@asynccontextmanager
+async def ready_session(
+    peer: socket.socket, request: GuardianRequest, *, startup_timeout: float
+) -> AsyncGenerator[tuple[str, asyncio.Event]]:
+    """Maintain heartbeats while awaiting the guardian's final ingress check."""
+    with peer:
+        if not math.isfinite(startup_timeout) or startup_timeout <= 0:
+            raise ValueError("Finite positive startup bound required.")
+        async with _heartbeat_session(peer.dup(), request) as (lost, heartbeat):
+            # The guardian reads the request through EOF. Retain the reverse
+            # direction only until the single bounded acknowledgement arrives.
+            try:
+                peer.shutdown(socket.SHUT_WR)
+                peer.setblocking(False)
+                binding = request.binding()
+                limit = len(readiness_record(binding, "0" * 32))
+                reply = bytearray()
+                loop = asyncio.get_running_loop()
+                async with asyncio.timeout(startup_timeout):
+                    while chunk := await loop.sock_recv(peer, limit + 1 - len(reply)):
+                        reply.extend(chunk)
+                        if len(reply) > limit:
+                            raise ValueError
+                generation = (
+                    reply.partition(b" ")[2].removesuffix(b"\n").decode("ascii")
+                )
+                if lost.is_set() or bytes(reply) != readiness_record(
+                    binding, generation
+                ):
+                    raise ValueError
+                # A queued acknowledgement can outlive the guardian before the
+                # next periodic heartbeat has noticed its closed reader.
+                heartbeat.write()
+            except (OSError, ValueError, HandoffError, OwnerLivenessError):
+                raise HandoffError("Guardian readiness was not confirmed.") from None
+            peer.close()
+            yield generation, lost
 
 
 @contextmanager

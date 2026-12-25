@@ -483,3 +483,98 @@ async def test_caller_exit_drains_and_releases_the_exact_session(
         right.close()
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["ok", "empty", "truncated", "extra", "foreign", "invalid", "timeout", "cancel"],
+)
+async def test_wait_for_exact_guardian_readiness(
+    request_data: job.GuardianRequest, case: str
+) -> None:
+    import asyncio
+
+    from moneybin.mcp.remote.owner_liveness import OwnerLiveness
+
+    left, right = socket.socketpair()
+    generation = "a" * 32
+    ready = asyncio.Event()
+    release = asyncio.Event()
+
+    async def caller() -> None:
+        async with job.ready_session(
+            left, request_data, startup_timeout=0.15 if case == "timeout" else 3
+        ) as (actual, lost):
+            assert actual == generation and not lost.is_set()
+            ready.set()
+            await release.wait()
+
+    task = asyncio.create_task(caller())
+    try:
+        await asyncio.sleep(0)
+        assert not ready.is_set()
+        with (
+            right.dup() as reply,
+            job.receive_request(right, request_data.binding()) as (_, reader),
+        ):
+            live = OwnerLiveness(os.dup(reader))
+            try:
+                assert live.alive
+                payload = f"{request_data.binding()} {generation}\n".encode()
+                if case == "cancel":
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                elif case == "timeout":
+                    with pytest.raises(job.HandoffError):
+                        await asyncio.wait_for(task, 1)
+                else:
+                    response = {
+                        "empty": b"",
+                        "truncated": payload[:-1],
+                        "extra": payload + b"x",
+                        "foreign": b"f" * 64 + payload[64:],
+                        "invalid": payload[:65] + b"G" * 32 + b"\n",
+                    }.get(case, payload)
+                    reply.sendall(response[:10])
+                    await asyncio.sleep(0)
+                    assert not ready.is_set()
+                    reply.sendall(response[10:])
+                    reply.shutdown(socket.SHUT_WR)
+                    if case == "ok":
+                        await asyncio.wait_for(ready.wait(), 1)
+                        release.set()
+                        await task
+                    else:
+                        with pytest.raises(job.HandoffError):
+                            await task
+                        assert not ready.is_set()
+                assert not live.alive
+            finally:
+                live.close()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        left.close()
+        right.close()
+
+
+async def test_ready_reply_after_guardian_dropped_reader_is_refused(
+    request_data: job.GuardianRequest,
+) -> None:
+    import asyncio
+
+    left, right = socket.socketpair()
+
+    async def caller() -> None:
+        async with job.ready_session(left, request_data, startup_timeout=2):
+            pytest.fail("A stale reply cannot establish a live guardian")
+
+    task = asyncio.create_task(caller())
+    await asyncio.sleep(0)
+    with right.dup() as reply:
+        with job.receive_request(right, request_data.binding()):
+            pass
+        reply.sendall(job.readiness_record(request_data.binding(), "a" * 32))
+    with pytest.raises(job.HandoffError):
+        await task

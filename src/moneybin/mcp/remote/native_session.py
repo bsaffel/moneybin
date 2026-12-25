@@ -8,7 +8,11 @@ from dataclasses import dataclass, field
 
 from pydantic import SecretStr
 
-from moneybin.mcp.remote.guardian_job import guardian_session
+from moneybin.mcp.remote.guardian_job import (
+    HandoffError,
+    guardian_session,
+    readiness_record,
+)
 from moneybin.mcp.remote.identity import NativeIdentityRecipe
 from moneybin.mcp.remote.identity_launch import identity_plans
 from moneybin.mcp.remote.ingress_status import verify_ingress_status
@@ -118,3 +122,32 @@ async def native_session(
             peer, binding, build, startup_timeout=startup_timeout
         ) as guardian:
             yield guardian
+
+
+async def serve_guardian(
+    peer: socket.socket,
+    binding: str,
+    resolve: Callable[[ProfileOwnership, WorkerSpec], NativeRuntime],
+    *,
+    startup_timeout: float,
+) -> None:
+    """Acknowledge only a fully verified deployment and supervise it until exit."""
+    with peer:
+        async with native_session(
+            peer.dup(), binding, resolve, startup_timeout=startup_timeout
+        ) as guardian:
+            if not guardian.running:
+                raise HandoffError("Guardian stopped during startup.")
+            try:
+                peer.setblocking(False)
+                async with asyncio.timeout(startup_timeout):
+                    await asyncio.get_running_loop().sock_sendall(
+                        peer, readiness_record(binding, guardian.generation)
+                    )
+                peer.shutdown(socket.SHUT_WR)
+            except OSError:
+                raise HandoffError(
+                    "Guardian readiness could not be delivered."
+                ) from None
+            peer.close()
+            await guardian.wait_closed()

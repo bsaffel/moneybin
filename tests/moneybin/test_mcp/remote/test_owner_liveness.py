@@ -393,3 +393,24 @@ def test_concurrent_checks_and_close_always_end_denied(pipe: tuple[int, int]) ->
         for close in closures:
             close.result(timeout=1)
     assert not owner.alive
+
+
+@pytest.mark.parametrize("previously_ready", [True, False])
+def test_closed_writer_overrides_buffered_heartbeat(
+    pipe: tuple[int, int], previously_ready: bool
+) -> None:
+    from moneybin.mcp.remote.owner_liveness import OwnerLiveness, OwnerLivenessError
+
+    clock = Clock()
+    owner = OwnerLiveness(pipe[0], monotonic=clock)
+    try:
+        if previously_ready:
+            os.write(pipe[1], b"heartbeat 99.9\n")
+            assert owner.alive
+        os.write(pipe[1], b"heartbeat 100\n")
+        os.close(pipe[1])
+        with pytest.raises(OwnerLivenessError):
+            owner.check()
+        assert not owner.alive
+    finally:
+        owner.close()

@@ -1,5 +1,6 @@
 """Synthetic admission through heartbeat transfer, worker readiness and ingress."""
 
+import asyncio
 import os
 import socket
 import time
@@ -33,7 +34,17 @@ from tests.moneybin.test_services.test_remote_launch_gate import saved_profile
 
 
 @pytest.mark.parametrize(
-    "case", ["ok", "foreign", "wrong-node", "drift", "readback", "occupied"]
+    "case",
+    [
+        "ack",
+        "failed-ack",
+        "ok",
+        "foreign",
+        "wrong-node",
+        "drift",
+        "readback",
+        "occupied",
+    ],
 )
 async def test_native_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
@@ -123,7 +134,7 @@ async def test_native_session(
         async def probe(*args: Any, **kwargs: Any) -> None:
             events.append("readback")
             assert kwargs["expected_node_id"] == "node-a"
-            if case == "readback":
+            if case in {"readback", "failed-ack"}:
                 raise ValueError
 
         stack.enter_context(patch.object(OwnedProcess, "launch", side_effect=child))
@@ -162,6 +173,42 @@ async def test_native_session(
         stack.callback(os.close, writer)
         stack.callback(os.close, reader)
         left, right = socket.socketpair()
+        if case in {"ack", "failed-ack"}:
+            from moneybin.mcp.remote.guardian_job import HandoffError, ready_session
+            from moneybin.mcp.remote.native_session import serve_guardian
+
+            async def caller() -> None:
+                async with ready_session(left, request, startup_timeout=3) as (
+                    generation,
+                    lost,
+                ):
+                    assert case == "ack"
+                    assert events[-1] == "readback"
+                    assert generation == status["generation"]
+                    assert not lost.is_set()
+
+            task = asyncio.create_task(caller())
+            await asyncio.sleep(0)
+            try:
+                with (
+                    nullcontext()
+                    if case == "ack"
+                    else pytest.raises(SessionGuardianError)
+                ):
+                    await asyncio.wait_for(
+                        serve_guardian(
+                            right, request.binding(), resolve, startup_timeout=2
+                        ),
+                        5,
+                    )
+                with nullcontext() if case == "ack" else pytest.raises(HandoffError):
+                    await task
+                lock.assert_awaited_once()
+                assert not database.exists()
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            return
         send_request(left, request, reader)
         os.write(writer, f"heartbeat {time.monotonic()}\n".encode())
         expected_error = {

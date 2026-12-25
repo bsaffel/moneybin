@@ -135,6 +135,11 @@ class SessionGuardian:
         return tuple(self._children)
 
     @property
+    def generation(self) -> str:
+        """The exact profile ownership generation for this session."""
+        return self._owner.generation
+
+    @property
     def running(self) -> bool:
         """True only after all private and ingress checks pass."""
         return self._running and self._shutdown is None and self._owner_liveness.alive
