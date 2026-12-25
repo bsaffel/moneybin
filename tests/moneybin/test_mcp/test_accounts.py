@@ -2025,7 +2025,7 @@ async def test_type_override_normalizes_and_clears_through_mcp(
     assert result.to_dict()["data"]["account_type"] == "credit"
     refresh.assert_called_once()
     assert refresh.call_args.kwargs == {
-        "steps": ["match", "transform", "categorize"],
+        "steps": ["match", "categorize"],
         "actor": "mcp",
     }
     refresh.reset_mock()
@@ -2035,7 +2035,7 @@ async def test_type_override_normalizes_and_clears_through_mcp(
     assert cleared.to_dict()["data"]["account_type"] is None
     refresh.assert_called_once()
     assert refresh.call_args.kwargs == {
-        "steps": ["match", "transform", "categorize"],
+        "steps": ["match", "categorize"],
         "actor": "mcp",
     }
 
