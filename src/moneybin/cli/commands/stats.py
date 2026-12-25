@@ -20,7 +20,11 @@ from moneybin.cli.output import (
     quiet_option,
 )
 from moneybin.cli.render import build_summary, compose_human_result
-from moneybin.cli.utils import get_terminal_policy, handle_cli_errors
+from moneybin.cli.utils import (
+    abort_cli_error,
+    get_terminal_policy,
+    handle_cli_errors,
+)
 from moneybin.database import get_database
 from moneybin.tables import METRICS
 from moneybin.temporal import format_utc
@@ -193,8 +197,7 @@ def stats_command(
         try:
             delta = parse_duration(since)
         except ValueError as e:
-            logger.error(str(e))
-            raise typer.Exit(1) from e
+            abort_cli_error(e, output=output, exit_code=2)
         cutoff = datetime.now(tz=UTC) - delta
         where_clauses.append("recorded_at >= ?")
         params.append(cutoff)

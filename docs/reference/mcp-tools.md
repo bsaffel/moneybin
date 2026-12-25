@@ -19,7 +19,7 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 | [`gsheet_disconnect`](#gsheet_disconnect) | Soft-disconnect or exactly confirm a permanent purge. | write, destructive, not idempotent, open world | up to `medium` |
 | [`gsheet_pull`](#gsheet_pull) | Pull one or all connections. | write, not idempotent, open world | at least `medium` |
 | [`identity_links_decide`](#identity_links_decide) | Atomically accept or reject account, merchant, and security identity link decisions. | write, destructive, idempotent | at least `medium` |
-| [`import_confirm`](#import_confirm) | Atomically consume an unchanged preview and import its file. | write, not idempotent | up to `critical` |
+| [`import_confirm`](#import_confirm) | Atomically consume an unchanged preview and import its file, then refresh derived tables (refresh=False defers it). | write, not idempotent | up to `critical` |
 | [`import_files`](#import_files) | Import one or more files. | write, not idempotent | at least `critical` |
 | [`import_inbox_sync`](#import_inbox_sync) | Synchronize the import inbox. | write, not idempotent | at least `critical` |
 | [`import_labels_set`](#import_labels_set) | Set labels on one import. | write, idempotent | at least `medium` |
@@ -331,7 +331,7 @@ Accept or reject one security-link proposal.
 
 ### import_confirm
 
-Atomically consume an unchanged preview and import its file. Sign changes require human approval. Omit both approval fields for a native prompt. Without form support, show approval_request to the person. Only on explicit approval repeat the same call with confirmation_token and the matching approved_sign_convention. Never decide for them. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; name a new account with new_account, pick an existing one with account (name, handle or id), or answer any number with account_bindings={ref: account or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name a new account; offer the person its suggested_name.
+Atomically consume an unchanged preview and import its file, then refresh derived tables (refresh=False defers it). force=True re-imports a repeated file. Sign changes require human approval. Omit both approval fields for a native prompt. Without form support, show approval_request to the person. Only on explicit approval repeat the same call with confirmation_token and the matching approved_sign_convention. Never decide for them. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; name a new account with new_account, pick an existing one with account (name, handle or id), or answer any number with account_bindings={ref: account or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name a new account; offer the person its suggested_name.
 
 Access: write, not idempotent. Sensitivity: up to `critical`.
 
@@ -346,6 +346,8 @@ Access: write, not idempotent. Sensitivity: up to `critical`.
 | `account_metadata` | object of object of string |  |  |
 | `confirmation_token` | string |  |  |
 | `approved_sign_convention` | one of `negative_is_expense`, `negative_is_income`, `split_debit_credit` |  |  |
+| `refresh` | boolean | `true` |  |
+| `force` | boolean | `false` |  |
 
 ### import_files
 
@@ -913,7 +915,7 @@ Rename one tag everywhere.
 
 ### transactions_categorize_assist
 
-Fetch uncategorized transactions as PII-scrubbed records for LLM-assisted categorization. Merchant text (description/memo) IS sent in full — it's the categorization signal; only embedded PII (e.g. account numbers in the memo) is masked. No amounts, dates, or account IDs sent.
+Fetch uncategorized transactions as PII-scrubbed records for LLM-assisted categorization. Merchant text (description/memo) IS sent in full — it's the categorization signal; only embedded PII (e.g. account numbers in the memo) is masked. No amounts, dates, or account IDs sent. possible_transfer marks a row its source typed as a transfer with no confirmed other leg: check for one before proposing spending or income.
 
 Access: read-only, idempotent. Sensitivity: at least `medium`.
 

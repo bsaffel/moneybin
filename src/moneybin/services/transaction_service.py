@@ -1247,7 +1247,7 @@ class TransactionService:
                 actor=actor,
             )
             self._db.commit()
-        except Exception:
+        except BaseException:
             # Any failure between allocate_import_log() and the commit leaves
             # an orphaned ``importing``-status row in app.import_log that
             # blocks re-imports and shows up in `moneybin import history`.
@@ -1308,7 +1308,7 @@ class TransactionService:
                         category_id=entry["category_id"],
                     )
                 self._db.commit()
-            except Exception:
+            except BaseException:
                 self._db.rollback()
                 raise
 
@@ -1524,7 +1524,7 @@ class TransactionService:
                 )
                 added.append(tag)
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         logger.info(
@@ -1567,7 +1567,7 @@ class TransactionService:
                 )
                 removed.append(tag)
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         logger.info(
@@ -1857,7 +1857,7 @@ class TransactionService:
                 in_outer_txn=True,
             )
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         row = self._db.conn.execute(

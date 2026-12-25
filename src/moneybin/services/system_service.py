@@ -107,13 +107,13 @@ class SystemService:
         transactions_count, min_date, max_date = self._query_transactions()
         last_import_at = self._last_import_at()
         uncategorized = CategorizationService(self._db).count_uncategorized()
-        review = ReviewService.for_database(self._db).status()
+        review = ReviewService(self._db).status()
         freshness = TransformService(self._db).freshness()
         schema_drift = check_core_schema_drift(self._db)
 
         logger.info(
             f"System status: {accounts_count} accounts, {transactions_count} transactions, "
-            f"{review.matches_pending} matches pending, {uncategorized} uncategorized, "
+            f"{review.counts['matches']} matches pending, {uncategorized} uncategorized, "
             f"transforms_pending={freshness.pending}"
         )
         return SystemStatus(

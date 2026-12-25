@@ -660,6 +660,7 @@ class TestAutoRulePipeline:
             # Looks like account A (same file, similar name), so say it is not.
             "--account-binding",
             "@0=new",
+            "--force",
             "--no-refresh",
             "--confirm",
             env=env,

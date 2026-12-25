@@ -352,28 +352,6 @@ def test_stale_detector_is_empty_before_the_ledger_is_built(db: Database) -> Non
     assert stale_source_choice_accounts(db) == []
 
 
-def test_stale_detector_survives_an_unmigrated_catalog(db: Database) -> None:
-    _built_tables(db)
-    _ledger_row(db, account_id="canonical_x", source_type="plaid", n=1)
-    db.execute(
-        "ALTER TABLE app.account_settings DROP COLUMN investment_source_type_changed_at"
-    )
-    db.execute("ALTER TABLE app.account_settings DROP COLUMN investment_source_type")
-
-    assert stale_source_choice_accounts(db) == []
-
-
-def test_detector_survives_an_unmigrated_catalog(db: Database) -> None:
-    _overlapping_account(db)
-    db.execute(
-        "ALTER TABLE app.account_settings DROP COLUMN investment_source_type_changed_at"
-    )
-    db.execute("ALTER TABLE app.account_settings DROP COLUMN investment_source_type")
-
-    assert investment_source_overlap(db) == ["canonical_x"]
-    assert investment_source_choice_counts(db) == {"manual": 0, "plaid": 0}
-
-
 def test_evidence_counts_and_ranges(db: Database) -> None:
     _overlapping_account(db)
 

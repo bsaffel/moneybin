@@ -476,6 +476,7 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         # transform_dataframe's docstring — same shape as
         # tabular_formats.institution_name.
         "source_origin": DataClass.INSTITUTION,
+        "source_sheet": DataClass.TXN_TYPE,
         "source_type": DataClass.TXN_TYPE,
         "started_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "status": DataClass.TXN_TYPE,

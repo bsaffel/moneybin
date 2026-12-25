@@ -265,6 +265,7 @@ Every read-only and write-shaped CLI command supports `--output json` and emits 
 ```json
 {
   "imported_count": 142,
+  "already_imported_count": 0,
   "failed_count": 0,
   "total_count": 142,
   "transforms_applied": true,

@@ -1701,7 +1701,7 @@ def _remove_balance_assertion(
         )
 
 
-@mcp_tool(read_only=False, destructive=True, idempotent=True)
+@mcp_tool(read_only=False, destructive=True, idempotent=True, timeout_seconds=180.0)
 async def accounts_balance_assert_coarse(
     account: str,
     as_of: _date,

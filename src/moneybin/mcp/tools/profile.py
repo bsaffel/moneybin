@@ -61,7 +61,7 @@ def profile() -> ResponseEnvelope[ProfilePayload]:
     )
 
 
-@mcp_tool(domain="profile", read_only=False, idempotent=True)
+@mcp_tool(domain="profile", read_only=False, idempotent=True, timeout_seconds=180.0)
 def profile_set(
     home_currency: str | None = None,
     display_currency_targets: list[str] | None = None,

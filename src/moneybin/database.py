@@ -461,18 +461,11 @@ EXPECTED_CORE_COLUMNS: dict[str, frozenset[str]] = {
 def has_column(db: "Database", table: TableRef, column: str) -> bool:
     """True if *column* exists on *table*, per the live catalog.
 
-    A read-only open skips schema init, migrations, and SQLMesh model
-    materialization entirely (see ``Database.__init__``'s ``read_only``
-    branch), so a query against a materialized ``core.*`` table added by a
-    model change that hasn't been re-run yet -- or an ``app.*`` column added
-    by a migration that hasn't applied yet -- would otherwise raise a raw
-    DuckDB binder error before either mechanism catches up. Callers on a
-    read path that cannot assume a fresh materialization use this to build a
-    guarded projection instead: select the column when present, fall back to
-    a documented default (typically ``NULL``) when absent. Moved here from
-    ``seeds.py`` (originally added for a pre-V032 ``seeds.categories``
-    column) so both a read-only service query and the write-mode
-    ``refresh_views`` tolerate the same class of drift through one helper.
+    SQLMesh builds ``core.*`` and ``seeds.*``, so a database can be open before a
+    transform gives one of them a newly added column. Such a read selects the
+    column when present and falls back to a documented default (typically
+    ``NULL``) when absent. Pointless on ``app.*`` or ``raw.*``: every open brings
+    those to their current shape or refuses the database.
     """
     row = db.execute(
         "SELECT 1 FROM duckdb_columns() "
@@ -1776,13 +1769,9 @@ def _read_only_ladder_is_behind(db: "Database") -> bool:
     shape from scratch, so ``MigrationRunner.pending()`` reporting every
     migration unapplied does not mean anything is actually behind.
 
-    Any ``duckdb.Error`` counts as behind too — including a
-    ``CatalogException`` (schema init never completed against this file) and
-    an attempted write DuckDB's read-only attach refuses (``pending()``'s
-    ``_ensure_tracking_schema`` self-heal ALTERs a pre-V013 database's
-    tracking table if it lacks ``content_hash``). Either way, the
-    escalation's write open re-runs ``init_schemas()`` and the migration
-    ladder, which is exactly the idempotent repair for both cases.
+    Any ``duckdb.Error`` counts as behind too, such as a ``CatalogException``
+    when schema init never completed against this file. The escalation's write
+    open re-runs ``init_schemas()`` and the migration ladder, which repairs it.
     """
     from moneybin.migrations import MigrationRunner, get_current_versions
 

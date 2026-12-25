@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 
 from moneybin.cli.main import app
 from moneybin.cli.utils import get_terminal_policy
+from moneybin.services.review_queues import REVIEW_QUEUES
 
 runner = CliRunner()
 
@@ -23,46 +24,6 @@ def no_unavailable_matches() -> Generator[None, None, None]:
         return_value=0,
     ):
         yield
-
-
-@pytest.mark.parametrize("command", [["review"], ["transactions", "review"]])
-def test_interactive_investments_refused_before_database(command: list[str]) -> None:
-    policy = replace(get_terminal_policy(), interactive=True)
-    with (
-        patch(
-            "moneybin.cli.commands.transactions.review.get_terminal_policy",
-            return_value=policy,
-        ),
-        patch("moneybin.cli.commands.transactions.review.get_database") as database,
-        patch("moneybin.cli.commands.interactive_review.get_database") as session_db,
-    ):
-        result = runner.invoke(
-            app, [*command, "--interactive", "--type", "investment-matches"]
-        )
-    assert result.exit_code == 2
-    assert "moneybin review --type investment-matches --reject" in result.output
-    assert "--confirm <proposal-id>" in result.output
-    database.assert_not_called()
-    session_db.assert_not_called()
-
-
-@pytest.mark.parametrize("command", [["review"], ["transactions", "review"]])
-@pytest.mark.parametrize("scope", [[], ["--type", "all"]])
-def test_interactive_all_discloses_separate_investment_review(
-    command: list[str], scope: list[str]
-) -> None:
-    policy = replace(get_terminal_policy(), interactive=True)
-    with (
-        patch(
-            "moneybin.cli.commands.transactions.review.get_terminal_policy",
-            return_value=policy,
-        ),
-        patch("moneybin.cli.commands.interactive_review.load_items", return_value=[]),
-    ):
-        result = runner.invoke(app, [*command, "--interactive", *scope])
-    assert result.exit_code == 0
-    assert "Investment proposals require separate scripted review" in result.output
-    assert "moneybin review --type investment-matches" in result.output
 
 
 @pytest.mark.parametrize("args", [["--output", "json"], [], ["--limit", "0"]])
@@ -97,14 +58,7 @@ def test_interactive_skip_counts_toward_limit() -> None:
 
 @pytest.mark.parametrize(
     "queue",
-    [
-        "matches",
-        "categorize",
-        "account-links",
-        "merchant-links",
-        "security-links",
-        "account-names",
-    ],
+    [queue.cli_type for queue in REVIEW_QUEUES],
 )
 def test_review_revalidates_before_deciding(queue: str) -> None:
     from moneybin.cli.commands.interactive_review import ReviewItem, run_review

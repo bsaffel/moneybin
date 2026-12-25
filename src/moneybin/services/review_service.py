@@ -1,96 +1,55 @@
-"""Compose cash, investment, categorization, and identity review counts."""
+"""Count what is waiting in every declared review queue."""
 
 from __future__ import annotations
 
-from dataclasses import astuple, dataclass
-from typing import Self
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from moneybin.database import Database
-from moneybin.services.account_links_service import AccountLinksService
-from moneybin.services.account_name_reviews_service import AccountNameReviewsService
-from moneybin.services.auto_rule_service import AutoRuleService
-from moneybin.services.categorization import CategorizationService
-from moneybin.services.investment_matching_service import InvestmentMatchingService
-from moneybin.services.matching_service import MatchingService
-from moneybin.services.merchant_links_service import MerchantLinksService
-from moneybin.services.security_links_service import SecurityLinksService
+from moneybin.services.review_queues import REVIEW_QUEUES
+
+if TYPE_CHECKING:
+    from moneybin.database import Database
+    from moneybin.privacy.payloads.reviews import ReviewQueueKind
 
 
 @dataclass(frozen=True)
 class ReviewStatus:
-    """Pending counts for every review queue at a point in time.
+    """Pending counts for every review queue at a point in time."""
 
-    One field per ``ReviewQueueKind``; a test holds the two lists together.
-    """
-
-    matches_pending: int
-    categorize_pending: int
-    account_links_pending: int
-    merchant_links_pending: int
-    security_links_pending: int
-    investment_matches_pending: int
-    account_names_pending: int
-    auto_rules_pending: int
-    rule_conflicts_pending: int
-    source_categories_pending: int
+    counts: Mapping[ReviewQueueKind, int]
 
     @property
     def total(self) -> int:
-        """Sum of all review queues."""
-        return sum(astuple(self))
+        """How many items need the person; suggestions are counted apart."""
+        return self._sum(suggestions=False)
+
+    @property
+    def suggestions(self) -> int:
+        """How many optional suggestions are waiting."""
+        return self._sum(suggestions=True)
+
+    def _sum(self, *, suggestions: bool) -> int:
+        return sum(
+            self.counts[queue.kind]
+            for queue in REVIEW_QUEUES
+            if queue.is_suggestion is suggestions
+        )
+
+    def by_field(self) -> dict[str, int]:
+        """Counts under their ``moneybin review --output json`` keys."""
+        return {queue.count_field: self.counts[queue.kind] for queue in REVIEW_QUEUES}
 
 
 class ReviewService:
-    """Compose the existing domain services into unified review counts."""
+    """Unified review counts over one connection."""
 
-    def __init__(
-        self,
-        match_service: MatchingService,
-        categorize_service: CategorizationService,
-        account_links_service: AccountLinksService,
-        merchant_links_service: MerchantLinksService,
-        security_links_service: SecurityLinksService,
-        investment_matching_service: InvestmentMatchingService,
-        account_name_reviews_service: AccountNameReviewsService,
-        auto_rule_service: AutoRuleService,
-    ) -> None:
-        """Bind to existing services."""
-        self._match_service = match_service
-        self._categorize_service = categorize_service
-        self._account_links_service = account_links_service
-        self._merchant_links_service = merchant_links_service
-        self._security_links_service = security_links_service
-        self._investment_matching_service = investment_matching_service
-        self._account_name_reviews_service = account_name_reviews_service
-        self._auto_rule_service = auto_rule_service
-
-    @classmethod
-    def for_database(cls, db: Database) -> Self:
-        """Bind to the default services over one connection."""
-        return cls(
-            match_service=MatchingService(db),
-            categorize_service=CategorizationService(db),
-            account_links_service=AccountLinksService(db),
-            merchant_links_service=MerchantLinksService(db),
-            security_links_service=SecurityLinksService(db),
-            investment_matching_service=InvestmentMatchingService(db),
-            account_name_reviews_service=AccountNameReviewsService(db),
-            auto_rule_service=AutoRuleService(db),
-        )
+    def __init__(self, db: Database) -> None:
+        """Bind to an open connection."""
+        self._db = db
 
     def status(self) -> ReviewStatus:
-        """Return current queue counts for all review domains."""
-        return ReviewStatus(
-            matches_pending=self._match_service.count_pending(),
-            categorize_pending=self._categorize_service.count_pending_review(),
-            account_links_pending=self._account_links_service.count_pending(),
-            merchant_links_pending=self._merchant_links_service.count_pending(),
-            security_links_pending=self._security_links_service.count_pending(),
-            investment_matches_pending=self._investment_matching_service.count_pending(),
-            account_names_pending=self._account_name_reviews_service.count_pending(),
-            auto_rules_pending=self._auto_rule_service.count_pending_proposals(),
-            rule_conflicts_pending=self._categorize_service.count_rule_conflicts(),
-            source_categories_pending=len(
-                self._categorize_service.list_unmapped_source_terms()
-            ),
-        )
+        """Return current pending counts for all review queues."""
+        return ReviewStatus({
+            queue.kind: queue.count_pending(self._db) for queue in REVIEW_QUEUES
+        })

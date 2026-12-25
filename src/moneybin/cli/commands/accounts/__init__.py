@@ -40,6 +40,7 @@ from moneybin.cli.utils import (
     format_cli_attention,
     get_terminal_policy,
     handle_cli_errors,
+    parse_cli_decimal,
     warn_withheld_accounts,
 )
 from moneybin.cli.utils import (
@@ -417,12 +418,19 @@ def accounts_set(
         clear_default_cost_basis_method,
     )
     _add("investment_source_type", investment_source_type, clear_investment_source_type)
+    _add(
+        "credit_limit",
+        parse_cli_decimal(credit_limit, "--credit-limit")
+        if credit_limit is not None
+        else None,
+        clear_credit_limit,
+    )
     if include_in_net_worth is not None:
         diff["include_in_net_worth"] = include_in_net_worth
     if is_archived is not None:
         diff["archived"] = is_archived
 
-    if not diff and credit_limit is None and not clear_credit_limit:
+    if not diff:
         typer.echo(
             "error: at least one --field flag is required (or use --clear-FIELD)",
             err=True,
@@ -481,13 +489,6 @@ def accounts_set(
                         typer.echo("Cancelled — nothing was changed.", err=True)
                         raise typer.Exit(0)
         with get_database(read_only=False) as db:
-            # Decimal conversion inside the handler so InvalidOperation surfaces
-            # via classify_user_error rather than as a raw traceback.
-            _add(
-                "credit_limit",
-                Decimal(credit_limit) if credit_limit is not None else None,
-                clear_credit_limit,
-            )
             settings, warnings = update_account_settings(
                 db,
                 account_id,

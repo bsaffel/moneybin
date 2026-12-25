@@ -25,11 +25,13 @@ from moneybin.privacy.payloads.system import (
     SystemStatusPayload,
     SystemStatusReader,
     SystemStatusReviewQueueInfo,
+    SystemStatusReviewsInfo,
     SystemStatusSchemaDrift,
     SystemStatusTransactionsInfo,
     SystemStatusTransformsInfo,
     SystemStatusWriter,
 )
+from moneybin.services.review_queues import REVIEW_QUEUES
 from moneybin.temporal import format_utc
 
 if TYPE_CHECKING:
@@ -120,36 +122,28 @@ def overview_payload(
                 status.last_import_at.isoformat() if status.last_import_at else None
             ),
         ),
-        matches=SystemStatusReviewQueueInfo(pending_review=review.matches_pending),
-        account_links=SystemStatusReviewQueueInfo(
-            pending_review=review.account_links_pending
-        ),
-        merchant_links=SystemStatusReviewQueueInfo(
-            pending_review=review.merchant_links_pending
-        ),
-        security_links=SystemStatusReviewQueueInfo(
-            pending_review=review.security_links_pending
-        ),
+        matches=SystemStatusReviewQueueInfo(review.counts["matches"]),
+        account_links=SystemStatusReviewQueueInfo(review.counts["account_links"]),
+        merchant_links=SystemStatusReviewQueueInfo(review.counts["merchant_links"]),
+        security_links=SystemStatusReviewQueueInfo(review.counts["security_links"]),
         investment_matches=SystemStatusReviewQueueInfo(
-            pending_review=review.investment_matches_pending
+            review.counts["investment_matches"]
         ),
-        account_names=SystemStatusReviewQueueInfo(
-            pending_review=review.account_names_pending
-        ),
-        auto_rules=SystemStatusReviewQueueInfo(
-            pending_review=review.auto_rules_pending
-        ),
-        rule_conflicts=SystemStatusReviewQueueInfo(
-            pending_review=review.rule_conflicts_pending
-        ),
+        account_names=SystemStatusReviewQueueInfo(review.counts["account_names"]),
+        auto_rules=SystemStatusReviewQueueInfo(review.counts["auto_rules"]),
+        rule_conflicts=SystemStatusReviewQueueInfo(review.counts["rule_conflicts"]),
         source_categories=SystemStatusReviewQueueInfo(
-            pending_review=review.source_categories_pending
+            review.counts["source_categories"]
         ),
         categorization=SystemStatusCategorizationInfo(
             uncategorized=status.categorize_pending,
-            pending_review=review.categorize_pending,
+            pending_review=review.counts["categorization"],
         ),
-        reviews=SystemStatusReviewQueueInfo(pending_review=review.total),
+        reviews=SystemStatusReviewsInfo(
+            pending_review=review.total,
+            suggestions=review.suggestions,
+            queues={queue.kind: review.counts[queue.kind] for queue in REVIEW_QUEUES},
+        ),
         transforms=SystemStatusTransformsInfo(
             pending=status.transforms_pending,
             last_apply_at=(
@@ -191,7 +185,11 @@ def locked_overview_payload(
         categorization=SystemStatusCategorizationInfo(
             uncategorized=0, pending_review=0
         ),
-        reviews=SystemStatusReviewQueueInfo(pending_review=0),
+        reviews=SystemStatusReviewsInfo(
+            pending_review=0,
+            suggestions=0,
+            queues={queue.kind: 0 for queue in REVIEW_QUEUES},
+        ),
         transforms=SystemStatusTransformsInfo(
             pending=False, last_apply_at=None, missing_models=[]
         ),

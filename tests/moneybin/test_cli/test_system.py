@@ -50,18 +50,18 @@ def _fixed_status() -> SystemStatus:
         transactions_count=5,
         transactions_date_range=(date(2025, 1, 1), date(2025, 3, 31)),
         last_import_at=None,
-        review=ReviewStatus(
-            matches_pending=1,
-            categorize_pending=2,
-            account_links_pending=3,
-            merchant_links_pending=4,
-            security_links_pending=5,
-            investment_matches_pending=6,
-            account_names_pending=7,
-            auto_rules_pending=8,
-            rule_conflicts_pending=9,
-            source_categories_pending=10,
-        ),
+        review=ReviewStatus({
+            "matches": 1,
+            "categorization": 2,
+            "account_links": 3,
+            "merchant_links": 4,
+            "security_links": 5,
+            "investment_matches": 6,
+            "account_names": 7,
+            "auto_rules": 8,
+            "rule_conflicts": 9,
+            "source_categories": 10,
+        }),
         categorize_pending=3,
         transforms_pending=False,
         transforms_last_apply_at=None,
@@ -129,7 +129,7 @@ def test_system_status_json_output_is_the_mcp_sectioned_shape() -> None:
 
 @pytest.mark.usefixtures("_status_reads")
 def test_system_status_json_counts_every_review_queue() -> None:
-    """Each `reviews` kind has its own block, and `reviews` holds the total."""
+    """Each `reviews` kind has its own block, and `reviews` lists them all."""
     result = runner.invoke(app, ["system", "status", "--output", "json"])
     assert result.exit_code == 0, result.output
     overview = json.loads(result.stdout)["data"]["sections"][0]["overview"]
@@ -149,7 +149,11 @@ def test_system_status_json_counts_every_review_queue() -> None:
         "rule_conflicts": 9,
         "source_categories": 10,
     }
-    assert overview["reviews"] == {"pending_review": 55}
+    assert overview["reviews"] == {
+        "pending_review": 47,
+        "suggestions": 8,
+        "queues": counts,
+    }
 
 
 def test_system_status_json_reports_a_held_lock_as_an_error_envelope(

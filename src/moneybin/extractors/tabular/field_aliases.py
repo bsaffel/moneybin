@@ -105,6 +105,9 @@ FIELD_ALIASES: dict[str, list[str]] = {
     "balance": [
         "balance",
         "running balance",
+        "running bal",
+        "running bal.",
+        "bal",
         "available balance",
         "ledger balance",
     ],
@@ -166,6 +169,9 @@ REQUIRED_FIELDS: frozenset[str] = frozenset({
 })
 
 _NORMALIZE_RE = re.compile(r"[\s_\-]+")
+# Words that mark a column as a balance even where the full header is no alias.
+_BALANCE_WORDS = frozenset({"bal", "balance", "running"})
+
 _QUOTE_RE = re.compile(r"""^["']|["']$""")
 
 
@@ -198,3 +204,8 @@ def match_header_to_field(header: str) -> str | None:
     """
     normalized = normalize_header(header)
     return _ALIAS_TO_FIELD.get(normalized)
+
+
+def names_a_balance(header: str) -> bool:
+    """Whether a header's words say the column holds a balance, not an amount."""
+    return not _BALANCE_WORDS.isdisjoint(re.findall(r"[a-z]+", header.lower()))

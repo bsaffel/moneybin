@@ -2102,6 +2102,126 @@ class TestManualEntry:
             service.create_manual_batch([self._entry(currency_code="usd")], actor="cli")
 
 
+def _interrupt_after(
+    monkeypatch: pytest.MonkeyPatch, target: object, name: str, *, calls: int
+) -> None:
+    """Let ``target.name`` finish ``calls`` times, then raise as Ctrl-C would."""
+    original = getattr(target, name)
+    seen = 0
+
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        nonlocal seen
+        result = original(*args, **kwargs)
+        seen += 1
+        if seen == calls:
+            raise KeyboardInterrupt
+        return result
+
+    monkeypatch.setattr(target, name, wrapper)
+
+
+class TestInterruptedWrites:
+    """Ctrl-C part-way through a write undoes it and leaves the database usable."""
+
+    @pytest.fixture()
+    def service(self, transaction_db: Database) -> TransactionService:
+        add_user_categories(transaction_db, "Supplies")
+        return TransactionService(transaction_db)
+
+    @pytest.mark.unit
+    def test_add_tags(
+        self, service: TransactionService, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with monkeypatch.context() as patch:
+            _interrupt_after(patch, service._tags_repo, "add", calls=1)  # pyright: ignore[reportPrivateUsage]
+            with pytest.raises(KeyboardInterrupt):
+                service.add_tags("T1", ["one", "two"], actor="cli")
+        assert service.list_tags("T1") == []
+        assert service.add_tags("T1", ["one", "two"], actor="cli") == ["one", "two"]
+
+    @pytest.mark.unit
+    def test_remove_tags(
+        self, service: TransactionService, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        service.add_tags("T1", ["one", "two"], actor="cli")
+        with monkeypatch.context() as patch:
+            _interrupt_after(patch, service._tags_repo, "remove", calls=1)  # pyright: ignore[reportPrivateUsage]
+            with pytest.raises(KeyboardInterrupt):
+                service.remove_tags("T1", ["one", "two"], actor="cli")
+        assert service.list_tags("T1") == ["one", "two"]
+        assert service.remove_tags("T1", ["one", "two"], actor="cli") == ["one", "two"]
+
+    @pytest.mark.unit
+    def test_add_split(
+        self, service: TransactionService, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def add() -> Split:
+            return service.add_split(
+                "T1", Decimal("-30.00"), category="Supplies", actor="cli"
+            )
+
+        with monkeypatch.context() as patch:
+            _interrupt_after(patch, service._splits_repo, "insert", calls=1)  # pyright: ignore[reportPrivateUsage]
+            with pytest.raises(KeyboardInterrupt):
+                add()
+        assert service.list_splits("T1") == []
+        assert add().ord == 0
+
+    @pytest.mark.unit
+    def test_manual_batch_is_undone_and_marked_failed(
+        self,
+        service: TransactionService,
+        transaction_db: Database,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        TestManualEntry._seed_account(transaction_db)  # pyright: ignore[reportPrivateUsage]
+        _interrupt_after(
+            monkeypatch,
+            service._audit,  # pyright: ignore[reportPrivateUsage]
+            "record_audit_event",
+            calls=1,
+        )
+        with pytest.raises(KeyboardInterrupt):
+            service.create_manual_batch(
+                [TestManualEntry._entry()],  # pyright: ignore[reportPrivateUsage]
+                actor="cli",
+            )
+        assert transaction_db.conn.execute(
+            "SELECT COUNT(*) FROM raw.manual_transactions"
+        ).fetchone() == (0,)
+        assert transaction_db.conn.execute(
+            "SELECT status FROM app.import_log"
+        ).fetchall() == [("failed",)]
+
+    @pytest.mark.unit
+    def test_manual_batch_categories_are_all_or_nothing(
+        self,
+        service: TransactionService,
+        transaction_db: Database,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        TestManualEntry._seed_account(transaction_db)  # pyright: ignore[reportPrivateUsage]
+        _interrupt_after(
+            monkeypatch,
+            CategorizationService,
+            "set_category_in_active_txn",
+            calls=1,
+        )
+        count_categories = "SELECT COUNT(*) FROM app.transaction_categories"
+        before = transaction_db.conn.execute(count_categories).fetchone()
+        entry = TestManualEntry._entry(category="Supplies")  # pyright: ignore[reportPrivateUsage]
+        with pytest.raises(KeyboardInterrupt):
+            service.create_manual_batch([entry, entry], actor="cli")
+        # The entries were already saved; only their categories are undone.
+        assert transaction_db.conn.execute(
+            "SELECT COUNT(*) FROM raw.manual_transactions"
+        ).fetchone() == (2,)
+        assert transaction_db.conn.execute(count_categories).fetchone() == before
+        # A new transaction can start, so none was left open.
+        transaction_db.begin()
+        transaction_db.rollback()
+
+
 class TestCurationTransactionIdResolution:
     """Curation writes resolve a superseded transaction_id (issue #538).
 

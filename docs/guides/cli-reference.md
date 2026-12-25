@@ -30,7 +30,7 @@ These flags appear on commands across every group. They are not repeated in the 
 
 ### Date and duration formats
 
-- **Date arguments** (`--from`, `--to`, `--as-of`, `--date`) are ISO 8601 `YYYY-MM-DD`. Month-grain commands like `reports cash-flow` use `--from-month`/`--to-month` and document `YYYY-MM-01` in their `--help`.
+- **Date arguments** (`--from`, `--to`, `--as-of`, `--date`) are ISO 8601 `YYYY-MM-DD`. A mistyped date or amount names the option and the expected form and exits 2; with `--output json` the error is a JSON envelope on stdout. Month-grain commands like `reports cash-flow` use `--from-month`/`--to-month` and document `YYYY-MM-01` in their `--help`.
 - **Duration shortcuts** (`7d`, `24h`, `5m`) are accepted on `logs` (`--since`, `--until`) and `stats` (`--since`). They are **not** accepted on report or sync date filters — use absolute dates there.
 - Timestamps in JSON output are ISO 8601; dates are `YYYY-MM-DD` strings (not epoch seconds).
 
@@ -127,7 +127,7 @@ The CLI has a few task-shaped overlaps; this section disambiguates the common on
 
 - **`transactions list`** — filtered scanning ("show me April groceries"). Supports `--account`, `--from`/`--to`, `--category`, `--uncategorized`, `--limit`. Returns raw rows; no workflow.
 - **`transactions categorize pending`** — specifically hunting uncategorized rows for a categorization pass. Supports `--sort {date,impact}`, `--min-amount`, and `--account`.
-- **`review`** — the curator queue across every pending decision: dedup/transfer and investment matches, uncategorized rows, account/merchant/security links, account names to confirm, suggested automatic rules, rule conflicts, and imported category terms to map. A bare `moneybin review` prints the counts; `--type` narrows to one queue and `--confirm`/`--reject` drive matches from a script.
+- **`review`** — the curator queue across every pending decision: dedup/transfer and investment matches, uncategorized rows, account/merchant/security links, account names to confirm, suggested automatic rules, rule conflicts, and imported category terms to map. A bare `moneybin review` prints the counts, `--interactive` decides any of them, `--type` narrows to one queue, and `--confirm`/`--reject` drive matches from a script.
 
 **"Refresh / transform / categorize run — which?"**
 
@@ -192,18 +192,20 @@ What needs your attention, across every queue that holds a pending decision.
 A bare `moneybin review` prints the counts for every queue: matches,
 investment-matches, uncategorized, account-links, merchant-links,
 security-links, account-names, auto-rules, rule-conflicts,
-source-categories. `--type` narrows to one queue. `--interactive` walks pending decisions in a terminal, with
-accept, reject, skip, and quit actions; `--limit` bounds the items shown.
+source-categories. The total covers the items that need you; suggested automatic
+rules are optional and counted separately. `--type` narrows to one queue.
+`--interactive` decides items from every queue in a terminal, with skip and quit
+on each; `--limit` bounds the items shown.
 For scripted match decisions, use `--type matches` with `--confirm <id>`,
 `--reject <id>`, or `--confirm-all`. To reject a categorization attempt, discover
 its ID with `transactions categorize pending --pending-only`, then pass
 `--type categorize --reject <decision-id>`. To inspect the queues, use
 `transactions matches pending`, `transactions categorize pending`,
 `accounts links pending`, `merchants links pending`, `investments securities
-links pending`, or `review --type account-names`. Three queues are counted
-here and decided elsewhere: `transactions categorize auto` for suggested
-automatic rules, `transactions categorize rules resolve` for rule conflicts, and
-`categories mappings set` for imported category terms. Commands: [`reference/cli/review.md`](../reference/cli/review.md).
+links pending`, or `review --type account-names`. Scripts decide the last three
+queues with `transactions categorize auto accept` for suggested automatic rules,
+`transactions categorize rules resolve` for rule conflicts, and `categories
+mappings set` for imported category terms. Commands: [`reference/cli/review.md`](../reference/cli/review.md).
 
 ## Ingestion
 
@@ -211,7 +213,10 @@ automatic rules, `transactions categorize rules resolve` for rule conflicts, and
 
 File imports and inbox drain. `import files` auto-detects the type (CSV, OFX,
 QFX, PDF) and runs the refresh pipeline after loading; `import preview` reads
-the file's structure without writing anything. `import history` shows each
+the file's structure without writing anything. `import confirm` finishes a file
+that stopped to ask, and runs the same refresh `import files` does. Both take
+`--no-refresh` to defer it. Importing a file again succeeds and loads nothing
+unless `--force` is passed. `import history` shows each
 batch with its status and rows in and rejected; `--wide` adds the source file's
 full path, which is what tells two same-named imports apart. `import revert
 <batch-id>` deletes the batch's rows from `raw` and everything downstream.
@@ -831,8 +836,8 @@ moneybin system status --output json \
 ### Interactive review
 
 Run `moneybin review --interactive --type all --limit 20` in a terminal to
-review matches, uncategorized transactions, account, merchant, and security
-links, and accounts MoneyBin had to name. Bare `moneybin review` continues to show queue counts.
+review every queue. Items that need you come first and suggested automatic rules
+last. Bare `moneybin review` continues to show queue counts.
 
 Each item shows its evidence before offering accept, reject, skip, or quit.
 Identity groups show all candidates together; accepting requires an explicit
@@ -841,6 +846,13 @@ merges keep their impact confirmation. Security identity accepts merge and delet
 the provisional security; price-feed accepts only bind a key. An account name
 offers keep or rename instead, and either settles it for good; `accounts set
 <account> --account-name <name>` does the same from a script.
+
+An investment match shows both sides and asks which value to keep for each field
+the sources disagree on. A rule conflict offers replacing the active rule, keeping
+both with a new priority, or cancelling the refused rule. An imported category
+term maps to an existing category, a new one, or is ignored. A suggested automatic
+rule that is broad or has a very short pattern asks again before it is created;
+answering no leaves it pending.
 
 The session limit counts every displayed item, including skipped items; one
 identity group counts as one item. Changed decisions are skipped for fresh review.

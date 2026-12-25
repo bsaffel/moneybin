@@ -471,35 +471,7 @@ class AccountService:
         assert_account_exists(self._db, account_id)
 
     def _load_settings(self, account_id: str) -> AccountSettings | None:
-        """Load settings for an account; ``None`` if no row exists (read, free).
-
-        ``archived_at`` is projected only when the live ``app.account_settings``
-        catalog has it -- see the matching comment in ``list_accounts``. A
-        profile opened with ``no_auto_upgrade=True`` (config.py's documented
-        operator mode) skips V063 -- the migration that added this column --
-        forever, not just until the next migration run: ``Database.__init__``
-        calls ``init_schemas()`` (``CREATE TABLE IF NOT EXISTS``, a no-op on an
-        existing table) unconditionally, before the ``no_auto_upgrade`` branch
-        decides whether to run pending migrations at all. An unconditional
-        ``SELECT archived_at`` would raise a raw ``duckdb.BinderException``
-        the moment any settings write (``accounts set``) reaches this read.
-        """
-        has_archived_at = has_column(self._db, ACCOUNT_SETTINGS, "archived_at")
-        has_account_type = has_column(self._db, ACCOUNT_SETTINGS, "account_type")
-        # Later fields can be absent on a no_auto_upgrade profile.
-        later_fields = [
-            c
-            for c in (
-                "investment_source_type",
-                "investment_source_type_changed_at",
-                "archived_changed_at",
-                "account_type_changed_at",
-                "account_subtype_changed_at",
-                "currency_code_changed_at",
-                "default_cost_basis_method_changed_at",
-            )
-            if has_column(self._db, ACCOUNT_SETTINGS, c)
-        ]
+        """Load settings for an account; ``None`` if no row exists (read, free)."""
         fields = [
             "account_id",
             "official_name",
@@ -509,11 +481,17 @@ class AccountService:
             "currency_code",
             "credit_limit",
             "archived",
-            *(["archived_at"] if has_archived_at else []),
+            "archived_at",
             "include_in_net_worth",
             "default_cost_basis_method",
-            *(["account_type"] if has_account_type else []),
-            *later_fields,
+            "account_type",
+            "investment_source_type",
+            "investment_source_type_changed_at",
+            "archived_changed_at",
+            "account_type_changed_at",
+            "account_subtype_changed_at",
+            "currency_code_changed_at",
+            "default_cost_basis_method_changed_at",
         ]
         field_list = ", ".join(fields)
         row = self._db.execute(
@@ -537,30 +515,23 @@ class AccountService:
             currency_code=r["currency_code"],  # type: ignore[arg-type]
             credit_limit=r["credit_limit"],  # type: ignore[arg-type]
             archived=r["archived"],  # type: ignore[arg-type]
-            archived_at=r.get("archived_at"),  # type: ignore[arg-type]
+            archived_at=r["archived_at"],  # type: ignore[arg-type]
             include_in_net_worth=r["include_in_net_worth"],  # type: ignore[arg-type]
             default_cost_basis_method=r["default_cost_basis_method"],  # type: ignore[arg-type]
-            account_type=r.get("account_type"),  # type: ignore[arg-type]
-            investment_source_type=r.get("investment_source_type"),  # type: ignore[arg-type]
-            investment_source_type_changed_at=r.get(
-                "investment_source_type_changed_at"
-            ),  # type: ignore[arg-type]
-            archived_changed_at=r.get("archived_changed_at"),  # type: ignore[arg-type]
-            account_type_changed_at=r.get("account_type_changed_at"),
-            account_subtype_changed_at=r.get("account_subtype_changed_at"),
-            currency_code_changed_at=r.get("currency_code_changed_at"),  # type: ignore[arg-type]
-            default_cost_basis_method_changed_at=r.get(
+            account_type=r["account_type"],  # type: ignore[arg-type]
+            investment_source_type=r["investment_source_type"],  # type: ignore[arg-type]
+            investment_source_type_changed_at=r["investment_source_type_changed_at"],  # type: ignore[arg-type]
+            archived_changed_at=r["archived_changed_at"],  # type: ignore[arg-type]
+            account_type_changed_at=r["account_type_changed_at"],  # type: ignore[arg-type]
+            account_subtype_changed_at=r["account_subtype_changed_at"],  # type: ignore[arg-type]
+            currency_code_changed_at=r["currency_code_changed_at"],  # type: ignore[arg-type]
+            default_cost_basis_method_changed_at=r[
                 "default_cost_basis_method_changed_at"
-            ),  # type: ignore[arg-type]
+            ],  # type: ignore[arg-type]
         )
 
     def investment_source_type(self, account_id: str) -> str | None:
-        """The account's chosen investment source; ``None`` when none is set.
-
-        Also ``None`` on a catalog that predates V069 (no column to read).
-        """
-        if not has_column(self._db, ACCOUNT_SETTINGS, "investment_source_type"):
-            return None
+        """The account's chosen investment source; ``None`` when none is set."""
         row = self._db.execute(
             f"SELECT investment_source_type FROM {ACCOUNT_SETTINGS.full_name} "  # TableRef constant
             "WHERE account_id = ?",
@@ -908,19 +879,9 @@ class AccountService:
         source again). A real change stamps
         ``investment_source_type_changed_at`` and restates from
         ``core.dim_accounts`` before returning; repeating the current value is a
-        no-op for this field. A catalog that predates V069 refuses the field
-        (``infra_database_upgrade_required``) while every other setting keeps
-        working. See docs/specs/investment-source-choice.md.
+        no-op for this field. See docs/specs/investment-source-choice.md.
         """
         self._assert_account_exists(account_id)
-        if account_type is not None and not has_column(
-            self._db, ACCOUNT_SETTINGS, "account_type"
-        ):
-            raise UserError(
-                "Account type overrides require a database upgrade.",
-                code=error_codes.INFRA_DATABASE_UPGRADE_REQUIRED,
-                hint="Run 'moneybin db migrate apply' before setting or clearing account type.",
-            )
         current = self._load_or_default(account_id)
         diff: dict[str, object] = {}
         warnings: list[dict[str, str]] = []
@@ -1017,16 +978,8 @@ class AccountService:
                 hint=f"Valid methods: {valid}.",
             )
 
-        # Same hard validation for the investment source, plus a guard for a
-        # catalog that predates V069: the repo would silently drop the value
-        # there, and a source choice that is not persisted must not look saved.
+        # Same hard validation for the investment source.
         if "investment_source_type" in diff:
-            if not has_column(self._db, ACCOUNT_SETTINGS, "investment_source_type"):
-                raise UserError(
-                    "This database predates the investment source setting.",
-                    code=error_codes.INFRA_DATABASE_UPGRADE_REQUIRED,
-                    hint="Run 'moneybin db migrate apply' and try again.",
-                )
             source = diff["investment_source_type"]
             if source is not None and source not in INVESTMENT_SOURCE_TYPES:
                 valid = ", ".join(sorted(INVESTMENT_SOURCE_TYPES))
@@ -1153,14 +1106,6 @@ class AccountService:
             restate_after_write(
                 self._db, [ACCOUNT_SETTINGS], committed_change="setting"
             )
-        # Re-read rather than return `target`: on a pre-V063 catalog opened
-        # with no_auto_upgrade=True, AccountSettingsRepo.set() silently drops
-        # archived_at from the write (its own docstring says so), so `target`
-        # -- built before the write ran -- would claim a date the row never
-        # received. `_load_or_default` is the same catalog-guarded read
-        # `_load_settings` uses elsewhere, so the value this method returns
-        # always matches what the repo actually persisted, never what the
-        # write path silently dropped.
         return self._load_or_default(account_id), warnings
 
     def resolve(self, query: str, limit: int | None = 5) -> AccountResolvePayload:
