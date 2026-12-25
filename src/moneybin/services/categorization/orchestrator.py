@@ -64,6 +64,9 @@ from moneybin.metrics.registry import (
     MERCHANT_RESOLUTION_OUTCOME_TOTAL,
 )
 from moneybin.privacy.payloads.categorize import CategorizeCommitPayload
+from moneybin.repositories.merchant_link_decisions_repo import (
+    MerchantLinkDecisionsRepo,
+)
 from moneybin.services._text import build_match_inputs
 from moneybin.services.categorization._shared import (
     PLAID_MIN_CONFIDENCE,
@@ -188,12 +191,7 @@ class CategorizationOrchestrator:
             # mirrors the apply_merchant_categories tail call). Runs
             # unconditionally — even a precedence-skipped row's rung-3
             # proposal must not leave the gauge stale until the next batch op.
-            # deferred: module-scope import would cycle
-            from moneybin.services.merchant_resolver import (
-                refresh_merchant_link_pending_gauge,
-            )
-
-            refresh_merchant_link_pending_gauge(self._db)
+            MerchantLinkDecisionsRepo(self._db).refresh_pending_gauge()
             # Snowball: fan newly-created merchants/exemplars out to remaining
             # uncategorized rows. Skipped on no-op batches so we don't churn a
             # pending sweep when nothing committed.
@@ -979,12 +977,7 @@ class CategorizationOrchestrator:
         # when nothing changed — a single COUNT(*) that degrades to 0 when the
         # decisions table is absent.
         if resolver is not None:
-            # deferred: module-scope import would cycle
-            from moneybin.services.merchant_resolver import (
-                refresh_merchant_link_pending_gauge,
-            )
-
-            refresh_merchant_link_pending_gauge(self._db)
+            MerchantLinkDecisionsRepo(self._db).refresh_pending_gauge()
         return categorized_count
 
     def apply_plaid_categories(self) -> int:

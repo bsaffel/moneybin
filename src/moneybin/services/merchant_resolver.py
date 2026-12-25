@@ -17,7 +17,6 @@ import duckdb
 from moneybin.database import Database
 from moneybin.metrics.registry import (
     MERCHANT_LINK_CONFIDENCE,
-    MERCHANT_LINK_REVIEW_PENDING,
 )
 from moneybin.repositories.merchant_link_decisions_repo import MerchantLinkDecisionsRepo
 from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
@@ -31,33 +30,6 @@ from moneybin.tables import (
 logger = logging.getLogger(__name__)
 _FUZZY_CONFIDENCE = 0.5
 _EXACT_CONFIDENCE = 1.0
-
-
-def count_pending_merchant_link_decisions(db: Database) -> int:
-    """Distinct (source_type, provider entity id) pairs with pending, non-reversed decisions.
-
-    Single source of truth for the review-queue count, shared by
-    ``refresh_merchant_link_pending_gauge`` (observability) and
-    ``MerchantLinksService.count_pending`` (surface). Counts the composite
-    ``(source_type, ref_value)`` pair — the same review unit as ``pending()``
-    — so two providers sharing one opaque ``ref_value`` count as two. Returns
-    0 when the table does not yet exist (``CatalogException`` guard) so a fresh
-    DB reports an empty queue rather than raising.
-    """
-    try:
-        row = db.execute(
-            f"SELECT COUNT(*) FROM (SELECT DISTINCT source_type, ref_value "  # TableRef constant
-            f"FROM {MERCHANT_LINK_DECISIONS.full_name} "
-            "WHERE status = 'pending' AND reversed_at IS NULL)"
-        ).fetchone()
-    except duckdb.CatalogException:
-        return 0
-    return int(row[0]) if row else 0
-
-
-def refresh_merchant_link_pending_gauge(db: Database) -> None:
-    """Set MERCHANT_LINK_REVIEW_PENDING from the live queue depth (distinct provider ids)."""
-    MERCHANT_LINK_REVIEW_PENDING.set(count_pending_merchant_link_decisions(db))
 
 
 @dataclass(frozen=True)
@@ -390,5 +362,5 @@ class MerchantResolver:
                 ):
                     conflicts += 1
         if conflicts:
-            refresh_merchant_link_pending_gauge(self._db)
+            self._decisions.refresh_pending_gauge()
         return HarvestResult(bound=bound, conflicts=conflicts)

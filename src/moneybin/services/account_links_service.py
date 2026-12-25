@@ -230,23 +230,8 @@ class AccountLinksService:
     # ------------------------------------------------------------------
 
     def count_pending(self) -> int:
-        """Number of DISTINCT provisional accounts with pending, non-reversed decisions.
-
-        The review *unit* is the provisional account, not the raw decision row —
-        one provisional with two candidate proposals counts as one item, not two.
-        Returns 0 when the table does not yet exist.
-        """
-        try:
-            row = self._db.execute(
-                f"""
-                SELECT COUNT(DISTINCT provisional_account_id)
-                FROM {ACCOUNT_LINK_DECISIONS.full_name}
-                WHERE status = 'pending' AND reversed_at IS NULL
-                """,  # TableRef constant, no user values
-            ).fetchone()
-            return int(row[0]) if row else 0
-        except duckdb.CatalogException:
-            return 0
+        """Distinct provisional accounts awaiting review (fresh DB -> 0)."""
+        return self._decisions.count_pending()
 
     def pending(
         self,
@@ -270,7 +255,6 @@ class AccountLinksService:
             self._decisions.list_pending()
             if limit is None and decision_id is None
             else self._decisions.list_pending_groups(
-                group_columns=("provisional_account_id",),
                 item_id_columns=("provisional_account_id",),
                 limit=limit,
                 decision_id=decision_id,
@@ -652,7 +636,6 @@ class AccountLinksService:
         # (AccountResolver ← AccountLinkDecisionsRepo ← AccountLinksService would cycle).
         from moneybin.services.account_resolver import (
             AccountResolver,
-            refresh_account_link_pending_gauge,
         )
 
         resolver = AccountResolver(self._db, actor=self._actor)
@@ -732,7 +715,7 @@ class AccountLinksService:
                     )
                     new_count += 1
 
-        refresh_account_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
         logger.info(f"Account-link backfill wrote {new_count} new pending decisions")
         return new_count
 
@@ -773,7 +756,6 @@ class AccountLinksService:
         """
         from moneybin.services.account_resolver import (
             AccountResolver,
-            refresh_account_link_pending_gauge,
         )
 
         if account_id == candidate_account_id:
@@ -850,17 +832,13 @@ class AccountLinksService:
             actor=self._actor,
             status="pending",
         )
-        refresh_account_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
         logger.info(f"Queued manual account-link proposal {decision_id} for review")
         return decision_id
 
     def record_committed_outer_decisions(self) -> None:
         """Refresh metrics after an enclosing transaction commits."""
-        from moneybin.services.account_resolver import (
-            refresh_account_link_pending_gauge,
-        )
-
-        refresh_account_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
 
     def set(  # mirrors the existing set_status verb shape; "set" is the surface verb
         self,
@@ -1139,11 +1117,7 @@ class AccountLinksService:
             return None
         # Accept/reject changed the pending count — refresh the gauge (only
         # reached on a successful commit; the except above re-raises).
-        from moneybin.services.account_resolver import (
-            refresh_account_link_pending_gauge,
-        )
-
-        refresh_account_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
         if target_account_id is None:
             return None
         self._name_reviews.refresh_pending_gauge()
