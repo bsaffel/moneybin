@@ -514,3 +514,74 @@ time.sleep(30)
                 assert "never-propagate" not in report["payload"]
             finally:
                 child.stop(timeout=0.1)
+
+
+@pytest.mark.parametrize("fail_health", [True, False])
+async def test_guardian_prepares_isolated_worker_and_closes_pipe_before_invalidation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_health: bool
+) -> None:
+    from moneybin.mcp.remote.owner_liveness import OwnerHeartbeatWriter
+    from tests.moneybin.test_mcp.remote.test_session import _plan  # pyright: ignore[reportPrivateUsage]
+
+    with launch_owner(tmp_path / "remote") as owner:
+        reader, writer = os.pipe()
+        heartbeat = OwnerHeartbeatWriter(writer)
+        heartbeat.write()
+        invalidated: list[bool] = []
+        original = OwnedProcess.launch
+
+        def launch_child(
+            owner: ProfileOwnership,
+            executable: Path,
+            arguments: tuple[str, ...],
+            **kwargs: Any,
+        ) -> OwnedProcess:
+            if arguments[:3] == ("-I", "-m", "moneybin.mcp.remote.worker"):
+                arguments = ("-I", "-c", _READER, *arguments[3:])
+            return original(owner, executable, arguments, **kwargs)
+
+        monkeypatch.setattr(OwnedProcess, "launch", staticmethod(launch_child))
+
+        async def healthy(child: OwnedProcess) -> None:
+            await wait_ready(owner, child)
+            while not (owner.state_dir / "owner-heartbeat").exists():
+                child.check_running()
+                await asyncio.sleep(0.01)
+            if fail_health:
+                raise RuntimeError("Synthetic rejection")
+
+        async def invalidate() -> None:
+            async with asyncio.timeout(1):
+                while not (owner.state_dir / "owner-eof").exists():
+                    await asyncio.sleep(0.01)
+            invalidated.append(True)
+
+        async def probe() -> None:
+            assert (owner.state_dir / "owner-heartbeat").exists()
+
+        guardian = SessionGuardian(
+            owner=owner,
+            spec=spec_for(owner),
+            companions=(),
+            worker_health=healthy,
+            ingress=_plan(owner, "ingress"),
+            invalidate=invalidate,
+            ingress_probe=probe,
+            owner_fd=reader,
+        )
+        try:
+            if fail_health:
+                with pytest.raises(SessionGuardianError):
+                    await guardian.start(permit_for(owner))
+                assert len(guardian.children) == 1
+            else:
+                await guardian.start(permit_for(owner))
+                assert len(guardian.children) == 2
+                heartbeat.close()
+                await asyncio.wait_for(guardian.wait_closed(), 4)
+            assert invalidated == [True]
+            assert all(child.process.poll() is not None for child in guardian.children)
+            assert not owner.runtime_dir.exists()
+        finally:
+            heartbeat.close()
+            await guardian.close()

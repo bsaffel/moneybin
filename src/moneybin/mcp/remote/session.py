@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import os
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
@@ -85,7 +86,8 @@ class SessionGuardian:
         owner: ProfileOwnership,
         spec: WorkerSpec,
         companions: tuple[ChildPlan, ...],
-        backend: ChildPlan,
+        backend: ChildPlan | None = None,
+        worker_health: Callable[[OwnedProcess], Awaitable[None]] | None = None,
         ingress: ChildPlan,
         invalidate: Callable[[], Awaitable[None]],
         ingress_probe: Callable[[], Awaitable[None]],
@@ -99,12 +101,18 @@ class SessionGuardian:
         for bound in (heartbeat_timeout, probe_timeout, stop_timeout):
             if not math.isfinite(bound) or bound <= 0:
                 raise ValueError("Finite positive supervision bounds required.")
+        if (backend is None) == (worker_health is None) or (
+            worker_health is not None and worker_heartbeat is not None
+        ):
+            raise ValueError("Provide either a child plan or an isolated worker probe.")
         self._owner_liveness = OwnerLiveness(owner_fd, max_age=heartbeat_timeout)
         self._worker_heartbeat = worker_heartbeat
         self._owner = owner
         self._spec = spec
         self._launch_permit: ProfileLaunch | None = None
-        self._private_plans = (*companions, backend)
+        self._companions = companions
+        self._backend = backend
+        self._worker_health = worker_health
         self._ingress = ingress
         self._invalidate = invalidate
         self._ingress_probe = ingress_probe
@@ -166,6 +174,30 @@ class SessionGuardian:
         self._check_children()
         self._read_owner()
 
+    async def _launch_worker(self, launch: ProfileLaunch) -> None:
+        """Give the worker its own liveness pipe, never the caller's read end."""
+        from moneybin.mcp.remote.worker_launch import prepare_worker_backend
+
+        if self._worker_health is None:
+            raise SessionGuardianError("Remote worker health check is missing.")
+        reader, writer = os.pipe()
+        try:
+            try:
+                self._worker_heartbeat = OwnerHeartbeatWriter(writer)
+            except BaseException:
+                os.close(writer)
+                raise
+            with prepare_worker_backend(
+                self._owner,
+                self._spec,
+                owner_fd=reader,
+                launch=launch,
+                healthy=self._worker_health,
+            ) as backend:
+                await self._launch(backend)
+        finally:
+            os.close(reader)
+
     async def start(self, launch: ProfileLaunch) -> None:
         """Prove owner and private backend health before starting public ingress."""
         if self._watchdog is not None or self._shutdown is not None:
@@ -181,8 +213,12 @@ class SessionGuardian:
         self._watchdog = asyncio.create_task(self._watch())
         try:
             await self._ready.wait()
-            for plan in self._private_plans:
+            for plan in self._companions:
                 await self._launch(plan)
+            if self._backend is not None:
+                await self._launch(self._backend)
+            else:
+                await self._launch_worker(launch)
             await self._launch(self._ingress)
             async with asyncio.timeout(self._probe_timeout):
                 await self._ingress_probe()
