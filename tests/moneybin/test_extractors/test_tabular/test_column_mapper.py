@@ -1,6 +1,7 @@
 """Tests for the column mapping engine (Stage 3)."""
 
 import polars as pl
+import pytest
 
 from moneybin.extractors.tabular.column_mapper import (
     map_columns,
@@ -281,3 +282,107 @@ class TestStructuralRedFlagDowngradesConfidence:
         })
         result = map_columns(df, structural_red_flag=False)
         assert result.confidence == "high"
+
+
+class TestBalanceIsNeverTheAmount:
+    """A running balance reads as numeric but loads the wrong ledger as amounts."""
+
+    _DATES = ["2026-01-04", "2026-01-06", "2026-01-10", "2026-01-14", "2026-01-19"]
+    _TEXT = ["COFFEE STAND", "GROCERY MARKET", "PAYROLL", "UTILITY CO", "BOOKSHOP"]
+    _MOVES = ["-4.75", "-82.40", "2,400.00", "-118.60", "-26.10"]
+    _BALANCES = ["995.25", "912.85", "3,312.85", "3,194.25", "3,168.15"]
+
+    def test_running_balance_beside_debit_and_credit(self) -> None:
+        result = map_columns(
+            _make_df({
+                "Posting Dt": self._DATES,
+                "Txn Detail": self._TEXT,
+                "Debit Amt": ["4.75", "82.40", "", "118.60", "26.10"],
+                "Credit Amt": ["", "", "2,400.00", "", ""],
+                "Running Bal": self._BALANCES,
+            })
+        )
+        assert "amount" not in result.field_mapping
+        assert result.field_mapping["debit_amount"] == "Debit Amt"
+        assert result.field_mapping["credit_amount"] == "Credit Amt"
+        assert result.field_mapping["balance"] == "Running Bal"
+        assert result.sign_convention == "split_debit_credit"
+        assert result.missing_required == ()
+
+    def test_half_a_split_asks_for_the_other_half(self) -> None:
+        result = map_columns(
+            _make_df({
+                "Date": self._DATES,
+                "Description": self._TEXT,
+                "Debit": ["4.75", "82.40", "", "118.60", "26.10"],
+                "Paid": ["", "", "2,400.00", "", ""],
+                "Ledger": self._BALANCES,
+            })
+        )
+        assert "amount" not in result.field_mapping
+        assert result.missing_required == ("credit_amount",)
+
+    @pytest.mark.parametrize("header", ["Closing Balance", "Bal (USD)", "Running Tot"])
+    def test_header_naming_a_balance_is_not_guessed(self, header: str) -> None:
+        # One row: nothing to check arithmetically, so the header must decide.
+        result = map_columns(
+            _make_df({
+                "Date": self._DATES[:1],
+                "Description": self._TEXT[:1],
+                header: self._BALANCES[:1],
+            })
+        )
+        assert "amount" not in result.field_mapping
+        assert result.missing_required == ("amount",)
+
+    @pytest.mark.parametrize("newest_first", [False, True])
+    def test_unnamed_balance_loses_to_the_column_it_accumulates(
+        self, newest_first: bool
+    ) -> None:
+        step = -1 if newest_first else 1
+        result = map_columns(
+            _make_df({
+                "Date": self._DATES[::step],
+                "Description": self._TEXT[::step],
+                "Col A": self._BALANCES[::step],
+                "Col B": self._MOVES[::step],
+            })
+        )
+        assert result.field_mapping["amount"] == "Col B"
+        assert "amount" in result.flagged_fields
+
+    def test_unnamed_balance_over_two_unnamed_columns_is_not_guessed(self) -> None:
+        result = map_columns(
+            _make_df({
+                "Date": self._DATES,
+                "Description": self._TEXT,
+                "Col A": self._BALANCES,
+                "Col B": ["4.75", "82.40", "", "118.60", "26.10"],
+                "Col C": ["", "", "2,400.00", "", ""],
+            })
+        )
+        assert result.field_mapping.get("amount") != "Col A"
+        assert "amount" in result.flagged_fields
+
+    def test_repeated_amounts_are_still_an_amount(self) -> None:
+        """A constant column must not make a counter-like amount look like a balance."""
+        result = map_columns(
+            _make_df({
+                "Date": self._DATES,
+                "Description": self._TEXT,
+                "Value": ["-5.00", "-6.00", "-7.00", "-8.00", "-9.00"],
+                "Units": ["1.00"] * 5,
+            })
+        )
+        assert result.field_mapping["amount"] == "Value"
+
+    def test_an_explicit_override_still_wins(self) -> None:
+        result = map_columns(
+            _make_df({
+                "Date": self._DATES,
+                "Description": self._TEXT,
+                "Balance": self._BALANCES,
+            }),
+            overrides={"amount": "Balance"},
+        )
+        assert result.field_mapping["amount"] == "Balance"

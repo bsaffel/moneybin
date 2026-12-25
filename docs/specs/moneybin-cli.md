@@ -143,6 +143,8 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |     [--account ACCOUNT]        Existing account: name, handle or id
 |   |     [--account-binding REF=ACCOUNT|new]  Ratify an account_confirmation (repeatable); REF is the proposal_ref (@0) or its source_account_key
 |   |     [--account-meta K:field=value]  Metadata for a 'new' account (repeatable); account_name settles its name
+|   |     [--refresh/--no-refresh]   Run the refresh `import files` runs (default on)
+|   |     [--force]                  Import a file the import log already holds
 |   |     [--output text|json]       JSON emits the standard ResponseEnvelope
 |   +-- history                    -- Show recent import batches
 |   +-- preview                    -- Inspect a file without writing: tabular -> format

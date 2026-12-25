@@ -475,10 +475,11 @@ Two design choices that matter:
 - `transaction_type` — `DEBIT` / `CREDIT` / `CHECK` / `XFER` / `ATM` / ...
 - `check_number` — for handwritten checks
 - `is_transfer`, `transfer_pair_id` — flagged by the transfer-detection subsystem
+- `possible_transfer` — true when the source typed the row a transfer (`XFER`) but no other leg is confirmed; look for one in `moneybin review --type matches` before categorizing it as spending or income
 - `payment_channel` — `online` / `in_store` / `other` (Plaid-only today)
 - `amount_sign` — `+`, `-`, or `0` (no magnitude, no currency)
 
-Two rows as returned, unedited:
+Two rows from the demo profile, as returned:
 
 ```console
 $ moneybin transactions categorize assist --limit 2 --output json | jq .
@@ -494,28 +495,30 @@ $ moneybin transactions categorize assist --limit 2 --output json | jq .
   "data": {
     "transactions": [
       {
-        "transaction_id": "47fe2c55c4b683a4",
-        "description_scrubbed": "WAL-MART",
+        "transaction_id": "2d9eadf3b496d928",
+        "description_scrubbed": "ONLINE PAYMENT CHASE CARD",
         "memo_scrubbed": "",
         "source_type": "ofx",
-        "transaction_type": "DEBIT",
+        "transaction_type": "XFER",
         "check_number": null,
         "is_transfer": false,
+        "possible_transfer": true,
         "transfer_pair_id": null,
         "payment_channel": null,
         "amount_sign": "-"
       },
       {
-        "transaction_id": "cba9b820cd9d30f9",
+        "transaction_id": "f03fd1c463df54c2",
         "description_scrubbed": "TRANSFER TO SAVINGS",
         "memo_scrubbed": "",
         "source_type": "ofx",
         "transaction_type": "XFER",
         "check_number": null,
         "is_transfer": false,
+        "possible_transfer": true,
         "transfer_pair_id": null,
         "payment_channel": null,
-        "amount_sign": "+"
+        "amount_sign": "-"
       }
     ]
   },

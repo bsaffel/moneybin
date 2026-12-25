@@ -715,7 +715,7 @@ def test_pdf_revert_clears_tabular_transactions(db: Database, tmp_path: Path) ->
 
 @pytest.mark.integration
 def test_pdf_reimport_count_matches_conflict_key(db: Database, tmp_path: Path) -> None:
-    """Re-importing same content from a NEW path inserts and counts the rows.
+    """Force-importing same content from a NEW path inserts and counts the rows.
 
     Different source_file ⇒ different PK row in tabular_transactions, so
     the INSERT genuinely lands and rows_inserted reports the true count.
@@ -742,7 +742,7 @@ def test_pdf_reimport_count_matches_conflict_key(db: Database, tmp_path: Path) -
         "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
         return_value=doc,
     ):
-        second = import_answering_gate(svc, fake_pdf_2, refresh=False)
+        second = import_answering_gate(svc, fake_pdf_2, refresh=False, force=True)
 
     # Second import from a different path: rows DO land (PK includes
     # source_file). The honest count is 2 inserted, 2 extracted.
@@ -762,7 +762,7 @@ def test_pdf_reimport_count_matches_conflict_key(db: Database, tmp_path: Path) -
 def test_pdf_reimport_retries_refresh_after_prior_refresh_failure(
     db: Database, tmp_path: Path
 ) -> None:
-    """An idempotent raw reload must still retry a failed transform."""
+    """A forced, idempotent raw reload must still retry a failed transform."""
     doc = _standard_doc()
     svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
     # The real dataclass, not a SimpleNamespace: the import path reads fields
@@ -796,7 +796,7 @@ def test_pdf_reimport_retries_refresh_after_prior_refresh_failure(
             return_value=successful_refresh,
         ) as refresh_mock,
     ):
-        repeated = svc.import_file(fake_pdf, refresh=True)
+        repeated = svc.import_file(fake_pdf, refresh=True, force=True)
 
     refresh_mock.assert_called_once_with(db)
     assert repeated.transactions == 0
@@ -835,7 +835,7 @@ def test_pdf_duplicate_format_name_is_swallowed(db: Database, tmp_path: Path) ->
         return_value=doc,
     ):
         # Should not raise — ConstraintException on save_new is logged and skipped.
-        result = import_answering_gate(svc, fake_pdf_2, refresh=False)
+        result = import_answering_gate(svc, fake_pdf_2, refresh=False, force=True)
 
     assert result.file_type == "pdf"
     # Still exactly one format row (no duplicate save).
@@ -1134,12 +1134,13 @@ def test_consecutive_statements_of_one_card_share_one_account(
 
     for stem in ("chase_january_2024", "chase_february_2024"):
         pdf = tmp_path / f"{stem}.pdf"
+        # Same bytes, so the same document key: only the filename varies.
         pdf.write_bytes(b"%PDF-1.4 fake")
         with patch(
             "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
             return_value=doc,
         ):
-            import_answering_gate(svc, pdf, refresh=False)
+            import_answering_gate(svc, pdf, refresh=False, force=True)
 
     accounts = db.execute(
         "SELECT DISTINCT account_id FROM app.account_links "
@@ -1829,7 +1830,7 @@ def test_pdf_replay_invalid_recipe_auto_bumps_format(
     with patch(
         "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
     ):
-        result = import_answering_gate(svc, fake_pdf, refresh=False)
+        result = import_answering_gate(svc, fake_pdf, refresh=False, force=True)
     assert result.file_type == "pdf"  # import did not dead-end
 
     row = db.execute(
@@ -2275,7 +2276,7 @@ def test_a_corrected_sign_override_on_a_replay_persists_and_sticks(
     third_dir = tmp_path / "later"
     third_dir.mkdir()
     third = import_answering_gate(
-        svc, write_card_statement_pdf(third_dir), refresh=False
+        svc, write_card_statement_pdf(third_dir), refresh=False, force=True
     )
 
     assert third.transactions == 2
@@ -2521,7 +2522,9 @@ def test_transaction_ids_are_stable_across_sign_conventions(
     }
     db.execute("DELETE FROM raw.tabular_transactions")
 
-    import_answering_gate(svc, pdf, refresh=False, confirm=True, save_format=False)
+    import_answering_gate(
+        svc, pdf, refresh=False, confirm=True, save_format=False, force=True
+    )
     as_income = {
         r[0]
         for r in db.execute(
@@ -3054,6 +3057,7 @@ def test_pinning_an_anchorless_pdf_teaches_exact_document_identity(
         repeated = svc.import_file(
             fake_pdf,
             refresh=False,
+            force=True,
             confirm=True,
             actor_kind="human",
         )
@@ -3268,6 +3272,7 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
         svc.import_file(
             other_pdf,
             refresh=False,
+            force=True,
             confirm=True,
             actor_kind="human",
             account="acct_pinned01",
@@ -3491,6 +3496,7 @@ def test_account_id_pin_refuses_a_bound_document_even_when_the_target_has_a_key(
         svc.import_file(
             other_pdf,
             refresh=False,
+            force=True,
             confirm=True,
             actor_kind="human",
             account="acct_pinned01",
@@ -3673,6 +3679,7 @@ def test_a_borrowed_pin_key_survives_reimporting_the_same_regenerated_statement(
                 svc,
                 pdf,
                 refresh=False,
+                force=True,
                 confirm=True,
                 actor_kind="human",
                 account="acct_pinned01",

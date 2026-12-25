@@ -88,11 +88,11 @@ service-layer contract, or CLI-first operator exemptions.
 
 The operating contract is the 50-tool standard registry. Its deterministic
 [`standard.json`](../../tests/fixtures/mcp_surface/standard.json) snapshot
-records 71,546 bytes of serialized metadata, SHA-256
-`de869b38956edb7aa0bb4a67ef7af7cbb26c708c930118c00d7e715322f845be`, against
+records 71,868 bytes of serialized metadata, SHA-256
+`8344518c5c5e4f27582cceae36ea5c996d2bf073cc411654a70e6f7be68802ab`, against
 the 90,839-byte frozen baseline, SHA-256
 `b789459f13f3e7e5caa476ca7d4d1e2fa4f19f9b107bc93f2edbceeeb2abe7a7`: a
--19,293-byte (-21.2%) delta. Both figures are the snapshot's own `total_bytes`
+-18,971-byte (-20.9%) delta. Both figures are the snapshot's own `total_bytes`
 and `sha256`, so a registry change moves them and the docs suite checks them.
 It advertises zero output schemas and has `contract_passed: true`.
 

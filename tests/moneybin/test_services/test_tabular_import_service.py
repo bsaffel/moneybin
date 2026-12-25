@@ -639,6 +639,7 @@ def test_reimport_writes_single_accepted_source_native_link(
             _STANDARD_CSV,
             **name,
             refresh=False,
+            force=True,
             confirm=True,
             auto_accept=True,
         )
@@ -2219,6 +2220,7 @@ class TestTabularConfirmationFlow:
                 csv,
                 account="test",
                 refresh=False,
+                force=True,
                 confirm=True,
                 format_name="stale_skip_convergence",
                 save_format=False,
@@ -3458,6 +3460,7 @@ class TestTabularConfirmationFlow:
             _STANDARD_CSV,
             account="test",
             refresh=False,
+            force=True,
         )
 
         assert first.import_id is not None
