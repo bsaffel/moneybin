@@ -583,7 +583,13 @@ def _resolve_accounts(
     actions: list[str] = []
     if not payload.matches:
         actions.append(
-            "No accounts matched the query. Try a broader query or call the `accounts` tool."
+            "No accounts matched the query. Check the name or number, or call "
+            "accounts(view='list')."
+        )
+    elif payload.matches[0].matched_on == "last_four":
+        actions.append(
+            "Matched on the last four digits only, which several accounts can "
+            "share; confirm with the user."
         )
     elif payload.matches[0].confidence < threshold:
         actions.append(
@@ -1573,8 +1579,9 @@ def register_accounts_coarse_reads(mcp: FastMCP) -> None:
         mcp,
         accounts_coarse,
         "accounts",
-        "List accounts, inspect one account (name, handle or id), summarize the "
-        "portfolio, or return resolution candidates. Amounts are in "
+        "List accounts, inspect one (name, handle or id), summarize the "
+        "portfolio, or resolve a name or account number. A number is matched "
+        "but never returned. Amounts are in "
         "the currency named by summary.display_currency.",
         privacy_actor="accounts",
     )

@@ -86,6 +86,7 @@ def transactions_categorize_assist(
                 transaction_type=r.transaction_type,
                 check_number=r.check_number,
                 is_transfer=r.is_transfer,
+                possible_transfer=r.possible_transfer,
                 transfer_pair_id=r.transfer_pair_id,
                 payment_channel=r.payment_channel,
                 amount_sign=r.amount_sign,
@@ -93,10 +94,20 @@ def transactions_categorize_assist(
             for r in redacted
         ]
     )
+    possible = sum(r.possible_transfer for r in redacted)
+    possible_transfers = (
+        [
+            f"{possible} row(s) have possible_transfer=true: look for the other leg "
+            "with reviews(kind='matches') before proposing spending or income"
+        ]
+        if possible
+        else []
+    )
     return build_envelope(
         data=payload,
         actions=[
             "Propose (category, subcategory, canonical_merchant_name) per item",
+            *possible_transfers,
             "Use transactions_categorize_commit to commit user-accepted proposals",
             "Scrubbing: description + memo have embedded PII masked, merchant text preserved; structural fields exposed for matcher and LLM signal",
         ],
@@ -112,5 +123,7 @@ def register_transactions_categorize_assist_tools(mcp: FastMCP) -> None:
         "Fetch uncategorized transactions as PII-scrubbed records for LLM-assisted "
         "categorization. Merchant text (description/memo) IS sent in full — it's "
         "the categorization signal; only embedded PII (e.g. account numbers in "
-        "the memo) is masked. No amounts, dates, or account IDs sent.",
+        "the memo) is masked. No amounts, dates, or account IDs sent. "
+        "possible_transfer marks a row its source typed as a transfer with no "
+        "confirmed other leg: check for one before proposing spending or income.",
     )

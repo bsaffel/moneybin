@@ -181,7 +181,7 @@ class TestImportOFXBatchLifecycle:
         assert remaining_row is not None
         assert remaining_row[0] == 0
 
-    def test_reimport_without_force_raises(self, db: Database) -> None:
+    def test_reimport_without_force_is_a_no_op(self, db: Database) -> None:
         fixture = Path("tests/fixtures/ofx/sample_minimal.ofx")
         if not fixture.exists():
             pytest.fail(
@@ -191,10 +191,9 @@ class TestImportOFXBatchLifecycle:
         service = ImportService(db)
         import_answering_gate(service, fixture, refresh=False)
 
-        with pytest.raises(ValueError, match="already imported"):
-            service.import_file(fixture, refresh=False)
+        assert service.import_file(fixture, refresh=False).already_imported
 
-    def test_reimport_of_a_renamed_copy_raises(
+    def test_reimport_of_a_renamed_copy_is_a_no_op(
         self, db: Database, tmp_path: Path
     ) -> None:
         """Same bytes, new path — the browser's "(1)" copy is not a new document.
@@ -215,8 +214,7 @@ class TestImportOFXBatchLifecycle:
         service = ImportService(db)
         import_answering_gate(service, fixture, refresh=False)
 
-        with pytest.raises(ValueError, match="already imported"):
-            service.import_file(renamed, refresh=False)
+        assert service.import_file(renamed, refresh=False).already_imported
 
     def test_reimport_with_force_creates_new_batch(self, db: Database) -> None:
         fixture = Path("tests/fixtures/ofx/sample_minimal.ofx")

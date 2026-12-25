@@ -56,6 +56,7 @@ with the following rules:
 | `transaction_type` | TEXT | `core.fct_transactions` (source-specific) | Filter signal; LLM disambiguator (debit vs credit vs check vs transfer vs ATM) |
 | `check_number` | TEXT | `core.fct_transactions` | Identity hint for handwritten checks |
 | `is_transfer` | BOOLEAN | `core.fct_transactions` (JOIN-derived from `core.bridge_transfers`) | Signal that this row is part of a confirmed transfer pair |
+| `possible_transfer` | BOOLEAN | derived: `transaction_type` is `XFER` or `TRANSFER` and `is_transfer` is false | The source typed this row a transfer but no other leg is confirmed, so spending and income categories are suspect. A signal, not a gate: the row stays in the queue |
 | `transfer_pair_id` | TEXT | `core.fct_transactions` | Identity of the matched transfer pair (LLM may use to label both sides consistently) |
 | `payment_channel` | TEXT | `core.fct_transactions` (Plaid-only today) | Channel hint (online / in store / other) |
 | `amount_sign` | TEXT (`'+'` / `'-'` / `'0'`) | derived from `core.fct_transactions.amount` | Coarse direction hint without exposing magnitude. `'0'` covers NULL/zero amounts so the LLM isn't biased toward income-side categories on balance adjustments / voided rows. |
@@ -78,6 +79,7 @@ class RedactedTransaction:
     transaction_type: str | None
     check_number: str | None
     is_transfer: bool
+    possible_transfer: bool
     transfer_pair_id: str | None
     payment_channel: str | None
     amount_sign: Literal["+", "-", "0"]

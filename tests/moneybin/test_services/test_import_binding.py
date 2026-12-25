@@ -7,13 +7,17 @@ account_bindings resolution map through the real import_file pipeline.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
 from moneybin import error_codes
+from moneybin.cli.commands.import_cmd import app as import_app
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.account_identity import SourceAccount
@@ -135,6 +139,32 @@ def test_human_import_gates_on_weak_account_candidate(
 # accident, so an assertion that one did NOT reach a surface means what it says.
 _FIRST_ACCTID = "000123456789"
 _SECOND_ACCTID = "000987654321"
+
+
+def test_yes_leaves_a_suggested_account_for_the_user(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--yes`` stops the questions; it never answers this one."""
+    _seed_ofx_twin(db)
+
+    @contextmanager
+    def open_db(*_: object, **__: object) -> Generator[Database]:
+        yield db
+
+    monkeypatch.setattr("moneybin.database.get_database", open_db)
+    before = db.execute("SELECT COUNT(*) FROM app.account_links").fetchone()
+
+    result = CliRunner().invoke(
+        import_app,
+        ["files", str(_MINIMAL_OFX), "--no-refresh", "--yes", "--output", "json"],
+    )
+
+    assert result.exit_code == 1, result.output
+    confirmation = json.loads(result.stdout)["data"]
+    assert confirmation["reason"] == "account_confirmation"
+    assert confirmation["account_proposals"][0]["candidates"]
+    assert db.execute("SELECT COUNT(*) FROM app.account_links").fetchone() == before
+    assert db.execute("SELECT COUNT(*) FROM raw.ofx_transactions").fetchone() == (0,)
 
 
 def _multi_account_ofx(tmp_path: Path) -> Path:
@@ -1444,7 +1474,9 @@ def test_exact_same_file_reimport_adopts_without_reprompt(
     acct_id = acct[0]
 
     # Re-import the exact same file UNBOUND → must NOT raise; adopts acct_id.
-    svc.import_file(_STANDARD_CSV, refresh=False, confirm=True, actor_kind="human")
+    svc.import_file(
+        _STANDARD_CSV, refresh=False, force=True, confirm=True, actor_kind="human"
+    )
 
     rows = db.execute(
         "SELECT DISTINCT account_id FROM app.account_links "
@@ -2027,6 +2059,7 @@ def test_the_contradiction_refusal_names_the_parameter_the_caller_used(
         svc.import_file(
             copy,
             refresh=False,
+            force=True,
             confirm=True,
             account="acct_pinned01",
         )

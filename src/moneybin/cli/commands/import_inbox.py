@@ -126,10 +126,12 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
     skipped = result.skipped
 
     busy = any(item.get("reason") == "inbox_busy" for item in skipped)
+    repeats = [i for i in processed if i.get("outcome") == "already_imported"]
     parts: list[object] = [
         build_summary(
             [
-                ("Imported", len(processed)),
+                ("Imported", len(processed) - len(repeats)),
+                *([("Already imported", len(repeats))] if repeats else []),
                 ("Failed", len(failed)),
                 ("Pending confirmation", len(pending)),
                 ("Skipped", len(skipped)),
@@ -161,6 +163,17 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
     )
 
     for item in processed:
+        if item in repeats:
+            parts.append(
+                build_summary(
+                    [
+                        ("File", str(item["filename"])),
+                        ("Outcome", "Already imported, nothing to do"),
+                    ],
+                    title="Repeated file",
+                )
+            )
+            continue
         count = item.get("row_count", item.get("transactions", 0))
         parts.append(
             build_summary(

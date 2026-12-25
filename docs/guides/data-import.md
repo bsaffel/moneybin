@@ -5,7 +5,7 @@ MoneyBin ingests financial data from files you already have (CSV, TSV, Excel, Pa
 
 When the same account arrives from more than one source (a QFX and a CSV, history files plus Plaid), MoneyBin collapses them into one canonical account, and stops to ask when the signal is weak. The signal-by-signal breakdown — and what each file format provides — is in [Account Matching](../reference/account-matching.md).
 
-The transcripts below were captured against an isolated profile on 2026-09-27, using three synthetic files: a CSV with a non-obvious column layout, an "Example Bank" OFX, and an unreadable text file. The CSV also exercises an unknown format name. Commands ran from the fixture directory at 100 columns with color disabled and non-interactive input. Where both streams are shown, stdout precedes stderr. Trims are noted; `import history` was captured before the forced re-import under [For scripts and agents](#for-scripts-and-agents).
+The transcripts below were captured against an isolated profile on 2026-12-24, using three synthetic files: a CSV with a non-obvious column layout, an "Example Bank" OFX, and an unreadable text file. The CSV also exercises an unknown format name. Commands ran from the fixture directory at 100 columns with color disabled and non-interactive input. Where both streams are shown, stdout precedes stderr. Trims are noted; `import history` was captured before the forced re-import under [For scripts and agents](#for-scripts-and-agents).
 
 ## Before you import
 
@@ -160,21 +160,21 @@ The bridge tables (`core.bridge_*`) record which source contributed each row, so
 
 ## How long this takes
 
-The refresh pipeline, not the file, sets the floor. In this capture, a 3-transaction OFX imported after one 7-row CSV batch took 18.8s wall-clock, including transforms:
+The refresh pipeline, not the file, sets the floor. In this capture, a 3-transaction OFX imported after one 7-row CSV batch took 32.5s wall-clock, including transforms:
 
 ```console
 $ moneybin import files savings.ofx
 ✓ Import complete
 Files:        1 of 1 imported
-Saved:        savings.ofx — 3 rows loaded (import d73d7107-0451-44ce-becf-a606355cff48)
+Saved:        savings.ofx — 3 rows loaded (import 1a14bdc8-2dfc-42c0-9f38-89d7077ee408)
 Derived data: Core tables rebuilt
 ```
 
-Only stdout is shown above. Stderr contained a SQLMesh dependency warning and the created-account notice with its rename hint. The elapsed time was measured by the capture harness, outside the command output.
+Only stdout is shown above. Stderr contained the created-account notice with its rename hint. The elapsed time was measured by the capture harness, outside the command output.
 
 Read that as a cost per batch, not per row: the refresh runs once at the end of the batch however many rows it carried, so chaining twelve monthly files into one command costs it once rather than twelve times. Pass `--no-refresh` to defer the SQLMesh apply when chaining many imports, and finish with one `moneybin transform apply`.
 
-The text receipt summarizes how many of the batch's files imported, the rows each saved with its import id, and whether derived data was rebuilt. In `--output json`, `data.transforms_duration_seconds` is populated only for a multi-file batch; a single-file invocation reports `null` there. Per-batch row counts are in `moneybin import history`.
+The text receipt summarizes how many of the batch's files imported, the rows each saved with its import id, and whether derived data was rebuilt. In `--output json`, `data.transforms_duration_seconds` is how long that rebuild took, or `null` when none ran. Per-batch row counts are in `moneybin import history`.
 
 ## By file format
 
@@ -212,17 +212,17 @@ moneybin import files ~/Downloads/statement.qfx --institution "Wells Fargo"
 
 You almost never need step 4 — only if your bank uses a non-standard FID the importer can't auto-resolve.
 
-**Re-import safety.** OFX is the one channel where the import log refuses a repeat outright. It hashes the raw file bytes and matches on content first, path second, and a second run of the same file never opens a batch:
+**Re-import safety.** Importing a file twice is safe, in every format. The import log hashes the raw file bytes, so it recognizes a copy or a renamed download, and a second run opens no batch. An Excel workbook counts once per sheet, so `--sheet` still loads a sheet you haven't imported:
 
 ```console
 $ moneybin import files savings.ofx
-× Import incomplete
-Files:        0 of 1 imported
-Failed:       savings.ofx — File already imported (import_id d636ef06...). Use --force to re-import.
-Import failed for one file: ValueError
+✓ Already imported, nothing to do
+Files:        0 of 1 imported, 1 already imported
+Unchanged:    savings.ofx (import 1a14bdc8-2dfc-42c0-9f38-89d7077ee408)
+Load again:   Pass --force
 ```
 
-That exits 1. Pass `--force` to import anyway, which creates a new batch and leaves the old one in place. OFX rows also carry their own transaction IDs (FITID), so even a forced re-import contributes no new canonical transactions. If a bank reuses one FITID for two distinct same-day transactions (a real institution bug), MoneyBin disambiguates them so both survive instead of one silently dropping.
+That exits 0. If the first import's refresh failed or was deferred, the repeat runs it. An earlier import that never finished is still an error, because MoneyBin cannot tell what it loaded. Pass `--force` to import anyway, which creates a new batch and leaves the old one in place. OFX rows also carry their own transaction IDs (FITID), so even a forced re-import contributes no new canonical transactions. If a bank reuses one FITID for two distinct same-day transactions (a real institution bug), MoneyBin disambiguates them so both survive instead of one silently dropping.
 
 **Description cleanup.** OFX `<PAYEE>` and `<MEMO>` fields are HTML-entity-decoded at import; banks that double-escape (Wells Fargo's `AT&amp;amp;T`) are unwound to `AT&T`.
 
@@ -236,7 +236,7 @@ moneybin import files ~/Downloads/report.xlsx --sheet "Transactions"
 moneybin import files ~/Downloads/export.parquet --new-account "Main Account"
 ```
 
-**No column-mapping file to write.** The importer detects format (encoding, delimiter, file type, preamble rows), finds the header row, matches headers to canonical fields via an alias table of 100 entries across 21 destination fields (`src/moneybin/extractors/tabular/field_aliases.py`), and validates each guess against actual data (a column mapped as `date` is checked for date-parseable values). Full design: [smart-import-tabular spec](../specs/smart-import-tabular.md).
+**No column-mapping file to write.** The importer detects format (encoding, delimiter, file type, preamble rows), finds the header row, matches headers to canonical fields via an alias table of 103 entries across 21 destination fields (`src/moneybin/extractors/tabular/field_aliases.py`), and validates each guess against actual data (a column mapped as `date` is checked for date-parseable values). Full design: [smart-import-tabular spec](../specs/smart-import-tabular.md).
 
 **Every new layout confirms once.** The first file of a header shape MoneyBin hasn't saved before returns `confirmation_required` with the detected mapping and sample values — a three-tier **confidence score** (high/medium/low) changes what the proposal shows, never whether it asks. Here is a real first contact with a file whose headers are `Posting Dt,Txn Detail,Debit Amt,Credit Amt,Running Bal`. The `jq` filter drops `data.samples` and `actions` to focus on the mapping. Samples echo cell values from every mapped column, which is why `sensitivity` is `critical`.
 
@@ -261,18 +261,18 @@ $ moneybin import files checking.csv --new-account "Everyday Checking" --output 
     "proposed_mapping": {
       "debit_amount": "Debit Amt",
       "credit_amount": "Credit Amt",
+      "balance": "Running Bal",
       "transaction_date": "Posting Dt",
-      "amount": "Running Bal",
       "description": "Txn Detail"
     },
     "flagged": [
       "transaction_date",
-      "amount",
       "description"
     ],
     "missing_required": [],
     "unmapped_columns": [],
     "bridge_payload": null,
+    "ai_assistance": null,
     "sign_convention": null,
     "sign_prior_convention": null,
     "sign_evidence": [],
@@ -285,28 +285,22 @@ $ moneybin import files checking.csv --new-account "Everyday Checking" --output 
 }
 ```
 
-That proposal is wrong in a way worth reading closely: it mapped `amount` to `Running Bal`, the running balance. Accepting it as-is would have loaded balances as transaction amounts. Correcting it is the `--mapping` path, and an explicit override resolves on first contact:
+Read the proposal before accepting it. Here the debit and credit columns hold the amounts and `Running Bal` is the balance: a column that is named like a balance, or whose values accumulate another column's, is never proposed as `amount`. `flagged` names the guesses to check first. This proposal is right, so accept it as it stands:
 
 ```console
-$ moneybin import confirm checking.csv --accept --new-account "Everyday Checking" \
-    --mapping debit_amount="Debit Amt" --mapping credit_amount="Credit Amt" \
-    --sign split_debit_credit
+$ moneybin import confirm checking.csv --accept --new-account "Everyday Checking"
 ✓ Import complete
 File:         checking.csv
 Saved:        7 rows
-Import:       ad2a730f-e0b5-4599-b536-fc5b691b9a9a
-Derived data: Run 'moneybin transform apply' to rebuild derived tables
+Import:       86971a69-17c6-4004-bbe2-6df8705d4363
+Derived data: Refreshed
 ```
 
-Only stdout is shown; stderr contains the created-account notice and rename hint. Note the last line — `import confirm` loads the rows but does not run the refresh that `import files` runs, so derived tables need a `moneybin transform apply` (or a `moneybin refresh`) afterward.
+Only stdout is shown; stderr contains the created-account notice and rename hint. The last line says the derived tables are current: `import confirm` runs the same refresh `import files` runs. Pass `--no-refresh` when confirming several files, and finish with one `moneybin refresh`.
 
-`--sign split_debit_credit` is required here rather than optional: the proposal resolves a single `amount` column, and asking for the split convention without also mapping both halves is refused rather than guessed —
+When a proposal is wrong, name the right column with `--mapping`, once per field: `--mapping description="Memo"`. A correction resolves on first contact too.
 
-```console
-× Sign convention 'split_debit_credit' does not fit this file's columns: the mapping resolves a single amount column, which this convention does not read. Re-run with --sign negative_is_expense or --sign negative_is_income, or map both debit_amount and credit_amount; nothing was imported.
-```
-
-Either resolution path saves the mapping as a user format — named `everyday-checking` above, after the account — so every later file with the same header signature loads without a prompt. `-y` / `--yes` is unrelated: it auto-accepts the top fuzzy *account name* match, not a column mapping.
+Either path saves the mapping as a user format — named `everyday-checking` above, after the account — so every later file with the same header signature loads without a prompt. `-y` / `--yes` is unrelated: it stops the command from asking questions, and accepts neither a column mapping nor a suggested account.
 
 The loaded amounts carry the sign convention, not the file's raw columns:
 
@@ -335,7 +329,7 @@ $ moneybin sql query "SELECT transaction_date, description, amount FROM raw.tabu
 | Parquet | `.parquet` | |
 | Feather | `.feather` | |
 
-**Review a new layout.** In an interactive terminal, `moneybin import files` shows the proposed columns and offers accept, edit, or cancel. Low-confidence proposals require editing. Choose a destination field (missing and flagged fields come first), then any mapped or unmapped source column. You can remove an incorrect optional mapping; date, description, and the amount fields remain required. After correcting the mapping, answer any dependent sign and account questions, then review the complete prepared import and explicitly confirm or cancel. The import applies that exact interpretation and refuses a changed source file. JSON and redirected calls keep the explicit `--confirm` / `--mapping` workflow; repeatable `--omit-field status` preserves an optional removal through recovery commands. The omission option is available on `import files`, `import confirm`, and `import preview` for one tabular file with a fresh mapping, and cannot name a required field or conflict with an override. MCP callers supply `omit_fields=["status"]` when creating a new `import_preview`; `import_confirm` consumes its unchanged staged plan.
+**Review a new layout.** In an interactive terminal, `moneybin import files` shows the proposed columns and offers accept, edit, or cancel. Low-confidence proposals require editing. Choose a destination field (missing and flagged fields come first), then any mapped or unmapped source column. You can remove an incorrect optional mapping; date, description, and the amount fields remain required. After correcting the mapping, answer any dependent sign and account questions, then review the complete prepared import and explicitly confirm or cancel. The import applies that exact interpretation and refuses a changed source file. JSON and redirected calls, and any call with `--yes`, keep the explicit `--confirm` / `--mapping` workflow; repeatable `--omit-field status` preserves an optional removal through recovery commands. The omission option is available on `import files`, `import confirm`, and `import preview` for one tabular file with a fresh mapping, and cannot name a required field or conflict with an override. MCP callers supply `omit_fields=["status"]` when creating a new `import_preview`; `import_confirm` consumes its unchanged staged plan.
 
 **Sign conventions.** Different institutions encode expenses and income differently. Auto-detection usually picks the right one; `--sign` overrides:
 
@@ -604,7 +598,7 @@ moneybin import inbox list                         # dry-run: show what would be
 moneybin import inbox                              # drain it
 ```
 
-The inbox lives at `~/Documents/MoneyBin/<profile>/inbox/`. Successes move to `processed/YYYY-MM/`; failures move to `failed/YYYY-MM/` with a YAML error sidecar describing what went wrong. A statement that adds no transactions counts as a failure, including an OFX file that loads only accounts and balances, and an OFX or PDF statement you already imported. A PDF that is not a statement is kept as tables and moves to `processed/`. Each JSON entry carries `outcome`, `row_count` and `row_kind`. A per-profile lockfile at `~/Documents/MoneyBin/<profile>/.inbox.lock` (advisory `flock`) prevents concurrent drains; a crashed drain releases the lock on process exit, so the next invocation proceeds normally.
+The inbox lives at `~/Documents/MoneyBin/<profile>/inbox/`. Successes move to `processed/YYYY-MM/`; failures move to `failed/YYYY-MM/` with a YAML error sidecar describing what went wrong. A statement that adds no transactions counts as a failure, including an OFX file that loads only accounts and balances. A file you already imported is a success: it moves to `processed/` with outcome `already_imported`. A PDF that is not a statement is kept as tables and moves to `processed/`. Each JSON entry carries `outcome`, `row_count` and `row_kind`. A per-profile lockfile at `~/Documents/MoneyBin/<profile>/.inbox.lock` (advisory `flock`) prevents concurrent drains; a crashed drain releases the lock on process exit, so the next invocation proceeds normally.
 
 There is no built-in `--watch` mode today — cron or `launchd`/`systemd` against `moneybin import inbox` is the supported pattern.
 
@@ -614,10 +608,10 @@ The drain is one batch with one closing refresh, so a folder of twelve monthly O
 
 Two layers prevent duplicates:
 
-1. **The import log — OFX only.** Every import records a SHA-256 of the source file's raw bytes, but only the OFX channel refuses a repeat on it: a second `import files` of the same OFX opens no batch and loads nothing until `--force` / `-F` is passed. A tabular or PDF re-import does open a new batch and does re-read the file; nothing stops it at the log.
+1. **The import log.** Every import records a SHA-256 of the source file's raw bytes. A second `import files` or `import confirm` of the same bytes succeeds without loading anything, whether the file is OFX, tabular, or PDF. If an older batch at the same path recorded no hash, MoneyBin cannot tell whether the file is the same, so it stops and says so. `--force` / `-F` imports it anyway as a new batch; reverting the first batch also clears the way.
 2. **Per-row content hashes.** Inside the SQLMesh pipeline, cross-source dedup matches rows by content hash (date + amount + description + account) across CSV, OFX, and Plaid. Two imports of the same transaction collapse to one canonical row in `core.fct_transactions`; the bridge tables retain provenance for both sources.
 
-So layer 2 is what makes a repeat harmless, not layer 1. Re-importing the same CSV twice leaves `core.fct_transactions` unchanged and `raw.tabular_transactions` unchanged — the raw table's `(transaction_id, account_id, source_file)` primary key rejects the duplicates — but it does leave a second row in `moneybin import history`, which is how you tell the two runs apart. Importing the same transaction from two different sources is likewise a no-op on the canonical row; the second source contributes its provenance without double-counting.
+Layer 2 is what makes a forced repeat harmless. Forcing the same CSV through twice leaves `core.fct_transactions` and `raw.tabular_transactions` at the same rows — the raw table's `(transaction_id, account_id, source_file)` primary key replaces them in place — and adds a second row to `moneybin import history`. Importing the same transaction from two different sources is likewise a no-op on the canonical row; the second source contributes its provenance without double-counting.
 
 ## Reverting an import
 
@@ -673,15 +667,15 @@ $ moneybin import history
 ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━┓
 ┃ import                               ┃ status   ┃ imported ┃ rejected ┃
 ┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━┩
-│ d73d7107-0451-44ce-becf-a606355cff48 │ complete │        5 │        0 │
-│ ad2a730f-e0b5-4599-b536-fc5b691b9a9a │ complete │        7 │        0 │
+│ 1a14bdc8-2dfc-42c0-9f38-89d7077ee408 │ complete │        3 │        0 │
+│ 86971a69-17c6-4004-bbe2-6df8705d4363 │ complete │        7 │        0 │
 └──────────────────────────────────────┴──────────┴──────────┴──────────┘
 4 of 5 columns shown — --wide for all
 Scope: Latest 2 import(s); total beyond --limit is unknown
 Next:  Use 'moneybin import revert <import_id>' to undo one batch.
 ```
 
-The `imported` count is rows written to `raw.*`, not transactions: the OFX batch reports 5 for 3 transactions plus 1 account plus 1 balance. `--wide` adds the source file.
+For an OFX file the `imported` count is its transactions; the account and balance loaded beside them are not counted. `--wide` adds the source file.
 
 A file MoneyBin tried to read and could not is listed as `failed`: a corrupt file, an empty or header-only CSV or Excel file, a load that stops partway, or a PDF with no text layer. A CSV or Excel file listed this way has zero rows. `import files`, `import confirm`, the MCP import tools and the inbox all record it, and a later attempt on the same file is not treated as a duplicate. These add no row: a missing or unreadable-by-permission file, an unsupported file type, a file over the row or size limit, a readable file that failed because of an option you passed (such as a `--sheet` the workbook lacks or an unknown `--encoding`), a duplicate, and a file waiting for your answer. One exception to the last: a PDF statement MoneyBin offers to an AI app is logged as `failed` before it asks.
 
@@ -716,7 +710,7 @@ Set a batch's full label state with `import_labels_set(import_id=..., labels=[..
 
 **Non-interactive flags.** Every flag and its type: [`moneybin import files` reference](../reference/cli/import.md#moneybin-import-files) and [`moneybin import confirm`](../reference/cli/import.md#moneybin-import-confirm). What `--help` does not tell you:
 
-- The four confirmation flags answer four different questions and none substitutes for another. `--yes` / `-y` auto-accepts the top fuzzy *account name* match — nothing else. `--confirm` accepts a proposed column mapping (tabular) or ratifies a proposed sign inversion (PDF). `--confirm-sign` ratifies an inferred sign inversion for a tabular file. `--account-binding REF=<account|new>` answers an account-identity gate, repeatable, where `REF` is the referent the gate printed (`@0` for the file's first account).
+- Three confirmation flags answer three different questions and none substitutes for another. `--yes` / `-y` answers none of them: it only stops the command from asking, so anything that needs an answer, such as a suggested account match, still stops the import. `--confirm` accepts a proposed column mapping (tabular) or ratifies a proposed sign inversion (PDF). `--confirm-sign` ratifies an inferred sign inversion for a tabular file. `--account-binding REF=<account|new>` answers an account-identity gate, repeatable, where `REF` is the referent the gate printed (`@0` for the file's first account).
 - A brand-new layout needs `--confirm` or an explicit `--mapping` exactly once, regardless of detector confidence. A saved layout replays without either.
 - On retry, re-supply every `--account-binding` you gave before. No partial answer persists between calls.
 - `--force` / `-F` only reaches the OFX channel; see [Re-importing and dedup](#re-importing-and-dedup).
@@ -781,11 +775,12 @@ $ moneybin import files savings.ofx broken.txt --force --output json 2>/dev/null
   },
   "data": {
     "imported_count": 1,
+    "already_imported_count": 0,
     "failed_count": 1,
     "confirmation_required_count": 0,
     "total_count": 2,
     "transforms_applied": true,
-    "transforms_duration_seconds": 12.379053874872625,
+    "transforms_duration_seconds": 12.755282929999794,
     "transfers_retired": 0,
     "files": [
       {
@@ -793,7 +788,7 @@ $ moneybin import files savings.ofx broken.txt --force --output json 2>/dev/null
         "status": "imported",
         "source_type": "ofx",
         "rows_loaded": 3,
-        "import_id": "24e63915-7596-4f9f-af25-b531c3cdd5a0",
+        "import_id": "b9d2980d-e862-45b4-8964-4a5525940745",
         "sign_correction_suggested": false,
         "sign_assumed": null,
         "sign_override_replayed": false
@@ -826,7 +821,7 @@ $ moneybin import files savings.ofx broken.txt --force --output json 2>/dev/null
 
 **Concurrency.** The inbox lockfile serializes inbox drains within a profile. There is no equivalent lock around bare `moneybin import files` — two parallel invocations against the same profile race on the import log. The supported pattern is: serialize at the caller (one cron job, one agent worker), or drop files in the inbox and let the inbox lock handle ordering.
 
-**SIGTERM mid-import.** Not yet a guaranteed clean rollback. If a file is mid-load when the process dies, the import-log row may stay in `importing` state. What happens on rerun depends on the format: an OFX rerun is refused while that row is stuck, and needs `--force`; a tabular or PDF rerun starts a fresh batch rather than short-circuiting, so it can double-load the file. A clean partial-batch rollback contract is planned — for now, treat SIGTERM as "may need a manual `import revert` on the partial batch."
+**SIGTERM mid-import.** Not yet a guaranteed clean rollback. If a file is mid-load when the process dies, the import-log row may stay in `importing` state. A rerun of that file is an error while the row is stuck, and needs `--force`. A clean partial-batch rollback contract is planned — for now, treat SIGTERM as "may need a manual `import revert` on the partial batch."
 
 ## What's not supported yet
 
@@ -841,5 +836,3 @@ The honest gap list. See the [roadmap](../roadmap.md) for current sequencing.
 - **`--watch` mode for the inbox.** Cron or `launchd`/`systemd` is the supported pattern today.
 - **Bulk manual transaction entry.** One row at a time via `moneybin transactions create`; for batches, build a CSV and import it.
 - **Named format profiles for Maybe / Sure, Lunch Money, Monarch, and Copilot.** Three built-ins ship — `tiller`, `mint`, `ynab`. Every other tool's export goes through the generic tabular path and confirms its mapping once.
-- **A duplicate-file guard outside OFX.** Re-running the same tabular or PDF file opens a new batch and re-reads it. Row-level dedup keeps the data correct, so the cost is a second `import history` row, not a double-count. Revert the extra batch with `moneybin import revert <import_id>` if the log matters to you.
-- **A refresh after `moneybin import confirm`.** `import files` runs the post-load refresh; `import confirm` loads the rows and names `moneybin transform apply` as the next step in its receipt. Run that, or a `moneybin refresh`, before reading any `core.*` or `reports.*` table.

@@ -18,12 +18,14 @@ import polars as pl
 
 from moneybin.database import Database
 from moneybin.repositories.account_links_repo import AccountLinksRepo
+from moneybin.repositories.import_log_repo import ImportLogRepo
 from moneybin.synthetic.category_mapping import to_canonical
 from moneybin.synthetic.models import (
     GeneratedAccount,
     GeneratedTransaction,
     GenerationResult,
 )
+from moneybin.synthetic.reset import SYNTHETIC_SOURCE_PREFIX
 from moneybin.tables import (
     ACCOUNT_LINKS,
     GROUND_TRUTH,
@@ -62,7 +64,14 @@ SYNTHETIC_LINK_PREFIX = "synthetic-"
 
 
 def _source_file(result: GenerationResult, suffix: str | int) -> str:
-    return f"synthetic://{result.persona}/{result.seed}/{suffix}"
+    return f"{SYNTHETIC_SOURCE_PREFIX}{result.persona}/{result.seed}/{suffix}"
+
+
+def _source_origin(acct: GeneratedAccount, result: GenerationResult) -> str:
+    """The feed an account's rows come from: its institution, or the persona's CSVs."""
+    if acct.source_type == "ofx":
+        return acct.institution
+    return f"synthetic_{result.persona}"
 
 
 def _account_type_to_ofx(account_type: str) -> str:
@@ -84,6 +93,8 @@ class SyntheticWriter:
 
     def __init__(self, db: Database) -> None:  # noqa: D107  # args documented in class docstring
         self._db = db
+        # One batch per source origin, so `import history` lists each seeded feed.
+        self._import_ids: dict[str, str] = {}
 
     def _create_synthetic_schema(self) -> None:
         """Create the synthetic schema and ground_truth table on demand."""
@@ -109,6 +120,8 @@ class SyntheticWriter:
         # Split accounts by source_type
         ofx_accts = [a for a in result.accounts if a.source_type == "ofx"]
         csv_accts = [a for a in result.accounts if a.source_type == "csv"]
+
+        self._begin_imports(result)
 
         if ofx_accts:
             counts["ofx_accounts"] = self._write_ofx_accounts(ofx_accts, result, now)
@@ -137,9 +150,52 @@ class SyntheticWriter:
                 csv_txns, account_lookup, result, now
             )
 
+        self._finalize_imports(result, account_lookup)
+
         counts["ground_truth"] = self._write_ground_truth(result, account_lookup, now)
         logger.info(f"Wrote synthetic data: {counts}")
         return counts
+
+    def _begin_imports(self, result: GenerationResult) -> None:
+        """Open one import batch per source, replacing an earlier run's."""
+        repo = ImportLogRepo(self._db)
+        self._import_ids = {}
+        names: dict[str, list[str]] = {}
+        for acct in result.accounts:
+            names.setdefault(_source_origin(acct, result), []).append(acct.name)
+        source_types = {
+            _source_origin(acct, result): acct.source_type for acct in result.accounts
+        }
+        source_files = {o: _source_file(result, slugify(o)) for o in names}
+        # Before any batch opens: the match is a prefix, and one feed's name can
+        # start with another's.
+        for source_file in source_files.values():
+            repo.mark_reverted_under(source_file)
+        for origin, account_names in names.items():
+            self._import_ids[origin] = repo.begin_import(
+                source_file=source_files[origin],
+                source_type="ofx" if source_types[origin] == "ofx" else "csv",
+                source_origin=origin,
+                account_names=account_names,
+            )
+
+    def _finalize_imports(
+        self, result: GenerationResult, account_lookup: dict[str, GeneratedAccount]
+    ) -> None:
+        """Close each batch with the transactions it wrote."""
+        repo = ImportLogRepo(self._db)
+        loaded = Counter(
+            _source_origin(account_lookup[t.account_name], result)
+            for t in result.transactions
+        )
+        for origin, import_id in self._import_ids.items():
+            repo.finalize_import(
+                import_id,
+                status="complete",
+                rows_total=loaded[origin],
+                rows_imported=loaded[origin],
+                outcome="imported",
+            )
 
     def _link_accounts(self, result: GenerationResult) -> None:
         """Link each generated account, as an import would; staging requires it.
@@ -165,9 +221,7 @@ class SyntheticWriter:
                 ref_kind="source_native",
                 ref_value=acct.account_id,
                 source_type="ofx" if is_ofx else "csv",
-                source_origin=(
-                    acct.institution if is_ofx else f"synthetic_{result.persona}"
-                ),
+                source_origin=_source_origin(acct, result),
                 decided_by="auto",
                 actor="synthetic",
             )
@@ -188,6 +242,7 @@ class SyntheticWriter:
                 "institution_fid": None,
                 "source_origin": acct.institution,
                 "source_file": _source_file(result, slugify(acct.name)),
+                "import_id": self._import_ids[acct.institution],
                 "extracted_at": now,
             })
         df = pl.DataFrame(rows)
@@ -225,6 +280,7 @@ class SyntheticWriter:
                 "available_balance": None,
                 "currency_code": acct.currency_code,
                 "source_file": _source_file(result, slugify(acct.name)),
+                "import_id": self._import_ids[acct.institution],
                 "extracted_at": now,
             })
         df = pl.DataFrame(rows)
@@ -253,6 +309,7 @@ class SyntheticWriter:
                 "memo": None,
                 "check_number": None,
                 "source_file": _source_file(result, txn.date.year),
+                "import_id": self._import_ids[acct.institution],
                 "extracted_at": now,
             })
         df = pl.DataFrame(rows)
@@ -275,8 +332,8 @@ class SyntheticWriter:
                 "currency": acct.currency_code,
                 "source_file": _source_file(result, slugify(acct.name)),
                 "source_type": "csv",
-                "source_origin": f"synthetic_{result.persona}",
-                "import_id": f"synthetic-{result.seed}",
+                "source_origin": _source_origin(acct, result),
+                "import_id": self._import_ids[_source_origin(acct, result)],
                 "extracted_at": now,
             })
         df = pl.DataFrame(rows)
@@ -312,8 +369,8 @@ class SyntheticWriter:
                     "balance": Decimal(str(round(balance, 2))),
                     "source_file": _source_file(result, txn.date.year),
                     "source_type": "csv",
-                    "source_origin": f"synthetic_{result.persona}",
-                    "import_id": f"synthetic-{result.seed}",
+                    "source_origin": _source_origin(acct, result),
+                    "import_id": self._import_ids[_source_origin(acct, result)],
                     "extracted_at": now,
                 })
 

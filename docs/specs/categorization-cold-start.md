@@ -130,9 +130,9 @@ flowchart TD
     G --> I[Auto-rule service mines patterns<br/>proposes rules for next import]
 ```
 
-**Mechanism:** Only solver doing *semantic judgment*. LLM sees a batch of redacted descriptions, redacted memos, and structural signals (`transaction_type`, `check_number`, `is_transfer`, `transfer_pair_id`, `payment_channel`, `amount_sign`) and proposes `(category, canonical_merchant_name)` for each. Detailed redaction contract below.
+**Mechanism:** Only solver doing *semantic judgment*. LLM sees a batch of redacted descriptions, redacted memos, and structural signals (`transaction_type`, `check_number`, `is_transfer`, `possible_transfer`, `transfer_pair_id`, `payment_channel`, `amount_sign`) and proposes `(category, canonical_merchant_name)` for each. Detailed redaction contract below.
 
-**Redaction contract: v2** (extended from v1). Both `description` AND `memo` pass through `redact_for_llm()`. Structural fields (`transaction_type`, `check_number`, `is_transfer`, `transfer_pair_id`, `payment_channel`, `amount_sign`) are exposed to the LLM as signals without redaction (no PII surface — they are enums, booleans, opaque pair IDs, and a sign character). See [`categorization-matching-mechanics.md`](categorization-matching-mechanics.md) §Match input for the full contract.
+**Redaction contract: v2** (extended from v1). Both `description` AND `memo` pass through `redact_for_llm()`. Structural fields (`transaction_type`, `check_number`, `is_transfer`, `possible_transfer`, `transfer_pair_id`, `payment_channel`, `amount_sign`) are exposed to the LLM as signals without redaction (no PII surface — they are enums, booleans, opaque pair IDs, and a sign character). See [`categorization-matching-mechanics.md`](categorization-matching-mechanics.md) §Match input for the full contract.
 
 **Auto-merchant via exemplar accumulator.** When the LLM proposes a `canonical_merchant_name`, the system creates (or appends to) a merchant with `match_type='oneOf'` and an exemplar set containing the exact normalized `match_text` of the categorized row. No generalized `contains` pattern is invented from one row's description. This replaces the original "create a merchant with `raw_pattern = normalize_description(description)`, `match_type = 'contains'`" approach — aggregator strings like `PAYPAL INST XFER` no longer over-match across unrelated transactions. See [`categorization-matching-mechanics.md`](categorization-matching-mechanics.md) §Matcher algorithm.
 
@@ -370,6 +370,7 @@ class RedactedTransaction:
     transaction_type: str | None
     check_number: str | None
     is_transfer: bool
+    possible_transfer: bool
     transfer_pair_id: str | None
     payment_channel: str | None
     amount_sign: str  # '+' or '-' (no magnitude leaked)

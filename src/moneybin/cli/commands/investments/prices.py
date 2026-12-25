@@ -332,7 +332,7 @@ def investments_prices_set(
     The mark values holdings as soon as it is saved: the price models rebuild
     in the same command.
     """
-    parsed_date = parse_cli_date(price_date, "DATE")
+    parsed_date = parse_cli_date(price_date, "PRICE_DATE")
     parsed_price = parse_cli_decimal(price, "PRICE")
     with handle_cli_errors(
         cli_actor="investments_prices_set",
@@ -403,7 +403,7 @@ def investments_prices_delete(
     The removal takes effect as soon as it is saved: the price models rebuild
     in the same command.
     """
-    parsed_date = parse_cli_date(price_date, "DATE")
+    parsed_date = parse_cli_date(price_date, "PRICE_DATE")
     with handle_cli_errors(
         cli_actor="investments_prices_delete",
         payload_type=InvestmentPriceMarkPayload,

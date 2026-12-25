@@ -520,7 +520,9 @@ class TestDBReadOnlyCommands:
         envelope = json.loads(result.stdout)
         payload = envelope["data"]
         total = payload.pop("total")
+        suggestions = payload.pop("suggestions")
         assert len(payload) == 10
+        assert suggestions == payload.pop("auto_rules_pending")
         assert total == sum(payload.values())
 
     def test_review_type_account_names(self, e2e_profile: dict[str, str]) -> None:

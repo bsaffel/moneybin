@@ -8,7 +8,6 @@ in the top-level `categories` and `merchants` groups respectively.
 """
 
 import logging
-from decimal import Decimal, InvalidOperation
 from typing import Literal, cast
 
 import typer
@@ -30,7 +29,13 @@ from moneybin.cli.render import (
     compose_human_result,
     format_money,
 )
-from moneybin.cli.utils import abort_cli_error, get_terminal_policy, handle_cli_errors
+from moneybin.cli.utils import (
+    abort_cli_error,
+    get_terminal_policy,
+    handle_cli_errors,
+    parse_cli_date,
+    parse_cli_decimal,
+)
 from moneybin.database import get_database
 from moneybin.errors import ErrorDetail
 
@@ -99,17 +104,9 @@ def categorize_pending(
     from moneybin.services.account_service import AccountService
     from moneybin.services.categorization import CategorizationService
 
-    try:
-        min_amount_dec = Decimal(min_amount)
-    except InvalidOperation as e:
-        abort_cli_error(
-            e,
-            output=output,
-            exit_code=2,
-            cli_actor="categorize_pending",
-            payload_type=CatPendingPayload,
-            message=f"Invalid --min-amount: {min_amount}",
-        )
+    min_amount_dec = parse_cli_decimal(
+        min_amount, "--min-amount", cli_actor="categorize_pending"
+    )
 
     if sort not in {"date", "impact"}:
         abort_cli_error(
@@ -628,7 +625,7 @@ def categorize_assist(
     date_range: str | None = typer.Option(
         None,
         "--date-range",
-        help="Date range as START,END (ISO dates, inclusive).",
+        help="Date range as START,END (YYYY-MM-DD, inclusive).",
     ),
     output: OutputFormat = output_option,
     no_pager: bool = no_pager_option,
@@ -658,12 +655,18 @@ def categorize_assist(
         parts = [p.strip() for p in date_range.split(",")]
         if len(parts) != 2:
             abort_cli_error(
-                ValueError("--date-range must be START,END (ISO dates)."),
+                ValueError("--date-range must be START,END (YYYY-MM-DD,YYYY-MM-DD)."),
                 output=output,
                 exit_code=2,
                 cli_actor="categorize_assist",
             )
-        date_tuple = (parts[0], parts[1])
+        start, end = (
+            parse_cli_date(
+                part, "--date-range", cli_actor="categorize_assist"
+            ).isoformat()
+            for part in parts
+        )
+        date_tuple = (start, end)
 
     with handle_cli_errors(cli_actor="categorize_assist"):
         with get_database(read_only=True) as db:
@@ -692,6 +695,7 @@ def categorize_assist(
                 transaction_type=r.transaction_type,
                 check_number=r.check_number,
                 is_transfer=r.is_transfer,
+                possible_transfer=r.possible_transfer,
                 transfer_pair_id=r.transfer_pair_id,
                 payment_channel=r.payment_channel,
                 amount_sign=r.amount_sign,

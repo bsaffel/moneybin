@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -24,8 +25,13 @@ from sqlmesh.core.config.connection import BaseDuckDBConnectionConfig
 
 from moneybin.database import Database, sqlmesh_context
 from moneybin.orchestration.refresh import refresh
+from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 from moneybin.services.investment_matching_service import InvestmentMatchingService
+from moneybin.services.rate_backfill import RateBackfillResult
 from moneybin.services.transform_service import TransformService
+from moneybin.sqlmesh_registry import relations_downstream_of
+from moneybin.tables import EXCHANGE_RATES
+from tests.moneybin.db_helpers import link_raw_accounts
 
 pytestmark = pytest.mark.integration
 
@@ -326,6 +332,76 @@ def test_failed_step_closes_the_shared_context_and_leaves_the_database_usable(
     db.execute("CREATE TABLE app.after_failure (id INTEGER)")
     db.checkpoint("post_transform")
     assert TransformService(db).apply().applied
+
+
+def _rate_reader_rows(db: Database) -> dict[str, list[tuple[Any, ...]]]:
+    """Every relation that reads exchange rates, minus its rebuild timestamps."""
+    contents: dict[str, list[tuple[Any, ...]]] = {}
+    for name in sorted(relations_downstream_of(EXCHANGE_RATES.full_name)):
+        schema, table = name.split(".")
+        if schema == "raw":
+            continue
+        columns = db.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = ? AND table_name = ? "
+            "AND data_type NOT LIKE 'TIMESTAMP%' ORDER BY ordinal_position",
+            [schema, table],
+        ).fetchall()
+        selected = ", ".join(f'"{column}"' for (column,) in columns)
+        contents[name] = db.execute(
+            f"SELECT {selected} FROM {name} ORDER BY ALL"  # noqa: S608  # registry names and catalog columns, test-only
+        ).fetchall()
+    return contents
+
+
+@pytest.mark.slow
+def test_new_rates_convert_the_same_as_a_full_build(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rebuilding only the rate readers leaves nothing for a full build to change."""
+    ProfileSettingsRepo(db).set_home_currency("USD", actor="test")
+    db.execute(
+        """
+        INSERT INTO raw.ofx_accounts
+            (account_id, account_type, source_file, extracted_at,
+             source_type, source_origin)
+        VALUES ('eur_account', 'CHECKING', 'eur.ofx', '2026-01-09 12:00:00',
+                'ofx', 'bank_a')
+        """
+    )
+    db.execute(
+        """
+        INSERT INTO raw.ofx_balances
+            (account_id, statement_end_date, statement_end_source_date,
+             ledger_balance, ledger_balance_date, ledger_balance_source_date,
+             source_file, extracted_at, source_type, source_origin, currency_code)
+        VALUES ('eur_account', '2026-01-09', '2026-01-09', 100.00, '2026-01-09',
+                '2026-01-09', 'eur.ofx', '2026-01-09 12:00:00', 'ofx', 'bank_a', 'EUR')
+        """
+    )
+    link_raw_accounts(db)
+
+    def write_rate(database: Database) -> tuple[RateBackfillResult, None]:
+        database.execute(
+            """
+            INSERT INTO raw.exchange_rates
+                (from_currency, to_currency, rate_date, rate, source_type)
+            VALUES ('EUR', 'USD', '2026-01-09', 1.25, 'frankfurter')
+            """
+        )
+        return RateBackfillResult(rates_written=1, pairs_failed=()), None
+
+    monkeypatch.setattr("moneybin.orchestration.refresh._run_rates_step", write_rate)
+    assert refresh(db, steps=[*_LOCAL_STEPS, "rates"]).applied
+    assert TransformService(db).freshness().pending is False
+
+    narrow = _rate_reader_rows(db)
+    assert db.execute(
+        "SELECT DISTINCT rate FROM core.fct_exchange_rates_daily "
+        "WHERE from_currency = 'EUR' AND to_currency = 'USD'"
+    ).fetchall() == [(Decimal("1.25"),)]
+    assert TransformService(db).apply().applied
+    assert _rate_reader_rows(db) == narrow
 
 
 def _write_demotion_models(root: Path, *, include_view: bool) -> None:

@@ -165,6 +165,18 @@ class SystemStatusReviewQueueInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class SystemStatusReviewsInfo:
+    """Every review queue together, inside SystemStatusPayload."""
+
+    # Items that need the person. Optional suggestions are counted apart.
+    pending_review: Annotated[int, DataClass.AGGREGATE]
+    suggestions: Annotated[int, DataClass.AGGREGATE]
+    # Pending count by `reviews` kind, one per declared queue, so a new queue
+    # is reported here without a block of its own.
+    queues: Annotated[dict[str, int], DataClass.AGGREGATE]
+
+
+@dataclass(frozen=True, slots=True)
 class SystemStatusCategorizationInfo:
     """Categorization queue sub-object inside SystemStatusPayload."""
 
@@ -305,8 +317,7 @@ class SystemStatusPayload:
 
     accounts: SystemStatusAccountsInfo
     transactions: SystemStatusTransactionsInfo
-    # One block per `reviews` kind, under the same name; ``reviews`` is their
-    # total, with ``categorization`` counted by its ``pending_review``.
+    # Per-queue blocks published before ``reviews.queues`` listed every queue.
     matches: SystemStatusReviewQueueInfo
     account_links: SystemStatusReviewQueueInfo
     merchant_links: SystemStatusReviewQueueInfo
@@ -317,7 +328,7 @@ class SystemStatusPayload:
     rule_conflicts: SystemStatusReviewQueueInfo
     source_categories: SystemStatusReviewQueueInfo
     categorization: SystemStatusCategorizationInfo
-    reviews: SystemStatusReviewQueueInfo
+    reviews: SystemStatusReviewsInfo
     transforms: SystemStatusTransformsInfo
     schema_drift: SystemStatusSchemaDrift | None
     gsheet: SystemStatusGsheetInfo

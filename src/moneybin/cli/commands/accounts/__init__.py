@@ -40,6 +40,7 @@ from moneybin.cli.utils import (
     format_cli_attention,
     get_terminal_policy,
     handle_cli_errors,
+    parse_cli_decimal,
     warn_withheld_accounts,
 )
 from moneybin.cli.utils import (
@@ -417,12 +418,19 @@ def accounts_set(
         clear_default_cost_basis_method,
     )
     _add("investment_source_type", investment_source_type, clear_investment_source_type)
+    _add(
+        "credit_limit",
+        parse_cli_decimal(credit_limit, "--credit-limit")
+        if credit_limit is not None
+        else None,
+        clear_credit_limit,
+    )
     if include_in_net_worth is not None:
         diff["include_in_net_worth"] = include_in_net_worth
     if is_archived is not None:
         diff["archived"] = is_archived
 
-    if not diff and credit_limit is None and not clear_credit_limit:
+    if not diff:
         typer.echo(
             "error: at least one --field flag is required (or use --clear-FIELD)",
             err=True,
@@ -481,13 +489,6 @@ def accounts_set(
                         typer.echo("Cancelled — nothing was changed.", err=True)
                         raise typer.Exit(0)
         with get_database(read_only=False) as db:
-            # Decimal conversion inside the handler so InvalidOperation surfaces
-            # via classify_user_error rather than as a raw traceback.
-            _add(
-                "credit_limit",
-                Decimal(credit_limit) if credit_limit is not None else None,
-                clear_credit_limit,
-            )
             settings, warnings = update_account_settings(
                 db,
                 account_id,
@@ -525,6 +526,7 @@ _RESOLVE_COLUMNS: list[tuple[str, Callable[[AccountResolutionItem], object]]] = 
     ("handle", lambda m: m.handle),
     ("subtype", lambda m: m.account_subtype),
     ("institution", lambda m: m.institution_name),
+    ("matched_on", lambda m: m.matched_on.replace("_", " ")),
     ("confidence", lambda m: Decimal(str(m.confidence)).quantize(Decimal("0.001"))),
     ("account_id", lambda m: m.account_id),
 ]
@@ -534,7 +536,7 @@ _RESOLVE_DEFAULT = ("account", "handle", "subtype", "institution", "confidence")
 @app.command("resolve")
 def accounts_resolve(
     query: str = typer.Argument(
-        ..., help="Free-text account reference (e.g., 'my Chase account')"
+        ..., help="Part of an account's name, or its account number"
     ),
     limit: int = typer.Option(
         5,
@@ -548,9 +550,11 @@ def accounts_resolve(
     wide: bool = wide_option,
     no_pager: bool = no_pager_option,
 ) -> None:
-    """Search accounts by free text and rank the candidates.
+    """Search accounts by free text or account number and rank the candidates.
 
     Fuzzy-matches against account_name, account_subtype, and institution_name.
+    An account number matches exactly; when MoneyBin holds only an account's
+    last four digits, it is listed as a possible match on those.
     Commands that take an account need its exact name, handle or id; use this
     when you only remember roughly what it is called. ``--wide`` adds the
     account_id.
@@ -590,6 +594,12 @@ def accounts_resolve(
         )
         return
     policy = get_terminal_policy(no_pager=no_pager)
+    if not quiet and payload.matches[0].matched_on == "last_four":
+        typer.echo(
+            f"{policy.symbols.action} Matched on the last four digits only, which "
+            "several accounts can share.",
+            err=True,
+        )
     view = column_view(
         _RESOLVE_COLUMNS, payload.matches, default=_RESOLVE_DEFAULT, wide=wide
     )

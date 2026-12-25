@@ -384,7 +384,7 @@ def import_files_command(
         False,
         "--yes",
         "-y",
-        help="Auto-accept the top fuzzy account match without prompting",
+        help="Do not ask questions; anything that needs an answer stops the import",
     ),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
@@ -453,7 +453,6 @@ def import_files_command(
             )
         )
         or overrides is not None
-        or yes
         or no_row_limit
         or no_size_limit
         or not save_format
@@ -572,7 +571,6 @@ def import_files_command(
                             "encoding": encoding,
                             "no_row_limit": no_row_limit,
                             "no_size_limit": no_size_limit,
-                            "auto_accept": yes,
                             "confirm": confirm,
                             "actor_kind": "human",
                             "account_bindings": account_bindings,
@@ -716,6 +714,7 @@ def import_files_command(
             encoding=encoding,
             no_row_limit=no_row_limit,
             no_size_limit=no_size_limit,
+            force=force,
         )
 
         # Ahead of every dispatch below, because none of them reach the
@@ -883,6 +882,7 @@ def import_files_command(
             )
             if (
                 len(file_paths) == 1
+                and not yes
                 and get_terminal_policy().interactive
                 and outcome.channel == "tabular"
                 and outcome.reason in ("unknown_layout", "validation_failure")
@@ -925,7 +925,6 @@ def import_files_command(
                             quiet=quiet,
                             refresh=refresh,
                             force=force,
-                            auto_accept=yes,
                         )
                     return
             raise typer.Exit(1) from _exc
@@ -1132,6 +1131,7 @@ def _batch_payload(
     ]
     data: dict[str, Any] = {
         "imported_count": batch.imported_count,
+        "already_imported_count": batch.already_imported_count,
         "failed_count": batch.failed_count,
         "confirmation_required_count": batch.confirmation_required_count,
         "total_count": batch.total_count,
@@ -1186,6 +1186,8 @@ def _batch_sign_assumed_notice(files: list[tuple[str, str | None]]) -> str:
     )
 
 
+_FORCE_HINT = "Pass --force to load the file again"
+
 # The longest label a successful receipt prints, so a receipt that omits the row
 # still lines up with one that has it.
 _RECEIPT_LABEL_WIDTH = len("Derived data")
@@ -1199,21 +1201,31 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
     text from losing a partial batch's saved/failed scope.
     """
     imported = int(data["imported_count"])
+    repeats = int(data["already_imported_count"])
     failed = int(data["failed_count"])
     pending = int(data["confirmation_required_count"])
     total = int(data["total_count"])
     transforms_error = data.get("transforms_error")
     symbols = get_terminal_policy().symbols
-    if pending and not failed and not transforms_error and not imported:
+    done = imported + repeats
+    if pending and not failed and not transforms_error and not done:
         title = f"{symbols.attention} Import needs confirmation"
-    elif (failed or pending or transforms_error) and imported:
+    elif (failed or pending or transforms_error) and done:
         title = f"{symbols.attention} Import partially completed"
     elif failed or pending or transforms_error:
         title = f"{symbols.failure} Import incomplete"
+    elif repeats and not imported:
+        title = f"{symbols.success} Already imported, nothing to do"
     else:
         title = f"{symbols.success} Import complete"
 
-    details: list[tuple[str, str]] = [("Files", f"{imported} of {total} imported")]
+    details: list[tuple[str, str]] = [
+        (
+            "Files",
+            f"{imported} of {total} imported"
+            + (f", {repeats} already imported" if repeats else ""),
+        )
+    ]
     for file_result in cast("list[dict[str, Any]]", data["files"]):
         path = str(file_result["path"])
         status = str(file_result["status"])
@@ -1226,6 +1238,11 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
             details.append((
                 "Saved",
                 f"{path} — {file_result.get('rows_loaded') or 0:,} rows loaded{id_note}",
+            ))
+        elif status == "already_imported":
+            details.append((
+                "Unchanged",
+                f"{path} (import {file_result['import_id']})",
             ))
         elif status == "confirmation_required":
             details.append((
@@ -1240,6 +1257,8 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
             if hint := file_result.get("hint"):
                 details.append(("Recovery", str(hint)))
 
+    if repeats:
+        details.append(("Load again", "Pass --force"))
     if data["transforms_applied"]:
         details.append(("Derived data", "Core tables rebuilt"))
     elif transforms_error:
@@ -1365,7 +1384,7 @@ def _single_file_success(
         per_file=[
             PerFileResult(
                 path=str(file_path),
-                status="imported",
+                status=result.file_status,
                 source_type=result.file_type,
                 rows_loaded=result.rows_loaded,
                 import_id=result.import_id,
@@ -1376,7 +1395,7 @@ def _single_file_success(
             )
         ],
         transforms_applied=refresh and result.core_tables_rebuilt,
-        transforms_duration_seconds=None,
+        transforms_duration_seconds=result.transforms_duration_seconds,
         # The single-file refresh reaches the same reconciliation the batch one
         # does, so the count has to ride onto the batch this synthesizes —
         # everything downstream reads it from here, not from ImportResult.
@@ -1922,7 +1941,9 @@ def _sign_recovery_commands(
         sign_convention_effect,
     )
 
-    command = generated_cli_command("import", "files", file_path_str)
+    # `--force` rides along with them; the other read options do not apply to a PDF.
+    forced = ("--force",) if read_options is not None and read_options.force else ()
+    command = generated_cli_command("import", "files", file_path_str, *forced)
     # The account-identity options ride along on every one of these, exactly as
     # the tabular branch above threads them through _import_confirm_command. On
     # PDF the sign gate raises BEFORE the account gate, so this is the command a
@@ -1996,8 +2017,8 @@ def _preview_read_options(
     different read than the line above it names.
     """
     if outcome.reason == "header_row_consumed" and outcome.retry_read_options:
-        return outcome.retry_read_options
-    return caller_options
+        return outcome.retry_read_options.for_preview()
+    return caller_options.for_preview()
 
 
 def _sign_direction(
@@ -2624,6 +2645,21 @@ def import_confirm_command(
         "--omit-field",
         help="Omit an optional destination field, repeatable. Tabular files only.",
     ),
+    refresh: bool = typer.Option(
+        True,
+        "--refresh/--no-refresh",
+        help=(
+            "Run the post-load refresh pipeline (matching + transforms + "
+            "categorization) after the import, as 'import files' does. Pass "
+            "--no-refresh to defer; a later 'refresh' will catch up."
+        ),
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        "-F",
+        help="Re-import a file already in the import log (creates a new batch).",
+    ),
 ) -> None:
     """Accept or override the proposed mapping for a file awaiting confirmation.
 
@@ -2668,6 +2704,8 @@ def import_confirm_command(
             save_format=save_format,
             output=output,
             quiet=quiet,
+            refresh=refresh,
+            force=force,
         )
 
 
@@ -2699,7 +2737,6 @@ def _complete_import_confirmation(
     quiet: bool,
     refresh: bool = False,
     force: bool = False,
-    auto_accept: bool = False,
     reviewed_mapping: dict[str, str] | None = None,
     reviewed_source: bytes | None = None,
     omitted_fields: frozenset[str] = frozenset(),
@@ -2873,9 +2910,9 @@ def _complete_import_confirmation(
         encoding=encoding,
         no_row_limit=no_row_limit,
         no_size_limit=no_size_limit,
+        force=force,
     )
     quoted_path = shlex.quote(str(file_path))
-    refresh_failed = False
 
     prepared_plan = None
     prepared_source = None
@@ -2884,8 +2921,10 @@ def _complete_import_confirmation(
         bindings: dict[str, str] | None,
         metadata: dict[str, dict[str, str]] | None,
     ) -> tuple[ImportResult | None, BridgeApplyResult | None]:
-        nonlocal refresh_failed
-        from moneybin.services.import_service import ImportRefreshError
+        from moneybin.services.import_service import (
+            ImportRefreshError,
+            per_file_failure,
+        )
 
         with get_database(read_only=False) as db:
             if (
@@ -2906,7 +2945,21 @@ def _complete_import_confirmation(
                     account_bindings=bindings,
                     account_metadata=metadata,
                     confirm=True,
+                    force=force,
                 )
+                loaded = bridge_result.import_result
+                if refresh and loaded is not None and loaded.needs_refresh:
+                    try:
+                        service.refresh_import(loaded)
+                    except ImportRefreshError:
+                        pass  # refresh_import recorded the outcome on `loaded`
+                    except (
+                        Exception
+                    ) as exc:  # the import committed; report, don't lose it
+                        logger.warning(
+                            f"Refresh failed after import: {type(exc).__name__}"
+                        )
+                        loaded.transforms_error = per_file_failure(exc)[0]
                 return None, bridge_result
             else:
                 confirm_kwargs: dict[str, Any] = {
@@ -2923,7 +2976,6 @@ def _complete_import_confirmation(
                     "actor_kind": "human",
                     "refresh": refresh,
                     "force": force,
-                    "auto_accept": auto_accept,
                     "format_name": format_name,
                     "date_format": date_format,
                     "number_format": number_format,
@@ -2946,10 +2998,6 @@ def _complete_import_confirmation(
                 except ImportRefreshError as exc:
                     if exc.result is None:
                         raise
-                    refresh_failed = True
-                    warn_transfers_retired(
-                        exc.transfers_retired, cause=RETIRED_SIDES_COLLAPSED
-                    )
                     return exc.result, None
 
     try:
@@ -2983,7 +3031,6 @@ def _complete_import_confirmation(
                 "encoding": encoding,
                 "no_row_limit": no_row_limit,
                 "no_size_limit": no_size_limit,
-                "auto_accept": auto_accept,
             }
             remaining_omissions: frozenset[str] = omitted_fields
             while True:
@@ -3332,9 +3379,8 @@ def _complete_import_confirmation(
             logger.info(f"Import confirmation failed: {outcome.reason}")
             typer.echo(msg, err=True)
             if _can_preview(outcome):
-                preview_args_str = (
-                    read_options.cli_fragment()
-                    + tabular_omission_fragment(omitted_fields)
+                preview_args_str = read_options.for_preview().cli_fragment() + (
+                    tabular_omission_fragment(omitted_fields)
                 )
                 # stderr, not the logger — see the account branch above.
                 typer.echo(
@@ -3374,49 +3420,37 @@ def _complete_import_confirmation(
                 )
             raise typer.Exit(1)
 
-        from moneybin.services.inbox_service import InboxService
-
-        InboxService.for_active_profile_no_db().archive_confirmed_file(file_path)
-        data = {
-            "status": "applied",
+        if bridge_result.import_result is None:
+            raise RuntimeError("applied PDF bridge import carries no import result")
+        loaded = bridge_result.import_result
+        rows_loaded = bridge_result.rows_loaded
+        data: dict[str, Any] = {
+            "status": bridge_result.outcome,
             "import_id": bridge_result.import_id,
-            "rows_loaded": bridge_result.rows_loaded,
+            "rows_loaded": rows_loaded,
             "format_name": bridge_result.format_name,
             "expected_row_count": bridge_result.expected_row_count,
             "actual_row_count": bridge_result.actual_row_count,
             "rows_diverged": bridge_result.rows_diverged,
         }
-        if bridge_result.accounts_created:
-            data["accounts_created"] = _accounts_created_payload(
-                bridge_result.accounts_created
-            )
-        actions = [
-            f"Use 'moneybin import revert {bridge_result.import_id}' to undo this import.",
-            "Run 'moneybin transform apply' to rebuild derived tables.",
-            "Run 'moneybin import status' to confirm imported counts.",
-        ]
-        envelope = build_envelope(data=data, sensitivity="medium", actions=actions)
-        if output == OutputFormat.JSON:
-            render_or_json(envelope, output, cli_actor=cli_actor)
-        else:
-            _confirm_receipt(
-                f"{get_terminal_policy().symbols.success} Import complete",
-                [
-                    ("File", str(file_path)),
-                    ("Saved", f"{bridge_result.rows_loaded:,} rows"),
-                    ("Import", str(bridge_result.import_id)),
-                    (
-                        "Derived data",
-                        "Run 'moneybin transform apply' to rebuild derived tables",
-                    ),
-                ],
-            )
-            echo_accounts_created(
-                _accounts_created_payload(bridge_result.accounts_created)
-            )
-        return
-
-    result = cast("ImportResult", result)
+    else:
+        loaded = cast("ImportResult", result)
+        rows_loaded = loaded.rows_loaded
+        data = {
+            # Mirror the confirmation_required envelope's top-level status
+            # field so scripted propose→review→confirm loops branch on a
+            # single discriminant (`data.status`) regardless of outcome.
+            "status": loaded.file_status,
+            "import_id": loaded.import_id,
+            "rows_loaded": rows_loaded,
+            "file_type": loaded.file_type,
+            "sign_correction_suggested": loaded.sign_correction_suggested,
+            "sign_assumed": loaded.sign_assumed,
+            # merged_mapping is authoritative (threaded from
+            # ImportResult.field_mapping); agents need it to verify which
+            # column mapping was actually applied without re-detecting.
+            "merged_mapping": dict(loaded.field_mapping or {}),
+        }
 
     # Confirmed out of the inbox's pending/ bucket → archive to processed/ and
     # drop the .pending.yml sidecar (no-op for a path that never entered the
@@ -3427,82 +3461,90 @@ def _complete_import_confirmation(
 
     InboxService.for_active_profile_no_db().archive_confirmed_file(file_path)
 
-    if refresh_failed:
-        _confirm_receipt(
-            f"{get_terminal_policy().symbols.attention} Import saved; refresh failed",
-            [
-                ("File", str(file_path)),
-                ("Saved", f"{result.rows_loaded:,} rows"),
-                ("Import", str(result.import_id)),
-                ("Recovery", "Run 'moneybin refresh'; do not repeat the import"),
-            ],
-        )
-        raise typer.Exit(1)
+    # Named exactly as `import files` names them: the same refresh ran.
+    data.update({
+        "transforms_applied": loaded.core_tables_rebuilt,
+        "transforms_duration_seconds": loaded.transforms_duration_seconds,
+        "transfers_retired": loaded.transfers_retired,
+        **refresh_steps_fields(loaded.refresh_steps),
+    })
+    if loaded.transforms_error:
+        data["transforms_error"] = loaded.transforms_error
+    # Same omit-when-empty rule as the files[] rows: present means news.
+    if loaded.accounts_created:
+        data["accounts_created"] = _accounts_created_payload(loaded.accounts_created)
 
-    if refresh:
-        warn_transfers_retired(result.transfers_retired, cause=RETIRED_SIDES_COLLAPSED)
-        warn_refresh_steps(result.refresh_steps)
+    # Outside the output branches: a reversed transfer and a crashed step are
+    # not status lines, so they reach stderr beside JSON too.
+    warn_transfers_retired(loaded.transfers_retired, cause=RETIRED_SIDES_COLLAPSED)
+    warn_refresh_steps(loaded.refresh_steps)
 
     transform_blocked = bool(
-        result.refresh_steps is not None and result.refresh_steps.transform_blocked
+        loaded.refresh_steps is not None and loaded.refresh_steps.transform_blocked
     )
-    recovery_actions = refresh_step_actions(result.refresh_steps, apply_failed=False)
+    refresh_failed = bool(loaded.transforms_error) and not transform_blocked
+    up_to_date = loaded.already_imported and not loaded.refresh_owed
+    recovery_actions = refresh_step_actions(
+        loaded.refresh_steps, apply_failed=refresh_failed
+    )
 
     if output == OutputFormat.JSON:
-        data: dict[str, Any] = {
-            # Mirror the confirmation_required envelope's top-level status
-            # field so scripted propose→review→confirm loops branch on a
-            # single discriminant (`data.status`) regardless of outcome.
-            "status": "imported",
-            "import_id": result.import_id,
-            "rows_loaded": result.rows_loaded,
-            "file_type": result.file_type,
-            "sign_correction_suggested": result.sign_correction_suggested,
-            "sign_assumed": result.sign_assumed,
-            # merged_mapping is authoritative (threaded from
-            # ImportResult.field_mapping); agents need it to verify which
-            # column mapping was actually applied without re-detecting.
-            "merged_mapping": dict(result.field_mapping or {}),
-            **refresh_steps_fields(result.refresh_steps),
-        }
-        # Same omit-when-empty rule as the files[] rows: present means news.
-        if result.accounts_created:
-            data["accounts_created"] = _accounts_created_payload(
-                result.accounts_created
-            )
-        actions = [
-            f"Use 'moneybin import revert {result.import_id}' to undo this import.",
-            "Run 'moneybin import status' to confirm imported counts.",
-        ]
-        if transform_blocked:
-            actions.extend(refresh_investment_hints(result.refresh_steps))
-        else:
-            actions.insert(
-                1, "Run 'moneybin transform apply' to rebuild derived tables."
-            )
-        if result.sign_correction_suggested:
-            actions.insert(
-                0,
+        actions: list[str] = []
+        if loaded.sign_assumed:
+            actions.append(_sign_assumed_notice(loaded.sign_assumed, loaded.import_id))
+        if loaded.sign_correction_suggested:
+            actions.append(
                 "Sign convention may be inverted — inspect amounts and re-import "
-                "with --mapping corrected if needed.",
+                "with --mapping corrected if needed."
             )
-        if result.sign_assumed:
-            actions.insert(
-                0, _sign_assumed_notice(result.sign_assumed, result.import_id)
+        if loaded.already_imported:
+            actions.append(f"Already imported, nothing to do. {_FORCE_HINT}.")
+        else:
+            actions.append(
+                f"Use 'moneybin import revert {loaded.import_id}' to undo this import."
             )
-        envelope = build_envelope(
-            data=data,
-            sensitivity="medium",
-            actions=actions,
-            recovery_actions=recovery_actions or None,
+        if refresh_failed:
+            actions.append(_REFRESH_RETRY_HINT)
+        elif transform_blocked:
+            actions.extend(refresh_investment_hints(loaded.refresh_steps))
+        elif not loaded.core_tables_rebuilt and not up_to_date:
+            actions.append(_REFRESH_DEFERRED_HINT)
+        actions.append("Run 'moneybin import status' to confirm imported counts.")
+        render_or_json(
+            build_envelope(
+                data=data,
+                sensitivity="medium",
+                actions=actions,
+                recovery_actions=recovery_actions or None,
+            ),
+            output,
+            cli_actor=cli_actor,
         )
-        render_or_json(envelope, output, cli_actor=cli_actor)
-        if transform_blocked:
+        if refresh_failed or transform_blocked:
             raise typer.Exit(1)
         return
 
-    if transform_blocked:
-        recovery = refresh_investment_hints(result.refresh_steps)
+    symbols = get_terminal_policy().symbols
+    rows = [
+        ("File", str(file_path)),
+        (
+            ("Load again", "Pass --force")
+            if loaded.already_imported
+            else ("Saved", f"{rows_loaded:,} rows")
+        ),
+        ("Import", str(loaded.import_id)),
+    ]
+    saved = "Already imported" if loaded.already_imported else "Import saved"
+    if refresh_failed:
+        title = f"{symbols.attention} {saved}; refresh failed"
+        rows.append(("Recovery", _REFRESH_RETRY_HINT))
+    elif transform_blocked:
+        title = f"{symbols.attention} {saved}; refresh blocked"
+        rows.append((
+            "Derived data",
+            "Transform skipped because investment matching failed",
+        ))
+        recovery = refresh_investment_hints(loaded.refresh_steps)
         for action in recovery_actions:
             if action.tool == "refresh_run":
                 steps = cast("list[str]", action.arguments["steps"])
@@ -3510,44 +3552,28 @@ def _complete_import_confirmation(
                     "refresh", *(part for step in steps for part in ("--step", step))
                 )
                 recovery.append(f"Run '{command}'; do not repeat the import.")
-        _confirm_receipt(
-            f"{get_terminal_policy().symbols.attention} Import saved; refresh blocked",
-            [
-                ("File", str(file_path)),
-                ("Saved", f"{result.rows_loaded:,} rows"),
-                ("Import", str(result.import_id)),
-                (
-                    "Derived data",
-                    "Transform skipped because investment matching failed",
-                ),
-                *[("Recovery", hint) for hint in recovery],
-            ],
+        rows.extend(("Recovery", hint) for hint in recovery)
+    else:
+        title = f"{symbols.success} " + (
+            "Already imported, nothing to do"
+            if loaded.already_imported
+            else "Import complete"
         )
-        raise typer.Exit(1)
-
-    _confirm_receipt(
-        f"{get_terminal_policy().symbols.success} Import complete",
-        [
-            ("File", str(file_path)),
-            ("Saved", f"{result.rows_loaded:,} rows"),
-            ("Import", str(result.import_id)),
-            (
+        if not up_to_date or loaded.core_tables_rebuilt:
+            rows.append((
                 "Derived data",
-                "Refreshed"
-                if result.core_tables_rebuilt
-                else "Run 'moneybin transform apply' to rebuild derived tables",
-            ),
-        ],
-    )
-    echo_accounts_created(_accounts_created_payload(result.accounts_created))
-    if result.sign_assumed:
+                "Refreshed" if loaded.core_tables_rebuilt else _REFRESH_DEFERRED_HINT,
+            ))
+    _confirm_receipt(title, rows)
+    echo_accounts_created(_accounts_created_payload(loaded.accounts_created))
+    if loaded.sign_assumed:
         typer.echo(
             format_cli_attention(
-                _sign_assumed_notice(result.sign_assumed, result.import_id)
+                _sign_assumed_notice(loaded.sign_assumed, loaded.import_id)
             ),
             err=True,
         )
-    if result.sign_correction_suggested:
+    if loaded.sign_correction_suggested:
         typer.echo(
             format_cli_attention(
                 "Sign convention may be inverted (running balance suggests "
@@ -3555,6 +3581,12 @@ def _complete_import_confirmation(
             ),
             err=True,
         )
+    if refresh_failed or transform_blocked:
+        raise typer.Exit(1)
+
+
+_REFRESH_RETRY_HINT = "Run 'moneybin refresh'; do not repeat the import"
+_REFRESH_DEFERRED_HINT = "Run 'moneybin refresh' to rebuild derived tables"
 
 
 _HISTORY_COLUMNS: tuple[

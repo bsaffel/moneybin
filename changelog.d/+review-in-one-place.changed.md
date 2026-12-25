@@ -1,0 +1,1 @@
+`moneybin review --interactive` now decides every review queue, adding investment matches, rule conflicts, imported category terms and suggested automatic rules. Suggested rules are optional, so `moneybin review`, `system_status` and `reviews` count them apart from the items that need you, and the total in `moneybin review` no longer includes them.

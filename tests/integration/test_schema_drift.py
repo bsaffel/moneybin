@@ -55,7 +55,7 @@ def test_rebuild_that_cannot_resolve_drift_raises(
     assert fixture.exists(), f"missing fixture: {fixture}"
 
     result = ImportService(db).import_file(
-        fixture, new_account="checking", auto_accept=True, confirm=True
+        fixture, new_account="checking", confirm=True
     )
     assert result.core_tables_rebuilt, "transforms must run to materialize core.*"
 

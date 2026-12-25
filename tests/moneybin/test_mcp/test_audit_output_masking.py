@@ -201,7 +201,7 @@ def test_stored_evidence_stays_raw_and_undo_restores_it(mcp_db: Path) -> None:
     "query",
     [
         "SELECT before_value, after_value FROM app.audit_log",
-        "SELECT after_value ->> '$.ref_value' AS ref FROM app.audit_log",
+        "SELECT CAST(after_value AS VARCHAR) AS ref FROM app.audit_log",
     ],
 )
 async def test_sql_query_masks_audit_images(mcp_db: Path, query: str) -> None:

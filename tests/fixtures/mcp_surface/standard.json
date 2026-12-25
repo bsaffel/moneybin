@@ -1,5 +1,5 @@
 {
-  "sha256": "de869b38956edb7aa0bb4a67ef7af7cbb26c708c930118c00d7e715322f845be",
+  "sha256": "6b3da3203143f62afea325e0bd953580b837a64a50377019c2305c9dd14851d7",
   "tool_count": 50,
   "tools": [
     {
@@ -16,7 +16,7 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "List accounts, inspect one account (name, handle or id), summarize the portfolio, or return resolution candidates. Amounts are in the currency named by summary.display_currency.",
+        "description": "List accounts, inspect one (name, handle or id), summarize the portfolio, or resolve a name or account number. A number is matched but never returned. Amounts are in the currency named by summary.display_currency.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -78,12 +78,12 @@
         "name": "accounts",
         "title": "Accounts"
       },
-      "description_bytes": 177,
+      "description_bytes": 213,
       "input_schema_bytes": 463,
       "name": "accounts",
       "other_bytes": 70,
       "output_schema_bytes": 0,
-      "total_bytes": 846
+      "total_bytes": 882
     },
     {
       "annotation_bytes": 89,
@@ -1585,7 +1585,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Atomically consume an unchanged preview and import its file. Sign changes require human approval. Omit both approval fields for a native prompt. Without form support, show approval_request to the person. Only on explicit approval repeat the same call with confirmation_token and the matching approved_sign_convention. Never decide for them. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; name a new account with new_account, pick an existing one with account (name, handle or id), or answer any number with account_bindings={ref: account or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name a new account; offer the person its suggested_name.",
+        "description": "Atomically consume an unchanged preview and import its file, then refresh derived tables (refresh=False defers it). force=True re-imports a repeated file. Sign changes require human approval. Omit both approval fields for a native prompt. Without form support, show approval_request to the person. Only on explicit approval repeat the same call with confirmation_token and the matching approved_sign_convention. Never decide for them. When the file's accounts are unresolved it imports nothing and returns account proposals whose source_account_key is masked; name a new account with new_account, pick an existing one with account (name, handle or id), or answer any number with account_bindings={ref: account or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account). account_metadata takes the same refs to name a new account; offer the person its suggested_name.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -1670,6 +1670,10 @@
               ],
               "default": null
             },
+            "force": {
+              "default": false,
+              "type": "boolean"
+            },
             "new_account": {
               "anyOf": [
                 {
@@ -1684,6 +1688,10 @@
             "preview_id": {
               "type": "string"
             },
+            "refresh": {
+              "default": true,
+              "type": "boolean"
+            },
             "save_format": {
               "default": true,
               "type": "boolean"
@@ -1697,12 +1705,12 @@
         "name": "import_confirm",
         "title": "Import Confirm"
       },
-      "description_bytes": 803,
-      "input_schema_bytes": 945,
+      "description_bytes": 897,
+      "input_schema_bytes": 1032,
       "name": "import_confirm",
       "other_bytes": 82,
       "output_schema_bytes": 0,
-      "total_bytes": 1970
+      "total_bytes": 2151
     },
     {
       "annotation_bytes": 91,
@@ -3488,7 +3496,7 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "Execute a read-only SQL query against the database. Supports SELECT, WITH, DESCRIBE, SHOW (not PRAGMA or EXPLAIN). Reaches core, app, reports, raw, and prep; meta and seeds are refused. Each output column is classified via SQL lineage; CRITICAL columns (account/routing numbers) are ALWAYS masked (****<last4>). core/app/reports declare a class for every column; raw and prep declare the account-identifier columns. Every other column is returned as stored, including raw.gsheet_* rows from a connected sheet. raw.pdf_* rows are refused until the person consents to share PDF content with this AI app; app.pdf_formats layout text reads ***** until then. Amounts use the accounting convention (negative=expense, positive=income); currency is in summary.display_currency. Call sql_schema (or read resource moneybin://schema) for tables, columns, and example queries.",
+        "description": "Execute a read-only SQL query against the database. Supports SELECT, WITH, DESCRIBE, SHOW (not PRAGMA or EXPLAIN). Reaches core, app, reports, raw, and prep; meta and seeds are refused. Account and routing numbers read as stand-ins (****5678~a3b54a21) that join only to other hidden columns; to find an account by number, use accounts(view='resolve'), not a filter. Other columns read as stored, including raw.gsheet_* rows from a connected sheet. raw.pdf_* rows are refused until the person consents to share PDF content with this AI app; app.pdf_formats layout text is hidden until then. Amounts use the accounting convention (negative=expense, positive=income); currency is in summary.display_currency. Call sql_schema (or read resource moneybin://schema) for tables, columns, and example queries.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -3505,12 +3513,12 @@
         "name": "sql_query",
         "title": "Sql Query"
       },
-      "description_bytes": 864,
+      "description_bytes": 800,
       "input_schema_bytes": 150,
       "name": "sql_query",
       "other_bytes": 72,
       "output_schema_bytes": 0,
-      "total_bytes": 1222
+      "total_bytes": 1158
     },
     {
       "annotation_bytes": 89,
@@ -5208,7 +5216,7 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "Fetch uncategorized transactions as PII-scrubbed records for LLM-assisted categorization. Merchant text (description/memo) IS sent in full \u2014 it's the categorization signal; only embedded PII (e.g. account numbers in the memo) is masked. No amounts, dates, or account IDs sent.",
+        "description": "Fetch uncategorized transactions as PII-scrubbed records for LLM-assisted categorization. Merchant text (description/memo) IS sent in full \u2014 it's the categorization signal; only embedded PII (e.g. account numbers in the memo) is masked. No amounts, dates, or account IDs sent. possible_transfer marks a row its source typed as a transfer with no confirmed other leg: check for one before proposing spending or income.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -5260,12 +5268,12 @@
         "name": "transactions_categorize_assist",
         "title": "Transactions Categorize Assist"
       },
-      "description_bytes": 278,
+      "description_bytes": 419,
       "input_schema_bytes": 576,
       "name": "transactions_categorize_assist",
       "other_bytes": 126,
       "output_schema_bytes": 0,
-      "total_bytes": 1119
+      "total_bytes": 1260
     },
     {
       "annotation_bytes": 90,
@@ -5797,5 +5805,5 @@
       "total_bytes": 642
     }
   ],
-  "total_bytes": 71546
+  "total_bytes": 71840
 }

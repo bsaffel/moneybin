@@ -257,107 +257,6 @@ class TestPreV063SchemaToleranceOnReadOnlyOpen:
         assert detail.archived_at is None
 
 
-class TestPreV063SchemaToleranceOnAccountSettingsWrite:
-    """A write-mode open must tolerate account_settings predating archived_at.
-
-    Codex PR #596 P2 (thread ``PRRT_kwDOPjlNiM6h1iuP``, anchored
-    ``account_service.py:430``). Unlike the read-only ``dim_accounts`` case
-    above, ``Database.__init__``
-    calls ``init_schemas()`` (``CREATE TABLE IF NOT EXISTS``, a no-op on an
-    existing table) unconditionally in EVERY open, before the explicit
-    ``no_auto_upgrade`` gate decides whether pending migrations run at all --
-    so a profile opened with ``no_auto_upgrade=True`` never gets V063 applied,
-    not just transiently until the next migration run.
-    """
-
-    @pytest.fixture()
-    def pre_v063_rw_db(
-        self, test_db: Database, mock_secret_store: MagicMock
-    ) -> Generator[Database, None, None]:
-        """A real write-mode Database reopened over account_settings missing archived_at."""
-        test_db.execute("ALTER TABLE app.account_settings DROP COLUMN archived_at")
-        db_path = test_db.path
-        test_db.close()
-        rw_db = Database(
-            db_path,
-            secret_store=mock_secret_store,
-            no_auto_upgrade=True,
-            read_only=False,
-        )
-        yield rw_db
-        rw_db.close()
-
-    @pytest.mark.unit
-    def test_load_settings_succeeds(self, pre_v063_rw_db: Database) -> None:
-        repo = AccountSettingsRepo(pre_v063_rw_db)
-        repo.set(
-            account_id="acct_a",
-            official_name=None,
-            last_four=None,
-            account_subtype=None,
-            holder_category=None,
-            currency_code=None,
-            credit_limit=None,
-            archived=False,
-            archived_at=None,
-            include_in_net_worth=True,
-            default_cost_basis_method=None,
-            investment_source_type=None,
-            investment_source_type_changed_at=None,
-            archived_changed_at=None,
-            currency_code_changed_at=None,
-            default_cost_basis_method_changed_at=None,
-            actor="cli",
-        )
-        loaded = AccountService(pre_v063_rw_db)._load_settings("acct_a")
-        assert loaded is not None
-        assert loaded.archived_at is None
-
-    @pytest.mark.unit
-    def test_settings_update_succeeds(self, pre_v063_rw_db: Database) -> None:
-        """The full `accounts set` path -- Codex's exact reported entry point.
-
-        `_load_or_default` reaches `_load_settings` before the write, and the
-        write itself flows through `AccountSettingsRepo.set`.
-        """
-        svc = AccountService(pre_v063_rw_db)
-        settings, warnings = svc.settings_update(
-            "acct_a", actor="cli", account_name="Renamed"
-        )
-        assert settings.account_name == "Renamed"
-        assert warnings == []
-
-    @pytest.mark.unit
-    def test_settings_update_archive_reports_persisted_state(
-        self, pre_v063_rw_db: Database
-    ) -> None:
-        """archived_at in the response must match what was actually written.
-
-        claude[bot]'s review of PR #596 commit ``036ee53d`` (review body,
-        anchored ``account_service.py:858``, no inline thread -- GitHub
-        rejected that anchor as outside the diff's commentable range): on
-        this exact catalog shape, ``AccountSettingsRepo.set()`` has no
-        ``archived_at`` column to write into and silently drops it, but
-        ``settings_update`` built its returned ``AccountSettings`` from
-        ``dataclasses.replace(current, archived_at=date.today())`` computed
-        BEFORE the write ran -- so the response claimed a stamped date the
-        row never received, and a following read reported ``None``. The
-        prior test in this class (``test_settings_update_succeeds``) only
-        renamed ``account_name`` and never drove an ``archived=True``
-        transition, so nothing caught this.
-        """
-        svc = AccountService(pre_v063_rw_db)
-        settings, warnings = svc.settings_update("acct_a", actor="cli", archived=True)
-        assert warnings == []
-        assert settings.archived is True
-        # Never date.today() -- the write path had no column to persist it into.
-        assert settings.archived_at is None
-
-        reloaded = svc._load_settings("acct_a")
-        assert reloaded is not None
-        assert settings.archived_at == reloaded.archived_at
-
-
 class TestAccountSettingsModel:
     """Tests for AccountSettings dataclass construction and validation."""
 
@@ -860,18 +759,6 @@ class TestAccountServiceMutators:
 class TestInvestmentSourceChoice:
     """``investment_source_type`` on ``settings_update`` (investment-source-choice.md)."""
 
-    @pytest.fixture()
-    def pre_v069_rw_db(self, test_db: Database) -> Database:
-        """Project the already-open UTC fixture onto the pre-V069 catalog."""
-        test_db.execute(
-            "ALTER TABLE app.account_settings "
-            "DROP COLUMN investment_source_type_changed_at"
-        )
-        test_db.execute(
-            "ALTER TABLE app.account_settings DROP COLUMN investment_source_type"
-        )
-        return test_db
-
     def test_set_saves_and_stamps_change_time(
         self, test_db: Database, restate: MagicMock
     ) -> None:
@@ -949,21 +836,6 @@ class TestInvestmentSourceChoice:
         assert svc._load_settings("acct_a") is None
         restate.assert_not_called()
 
-    def test_source_choice_on_unmigrated_catalog_is_refused(
-        self, pre_v069_rw_db: Database, restate: MagicMock
-    ) -> None:
-        svc = AccountService(pre_v069_rw_db)
-        with pytest.raises(UserError) as caught:
-            svc.settings_update("acct_a", actor="cli", investment_source_type="manual")
-
-        assert caught.value.code == "infra_database_upgrade_required"
-        assert svc._load_settings("acct_a") is None
-        # Every other settings write keeps working on the same catalog.
-        renamed, _ = svc.settings_update("acct_a", actor="cli", account_name="Renamed")
-        assert renamed.account_name == "Renamed"
-        assert renamed.investment_source_type is None
-        restate.assert_not_called()
-
     @pytest.mark.parametrize("account_type", [None, "investment"])
     def test_source_and_currency_change_restate_account_settings_once(
         self, test_db: Database, restate: MagicMock, account_type: str | None
@@ -987,15 +859,6 @@ class TestInvestmentSourceChoice:
         svc.settings_update("acct_a", actor="cli", investment_source_type="plaid")
 
         assert svc.investment_source_type("acct_a") == "plaid"
-
-    def test_reader_is_none_on_unmigrated_catalog(
-        self, pre_v069_rw_db: Database
-    ) -> None:
-        AccountService(pre_v069_rw_db).settings_update(
-            "acct_a", actor="cli", account_name="Renamed"
-        )
-
-        assert AccountService(pre_v069_rw_db).investment_source_type("acct_a") is None
 
 
 class TestSettingsUpdateExtended:
@@ -1707,6 +1570,145 @@ class TestAccountServiceResolve:
         assert payload.matches[0].confidence == 1.0
 
 
+def _link(db: Database, account_id: str, kind: str, value: str) -> None:
+    db.execute(
+        "INSERT INTO app.account_links (link_id, account_id, ref_kind, ref_value, "
+        "source_type, source_origin, status, decided_by, decided_at) "
+        "VALUES (?, ?, ?, ?, 'csv', 'example', 'accepted', 'auto', now())",
+        [f"{account_id}-{kind}", account_id, kind, value],
+    )
+
+
+class TestResolveByNumber:
+    """An account number finds its account without coming back."""
+
+    @pytest.fixture()
+    def numbered_db(self, extended_db: Database) -> Database:
+        # Three accounts share a last four: two with complete numbers on file
+        # and one that MoneyBin only knows by its last four.
+        for account_id, name in (
+            ("native", "Everyday"),
+            ("scoped", "Vacation"),
+            ("tail_only", "Card"),
+        ):
+            _insert_dim_account(extended_db, account_id, account_name=name)
+            extended_db.execute(
+                "UPDATE core.dim_accounts SET last_four = '5678' WHERE account_id = ?",
+                [account_id],
+            )
+        _link(extended_db, "native", "source_native", "000012345678")
+        _link(extended_db, "scoped", "full_number", "021000021:999945678")
+        _link(extended_db, "tail_only", "source_native", "card-slug")
+        return extended_db
+
+    @staticmethod
+    def _found(db: Database, query: str) -> list[tuple[str, str, float]]:
+        matches = AccountService(db).resolve(query).matches
+        return [(m.account_id, m.matched_on, m.confidence) for m in matches]
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        "query", ["000012345678", "12345678", "0000-1234-5678", " 1234 5678 "]
+    )
+    def test_a_complete_number_finds_only_its_account(
+        self, numbered_db: Database, query: str
+    ) -> None:
+        assert self._found(numbered_db, query) == [("native", "account_number", 1.0)]
+
+    @pytest.mark.unit
+    def test_a_scoped_number_is_found_without_its_scope(
+        self, numbered_db: Database
+    ) -> None:
+        assert self._found(numbered_db, "999945678") == [
+            ("scoped", "account_number", 1.0)
+        ]
+
+    @pytest.mark.unit
+    def test_an_unknown_number_offers_only_accounts_known_by_last_four(
+        self, numbered_db: Database
+    ) -> None:
+        assert self._found(numbered_db, "777705678") == [
+            ("tail_only", "last_four", 0.5)
+        ]
+        assert self._found(numbered_db, "777700000") == []
+
+    @pytest.mark.unit
+    def test_a_last_four_that_starts_with_zero_is_still_offered(
+        self, numbered_db: Database
+    ) -> None:
+        numbered_db.execute(
+            "UPDATE core.dim_accounts SET last_four = '0123' "
+            "WHERE account_id = 'tail_only'"
+        )
+        assert self._found(numbered_db, "00000123") == [("tail_only", "last_four", 0.5)]
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("ref_kind", "held", "offered"),
+        [
+            ("source_native", "00000123", False),
+            ("full_number", "bank:GB00TEST0123", False),
+            ("full_number", "bank:XXXX0123", True),
+            ("source_native", "opaque-id-0123", True),
+        ],
+    )
+    def test_a_different_complete_number_rules_an_account_out(
+        self, numbered_db: Database, ref_kind: str, held: str, offered: bool
+    ) -> None:
+        numbered_db.execute(
+            "UPDATE core.dim_accounts SET last_four = '0123' "
+            "WHERE account_id = 'native'"
+        )
+        numbered_db.execute(
+            "UPDATE app.account_links SET ref_kind = ?, ref_value = ? "
+            "WHERE account_id = 'native'",
+            [ref_kind, held],
+        )
+        expected = [("native", "last_four", 0.5)] if offered else []
+        assert self._found(numbered_db, "99990123") == expected
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("query", ["5678", "****5678", "x5678", "…5678"])
+    def test_a_last_four_returns_every_account_that_has_it(
+        self, numbered_db: Database, query: str
+    ) -> None:
+        assert self._found(numbered_db, query) == [
+            ("native", "last_four", 0.5),
+            ("scoped", "last_four", 0.5),
+            ("tail_only", "last_four", 0.5),
+        ]
+
+    @pytest.mark.unit
+    def test_a_spreadsheet_number_column_is_searched(
+        self, numbered_db: Database
+    ) -> None:
+        numbered_db.execute(
+            "INSERT INTO raw.tabular_accounts (account_id, account_name, "
+            "account_number, source_file, source_type, source_origin, import_id) "
+            "VALUES ('card-slug', 'Card', '4444-3333-5678', 'a.csv', 'csv', "
+            "'example', 'imp1')"
+        )
+        assert self._found(numbered_db, "444433335678") == [
+            ("tail_only", "account_number", 1.0)
+        ]
+
+    @pytest.mark.unit
+    def test_a_name_that_holds_digits_still_matches_as_a_name(
+        self, numbered_db: Database
+    ) -> None:
+        found = self._found(numbered_db, "Vacation 2026")
+        assert found[0][:2] == ("scoped", "name")
+
+    @pytest.mark.unit
+    def test_the_number_is_neither_returned_nor_logged(
+        self, numbered_db: Database, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level("DEBUG"):
+            payload = AccountService(numbered_db).resolve("000012345678")
+        assert "12345678" not in str(payload)
+        assert "12345678" not in caplog.text
+
+
 class TestResolveAccount:
     """One rule for picking an account: exact id, then any name it has had."""
 
@@ -2088,23 +2090,6 @@ class TestCanonicalTypeOverride:
         assert error.value.code == "refresh_model_failed"
         saved = service._load_settings("acct_a")
         assert saved is not None and saved.to_dict()["account_type"] == "credit"
-
-
-@pytest.mark.parametrize("value", ["credit", CLEAR])
-def test_type_change_requires_upgrade_but_legacy_settings_work(
-    test_db: Database, value: object
-) -> None:
-    test_db.execute(
-        "ALTER TABLE app.account_settings DROP COLUMN IF EXISTS account_type"
-    )
-    service = AccountService(test_db)
-    saved, _ = service.settings_update("acct_a", actor="cli", account_name="Legacy")
-    assert saved.account_name == "Legacy"
-    with pytest.raises(UserError) as error:
-        service.settings_update("acct_a", actor="cli", account_type=value)
-    assert error.value.code == "infra_database_upgrade_required"
-    saved, _ = service.settings_update("acct_a", actor="cli", holder_category="joint")
-    assert saved.account_name == "Legacy" and saved.holder_category == "joint"
 
 
 @pytest.mark.usefixtures("live_restate")

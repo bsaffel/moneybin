@@ -797,7 +797,7 @@ EXAMPLES: dict[str, list[Example]] = {
 _BEYOND_NOTE = (
     "The tables above are the curated query surface. sql_query also reads raw "
     "ingest (raw) and staging (prep) — use them only when the curated tables "
-    "cannot answer the question, and note they carry 79 column declarations "
+    "cannot answer the question, and note they carry 68 column declarations "
     "with every other value returned as stored, and that raw.pdf_* rows need "
     "the person's remembered PDF consent. Provenance (meta) and seed data "
     "(seeds) are not readable through this surface."

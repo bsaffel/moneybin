@@ -43,11 +43,11 @@ def _masking_assertions(db: Database) -> list[AssertionResult]:
     returned_account_ids = [
         row["account_id"] for row in account_result.records if row["account_id"]
     ]
-    account_class = account_result.output_classes.get("account_id")
+    classes_read = account_result.classes_returned
     account_id_ok = (
         bool(raw_account_ids)
         and returned_account_ids == raw_account_ids
-        and account_class is DataClass.RECORD_ID
+        and account_result.classes_returned == [DataClass.RECORD_ID.value]
         and account_result.tier is Tier.LOW
     )
     results.append(
@@ -57,7 +57,7 @@ def _masking_assertions(db: Database) -> list[AssertionResult]:
             details={
                 "raw_sample": raw_account_ids[:1],
                 "returned_sample": returned_account_ids[:1],
-                "class": account_class.value if account_class else None,
+                "classes": classes_read,
                 "tier": account_result.tier.value,
             },
             error=(
@@ -68,7 +68,7 @@ def _masking_assertions(db: Database) -> list[AssertionResult]:
                     f"raw_count={len(raw_account_ids)}, "
                     f"returned_count={len(returned_account_ids)}, "
                     f"values_equal={returned_account_ids == raw_account_ids}, "
-                    f"class={account_class}, tier={account_result.tier}"
+                    f"classes={classes_read}, tier={account_result.tier}"
                 )
             ),
         )

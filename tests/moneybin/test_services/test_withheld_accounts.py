@@ -49,9 +49,7 @@ def _transform(db: Database) -> None:
 
 
 def _import(db: Database, path: Path, *, force: bool = False) -> None:
-    ImportService(db).import_file(
-        path, refresh=False, force=force, auto_accept=True, interactive=False
-    )
+    ImportService(db).import_file(path, refresh=False, force=force, interactive=False)
 
 
 @pytest.fixture()

@@ -9,7 +9,7 @@ error (per spec — splits are warn-not-block).
 from __future__ import annotations
 
 import logging
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 import typer
 
@@ -29,7 +29,12 @@ from moneybin.cli.render import (
     build_summary,
     compose_human_result,
 )
-from moneybin.cli.utils import abort_cli_error, get_terminal_policy, handle_cli_errors
+from moneybin.cli.utils import (
+    abort_cli_error,
+    get_terminal_policy,
+    handle_cli_errors,
+    parse_cli_decimal,
+)
 from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.privacy.payloads.transactions import (
@@ -79,16 +84,7 @@ def transactions_splits_add(
     """Append a split to a transaction."""
     from moneybin.services.transaction_service import TransactionService
 
-    try:
-        amount_dec = Decimal(amount)
-    except InvalidOperation as e:
-        abort_cli_error(
-            e,
-            output=output,
-            exit_code=2,
-            cli_actor="transactions_splits_add",
-            message=f"Invalid amount {amount!r}",
-        )
+    amount_dec = parse_cli_decimal(amount, "AMOUNT")
 
     try:
         with handle_cli_errors():

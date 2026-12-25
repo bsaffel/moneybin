@@ -39,6 +39,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal, cast
 
+from moneybin.errors import RecoveryAction
 from moneybin.privacy.introspection import PrivacyContractError, extract_data_classes
 from moneybin.privacy.redaction import redact_typed
 from moneybin.privacy.taxonomy import DataClass, Tier
@@ -130,6 +131,7 @@ def build_classified_envelope[T](
     period: str | None = None,
     display_currency: str | None | Unset = UNSET,
     actions: list[str] | None = None,
+    recovery_actions: list[RecoveryAction] | None = None,
     degraded: bool = False,
     degraded_reason: str | None = None,
     has_more: bool | None = None,
@@ -147,6 +149,7 @@ def build_classified_envelope[T](
         period: Human-readable period covered.
         display_currency: Currency for the amounts, when the payload cannot say.
         actions: Contextual next-step hints.
+        recovery_actions: Structured calls that fix what this response reports.
         degraded: Whether the response is less than the caller asked for.
         degraded_reason: Which degradation applies.
         has_more: Overrides the count-derived ``summary.has_more``. Paginated
@@ -173,6 +176,7 @@ def build_classified_envelope[T](
             period=period,
             display_currency=display_currency,
             actions=actions,
+            recovery_actions=recovery_actions,
             degraded=degraded,
             degraded_reason=degraded_reason,
             classes_returned=classification.classes_returned,

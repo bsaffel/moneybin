@@ -15,4 +15,6 @@ def test_nested_job_evidence_is_whole_value_protected(db: Database) -> None:
     result = execute_sql_query(
         db, "SELECT job_details FROM app.sync_job_state", max_rows=10
     )
-    assert result.records == [{"job_details": "*****"}]
+    (row,) = result.records
+    assert row["job_details"].startswith("*****~")
+    assert "12-34-56" not in row["job_details"]

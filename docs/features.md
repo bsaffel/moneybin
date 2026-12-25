@@ -113,9 +113,11 @@ Guide: [Categorization](guides/categorization.md).
 
 ### With your review
 
-- **Interactive review** — `moneybin review --interactive` walks matches, uncategorized transactions, link groups, and account names to confirm.
-    - Link groups cover accounts, merchants, and securities.
-    - Each item takes an explicit decision, skip, or quit. -> [Interactive review](guides/cli-reference.md#interactive-review)
+- **Interactive review** — `moneybin review --interactive` walks every review queue. Each item takes an explicit decision, skip, or quit. -> [Interactive review](guides/cli-reference.md#interactive-review)
+    - **Matches:** transaction and investment matches.
+    - **Categorization:** uncategorized transactions, rule conflicts, and imported category terms.
+    - **Identity:** account, merchant, and security links, and account names to confirm.
+    - **Suggested automatic rules:** optional, so they come last and are counted apart from the items that need you.
 - **Curator-impact queue** — What still needs categorizing, ranked by `ABS(amount) × age_days`. CLI: `moneybin transactions categorize pending`; MCP: `reviews(kind="categorization", status="pending")`.
 - **LLM-assist (opt-in)** — `moneybin transactions categorize assist` starts a propose → review → commit workflow.
     - The redactor strips amounts, dates, and account identifiers before any prompt leaves the machine. Structural fields are exposed as signals.
@@ -181,7 +183,7 @@ Guide: [Investments](guides/investments.md).
     - A long-held position with no transactions in Plaid's ~24-month window is seeded from its first holdings snapshot. A later sale then doesn't realize a false zero-basis gain.
     - Stock splits are held for manual review rather than auto-applied, and corporate-action compound construction is unsupported. Both surface through `moneybin system doctor`.
 - **Investment match review** — `moneybin investments matches run` plans whole-event matches across sources. `pending` and `history` show the evidence and alternatives. -> [Review potential duplicates](guides/investments.md#review-potential-duplicates)
-    - Nothing is accepted without your confirmation, on the CLI or through `reviews_decide`. Undo is audited.
+    - Nothing is accepted without your confirmation: in `moneybin review --interactive`, by id on the CLI, or through `reviews_decide`. Undo is audited.
     - Real-history validation remains pending; mandatory confirmation and the collision guard remain active.
 
 ### Cost basis and prices
@@ -326,8 +328,8 @@ Guide: [SQL access](guides/sql-access.md). Schemas: [Data model reference](refer
 - **Masked, read-only SQL** — `sql_query` (MCP) and `moneybin sql query` (CLI) run read-only `SELECT`/`WITH`/`DESCRIBE`/`SHOW` through one enforcement primitive.
     - They read five schemas: `core`, `app`, `reports`, `raw`, and `prep`. `meta` and `seeds` are refused.
     - Writes, file-access functions, `PRAGMA`, and `EXPLAIN` are blocked. The schema limit binds catalog statements as well as `SELECT`.
-    - Each output column is classified by lineage, so CRITICAL fields are masked: account numbers to `****<last4>`, routing numbers to `*****`.
-    - In `raw` and `prep`, 79 columns across 34 tables are declared CRITICAL by hand. Every other value there is returned as stored.
+    - Account and routing numbers are replaced with stand-ins before the query runs, such as `****5678~a3b54a21`. No query returns the stored number.
+    - In `raw` and `prep`, 68 columns across 34 tables are declared CRITICAL by hand. Every other value there is returned as stored.
     - An AI app also needs a remembered consent before it can read rows stored from a PDF.
     - Neither surface is a way around the masking the typed tools apply, but both reach importer output no typed tool exposes.
 - **Direct database access** — Connect any DuckDB client to the encrypted profile file, or open it with `moneybin db shell` or DuckDB UI.

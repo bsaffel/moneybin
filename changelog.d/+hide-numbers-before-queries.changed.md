@@ -1,0 +1,1 @@
+Ad-hoc SQL (`sql_query` and `moneybin sql query`) hides account and routing numbers before a query runs instead of editing its answer, so counts, comparisons and grouping over those columns return real answers instead of `*****`. Hidden values read as stand-ins such as `****5678~a3b54a21`, `last_four` reads as its digits, and table names that include the database are refused.

@@ -48,7 +48,9 @@ escalates**: it briefly opens write-mode (through the same file lock) to
 apply the ladder, then re-attaches read-only — a read is never served from a
 stale or empty schema. If the upgrade can't run (`no_auto_upgrade` set, an
 unwritable file, or a lock timeout), the open raises the classified
-`DatabaseUpgradeRequiredError` instead of proceeding. See
+`DatabaseUpgradeRequiredError` instead of proceeding. So code never guards
+against a missing `app.*` or `raw.*` table or column; `has_column` is for the
+SQLMesh-built `core.*` and `seeds.*`, which can lag until the next transform. See
 [`database-writer-coordination.md`](../../docs/specs/database-writer-coordination.md)
 § "Read-only migration escalation".
 

@@ -1150,6 +1150,35 @@ def _classify_excel_headerless_via_fastexcel(
         return 0, True, False, (), ()
 
 
+def default_excel_sheet(path: Path, *, source_bytes: bytes | None = None) -> str | None:
+    """The sheet read when the caller names none: the one with the most rows.
+
+    None when openpyxl cannot open the container (legacy ``.xls``), which leaves
+    ``pl.read_excel`` to use its own default, sheet 1.
+    """
+    import openpyxl
+
+    try:
+        wb = openpyxl.load_workbook(
+            path if source_bytes is None else BytesIO(source_bytes),
+            read_only=True,
+            data_only=True,
+        )
+        try:
+            best_sheet = wb.sheetnames[0]
+            best_rows = 0
+            for name in wb.sheetnames:
+                row_count = wb[name].max_row or 0
+                if row_count > best_rows:
+                    best_rows = row_count
+                    best_sheet = name
+            return best_sheet
+        finally:
+            wb.close()
+    except _openpyxl_sheet_access_errors():
+        return None
+
+
 def _read_excel(
     path: Path,
     info: FormatInfo,
@@ -1179,38 +1208,7 @@ def _read_excel(
     Returns:
         ReadResult with the parsed DataFrame and sheet metadata.
     """
-    import openpyxl
-
-    sheet_used = sheet
-    if sheet_used is None:
-        try:
-            wb = openpyxl.load_workbook(
-                path if source_bytes is None else BytesIO(source_bytes),
-                read_only=True,
-                data_only=True,
-            )
-            try:
-                best_sheet = wb.sheetnames[0]
-                best_rows = 0
-                for name in wb.sheetnames:
-                    ws = wb[name]
-                    row_count = ws.max_row or 0
-                    if row_count > best_rows:
-                        best_rows = row_count
-                        best_sheet = name
-                sheet_used = best_sheet
-            finally:
-                wb.close()
-        except _openpyxl_sheet_access_errors():
-            # Same openpyxl-can't-open-this-container case the two sampler
-            # guards below handle (see their comments for why path vs. bytes
-            # raise different exceptions) — this call is the third and last
-            # unguarded openpyxl entry point in this reader. sheet_used stays
-            # None: pl.read_excel's own default (sheet_id/sheet_name both
-            # unset) is sheet 1, which is the same "let the component that
-            # can actually parse the file decide" fallback used everywhere
-            # else here, not a new policy invented for this call site.
-            sheet_used = None
+    sheet_used = sheet or default_excel_sheet(path, source_bytes=source_bytes)
 
     # Explicit skip_rows implies a header at that row; auto-detection both
     # locates the header and decides whether the sheet has one at all — same

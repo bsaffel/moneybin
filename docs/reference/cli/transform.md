@@ -118,5 +118,5 @@ Usage: `moneybin transform restate [OPTIONS]`
 |---|---|---|---|
 | `--model` | text |  | Required. Model name (e.g., core.fct_transactions) |
 | `--start` | text |  | Required. Start date for restatement (YYYY-MM-DD) |
-| `--end` | text |  | End date (defaults to today) |
+| `--end` | text |  | End date YYYY-MM-DD (defaults to today) |
 | `--yes, -y` | flag |  | Skip confirmation |
