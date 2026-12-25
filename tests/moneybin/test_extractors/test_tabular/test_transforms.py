@@ -278,8 +278,8 @@ class TestTransformBasic:
         kwargs = _base_kwargs()
         kwargs["account_id"] = ["chase-checking", "wells-checking"]
         result = transform_dataframe(df=df, **kwargs)
-        assert result.transactions["account_id"][0] == "chase-checking"
-        assert result.transactions["account_id"][1] == "wells-checking"
+        assert result.transactions["source_account_key"][0] == "chase-checking"
+        assert result.transactions["source_account_key"][1] == "wells-checking"
 
     def test_balance_column_passed_through(self) -> None:
         """Mapped balance column appears as parsed Decimal in output."""
@@ -565,7 +565,7 @@ class TestRunningBalanceValidation:
         The occurrence index must not re-key rows that were never colliding.
         Suffixing the first occurrence too would rotate the transaction_id of
         every row already in the database: old and new ids both survive the
-        `(transaction_id, account_id)` dedup in staging, so core would
+        `(transaction_id, source_account_key)` dedup in staging, so core would
         double-count every pre-existing transaction on the next re-import.
         Matches the PDF transaction-id scheme (import_service.py).
         """
