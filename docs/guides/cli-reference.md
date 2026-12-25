@@ -213,7 +213,7 @@ File imports and inbox drain. `import files` auto-detects the type (CSV, OFX,
 QFX, PDF) and runs the refresh pipeline after loading; `import preview` reads
 the file's structure without writing anything. `import confirm` finishes a file
 that stopped to ask, and runs the same refresh `import files` does. Both take
-`--no-refresh` to defer it, and both refuse a file already in the import log
+`--no-refresh` to defer it. Importing a file again succeeds and loads nothing
 unless `--force` is passed. `import history` shows each
 batch with its status and rows in and rejected; `--wide` adds the source file's
 full path, which is what tells two same-named imports apart. `import revert

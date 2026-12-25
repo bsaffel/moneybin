@@ -1133,6 +1133,7 @@ def _batch_payload(
     ]
     data: dict[str, Any] = {
         "imported_count": batch.imported_count,
+        "already_imported_count": batch.already_imported_count,
         "failed_count": batch.failed_count,
         "confirmation_required_count": batch.confirmation_required_count,
         "total_count": batch.total_count,
@@ -1187,6 +1188,8 @@ def _batch_sign_assumed_notice(files: list[tuple[str, str | None]]) -> str:
     )
 
 
+_FORCE_HINT = "Pass --force to load the file again"
+
 # The longest label a successful receipt prints, so a receipt that omits the row
 # still lines up with one that has it.
 _RECEIPT_LABEL_WIDTH = len("Derived data")
@@ -1200,21 +1203,31 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
     text from losing a partial batch's saved/failed scope.
     """
     imported = int(data["imported_count"])
+    repeats = int(data["already_imported_count"])
     failed = int(data["failed_count"])
     pending = int(data["confirmation_required_count"])
     total = int(data["total_count"])
     transforms_error = data.get("transforms_error")
     symbols = get_terminal_policy().symbols
-    if pending and not failed and not transforms_error and not imported:
+    done = imported + repeats
+    if pending and not failed and not transforms_error and not done:
         title = f"{symbols.attention} Import needs confirmation"
-    elif (failed or pending or transforms_error) and imported:
+    elif (failed or pending or transforms_error) and done:
         title = f"{symbols.attention} Import partially completed"
     elif failed or pending or transforms_error:
         title = f"{symbols.failure} Import incomplete"
+    elif repeats and not imported:
+        title = f"{symbols.success} Already imported, nothing to do"
     else:
         title = f"{symbols.success} Import complete"
 
-    details: list[tuple[str, str]] = [("Files", f"{imported} of {total} imported")]
+    details: list[tuple[str, str]] = [
+        (
+            "Files",
+            f"{imported} of {total} imported"
+            + (f", {repeats} already imported" if repeats else ""),
+        )
+    ]
     for file_result in cast("list[dict[str, Any]]", data["files"]):
         path = str(file_result["path"])
         status = str(file_result["status"])
@@ -1227,6 +1240,11 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
             details.append((
                 "Saved",
                 f"{path} — {file_result.get('rows_loaded') or 0} rows loaded{id_note}",
+            ))
+        elif status == "already_imported":
+            details.append((
+                "Unchanged",
+                f"{path} (import {file_result['import_id']})",
             ))
         elif status == "confirmation_required":
             details.append((
@@ -1241,6 +1259,8 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
             if hint := file_result.get("hint"):
                 details.append(("Recovery", str(hint)))
 
+    if repeats:
+        details.append(("Load again", "Pass --force"))
     if data["transforms_applied"]:
         details.append(("Derived data", "Core tables rebuilt"))
     elif transforms_error:
@@ -1366,7 +1386,7 @@ def _single_file_success(
         per_file=[
             PerFileResult(
                 path=str(file_path),
-                status="imported",
+                status=result.file_status,
                 source_type=result.file_type,
                 rows_loaded=result.rows_loaded,
                 import_id=result.import_id,
@@ -3410,7 +3430,7 @@ def _complete_import_confirmation(
         loaded = bridge_result.import_result
         rows_loaded = bridge_result.rows_loaded
         data: dict[str, Any] = {
-            "status": "applied",
+            "status": bridge_result.outcome,
             "import_id": bridge_result.import_id,
             "rows_loaded": rows_loaded,
             "format_name": bridge_result.format_name,
@@ -3425,7 +3445,7 @@ def _complete_import_confirmation(
             # Mirror the confirmation_required envelope's top-level status
             # field so scripted propose→review→confirm loops branch on a
             # single discriminant (`data.status`) regardless of outcome.
-            "status": "imported",
+            "status": loaded.file_status,
             "import_id": loaded.import_id,
             "rows_loaded": rows_loaded,
             "file_type": loaded.file_type,
@@ -3468,6 +3488,7 @@ def _complete_import_confirmation(
         loaded.refresh_steps is not None and loaded.refresh_steps.transform_blocked
     )
     refresh_failed = bool(loaded.transforms_error) and not transform_blocked
+    up_to_date = loaded.already_imported and not loaded.refresh_owed
     recovery_actions = refresh_step_actions(
         loaded.refresh_steps, apply_failed=refresh_failed
     )
@@ -3481,14 +3502,17 @@ def _complete_import_confirmation(
                 "Sign convention may be inverted — inspect amounts and re-import "
                 "with --mapping corrected if needed."
             )
-        actions.append(
-            f"Use 'moneybin import revert {loaded.import_id}' to undo this import."
-        )
+        if loaded.already_imported:
+            actions.append(f"Already imported, nothing to do. {_FORCE_HINT}.")
+        else:
+            actions.append(
+                f"Use 'moneybin import revert {loaded.import_id}' to undo this import."
+            )
         if refresh_failed:
             actions.append(_REFRESH_RETRY_HINT)
         elif transform_blocked:
             actions.extend(refresh_investment_hints(loaded.refresh_steps))
-        elif not loaded.core_tables_rebuilt:
+        elif not loaded.core_tables_rebuilt and not up_to_date:
             actions.append(_REFRESH_DEFERRED_HINT)
         actions.append("Run 'moneybin import status' to confirm imported counts.")
         render_or_json(
@@ -3508,14 +3532,19 @@ def _complete_import_confirmation(
     symbols = get_terminal_policy().symbols
     rows = [
         ("File", str(file_path)),
-        ("Saved", f"{rows_loaded} rows"),
+        (
+            ("Load again", "Pass --force")
+            if loaded.already_imported
+            else ("Saved", f"{rows_loaded} rows")
+        ),
         ("Import", str(loaded.import_id)),
     ]
+    saved = "Already imported" if loaded.already_imported else "Import saved"
     if refresh_failed:
-        title = f"{symbols.attention} Import saved; refresh failed"
+        title = f"{symbols.attention} {saved}; refresh failed"
         rows.append(("Recovery", _REFRESH_RETRY_HINT))
     elif transform_blocked:
-        title = f"{symbols.attention} Import saved; refresh blocked"
+        title = f"{symbols.attention} {saved}; refresh blocked"
         rows.append((
             "Derived data",
             "Transform skipped because investment matching failed",
@@ -3530,11 +3559,16 @@ def _complete_import_confirmation(
                 recovery.append(f"Run '{command}'; do not repeat the import.")
         rows.extend(("Recovery", hint) for hint in recovery)
     else:
-        title = f"{symbols.success} Import complete"
-        rows.append((
-            "Derived data",
-            "Refreshed" if loaded.core_tables_rebuilt else _REFRESH_DEFERRED_HINT,
-        ))
+        title = f"{symbols.success} " + (
+            "Already imported, nothing to do"
+            if loaded.already_imported
+            else "Import complete"
+        )
+        if not up_to_date or loaded.core_tables_rebuilt:
+            rows.append((
+                "Derived data",
+                "Refreshed" if loaded.core_tables_rebuilt else _REFRESH_DEFERRED_HINT,
+            ))
     _confirm_receipt(title, rows)
     echo_accounts_created(_accounts_created_payload(loaded.accounts_created))
     if loaded.sign_assumed:

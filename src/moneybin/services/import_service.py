@@ -279,7 +279,13 @@ class ImportResult:
     with `sign=` — the card-marker detector is bypassed for that format, so the
     replay is surfaced rather than applied silently."""
     import_id: str | None = None
-    """UUID of the app.import_log row this import created."""
+    """UUID of the app.import_log row this import created.
+
+    The earlier import's row when ``already_imported``."""
+    already_imported: bool = False
+    """The import log already held this file, so nothing was read or written."""
+    refresh_owed: bool = False
+    """For an ``already_imported`` file: derived tables are behind raw data."""
     outcome: ImportOutcome | None = None
     """What the import came to; the same value written to ``app.import_log.outcome``."""
     row_kind: Literal["transactions", "table_rows"] | None = None
@@ -326,16 +332,26 @@ class ImportResult:
         Keys on rows *extracted*, not newly inserted: raw inserts are INSERT OR
         IGNORE, so a re-import after a failed refresh reports zero inserts while
         the rows still await transform. Seed-path PDFs write nothing tabular, so
-        they never warrant a refresh.
+        they never warrant a refresh. A file already imported loaded nothing, so
+        it warrants one only when an earlier refresh failed or was deferred.
         """
+        if self.already_imported:
+            return self.refresh_owed
         return self.file_type in ("ofx", "tabular") or (
             self.file_type == "pdf"
             and self.details.get("transactions_extracted", 0) > 0
         )
 
+    @property
+    def file_status(self) -> Literal["imported", "already_imported"]:
+        """This file's ``PerFileResult.status``."""
+        return "already_imported" if self.already_imported else "imported"
+
     def summary(self) -> str:
         """Human-readable import summary."""
         label = _display_label(self.file_type, Path(self.file_path))
+        if self.already_imported:
+            return f"{label} file already imported, nothing to do: {self.file_path}"
         lines = [f"Imported {label} file: {self.file_path}"]
 
         if self.accounts:
@@ -441,7 +457,7 @@ class PerFileResult:
     """
 
     path: str
-    status: Literal["imported", "failed", "skipped", "confirmation_required"]
+    status: Literal["imported", "already_imported", "failed", "confirmation_required"]
     source_type: str | None
     rows_loaded: int = 0
     rows_skipped: int = 0
@@ -490,7 +506,7 @@ class PerFileResult:
     confirmation_payload: dict[str, object] | None = None
     """Populated only when status == 'confirmation_required': detector proposal
     + samples + flagged + missing_required so the agent can call
-    ``import_confirm`` per file. None on imported/failed/skipped rows."""
+    ``import_confirm`` per file. None on every other row."""
 
 
 @dataclass(frozen=True)
@@ -519,6 +535,11 @@ class BatchImportResult:
     def imported_count(self) -> int:
         """Number of files that imported successfully."""
         return sum(1 for r in self.per_file if r.status == "imported")
+
+    @property
+    def already_imported_count(self) -> int:
+        """Number of files the import log already held; nothing was loaded."""
+        return sum(1 for r in self.per_file if r.status == "already_imported")
 
     @property
     def failed_count(self) -> int:
@@ -730,9 +751,12 @@ class BridgeApplyResult:
     differ. Divergence does not block a load that reconciles — reconciliation
     on the re-executed rows is the authority — but it is surfaced so the caller
     can flag a recipe that doesn't reproduce its author's own extraction.
+
+    ``already_imported`` means the import log held the document already: the
+    recipe never ran, so ``actual_row_count`` is 0 and nothing diverged.
     """
 
-    outcome: Literal["applied", "invalid"]
+    outcome: Literal["applied", "invalid", "already_imported"]
     import_id: str | None
     rows_loaded: int
     format_name: str | None
@@ -2085,17 +2109,21 @@ class ImportService:
             raise RuntimeError(f"Transforms failed: {failure}")
         return True
 
-    def _refuse_repeat_import(
-        self, source_file: str, file_sha256: str, *, force: bool
-    ) -> None:
-        """Refuse a file some live batch already holds, on every file channel."""
+    def _already_imported(
+        self, path: Path, file_type: str, *, digest: str, force: bool
+    ) -> ImportResult | None:
+        """The no-op result for a file some finished batch holds, else None.
+
+        Every file channel asks this before it can prompt or fail, because
+        importing a file twice is safe and must not read as an error. Two cases
+        still raise, because calling them done could hide missing rows: a batch
+        that never finished, and a batch at this path with no recorded digest.
+        """
         if force:
-            return
-        existing = self._import_log.find_existing_import(
-            source_file, file_sha256=file_sha256
-        )
+            return None
+        existing = self._import_log.find_existing_import(str(path), file_sha256=digest)
         if existing is None:
-            return
+            return None
         existing_id, existing_status = existing
         if existing_status == "importing":
             raise ValueError(
@@ -2104,9 +2132,22 @@ class ImportService:
                 f"status=importing). If the previous run crashed, pass "
                 f"--force to start a new batch."
             )
-        raise ValueError(
-            f"File already imported (import_id {existing_id[:8]}...). "
-            f"Use --force to re-import."
+        # An empty path matches no row, so this asks about the content alone.
+        if self._import_log.find_existing_import("", file_sha256=digest) is None:
+            raise ValueError(
+                f"An earlier import from this path (import_id "
+                f"{existing_id[:8]}...) recorded no fingerprint, so MoneyBin "
+                f"cannot tell whether this is the same file. Pass --force to "
+                f"import it."
+            )
+        from moneybin.services.transform_service import TransformService
+
+        return ImportResult(
+            file_path=str(path),
+            file_type=file_type,
+            import_id=existing_id,
+            already_imported=True,
+            refresh_owed=TransformService(self._db).freshness().pending,
         )
 
     def _import_ofx(
@@ -2138,7 +2179,8 @@ class ImportService:
             ImportResult with summary.
 
         Raises:
-            ValueError: On re-import without force, or when institution can't be derived.
+            ValueError: When an earlier import of this file never finished, or
+                when institution can't be derived.
             ImportConfirmationRequiredError: When an account identity in the file
                 is not yet ratified. Raised before any batch is opened.
         """
@@ -2188,9 +2230,12 @@ class ImportService:
         # Re-import detection: content first, path as the fallback for batches
         # imported before file_sha256 existed. The check sits below the read
         # rather than at the top of the method because institution resolution
-        # further down may *prompt*, which a file we're about to reject should
-        # never trigger.
-        self._refuse_repeat_import(str(canonical_path), digest, force=force)
+        # further down may *prompt*, which a file already imported should never
+        # trigger.
+        if repeat := self._already_imported(
+            canonical_path, "ofx", digest=digest, force=force
+        ):
+            return repeat
 
         # Parse once for institution resolution and account-identity gating;
         # OFXExtractor.load() (below) parses again internally via
@@ -3080,6 +3125,20 @@ class ImportService:
             force=force,
         )
 
+        # Digest before Phase 3 below, which commits account mappings and pending
+        # decisions: a hash that raised after it would strand those writes with
+        # no batch to belong to.
+        digest = source_sha256(file_path, source_bytes)
+        # Ahead of the read and every confirmation: a file already imported needs
+        # no parse options, mapping, sign or account. A preview writes nothing,
+        # so it may show any file.
+        if not _prepare_only and (
+            repeat := self._already_imported(
+                file_path, "tabular", digest=digest, force=force
+            )
+        ):
+            return repeat
+
         try:
             if reviewed_plan is None:
                 format_info = detect_format(
@@ -3142,20 +3201,6 @@ class ImportService:
                     no_size_limit=no_size_limit,
                 )
             raise
-
-        # Digest here rather than at batch creation below: Phase 3 commits
-        # account mappings and pending decisions, so a hash that raised after it
-        # — an ordinary path import whose file left a synced Downloads folder
-        # mid-import — would strand those writes with no batch to belong to.
-        # Same reason `_validate_account_metadata` fails fast above. read_file
-        # has already proven the path readable, so this cannot raise a denial
-        # that the guarded read was supposed to classify.
-        digest = source_sha256(file_path, source_bytes)
-        # Ahead of every confirmation below: a file about to be refused should
-        # never ask for a mapping, a sign or an account first. A preview writes
-        # nothing, so it may show any file.
-        if not _prepare_only:
-            self._refuse_repeat_import(str(file_path), digest, force=force)
 
         # Stage 3: Column mapping — match by headers if not already matched by name
         if reviewed_plan is None and not matched_format:
@@ -5019,7 +5064,19 @@ class ImportService:
                 disposition="rollback",
             )
             raise
-        self._refuse_repeat_import(str(canonical), file_sha256, force=force)
+        if repeat := self._already_imported(
+            canonical, "pdf", digest=file_sha256, force=force
+        ):
+            return BridgeApplyResult(
+                outcome="already_imported",
+                import_id=repeat.import_id,
+                rows_loaded=0,
+                format_name=None,
+                expected_row_count=expected_row_count,
+                actual_row_count=0,
+                rows_diverged=False,
+                import_result=repeat,
+            )
         try:
             doc = PDFExtractor().extract(canonical, source_bytes=immutable_source_bytes)
             decision = route_forced_recipe(doc, response.recipe)
@@ -5821,8 +5878,12 @@ class ImportService:
                 disposition="rollback",
             )
             raise
-        # Outside both try blocks: a refusal is not a failed read of the file.
-        self._refuse_repeat_import(str(canonical), file_sha256, force=force)
+        # Outside both try blocks: an unfinished earlier import is not a failed
+        # read of the file.
+        if repeat := self._already_imported(
+            canonical, "pdf", digest=file_sha256, force=force
+        ):
+            return repeat
         try:
             doc = PDFExtractor().extract(canonical, source_bytes=immutable_source_bytes)
             decision = route_pdf_import(doc, self._db)
@@ -6763,7 +6824,11 @@ class ImportService:
                     f": {type(e).__name__} at {exception_origin(e.__cause__ or e)}",
                 )
 
-        pdf_outcome: ImportOutcome = "imported" if rows_inserted > 0 else "needs_help"
+        # Every row already there is a safe repeat, such as a second download of
+        # one statement: done, with nothing for the user to help with.
+        pdf_outcome: ImportOutcome = (
+            "imported" if transactions_extracted > 0 else "needs_help"
+        )
         self._import_log.finalize_import(
             import_id,
             status="complete",
@@ -7147,7 +7212,7 @@ class ImportService:
                 per_file.append(
                     PerFileResult(
                         path=str(path),
-                        status="imported",
+                        status=r.file_status,
                         source_type=r.file_type,
                         rows_loaded=rows_loaded,
                         import_id=r.import_id,

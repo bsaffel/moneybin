@@ -84,7 +84,6 @@ _VALUE_ERROR_PATTERNS: tuple[tuple[str, str, str], ...] = (
     ("Unsupported file type", "unsupported_file_type", "detect_file_type"),
     ("No data rows found", "empty_file", "read_file"),
     ("Transform failed", "transform_error", "transform"),
-    ("File already imported", "duplicate_file", "detect_duplicate"),
 )
 
 # Failure codes that mean unsupported when the attempt wrote no log row.
@@ -97,7 +96,9 @@ _UNSUPPORTED_CODES = frozenset({
 _SUCCESS_OUTCOMES: frozenset[ImportOutcome] = frozenset({"imported", "kept_as_tables"})
 
 
-def _row_fields(outcome: ImportOutcome, row_count: int) -> dict[str, object]:
+def _row_fields(
+    outcome: ImportOutcome | Literal["already_imported"], row_count: int
+) -> dict[str, object]:
     """The outcome fields every drain entry carries."""
     return {
         "outcome": outcome,
@@ -161,7 +162,8 @@ class InboxSyncResult:
     """Outcome of an inbox sync run, bucketed by per-file disposition.
 
     ``processed``, ``failed`` and ``pending`` entries all carry ``outcome``,
-    ``row_count`` and ``row_kind``, matching the file's ``app.import_log`` row.
+    ``row_count`` and ``row_kind``, matching the file's ``app.import_log`` row. A
+    file the log already held is ``processed`` with outcome ``already_imported``.
 
     Transform fields surface end-of-batch hook state so callers can render
     "rebuilt core tables" / "transform failed" in the same response that
@@ -633,10 +635,17 @@ class InboxService:
                 logged=self._logged_attempt(source_files, logged_before),
             )
             return False
-        transformable = import_result.file_type in ("ofx", "tabular")
+        if import_result.already_imported:
+            transformable = import_result.needs_refresh
+        else:
+            transformable = import_result.file_type in ("ofx", "tabular")
         # An outcome the importer did not set is never reported as success.
-        outcome: ImportOutcome = import_result.outcome or "needs_help"
-        if outcome not in _SUCCESS_OUTCOMES:
+        outcome: ImportOutcome | Literal["already_imported"] = (
+            "already_imported"
+            if import_result.already_imported
+            else import_result.outcome or "needs_help"
+        )
+        if outcome != "already_imported" and outcome not in _SUCCESS_OUTCOMES:
             self._handle_no_rows(
                 src, rel_filename, import_result, outcome, year_month, result
             )
@@ -739,11 +748,6 @@ class InboxService:
                 "No action needed for the balances. If you expected "
                 "transactions, export a period that has some."
             )
-        elif import_result.details.get("transactions_extracted", 0) > 0:
-            # A PDF statement read fine, and every row was already there.
-            error_code = "duplicate_file"
-            message = "Every transaction in this file was already imported."
-            suggestion = "No action needed. 'moneybin import history' lists it."
         else:
             error_code = "no_transactions_imported"
             message = "No transactions were imported from this file."

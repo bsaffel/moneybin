@@ -81,6 +81,7 @@ from moneybin.mcp.pdf_disclosure import (
 from moneybin.privacy.classified_envelope import build_classified_envelope, classify
 from moneybin.privacy.payloads.imports import (
     ImportAIAssistanceRequiredPayload,
+    ImportAlreadyImportedPayload,
     ImportConfirmationPayload,
     ImportConfirmCoarsePayload,
     ImportConfirmRequiredPayload,
@@ -219,6 +220,9 @@ _NAME_NEW_ACCOUNT_HINT = (
     "For 'new', show the person that entry's suggested_name and pass the name "
     "they want as account_metadata={'@0': {'account_name': ...}}."
 )
+
+
+_FORCE_ACTION = "Pass force=True only when the person wants a file loaded again."
 
 
 def _bridge_confirm_action(*, payload_ref: str) -> str:
@@ -610,7 +614,7 @@ def import_files(
                 per_file=[
                     PerFileResult(
                         path=str(validated[0]),
-                        status="imported",
+                        status=one.file_status,
                         source_type=one.file_type,
                         rows_loaded=one.rows_loaded,
                         import_id=one.import_id,
@@ -713,6 +717,11 @@ def import_files(
             "decision. Tell the user; change it by re-running via CLI with "
             "`moneybin import files <path> --sign <SignConventionType>`."
         )
+    if batch.already_imported_count:
+        actions.append(
+            f"{batch.already_imported_count} file(s) were already imported, so "
+            f"there was nothing to do. {_FORCE_ACTION}"
+        )
     if minted := accounts_created_action(
         sum(len(r.accounts_created) for r in batch.per_file)
     ):
@@ -741,6 +750,7 @@ def import_files(
             imported_count=batch.imported_count,
             failed_count=batch.failed_count,
             total_count=batch.total_count,
+            already_imported_count=batch.already_imported_count,
             transforms_applied=batch.transforms_applied,
             transforms_duration_seconds=batch.transforms_duration_seconds,
             transforms_error=batch.transforms_error,
@@ -2709,9 +2719,17 @@ async def import_confirm_coarse(
         "transfers_retired": transfers_retired,
         **refresh_steps_fields(refresh_steps),
     }
-    if bridge_result is not None:
+    payload: Any
+    created: list[ImportCreatedAccount] = []
+    already_imported = loaded is not None and loaded.already_imported
+    refresh_owed = loaded is not None and loaded.refresh_owed
+    if already_imported:
+        payload = ImportAlreadyImportedPayload(
+            preview_id=preview_id, import_id=import_id, **refresh_fields
+        )
+    elif bridge_result is not None:
         created = _created_account_rows(bridge_result.accounts_created)
-        payload: Any = ImportPdfBridgeAppliedPayload(
+        payload = ImportPdfBridgeAppliedPayload(
             preview_id=preview_id,
             import_id=import_id,
             rows_loaded=rows_loaded,
@@ -2743,7 +2761,9 @@ async def import_confirm_coarse(
             **refresh_fields,
         )
     actions = [
-        f"Use import_revert(import_id='{import_id}') to undo this import.",
+        f"This file was already imported, so there was nothing to do. {_FORCE_ACTION}"
+        if already_imported
+        else f"Use import_revert(import_id='{import_id}') to undo this import.",
         "Use import_status(sections=['imports'], "
         f"import_id='{import_id}') to verify it.",
     ]
@@ -2766,7 +2786,11 @@ async def import_confirm_coarse(
     # Same refresh hints, in the same order, as import_files.
     if transforms_error:
         actions.append("Refresh failed after import — call refresh_run to retry")
-    elif not transforms_applied and refresh_steps is None:
+    elif (
+        not transforms_applied
+        and refresh_steps is None
+        and (not already_imported or refresh_owed)
+    ):
         actions.append("Run refresh_run when ready to refresh derived tables")
     if retired := retired_transfers_action(transfers_retired, operation="import"):
         actions.append(retired)

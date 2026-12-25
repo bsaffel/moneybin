@@ -212,17 +212,17 @@ moneybin import files ~/Downloads/statement.qfx --institution "Wells Fargo"
 
 You almost never need step 4 — only if your bank uses a non-standard FID the importer can't auto-resolve.
 
-**Re-import safety.** The import log refuses a repeated file, in every format. It hashes the raw file bytes and matches on content first, path second, and a second run of the same file never opens a batch:
+**Re-import safety.** Importing a file twice is safe, in every format. The import log hashes the raw file bytes, so it recognizes a copy or a renamed download, and a second run opens no batch:
 
 ```console
 $ moneybin import files savings.ofx
-× Import incomplete
-Files:        0 of 1 imported
-Failed:       savings.ofx — File already imported (import_id 1a14bdc8...). Use --force to re-import.
-Import failed for one file: ValueError
+✓ Already imported, nothing to do
+Files:        0 of 1 imported, 1 already imported
+Unchanged:    savings.ofx (import 1a14bdc8-2dfc-42c0-9f38-89d7077ee408)
+Load again:   Pass --force
 ```
 
-That exits 1. Pass `--force` to import anyway, which creates a new batch and leaves the old one in place. OFX rows also carry their own transaction IDs (FITID), so even a forced re-import contributes no new canonical transactions. If a bank reuses one FITID for two distinct same-day transactions (a real institution bug), MoneyBin disambiguates them so both survive instead of one silently dropping.
+That exits 0. If the first import's refresh failed or was deferred, the repeat runs it. An earlier import that never finished is still an error, because MoneyBin cannot tell what it loaded. Pass `--force` to import anyway, which creates a new batch and leaves the old one in place. OFX rows also carry their own transaction IDs (FITID), so even a forced re-import contributes no new canonical transactions. If a bank reuses one FITID for two distinct same-day transactions (a real institution bug), MoneyBin disambiguates them so both survive instead of one silently dropping.
 
 **Description cleanup.** OFX `<PAYEE>` and `<MEMO>` fields are HTML-entity-decoded at import; banks that double-escape (Wells Fargo's `AT&amp;amp;T`) are unwound to `AT&T`.
 
@@ -598,7 +598,7 @@ moneybin import inbox list                         # dry-run: show what would be
 moneybin import inbox                              # drain it
 ```
 
-The inbox lives at `~/Documents/MoneyBin/<profile>/inbox/`. Successes move to `processed/YYYY-MM/`; failures move to `failed/YYYY-MM/` with a YAML error sidecar describing what went wrong. A statement that adds no transactions counts as a failure, including an OFX file that loads only accounts and balances, and any file you already imported. A PDF that is not a statement is kept as tables and moves to `processed/`. Each JSON entry carries `outcome`, `row_count` and `row_kind`. A per-profile lockfile at `~/Documents/MoneyBin/<profile>/.inbox.lock` (advisory `flock`) prevents concurrent drains; a crashed drain releases the lock on process exit, so the next invocation proceeds normally.
+The inbox lives at `~/Documents/MoneyBin/<profile>/inbox/`. Successes move to `processed/YYYY-MM/`; failures move to `failed/YYYY-MM/` with a YAML error sidecar describing what went wrong. A statement that adds no transactions counts as a failure, including an OFX file that loads only accounts and balances. A file you already imported is a success: it moves to `processed/` with outcome `already_imported`. A PDF that is not a statement is kept as tables and moves to `processed/`. Each JSON entry carries `outcome`, `row_count` and `row_kind`. A per-profile lockfile at `~/Documents/MoneyBin/<profile>/.inbox.lock` (advisory `flock`) prevents concurrent drains; a crashed drain releases the lock on process exit, so the next invocation proceeds normally.
 
 There is no built-in `--watch` mode today — cron or `launchd`/`systemd` against `moneybin import inbox` is the supported pattern.
 
@@ -608,7 +608,7 @@ The drain is one batch with one closing refresh, so a folder of twelve monthly O
 
 Two layers prevent duplicates:
 
-1. **The import log.** Every import records a SHA-256 of the source file's raw bytes. A second `import files` or `import confirm` of the same bytes, or of the same path when the earlier batch recorded no hash, is refused before anything loads, whether the file is OFX, tabular, or PDF. `--force` / `-F` imports it anyway as a new batch; reverting the first batch also clears the way.
+1. **The import log.** Every import records a SHA-256 of the source file's raw bytes. A second `import files` or `import confirm` of the same bytes succeeds without loading anything, whether the file is OFX, tabular, or PDF. If an older batch at the same path recorded no hash, MoneyBin cannot tell whether the file is the same, so it stops and says so. `--force` / `-F` imports it anyway as a new batch; reverting the first batch also clears the way.
 2. **Per-row content hashes.** Inside the SQLMesh pipeline, cross-source dedup matches rows by content hash (date + amount + description + account) across CSV, OFX, and Plaid. Two imports of the same transaction collapse to one canonical row in `core.fct_transactions`; the bridge tables retain provenance for both sources.
 
 Layer 2 is what makes a forced repeat harmless. Forcing the same CSV through twice leaves `core.fct_transactions` and `raw.tabular_transactions` at the same rows — the raw table's `(transaction_id, account_id, source_file)` primary key replaces them in place — and adds a second row to `moneybin import history`. Importing the same transaction from two different sources is likewise a no-op on the canonical row; the second source contributes its provenance without double-counting.
@@ -775,6 +775,7 @@ $ moneybin import files savings.ofx broken.txt --force --output json 2>/dev/null
   },
   "data": {
     "imported_count": 1,
+    "already_imported_count": 0,
     "failed_count": 1,
     "confirmation_required_count": 0,
     "total_count": 2,
@@ -820,7 +821,7 @@ $ moneybin import files savings.ofx broken.txt --force --output json 2>/dev/null
 
 **Concurrency.** The inbox lockfile serializes inbox drains within a profile. There is no equivalent lock around bare `moneybin import files` — two parallel invocations against the same profile race on the import log. The supported pattern is: serialize at the caller (one cron job, one agent worker), or drop files in the inbox and let the inbox lock handle ordering.
 
-**SIGTERM mid-import.** Not yet a guaranteed clean rollback. If a file is mid-load when the process dies, the import-log row may stay in `importing` state. A rerun of that file is refused while the row is stuck, and needs `--force`. A clean partial-batch rollback contract is planned — for now, treat SIGTERM as "may need a manual `import revert` on the partial batch."
+**SIGTERM mid-import.** Not yet a guaranteed clean rollback. If a file is mid-load when the process dies, the import-log row may stay in `importing` state. A rerun of that file is an error while the row is stuck, and needs `--force`. A clean partial-batch rollback contract is planned — for now, treat SIGTERM as "may need a manual `import revert` on the partial batch."
 
 ## What's not supported yet
 

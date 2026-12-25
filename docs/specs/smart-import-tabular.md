@@ -1195,7 +1195,8 @@ proposal. A sign inversion remains human-owned through elicitation; the agent
 does not receive a public sign parameter. After the import commits it runs the
 refresh `import_files` runs, unless `refresh=False`; a refresh failure is
 reported in the payload beside the `import_id`, never raised over it.
-`force=True` imports a file the import log already holds.
+Confirming a file the import log already holds loads nothing and returns
+`kind="already_imported"`; `force=True` loads it again.
 
 ### `import_preview` — preview file structure
 

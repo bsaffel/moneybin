@@ -357,6 +357,8 @@ class ImportFilesPayload:
     transforms_duration_seconds: Annotated[float | None, DataClass.AGGREGATE]
     transforms_error: Annotated[str | None, DataClass.DESCRIPTION]
     files: list[ImportPerFileRow]
+    # Files the import log already held: a success that loaded nothing.
+    already_imported_count: Annotated[int, DataClass.AGGREGATE] = 0
     # Accepted transfers this import's refresh reversed (AGGREGATE, Tier.LOW).
     transfers_retired: Annotated[int, DataClass.AGGREGATE] = 0
     # This import's own refresh, step by step. Named exactly as
@@ -1086,6 +1088,23 @@ class ImportPdfSignAppliedPayload(_ImportConfirmRefreshFields):
     """Accounts this confirmed import minted; empty when it adopted existing ones."""
 
 
+@row_set(NO_ROW_SET)
+class ImportAlreadyImportedPayload(_ImportConfirmRefreshFields):
+    """A confirmation of a file the import log already held: nothing loaded."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Annotated[Literal["already_imported"], DataClass.TXN_TYPE] = (
+        "already_imported"
+    )
+    preview_id: Annotated[str, DataClass.RECORD_ID]
+    import_id: Annotated[str, DataClass.RECORD_ID]
+    """The earlier import that holds the file."""
+    status: Annotated[Literal["already_imported"], DataClass.TXN_TYPE] = (
+        "already_imported"
+    )
+
+
 class ImportPdfBridgeInvalidPayload(BaseModel):
     """Retryable invalid PDF bridge response."""
 
@@ -1167,6 +1186,7 @@ ImportConfirmCoarsePayload = Annotated[
     ImportTabularConfirmCoarsePayload
     | ImportPdfBridgeAppliedPayload
     | ImportPdfSignAppliedPayload
+    | ImportAlreadyImportedPayload
     | ImportPdfBridgeInvalidPayload
     | ImportConfirmRequiredPayload,
     Field(discriminator="kind"),

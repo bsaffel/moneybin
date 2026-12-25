@@ -1714,7 +1714,7 @@ nobody. Registering it means declaring the tier in the same change.
   fire and the name is deliberately unlike, leaving the reissue signal as the
   only guard that can catch it. `test_ofx_reimport_identity.py` proves document
   identity follows content in **both** directions: identical bytes at a new path
-  (`statement (1).qfx`) are refused as already-imported, and different bytes at a
+  (`statement (1).qfx`) load nothing as already imported, and different bytes at a
   reused path import as new. Both were validated by restoring the defect —
   `reissue=False` empties the proposal list, and the unscoped path predicate
   refuses the third import — because a scenario that has never failed is an

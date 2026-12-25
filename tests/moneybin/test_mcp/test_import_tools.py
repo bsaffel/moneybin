@@ -1789,18 +1789,39 @@ async def test_import_confirm_keeps_the_import_when_its_refresh_fails(
     assert confirmed.data.transforms_error == "transform failed"
 
 
-async def test_import_confirm_refuses_a_repeat_until_forced(
+async def test_import_confirm_of_a_repeat_is_a_no_op_until_forced(
     previewed_csv: Path,
 ) -> None:
     first = await _confirm_csv(previewed_csv, new_account="Checking", refresh=False)
 
-    refused = await _confirm_csv(previewed_csv, refresh=False)
-    assert refused.error is not None
-    assert "already imported" in refused.error.message
+    repeat = await _confirm_csv(previewed_csv, refresh=False)
+    assert repeat.error is None, repeat.error
+    assert repeat.data.kind == repeat.data.status == "already_imported"
+    assert repeat.data.import_id == first.data.import_id
+    assert any("force=True" in a for a in repeat.actions)
+    assert not any("import_revert" in a for a in repeat.actions)
 
     forced = await _confirm_csv(previewed_csv, refresh=False, force=True)
     assert forced.error is None, forced.error
     assert forced.data.import_id != first.data.import_id
+
+
+async def test_import_files_reports_a_repeat_as_a_success(
+    previewed_csv: Path, tmp_path: Path
+) -> None:
+    first = await _confirm_csv(previewed_csv, new_account="Checking", refresh=False)
+    copy = tmp_path / "statement (1).csv"
+    copy.write_bytes(previewed_csv.read_bytes())
+
+    for paths in ([str(copy)], [str(previewed_csv), str(copy)]):
+        repeat = await import_files_coarse(paths=paths, refresh=False)
+        assert repeat.error is None, repeat.error
+        assert repeat.data.already_imported_count == len(paths)
+        assert repeat.data.imported_count == repeat.data.failed_count == 0
+        assert {(f.status, f.import_id) for f in repeat.data.files} == {
+            ("already_imported", first.data.import_id)
+        }
+        assert any("nothing to do" in a for a in repeat.actions)
 
 
 async def test_preview_hint_asks_for_the_mapping_when_a_field_is_missing(

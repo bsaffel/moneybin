@@ -748,15 +748,16 @@ def test_bridge_apply_reports_the_account_it_minted(
     assert created.account_id == linked[0]
 
 
-def test_a_repeated_bridge_response_is_refused_until_forced(
+def test_a_repeated_bridge_response_is_a_no_op_until_forced(
     db: Database, tmp_path: Path, stub_extract: list[PdfDocument]
 ) -> None:
-    """The bridge channel refuses a repeat with the other channels' message."""
+    """The bridge channel answers a repeat as every other channel does."""
     first = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response())
     assert first.import_id is not None
 
-    with pytest.raises(ValueError, match=r"^File already imported \(import_id "):
-        _apply_bridge(db, _pdf_path(tmp_path), _bridge_response())
+    repeat = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response())
+    assert (repeat.outcome, repeat.rows_loaded) == ("already_imported", 0)
+    assert repeat.import_id == first.import_id
 
     forced = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response(), force=True)
     assert forced.outcome == "applied"
