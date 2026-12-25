@@ -19,7 +19,7 @@ from moneybin.connectors.gsheet.adapters.base import (
 from moneybin.connectors.gsheet.connection_service import ConnectResult
 from moneybin.connectors.gsheet.pull_service import PullResult
 from moneybin.database import Database
-from moneybin.privacy.classified_envelope import classify
+from moneybin.privacy.classification import classify
 from moneybin.privacy.payloads.gsheet import GsheetConnectionsPayload
 
 runner = CliRunner()

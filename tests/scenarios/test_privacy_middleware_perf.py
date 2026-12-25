@@ -59,7 +59,6 @@ from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.tools.accounts import accounts_coarse
 from moneybin.mcp.tools.reports import reports
 from moneybin.mcp.tools.transactions import transactions_coarse
-from moneybin.privacy import classified_envelope
 from moneybin.privacy.payloads.accounts import AccountsCoarsePayload
 from moneybin.privacy.payloads.budget import BudgetStatusPayload
 from moneybin.privacy.payloads.transactions import TransactionGetPayload
@@ -253,11 +252,10 @@ def test_privacy_middleware_within_budget() -> None:
     def _spending_protected() -> ResponseEnvelope[object]:
         return _spending_call(report_redact_records, write_privacy_event)
 
-    # accounts_coarse is the registered dynamic route. Its classified-envelope
-    # helper performs terminal redaction before the decorator writes the audit
-    # event, so raw samples bypass exactly those two privacy operations while
+    # accounts_coarse is the registered dynamic route. The decorator masks its
+    # payload and then writes the audit event, so raw samples bypass exactly those two privacy operations while
     # retaining the real route's validation, paging, classification, and shape.
-    accounts_redact_typed = classified_envelope.redact_typed
+    accounts_redact_typed = mcp_decorator.redact_typed
 
     def _identity_accounts_redaction(data: Any, *_: object, **__: object) -> Any:
         return data
@@ -266,7 +264,7 @@ def test_privacy_middleware_within_budget() -> None:
         redactor: Callable[..., Any], audit_writer: Callable[..., None]
     ) -> ResponseEnvelope[AccountsCoarsePayload]:
         with (
-            patch.object(classified_envelope, "redact_typed", redactor),
+            patch.object(mcp_decorator, "redact_typed", redactor),
             patch.object(mcp_decorator, "write_privacy_event", audit_writer),
         ):
             return asyncio.run(_accounts_perf_call())

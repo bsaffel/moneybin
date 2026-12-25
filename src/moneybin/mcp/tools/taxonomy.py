@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Literal, cast
 
 from fastmcp import FastMCP
 from pydantic import Field, JsonValue, StrictBool
@@ -21,7 +21,6 @@ from moneybin.mcp.confirmation import (
 )
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
-from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.categories import CategoryRow, MerchantRow
 from moneybin.privacy.payloads.taxonomy import (
     TaxonomyCategoriesView,
@@ -97,27 +96,6 @@ def _taxonomy_position(
             "Invalid taxonomy pagination cursor.",
             code=error_codes.TAXONOMY_CURSOR_INVALID,
         ) from exc
-
-
-def _taxonomy_envelope[T](
-    data: T,
-    *,
-    contract_type: type[Any],
-    total_count: int,
-    returned_count: int,
-    next_cursor: str | None,
-    actions: list[str],
-) -> ResponseEnvelope[T]:
-    """Build one dynamically classified taxonomy envelope."""
-    return build_classified_envelope(
-        data,
-        contract_type=contract_type,
-        total_count=total_count,
-        returned_count=returned_count,
-        next_cursor=next_cursor,
-        actions=actions,
-        has_more=next_cursor is not None,
-    )
 
 
 def _contains_query(values: tuple[str | None, ...], query: str | None) -> bool:
@@ -278,7 +256,6 @@ def taxonomy_coarse(
                 position=position,
             )
             payload: TaxonomyCoarsePayload = TaxonomyCategoriesView(rows=page)
-            contract_type = TaxonomyCategoriesView
         else:
             rows = _merchant_rows(service, query=canonical_query)
             page, next_cursor, total_count = _taxonomy_page(
@@ -289,14 +266,13 @@ def taxonomy_coarse(
                 position=position,
             )
             payload = TaxonomyMerchantsView(rows=page)
-            contract_type = TaxonomyMerchantsView
 
-    return _taxonomy_envelope(
-        payload,
-        contract_type=contract_type,
+    return build_envelope(
+        data=payload,
         total_count=total_count,
         returned_count=len(page),
         next_cursor=next_cursor,
+        has_more=next_cursor is not None,
         actions=_taxonomy_actions(
             view=view,
             include_inactive=bool(include_inactive),
