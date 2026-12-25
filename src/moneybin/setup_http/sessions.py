@@ -188,7 +188,8 @@ class Sessions:
             return _status(finished)
         try:
             checked = session.checked()
-        except OSError:
+        except (OSError, RuntimeError):
+            # Path.expanduser raises RuntimeError when the profile home is unavailable.
             return error("unavailable")
         if launch.outcome is not None:
             return error("expired")

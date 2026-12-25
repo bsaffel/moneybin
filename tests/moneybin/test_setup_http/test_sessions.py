@@ -328,24 +328,33 @@ async def test_full_receipt_history_preserves_replay_and_cancel(tab: Browser) ->
     assert tab.launch.outcome == "cancelled"
 
 
+@pytest.mark.parametrize(
+    ("dependency", "failure"),
+    [
+        ("moneybin.services.profile_service.ProfileService.is_registered", OSError),
+        ("pathlib.Path.expanduser", RuntimeError),
+    ],
+)
 async def test_unavailable_checks_are_safe_and_replayed(
-    tab: Browser, monkeypatch: pytest.MonkeyPatch
+    tab: Browser,
+    monkeypatch: pytest.MonkeyPatch,
+    dependency: str,
+    failure: type[Exception],
 ) -> None:
-    def unavailable(*args: object) -> bool:
-        raise OSError("private")
+    def unavailable(*args: object) -> None:
+        raise failure("private")
 
     checks = (await tab.create()).headers["location"] + "/checks"
     with monkeypatch.context() as patch:
-        patch.setattr(
-            "moneybin.services.profile_service.ProfileService.is_registered",
-            unavailable,
-        )
+        patch.setattr(dependency, unavailable)
         failed = await tab.client.post(checks, headers=CHECK)
     assert failed.status_code == 503
+    assert tab.launch.outcome is None
     assert failed.json() == {"code": "unavailable", "next_action": "retry"}
-    assert (await tab.client.post(checks, headers=CHECK)).status_code == 503
+    replay = await tab.client.post(checks, headers=CHECK)
+    assert replay.status_code == 503 and replay.json() == failed.json()
     retry = await tab.client.post(checks, headers={**CHECK, "Idempotency-Key": "retry"})
-    assert retry.status_code == 200
+    assert retry.status_code == 200 and retry.json()["revision"] == 2
 
 
 async def test_published_contract_matches_examples_and_responses(tab: Browser) -> None:
