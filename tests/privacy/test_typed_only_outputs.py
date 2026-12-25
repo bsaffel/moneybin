@@ -34,6 +34,12 @@ _SNAPSHOT = snapshot_from_columns((
         ("SELECT MAX(123456789012) AS x", [True]),
         ("SELECT (SELECT 123456789012) AS x", [True]),
         ("SELECT v.col0 FROM (VALUES ($acct)) AS v", [True]),
+        ("SELECT v.x FROM (VALUES ((SELECT $acct))) AS v(x)", [True]),
+        ("SELECT v.x FROM (VALUES ((SELECT '021000021'))) AS v(x)", [True]),
+        ("SELECT COALESCE(NULL, 123456789012) AS x", [True]),
+        ("SELECT CASE WHEN TRUE THEN 123456789012 END AS x", [True]),
+        ("SELECT GREATEST(123456789012, 0) AS x", [True]),
+        ("SELECT MAX(123456789012) OVER () AS x", [True]),
         (
             "SELECT (SELECT $acct FROM core.dim_accounts AS a "
             "WHERE a.account_id = 'x') AS x",
@@ -55,6 +61,12 @@ _SNAPSHOT = snapshot_from_columns((
         ("SELECT COUNT(*) AS n FROM core.dim_accounts", [False]),
         ("SELECT amount * 2 AS x FROM core.fct_transactions", [False]),
         ("SELECT 100.0 * 2 AS x", [False]),
+        ("SELECT 1 AS one", [False]),
+        ("SELECT 123456789012 * 1 AS x", [False]),
+        (
+            "SELECT ROUND(100.0 * COUNT(*) / 3, 1) AS pct FROM core.dim_accounts",
+            [False],
+        ),
         ("SELECT DATE '2026-01-01' AS as_of", [False]),
         ("SELECT SUM(amount) AS x FROM core.fct_transactions", [False]),
         ("SELECT COUNT($acct) AS n FROM core.dim_accounts", [False]),

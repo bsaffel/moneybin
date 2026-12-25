@@ -682,7 +682,7 @@ def test_a_redacted_user_report_export_withholds_a_name_beside_a_published_value
         .create(
             name="benign_value_sensitive_name",
             query_sql=(
-                'SELECT COUNT(*) OVER () AS "021000021", account_id AS my_account '
+                'SELECT 1 AS "021000021", account_id AS my_account '
                 "FROM core.dim_accounts"
             ),
             actor="cli",

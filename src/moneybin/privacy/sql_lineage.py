@@ -1480,18 +1480,31 @@ def _combined_source(candidates: Sequence[ProjectionSource]) -> ProjectionSource
     )
 
 
-# Wrappers that hand back the one value they were given.
-_VALUE_KEEPING_NODES: tuple[type[exp.Expr], ...] = (
-    exp.Paren,
-    exp.Cast,
-    exp.Neg,
-    exp.Subquery,
-    exp.Max,
-    exp.Min,
-    exp.AnyValue,
-    exp.First,
-    exp.Last,
+# Arithmetic returns a number its operands only fed: ``100.0 * n / total``.
+_ARITHMETIC_NODES: tuple[type[exp.Expr], ...] = (
+    exp.Add,
+    exp.Sub,
+    exp.Mul,
+    exp.Div,
+    exp.IntDiv,
+    exp.Mod,
+    exp.Pow,
 )
+
+# Fewer digits than this cannot be an account number: `written_label`'s bound.
+_IDENTIFIER_DIGITS = 4
+
+
+def _is_typed_number(literal: exp.Literal, inner: exp.Expr) -> bool:
+    """True if a numeric ``literal`` is long enough to identify and is returned whole."""
+    if sum(char.isdigit() for char in literal.name) < _IDENTIFIER_DIGITS:
+        return False
+    node: exp.Expr | None = literal
+    while node is not None and node is not inner:
+        node = node.parent
+        if isinstance(node, _ARITHMETIC_NODES):
+            return False
+    return True
 
 
 def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
@@ -1518,29 +1531,25 @@ def _states_typed_text(inner: exp.Expr) -> bool:
     """True if ``inner`` can return text the author or the caller typed.
 
     A parameter and a quoted literal always can, except a literal date or time
-    (``DATE '2026-01-01'``), which can hold no identifier. A number does only
-    when it is the whole projection: ``100.0 * n / total`` holds one without
-    returning it.
+    (``DATE '2026-01-01'``), which can hold no identifier. A number can when it
+    is four digits or longer and no arithmetic consumes it.
     """
     for node in _value_nodes(inner):
         if isinstance(node, (exp.Parameter, exp.Placeholder)):
             return True
-        if isinstance(node, exp.Literal) and node.is_string:
-            parent = node.parent
-            if not (
-                isinstance(parent, exp.Cast)
-                and parent.to.is_type(*exp.DataType.TEMPORAL_TYPES)
-            ):
+        if not isinstance(node, exp.Literal):
+            continue
+        if not node.is_string:
+            if _is_typed_number(node, inner):
                 return True
-    whole = inner
-    while True:
-        if isinstance(whole, _VALUE_KEEPING_NODES):
-            whole = whole.this
-        elif isinstance(whole, exp.Select) and len(whole.selects) == 1:
-            whole = whole.selects[0].unalias()
-        else:
-            break
-    return isinstance(whole, exp.Literal) and not whole.is_string
+            continue
+        parent = node.parent
+        if not (
+            isinstance(parent, exp.Cast)
+            and parent.to.is_type(*exp.DataType.TEMPORAL_TYPES)
+        ):
+            return True
+    return False
 
 
 def _reads_typed_values(col: exp.Column, scope: Scope | None) -> bool:
@@ -1569,8 +1578,10 @@ def _reads_typed_values(col: exp.Column, scope: Scope | None) -> bool:
     return any(
         len(row.expressions) != width
         or (
-            row.expressions[index].find(exp.Column, exp.Select) is None
-            and _states_typed_text(row.expressions[index])
+            _states_typed_text(row.expressions[index])
+            and not any(
+                isinstance(n, exp.Column) for n in _value_nodes(row.expressions[index])
+            )
         )
         for row in rows
     )
