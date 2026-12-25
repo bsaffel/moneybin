@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import fcntl
 import hashlib
 import math
@@ -13,13 +14,18 @@ import stat
 import tempfile
 import time
 from collections.abc import AsyncGenerator, Callable, Generator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from moneybin.config import get_base_dir
-from moneybin.mcp.remote.owner_liveness import MAX_OWNER_AGE_SECONDS
+from moneybin.mcp.remote.owner_liveness import (
+    HEARTBEAT_INTERVAL_SECONDS,
+    MAX_OWNER_AGE_SECONDS,
+    OwnerHeartbeatWriter,
+    OwnerLivenessError,
+)
 from moneybin.mcp.remote.session import SessionGuardian, profile_session
 from moneybin.mcp.remote.worker import WORKER_SPEC_MAX_BYTES, WorkerSpec
 from moneybin.services.remote_access.control import (
@@ -93,6 +99,50 @@ def send_request(peer: socket.socket, request: GuardianRequest, reader: int) -> 
             peer.sendall(payload[1:])
         except (OSError, ValueError, LocalControlError):
             raise HandoffError("Guardian transfer failed.") from None
+
+
+@asynccontextmanager
+async def caller_session(
+    peer: socket.socket, request: GuardianRequest
+) -> AsyncGenerator[asyncio.Event]:
+    """Transfer the reader and tie liveness to the calling event loop.
+
+    The yielded event signals guardian loss, never readiness. Losing the
+    guardian must not cancel an otherwise healthy local stdio session.
+    """
+    loop = asyncio.get_running_loop()
+    lost = asyncio.Event()
+    timer: asyncio.TimerHandle | None = None
+    with ExitStack() as resources:
+        with peer:
+            reader, writer = os.pipe()
+            try:
+                try:
+                    heartbeat = OwnerHeartbeatWriter(writer)
+                except BaseException:
+                    os.close(writer)
+                    raise
+                resources.callback(heartbeat.close)
+                send_request(peer, request, reader)
+            finally:
+                os.close(reader)
+
+        def tick() -> None:
+            nonlocal timer
+            try:
+                heartbeat.write()
+            except OwnerLivenessError:
+                heartbeat.close()
+                lost.set()
+                return
+            timer = loop.call_later(HEARTBEAT_INTERVAL_SECONDS / 2, tick)
+
+        heartbeat.write()
+        timer = loop.call_later(HEARTBEAT_INTERVAL_SECONDS / 2, tick)
+        try:
+            yield lost
+        finally:
+            timer.cancel()
 
 
 @contextmanager

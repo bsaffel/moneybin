@@ -339,3 +339,147 @@ def test_listener_lifecycle(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     if case in ("missing", "replaced"):
         path.parent.rmdir()
     assert not path.parent.exists()
+
+
+@pytest.mark.parametrize("case", ["normal", "cancel", "error", "guardian-exit"])
+async def test_caller_session_owns_heartbeat_until_exit(
+    request_data: job.GuardianRequest, case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from moneybin.mcp.remote.owner_liveness import OwnerLiveness
+
+    monkeypatch.setattr(job, "HEARTBEAT_INTERVAL_SECONDS", 0.04)
+    left, right = socket.socketpair()
+    entered = asyncio.Event()
+    stop = asyncio.Event()
+    failed = asyncio.Event()
+
+    async def run() -> None:
+        async with job.caller_session(left, request_data) as lost:
+            entered.set()
+            if case == "guardian-exit":
+                await lost.wait()
+                failed.set()
+            else:
+                await stop.wait()
+                if case == "error":
+                    raise RuntimeError("synthetic caller error")
+                assert not lost.is_set()
+
+    task = asyncio.create_task(run())
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        assert left.fileno() == -1
+        with job.receive_request(right, request_data.binding()) as (received, fd):
+            assert received == request_data
+            live = OwnerLiveness(os.dup(fd), max_age=0.3)
+            try:
+                assert live.alive
+                for _ in range(5):
+                    await asyncio.sleep(0.08)
+                    assert live.alive
+                if case == "cancel":
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                elif case == "error":
+                    stop.set()
+                    with pytest.raises(RuntimeError, match="synthetic caller error"):
+                        await task
+                elif case == "normal":
+                    stop.set()
+                    await task
+                if case != "guardian-exit":
+                    assert not failed.is_set()
+                    assert not live.alive
+            finally:
+                live.close()
+        if case == "guardian-exit":
+            await asyncio.wait_for(task, 1)
+            assert failed.is_set()
+    finally:
+        left.close()
+        right.close()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_caller_handoff_failure_consumes_descriptors(
+    request_data: job.GuardianRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left, right = socket.socketpair()
+    right.close()
+    pipe = os.pipe()
+    monkeypatch.setattr(job.os, "pipe", lambda: pipe)
+    with pytest.raises(job.HandoffError):
+        async with job.caller_session(left, request_data):
+            pytest.fail("Broken handoff admitted")
+    assert left.fileno() == -1
+    for fd in pipe:
+        with pytest.raises(OSError):
+            os.fstat(fd)
+
+
+async def test_caller_exit_drains_and_releases_the_exact_session(
+    request_data: job.GuardianRequest,
+) -> None:
+    import asyncio
+
+    from moneybin.mcp.remote.session import SessionGuardian
+    from moneybin.services.remote_access.launch_gate import ProfileLaunch
+    from tests.moneybin.test_mcp.remote.test_session import _plan  # pyright: ignore[reportPrivateUsage]
+
+    left, right = socket.socketpair()
+    sent = asyncio.Event()
+    eof = asyncio.Event()
+    invalidated = asyncio.Event()
+
+    async def caller() -> None:
+        async with job.caller_session(left, request_data) as lost:
+            sent.set()
+            await eof.wait()
+            assert not lost.is_set()
+
+    async def invalidate() -> None:
+        invalidated.set()
+
+    async def ready() -> None:
+        assert not invalidated.is_set()
+
+    def build(launch: ProfileLaunch, spec: WorkerSpec, reader: int) -> SessionGuardian:
+        return SessionGuardian(
+            owner=launch.owner,
+            spec=spec,
+            owner_fd=reader,
+            companions=(),
+            backend=_plan(launch.owner, "backend"),
+            ingress=_plan(launch.owner, "ingress"),
+            invalidate=invalidate,
+            ingress_probe=ready,
+        )
+
+    task = asyncio.create_task(caller())
+    try:
+        await asyncio.wait_for(sent.wait(), 2)
+        async with job.guardian_session(
+            right, request_data.binding(), build, startup_timeout=3
+        ) as guardian:
+            assert guardian.running
+            children = guardian.children
+            assert len(children) == 2
+            eof.set()
+            await task
+            await asyncio.wait_for(guardian.wait_closed(), 3)
+            assert invalidated.is_set()
+            assert not guardian.running
+            assert all(child.process.poll() is not None for child in children)
+        deployment = request_data.spec.deployment
+        from moneybin.services.remote_access.supervisor import ProfileOwnership
+
+        with ProfileOwnership(deployment.state_dir) as replacement:
+            assert replacement.runtime_dir.exists()
+    finally:
+        right.close()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
