@@ -50,7 +50,6 @@ ERRORS: dict[ErrorCode, tuple[int, Recovery]] = {
 def error(code: ErrorCode) -> JSONResponse:
     """Return the same safe response for every occurrence of a code."""
     status, action = ERRORS[code]
-    SETUP_ERRORS_TOTAL.labels(code=code).inc()
-    return JSONResponse(
-        SetupError(code=code, next_action=action).model_dump(), status_code=status
-    )
+    failure = SetupError.model_validate({"code": code, "next_action": action})
+    SETUP_ERRORS_TOTAL.labels(code=failure.code).inc()
+    return JSONResponse(failure.model_dump(), status_code=status)
