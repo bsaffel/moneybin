@@ -1042,6 +1042,12 @@ SYNC_PURGE_ROWS_DELETED = Counter(
     ["table"],
 )
 
+SYNC_KEY_OUTCOMES = Counter(
+    "moneybin_sync_key_outcomes_total",
+    "Local key lifecycle outcomes using bounded operation and outcome labels.",
+    ["operation", "outcome"],
+)
+
 SYNC_SERVER_ADDRESS_OUTCOMES = Counter(
     "moneybin_sync_server_address_outcomes_total",
     "Attempts to save a profile's sync server address at login, by surface "
@@ -1432,6 +1438,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_sync_partial_scopes": "Sync",
     "moneybin_sync_disconnect_outcomes": "Sync",
     "moneybin_sync_purge_rows_deleted": "Sync",
+    "moneybin_sync_key_outcomes": "Sync",
     "moneybin_sync_server_address_outcomes": "Sync",
     "moneybin_sync_schedule_operations": "Sync",
     "moneybin_sync_schedule_attempts": "Sync",

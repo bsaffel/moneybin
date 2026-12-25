@@ -57,8 +57,10 @@ from moneybin.progress import ProgressEvent
 from .stubs import _not_implemented
 
 if TYPE_CHECKING:
+    from moneybin.connectors.sync_encryption_models import LocalKeyReadiness
     from moneybin.connectors.sync_models import SyncConnectionView
     from moneybin.secrets import ScheduledSecretAddressing
+    from moneybin.services.sync_key_service import KeyInteraction, SyncKeyService
     from moneybin.services.sync_schedule import ScheduleResult, SyncScheduleService
     from moneybin.services.sync_service import SyncPurgePlan
 
@@ -67,7 +69,7 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 key_app = typer.Typer(
-    help="Manage the sync server's encryption key",
+    help="Manage local sync recipient and recovery keys",
     no_args_is_help=True,
 )
 app.add_typer(key_app, name="key", hidden=True)
@@ -1511,6 +1513,113 @@ def sync_status(
         finite_read=True,
         no_pager=no_pager,
     )
+
+
+def _build_sync_key_service() -> "SyncKeyService":
+    from moneybin.config import get_settings
+    from moneybin.secrets import SecretStore
+    from moneybin.services.sync_key_service import SyncKeyService
+    from moneybin.utils.user_config import get_or_create_profile_id
+
+    profile_id = get_or_create_profile_id(get_settings().profile_dir)
+    return SyncKeyService(
+        _build_sync_client(), secrets=SecretStore.for_sync(profile_id)
+    )
+
+
+def _key_interaction(output: OutputFormat) -> "KeyInteraction":
+    import getpass
+    import warnings
+
+    from pydantic import SecretStr
+
+    from moneybin.connectors.sync_errors import SyncAPIError
+    from moneybin.services.sync_key_service import KeyInteraction
+
+    if output == OutputFormat.JSON or not get_terminal_policy().interactive:
+        raise SyncAPIError(
+            "Sync key changes require a local interactive text terminal."
+        )
+
+    def show(secret: SecretStr) -> None:
+        typer.echo("Save this recovery secret offline. It appears only once.", err=True)
+        typer.echo(secret.get_secret_value(), err=True)
+
+    def read_secret() -> SecretStr:
+        # getpass warns before falling back to a read with terminal echo enabled.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                return SecretStr(typer.prompt("Recovery secret", hide_input=True))
+            except getpass.GetPassWarning:
+                raise SyncAPIError(
+                    "Recovery requires a terminal that supports hidden input."
+                ) from None
+
+    def authorize(url: str) -> None:
+        typer.echo(f"Confirm the key action in your browser: {url}", err=True)
+        webbrowser.open(url)
+        typer.confirm("Finished confirming in the browser?", abort=True)
+
+    return KeyInteraction(
+        interactive=True,
+        show_secret=show,
+        read_secret=read_secret,
+        authorize=authorize,
+        restart_unfinished=lambda: typer.confirm(
+            "Abandon this unfinished setup and generate a new recovery secret? "
+            "Existing keys stay on this device. The active server key will stay "
+            "the same until you verify a new backup and confirm activation. "
+            "Choose No to resume the original setup.",
+            default=False,
+        ),
+    )
+
+
+def _emit_key_readiness(result: "LocalKeyReadiness") -> None:
+    _emit_sync_receipt(
+        "Sync key status",
+        [
+            ("Local key", "Ready" if result.ready else "Unavailable"),
+            ("Recovery", "Verified" if result.recovery_ready else "Unavailable"),
+            ("Next action", result.action or "None"),
+        ],
+    )
+
+
+@key_app.command("setup")
+def sync_key_setup(
+    restart: bool = typer.Option(
+        False,
+        "--restart",
+        help=(
+            "Renew expired or canceled approval for a pending setup. "
+            "Keep the staged key and recovery backup."
+        ),
+    ),
+    output: OutputFormat = output_option,
+) -> None:
+    """Create or resume local sync recipient custody."""
+    with handle_cli_errors():
+        interaction = _key_interaction(output)
+        _emit_key_readiness(
+            _build_sync_key_service().setup(interaction, restart=restart)
+        )
+
+
+@key_app.command("recover")
+def sync_key_recover(output: OutputFormat = output_option) -> None:
+    """Recover the active recipient through hidden local secret entry."""
+    with handle_cli_errors():
+        interaction = _key_interaction(output)
+        _emit_key_readiness(_build_sync_key_service().recover(interaction))
+
+
+@key_app.command("status")
+def sync_key_status() -> None:
+    """Show local readiness as text only, without creating an identity pin."""
+    with handle_cli_errors():
+        _emit_key_readiness(_build_sync_key_service().status())
 
 
 @key_app.command("rotate", hidden=True)
