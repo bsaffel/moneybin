@@ -812,8 +812,12 @@ def _typed_only_positions(
     if len(outputs) == len(columns):
         return frozenset(i for i, (_, typed) in enumerate(outputs) if typed)
     # A projection DuckDB expands at run time: match the ones the author named.
-    named = {name for name, typed in outputs if typed}
-    return frozenset(i for i, name in enumerate(columns) if name in named)
+    named = {name.lower() for name, typed in outputs if typed}
+    matched = frozenset(i for i, name in enumerate(columns) if name.lower() in named)
+    if len(matched) < len(named):
+        # A typed column this cannot find is one it cannot leave in the clear.
+        return frozenset(range(len(columns)))
+    return matched
 
 
 def _published_names(

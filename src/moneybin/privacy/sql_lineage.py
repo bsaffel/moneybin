@@ -1480,6 +1480,28 @@ def _combined_source(candidates: Sequence[ProjectionSource]) -> ProjectionSource
     )
 
 
+def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
+    """The nodes of ``inner`` whose value can reach its result.
+
+    Skips what a count collapses, and everything in a nested query but its own
+    projections: a filter there is not an output.
+    """
+    found: list[exp.Expr] = []
+    stack = [inner]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, _COUNTING_AGGS):
+            continue
+        found.append(node)
+        if isinstance(node, exp.Select):
+            stack.extend(node.selects)
+        else:
+            stack.extend(
+                child for child in node.iter_expressions() if child is not None
+            )
+    return found
+
+
 def _states_typed_text(inner: exp.Expr) -> bool:
     """True if ``inner`` can return text the author or the caller typed.
 
@@ -1488,7 +1510,7 @@ def _states_typed_text(inner: exp.Expr) -> bool:
     when it is the whole projection: ``100.0 * n / total`` holds one without
     returning it.
     """
-    for node in inner.walk():
+    for node in _value_nodes(inner):
         if isinstance(node, (exp.Parameter, exp.Placeholder)):
             return True
         if isinstance(node, exp.Literal) and node.is_string:
@@ -1504,25 +1526,51 @@ def _states_typed_text(inner: exp.Expr) -> bool:
     return isinstance(whole, exp.Literal) and not whole.is_string
 
 
+def _reads_typed_values(col: exp.Column, scope: Scope | None) -> bool:
+    """True if ``col`` reads a ``VALUES`` position no row fills from a table.
+
+    Wider than :func:`_reads_literal_values`, which a parameter fails:
+    ``VALUES ($acct)`` is typed text all the same.
+    """
+    binding = _binding_scope(col, scope) if scope is not None else None
+    if binding is None:
+        return False
+    node = binding.selected_sources[col.table][0]
+    if not isinstance(node, exp.Values) or node.args.get("pivots"):
+        return False
+    names = [name.lower() for name in node.alias_column_names]
+    if names.count(col.name.lower()) != 1:
+        return False
+    index = names.index(col.name.lower())
+    return all(
+        isinstance(row, exp.Tuple)
+        and len(row.expressions) == len(names)
+        and row.expressions[index].find(exp.Column, exp.Select) is None
+        for row in node.expressions
+    )
+
+
 def _typed_and_stored(
     proj: exp.Expr, scope: Scope | None, ctx: _ResolveCtx
 ) -> tuple[bool, bool]:
     """Whether ``proj`` returns typed text, and whether it reads anything stored.
 
-    Any doubt answers "stored": an aggregate, a nested query, or a column this
-    cannot follow leaves the projection alone.
+    A column this cannot follow answers "stored", which leaves the projection
+    alone. So does any column inside a nested query.
     """
     inner = proj.unalias() if isinstance(proj, exp.Alias) else proj
-    if (
-        _has_uncounted_opaque(inner)
-        or inner.find(exp.AggFunc) is not None
-        or inner.find(exp.Select) is not None
-    ):
+    if _has_uncounted_opaque(inner):
         return False, True
     typed = _states_typed_text(inner)
     stored = False
+    nested = inner.find(exp.Select) is not None
     for col in inner.find_all(exp.Column):
-        if _reads_literal_values(col, scope):
+        if _within_counting_agg(col, inner):
+            continue
+        if nested:
+            stored = True
+            continue
+        if _reads_typed_values(col, scope):
             typed = True
             continue
         source = _source_scope_of(col, scope)

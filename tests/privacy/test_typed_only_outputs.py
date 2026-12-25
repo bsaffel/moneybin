@@ -28,6 +28,9 @@ _SNAPSHOT = snapshot_from_columns((
         ("SELECT s.x FROM (SELECT $acct AS x) AS s", [True]),
         ("WITH t AS (SELECT 'abc' AS x) SELECT x FROM t", [True]),
         ("SELECT v.x FROM (VALUES ('abc')) AS v(x)", [True]),
+        ("SELECT v.x FROM (VALUES ($acct)) AS v(x)", [True]),
+        ("SELECT MAX($acct) AS x", [True]),
+        ("SELECT (SELECT $acct) AS x", [True]),
         # One branch of typed text reaches the column.
         (
             "SELECT account_id AS x FROM core.dim_accounts UNION ALL SELECT 'abc'",
@@ -39,6 +42,18 @@ _SNAPSHOT = snapshot_from_columns((
         ("SELECT amount * 2 AS x FROM core.fct_transactions", [False]),
         ("SELECT 100.0 * 2 AS x", [False]),
         ("SELECT DATE '2026-01-01' AS as_of", [False]),
+        ("SELECT SUM(amount) AS x FROM core.fct_transactions", [False]),
+        ("SELECT COUNT($acct) AS n FROM core.dim_accounts", [False]),
+        (
+            "SELECT (SELECT COUNT(*) FROM core.dim_accounts "
+            "WHERE routing_number = $r) AS n",
+            [False],
+        ),
+        (
+            "SELECT v.x FROM core.dim_accounts AS a, "
+            "LATERAL (VALUES (a.routing_number)) AS v(x)",
+            [False],
+        ),
         # Typed text joined to a stored value is not typed-only.
         ("SELECT account_id || $acct AS x FROM core.dim_accounts", [False]),
         # A filter is not an output.
