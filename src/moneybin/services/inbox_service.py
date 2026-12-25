@@ -32,10 +32,12 @@ from moneybin import error_codes
 from moneybin.config import MoneyBinSettings
 from moneybin.database import Database
 from moneybin.errors import UserError, permission_advice
+from moneybin.extractors.account_identity import account_handle
 from moneybin.metrics.registry import (
     INBOX_SYNC_DURATION_SECONDS,
     INBOX_SYNC_TOTAL,
 )
+from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.import_log_repo import ImportLogRepo, ImportOutcome
 from moneybin.services.account_resolution_types import AccountProposalDict
 from moneybin.services.import_service import (
@@ -43,8 +45,8 @@ from moneybin.services.import_service import (
     ImportService,
     PDFNeedsExtractionError,
     PDFNoTablesError,
-    channel_honors_account_name,
-    honors_account_name,
+    channel_honors_new_account,
+    honors_new_account,
     rekey_bare_proposals_for_path,
 )
 from moneybin.services.refresh_outcome import RefreshStepOutcome
@@ -82,7 +84,6 @@ _VALUE_ERROR_PATTERNS: tuple[tuple[str, str, str], ...] = (
     ("Unsupported file type", "unsupported_file_type", "detect_file_type"),
     ("No data rows found", "empty_file", "read_file"),
     ("Transform failed", "transform_error", "transform"),
-    ("File already imported", "duplicate_file", "detect_duplicate"),
 )
 
 # Failure codes that mean unsupported when the attempt wrote no log row.
@@ -95,7 +96,9 @@ _UNSUPPORTED_CODES = frozenset({
 _SUCCESS_OUTCOMES: frozenset[ImportOutcome] = frozenset({"imported", "kept_as_tables"})
 
 
-def _row_fields(outcome: ImportOutcome, row_count: int) -> dict[str, object]:
+def _row_fields(
+    outcome: ImportOutcome | Literal["already_imported"], row_count: int
+) -> dict[str, object]:
     """The outcome fields every drain entry carries."""
     return {
         "outcome": outcome,
@@ -110,7 +113,7 @@ def _created_accounts_field(import_result: ImportResult) -> dict[str, object]:
         return {}
     return {
         "accounts_created": [
-            {"account_id": a.account_id, "display_name": a.display_name}
+            {"account_id": a.account_id, "account_name": a.account_name}
             for a in import_result.accounts_created
         ]
     }
@@ -159,7 +162,8 @@ class InboxSyncResult:
     """Outcome of an inbox sync run, bucketed by per-file disposition.
 
     ``processed``, ``failed`` and ``pending`` entries all carry ``outcome``,
-    ``row_count`` and ``row_kind``, matching the file's ``app.import_log`` row.
+    ``row_count`` and ``row_kind``, matching the file's ``app.import_log`` row. A
+    file the log already held is ``processed`` with outcome ``already_imported``.
 
     Transform fields surface end-of-batch hook state so callers can render
     "rebuilt core tables" / "transform failed" in the same response that
@@ -201,14 +205,6 @@ class InboxService:
         self._settings = settings
 
     @classmethod
-    def for_active_profile(cls) -> InboxService:
-        """Construct an InboxService against the active profile with a live DB."""
-        from moneybin.config import get_settings
-        from moneybin.database import get_database
-
-        return cls(db=get_database(read_only=False), settings=get_settings())
-
-    @classmethod
     def for_active_profile_no_db(cls) -> InboxService:
         """Construct an InboxService for read-only filesystem operations.
 
@@ -229,16 +225,6 @@ class InboxService:
     def inbox_dir(self) -> Path:
         """Drop-zone where users place files awaiting import."""
         return self.root / "inbox"
-
-    @property
-    def processed_dir(self) -> Path:
-        """Archive root for successfully imported files."""
-        return self.root / "processed"
-
-    @property
-    def failed_dir(self) -> Path:
-        """Quarantine root for files whose import raised."""
-        return self.root / "failed"
 
     @property
     def pending_dir(self) -> Path:
@@ -581,7 +567,7 @@ class InboxService:
             "human" if src.suffix.lower() == ".pdf" else "agent"
         )
         # The subfolder name is a filing convention, not a caller signal, so it
-        # only rides along where the channel honors it. `account_name` is
+        # only rides along where the channel honors it. A label is
         # tabular-only, and `reject_unhonored_account_signals` refuses it
         # elsewhere — correctly, for a flag someone typed, but that refusal
         # would file a valid OFX or PDF under failed/ for sitting in a folder.
@@ -591,12 +577,12 @@ class InboxService:
         source_files = (str(src), str(src.resolve()))
         logged_before = self._source_outcomes(source_files)
         try:
-            # Inside the guard, not before it: honors_account_name routes
+            # Inside the guard, not before it: honors_new_account routes
             # through _detect_file_type, whose OFX sniff re-raises a read error
             # rather than guessing from a suffix it could not verify. Asked
             # above this try, one locked file would abort the whole drain
             # instead of failing alone — and draining unattended is the point.
-            if hint is not None and not honors_account_name(src):
+            if hint is not None and not honors_new_account(src):
                 # The suffix, never rel_filename: that path carries the account
                 # folder the user named, and this is a persistent log.
                 logger.info(
@@ -607,7 +593,7 @@ class InboxService:
             import_result = importer.import_file(
                 str(src),
                 refresh=False,
-                account_name=hint,
+                account_label=hint,
                 actor_kind=actor_kind,
                 unattended=True,
             )
@@ -631,10 +617,17 @@ class InboxService:
                 logged=self._logged_attempt(source_files, logged_before),
             )
             return False
-        transformable = import_result.file_type in ("ofx", "tabular")
+        if import_result.already_imported:
+            transformable = import_result.needs_refresh
+        else:
+            transformable = import_result.file_type in ("ofx", "tabular")
         # An outcome the importer did not set is never reported as success.
-        outcome: ImportOutcome = import_result.outcome or "needs_help"
-        if outcome not in _SUCCESS_OUTCOMES:
+        outcome: ImportOutcome | Literal["already_imported"] = (
+            "already_imported"
+            if import_result.already_imported
+            else import_result.outcome or "needs_help"
+        )
+        if outcome != "already_imported" and outcome not in _SUCCESS_OUTCOMES:
             self._handle_no_rows(
                 src, rel_filename, import_result, outcome, year_month, result
             )
@@ -737,11 +730,6 @@ class InboxService:
                 "No action needed for the balances. If you expected "
                 "transactions, export a period that has some."
             )
-        elif import_result.details.get("transactions_extracted", 0) > 0:
-            # A PDF statement read fine, and every row was already there.
-            error_code = "duplicate_file"
-            message = "Every transaction in this file was already imported."
-            suggestion = "No action needed. 'moneybin import history' lists it."
         else:
             error_code = "no_transactions_imported"
             message = "No transactions were imported from this file."
@@ -989,7 +977,7 @@ class InboxService:
             flagged=list(outcome_obj.confidence.flagged),
             missing_required=list(outcome_obj.confidence.missing_required),
             unmapped_columns=unmapped_columns,
-            account_hint=account_hint,
+            account_option=self._account_option(account_hint),
             account_proposals=pending_proposals,
             sign_convention=sign_convention,
             sign_prior_convention=sign_prior_convention,
@@ -1117,6 +1105,15 @@ class InboxService:
         sidecar.chmod(_FILE_MODE)
         return sidecar
 
+    def _account_option(self, hint: str | None) -> str | None:
+        """The ``import confirm`` option that says what the inbox folder says."""
+        if hint is None:
+            return None
+        exists = self._db is not None and AccountNamesRepo(self._db).find(
+            account_handle(hint)
+        )
+        return f"--account {hint}" if exists else f"--new-account {hint}"
+
     @staticmethod
     def write_pending_sidecar(
         moved_path: Path,
@@ -1130,7 +1127,7 @@ class InboxService:
         flagged: list[str],
         missing_required: list[str],
         unmapped_columns: list[str],
-        account_hint: str | None = None,
+        account_option: str | None = None,
         account_proposals: list[AccountProposalDict] | None = None,
         sign_convention: str | None = None,
         sign_prior_convention: str | None = None,
@@ -1157,9 +1154,9 @@ class InboxService:
         written before this field existed — treats a missing key the same as
         an empty list: no evidence to show, exactly as before this change.
 
-        ``account_hint`` (the inbox subdirectory name, e.g. ``chase-checking``)
-        is appended as ``--account-name <hint>`` to the action lines so a
-        single-account CSV that arrived via ``inbox/<account>/`` confirms
+        ``account_option`` (the inbox subdirectory as a command-line option,
+        e.g. ``--new-account joint-checking``) is appended to the action lines
+        so a single-account CSV that arrived via ``inbox/<account>/`` confirms
         cleanly when the user runs the suggested command verbatim. Without
         it, a single-account CSV with no subfolder hint elicits an
         ``account_confirmation`` — the hint supplies the identity directly.
@@ -1226,7 +1223,7 @@ class InboxService:
             # The column layout is settled; only the account identity is open.
             # --accept ratifies the settled mapping (the confirm guard requires
             # --accept or --mapping); the account answer rides alongside it as
-            # --account-binding/--account-name. We don't offer a standalone
+            # --account-binding/--new-account. We don't offer a standalone
             # --accept/--mapping action (an --accept with no binding loops back
             # to the account gate). Also offer the inbox/<account-slug>/ path.
             # Keyed by proposal_ref, never by source_account_key: on OFX that
@@ -1241,10 +1238,17 @@ class InboxService:
             # all-or-nothing, so supplying only some keys re-prompts and persists
             # nothing. Emit a single command listing all bindings.
             bindings = " ".join(
-                f"--account-binding {key}=<account_id|new>" for key in keys
+                f"--account-binding {key}=<account|new>" for key in keys
+            )
+            # Each suggested name, ready to edit; ignored for an adopted account.
+            names = "".join(
+                " --account-meta "
+                + shlex.quote(f"{p['proposal_ref']}:account_name={p['suggested_name']}")
+                for p in proposals
+                if p.get("suggested_name")
             )
             actions.append(
-                f"moneybin import confirm {quoted_path} --accept {bindings} "
+                f"moneybin import confirm {quoted_path} --accept {bindings}{names} "
                 "(adopt existing accounts, or 'new' to mint distinct ones; "
                 "supply every proposal ref in this one command)"
             )
@@ -1257,11 +1261,11 @@ class InboxService:
             # construction, so `len(keys) == 1` holds for essentially every PDF
             # account gate: without the channel check this was the *usual*
             # printed recovery, not an edge case.
-            if channel_honors_account_name(channel):
+            if channel_honors_new_account(channel):
                 if len(keys) == 1:
                     actions.append(
                         f"moneybin import confirm {quoted_path} --accept "
-                        "--account-name <name> (name a new account directly)"
+                        "--new-account <name> (name a new account directly)"
                     )
                 actions.append(
                     "Or move the file into inbox/<account-slug>/ and re-run sync "
@@ -1314,7 +1318,7 @@ class InboxService:
                 "would process it again."
             )
         else:
-            account_suffix = f" --account-name {account_hint}" if account_hint else ""
+            account_suffix = f" {account_option}" if account_option else ""
             # resolve_or_confirm refuses --accept on low-tier proposals; omit the
             # accept hint there so the user (or agent) doesn't loop back with the
             # same outcome. Override is always available as a recovery path.

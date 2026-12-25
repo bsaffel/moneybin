@@ -172,7 +172,9 @@ Numbered, each independently testable.
    emits a Rich table to **stdout**.
 3. `render_summary` is the only way a command prints a labelled scalar block
    (`Net worth: …`, `Assets: …`). It emits aligned label/value pairs to
-   **stdout**.
+   **stdout**. An `int` value is a count, grouped by thousands; an integer that
+   is not a count (a seed) is passed as text. A path wider than the terminal
+   goes on its own line with no newline inserted into it.
 4. `render_note` is the only way a command prints an informational status line. It
    emits to **stderr** and is suppressed by `-q/--quiet`. Result framing
    (requirement 10) is not a note and does not travel this path.
@@ -362,6 +364,20 @@ Numbered, each independently testable.
     milestone's own transcript surfaced it, and a percent contract (places,
     and whether the column carries `%` or a ratio) is the natural companion to
     the money contract rather than a second idiom invented later.
+
+    **Resolved for every other number by the shared formatter.** A `numeric=`
+    column prints each stored digit, unrounded, with the terminal's minus and
+    never an exponent, so a share count of `−120` and the amount beside it sign
+    themselves alike and a zero `DECIMAL(28,10)` no longer reads `0E-10`.
+
+    **Columns nobody declared are inferred.** `sql query` and a saved report run
+    arbitrary SQL. `infer_columns` reads their derived privacy class: an amount
+    class whose values all hold cents renders as `balance` money, a finer value
+    (a unit price) keeps its stored places, and a table with an amount column
+    and no currency column says so on the framing line. A computed `DOUBLE`
+    such as `AVG(amount)` rounds to two places and the framing line names the
+    column, because an averaged unit price looks identical. An extension report that
+    declares nothing still prints as stored, because its author could declare.
 
     **Resolved by the percent declaration.** A report column storing a ratio
     declares `OutputColumn(percent=True)` (a refinement of `numeric`, exclusive
@@ -742,6 +758,10 @@ Numbered, each independently testable.
 
 **Identity display (F7)**
 
+[`account-names.md`](account-names.md) (Requirements 14 and 15) has since
+replaced 26 to 28: names and handles are unique, so both tables show the name
+and `--wide` adds `account_id`.
+
 26. `accounts list` renders the account ID alongside the display name, so rows
     that share a display name are distinguishable. **Balance is deliberately not
     in scope:** `AccountSummary`
@@ -935,13 +955,10 @@ Numbered, each independently testable.
      The cost is that stub invocations no longer reach the log file —
      `.claude/rules/cli.md` already accepts that for a line a `typer.echo`
      carries.
-33. Exit codes are unchanged. The tree carries **two** policies, and this spec
-    records rather than unifies them: stubs routed through `stubs.py` exit `0`
-    (the reasoning is in its docstring — `1` means "ran and failed"), while the
-    three `db key` stubs exit `1` because they shipped that way. Unifying them
-    would be a public-contract change to a published command, which the
-    milestone's "preserve exit codes" boundary excludes. Revisit only behind an
-    explicit stub-exit-code decision.
+33. Every stub exits `1`. The command did not do what it was asked, and a script
+    reads only the code. This spec first shipped with two policies, `0` through
+    `stubs.py` and `1` from `db key`, and left unifying them to an explicit
+    decision; that decision is this one (2026-12).
 
 **Pagination (F10)**
 
@@ -1112,7 +1129,7 @@ removed field and costs a `stats` surface that cannot label nine of its metrics.
 | `src/moneybin/cli/utils.py` | Profile banner (19); **retire `render_rich_table`** into `render_rows` — it is the shared `rich.Table` builder req 1 supersedes |
 | `src/moneybin/cli/commands/stubs.py` | Message copy (32); the parameter carries a user-facing feature name, never a spec filename |
 | `src/moneybin/cli/main.py` + group modules | `hidden=True` on stub registrations, and on the four groups whose every command is a stub (31) |
-| `src/moneybin/cli/commands/db.py` | Route the three `db key` stubs through `_not_implemented` and hide them, keeping their `typer.Exit(1)` (31–33). Also the `ps` process roll, printed twice from one format string — one renderer serves `ps` and `kill`'s preamble (1) |
+| `src/moneybin/cli/commands/db.py` | Route the three `db key` stubs through `_not_implemented` and hide them (31–33). Also the `ps` process roll, printed twice from one format string — one renderer serves `ps` and `kill`'s preamble (1) |
 | `src/moneybin/cli/commands/demo.py`, `fx.py`, `import_cmd.py`, `investments/{__init__,lots,prices,securities}.py` | The eight modules the audit's file list did not name, found by the guard rather than by the audit. All migrated; `_AWAITING_RENDER_ROWS` is empty and the guard that policed it is retired (1) |
 | `src/moneybin/cli/commands/accounts/__init__.py`, `reports/networth.py` | The only two already-migrated commands that still rendered an empty result as a header box. Not part of the eight, but the empty-result rule holds tree-wide or not at all (1) |
 | `src/moneybin/metrics/registry.py` | Add the `HISTOGRAM_UNITS` (24) and `METRIC_DOMAINS` (25) tables beside the declarations, both keyed by the persisted metric name; add the three counters in Observability below |

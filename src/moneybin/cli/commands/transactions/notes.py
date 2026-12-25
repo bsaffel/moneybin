@@ -106,14 +106,12 @@ def transactions_notes_list(
 
             reporting_timezone = ProfileSettingsRepo(db).get_reporting_timezone()
 
+    render_or_json(
+        build_envelope(data=NotesListPayload(notes=[_note_payload(n) for n in notes])),
+        output,
+        cli_actor="transactions_notes_list",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data=NotesListPayload(notes=[_note_payload(n) for n in notes])
-            ),
-            output,
-            cli_actor="transactions_notes_list",
-        )
         return
 
     policy = get_terminal_policy(no_pager=no_pager)

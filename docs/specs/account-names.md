@@ -2,17 +2,17 @@
 
 ## Status
 
-`in-progress` — built in phases:
+`implemented` — built in phases:
 
 1. **Stored names** (Requirements 1–9, 16, 18, 21–23): done.
-2. One resolver and the `account` parameter (Requirements 10–15): next.
-3. The surfaces that ask for a name (Requirements 17, 19, 20).
-4. A migration that drops `app.account_settings.display_name`.
+2. **One resolver** and the `account` parameter (Requirements 10–15): done.
+3. **Asking for a name** (Requirements 17, 19, 20): done.
+4. **Cleanup**, the migration that drops `app.account_settings.display_name`: done.
 
 ## Goal
 
 Let a person or an agent refer to an account by a name they recognize, on every
-surface, with one rule. Each account has one stored `display_name` and a handle
+surface, with one rule. Each account has one stored `account_name` and a handle
 computed from it (`Joint Checking` → `joint-checking`). `account_id` stays the
 permanent key and nobody has to type it. No name MoneyBin writes carries a last
 four or a longer piece of an account number.
@@ -55,7 +55,7 @@ four or a longer piece of an account number.
 | | Example | What it is | Changes |
 |---|---|---|---|
 | `account_id` | `3f9a1c07be42` | Opaque permanent key, used for joins, stored references and JSON | Never |
-| `display_name` | `Joint Checking` | The account's one name | Only when a person changes it |
+| `account_name` | `Joint Checking` | The account's one name | Only when a person changes it |
 | handle | `joint-checking` | The typeable form of the name, computed from it | With the name |
 
 A stored reference to an account (a rule, a saved filter, an audit row) holds
@@ -65,7 +65,7 @@ A stored reference to an account (a rule, a saved filter, an audit row) holds
 
 ### The name
 
-1. **Every account has exactly one current `display_name`, stored.** It is
+1. **Every account has exactly one current `account_name`, stored.** It is
    written in the same transaction that mints the `account_id`. Reads never
    derive it.
 2. **The first name comes from the first of these that is available:**
@@ -83,8 +83,10 @@ A stored reference to an account (a rule, a saved filter, an audit row) holds
    `Brokerage 12AB34CD56` and `Checking AB123-CD456` become `Acct`, `Savings`,
    `Brokerage` and `Checking`, while `401k Plan` is untouched. A label left without a letter is not usable. The
    rule also drops a year (`CD 2024`); the user can put it back, because a name
-   a person types is stored as typed. Up to three digits together can remain,
-   which is less than the last four that MoneyBin already shows.
+   a person types is stored as typed. Digits split across words count together,
+   so a few real labels such as `401k 2k` lose words too. Up to three digits
+   together can remain, which is less than the last four that MoneyBin already
+   shows.
 4. **Only a person's action changes a name.** A later import, sync, reissue or
    upstream rename does not. "A person's action" includes an agent acting for
    the user through `accounts_set`. Every change is audited and can be undone.
@@ -125,8 +127,7 @@ A stored reference to an account (a rule, a saved filter, an audit row) holds
     are not selectors; the fuzzy `accounts resolve` command stays as a search.
 11. **Archived accounts resolve.** An operation that does not allow one says the
     account is archived, instead of "not found".
-12. **A miss lists the current handles**, capped as `resolve_strict` caps
-    candidates today. A match on a former name succeeds, and the response gives
+12. **A miss lists the current handles**, capped at 25. A match on a former name succeeds, and the response gives
     the current name.
 13. **The parameter is `account` everywhere.**
 
@@ -139,22 +140,28 @@ A stored reference to an account (a rule, a saved filter, an audit row) holds
     | MCP `accounts_set`, `gsheet_connect`, `import_confirm` | `account_id` | `account` |
     | MCP `gsheet_connect`, `import_confirm` | `account_name` | `new_account` |
     | MCP `accounts_links_run` | `account_id`, `candidate_account_id` | `account`, `candidate_account` |
+    | MCP `accounts`, `accounts_balances` | `reference` | `account` |
+    | `categorize assist` and `export-uncategorized` `--account-filter` | ids | `--account`, repeatable |
+    | MCP `transactions_categorize_assist` | `account_filter` ids | `accounts` |
 
     Nested inputs that name an existing account follow the same rule. Renames
     are outright, with no deprecated alias, under the pre-launch posture in
     `design-principles.md`. `--new-account` names an account that does not exist
     yet; a value that already resolves is refused with a pointer to
-    `--account`.
+    `--account`. An inbox folder is a label rather than a chosen name, so a
+    folder that matches an account still asks before using it. Recording an
+    investment, connecting a sheet and the `balance_drift` report refuse an
+    archived account; every other operation accepts one.
     `--account-binding REF=...` accepts any account reference after the `=`,
     and `new` stays reserved there, so `new` is also refused as a name.
 
 ### Showing an account
 
-14. **People see the name.** CLI tables show `display_name`. `accounts list`
+14. **People see the name.** CLI tables show `account_name`. `accounts list`
     adds the handle and an `ending` column. `account_id` moves behind `--wide`.
     JSON always carries it.
 15. **Agents get the name and the id.** Account payloads carry `account_id`,
-    `display_name` and `handle`. Every other payload keeps its account name
+    `account_name` and `handle`. Every other payload keeps its account name
     field, and that name is itself a valid `account` value, so no other surface
     needs a handle column. `reports.*.account_name` keeps its column name.
 16. **The last four is a detail, never part of a name.** `last_four` keeps its
@@ -209,11 +216,11 @@ A stored reference to an account (a rule, a saved filter, an audit row) holds
 ## Data Model
 
 ```sql
--- Every name an account has had. The current one is its display_name.
+-- Every name an account has had. The current one is its account_name.
 CREATE TABLE app.account_names (
-    handle       VARCHAR PRIMARY KEY,   -- account_handle(display_name)
+    handle       VARCHAR PRIMARY KEY,   -- account_handle(account_name)
     account_id   VARCHAR NOT NULL,      -- canonical account id
-    display_name VARCHAR NOT NULL,      -- the name as shown, 1-80 characters
+    account_name VARCHAR NOT NULL,      -- the name as shown, 1-80 characters
     is_current   BOOLEAN NOT NULL,      -- exactly one TRUE per account
     created_at   TIMESTAMPTZ NOT NULL,
     replaced_at  TIMESTAMPTZ,           -- NULL while current
@@ -237,7 +244,7 @@ which DuckDB cannot declare as a partial unique index.
 
 `core.dim_accounts`:
 
-- `display_name` reads the current `app.account_names` row. `Unnamed account`
+- `account_name` reads the current `app.account_names` row. `Unnamed account`
   remains only as the value for an account that has no row, which `system
   doctor` reports as a failure.
 - `handle` is added, and `display_name_is_user_set` is removed.
@@ -246,11 +253,15 @@ which DuckDB cannot declare as a partial unique index.
   `READ_THROUGH` in
   [`materialization-freshness-contract.md`](materialization-freshness-contract.md).
 
-`app.account_settings.display_name` is superseded. `accounts set
---display-name` and the `display_name` field on `accounts_set` keep their names
-and write through `AccountNamesRepo`. Clearing a display name is no longer an
-operation, because an account always has one: `--clear-display-name` and its MCP
-equivalent are removed.
+`app.account_settings.display_name` is gone. The field is `account_name`
+on every account surface: the columns here and on
+`app.account_link_decisions`, the `account_name` input and output fields of the
+MCP tools, and `accounts set --account-name`. Reports already used that word.
+Both inputs write through `AccountNamesRepo`. Raw and Google Sheets columns also
+called `account_name` hold what the source wrote, which can include an account
+number, so they keep their stricter privacy class. Clearing a name is no longer
+an operation, because an account always has one: `--clear-display-name` and its
+MCP equivalent are removed.
 
 ### Existing profiles
 
@@ -263,9 +274,15 @@ equivalent are removed.
    one under Requirement 2, oldest account first, and a name review under
    Requirement 18. On a profile with every account named it writes
    nothing.
-3. **A later migration drops `app.account_settings.display_name`.** Dropping it
-   in step 1 would break the already-built `dim_accounts` view, which selects
-   it, until the next `transform apply`.
+3. **V085 renames the columns phase 1 shipped as `display_name`.** They are
+   `app.account_names.display_name` and the two frozen names on
+   `app.account_link_decisions`. Undo translates the old key in earlier audit
+   images, so changes made before V085 can still be undone.
+4. **V086 drops `app.account_settings.display_name`.** Dropping it in step 1
+   would have broken the already-built `dim_accounts` view, which selected it,
+   until the next `transform apply`. A profile that skips straight from before
+   V084 to V086 needs that `transform apply` before it can read accounts; the
+   schema check already asks for it, because the old view has no `handle`.
 
 A copied override that Requirement 7 would refuse is made valid instead: a
 collision takes the next free number, in `account_id` order, and anything else
@@ -276,7 +293,7 @@ discarded silently.
 migration carry a `display_name` key. `AccountSettingsRepo.undo_event` removes
 that key before restoring, so undoing an old change to another field still
 works. Undoing an old event that changed the name is refused, with the
-`accounts set --display-name` command that restores the earlier name.
+`accounts set --account-name` command that restores the earlier name.
 
 ## Privacy
 
@@ -287,7 +304,7 @@ works. Undoing an old event that changed the name is refused, with the
 | Name a person typed, and its handle | Only if they typed them | As is |
 | `last_four` | Yes | Masked |
 
-- `display_name` stays `USER_NOTE`, and `handle` takes the same class because it
+- `account_name` stays `USER_NOTE`, and `handle` takes the same class because it
   is computed from it. A typed name is free text, which
   [`privacy-and-ai-trust.md`](privacy-and-ai-trust.md#what-moneybin-guarantees-when-data-leaves-the-machine)
   does not mask.
@@ -319,8 +336,8 @@ Each phase ships on its own:
    16, 18, 21–23). Every
    `SourceAccount` builder supplies the source label, institution and subtype
    that naming needs.
-2. **One way to select.** `resolve_account`, the parameter renames and the
-   output changes (Requirements 10–15).
+2. **One way to select.** `resolve_account`, the parameter renames, the
+   output changes (Requirements 10–15), and `display_name` becoming `account_name`.
 3. **Asking.** The import confirmation field and name reviews (Requirements
    17–20). Phase 1 already writes the pending review rows, so this phase only
    adds the surfaces that show and decide them.
@@ -351,7 +368,7 @@ Phase 1 changes the files that hold the chain or read the flag:
 ```
 moneybin accounts list                                   # name, handle, institution, type, ending
 moneybin accounts get joint-checking
-moneybin accounts set joint-checking --display-name "Household Checking"
+moneybin accounts set joint-checking --account-name "Household Checking"
 moneybin accounts get joint-checking                     # still works, shows Household Checking
 moneybin transactions list --account "Household Checking"
 ```
@@ -361,7 +378,7 @@ moneybin transactions list --account "Household Checking"
 - Parameter renames as listed in Requirement 13. No new tool.
 - Account payloads add `handle`.
 - `reviews` gains the `account_names` kind. A decision goes through
-  `accounts_set`: a new `display_name` renames the account, and sending the
+  `accounts_set`: a new `account_name` renames the account, and sending the
   current one keeps it. Both close the review.
 
 ## Testing Strategy

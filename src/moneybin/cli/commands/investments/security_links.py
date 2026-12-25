@@ -79,19 +79,19 @@ def links_pending(
 
     payload = SecurityLinksPendingPayload.from_service(groups, n_pending)
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
+    from moneybin.cli.output import render_or_json
 
-        render_or_json(
-            build_envelope(data=payload),
-            output,
-            cli_actor="investments_securities_links_pending",
-        )
+    render_or_json(
+        build_envelope(data=payload),
+        output,
+        cli_actor="investments_securities_links_pending",
+    )
+    if output == OutputFormat.JSON:
         return
 
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [
-        build_summary([("Pending decisions", str(n_pending))], title="Security links")
+        build_summary([("Pending decisions", n_pending)], title="Security links")
     ]
     if not groups:
         parts.append(build_summary([("Result", "No pending security-link decisions.")]))
@@ -104,7 +104,7 @@ def links_pending(
                     f"{group.provider_ticker or '-'} / {group.provider_name or '-'}",
                 ),
                 ("Source", group.source_type),
-                ("Candidates", str(len(group.candidates))),
+                ("Candidates", len(group.candidates)),
             ]),
             build_rows(
                 ["decision id", "candidate id", "ticker", "conf", "reason", "name"],
@@ -261,19 +261,19 @@ def links_history(
 
     payload = SecurityLinksHistoryPayload.from_rows(rows)
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
+    from moneybin.cli.output import render_or_json
 
-        render_or_json(
-            build_envelope(data=payload),
-            output,
-            cli_actor="investments_securities_links_history",
-        )
+    render_or_json(
+        build_envelope(data=payload),
+        output,
+        cli_actor="investments_securities_links_history",
+    )
+    if output == OutputFormat.JSON:
         return
 
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [
-        build_summary([("Maximum records", str(limit))], title="Security-link history")
+        build_summary([("Maximum records", limit)], title="Security-link history")
     ]
     if rows:
         parts.append(

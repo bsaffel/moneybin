@@ -377,7 +377,7 @@ class GSheetPullService:
         Closes the import_log row, increments consecutive_failure_count,
         and marks the connection status='failed'. Without this the
         connection would stay in 'healthy' across repeated transform/load
-        failures and never surface as broken to gsheet_status.
+        failures and never surface as broken in the gsheet status view.
 
         Caller logs the exception details internally; the message
         returned here is intentionally generic so internal state never

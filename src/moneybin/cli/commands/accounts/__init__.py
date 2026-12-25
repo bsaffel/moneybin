@@ -2,7 +2,7 @@
 
 Owns account entity operations (list, get, set, resolve) and per-account
 workflows (balance, links) per moneybin-cli.md v2 + account-management.md.
-`set` is the single partial-update entry point — display_name,
+`set` is the single partial-update entry point — account_name,
 include_in_net_worth, and is_archived fold in via flags (see
 `accounts set --help`). Investment holdings live under the top-level
 `investments` group (see `cli/commands/investments.py`), not here.
@@ -24,10 +24,12 @@ from moneybin.cli.output import (
     output_option,
     quiet_option,
     render_or_json,
+    wide_option,
 )
 from moneybin.cli.render import (
     build_rows,
     build_summary,
+    column_view,
     compose_human_result,
 )
 from moneybin.cli.render import (
@@ -38,6 +40,7 @@ from moneybin.cli.utils import (
     format_cli_attention,
     get_terminal_policy,
     handle_cli_errors,
+    parse_cli_decimal,
     warn_withheld_accounts,
 )
 from moneybin.cli.utils import (
@@ -48,6 +51,7 @@ from moneybin.orchestration.account_mutations import update_account_settings
 from moneybin.privacy.payloads.accounts import (
     AccountDetail,
     AccountListPayload,
+    AccountResolutionItem,
     AccountResolvePayload,
     AccountSummary,
     AccountSummaryStats,
@@ -81,10 +85,27 @@ app = typer.Typer(
 )
 
 
+_LIST_COLUMNS: list[tuple[str, Callable[[AccountSummary], object]]] = [
+    (
+        "account",
+        lambda a: (
+            a.account_name if is_a_name(a.account_name) else UNNAMED_ACCOUNT_LABEL
+        ),
+    ),
+    ("handle", lambda a: a.handle),
+    ("institution", lambda a: a.institution_name),
+    ("type", lambda a: a.account_type),
+    ("ending", lambda a: a.last_four),
+    ("account_id", lambda a: a.account_id),
+]
+_LIST_DEFAULT = ("account", "handle", "institution", "type", "ending")
+
+
 @app.command("list")
 def accounts_list(
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,  # list has no informational chatter; only data
+    wide: bool = wide_option,
     include_archived: bool = typer.Option(
         False, "--include-archived", help="Include archived accounts in the listing"
     ),
@@ -99,7 +120,11 @@ def accounts_list(
     ),
     no_pager: bool = no_pager_option,
 ) -> None:
-    """List accounts. Hides archived accounts by default."""
+    """List accounts. Hides archived accounts by default.
+
+    Any command that takes an account accepts its name or its handle.
+    ``--wide`` adds the account_id.
+    """
     with handle_cli_errors(cli_actor="accounts_list", payload_type=AccountListPayload):
         with get_database(read_only=True) as db:
             result = AccountService(db).list_accounts(
@@ -108,54 +133,31 @@ def accounts_list(
             held = withheld_accounts_or_none(db)
     # Both formats: a missing account is the question this command answers.
     warn_withheld_accounts(held)
+    # No explicit sensitivity: AccountSummary carries ACCOUNT_IDENTIFIER
+    # (CRITICAL); render_or_json derives the real tier. A literal "medium"
+    # understates it at the call site.
+    render_or_json(
+        build_envelope(data=result),
+        output,
+        cli_actor="accounts_list",
+    )
     if output == OutputFormat.JSON:
-        # No explicit sensitivity: AccountSummary carries ACCOUNT_IDENTIFIER
-        # (CRITICAL); render_or_json derives the real tier. A literal "medium"
-        # understates it at the call site.
-        render_or_json(
-            build_envelope(data=result),
-            output,
-            cli_actor="accounts_list",
-        )
         return
-
-    def _display(acct: AccountSummary) -> str:
-        """The account's name, or the shared label when it has none.
-
-        The id no longer rides this cell. Requirement 26 gives it a column on
-        every row, which serves the same end more evenly: `set` takes an id,
-        and a display name is not unique — two cards at one institution
-        routinely share one, so a named row needs its selector just as much as
-        a nameless one did.
-        """
-        if is_a_name(acct.display_name):
-            return acct.display_name
-        return UNNAMED_ACCOUNT_LABEL
 
     if result.rows:
         policy = get_terminal_policy(no_pager=no_pager)
-        human = build_rows(
-            # `account_id` is named identically in `transactions list` and
-            # holds equal values, so the two outputs join on it (requirement
-            # 28). That shared key is the whole of the fix; the display name
-            # beside it is an ergonomic extra.
-            ["account", "account_id", "institution", "type"],
-            [
-                (
-                    _display(acct),
-                    acct.account_id,
-                    acct.institution_name or "",
-                    acct.account_type or "",
-                )
-                for acct in result.rows
-            ],
-            terminal=policy,
-        )
+        view = column_view(_LIST_COLUMNS, result.rows, default=_LIST_DEFAULT, wide=wide)
         emit_human_result(
-            human,
+            build_rows(
+                view.names,
+                view.rows,
+                total_columns=view.total,
+                terminal=policy,
+            ),
             policy=policy,
             finite_read=True,
             no_pager=no_pager,
+            wide=wide,
         )
 
 
@@ -177,15 +179,15 @@ def accounts_summary(
             compose_human_result([
                 build_summary(
                     [
-                        ("Accounts", str(result.total_accounts)),
-                        ("Archived", str(result.count_archived)),
+                        ("Accounts", result.total_accounts),
+                        ("Archived", result.count_archived),
                         (
                             "Excluded from net worth",
-                            str(result.count_excluded_from_net_worth),
+                            result.count_excluded_from_net_worth,
                         ),
                         (
                             "With recent activity",
-                            str(result.count_with_recent_activity),
+                            result.count_with_recent_activity,
                         ),
                     ],
                     title="Accounts",
@@ -206,7 +208,7 @@ def accounts_summary(
 
 @app.command("get")
 def accounts_get(
-    account_id: str = typer.Argument(..., help="Account ID"),
+    account: str = typer.Argument(..., help="Account name, handle or id"),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
     no_pager: bool = no_pager_option,
@@ -214,26 +216,30 @@ def accounts_get(
     """Show one account's identity and lifecycle summary."""
     with handle_cli_errors(cli_actor="accounts_get", payload_type=AccountDetail):
         with get_database(read_only=True) as db:
-            record = AccountService(db).get_account(account_id)
+            accounts = AccountService(db)
+            record = accounts.get_account(accounts.resolve_account(account))
     if record is None:
         abort_cli_error(
-            LookupError(f"Account not found: {account_id}"),
+            LookupError(
+                "This account has no refreshed data yet. Run 'moneybin refresh'."
+            ),
             output=output,
             exit_code=1,
             cli_actor="accounts_get",
             payload_type=AccountDetail,
         )
+    # AccountDetail carries CRITICAL fields; render_or_json derives the tier.
+    render_or_json(
+        build_envelope(data=record),
+        output,
+        cli_actor="accounts_get",
+    )
     if output == OutputFormat.JSON:
-        # AccountDetail carries CRITICAL fields; render_or_json derives the tier.
-        render_or_json(
-            build_envelope(data=record),
-            output,
-            cli_actor="accounts_get",
-        )
         return
     pairs = [
+        ("Name", record.account_name or UNNAMED_ACCOUNT_LABEL),
+        ("Handle", record.handle or "-"),
         ("Account ID", record.account_id),
-        ("Name", record.display_name or UNNAMED_ACCOUNT_LABEL),
         ("Institution", record.institution_name or "-"),
         ("Type", record.account_type or "-"),
         ("Subtype", record.account_subtype or "-"),
@@ -298,7 +304,7 @@ _SOFT_VALIDATED_FIELDS: dict[
 
 @app.command("set")
 def accounts_set(
-    account_id: str = typer.Argument(..., help="Account ID"),
+    account: str = typer.Argument(..., help="Account name, handle or id"),
     official_name: str | None = typer.Option(
         None, "--official-name", help="Institution's formal account name"
     ),
@@ -324,9 +330,9 @@ def accounts_set(
     credit_limit: str | None = typer.Option(
         None, "--credit-limit", help="Credit limit (for credit cards / lines)"
     ),
-    display_name: str | None = typer.Option(
+    account_name: str | None = typer.Option(
         None,
-        "--display-name",
+        "--account-name",
         help="Rename the account; its old name still finds it",
     ),
     default_cost_basis_method: str | None = typer.Option(
@@ -382,7 +388,7 @@ def accounts_set(
     rejected before any write. --investment-source-type picks which
     investment history feeds the account's ledger when it has both recorded
     and synced trades; the other history is kept, not deleted.
-    Behavioral: --display-name, --include/--exclude, --archive/--unarchive.
+    Behavioral: --account-name, --include/--exclude, --archive/--unarchive.
     --archive/--unarchive and --include/--exclude are independent flags with
     different jobs. --archive today excludes the account from net worth
     entirely, history included — the archive date is recorded so a future
@@ -405,19 +411,26 @@ def accounts_set(
     _add("account_type", account_type, clear_type)
     _add("holder_category", holder_category, clear_holder_category)
     _add("currency_code", currency, clear_currency)
-    _add("display_name", display_name, False)
+    _add("account_name", account_name, False)
     _add(
         "default_cost_basis_method",
         default_cost_basis_method,
         clear_default_cost_basis_method,
     )
     _add("investment_source_type", investment_source_type, clear_investment_source_type)
+    _add(
+        "credit_limit",
+        parse_cli_decimal(credit_limit, "--credit-limit")
+        if credit_limit is not None
+        else None,
+        clear_credit_limit,
+    )
     if include_in_net_worth is not None:
         diff["include_in_net_worth"] = include_in_net_worth
     if is_archived is not None:
         diff["archived"] = is_archived
 
-    if not diff and credit_limit is None and not clear_credit_limit:
+    if not diff:
         typer.echo(
             "error: at least one --field flag is required (or use --clear-FIELD)",
             err=True,
@@ -448,6 +461,8 @@ def accounts_set(
                 raise typer.Exit(2)
 
     with handle_cli_errors():
+        with get_database(read_only=True) as db:
+            account_id = AccountService(db).resolve_account(account)
         source_preview = None
         if "investment_source_type" in diff:
             from moneybin.services.investment_membership_service import (
@@ -474,14 +489,7 @@ def accounts_set(
                         typer.echo("Cancelled — nothing was changed.", err=True)
                         raise typer.Exit(0)
         with get_database(read_only=False) as db:
-            # Decimal conversion inside the handler so InvalidOperation surfaces
-            # via classify_user_error rather than as a raw traceback.
-            _add(
-                "credit_limit",
-                Decimal(credit_limit) if credit_limit is not None else None,
-                clear_credit_limit,
-            )
-            _, warnings = update_account_settings(
+            settings, warnings = update_account_settings(
                 db,
                 account_id,
                 actor="cli",
@@ -494,7 +502,7 @@ def accounts_set(
                 else None
             )
     summary_pairs = [
-        ("Account ID", account_id),
+        ("Account", settings.account_name or UNNAMED_ACCOUNT_LABEL),
         ("Updated fields", ", ".join(sorted(diff))),
     ]
     if "investment_source_type" in diff:
@@ -513,10 +521,22 @@ def accounts_set(
     )
 
 
+_RESOLVE_COLUMNS: list[tuple[str, Callable[[AccountResolutionItem], object]]] = [
+    ("account", lambda m: m.account_name or UNNAMED_ACCOUNT_LABEL),
+    ("handle", lambda m: m.handle),
+    ("subtype", lambda m: m.account_subtype),
+    ("institution", lambda m: m.institution_name),
+    ("matched_on", lambda m: m.matched_on.replace("_", " ")),
+    ("confidence", lambda m: Decimal(str(m.confidence)).quantize(Decimal("0.001"))),
+    ("account_id", lambda m: m.account_id),
+]
+_RESOLVE_DEFAULT = ("account", "handle", "subtype", "institution", "confidence")
+
+
 @app.command("resolve")
 def accounts_resolve(
     query: str = typer.Argument(
-        ..., help="Free-text account reference (e.g., 'my Chase account')"
+        ..., help="Part of an account's name, or its account number"
     ),
     limit: int = typer.Option(
         5,
@@ -527,13 +547,17 @@ def accounts_resolve(
     ),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
+    wide: bool = wide_option,
     no_pager: bool = no_pager_option,
 ) -> None:
-    """Resolve a free-text account reference to ranked account_id candidates.
+    """Search accounts by free text or account number and rank the candidates.
 
-    Fuzzy-matches against display_name, account_subtype, and institution_name.
-    Use this before commands that need an account_id when you only have a
-    natural-language reference.
+    Fuzzy-matches against account_name, account_subtype, and institution_name.
+    An account number matches exactly; when MoneyBin holds only an account's
+    last four digits, it is listed as a possible match on those.
+    Commands that take an account need its exact name, handle or id; use this
+    when you only remember roughly what it is called. ``--wide`` adds the
+    account_id.
     """
     with handle_cli_errors(
         cli_actor="accounts_resolve", payload_type=AccountResolvePayload
@@ -541,16 +565,16 @@ def accounts_resolve(
         with get_database(read_only=True) as db:
             payload = AccountService(db).resolve(query=query, limit=limit)
 
+    # No explicit sensitivity: AccountResolvePayload carries
+    # ACCOUNT_IDENTIFIER (CRITICAL), and render_or_json derives the real
+    # tier via derive_log_sensitivity. A literal "low" here understates it
+    # at the call site even though the emitted value is corrected.
+    render_or_json(
+        build_envelope(data=payload),
+        output,
+        cli_actor="accounts_resolve",
+    )
     if output == OutputFormat.JSON:
-        # No explicit sensitivity: AccountResolvePayload carries
-        # ACCOUNT_IDENTIFIER (CRITICAL), and render_or_json derives the real
-        # tier via derive_log_sensitivity. A literal "low" here understates it
-        # at the call site even though the emitted value is corrected.
-        render_or_json(
-            build_envelope(data=payload),
-            output,
-            cli_actor="accounts_resolve",
-        )
         return
 
     if not payload.matches:
@@ -570,25 +594,27 @@ def accounts_resolve(
         )
         return
     policy = get_terminal_policy(no_pager=no_pager)
+    if not quiet and payload.matches[0].matched_on == "last_four":
+        typer.echo(
+            f"{policy.symbols.action} Matched on the last four digits only, which "
+            "several accounts can share.",
+            err=True,
+        )
+    view = column_view(
+        _RESOLVE_COLUMNS, payload.matches, default=_RESOLVE_DEFAULT, wide=wide
+    )
     emit_human_result(
         build_rows(
-            ["account_id", "account", "subtype", "institution", "confidence"],
-            [
-                (
-                    match.account_id,
-                    match.display_name or UNNAMED_ACCOUNT_LABEL,
-                    match.account_subtype or "-",
-                    match.institution_name or "-",
-                    Decimal(str(match.confidence)).quantize(Decimal("0.001")),
-                )
-                for match in payload.matches
-            ],
+            view.names,
+            view.rows,
             numeric=("confidence",),
+            total_columns=view.total,
             terminal=policy,
         ),
         policy=policy,
         finite_read=True,
         no_pager=no_pager,
+        wide=wide,
     )
 
 

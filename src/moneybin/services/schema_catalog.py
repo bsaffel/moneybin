@@ -343,9 +343,9 @@ EXAMPLES: dict[str, list[Example]] = {
     ],
     "app.account_settings": [
         Example(
-            question="User-customized account settings (display names, subtypes, etc.)",
+            question="User-customized account settings (official names, subtypes, etc.)",
             sql="""
-                SELECT account_id, display_name, account_subtype, holder_category,
+                SELECT account_id, official_name, account_subtype, holder_category,
                        archived, include_in_net_worth
                 FROM app.account_settings
                 ORDER BY account_id
@@ -756,6 +756,19 @@ EXAMPLES: dict[str, list[Example]] = {
             """,
         ),
     ],
+    "core.dim_holdings_broker_positions": [
+        Example(
+            question="Which positions does the broker report with unvested shares, "
+            "and how many are vested?",
+            sql="""
+                SELECT account_id, security_id, provider_reported_quantity,
+                       vested_quantity
+                FROM core.dim_holdings_broker_positions
+                WHERE vested_quantity < provider_reported_quantity
+                ORDER BY account_id, security_id
+            """,
+        ),
+    ],
     "core.fct_security_prices": [
         Example(
             question="Price history for one security, most recent first "
@@ -784,7 +797,7 @@ EXAMPLES: dict[str, list[Example]] = {
 _BEYOND_NOTE = (
     "The tables above are the curated query surface. sql_query also reads raw "
     "ingest (raw) and staging (prep) — use them only when the curated tables "
-    "cannot answer the question, and note they carry 71 column declarations "
+    "cannot answer the question, and note they carry 68 column declarations "
     "with every other value returned as stored, and that raw.pdf_* rows need "
     "the person's remembered PDF consent. Provenance (meta) and seed data "
     "(seeds) are not readable through this surface."

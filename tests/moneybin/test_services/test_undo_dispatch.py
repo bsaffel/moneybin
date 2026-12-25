@@ -7,7 +7,7 @@ resolves to itself, and an unregistered table raises rather than silently
 returning the wrong repo.
 """
 
-# This module verifies the registry's internals (_REGISTRY coverage) directly.
+# This module verifies the registry's internals (_registry coverage) directly.
 # pyright: reportPrivateUsage=false
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import pytest
 
 from moneybin.database import Database
 from moneybin.repositories import concrete_repo_classes
-from moneybin.services.undo_dispatch import _REGISTRY, repo_for
+from moneybin.services.undo_dispatch import _registry, repo_for
 
 
 def test_every_repo_resolves_to_itself(db: Database) -> None:
@@ -41,7 +41,7 @@ def test_repo_for_forwards_audit_service(db: Database) -> None:
 
 
 def test_registry_covers_every_concrete_repo() -> None:
-    registered = set(_REGISTRY.values())
+    registered = set(_registry().values())
     discovered = set(concrete_repo_classes())
     assert discovered, "no repos discovered"
     assert discovered == registered, (

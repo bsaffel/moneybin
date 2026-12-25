@@ -43,7 +43,7 @@ from pydantic import BaseModel
 # private path fails at import, not silently, if typer moves it.
 from typer._click.globals import get_current_context
 
-from moneybin.cli.render import render_human_text, render_note
+from moneybin.cli.render import render_human_text
 from moneybin.errors import UserError
 from moneybin.privacy.classified_envelope import classify
 from moneybin.privacy.log import build_tool_call_event, write_privacy_event
@@ -105,6 +105,9 @@ def emit_human_result(
         if page_text(answer, color=policy.color, wide=wide):
             return
     sys.stdout.write(text)
+    # A redirected stdout is block-buffered, so notes a command writes to stderr
+    # next would otherwise land above the outcome they explain.
+    sys.stdout.flush()
 
 
 # DEPRECATED: direct-human-output — migrate this text path through the shared
@@ -152,33 +155,6 @@ def share_count(value: Decimal | None) -> str | None:
     """
     # `f`, because `normalize()` alone turns `60` into `6E+1`.
     return None if value is None else format(value.normalize(), "f")
-
-
-def echo_applied_rates(
-    applied_rates: Sequence[ResolvedRate], target_currency: str | None
-) -> None:
-    """State the rates behind a converted figure, on stderr.
-
-    Requirement 10 on the surfaces that cannot read `applied_rates` off an
-    envelope. Shared by every terminal path that prints a converted number —
-    the registered reports and the investments portfolio total — because two
-    renderings of one disclosure drift apart, and the one that drifts is the
-    one nobody is looking at.
-
-    Summarized rather than enumerated: a twelve-month rollup in three
-    currencies applies thirty-six rates, and thirty-six lines under a table is
-    a wall nobody reads. The exact rate prints when there is exactly one — the
-    common case, and the only one a single line can state without choosing
-    which rate to favour. The full set rides the JSON envelope.
-
-    stderr per `cli.md` "Exit Codes & stderr": this is a diagnostic about the
-    answer, not the answer, and redirecting to a file or a downstream parser
-    must not append prose to the data stream.
-    """
-    note = applied_rates_note(applied_rates, target_currency)
-    if note is None:
-        return
-    render_note(note)
 
 
 def applied_rates_note(
@@ -419,22 +395,25 @@ def render_or_json(
 ) -> None:
     """Render a response envelope as text or JSON.
 
-    TEXT path: delegates to ``render_fn`` (caller owns text formatting). No
-    privacy.log event.
+    Both formats write a ``privacy.log.jsonl`` event with
+    ``actor="cli.<actor>"`` and ``action="tool_call"``: an AI host reads a
+    command's text as easily as its JSON. A command that renders its own text
+    calls this first, unguarded, then returns when ``output`` is JSON.
+    ``actor`` is ``cli_actor`` when given and the derived command path
+    otherwise, so a command cannot lose its audit row by forgetting a keyword.
+    A call with no click context writes nothing rather than falling back to
+    ``"unknown"`` the way the error path does: that path only ever runs under a
+    CLI invocation, while this one is also called directly by unit tests and
+    library code, where a row would name an invocation that never happened. The
+    context is a ``ContextVar``, so render on the thread handling the command —
+    a render dispatched to a worker thread inherits no context and would audit
+    nothing.
+
+    TEXT path: delegates to ``render_fn`` (caller owns text formatting).
 
     JSON path:
     - Serialises the payload unredacted: local CLI output is the user's own
       data on their own machine. The envelope's sensitivity is still stamped.
-    - Writes a ``privacy.log.jsonl`` event with ``actor="cli.<actor>"`` and
-      ``action="tool_call"``. ``actor`` is ``cli_actor`` when given and the
-      derived command path otherwise, so a command cannot lose its audit row
-      by forgetting a keyword. A call with no click context writes nothing
-      rather than falling back to ``"unknown"`` the way the error path does:
-      that path only ever runs under a CLI invocation, while this one is also
-      called directly by unit tests and library code, where a row would name
-      an invocation that never happened. The context is a ``ContextVar``, so
-      render on the thread handling the command — a render dispatched to a
-      worker thread inherits no context and would audit nothing.
     - ``json_fields`` field-filter (``--json-fields`` flag) runs on a bare
       ``list`` payload or on the single list-valued field of a typed payload.
       See ``_project_fields`` for why exactly one is the condition.
@@ -450,11 +429,6 @@ def render_or_json(
     SQL lineage rather than the payload type; for typed payloads leave it
     ``None`` and the classes are derived from the payload's annotations.
     """
-    if output == OutputFormat.TEXT:
-        if render_fn is not None:
-            render_fn(envelope)
-        return
-
     # Capture the payload's declared classes BEFORE the json_fields filter
     # mutates envelope.data into a bare list[dict] — otherwise the privacy
     # log records classes_returned=[] for filtered responses, losing the
@@ -486,7 +460,7 @@ def render_or_json(
         )
         envelope = dataclasses.replace(envelope, summary=updated_summary)  # pyright: ignore[reportUnknownArgumentType]
 
-    if json_fields:
+    if json_fields and output == OutputFormat.JSON:
         fields = {f.strip() for f in json_fields.split(",") if f.strip()}
         projected = _project_fields(envelope.data, fields)  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
         if projected is not None:
@@ -513,6 +487,11 @@ def render_or_json(
                 row_count=envelope.summary.returned_count,
             )
         )
+
+    if output == OutputFormat.TEXT:
+        if render_fn is not None:
+            render_fn(envelope)
+        return
 
     typer.echo(envelope.to_json())
 

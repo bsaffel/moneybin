@@ -13,12 +13,14 @@ import duckdb
 from sqlglot import exp
 
 from moneybin.database import Database
+from moneybin.repositories.import_log_repo import ImportLogRepo
 from moneybin.tables import (
     ACCOUNT_LINKS,
     ACCOUNT_NAME_REVIEWS,
     ACCOUNT_NAMES,
     AUDIT_LOG,
     GROUND_TRUTH,
+    IMPORT_LOG,
     MATCH_DECISIONS,
     METRICS,
     OFX_ACCOUNTS,
@@ -49,7 +51,8 @@ GENERATOR_WRITTEN_TABLES: tuple[str, ...] = (
     TABULAR_TRANSACTIONS.full_name,
     TABULAR_ACCOUNTS.full_name,
 )
-_SYNTHETIC_ROWS = "source_file LIKE 'synthetic://%'"
+SYNTHETIC_SOURCE_PREFIX = "synthetic://"
+_SYNTHETIC_ROWS = f"source_file LIKE '{SYNTHETIC_SOURCE_PREFIX}%'"
 
 # Relies on `source_file` being NOT NULL in every table above (it is, in all five).
 # If that constraint is ever relaxed, this negation starts evaluating to NULL —
@@ -141,6 +144,8 @@ _OURS_IN_APP: dict[str, str] = {
     USER_MERCHANTS.full_name: "created_by <> 'synthetic'",
     # SyntheticWriter's link_id prefix. A link the user's own import made has none.
     ACCOUNT_LINKS.full_name: "link_id NOT LIKE 'synthetic-%'",
+    # SyntheticWriter logs each generated source like an import.
+    IMPORT_LOG.full_name: _NON_SYNTHETIC_ROWS,
     # A refresh names the generated accounts. A rename, even to another spelling,
     # moves updated_at past created_at, and that one is the user's.
     ACCOUNT_NAMES.full_name: f"updated_at <> created_at OR {_NOT_A_SYNTHETIC_ACCOUNT}",
@@ -326,9 +331,10 @@ def has_non_synthetic_data(db: Database) -> bool:
 
 
 def reset_synthetic_rows(db: Database) -> None:
-    """Delete generator-created rows from raw.* (allowlisted tables only)."""
+    """Delete generator-created rows from raw.* and close their import batches."""
     for table, where in RESET_DELETIONS.items():
         try:
             db.execute(f"DELETE FROM {table} {where}")  # noqa: S608  # allowlisted table names + literal WHERE clauses
         except Exception:  # noqa: S110  # table may not exist in a fresh DB
             pass
+    ImportLogRepo(db).mark_reverted_under(SYNTHETIC_SOURCE_PREFIX)

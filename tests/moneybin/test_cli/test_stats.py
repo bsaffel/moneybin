@@ -517,6 +517,7 @@ def test_populated_stats_header_counts_metrics_across_domains(
     assert result.exit_code == 0, result.output
     assert "All recorded metrics" in result.stdout
     assert "2 across 2 domains" in result.stdout
+    assert result.stdout.count("Metrics") == 1
 
 
 def test_populated_stats_header_uses_the_singular_for_one_domain(

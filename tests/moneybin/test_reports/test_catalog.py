@@ -60,7 +60,7 @@ from moneybin.reports._framework.execute import (
     CatalogReportResult,
     ReportResult,
     build_catalog_execution,
-    build_catalog_result,
+    redact_catalog_execution,
 )
 from moneybin.reports._framework.registry import (
     extension_report_specs,
@@ -538,7 +538,7 @@ def test_mixed_unit_report_states_no_single_display_currency() -> None:
         if report.report_id == "core:realized_fx"
     )
 
-    result = build_catalog_result(
+    execution = build_catalog_execution(
         spec,
         parameters={},
         records=[
@@ -549,8 +549,11 @@ def test_mixed_unit_report_states_no_single_display_currency() -> None:
             }
         ],
         columns=["currency_code", "home_currency", "gain_loss"],
+        sql=None,
+        column_types=[],
         max_rows=100,
     )
+    result = redact_catalog_execution(spec, execution)
 
     assert result.to_envelope().to_dict()["summary"]["display_currency"] is None
 
@@ -686,13 +689,16 @@ def test_low_mapping_parameter_metadata_retains_frozen_json_shape() -> None:
         examples=(),
     )
 
-    result = build_catalog_result(
+    execution = build_catalog_execution(
         spec,
         parameters={"categories": {"food": ["groceries", "dining"]}},
         records=[{"value": 1}],
         columns=["value"],
+        sql=None,
+        column_types=[],
         max_rows=100,
     )
+    result = redact_catalog_execution(spec, execution)
 
     assert result.parameters == {
         "categories": {"food": ("groceries", "dining")},

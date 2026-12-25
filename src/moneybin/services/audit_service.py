@@ -93,30 +93,6 @@ class AuditService:
     def __init__(self, db: Database) -> None:
         """Bind the service to an open Database connection."""
         self._db = db
-        self._has_undo_columns: bool | None = None
-
-    def _undo_columns_sql(self) -> str:
-        """SELECT fragment for the V024 undo columns, degrading on a pre-V024 schema.
-
-        ``get_database(read_only=True)`` skips migrations, so a V023 ``audit_log``
-        (not yet opened in write mode) lacks ``is_undo`` / ``undoes_operation_id``.
-        Substituting literal defaults keeps the existing read tools working —
-        pre-V024 rows have no undo data — instead of failing every audit SELECT
-        with a missing-column error. Column positions are preserved so
-        ``_row_to_event`` (indices 12/13) is unaffected. Probed once and cached.
-        """
-        if self._has_undo_columns is None:
-            row = self._db.conn.execute(
-                "SELECT 1 FROM information_schema.columns "
-                "WHERE table_schema = 'app' AND table_name = 'audit_log' "
-                "AND column_name = 'is_undo'"
-            ).fetchone()
-            self._has_undo_columns = row is not None
-        return (
-            "is_undo, undoes_operation_id"
-            if self._has_undo_columns
-            else "FALSE AS is_undo, NULL AS undoes_operation_id"
-        )
 
     def record_audit_event(
         self,
@@ -323,7 +299,7 @@ class AuditService:
             SELECT audit_id, occurred_at, actor, action,
                    target_schema, target_table, target_id,
                    before_value, after_value, parent_audit_id,
-                   operation_id, context_json, {self._undo_columns_sql()}
+                   operation_id, context_json, is_undo, undoes_operation_id
               FROM {AUDIT_LOG.full_name}
               {where}
               ORDER BY occurred_at DESC, audit_id DESC
@@ -369,7 +345,7 @@ class AuditService:
             SELECT audit_id, occurred_at, actor, action,
                    target_schema, target_table, target_id,
                    before_value, after_value, parent_audit_id,
-                   operation_id, context_json, {self._undo_columns_sql()}
+                   operation_id, context_json, is_undo, undoes_operation_id
               FROM {AUDIT_LOG.full_name}
              WHERE target_id = ?
                 OR json_extract_string(before_value, '$.transaction_id') = ?
@@ -399,7 +375,7 @@ class AuditService:
             SELECT audit_id, occurred_at, actor, action,
                    target_schema, target_table, target_id,
                    before_value, after_value, parent_audit_id,
-                   operation_id, context_json, {self._undo_columns_sql()}
+                   operation_id, context_json, is_undo, undoes_operation_id
               FROM {AUDIT_LOG.full_name}
              WHERE operation_id = ?
              ORDER BY occurred_at ASC, rowid ASC
@@ -415,7 +391,7 @@ class AuditService:
             SELECT audit_id, occurred_at, actor, action,
                    target_schema, target_table, target_id,
                    before_value, after_value, parent_audit_id,
-                   operation_id, context_json, {self._undo_columns_sql()}
+                   operation_id, context_json, is_undo, undoes_operation_id
               FROM {AUDIT_LOG.full_name}
              WHERE audit_id = ? OR parent_audit_id = ?
              ORDER BY occurred_at ASC, audit_id ASC

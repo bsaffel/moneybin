@@ -21,13 +21,8 @@ from moneybin.repositories.categorization_decisions_repo import (
     CategorizationDecisionsRepo,
 )
 from moneybin.repositories.transaction_categories_repo import TransactionCategoriesRepo
-from moneybin.services.account_links_service import AccountLinksService
 from moneybin.services.categorization import CategorizationService
-from moneybin.services.investment_matching_service import InvestmentMatchingService
-from moneybin.services.matching_service import MatchingService
-from moneybin.services.merchant_links_service import MerchantLinksService
 from moneybin.services.review_service import ReviewService
-from moneybin.services.security_links_service import SecurityLinksService
 from tests.moneybin.db_helpers import (
     create_core_tables,
     derive_is_categorizable,
@@ -37,7 +32,7 @@ from tests.moneybin.db_helpers import (
 
 def _queue(db: Database) -> None:
     create_core_tables(db)
-    db.execute("""INSERT INTO core.dim_accounts (account_id, display_name, archived)
+    db.execute("""INSERT INTO core.dim_accounts (account_id, account_name, archived)
                   VALUES ('synthetic', 'Synthetic account', FALSE)""")
 
 
@@ -83,16 +78,9 @@ def test_status_counts_pending_attempts_instead_of_rejected_inventory(
     _transaction(db, "pending")
     _reject(db, "rejected")
     service = CategorizationService(db)
-    status = ReviewService(
-        MatchingService(db),
-        service,
-        AccountLinksService(db),
-        MerchantLinksService(db),
-        SecurityLinksService(db),
-        InvestmentMatchingService(db),
-    ).status()
+    status = ReviewService(db).status()
     assert service.count_uncategorized() == 2
-    assert status.categorize_pending == 1
+    assert status.counts["categorization"] == 1
     assert status.total == 1
 
 
@@ -221,7 +209,7 @@ def test_limit_one_fetches_bounded_rows_and_revalidates_exact_target(
         selected = load_items("categorize", 1)
     assert len(selected) == 1
     assert sizes and max(sizes) <= 1, sizes
-    target = dict(selected[0].evidence)["transaction id"]
+    target = str(dict(selected[0].evidence)["transaction id"])
     sizes.clear()
 
     def new_import_then_reject(*_args: object, **_kwargs: object) -> str:
@@ -465,15 +453,15 @@ def test_interactive_category_selection_preserves_exact_taxonomy_target(
     ):
         item = load_items("categorize", 1)[0]
         result = apply_decision(item, "accept", get_terminal_policy())
-    history = service.list_categorization_history()
+    stored = db.execute("SELECT category_id FROM app.transaction_categories").fetchall()
     if change == "unchanged":
         assert result is True
         apply.assert_called_once()
-        assert len(history) == 1 and history[0]["category_id"] == selected_id
+        assert stored == [(selected_id,)]
         attempt = CategorizationDecisionsRepo(db).fetch_by_id(item.item_id)
         assert attempt is not None and attempt["status"] == "accepted"
     else:
         assert result is False
         apply.assert_not_called()
-        assert history == []
+        assert stored == []
         assert CategorizationDecisionsRepo(db).fetch_by_id(item.item_id) is None

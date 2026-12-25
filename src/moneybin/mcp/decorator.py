@@ -463,10 +463,11 @@ def mcp_tool(
             in as a floor: it can raise the tool's sensitivity, never lower it,
             so it cannot be used to talk a CRITICAL payload out of being masked.
             Omit it unless the tool renders classified content in a prompt.
-        timeout_seconds: Per-tool override for ``MCPConfig.tool_timeout_seconds``.
-            Sentinel ``_UNSET`` inherits from settings. Use this for tools whose
-            natural runtime exceeds the default cap (e.g. interactive OAuth
-            flows that wait for a user browser click).
+        timeout_seconds: Per-tool floor over ``MCPConfig.tool_timeout_seconds``;
+            a higher configured limit still wins. Sentinel ``_UNSET`` inherits
+            from settings. Use this for tools whose natural runtime exceeds the
+            default cap: any that can rebuild tables, or an interactive OAuth
+            flow that waits for a user browser click.
 
     Every tool is wrapped with:
     1. Wall-clock timeout guard (unchanged from prior behavior)
@@ -675,10 +676,9 @@ def mcp_tool(
                 "float | _UnsetType",
                 wrapper._mcp_timeout_seconds,  # type: ignore[attr-defined]
             )
-            if isinstance(timeout_attr, _UnsetType):
-                timeout_s = _get_timeout_seconds()
-            else:
-                timeout_s = timeout_attr
+            timeout_s = _get_timeout_seconds()
+            if not isinstance(timeout_attr, _UnsetType):
+                timeout_s = max(timeout_s, timeout_attr)
             started = time.monotonic()
             request_lifetime = RequestLifetime()
             # Per-call holder: get_database stores this call's connection
@@ -712,7 +712,7 @@ def mcp_tool(
                 holder_token = _call_conn_holder.set(_conn_for_this_call)
                 try:
                     with (
-                        operation() as operation_id,
+                        operation(surface="mcp") as operation_id,
                         request_lifetime_scope(request_lifetime),
                         sharing_gate_scope(gate),
                     ):

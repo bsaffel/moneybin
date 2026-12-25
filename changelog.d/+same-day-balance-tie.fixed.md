@@ -1,1 +1,1 @@
-When a file lists several running balances for one account and day, the daily balance now always uses the first of them in file order. Before, the choice could change between refreshes.
+When a file lists several running balances for one account and day, the daily balance is now the day's closing one, whether the file runs newest first or oldest first. Before, an oldest-first file could give the balance after the day's first transaction, and the choice could change between refreshes. Files already imported are corrected by the next `moneybin refresh`.

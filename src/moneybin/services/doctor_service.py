@@ -72,6 +72,7 @@ from moneybin.tables import (
     GSHEET_CONNECTIONS,
     IMPORT_PREVIEWS,
     IMPORTS,
+    INT_BALANCE_ASSERTIONS_MERGED,
     INT_TRANSACTIONS_MATCHED,
     INT_TRANSACTIONS_UNIONED,
     INVESTMENT_EVENT_LEGS,
@@ -267,7 +268,7 @@ def _altered_id_note(
         " An id shown here can differ from the one in your database: a "
         "character that would break a command is replaced with "
         f"`_`.{placeholder_clause} Run `moneybin "
-        "accounts list` to read the real id from your own database."
+        "accounts list --wide` to read the real id from your own database."
     )
 
 
@@ -365,7 +366,7 @@ _ASSIGN_ONCE_CLEAR = (
 _PENDING_DECISION_ROUTING = (
     " — `accounts links run` would refuse to re-propose it. Decide it "
     "first: `moneybin accounts links pending` to see the decision, then "
-    "`moneybin accounts links set <decision_id> --into <account_id>` (or "
+    "`moneybin accounts links set <decision_id> --into <account>` (or "
     "`--standalone`) to resolve it."
 )
 
@@ -608,6 +609,7 @@ class DoctorService:
             orphan_app_state,
             archive_intent,
             self._run_withheld_accounts(),
+            self._run_account_ids_issued(),
             self._run_sync_completeness(),
             self._run_sync_health(),
             self._run_net_worth_unanchored_accounts(),
@@ -632,6 +634,38 @@ class DoctorService:
             detail=held.summary,
             affected_ids=[],
             recovery_actions=withheld_recovery_actions(held),
+        )
+
+    def _run_account_ids_issued(self) -> InvariantResult:
+        """Warn when a stored account id could be a source's account number.
+
+        The detail holds counts only: an id here is what the check is about.
+        """
+        from moneybin.services.account_id_reissue import AccountIdReissueService
+
+        name = "account_ids_issued"
+        try:
+            plan = AccountIdReissueService(self._db).plan()
+        except duckdb.Error as exc:
+            return _query_failed(name, "stored account ids", exc)
+        details: list[str] = []
+        if plan.replaceable:
+            details.append(
+                f"{plan.replaceable} account id(s) were not issued by MoneyBin and "
+                "may be account numbers; run 'moneybin db reissue-account-ids' to "
+                "replace them"
+            )
+        if plan.held:
+            details.append(
+                f"{len(plan.held)} account id(s) may be account numbers, and "
+                "MoneyBin cannot tell which account they belong to; import those "
+                "accounts again to link them, then run "
+                "'moneybin db reissue-account-ids'"
+            )
+        if not details:
+            return _passed(name)
+        return InvariantResult(
+            name=name, status="warn", detail="; ".join(details), affected_ids=[]
         )
 
     def _run_sync_completeness(self) -> InvariantResult:
@@ -2367,7 +2401,7 @@ class DoctorService:
                     "(holdings or transactions) but have no balance observation, "
                     "so the net-worth total is withheld — record a balance with "
                     "`moneybin accounts balance assert`, or leave the account out "
-                    "with `moneybin accounts set <account_id> --exclude`, then run "
+                    "with `moneybin accounts set <account> --exclude`, then run "
                     "`moneybin refresh --step transform` — the rebuild the assert "
                     "receipt names — so the total and this check pick it up"
                 ),
@@ -2608,7 +2642,7 @@ class DoctorService:
                 detail=(
                     f"{len(affected)} account(s) do not have exactly one current "
                     "name. Run `moneybin refresh` to name them, or `moneybin "
-                    "accounts set <account> --display-name <name>`."
+                    "accounts set <account> --account-name <name>`."
                 ),
                 affected_ids=[],
                 account_ids=_publishable_account_ids(affected),
@@ -2619,14 +2653,15 @@ class DoctorService:
         """Flag ``balance_assertions.account_id`` with no ``core.dim_accounts`` row.
 
         Reports distinct violating ``account_id`` values (one account may have
-        assertions across many dates). Skipped before ``core.dim_accounts`` exists.
+        assertions across many dates). An assertion on a merged account counts
+        under the survivor. Skipped before the first transform.
         """
         name = "app_balance_assertions_account_fk"
         try:
             rows = self._db.execute(
                 f"""
                 SELECT DISTINCT b.account_id
-                FROM {BALANCE_ASSERTIONS.full_name} b
+                FROM {INT_BALANCE_ASSERTIONS_MERGED.full_name} b
                 WHERE NOT EXISTS (
                     SELECT 1 FROM {DIM_ACCOUNTS.full_name} a
                     WHERE a.account_id = b.account_id
@@ -2634,7 +2669,7 @@ class DoctorService:
                 ORDER BY b.account_id
                 """  # TableRef constants, no user input
             ).fetchall()
-        except Exception as e:  # core.dim_accounts may not exist yet
+        except Exception as e:  # the views may not exist yet
             return _query_failed(name, "FK check", e)
         if rows:
             affected = [str(r[0]) for r in rows]
@@ -2840,23 +2875,11 @@ class DoctorService:
         definition of each check; doctor renders none of it itself, so a
         scenario run and a ``moneybin system doctor`` cannot disagree about
         what an audit means.
+
+        A malformed audit file raises instead of reporting ``skipped``: the
+        files ship with MoneyBin, so one is a broken build.
         """
-        try:
-            outcomes = run_standalone_audits(self._db)
-        except Exception as e:  # SQLMesh raises broad exceptions
-            # DEPRECATED: doctor-skip-on-any-exception
-            logger.warning(
-                f"Transform audit discovery failed: {type(e).__name__} "
-                f"at {exception_origin(e.__cause__ or e)}"
-            )
-            return [
-                InvariantResult(
-                    name="transform_audits_unavailable",
-                    status="skipped",
-                    detail=f"Transform audit discovery failed: {e}",
-                    affected_ids=[],
-                )
-            ]
+        outcomes = run_standalone_audits(self._db)
         results: list[InvariantResult] = []
         for outcome in outcomes:
             if outcome.error is not None:
@@ -3365,7 +3388,7 @@ class DoctorService:
                     "matcher blocks on account_id and cannot see across the "
                     "split. Try `moneybin accounts links run`, then "
                     "`accounts links pending`; decide a proposal with "
-                    "`accounts links set <decision_id> --into <account_id>`, or "
+                    "`accounts links set <decision_id> --into <account>`, or "
                     "`--standalone` if the accounts are genuinely distinct and "
                     "this should stay a warning. Note that identity resolution "
                     "matches on institution+last-four and name similarity, not "
@@ -3373,7 +3396,7 @@ class DoctorService:
                     "flagged here may raise no proposal at all — that is the "
                     "same binding failure that produced the split. For that "
                     "residue, name the pair yourself with `moneybin accounts "
-                    "links run <account_id> <candidate_account_id>`, which "
+                    "links run <account> <candidate_account>`, which "
                     "queues the same reviewable proposal from the ids above"
                 ),
                 affected_ids=[
@@ -4162,8 +4185,8 @@ class DoctorService:
                 # at all).
                 fallback_commands = "; ".join(
                     "`moneybin accounts links run "
-                    f"{_command_account_id(absorbed, '<unknown-currency-account-id>')} "
-                    f"{_command_account_id(survivor, '<other-account-id>')}`"
+                    f"{_command_account_id(absorbed, '<unknown-currency-account>')} "
+                    f"{_command_account_id(survivor, '<other-account>')}`"
                     for absorbed, survivor, _ in shown_pairs
                 )
                 masked_note = _altered_id_note(
@@ -4214,7 +4237,7 @@ class DoctorService:
                         "every total, so resolve account identity FIRST: run "
                         "`moneybin accounts links run`, then decide with "
                         "`moneybin accounts links set <decision_id> --into "
-                        "<account_id>` (or `--standalone` if they are "
+                        "<account>` (or `--standalone` if they are "
                         "genuinely distinct). Identity resolution matches on "
                         "institution+last-four and name similarity, not the "
                         "transaction overlap this check measures, so any "

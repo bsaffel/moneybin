@@ -15,7 +15,12 @@ from typing import Any, Literal, get_args
 import duckdb
 
 from moneybin.database import Database
-from moneybin.tables import INT_TRANSACTIONS_UNIONED, MATCH_DECISIONS, TableRef
+from moneybin.tables import (
+    DIM_ACCOUNTS,
+    INT_TRANSACTIONS_UNIONED,
+    MATCH_DECISIONS,
+    TableRef,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +57,8 @@ _MATCH_DECISION_SELECT = ", ".join(_MATCH_DECISION_COLUMNS)
 
 
 # Both sides still exist in the matcher's own input. Keyed as
-# `MatchingService.get_source_observation` keys its lookup, so a row this admits
-# always has evidence to show.
+# `get_match_sides` keys its lookup, so a row this admits always has evidence
+# to show.
 _SOURCES_PRESENT = " AND ".join(
     f"""EXISTS (
         SELECT 1 FROM {INT_TRANSACTIONS_UNIONED.full_name} AS tx
@@ -98,28 +103,6 @@ def _pending_where(db: Database) -> str:
     return where
 
 
-def get_active_matches(
-    db: Database, match_type: str | None = None
-) -> list[dict[str, Any]]:
-    """Return accepted, non-reversed match decisions."""
-    where = "WHERE match_status = 'accepted' AND reversed_at IS NULL"
-    params: list[Any] = []
-    if match_type is not None:
-        if match_type not in VALID_MATCH_TYPES:
-            raise ValueError(f"Invalid match_type: {match_type!r}")
-        where += " AND match_type = ?"
-        params.append(match_type)
-    rows = db.execute(
-        f"""
-        SELECT {_MATCH_DECISION_SELECT} FROM {MATCH_DECISIONS.full_name}
-        {where}
-        ORDER BY decided_at DESC
-        """,  # noqa: S608  # match_type validated above
-        params,
-    ).fetchall()
-    return [dict(zip(_MATCH_DECISION_COLUMNS, row, strict=True)) for row in rows]
-
-
 def get_pending_matches(
     db: Database,
     match_type: str | None = None,
@@ -162,6 +145,51 @@ def get_pending_matches(
         params,
     ).fetchall()
     return [dict(zip(_MATCH_DECISION_COLUMNS, row, strict=True)) for row in rows]
+
+
+def get_match_sides(
+    db: Database, match_ids: Sequence[str]
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Both transactions of each match, as the matcher saw them, in one query.
+
+    Keyed by ``(match_id, "a" | "b")``. Reads the matcher's own input, so a
+    duplicate that dedup later folds away still has a row here. A side whose
+    source row is gone has no entry, and neither does any side before the first
+    transform builds the source view.
+    """
+    if not match_ids or not relations_exist(db, INT_TRANSACTIONS_UNIONED):
+        return {}
+    result = db.execute(
+        f"""
+        WITH sides AS (
+            SELECT match_id, 'a' AS side, source_type_a AS source_type,
+                   source_transaction_id_a AS source_transaction_id, account_id
+            FROM {MATCH_DECISIONS.full_name}
+            UNION ALL
+            SELECT match_id, 'b', source_type_b, source_transaction_id_b,
+                   COALESCE(account_id_b, account_id)
+            FROM {MATCH_DECISIONS.full_name}
+        )
+        SELECT sides.match_id, sides.side, tx.account_id, accounts.account_name,
+               tx.transaction_date, tx.amount,
+               COALESCE(tx.currency_code, accounts.currency_code) AS currency_code,
+               tx.description
+        FROM sides
+        JOIN {INT_TRANSACTIONS_UNIONED.full_name} AS tx
+          ON tx.source_type = sides.source_type
+         AND tx.source_transaction_id = sides.source_transaction_id
+         AND tx.account_id = sides.account_id
+        LEFT JOIN {DIM_ACCOUNTS.full_name} AS accounts
+          ON accounts.account_id = tx.account_id
+        WHERE sides.match_id IN (SELECT UNNEST(?::VARCHAR[]))
+        """,  # noqa: S608  # TableRef constants; match ids are parameterized
+        [list(match_ids)],
+    )
+    columns = [column[0] for column in result.description][2:]
+    return {
+        (row[0], row[1]): dict(zip(columns, row[2:], strict=True))
+        for row in result.fetchall()
+    }
 
 
 def count_pending_matches(db: Database, *, match_type: str | None = None) -> int:
@@ -274,9 +302,9 @@ def get_active_dedup_edges(
 ) -> list[dict[str, str]]:
     """Return non-reversed dedup edges in the requested statuses.
 
-    Each row carries the four fields needed to build UnionFind components:
-    ``source_type_a``, ``source_transaction_id_a``, ``source_type_b``,
-    ``source_transaction_id_b``, and ``account_id``.
+    Each row carries its ``match_id`` and the fields needed to build UnionFind
+    components: ``source_type_a``, ``source_transaction_id_a``,
+    ``source_type_b``, ``source_transaction_id_b``, and ``account_id``.
 
     ``statuses`` is required and has no default because the two answers mean
     different things and picking the wrong one is not visible at the call site.
@@ -294,13 +322,13 @@ def get_active_dedup_edges(
         f"""
         SELECT source_type_a, source_transaction_id_a,
                source_type_b, source_transaction_id_b,
-               account_id
+               account_id, match_id
         FROM {MATCH_DECISIONS.full_name}
         WHERE match_type = 'dedup'
           AND match_status IN ({placeholders})
           AND reversed_at IS NULL
         ORDER BY account_id, source_type_a, source_transaction_id_a,
-                 source_type_b, source_transaction_id_b
+                 source_type_b, source_transaction_id_b, match_id
         """,  # noqa: S608  # placeholders only; every status is bound
         list(statuses),
     ).fetchall()
@@ -310,6 +338,7 @@ def get_active_dedup_edges(
         "source_type_b",
         "source_transaction_id_b",
         "account_id",
+        "match_id",
     )
     return [dict(zip(cols, row, strict=True)) for row in rows]
 

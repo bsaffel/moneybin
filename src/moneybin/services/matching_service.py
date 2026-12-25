@@ -36,11 +36,11 @@ from moneybin.matching.application import (
 from moneybin.matching.assignment import NodeKey, connected_components
 from moneybin.matching.engine import MatchRunError, TransactionMatcher
 from moneybin.matching.persistence import (
-    VALID_MATCH_TYPES,
     count_pending_matches,
     count_unavailable_pending_matches,
     get_active_dedup_edges,
     get_match_log,
+    get_match_sides,
     get_pending_matches,
 )
 from moneybin.matching.priority import seed_source_priority
@@ -48,7 +48,7 @@ from moneybin.matching.reconciliation import (
     record_pending_retirements,
     retire_pending_matches_removed_by_plaid,
 )
-from moneybin.tables import DIM_ACCOUNTS, INT_TRANSACTIONS_UNIONED, MATCH_DECISIONS
+from moneybin.tables import MATCH_DECISIONS
 
 if TYPE_CHECKING:
     from moneybin.matching.engine import MatchResult
@@ -110,7 +110,7 @@ class MatchDecisionOutcome:
 
 @dataclass(frozen=True)
 class BulkAcceptOutcome:
-    """What :meth:`MatchingService.accept_all_pending` actually committed.
+    """What :meth:`MatchingService.accept_previewed` actually committed.
 
     The bulk twin of :class:`MatchDecisionOutcome`, and it needs both counts for
     the same reason. A batch can hold a dedup edge and a transfer that edge
@@ -506,9 +506,9 @@ class MatchingService:
         """Build a map from (account_id, source_type, stid) to component_key.
 
         Fetches all active (accepted + pending) non-reversed dedup edges, builds
-        connected components via UnionFind, and keys each by
-        MIN(f"{source_type}|{source_transaction_id}") over its members within the
-        same account_id.
+        connected components via UnionFind, and keys each by the MIN ``match_id``
+        among its edges. A key built from member ids would carry the account
+        number a tabular ``source_transaction_id`` can hold.
 
         This is a *prospective* grouping identifier, NOT the prep fold's
         ``match_group_id``: the fold groups accepted edges only, so a cluster
@@ -518,23 +518,23 @@ class MatchingService:
 
         Returns a dict keyed on (account_id, source_type, stid).
         """
+        rows = get_active_dedup_edges(self._db, statuses=("accepted", "pending"))
         edges: list[tuple[NodeKey, NodeKey]] = [
             (
                 (e["source_type_a"], e["source_transaction_id_a"], e["account_id"]),
                 (e["source_type_b"], e["source_transaction_id_b"], e["account_id"]),
             )
-            for e in get_active_dedup_edges(self._db, statuses=("accepted", "pending"))
+            for e in rows
         ]
-        # Dedup edges only ever connect same-account nodes, so each component is
-        # account-scoped. component_key = account_id prefixed onto the MIN packed
-        # "stype|stid" over members — the account prefix makes it globally unique
-        # (source_transaction_id only repeats within an account), matching the
-        # prep fold's account-prefixed group_id and preventing two accounts'
-        # clusters from colliding in the review queue.
+        match_ids: dict[NodeKey, str] = {}
+        for edge, row in zip(edges, rows, strict=True):
+            for node in edge:
+                match_ids[node] = min(
+                    match_ids.get(node, row["match_id"]), row["match_id"]
+                )
         result: dict[tuple[str, str, str], str] = {}
         for members in connected_components(edges):
-            acct = members[0][2]  # all members of a component share one account
-            component_key = f"{acct}|" + min(f"{st}|{stid}" for st, stid, _ in members)
+            component_key = min(match_ids[node] for node in members)
             for st, stid, member_acct in members:
                 result[(member_acct, st, stid)] = component_key
         return result
@@ -571,7 +571,11 @@ class MatchingService:
         limit: int | None = None,
         match_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Return pending match decisions awaiting review, enriched with component_key.
+        """Return pending match decisions with both transactions and a component_key.
+
+        ``transaction_a`` and ``transaction_b`` hold each side's account, date,
+        amount, currency and description, or None when that source row is not
+        loaded. They are read for the whole page at once.
 
         Dedup rows share a ``component_key`` when they belong to the same
         connected component of active+pending dedup edges, so the reviewer can
@@ -591,6 +595,7 @@ class MatchingService:
 
         # Build component keys once for all pending dedup rows in this call
         comp_keys = self._compute_component_keys()
+        sides = get_match_sides(self._db, [str(row["match_id"]) for row in rows])
 
         enriched: list[dict[str, Any]] = []
         for row in rows:
@@ -599,31 +604,14 @@ class MatchingService:
             else:
                 # Transfers are ungrouped; each edge is its own cluster
                 component_key = row["match_id"]
-            enriched.append({**row, "component_key": component_key})
+            enriched.append({
+                **row,
+                "component_key": component_key,
+                "transaction_a": sides.get((row["match_id"], "a")),
+                "transaction_b": sides.get((row["match_id"], "b")),
+            })
 
         return enriched
-
-    def get_source_observation(
-        self, *, source_type: str, source_transaction_id: str, account_id: str
-    ) -> dict[str, Any] | None:
-        """Read one exact matcher observation, before dedup loses either side."""
-        result = self._db.execute(
-            f"""
-            SELECT tx.source_type, tx.source_transaction_id, tx.account_id,
-                   accounts.display_name AS account_name, tx.transaction_date,
-                   tx.amount, tx.currency_code, tx.description
-            FROM {INT_TRANSACTIONS_UNIONED.full_name} AS tx
-            LEFT JOIN {DIM_ACCOUNTS.full_name} AS accounts
-              ON accounts.account_id = tx.account_id
-            WHERE tx.source_type = ? AND tx.source_transaction_id = ?
-              AND tx.account_id = ?
-            """,  # TableRef constants and parameterized source/account keys
-            [source_type, source_transaction_id, account_id],
-        )
-        row = result.fetchone()
-        if row is None:
-            return None
-        return dict(zip([column[0] for column in result.description], row, strict=True))
 
     def count_pending_dedup_groups(self, *, match_type: str | None = None) -> int:
         """Distinct dedup components across the FULL pending queue (not one page).
@@ -692,7 +680,7 @@ class MatchingService:
         except BaseException:
             self._db.rollback()
             raise
-        return self._record_and_restate(effects, preserve_fx_error=False)
+        return self._record_and_restate(effects)
 
     def _pending_selection(self, *, limit: int) -> PendingMatchSelection:
         rows = get_pending_matches(self._db, limit=limit)
@@ -743,9 +731,7 @@ class MatchingService:
             items=items,
         )
 
-    def _record_and_restate(
-        self, effects: Any, *, preserve_fx_error: bool
-    ) -> BulkAcceptOutcome:
+    def _record_and_restate(self, effects: Any) -> BulkAcceptOutcome:
         """Report committed effects even when the post-commit FX refresh is stale."""
         outcome = BulkAcceptOutcome(
             accepted=effects.accepted_count,
@@ -758,8 +744,6 @@ class MatchingService:
         try:
             restate_after_match_effects(self._db, effects)
         except UserError as exc:
-            if preserve_fx_error:
-                raise
             return BulkAcceptOutcome(
                 accepted=outcome.accepted,
                 reversed_by_reconciliation=outcome.reversed_by_reconciliation,
@@ -770,45 +754,3 @@ class MatchingService:
                 accounting_recovery_actions=tuple(exc.recovery_actions or ()),
             )
         return outcome
-
-    def accept_all_pending(
-        self, *, match_type: str | None = None, actor: str = "system"
-    ) -> BulkAcceptOutcome:
-        """Accept every pending match decision in scope.
-
-        Routes through ``MatchDecisionsRepo.accept_pending`` so each acceptance
-        emits a paired ``app.audit_log`` row (Invariant 10), all inside one
-        transaction (all-or-nothing) that the reconciliation joins — a bulk
-        accept is the sharpest way to collide two transfers' legs, since it
-        folds every queued edge at once. ``actor`` is the audit surface
-        (``cli``/``mcp``, default ``"system"``). ``match_type``, when given, is
-        validated here (the repo's filter is parameterized but unguarded) so a
-        bad value raises instead of silently accepting nothing.
-
-        The accepted count is re-read after the reconciliation for the same
-        reason ``set_status`` re-reads one row: the batch can contain both a
-        dedup edge and a transfer the edge invalidates, and the reconciliation
-        reverses the loser inside this transaction. Those self-reversals are
-        reported as ``reversed_by_reconciliation`` and excluded from
-        ``transfers_retired``, which counts only *standing* transfers this batch
-        undid.
-        """
-        if match_type is not None and match_type not in VALID_MATCH_TYPES:
-            raise ValueError(f"Invalid match_type: {match_type!r}")
-        self._db.begin()
-        try:
-            application = MatchDecisionApplication(
-                self._db,
-                decisions=self._match_repo(),
-                actor=actor,
-                decided_by="user",
-            )
-            application.accept_pending(
-                match_type=match_type,
-            )
-            effects = application.finalize()
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
-        return self._record_and_restate(effects, preserve_fx_error=True)

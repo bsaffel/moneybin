@@ -1,9 +1,9 @@
 """The mint report names an account the way every other surface names it.
 
-Guards issue #446: ``accounts_created[].display_name`` was a second, weaker
+Guards issue #446: ``accounts_created[].account_name`` was a second, weaker
 label built from the OFX ``<ORG>`` routing code plus the file's raw account-type
 spelling, never written anywhere. It disagreed with
-``core.dim_accounts.display_name`` — the name ``accounts`` returns — and, having
+``core.dim_accounts.account_name`` — the name ``accounts`` returns — and, having
 no per-account discriminator, two distinct accounts collided on one string.
 
 Real refresh, real ``core.dim_accounts``, so the stored name is read the way a
@@ -52,7 +52,7 @@ def _card_statement_pdf(tmp_path: Path) -> Path:
 
 
 _CHANNELS: list[tuple[str, Callable[[Path], Path], dict[str, Any]]] = [
-    ("tabular", _standard_csv, {"account_name": "WF Checking"}),
+    ("tabular", _standard_csv, {"new_account": "WF Checking"}),
     ("ofx", _minimal_ofx, {}),
     ("pdf", _card_statement_pdf, {}),
 ]
@@ -87,10 +87,10 @@ def test_the_mint_report_names_the_account_the_way_dim_accounts_does(
     stored = {
         str(row[0]): str(row[1])
         for row in db.execute(
-            "SELECT account_id, display_name FROM core.dim_accounts"
+            "SELECT account_id, account_name FROM core.dim_accounts"
         ).fetchall()
     }
-    reported = {a.account_id: a.display_name for a in result.accounts_created}
+    reported = {a.account_id: a.account_name for a in result.accounts_created}
     assert reported == {account_id: stored[account_id] for account_id in reported}, (
         f"{channel}: the mint report disagrees with core.dim_accounts"
     )
@@ -119,7 +119,7 @@ def test_two_accounts_of_one_type_at_one_institution_get_distinct_labels(
     batch = ImportService(db).import_files(paths, refresh=True)
     assert batch.failed_count == 0
     labels = [
-        account.display_name
+        account.account_name
         for entry in batch.per_file
         for account in entry.accounts_created
     ]
@@ -145,7 +145,7 @@ def _stored(db: Database) -> dict[str, str]:
     return {
         str(row[0]): str(row[1])
         for row in db.execute(
-            "SELECT account_id, display_name FROM core.dim_accounts"
+            "SELECT account_id, account_name FROM core.dim_accounts"
         ).fetchall()
     }
 
@@ -170,7 +170,7 @@ def test_the_files_own_account_label_becomes_the_stored_name(
     result = _import(db, _FIXTURES / "tabular" / "tiller.csv")
 
     [created] = result.accounts_created
-    assert created.display_name == "Personal Checking"
+    assert created.account_name == "Personal Checking"
     assert _stored(db)[created.account_id] == "Personal Checking"
 
 
@@ -194,9 +194,9 @@ def test_a_label_holding_only_an_account_number_is_not_used_as_the_name(
     result = _import(db, csv)
 
     [created] = result.accounts_created
-    assert created.display_name.startswith("Test Bank"), created.display_name
-    assert not any(c.isdigit() for c in created.display_name)
-    assert _stored(db)[created.account_id] == created.display_name
+    assert created.account_name.startswith("Test Bank"), created.account_name
+    assert not any(c.isdigit() for c in created.account_name)
+    assert _stored(db)[created.account_id] == created.account_name
 
 
 @pytest.mark.integration
@@ -221,11 +221,11 @@ def test_a_blank_account_cell_is_not_named_by_the_placeholder_that_replaces_it(
     db = _build_db(tmp_path, monkeypatch)
     result = _import(db, csv)
 
-    labels = {a.display_name for a in result.accounts_created}
+    labels = {a.account_name for a in result.accounts_created}
     assert "unknown" not in labels, labels
     assert "Personal Checking" in labels, labels
     stored = _stored(db)
-    assert {a.display_name for a in result.accounts_created} == {
+    assert {a.account_name for a in result.accounts_created} == {
         stored[a.account_id] for a in result.accounts_created
     }
 
@@ -237,10 +237,10 @@ def test_a_file_with_no_account_label_is_not_named_after_the_file(
 ) -> None:
     """Only an authored label earns the top rung; a synthesized one does not.
 
-    With no ``--account-name`` and no account column the importer still needs a
+    With no ``--new-account`` and no account column the importer still needs a
     key, and it builds a placeholder from the file stem. That string names the
     upload, not the account, and promoting it would let a rename of the file
-    rename the account — so it must never reach ``display_name``.
+    rename the account — so it must never reach ``account_name``.
     """
     csv = tmp_path / "january_download.csv"
     csv.write_text("Date,Description,Amount\n2026-01-05,GROCERY STORE,-52.30\n")
@@ -248,5 +248,5 @@ def test_a_file_with_no_account_label_is_not_named_after_the_file(
     result = _import(db, csv)
 
     [created] = result.accounts_created
-    assert "january_download" not in created.display_name, created.display_name
-    assert _stored(db)[created.account_id] == created.display_name
+    assert "january_download" not in created.account_name, created.account_name
+    assert _stored(db)[created.account_id] == created.account_name

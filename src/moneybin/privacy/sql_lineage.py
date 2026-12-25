@@ -553,7 +553,8 @@ def collect_input_columns(
 _INTERNAL_SCHEMAS = frozenset({"raw", "prep"})
 
 
-def _class_of_key(key: tuple[str, str, str]) -> DataClass | None:
+def column_class(key: tuple[str, str, str]) -> DataClass | None:
+    """The declared class of one catalog column; None when it has none."""
     schema, table, column = key
     dc = CLASSIFICATION.get((schema, table), {}).get(column)
     if dc is not None:
@@ -666,12 +667,12 @@ def _scope_input_max(
     """
     best: DataClass = DataClass.AGGREGATE
     for key in collect_input_columns(select, snapshot):
-        dc = _class_of_key(key) or _coverage_gap_class(key, sql_for_log)
+        dc = column_class(key) or _coverage_gap_class(key, sql_for_log)
         best = _combined_class([best, dc])
     return best
 
 
-def _tables_in_scope(tree: exp.Expr, snapshot: SchemaSnapshot) -> set[tuple[str, str]]:
+def tables_in_scope(tree: exp.Expr, snapshot: SchemaSnapshot) -> set[tuple[str, str]]:
     """Every classified ``(schema, table)`` ``tree`` reads from, however it reads it.
 
     Resolution mirrors ``tables_outside_schemas``: schema-qualified tables are
@@ -719,7 +720,7 @@ def is_pdf_seed_table(schema: str, table: str) -> bool:
 
 def reads_pdf_seeds(tree: exp.Expr, snapshot: SchemaSnapshot) -> bool:
     """True when ``tree`` names a table holding rows stored from a PDF."""
-    return any(is_pdf_seed_table(*key) for key in _tables_in_scope(tree, snapshot))
+    return any(is_pdf_seed_table(*key) for key in tables_in_scope(tree, snapshot))
 
 
 def _table_scope_max(
@@ -748,13 +749,13 @@ def _table_scope_max(
     # different class run to run whenever a table carries two classes at its top
     # tier. `classes_returned` is user- and audit-visible and must be
     # reproducible.
-    for schema, table in sorted(_tables_in_scope(tree, snapshot)):
+    for schema, table in sorted(tables_in_scope(tree, snapshot)):
         for col in sorted(columns_by_table.get((schema, table), set())):
             key = (schema, table, col)
             # One warning per undeclared table, not per undeclared column: the
             # gap is a property of the registry entry, and the first hit already
             # pins the floor at its ceiling.
-            dc = _class_of_key(key)
+            dc = column_class(key)
             if dc is None:
                 return _coverage_gap_class(key, sql_for_log)
             best = _combined_class([best, dc])
@@ -1108,8 +1109,12 @@ class _ResolveCtx:
     placeholder_classes: Mapping[str, DataClass]
 
 
-def _output_index(source: Scope, name: str) -> int | None:
-    """Position of output column ``name`` within nested scope ``source``.
+def _output_indexes(source: Scope, name: str) -> list[int]:
+    """Every position of output column ``name`` within nested scope ``source``.
+
+    A name can sit at several: ``*`` over a ``NATURAL`` or ``SEMI`` join expands
+    to both sides' ``x`` where DuckDB returns one, so the caller must combine
+    them rather than let either side answer alone.
 
     Resolution is positional rather than by-name because a set operation takes
     its output NAMES from the first branch while drawing VALUES from every
@@ -1119,7 +1124,7 @@ def _output_index(source: Scope, name: str) -> int | None:
     Unwraps ``exp.Union`` only — deliberately narrower than
     ``_union_select_branches``, which must handle ``exp.SetOperation`` because
     nothing above it can supply a fallback. Here an ``EXCEPT`` / ``INTERSECT``
-    scope falls out of the loop as a non-Select and returns None, which the
+    scope falls out of the loop as a non-Select and returns nothing, which the
     caller turns into the conservative floor. That is safe (a floor is never
     lower than the per-position answer), so widening this to ``SetOperation``
     would only trade over-redaction for precision — not a correctness fix, and
@@ -1130,11 +1135,8 @@ def _output_index(source: Scope, name: str) -> int | None:
     while isinstance(select, exp.Union):
         select = select.left
     if not isinstance(select, exp.Select):
-        return None
-    for i, proj in enumerate(select.selects):
-        if proj.alias_or_name == name:
-            return i
-    return None
+        return []
+    return [i for i, p in enumerate(select.selects) if p.alias_or_name == name]
 
 
 def _class_at_index(source: Scope, index: int, ctx: _ResolveCtx) -> DataClass | None:
@@ -1259,6 +1261,47 @@ def _source_scope_of(col: exp.Column, scope: Scope | None) -> Scope | None:
     return source if isinstance(source, Scope) else None
 
 
+# What a literal parses to, sign and type included (``-7``, ``DATE '2026-01-01'``).
+# An allow-list, so a column, subquery, function or placeholder is never literal.
+_LITERAL_NODES: tuple[type[exp.Expr], ...] = (
+    exp.Literal,
+    exp.Boolean,
+    exp.Null,
+    exp.Neg,
+    exp.Paren,
+    exp.Cast,
+    exp.DataType,
+    exp.DataTypeParam,
+)
+
+
+def _reads_literal_values(col: exp.Column, scope: Scope | None) -> bool:
+    """True if ``col`` reads a ``VALUES`` position that is a literal in every row.
+
+    Such a column holds only what the query's author typed. Without this it took
+    ``_conservative_floor``, the class of whatever table shared the ``FROM``.
+    The source is found through ``_binding_scope``, never by name, and any doubt
+    (a pivot, a repeated or missing column name) leaves the floor in place: a row
+    may hold ``a.routing_number``, one position from a literal.
+    """
+    binding = _binding_scope(col, scope) if scope is not None else None
+    if binding is None:
+        return False
+    node = binding.selected_sources[col.table][0]
+    if not isinstance(node, exp.Values) or node.args.get("pivots"):
+        return False
+    names = [name.lower() for name in node.alias_column_names]
+    if names.count(col.name.lower()) != 1:
+        return False
+    index = names.index(col.name.lower())
+    return all(
+        isinstance(row, exp.Tuple)
+        and len(row.expressions) == len(names)
+        and all(isinstance(n, _LITERAL_NODES) for n in row.expressions[index].walk())
+        for row in node.expressions
+    )
+
+
 def _class_in_source_scope(
     col: exp.Column, source: Scope, ctx: _ResolveCtx
 ) -> DataClass | None:
@@ -1267,10 +1310,13 @@ def _class_in_source_scope(
     None means "this scope could not answer" — never "look somewhere else". See
     ``_source_scope_of`` for the invariant that makes the difference load-bearing.
     """
-    index = _output_index(source, col.name)
-    if index is None:
-        return None
-    return _class_at_index(source, index, ctx)
+    found: list[DataClass] = []
+    for index in _output_indexes(source, col.name):
+        dc = _class_at_index(source, index, ctx)
+        if dc is None:
+            return None
+        found.append(dc)
+    return _combined_class(found) if found else None
 
 
 def _subquery_scopes_by_select(scope: Scope) -> dict[int, Scope]:
@@ -1442,7 +1488,7 @@ def _resolves_to_a_classified_catalog_column(
     if _reads_a_pivot(col, col_scope):
         return False
     key = _catalog_key(col, col_scope, alias_map, ctx.snapshot, ctx.shadowed)
-    return key is not None and _class_of_key(key) is not None
+    return key is not None and column_class(key) is not None
 
 
 def _capped_null_test(
@@ -1720,6 +1766,9 @@ def _resolve_projection(
     classes: list[DataClass] = []
     for col in cols:
         col_scope = _scope_of_column(col, inner, scope, subscopes)
+        if _reads_literal_values(col, col_scope):
+            classes.append(DataClass.AGGREGATE)  # as a projected literal is
+            continue
         source_scope = _source_scope_of(col, col_scope)
         if source_scope is not None:
             # INVARIANT: a CTE / derived-table column resolves INSIDE that
@@ -1736,7 +1785,7 @@ def _resolve_projection(
         key = _catalog_key(col, col_scope, alias_map, snapshot, ctx.shadowed)
         if key is None:
             return None  # unresolvable — the outermost caller supplies the floor
-        dc = _class_of_key(key)
+        dc = column_class(key)
         if dc is None:
             return _coverage_gap_class(key, sql_for_log)
         classes.append(dc)
@@ -1902,7 +1951,11 @@ def resolve_output_classes(
         # `_combined_class`, not `max`: this output position receives rows from
         # every branch, so branches carrying different CRITICAL classes leave it
         # with no representative — see that helper.
-        out[name] = _combined_class(candidates) if candidates else DataClass.AGGREGATE
+        dc = _combined_class(candidates) if candidates else DataClass.AGGREGATE
+        # A repeated name combines too. `*` over a NATURAL or SEMI join expands to
+        # both sides' `x` where DuckDB returns one, so letting the last one answer
+        # published a routing number under a joined literal's class.
+        out[name] = _combined_class([out[name], dc]) if name in out else dc
     return out
 
 
@@ -2137,7 +2190,7 @@ def resolve_placeholder_classes(
             resolved = (
                 FAIL_CLOSED_CLASS
                 if key is None
-                else (_class_of_key(key) or FAIL_CLOSED_CLASS)
+                else (column_class(key) or FAIL_CLOSED_CLASS)
             )
         prior = found.get(name)
         found[name] = (
@@ -2270,7 +2323,7 @@ def read_column_classes(
     differently-prepared trees would produce two keys for one query and leave
     every run on the mismatch branch.
     """
-    tables = _tables_in_scope(tree, snapshot)
+    tables = tables_in_scope(tree, snapshot)
     read: list[tuple[str, str, str, str]] = []
     for key in snapshot.columns:
         schema, table, column = key
@@ -2279,7 +2332,7 @@ def read_column_classes(
                 schema,
                 table,
                 column,
-                (_class_of_key(key) or FAIL_CLOSED_CLASS).value,
+                (column_class(key) or FAIL_CLOSED_CLASS).value,
             ))
     return tuple(sorted(read))
 
@@ -2317,11 +2370,24 @@ def _reads_unnamed_columns(tree: exp.Expr) -> bool:
 def input_tier(tree: exp.Expr, expanded: exp.Expr, snapshot: SchemaSnapshot) -> Tier:
     """The highest tier among every column a query reads, filters included.
 
-    For deciding whether a caller may ask the question at all, so it errs high:
-    a name resolves to every same-named column of every table in the query, and
-    anything that resolves to none is CRITICAL. ``tree`` is the query as written
-    and ``expanded`` its ``expand_star`` form; ``qualify`` drops ``NATURAL`` and
-    ``USING``, and only it names the columns behind ``*``.
+    For deciding whether a caller may ask the question at all, so columns that
+    cannot be named are CRITICAL.
+    """
+    read = input_columns(tree, expanded, snapshot)
+    if read is None:
+        return Tier.CRITICAL
+    return max((_input_column_tier(key) for key in read), default=Tier.LOW)
+
+
+def input_columns(
+    tree: exp.Expr, expanded: exp.Expr, snapshot: SchemaSnapshot
+) -> set[tuple[str, str, str]] | None:
+    """Every catalog column a query reads, filters included; None if unknowable.
+
+    Errs toward more: a name resolves to every same-named column of every table
+    in the query. ``tree`` is the query as written and ``expanded`` its
+    ``expand_star`` form; ``qualify`` drops ``NATURAL`` and ``USING``, and only
+    it names the columns behind ``*``.
     """
     # Star expansion is what `expanded` is for, so only its leftovers count.
     written = tree.copy()
@@ -2330,10 +2396,10 @@ def input_tier(tree: exp.Expr, expanded: exp.Expr, snapshot: SchemaSnapshot) -> 
         if isinstance(projection.parent, exp.Select):
             projection.replace(exp.Literal.number(1))
     if _reads_unnamed_columns(written) or _reads_unnamed_columns(expanded):
-        return Tier.CRITICAL
+        return None
 
     columns: dict[str, list[tuple[str, str, str]]] = {}
-    tables = _tables_in_scope(tree, snapshot)
+    tables = tables_in_scope(tree, snapshot)
     for key in snapshot.columns:
         if key[:2] in tables:
             columns.setdefault(key[2].lower(), []).append(key)
@@ -2366,11 +2432,10 @@ def input_tier(tree: exp.Expr, expanded: exp.Expr, snapshot: SchemaSnapshot) -> 
 
     # `t` alone is the whole row, and `x.y` may be a field of a column named `x`.
     if names & binders or qualifiers - binders - derived_binders:
-        return Tier.CRITICAL
+        return None
     if names - columns.keys() - derived - derived_binders:
-        return Tier.CRITICAL
-    read = {key for name in names | qualifiers for key in columns.get(name, ())}
-    return max((_input_column_tier(key) for key in read), default=Tier.LOW)
+        return None
+    return {key for name in names | qualifiers for key in columns.get(name, ())}
 
 
 def _input_column_tier(key: tuple[str, str, str]) -> Tier:
@@ -2379,7 +2444,7 @@ def _input_column_tier(key: tuple[str, str, str]) -> Tier:
     if schema in _INTERNAL_SCHEMAS:
         declared = INTERNAL_CRITICAL.get((schema, table), {}).get(column)
         return declared.tier if declared is not None else Tier.HIGH
-    data_class = _class_of_key(key)
+    data_class = column_class(key)
     return data_class.tier if data_class is not None else Tier.CRITICAL
 
 

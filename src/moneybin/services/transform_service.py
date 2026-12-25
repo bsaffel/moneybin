@@ -10,20 +10,34 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Collection
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Protocol, cast
+from types import TracebackType
+from typing import Any, Protocol, cast
 
 import duckdb
 
 from moneybin import sqlmesh_registry
-from moneybin.database import Database, sqlmesh_context
+from moneybin.database import (
+    Database,
+    release_sqlmesh_cursor,
+    sqlmesh_context,
+)
 from moneybin.errors import exception_origin
 from moneybin.metrics.registry import SQLMESH_RUN_DURATION_SECONDS
+from moneybin.migrations import TRANSFORMS_COMPONENT, record_version
 from moneybin.seeds import refresh_views
 from moneybin.services.matching_service import MatchingService
 from moneybin.services.refresh_outcome import StageOutcome
-from moneybin.tables import DIM_ACCOUNTS, IMPORT_LOG, MODEL_FRESHNESS
+from moneybin.sqlmesh_registry import project_fingerprint
+from moneybin.tables import (
+    DIM_ACCOUNTS,
+    EXCHANGE_RATE_COVERAGE,
+    EXCHANGE_RATES,
+    IMPORT_LOG,
+    MODEL_FRESHNESS,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +77,15 @@ _RAW_LANDING_COLUMNS: dict[str, str] = {
     "manual_investment_transactions": "created_at",
     "manual_transactions": "created_at",
 }
+
+# A write to these owes a rebuild of their own readers and nothing else, and the
+# writer does that itself, so their landings are compared with those readers
+# alone. Every other landing also owes matching, so it is held against the
+# whole warehouse and only a full refresh clears it.
+_RATE_LANDING_TABLES: frozenset[str] = frozenset({
+    EXCHANGE_RATE_COVERAGE.name,
+    EXCHANGE_RATES.name,
+})
 
 # Revisions and receipts commit atomically; only receipts carry landing time.
 _RAW_RECEIPT_COVERAGE: dict[str, str] = {
@@ -125,9 +148,7 @@ def _build_raw_landing_scan(
 ) -> str:
     """Compose the MAX-over-landing-times query from the declarations above.
 
-    The full-set form is emitted once at import so the hot path runs a fixed
-    string; ``_max_raw_landed_at`` rebuilds a narrowed one only when a table
-    is missing. Each arm projects the table's landing column and its import
+    Each arm projects the table's landing column and its import
     batch (NULL where the table has none) so one status filter covers every
     source.
     """
@@ -157,8 +178,6 @@ def _build_raw_landing_scan(
            OR import_id NOT IN (SELECT import_id FROM bad_imports)
     """  # identifiers come from the module constants above
 
-
-_RAW_LANDING_SCAN = _build_raw_landing_scan(_ALL_RAW_LANDING_COLUMNS)
 
 # SQLMesh calls a model *symbolic* when it never executes it, so it never
 # records an interval for one and `last_executed_at` stays NULL forever.
@@ -309,6 +328,36 @@ class AuditResult:
     audits: list[dict[str, str | None]]
 
 
+class _SQLMeshSession:
+    """One SQLMesh project load, opened on first use and shared by later steps.
+
+    Leaving the ``with`` block closes it; closing twice is harmless.
+    """
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+        self._stack = ExitStack()
+        self._context: Any = None
+
+    def context(self) -> Any:
+        """The open SQLMesh ``Context``, loading the project if nothing has yet."""
+        if self._context is None:
+            self._context = self._stack.enter_context(sqlmesh_context(self._db))
+        return self._context
+
+    def __enter__(self) -> _SQLMeshSession:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self._context = None
+        self._stack.__exit__(exc_type, exc, traceback)
+
+
 class TransformService:
     """SQLMesh interaction layer.
 
@@ -322,8 +371,19 @@ class TransformService:
         """Bind to an open Database connection."""
         self._db = db
 
-    def bootstrap_investment_inputs(self) -> None:
-        """Build only fresh comparison/opening inputs and their ancestors."""
+    def bootstrap_investment_inputs(
+        self, session: _SQLMeshSession | None = None
+    ) -> None:
+        """Build fresh comparison/opening inputs and their ancestors.
+
+        After an upgrade that changed one of them, everything is built once.
+        A caller's ``session`` stays open for its next step.
+        """
+        if session is None:
+            with _SQLMeshSession(self._db) as own_session:
+                self.bootstrap_investment_inputs(own_session)
+            return
+
         from sqlglot import exp
 
         from moneybin import error_codes
@@ -338,49 +398,63 @@ class TransformService:
             "prep.stg_plaid__opening_lots",
         }
         MatchingService(self._db).seed_priority()
-        with sqlmesh_context(self._db) as ctx:
-            by_relation = {
-                f"{table.db}.{table.name}": name
-                for name in ctx.models
-                for table in [exp.to_table(name)]
-            }
-            if roots - by_relation.keys():
-                raise UserError(
-                    "Required investment comparison models are missing from configuration.",
-                    code=error_codes.MUTATION_CONSTRAINT_VIOLATION,
-                )
-            selected: set[str] = set()
-            for relation in roots:
-                name = by_relation[relation]
-                selected.add(name)
-                selected.update(ctx.dag.upstream(name))
-            selected.intersection_update(ctx.models)
-            golden = by_relation.get("core.fct_investment_transactions")
-            if golden is not None and selected & {golden, *ctx.dag.downstream(golden)}:
-                raise UserError(
-                    "Comparison bootstrap depends on Golden investment models.",
-                    code=error_codes.MUTATION_CONSTRAINT_VIOLATION,
-                )
-            full_models = [name for name in selected if ctx.models[name].kind.is_full]
-            plan = ctx.plan(select_models=selected, no_prompts=True)
-            backfilled = _plan_backfills_full_models(
-                cast(_InitialPlan, plan), full_models
+        ctx = session.context()
+        by_relation = {
+            f"{table.db}.{table.name}": name
+            for name in ctx.models
+            for table in [exp.to_table(name)]
+        }
+        if roots - by_relation.keys():
+            raise UserError(
+                "Required investment comparison models are missing from configuration.",
+                code=error_codes.MUTATION_CONSTRAINT_VIOLATION,
             )
-            ctx.apply(plan)
-            status = ctx.run(select_models=selected, ignore_cron=True)
-            if status.is_failure:
-                raise RuntimeError("Investment input bootstrap run failed")
-            if full_models and not backfilled:
-                ctx.plan(
-                    select_models=selected,
-                    restate_models=full_models,
-                    start=_RESTATE_START,
-                    no_prompts=True,
-                    auto_apply=True,
-                )
+        selected: set[str] = set()
+        for relation in roots:
+            name = by_relation[relation]
+            selected.add(name)
+            selected.update(ctx.dag.upstream(name))
+        selected.intersection_update(ctx.models)
+        golden = by_relation.get("core.fct_investment_transactions")
+        if golden is not None and selected & {golden, *ctx.dag.downstream(golden)}:
+            raise UserError(
+                "Comparison bootstrap depends on Golden investment models.",
+                code=error_codes.MUTATION_CONSTRAINT_VIOLATION,
+            )
+        full_models = [name for name in selected if ctx.models[name].kind.is_full]
+        plan = ctx.plan(select_models=selected, no_prompts=True)
+        # A changed input also gives its unselected descendants new versions.
+        # SQLMesh points their views at tables this selection never builds,
+        # and the environment stays unfinalized, so every retry fails too.
+        changes = plan.context_diff
+        if changes.is_unfinalized_environment or any(
+            current.is_model and name not in selected
+            for name, (current, _) in changes.modified_snapshots.items()
+        ):
+            plan = ctx.plan(no_prompts=True)
+        backfilled = _plan_backfills_full_models(cast(_InitialPlan, plan), full_models)
+        ctx.apply(plan)
+        status = ctx.run(select_models=selected, ignore_cron=True)
+        if status.is_failure:
+            raise RuntimeError("Investment input bootstrap run failed")
+        if full_models and not backfilled:
+            ctx.plan(
+                select_models=selected,
+                restate_models=full_models,
+                start=_RESTATE_START,
+                no_prompts=True,
+                auto_apply=True,
+            )
+        # MoneyBin writes next, and an unread SQLMesh result would hold its
+        # transaction open across those writes. SQLMesh reopens on demand.
+        release_sqlmesh_cursor(ctx.engine_adapter)
 
     def prepare_investments(
-        self, *, actor: str = "system", reconcile_membership: bool = False
+        self,
+        *,
+        actor: str = "system",
+        reconcile_membership: bool = False,
+        session: _SQLMeshSession | None = None,
     ) -> StageOutcome:
         """Bootstrap comparison inputs and plan before any membership reconciliation."""
         from moneybin.errors import classify_user_error
@@ -392,7 +466,7 @@ class TransformService:
         )
 
         try:
-            self.bootstrap_investment_inputs()
+            self.bootstrap_investment_inputs(session)
             result = InvestmentMatchingService(self._db).run(actor=actor)
             if reconcile_membership:
                 InvestmentMembershipService(self._db).reconcile(actor=actor)
@@ -423,17 +497,19 @@ class TransformService:
 
     def apply(self, *, actor: str = "system") -> ApplyResult:
         """Reconcile exact investment membership before rebuilding Golden models."""
-        investment_match = self.prepare_investments(
-            actor=actor, reconcile_membership=True
-        )
-        if investment_match.error is not None:
-            return ApplyResult(
-                applied=False,
-                duration_seconds=0.0,
-                error=investment_match.error,
-                investment_match=investment_match,
+        # Loading the project costs seconds, so both steps share one load.
+        with _SQLMeshSession(self._db) as session:
+            investment_match = self.prepare_investments(
+                actor=actor, reconcile_membership=True, session=session
             )
-        result = self._apply_sqlmesh()
+            if investment_match.error is not None:
+                return ApplyResult(
+                    applied=False,
+                    duration_seconds=0.0,
+                    error=investment_match.error,
+                    investment_match=investment_match,
+                )
+            result = self._apply_sqlmesh(session)
         if result.applied:
             self._name_accounts(actor)
         return ApplyResult(
@@ -455,8 +531,8 @@ class TransformService:
                 f"{exception_origin(e.__cause__ or e)}"
             )
 
-    def _apply_sqlmesh(self) -> ApplyResult:
-        """Apply pending SQLMesh changes.
+    def _apply_sqlmesh(self, session: _SQLMeshSession | None = None) -> ApplyResult:
+        """Apply pending SQLMesh changes, then close ``session`` if one was given.
 
         Seeds ``app.seed_source_priority`` before running so
         ``int_transactions__merged`` can resolve per-field winners. Without
@@ -483,7 +559,8 @@ class TransformService:
                 # stale catalog) returns the structured ApplyResult envelope
                 # instead of propagating raw to MCP/CLI callers.
                 MatchingService(self._db).seed_priority()
-                with sqlmesh_context(self._db) as ctx:
+                with session or _SQLMeshSession(self._db) as open_session:
+                    ctx = open_session.context()
                     # raw.* tables are loaded by Python OUTSIDE SQLMesh, so SQLMesh
                     # gets no signal that data changed. Three steps cover every
                     # model kind after an import/pull:
@@ -530,6 +607,7 @@ class TransformService:
                         )
                 # Full plan rebuilds seeds.* too, so refresh views that read them.
                 refresh_views(self._db)
+                record_version(self._db, TRANSFORMS_COMPONENT, project_fingerprint())
             except Exception as e:  # surface SQLMesh failure as structured result
                 elapsed = time.monotonic() - t0
                 error_type = type(e).__name__
@@ -654,7 +732,8 @@ class TransformService:
         costs seconds. The apply side is the *oldest* model's execution time
         rather than the newest promotion of ``prod``, so a selective plan
         cannot clear the flag for models it never rebuilt — see
-        :meth:`_oldest_model_execution_at`.
+        :meth:`_oldest_model_execution_at`. Exchange rates are the exception:
+        see :data:`_RATE_LANDING_TABLES`.
 
         Landing and execution stamps are absolute UTC instants.
         ``last_apply_at`` and ``latest_import_at`` are display metadata;
@@ -665,15 +744,16 @@ class TransformService:
         # looks like between `db init` and its first refresh. Reporting that as
         # pending would make the flag permanently true on a healthy first run.
         missing_models = () if presence.never_built else presence.missing
-        landed_at = self._max_raw_landed_at()
-        applied_at = self._oldest_model_execution_at()
-
-        if landed_at is None:
-            raw_ahead = False
-        elif applied_at is None:
-            raw_ahead = True
-        else:
-            raw_ahead = landed_at > applied_at
+        registered = sqlmesh_registry.registered_model_names()
+        rate_readers = {
+            model
+            for table in _RATE_LANDING_TABLES
+            for model in sqlmesh_registry.relations_downstream_of(f"raw.{table}")
+            if model in registered
+        }
+        raw_ahead = self._landed_since_rebuild(
+            _ALL_RAW_LANDING_COLUMNS.keys() - _RATE_LANDING_TABLES, registered
+        ) or self._landed_since_rebuild(_RATE_LANDING_TABLES, rate_readers)
 
         from moneybin.investments.freshness import projection_pending
 
@@ -688,7 +768,7 @@ class TransformService:
         """Current SQLMesh environment state plus freshness signal.
 
         Reads SQLMesh env via Context (multi-second on first init; acceptable
-        for the explicit transform_status tool but not for system_status).
+        for an explicit transform status but not for system_status).
         """
         freshness = self.freshness()
         initialized = False
@@ -844,17 +924,30 @@ class TransformService:
             return None
         return row[0] if row and row[0] is not None else None
 
+    def _landed_since_rebuild(
+        self, tables: Collection[str], models: Collection[str]
+    ) -> bool:
+        """Whether one of *tables* gained a row after *models* were last rebuilt."""
+        landed_at = self._max_raw_landed_at(tables=tables)
+        if landed_at is None:
+            return False
+        rebuilt_at = self._oldest_model_execution_at(models)
+        return rebuilt_at is None or landed_at > rebuilt_at
+
     def _max_raw_landed_at(
-        self, *, for_models: Collection[str] | None = None
+        self,
+        *,
+        tables: Collection[str] = _ALL_RAW_LANDING_COLUMNS,
+        for_models: Collection[str] | None = None,
     ) -> datetime | None:
-        """Latest Raw landing, across the project unless scoped to model ancestors.
+        """Latest Raw landing in *tables*, optionally scoped to model ancestors.
 
         Excludes rows belonging to a reverted or failed import batch — a
         revert deletes its raw rows, but a failed ingest can leave rows
         behind, and those must not pin ``pending`` true forever. Tables that
         open no ``import_log`` batch (sync, price feeds) always pass.
         """
-        requested = set(_ALL_RAW_LANDING_COLUMNS)
+        requested = set(tables)
         if for_models is not None:
             requested.intersection_update(
                 _RAW_RECEIPT_COVERAGE.get(name[4:], name[4:])
@@ -864,13 +957,8 @@ class TransformService:
             )
         if not requested:
             return None
-        scan = (
-            _RAW_LANDING_SCAN
-            if for_models is None
-            else _build_raw_landing_scan(requested)
-        )
         try:
-            row = self._db.execute(scan).fetchone()
+            row = self._db.execute(_build_raw_landing_scan(requested)).fetchone()
         except duckdb.CatalogException:
             # One absent table must not blind the scan to the other sixteen.
             # Read-only opens never run `init_schemas`, so a raw table added
@@ -902,8 +990,8 @@ class TransformService:
         )
         return frozenset(raw_names & set(_ALL_RAW_LANDING_COLUMNS)), has_import_log
 
-    def _oldest_model_execution_at(self) -> datetime | None:
-        """When the least-recently-rebuilt SQLMesh model was last backfilled.
+    def _oldest_model_execution_at(self, models: Collection[str]) -> datetime | None:
+        """When the least-recently-rebuilt of *models* was last backfilled.
 
         The *oldest* model, not the newest promotion. SQLMesh finalizes the
         environment on every promotion of ``prod``, so a selective plan —
@@ -930,15 +1018,13 @@ class TransformService:
         backfilled. Every degraded path fails closed: ``freshness()`` has no
         catch of its own and sits on the ``system_status`` path.
         """
-        registered = sorted(sqlmesh_registry.registered_model_names())
-        if not registered:
-            # No declared models means the registry could not read the project
-            # at all. Reporting "nothing to rebuild" there is the fail-open
-            # this whole scan exists to close.
+        if not models:
+            # An empty set means the registry could not read the project, so it
+            # reads as never rebuilt rather than as nothing to rebuild.
             return None
         try:
             row = self._db.execute(
-                _oldest_execution_scan(len(registered)), registered
+                _oldest_execution_scan(len(models)), sorted(models)
             ).fetchone()
         except duckdb.Error:
             logger.debug("model-execution stamp read failed", exc_info=True)

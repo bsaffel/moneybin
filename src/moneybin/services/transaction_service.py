@@ -55,12 +55,11 @@ from moneybin.services._validators import (
     validate_note_text,
     validate_slug,
 )
-from moneybin.services.account_resolution_types import matchable_account_name
+from moneybin.services.account_service import AccountService
 from moneybin.services.audit_service import AuditService
-from moneybin.services.categorization._shared import resolve_category_id
+from moneybin.services.categorization._shared import require_category_id
 from moneybin.services.mutation_context import operation
 from moneybin.tables import (
-    DIM_ACCOUNTS,
     FCT_TRANSACTIONS,
     MANUAL_TRANSACTIONS,
     TRANSACTION_NOTES,
@@ -628,7 +627,6 @@ class TransactionService:
                 transaction_id,
                 request.splits,
                 expected_total=transaction_amount,
-                require_categories=True,
             )
             return _PreparedAnnotation(
                 request=request,
@@ -851,76 +849,9 @@ class TransactionService:
         )
 
     def _resolve_account_ids(self, accounts: list[str]) -> list[str]:
-        """Resolve every account reference exactly without partial results."""
-        from moneybin.services.account_service import (
-            AccountNotFoundError,
-            AccountService,
-            AmbiguousAccountError,
-        )
-        from moneybin.services.entity_reference import (
-            AmbiguousEntity,
-            EntityCandidate,
-            MissingEntity,
-            resolve_entity_reference,
-        )
-
-        placeholders = ", ".join("?" * len(accounts))
-        exact_rows = self._db.execute(
-            f"SELECT account_id FROM {DIM_ACCOUNTS.full_name} WHERE account_id IN ({placeholders})",  # TableRef constant
-            accounts,
-        ).fetchall()
-        exact_ids = {str(r[0]) for r in exact_rows}
-
-        rows = (
-            AccountService(self._db)
-            .list_accounts(
-                include_archived=False,
-                type_filter=None,
-            )
-            .rows
-        )
-        candidates = [
-            EntityCandidate(
-                entity_id=row.account_id,
-                display_name=matchable_account_name(row.display_name),
-                aliases=tuple(
-                    value
-                    for value in (
-                        row.institution_name,
-                        row.account_type,
-                        row.account_subtype,
-                    )
-                    if value is not None
-                ),
-            )
-            for row in rows
-        ]
-        names = {
-            candidate.entity_id: candidate.display_name for candidate in candidates
-        }
-
-        resolved: list[str] = []
-        for account in accounts:
-            if account in exact_ids:
-                resolved.append(account)
-                continue
-            resolution = resolve_entity_reference(account, candidates)
-            if isinstance(resolution, MissingEntity):
-                raise AccountNotFoundError(
-                    account,
-                    [
-                        (candidate.entity_id, candidate.display_name)
-                        for candidate in candidates
-                    ],
-                )
-            if isinstance(resolution, AmbiguousEntity):
-                raise AmbiguousAccountError(
-                    account,
-                    list(resolution.candidate_ids),
-                    [names[account_id] for account_id in resolution.candidate_ids],
-                )
-            resolved.append(resolution.entity_id)
-        return resolved
+        """Resolve every account reference, or none of them."""
+        service = AccountService(self._db)
+        return [service.resolve_account(account) for account in accounts]
 
     def get(
         self,
@@ -939,10 +870,9 @@ class TransactionService:
         """Fetch transactions with optional filtering and cursor-based pagination.
 
         Reads from core.fct_transactions, which already joins curation columns
-        (notes, tags, splits) from the app schema. Account entries in `accounts`
-        are resolved as exact account IDs or unambiguous normalized names and
-        aliases. Any unresolved entry rejects the whole filter instead of
-        returning a partial result.
+        (notes, tags, splits) from the app schema. `accounts` takes account
+        names, handles or ids. Any unresolved entry rejects the whole filter
+        instead of returning a partial result.
 
         Pagination is keyset, not offset: the cursor carries the immutable
         ``(transaction_date, transaction_id)`` key the last served row had,
@@ -1317,7 +1247,7 @@ class TransactionService:
                 actor=actor,
             )
             self._db.commit()
-        except Exception:
+        except BaseException:
             # Any failure between allocate_import_log() and the commit leaves
             # an orphaned ``importing``-status row in app.import_log that
             # blocks re-imports and shows up in `moneybin import history`.
@@ -1375,9 +1305,10 @@ class TransactionService:
                         categorized_by="user",
                         actor=actor,
                         resolve_transaction_id=False,
+                        category_id=entry["category_id"],
                     )
                 self._db.commit()
-            except Exception:
+            except BaseException:
                 self._db.rollback()
                 raise
 
@@ -1396,18 +1327,10 @@ class TransactionService:
 
     def _validate_manual_entry(self, entry: dict[str, Any], idx: int) -> dict[str, Any]:
         """Validate one manual-entry dict; raise ``ValueError`` with index hint."""
-        account_id = entry.get("account_id")
-        if not isinstance(account_id, str) or not account_id:
-            raise ValueError(f"entries[{idx}].account_id must be a non-empty string")
-        row = self._db.conn.execute(
-            f"SELECT 1 FROM {DIM_ACCOUNTS.full_name} WHERE account_id = ?",
-            [account_id],
-        ).fetchone()
-        if row is None:
-            raise ValueError(
-                f"entries[{idx}].account_id={account_id!r} not found in "
-                f"{DIM_ACCOUNTS.full_name}"
-            )
+        account = entry.get("account")
+        if not isinstance(account, str) or not account:
+            raise ValueError(f"entries[{idx}].account must be a non-empty string")
+        account_id = AccountService(self._db).resolve_account(account)
 
         amount = entry.get("amount")
         if not isinstance(amount, Decimal):
@@ -1449,10 +1372,8 @@ class TransactionService:
             except ValueError as e:
                 raise ValueError(f"entries[{idx}].{e}") from e
 
-        # The same pair rules a split takes. This pair reaches
-        # `set_category_in_active_txn`, which resolves it against the same dim
-        # and writes `subcategory` through verbatim without validating, so an
-        # unusable pair became a stored row rather than a refusal. Refusing
+        # The same pair rules a split takes. `set_category_in_active_txn`
+        # validates neither the text nor that the category exists. Refusing
         # here rather than at the write keeps the batch all-or-nothing: this
         # runs over every entry before the first insert.
         category = entry.get("category")
@@ -1481,6 +1402,13 @@ class TransactionService:
                 f"entries[{idx}].{e}",
                 code=error_codes.TRANSACTION_INVALID_INPUT,
             ) from e
+        category_id = (
+            require_category_id(
+                self._db, category, subcategory, field=f"entries[{idx}].category"
+            )
+            if category is not None
+            else None
+        )
 
         return {
             "account_id": account_id,
@@ -1493,8 +1421,9 @@ class TransactionService:
             "transaction_type": entry.get("transaction_type"),
             "check_number": entry.get("check_number"),
             "currency_code": currency_code,
-            "category": entry.get("category"),
-            "subcategory": entry.get("subcategory"),
+            "category": category,
+            "subcategory": subcategory,
+            "category_id": category_id,
         }
 
     # ------------------------------------------------------------------
@@ -1595,7 +1524,7 @@ class TransactionService:
                 )
                 added.append(tag)
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         logger.info(
@@ -1638,7 +1567,7 @@ class TransactionService:
                 )
                 removed.append(tag)
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         logger.info(
@@ -1899,6 +1828,11 @@ class TransactionService:
             raise UserError(
                 str(exc), code=error_codes.TRANSACTION_INVALID_INPUT
             ) from exc
+        category_id = (
+            require_category_id(self._db, category, subcategory)
+            if category is not None
+            else None
+        )
         self._db.begin()
         try:
             ord_row = self._db.conn.execute(
@@ -1910,7 +1844,6 @@ class TransactionService:
                 [transaction_id],
             ).fetchone()
             next_ord = int(ord_row[0]) if ord_row is not None else 0
-            category_id = resolve_category_id(self._db, category, subcategory)
             self._splits_repo.insert(
                 split_id=split_id,
                 transaction_id=transaction_id,
@@ -1924,7 +1857,7 @@ class TransactionService:
                 in_outer_txn=True,
             )
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         row = self._db.conn.execute(
@@ -1996,10 +1929,9 @@ class TransactionService:
         )
         targets: list[_GranularSplitTarget] = []
         for idx, s in enumerate(splits):
-            # A malformed split is bad input to a write, so it carries the same
-            # code its MCP twin raises for the identical shape checks
-            # (`mcp.tools.curation._prepare_splits`) rather than falling
-            # through the classifier to an infra-shaped code.
+            # A malformed split is bad input to a write, so it carries an input
+            # code rather than falling through the classifier to an infra-shaped
+            # one.
             if "amount" not in s:
                 raise UserError(
                     f"splits[{idx}] missing required 'amount'",
@@ -2032,7 +1964,6 @@ class TransactionService:
             transaction_id,
             targets,
             expected_total=None,
-            require_categories=False,
             force_replace=True,
         )
         self._db.begin()
@@ -2055,7 +1986,6 @@ class TransactionService:
         splits: Sequence[_SplitTargetLike],
         *,
         expected_total: Decimal | None,
-        require_categories: bool,
         force_replace: bool = False,
     ) -> _PreparedSplitsSet:
         """Validate and resolve one declarative split sequence."""
@@ -2078,20 +2008,16 @@ class TransactionService:
                 raise UserError(
                     str(exc), code=error_codes.TRANSACTION_INVALID_INPUT
                 ) from exc
-            category_id = resolve_category_id(
-                self._db,
-                split.category,
-                split.subcategory,
-            )
-            if (
-                require_categories
-                and split.category is not None
-                and category_id is None
-            ):
-                raise UserError(
-                    "The split category reference did not match a category.",
-                    code=error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND,
+            category_id = (
+                require_category_id(
+                    self._db,
+                    split.category,
+                    split.subcategory,
+                    field=f"splits[{idx}].category",
                 )
+                if split.category is not None
+                else None
+            )
             desired.append(
                 _PreparedSplit(
                     amount=split.amount,

@@ -432,7 +432,7 @@ def test_balance_currency_inherits_from_account_when_unknown(db: Database) -> No
 
 @pytest.mark.slow
 def test_same_day_running_balances_resolve_by_file_row(db: Database) -> None:
-    """The winner follows the file's row order, not the order rows are scanned.
+    """The winner is each day's last row in an oldest-first file, not the scan's pick.
 
     Every row ties on source and load time. Scan order picks some days right by
     chance, so thirty days make an accidental pass implausible.
@@ -470,4 +470,4 @@ def test_same_day_running_balances_resolve_by_file_row(db: Database) -> None:
     assert db.execute(
         "SELECT balance, COUNT(*) FROM core.fct_balances_daily "
         "WHERE account_id = 'tie-acct' GROUP BY balance"
-    ).fetchall() == [(Decimal("90.00"), 30)]
+    ).fetchall() == [(Decimal("80.00"), 30)]

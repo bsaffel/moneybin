@@ -115,6 +115,8 @@ dependencies = [
     "certifi>=2026.11.20",
     # Secret management and key derivation
     "keyring>=25.7.0",
+    "SecretStorage>=3.5.0; sys_platform == 'linux'",
+    "jeepney>=0.9.0; sys_platform == 'linux'",
     "argon2-cffi>=25.1.0",
     # Native age binding for the reviewed X25519 sync delivery profile.
     "pyrage==1.4.0",

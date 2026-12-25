@@ -42,11 +42,12 @@ A profile is one encrypted database, one keychain entry, one audit trail. Create
 ```console
 $ uv run moneybin profile create personal
 Profile created
-Profile:  personal (active)
+Profile:            personal (active)
+Reporting timezone: UTC
 › Switch back to demo: moneybin profile switch demo
 ```
 
-Schema migration and the transform plan run behind that receipt: neither prints to stdout, and the only thing the run wrote to stderr is two SQLMesh notices about reseeded tables, trimmed from the block. Three more lines are trimmed above the `›` line — a `Location:` label and the two lines its value wrapped onto, naming the profile directory — `.moneybin/profiles/personal` inside the checkout when you run from it, as this guide does, and `~/.moneybin/profiles/personal` from anywhere else. The encrypted database file, its config, logs, and backups live under that directory. The import inbox is the one thing that does not: accept the prompt and `~/Documents/MoneyBin/personal/{inbox,processed,failed,pending}` is created for files you drop in — the receipt prints the path it used — so [moving the profile to another machine](profiles.md#multi-machine-workflows) is a copy plus the key, plus that directory if you use it.
+Schema migration and the transform plan run behind that receipt: neither prints to stdout, and the only thing the run wrote to stderr is two SQLMesh notices about reseeded tables, trimmed from the block. Two more lines are trimmed above the `›` line — a `Location:` label and the path under it, naming the profile directory — `.moneybin/profiles/personal` inside the checkout when you run from it, as this guide does, and `~/.moneybin/profiles/personal` from anywhere else. The encrypted database file, its config, logs, and backups live under that directory. The import inbox is the one thing that does not: accept the prompt and `~/Documents/MoneyBin/personal/{inbox,processed,failed,pending}` is created for files you drop in — the receipt prints the path it used — so [moving the profile to another machine](profiles.md#multi-machine-workflows) is a copy plus the key, plus that directory if you use it.
 
 The database exists and is encrypted from this moment: a random 256-bit key is generated and stored in the OS keychain under the service name `moneybin-personal`, and you never type a passphrase. On Linux the keychain is Secret Service (GNOME Keyring or KWallet); a headless box or container with no keyring takes the key from an environment variable instead — see [Headless and cron](database-security.md#headless-and-cron-deployments). `profile create` has no passphrase option, so to type a passphrase instead, decide now while the database is empty: delete its database file and run `moneybin db init --passphrase`, which records `passphrase` as the profile's key mode for `profile show` and `db info`. [Passphrase mode](database-security.md#passphrase-mode) says what the passphrase protects, and the same guide's Switching modes section wraps that sequence in a backup and a restore, because once data has landed there is no in-place conversion.
 
@@ -62,11 +63,12 @@ database.encryption_key_mode: auto
 logging.level:                INFO
 logging.log_to_file:          True
 Settings (database)
+reporting_timezone:       UTC
 home_currency:            (not set)
 display_currency_targets: (not set)
 ```
 
-Six lines are trimmed from `profile show`: the `Path:` and `Database:` labels and the two lines each of their values wrapped onto, naming the profile directory and the encrypted database file inside it.
+Four lines are trimmed from `profile show`: the `Path:` and `Database:` labels and the path under each, naming the profile directory and the encrypted database file inside it.
 
 `--profile <name>` on any single command picks a different profile for one invocation, and `profile switch <name>` changes the default. `home_currency` stays unset until you choose one — MoneyBin never assumes USD — but the three net-worth reports price their totals into it, so a profile without one reads `net-worth` as an empty total with `unpriced_currency_count` at 1 even in a single currency; the [reports guide](reports.md#one-display-currency) says when it matters. Everything else about profiles — several of them, moving one between machines, deleting one — is in the [profiles guide](profiles.md).
 
@@ -80,8 +82,8 @@ $ uv run moneybin import files checking.qfx
 Files:        1 of 1 imported
 Saved:        checking.qfx — 20 rows loaded (import f17bfebb-1fc1-4146-b015-ad2c91e259be)
 Derived data: Core tables rebuilt
-! Created account: Example Bank checking …7890 (b640f08f4bdc)
-   Rename with 'moneybin accounts set <account_id> --display-name <name>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account_id> <candidate_account_id>'.
+! Created account: Example Bank Checking (b640f08f4bdc)
+   Rename with 'moneybin accounts set <account> --account-name <name>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account> <candidate_account>'.
 ```
 
 Behind that receipt: the file's rows landed untouched in `raw.ofx_*`; the transforms rebuilt the canonical `core.*` tables the built-in reports read (`sql query` and a saved report can also read `raw`, `prep`, and `app` directly); matching looked for an existing account the new one duplicates (none, on a first import); categorization ran with nothing to apply yet (step 7). `Saved` counts the 20 transactions; the batch total is 22 rows — those 20 plus the account and the closing balance the file carries — and `import history` prints it next to the batch id `import revert` takes, the id the `Saved` line carries in parentheses. The `!` marks attention, not failure: a new account needs a name, and the two lines saying so arrive on stderr, so `> file.txt` keeps them on screen. A two-line deprecation warning a dependency printed to stderr is trimmed from the block.
@@ -111,14 +113,15 @@ Export local:exports: local; ready; read-write
 
 ```console
 $ uv run moneybin accounts list
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┳━━━━━━━━━━━━┓
-┃ account                     ┃ account_id   ┃ institution  ┃ type       ┃
-┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━━━━━┩
-│ Example Bank checking …7890 │ b640f08f4bdc │ Example Bank │ depository │
-└─────────────────────────────┴──────────────┴──────────────┴────────────┘
+┏━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━┓
+┃ account               ┃ handle                ┃ institution  ┃ type       ┃ ending ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━┩
+│ Example Bank Checking │ example-bank-checking │ Example Bank │ depository │ 7890   │
+└───────────────────────┴───────────────────────┴──────────────┴────────────┴────────┘
+5 of 6 columns shown — --wide for all
 ```
 
-The display name is institution, account type, and last four. The account-number field itself leaves the process as those four digits (`****7890`) and a routing number as `*****` in every MCP response and every `--output json` result, because masking follows a field's declared class. Two things that rule does not cover: the operator commands `moneybin db query`, `db shell`, and `db ui`, which print the raw columns behind a banner saying so, and a number that rides inside a description, a note, or an import sample, which travels under that field's own class and is not scrubbed. `sql_query` reads of the `raw` and `prep` schemas mask only the columns declared to hold an account identifier. [What the AI provider sees](what-the-ai-sees.md#not-masked-stated-plainly) states each case. `accounts set b640f08f4bdc --display-name "Everyday checking"` renames it, and the twelve-character `account_id` is what every other command and the MCP tools take as a reference.
+The name is the institution and account type; `ending` holds the last four digits. The account-number field itself leaves the process as those four digits (`****7890`) and a routing number as `*****` in every MCP response and every `--output json` result, because masking follows a field's declared class. Two things that rule does not cover: the operator commands `moneybin db query`, `db shell`, and `db ui`, which print the raw columns behind a banner saying so, and a number that rides inside a description, a note, or an import sample, which travels under that field's own class and is not scrubbed. `sql_query` reads of the `raw` and `prep` schemas mask only the columns declared to hold an account identifier. [What the AI provider sees](what-the-ai-sees.md#not-masked-stated-plainly) states each case. `accounts set example-bank-checking --account-name "Everyday checking"` renames it. Every command and MCP tool that takes an account accepts its name, its handle, or the `account_id` that `--wide` shows, and the old name keeps working after a rename.
 
 `system doctor` runs the integrity checks and says what to do about each warning:
 
@@ -144,11 +147,11 @@ Two warnings are expected on a first import: `categorization_coverage` is step 7
 
 ```console
 $ uv run moneybin reports net-worth-accounts
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┓
-┃ account_name                ┃ currency_code ┃ account_balance ┃ account_balance_home ┃
-┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━┩
-│ Example Bank checking …7890 │ USD           │        4,317.87 │                    - │
-└─────────────────────────────┴───────────────┴─────────────────┴──────────────────────┘
+┏━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┓
+┃ account_name          ┃ currency_code ┃ account_balance ┃ account_balance_home ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━┩
+│ Example Bank Checking │ USD           │        4,317.87 │                    - │
+└───────────────────────┴───────────────┴─────────────────┴──────────────────────┘
 4 of 14 columns shown — --wide for all
 
 › The single home-currency total: moneybin reports net-worth
@@ -161,15 +164,15 @@ Replace `<CODE>` with the home currency you choose. Each row is an account at th
 
 ```console
 $ uv run moneybin transactions list --limit 5
-┏━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┓
-┃ date       ┃ description          ┃    amount ┃ currency ┃ category      ┃ account_id   ┃
-┡━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━┩
-│ 2026-01-31 │ INTEREST PAID        │     +0.42 │ USD      │ Uncategorized │ b640f08f4bdc │
-│ 2026-01-30 │ STATE FARM INSURANCE │   −118.00 │ USD      │ Uncategorized │ b640f08f4bdc │
-│ 2026-01-28 │ CHIPOTLE 1188        │    −13.20 │ USD      │ Uncategorized │ b640f08f4bdc │
-│ 2026-01-26 │ PARKSIDE APARTMENTS  │ −1,850.00 │ USD      │ Uncategorized │ b640f08f4bdc │
-│ 2026-01-24 │ WHOLE FOODS MARKET   │    −92.15 │ USD      │ Uncategorized │ b640f08f4bdc │
-└────────────┴──────────────────────┴───────────┴──────────┴───────────────┴──────────────┘
+┏━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ date       ┃ description          ┃    amount ┃ currency ┃ category      ┃ account               ┃
+┡━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━┩
+│ 2026-01-31 │ INTEREST PAID        │     +0.42 │ USD      │ Uncategorized │ Example Bank Checking │
+│ 2026-01-30 │ STATE FARM INSURANCE │   −118.00 │ USD      │ Uncategorized │ Example Bank Checking │
+│ 2026-01-28 │ CHIPOTLE 1188        │    −13.20 │ USD      │ Uncategorized │ Example Bank Checking │
+│ 2026-01-26 │ PARKSIDE APARTMENTS  │ −1,850.00 │ USD      │ Uncategorized │ Example Bank Checking │
+│ 2026-01-24 │ WHOLE FOODS MARKET   │    −92.15 │ USD      │ Uncategorized │ Example Bank Checking │
+└────────────┴──────────────────────┴───────────┴──────────┴───────────────┴───────────────────────┘
 5 of 20 shown · raise --limit for more · 5 uncategorized
 ```
 

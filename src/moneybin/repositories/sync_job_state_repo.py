@@ -111,19 +111,6 @@ class SyncJobStateRepo:
             ],
         )
 
-    def unfinished(self, consumer_id: str) -> list[str]:
-        """Find already-ingested jobs requiring acknowledgement or local repair."""
-        return [
-            str(row[0])
-            for row in self.db.execute(
-                f"""SELECT job_id FROM {SYNC_JOB_STATE.full_name}
-                WHERE consumer_id = ? AND (ack_state IN ('pending', 'unknown')
-                    OR setup_state != 'complete' OR refresh_state != 'complete')
-                ORDER BY ingested_at, job_id""",  # noqa: S608  # trusted TableRef; values parameterized
-                [consumer_id],
-            ).fetchall()
-        ]
-
     def for_profile(self, consumer_id: str) -> list[SyncJobState]:
         """Read latest-first operational observations for current-grant status."""
         rows = self.db.execute(

@@ -62,8 +62,8 @@ def _curation_sequence(
     svc.set_splits(
         transaction_id,
         [
-            {"amount": Decimal("-3.00"), "category": "Coffee"},
-            {"amount": Decimal("-1.50"), "category": "Tip"},
+            {"amount": Decimal("-3.00"), "category": "Food & Drink"},
+            {"amount": Decimal("-1.50"), "category": "Services"},
         ],
         actor="cli",
     )
@@ -129,8 +129,8 @@ def test_audit_log_idempotency() -> None:
         svc.set_splits(
             transaction_id,
             [
-                {"amount": Decimal("-3.00"), "category": "Coffee"},
-                {"amount": Decimal("-1.50"), "category": "Tip"},
+                {"amount": Decimal("-3.00"), "category": "Food & Drink"},
+                {"amount": Decimal("-1.50"), "category": "Services"},
             ],
             actor="cli",
         )

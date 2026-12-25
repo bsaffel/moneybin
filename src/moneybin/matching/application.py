@@ -167,24 +167,6 @@ class MatchDecisionApplication:
         self._seen.add(match_id)
         self._requested.append((match_id, status, prior, changed))
 
-    def accept_pending(self, *, match_type: str | None = None) -> None:
-        """Request acceptance of every currently pending match in an optional scope."""
-        self._ensure_open()
-        if self._requested:
-            raise ValueError(
-                "cannot accept pending after explicit match decision requests"
-            )
-        self._bulk_called = True
-        match_ids = self._decisions.accept_pending(
-            match_type=match_type,
-            decided_by=self._decided_by,
-            actor=self._actor,
-            in_outer_txn=True,
-        )
-        for match_id in match_ids:
-            self._seen.add(match_id)
-            self._requested.append((match_id, "accepted", "pending", True))
-
     def accept_ids(self, match_ids: tuple[str, ...]) -> None:
         """Request acceptance of the already-validated ids in their preview order."""
         self._ensure_open()

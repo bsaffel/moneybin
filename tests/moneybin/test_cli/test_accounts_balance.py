@@ -192,7 +192,7 @@ class TestAccountsBalanceShow:
             mock_service_class.return_value.current_balances.return_value = (
                 self._unanchored_payload()
             )
-            result = runner.invoke(app, ["accounts", "balance", "show"])
+            result = runner.invoke(app, ["accounts", "balance", "show", "--wide"])
 
         assert result.exit_code == 0, result.stderr
         line = next(line for line in result.stdout.splitlines() if "acct_b" in line)

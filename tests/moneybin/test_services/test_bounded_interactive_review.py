@@ -151,40 +151,59 @@ def _match(db: Database, index: int) -> None:
     )
 
 
-def test_match_exact_revalidation_hydrates_one_pair_and_retains_source_drift(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _match_queue(db: Database, size: int) -> None:
     create_core_tables(db)
     db.execute("CREATE SCHEMA IF NOT EXISTS prep")
     db.execute("""CREATE TABLE prep.int_transactions__unioned (
         source_type VARCHAR, source_transaction_id VARCHAR, account_id VARCHAR,
         transaction_date DATE, amount DECIMAL(18,2), currency_code VARCHAR,
         description VARCHAR)""")
-    for index in range(20):
+    for index in range(size):
         _match(db, index)
-    sizes = _measure(db, monkeypatch)
-    observations: list[str] = []
+
+
+def test_a_page_of_matches_reads_every_side_in_a_fixed_number_of_queries(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from moneybin.services.matching_service import MatchingService
 
-    observation = MatchingService.get_source_observation
+    _match_queue(db, 20)
+    execute = db.execute
+    queries: list[str] = []
 
-    def measured_observation(
-        self: MatchingService, **keys: str
-    ) -> dict[str, Any] | None:
-        observations.append(keys["source_transaction_id"])
-        return observation(self, **keys)
+    def counted(query: str, *args: Any, **kwargs: Any) -> Any:
+        queries.append(query)
+        return execute(query, *args, **kwargs)
 
-    monkeypatch.setattr(MatchingService, "get_source_observation", measured_observation)
+    monkeypatch.setattr(db, "execute", counted)
+    service = MatchingService(db)
+    assert len(service.get_pending(limit=1)) == 1
+    for_one = len(queries)
+    queries.clear()
+    rows = service.get_pending(limit=20)
+
+    assert len(queries) == for_one
+    assert len(rows) == 20
+    for row in rows:
+        assert row["transaction_a"]["amount"] == -5
+        assert row["transaction_a"]["description"] == "first observation"
+        assert row["transaction_b"]["amount"] == 5
+        assert row["transaction_b"]["description"] == "second observation"
+
+
+def test_match_exact_revalidation_hydrates_one_pair_and_retains_source_drift(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _match_queue(db, 20)
+    sizes = _measure(db, monkeypatch)
     with patch(
         "moneybin.cli.commands.interactive_review.get_database",
         return_value=nullcontext(db),
     ):
         item = load_items("matches", 1)[0]
         sizes.clear()
-        observations.clear()
         assert _current_item(item) == item
-        assert sizes == [1]
-        assert observations == ["a-0", "b-0"]
+        assert sizes == [1, 2]  # the decision, then its two transactions
         db.execute("""UPDATE prep.int_transactions__unioned SET description = 'changed'
                       WHERE source_transaction_id = 'a-0'""")
         assert _current_item(item) != item
@@ -264,8 +283,8 @@ def test_bounded_identity_preserves_legacy_order_and_anchor_guards(
             status="rejected",
             decided_by="user",
             actor="test",
-            provisional_display_name="Synthetic provisional",
-            candidate_display_name="Synthetic candidate",
+            provisional_account_name="Synthetic provisional",
+            candidate_account_name="Synthetic candidate",
         )
     else:
         repo.update_status(

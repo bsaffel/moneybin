@@ -323,9 +323,6 @@ class TestSpecificCodes:
         [
             "import_parse_error",
             "import_interrupted",
-            "import_file_not_found",
-            "import_format_unknown",
-            "import_superseded",
             "mutation_constraint_violation",
             "mutation_not_found",
             "mutation_ambiguous",
@@ -336,10 +333,6 @@ class TestSpecificCodes:
             "mutation_confirmation_required",
             "mutation_invalid_input",
             "mutation_nothing_to_do",
-            "audit_fk_violation",
-            "audit_sign_violation",
-            "audit_unbalanced_transfer",
-            "audit_orphan_state",
             "refresh_match_failed",
             "refresh_categorize_failed",
             "refresh_model_failed",
@@ -352,6 +345,7 @@ class TestSpecificCodes:
             "infra_not_found",
             "infra_file_not_found",
             "sync_error",
+            "sync_schedule_error",
             "gsheet_error",
         ],
     )
