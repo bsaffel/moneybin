@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import pytest
+import uvicorn
 from starlette.background import BackgroundTask
 from starlette.requests import Request
 from starlette.responses import Response
@@ -374,6 +375,46 @@ async def test_prebound_browser_stops_pending_work(
     out, err = capsys.readouterr()
     for value in (fragment, proof, cookie):
         assert value not in out + err + caplog.text
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("phase", ["startup", "expiry", "owner_exit"])
+async def test_server_failure_blocks_without_masking_owner_cancellation(
+    phase: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    listeners: list[socket.socket] = []
+    serve = uvicorn.Server.serve
+    now = 0.0
+    started = asyncio.Event()
+
+    async def fail(server: uvicorn.Server, sockets: list[socket.socket]) -> None:
+        listeners.extend(sockets)
+        if phase != "startup":
+            started.set()
+            await serve(server, sockets=sockets)
+        raise RuntimeError("synthetic-private-detail")
+
+    monkeypatch.setattr(uvicorn.Server, "serve", fail)
+    async with asyncio.timeout(5):
+        task = asyncio.create_task(
+            launch_setup(open_browser=lambda _: True, clock=lambda: now)
+        )
+        if phase != "startup":
+            await started.wait()
+        if phase == "owner_exit":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            now = 60
+            assert await task == "blocked"
+    (listener,) = listeners
+    assert listener.fileno() == -1
+    out, err = capsys.readouterr()
+    assert "synthetic-private-detail" not in out + err + caplog.text
 
 
 @pytest.mark.integration
