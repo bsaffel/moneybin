@@ -26,7 +26,7 @@ CLI serves three peer consumers, not just one:
 What this means in practice:
 
 - Data primitives (export commands, file-based inputs, stdin/stdout JSON) are designed once and serve all three consumers.
-- Redaction contracts apply identically across CLI and MCP — never assume CLI users are "trusted enough to skip redaction."
+- Privacy declarations apply identically across CLI and MCP (the same payload types, sensitivity stamp and audit classes), but masking does not: MCP and `sql_query` mask declared Critical fields because they leave the machine, and local CLI output, text or JSON, is unmasked. Logs are not local output: never put a value that can be an account key into a `logger` call (see `identifiers.md`).
 - Every interactive prompt must have a flag equivalent (see Non-Interactive Parity below) — agents cannot navigate prompts.
 - `--output json` returns the same envelope shape MCP returns (see `mcp.md` Response Envelope).
 
@@ -46,6 +46,10 @@ def command_function(
             result = BusinessClass(db).main_operation(source_path)
     render_or_json(build_envelope(data=result), output, cli_actor="command_name")
 ```
+
+`render_or_json` writes the privacy-log event for text and JSON alike. A read
+that renders its own text calls it first, outside any `if output == JSON`
+guard, then returns when `output` is JSON.
 
 ## Error Handling
 
@@ -72,11 +76,17 @@ still surfaces as a failure. `typer.Exit` passes through untouched.
   families off their modules and fails when one drifts out of coverage.
 - Use `raise typer.Exit(code) from e` for early exits the classifier should not
   see (mutually exclusive flags, a declined prompt).
+- **Read a date or number argument with `parse_cli_date`, `parse_cli_timestamp`
+  or `parse_cli_decimal`**, before opening the database. Each names the argument,
+  exits 2 and honors `--output json`.
+  `test_date_and_amount_arguments.py` lists every such argument.
 - Exit codes: 0 = success, 1 = general error, 2+ = command-specific.
 
 ## Secrets in Error Output
 
-Recovery messages containing keys, tokens, or credentials must go to stderr via `typer.echo(..., err=True)` — **never through `logger.*()`**. The log pipeline persists to files and hex keys won't match PII regex patterns.
+Recovery messages containing keys, tokens, or credentials must go to stderr via `typer.echo(..., err=True)` — **never through `logger.*()`**. The log pipeline persists to files and nothing filters a line after it is written.
+
+The same holds for a classified refusal: `report_user_error` (`cli/utils.py`) prints the message and hint and logs only the error's type and code, because a message can quote what the caller typed.
 
 ## Multi-State Operations
 
@@ -171,7 +181,7 @@ or DEBUG. Locked by `tests/moneybin/test_logging_config.py::TestConsoleNoiseFilt
 
 Every command that **reads but does not mutate** state MUST accept:
 
-- `-o, --output {text,json}` — output format. `text` is human-readable, `json` is machine-readable. The `json` branch must serialize the same **records and values** the text branch displays: the same rows, the same amounts, the same masking. It may carry more *fields* — where a text table renders a declared subset of its columns, JSON still carries every one (see `--wide` below). Narrowing is a reading aid for a terminal, never a difference in what the two branches know.
+- `-o, --output {text,json}` — output format. `text` is human-readable, `json` is machine-readable. The `json` branch must serialize the same **records and values** the text branch displays: the same rows, the same amounts. It may carry more *fields* — where a text table renders a declared subset of its columns, JSON still carries every one (see `--wide` below). Narrowing is a reading aid for a terminal, never a difference in what the two branches know.
 - `-q, --quiet` — suppress informational output (status lines, progress, optional next-step hints). Preserve result rows and required recovery actions.
 - `--wide` — on a command whose text table renders a declared subset of its columns, restore the full projection. Text-only: `--output json` always carries every column. A command that renders everything by default does not need it.
 - `--json-fields` — comma-separated field projection for `--output json` (e.g. `--json-fields id,date,amount`). Only applies when `--output json` is active; silently ignored otherwise. Added progressively as each read-only command is extended — declare as `json_fields: str | None = json_fields_option` and pass to `render_or_json(json_fields=json_fields)`. Commands that implement it MUST enumerate available field names in their `--help` text (e.g. `"Available fields: id, date, amount, description, category, account_id"`).
@@ -199,6 +209,10 @@ shape of result:
 | A collection of records | `render_rows(columns, rows, money=...)` | stdout | never suppressed |
 | A labelled scalar block | `render_summary(pairs, title=...)` | stdout | never suppressed |
 | An informational status line | `render_note(message, quiet=..., warn=...)` | stderr | suppressed |
+
+`render_summary` groups an `int` value by thousands, so pass a count as the
+`int`, never `str(count)`, and pass an integer that is not a count (a seed, a
+year) as `str`.
 
 Neither result renderer takes a `quiet` parameter, so there is no way to route
 data through this module and have it silenced.
@@ -229,6 +243,11 @@ meaning off the raw number: `spending_trend.total_spend` is `SUM(ABS(amount))`,
 so colouring on sign alone would render spending as green income. Pass the
 declaration as `render_rows(..., money={"amount": Money("flow")})`; a report
 declares it on its `OutputColumn` instead and the framework passes it through.
+
+**Undeclared columns.** `sql query` and a saved report run SQL nobody
+annotated, so they take `money=`, `numeric=`, `grouped=` and `framing=` from
+`infer_columns`, which reads the derived privacy class. Use it only where no
+author exists to declare; a command or a packaged report declares its own.
 
 **Narrowed tables.** A report declares `default_columns` on `@report` — the
 columns a text reader sees before `--wide` — and the generated command resolves
@@ -316,8 +335,10 @@ columns first and numbers survive whole.
 A per-unit price, a share count, an FX rate and a match score all belong in
 `numeric=` precisely *because* they are excluded from `money=` — rounding a
 `DECIMAL(28,10)` close to two places would print `0.00` — and that exclusion
-used to take the no-fold guarantee with it. Every column holding a bare number
-declares one of the two; there is no third state. Do not copy
+used to take the no-fold guarantee with it. A `numeric=`
+cell prints every stored digit with the terminal's minus glyph and never an
+exponent, so do not pre-format one with `str()`. Every column holding a bare
+number declares one of the two; there is no third state. Do not copy
 `no_wrap=True` onto the text columns to make a table fit — applied to every
 column it leaves Rich nothing wrappable to give up, and it then crops
 `1,234,567.89` to `1,234`, which is the same misread by another route. The
@@ -333,7 +354,7 @@ stays out of it. `percent=` names the subset storing a ratio, printed by
 and a `_pct` column that omits it prints eighteen float digits. `nowrap=` gives
 a text column the same no-fold guarantee without right-aligning it: a
 timestamp, an actor, an action name that would be misread split across two
-lines. A report column whose NULL means no category was assigned declares
+lines. A `date` value needs no declaration: its column never folds. A report column whose NULL means no category was assigned declares
 `OutputColumn(uncategorized=True)` and prints that NULL as `Uncategorized`.
 
 Curation is still the answer for a table that is simply too wide. The renderer

@@ -561,8 +561,7 @@ def test_run_returns_the_receipt_when_the_audit_write_cannot_open(
     second artifact. Fail loudly in the log, not in the return value.
 
     What reaches the log is bounded too: a lock or attach failure carries the
-    database path in its message, and ``SanitizedLogFormatter`` masks amounts
-    and account numbers, not filesystem paths.
+    database path in its message.
     """
     failures = metrics_registry.EXPORT_RECEIPT_FAILURES_TOTAL.labels(
         destination_kind="local", reason="DatabaseLockError"

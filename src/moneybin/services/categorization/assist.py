@@ -27,6 +27,9 @@ from moneybin.tables import FCT_TRANSACTIONS, TRANSACTION_CATEGORIES
 
 logger = logging.getLogger(__name__)
 
+# How sources type a transfer: OFX <TRNTYPE>, and the usual CSV "Type" value.
+_TRANSFER_TYPES = frozenset({"XFER", "TRANSFER"})
+
 
 @dataclass(frozen=True)
 class RedactedTransaction:
@@ -50,6 +53,9 @@ class RedactedTransaction:
     transaction_type: str | None
     check_number: str | None
     is_transfer: bool
+    possible_transfer: bool
+    """The source typed this row a transfer, but no matching leg is confirmed.
+    Categorizing it as spending or income would count money that only moved."""
     transfer_pair_id: str | None
     payment_channel: str | None
     amount_sign: Literal["+", "-", "0"]
@@ -64,6 +70,7 @@ class RedactedTransaction:
             "transaction_type": self.transaction_type,
             "check_number": self.check_number,
             "is_transfer": self.is_transfer,
+            "possible_transfer": self.possible_transfer,
             "transfer_pair_id": self.transfer_pair_id,
             "payment_channel": self.payment_channel,
             "amount_sign": self.amount_sign,
@@ -162,6 +169,8 @@ class AssistBridge:
                     transaction_type=row[4],
                     check_number=row[5],
                     is_transfer=bool(row[6]),
+                    possible_transfer=not row[6]
+                    and (row[4] or "").strip().upper() in _TRANSFER_TYPES,
                     transfer_pair_id=row[7],
                     payment_channel=row[8],
                     amount_sign=_amount_sign_label(row[9]),

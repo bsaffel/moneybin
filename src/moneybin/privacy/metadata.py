@@ -11,6 +11,7 @@ from typing import (
     TYPE_CHECKING,
     Annotated,
     Any,
+    Literal,
     LiteralString,
     Union,
     cast,
@@ -240,6 +241,7 @@ def classified_next_step(
     cli: tuple[str, ...],
     verb: LiteralString = "Run",
     required: bool = False,
+    when: Literal["always", "rows", "empty"] = "always",
 ) -> NextStep:
     """Build a next step and its MCP evidence from the same proven components."""
     from moneybin.errors import NextStep
@@ -258,5 +260,6 @@ def classified_next_step(
         mcp=mcp_text,
         verb=verb,
         required=required,
+        when=when,
         mcp_disclosure=evidence,
     )

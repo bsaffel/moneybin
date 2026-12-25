@@ -11,7 +11,7 @@ WITH base AS (
   SELECT
     t.transaction_id,
     t.account_id,
-    a.display_name AS account_name,
+    a.account_name,
     t.transaction_date AS txn_date,
     t.amount,
     t.description,

@@ -34,6 +34,19 @@ class TestDoctorCommand:
         # exit 0 (pass) or 1 (fail with real violations) — never crash
         assert result.exit_code in (0, 1)
 
+    def test_doctor_does_not_load_sqlmesh(self, e2e_profile: dict[str, str]) -> None:
+        """Python's own import log is the witness, so no in-process import hides."""
+        result = run_cli(
+            "system",
+            "doctor",
+            env={**e2e_profile, "PYTHONPROFILEIMPORTTIME": "1"},
+        )
+        imported = {
+            line.rpartition("|")[2].strip() for line in result.stderr.splitlines()
+        }
+        assert "moneybin.services.doctor_service" in imported
+        assert "sqlmesh" not in imported
+
     def test_doctor_json_output_shape(self, e2e_profile: dict[str, str]) -> None:
         result = run_cli("system", "doctor", "--output", "json", env=e2e_profile)
         assert "Traceback" not in result.stderr

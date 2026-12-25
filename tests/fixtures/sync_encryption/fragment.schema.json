@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://moneybin.app/contracts/sync-encryption/v1/fragment.schema.json",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "suite": {
+      "const": "age-x25519-v1"
+    },
+    "subject": {
+      "type": "object",
+      "properties": {
+        "issuer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "required": [
+        "issuer",
+        "subject"
+      ],
+      "additionalProperties": false
+    },
+    "job_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "generation": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "connection_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "provider": {
+      "const": "plaid"
+    },
+    "domain": {
+      "enum": [
+        "cash",
+        "investments"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "accounts",
+        "transactions",
+        "balances",
+        "removed_transactions",
+        "securities",
+        "investment_transactions",
+        "investment_holdings"
+      ]
+    },
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    }
+  },
+  "required": [
+    "version",
+    "suite",
+    "subject",
+    "job_id",
+    "generation",
+    "sequence",
+    "connection_id",
+    "provider",
+    "domain",
+    "kind",
+    "records"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "domain": {
+            "const": "cash"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "accounts",
+              "transactions",
+              "balances",
+              "removed_transactions"
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "accounts",
+              "balances",
+              "securities",
+              "investment_transactions",
+              "investment_holdings"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

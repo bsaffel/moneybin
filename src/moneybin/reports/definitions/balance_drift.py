@@ -90,7 +90,7 @@ def _rebucket_status(rows: list[dict[str, Any]], _currency: str) -> None:
     view=REPORTS_BALANCE_DRIFT,
     classes={
         "account_id": DataClass.RECORD_ID,
-        # dim_accounts.display_name (user-authored) → USER_NOTE; not the bank's
+        # dim_accounts.account_name (user-authored) → USER_NOTE; not the bank's
         # official_name (INSTITUTION) nor gsheet_connections.account_name.
         "account_name": DataClass.USER_NOTE,
         "currency_code": DataClass.CURRENCY,
@@ -251,7 +251,7 @@ def balance_drift(
     Args:
         db: Open read-only database connection.
         account: Filter to an account; accepts account_id or case-insensitive
-            display_name. Ambiguous display_name matches raise; None for all.
+            account_name. Ambiguous account_name matches raise; None for all.
         status: drift | warning | clean | no-data | currency-mismatch |
             investment-ledger | all.
             Selects on the bucket in each row's own currency. A display-
@@ -283,13 +283,14 @@ def balance_drift(
     if account:
         sql += " AND account_id = ?"
         # Bind the filter to the resolved account_id (free-text → id at the
-        # boundary; raises on ambiguity) per the identifiers rule.
+        # boundary) per the identifiers rule. The view leaves archived accounts
+        # out, so naming one is refused rather than answered with no rows.
         #
         # R9's worked example: the *parameter* is declared
         # ACCOUNT_IDENTIFIER — free text a user typed — while the *binding* is a
         # minted opaque surrogate, RECORD_ID. Neither class describes the other's
         # value, so the class travels with the binding.
-        resolved = AccountService(db).resolve_strict(account)
+        resolved = AccountService(db).resolve_account(account, allow_archived=False)
         params.append(Binding(resolved, DataClass.RECORD_ID))
         account_ids = (resolved,)
     if status != "all":
@@ -320,6 +321,7 @@ def balance_drift(
                 "parameters={'account': '<name or id>'})"
             ),
             verb="Rerun",
+            when="rows",
         ),
         classified_next_step(
             reason=public_literal("showing drift rows"),
@@ -328,8 +330,29 @@ def balance_drift(
                 "reports(report_id='core:balance_drift', parameters={'status': 'drift'})"
             ),
             verb="Rerun",
+            when="rows",
         ),
     ]
+    if account is None and status == "all" and since is None:
+        # Unfiltered and empty means no balance was ever asserted.
+        actions.append(
+            classified_next_step(
+                reason=public_literal("recording a balance to check against"),
+                cli=(
+                    "accounts",
+                    "balance",
+                    "assert",
+                    "<account>",
+                    "<YYYY-MM-DD>",
+                    "<amount>",
+                ),
+                mcp=public_literal(
+                    "accounts_balance_assert(account='<name or id>', "
+                    "as_of='<YYYY-MM-DD>', amount='<amount>')"
+                ),
+                when="empty",
+            )
+        )
     return ReportQuery(
         sql,
         params,

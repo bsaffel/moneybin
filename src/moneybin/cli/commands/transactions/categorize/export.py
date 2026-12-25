@@ -22,10 +22,8 @@ def categorize_export_uncategorized(
         "-o",
         help="Write JSON to this file path instead of stdout.",
     ),
-    account_filter: list[str] | None = typer.Option(
-        None,
-        "--account-filter",
-        help="Restrict to transactions in these account IDs (repeatable).",
+    accounts: list[str] = typer.Option(
+        [], "--account", help="Account name, handle or id (repeatable)."
     ),
     limit: int | None = typer.Option(
         None,
@@ -39,8 +37,10 @@ def categorize_export_uncategorized(
     Output is a JSON array of objects with the full ``RedactedTransaction``
     shape — ``transaction_id``, ``description_scrubbed``, ``memo_scrubbed``,
     ``source_type``, plus structural signals (``transaction_type``,
-    ``check_number``, ``is_transfer``, ``transfer_pair_id``,
-    ``payment_channel``, ``amount_sign``). Merchant text is sent in full —
+    ``check_number``, ``is_transfer``, ``possible_transfer``,
+    ``transfer_pair_id``, ``payment_channel``, ``amount_sign``).
+    ``possible_transfer`` marks a row its source typed as a transfer with no
+    confirmed other leg. Merchant text is sent in full —
     only embedded PII (e.g. account numbers) is masked. No amounts, dates, or
     account identifiers. Feed the output to an LLM, fill in
     category/subcategory, then pipe back through
@@ -50,6 +50,7 @@ def categorize_export_uncategorized(
     from moneybin.config import get_settings
     from moneybin.metrics.registry import CATEGORIZE_ASSIST_CALLS_TOTAL
     from moneybin.privacy.sensitivity import audit_log
+    from moneybin.services.account_service import AccountService
     from moneybin.services.categorization import CategorizationService
 
     with handle_cli_errors():
@@ -60,9 +61,11 @@ def categorize_export_uncategorized(
                 if limit is not None
                 else get_settings().categorization.assist_default_batch_size
             )
+            resolver = AccountService(db)
+            account_ids = [resolver.resolve_account(a) for a in accounts] or None
             rows = svc.categorize_assist(
                 limit=effective_limit,
-                account_filter=account_filter or None,
+                account_filter=account_ids,
             )
 
     CATEGORIZE_ASSIST_CALLS_TOTAL.labels(surface="cli").inc()
@@ -72,7 +75,7 @@ def categorize_export_uncategorized(
         sensitivity="medium",
         metadata={
             "txn_count": len(rows),
-            "account_filter": list(account_filter) if account_filter else None,
+            "account_filter": account_ids,
         },
     )
 
@@ -92,7 +95,7 @@ def categorize_export_uncategorized(
         emit_human_result(
             compose_human_result([
                 build_summary(
-                    [("Transactions", str(len(payload))), ("File", str(output))],
+                    [("Transactions", len(payload)), ("File", str(output))],
                     title="Uncategorized transactions exported",
                     terminal=get_terminal_policy(),
                 )

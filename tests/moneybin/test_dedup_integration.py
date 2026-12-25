@@ -9,12 +9,10 @@ import pytest
 from moneybin.config import MatchingSettings
 from moneybin.database import Database
 from moneybin.matching.engine import TransactionMatcher
-from moneybin.matching.hashing import gold_key_matched, gold_key_unmatched
-from moneybin.matching.persistence import (
-    get_active_matches,
-)
+from moneybin.matching.hashing import gold_key_unmatched
 from moneybin.matching.priority import seed_source_priority
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
+from tests.moneybin.db_helpers import active_match_decisions
 
 
 def _seed_test_data(db: Database) -> None:
@@ -157,6 +155,7 @@ def _create_test_unioned_view(db: Database) -> None:
         SELECT
             t.source_transaction_id,
             t.account_id,
+            t.account_id AS source_account_key,
             t.date_posted_source_date AS transaction_date,
             amount::DECIMAL(18,2) AS amount,
             TRIM(payee) AS description,
@@ -170,6 +169,7 @@ def _create_test_unioned_view(db: Database) -> None:
         SELECT
             transaction_id AS source_transaction_id,
             account_id,
+            account_id AS source_account_key,
             transaction_date,
             amount::DECIMAL(18,2) AS amount,
             description,
@@ -199,7 +199,7 @@ class TestEndToEndDedup:
             f"Expected 1 auto-merge, got {result.auto_merged}"
         )
 
-        active = get_active_matches(db, match_type="dedup")
+        active = active_match_decisions(db, match_type="dedup")
         assert len(active) == 1
         assert active[0]["source_type_a"] in ("csv", "ofx")
         assert active[0]["source_type_b"] in ("csv", "ofx")
@@ -230,7 +230,7 @@ class TestEndToEndDedup:
         assert result1.auto_merged >= 1
 
         # Undo (but don't reject)
-        active = get_active_matches(db, match_type="dedup")
+        active = active_match_decisions(db, match_type="dedup")
         MatchDecisionsRepo(db).reverse(
             active[0]["match_id"], reversed_by="user", actor="cli"
         )
@@ -266,10 +266,3 @@ class TestEndToEndDedup:
 
         assert sql_key is not None
         assert py_key == sql_key[0]
-
-        group_key = gold_key_matched([
-            ("csv", "txn_csv", "acct1"),
-            ("ofx", "txn_ofx", "acct1"),
-        ])
-        assert len(group_key) == 16
-        assert group_key != py_key

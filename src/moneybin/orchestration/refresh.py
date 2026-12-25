@@ -89,6 +89,9 @@ from moneybin.services.refresh_outcome import (
     find_stage,
 )
 from moneybin.services.transform_service import TransformService
+from moneybin.services.withheld_accounts import withheld_accounts_or_none
+from moneybin.services.withheld_notice import WithheldAccounts
+from moneybin.tables import EXCHANGE_RATE_COVERAGE, EXCHANGE_RATES
 
 if TYPE_CHECKING:
     # Type-only: importing this at runtime would pull polars into the CLI
@@ -154,6 +157,8 @@ class RefreshResult:
     # recover a count short of re-querying for it.
     stages: tuple[StageOutcome, ...] = field(default_factory=tuple)
     requested_steps: tuple[str, ...] = field(default_factory=tuple)
+    # Imported accounts the rebuilt models leave out, and the repair for each.
+    withheld: WithheldAccounts = field(default_factory=WithheldAccounts)
 
     def stage(self, step: str) -> StageOutcome | None:
         """This result's entry for one step. See :func:`find_stage`."""
@@ -201,6 +206,7 @@ def step_outcome(
         rate_pairs_failed=() if rates is None else tuple(rates.pairs_failed),
         rate_pairs_unsupported=() if rates is None else tuple(rates.pairs_unsupported),
         rate_pairs_discarded=() if rates is None else tuple(rates.pairs_discarded),
+        withheld=result.withheld,
     )
 
 
@@ -227,13 +233,11 @@ def _rates_stage(
 def _restate_rate_spine(db: Database) -> str | None:
     """Rebuild the rate spine after a rates-only refresh wrote into it.
 
-    `core.fct_exchange_rates_daily` is kind FULL: the full cascade picks new
-    rates up with its second apply, but `steps=["rates"]` runs no apply, so
-    without this the net-worth reports keep pricing at the old carried-forward
-    rate. Restates from the two raw tables the step writes.
+    `core.fct_exchange_rates_daily` is kind FULL and `steps=["rates"]` runs no
+    apply, so without this the net-worth reports keep pricing at the old
+    carried-forward rate. Restates from the two raw tables the step writes.
     """
     from moneybin.services.restate import restate_after_write
-    from moneybin.tables import EXCHANGE_RATE_COVERAGE, EXCHANGE_RATES
 
     try:
         restate_after_write(
@@ -408,7 +412,7 @@ def refresh(
             pending_review = exc.partial.pending_review
             pending_transfers = exc.partial.pending_transfers
             transfers_retired = exc.partial.transfers_retired
-        except (duckdb.CatalogException, duckdb.BinderException):
+        except (duckdb.CatalogException, duckdb.BinderException) as e:
             # Views not built yet (first load precedes SQLMesh apply) — an
             # expected precondition, not a crash. Stay quiet; no error surfaced
             # so a fresh DB's first refresh doesn't report a false failure.
@@ -417,7 +421,10 @@ def refresh(
             # stale view would otherwise be told no duplicates exist when
             # nothing was examined.
             matching_skipped = True
-            logger.debug("Matching skipped (views may not exist yet)", exc_info=True)
+            logger.debug(
+                f"Matching skipped (views may not exist yet): {type(e).__name__} "
+                f"at {exception_origin(e.__cause__ or e)}"
+            )
         except Exception as exc:  # surface a real crash; never abort the pipeline
             matching_error = _step_error(exc, step="Matching")
         # One append covering all four branches rather than one per branch: the
@@ -535,7 +542,11 @@ def refresh(
 
     duration_seconds = apply_result.duration_seconds
     if rate_backfill is not None and rate_backfill.rates_written > 0:
-        rate_apply_result = transform_service._apply_sqlmesh()  # pyright: ignore[reportPrivateUsage]  # reuse this run's successful membership reconciliation
+        # The apply above built everything else, so only rate readers rebuild.
+        rate_apply_result = transform_service.restate_models([
+            EXCHANGE_RATES.full_name,
+            EXCHANGE_RATE_COVERAGE.full_name,
+        ])
         duration_seconds += rate_apply_result.duration_seconds
         if not rate_apply_result.applied:
             stages[transform_stage_index] = StageOutcome(
@@ -560,6 +571,7 @@ def refresh(
         transfers_retired=transfers_retired,
         stages=tuple(stages),
         requested_steps=requested_steps,
+        withheld=withheld_accounts_or_none(db),
     )
 
 
@@ -621,7 +633,7 @@ def _run_gsheet_step(db: Database) -> list[Any]:
         )
         results = service.pull_all_healthy()
         return results
-    except Exception:  # best-effort; surfaces in logs only
+    except Exception as e:  # best-effort; surfaces in logs only
         # Distinguish "no connections → nothing to do" (debug) from
         # "connections exist but setup broke" (warning). A configured-but-
         # broken environment otherwise silently skips every scheduled pull
@@ -633,13 +645,13 @@ def _run_gsheet_step(db: Database) -> list[Any]:
         if has_connections:
             logger.warning(
                 "GSheet pull failed during setup despite healthy connections "
-                "— scheduled pulls did not run; see exception detail",
-                exc_info=True,
+                f"— scheduled pulls did not run: {type(e).__name__} "
+                f"at {exception_origin(e.__cause__ or e)}"
             )
         else:
             logger.debug(
-                "GSheet pull skipped (no connections or setup incomplete)",
-                exc_info=True,
+                "GSheet pull skipped (no connections or setup incomplete): "
+                f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
             )
         return []
     finally:
@@ -668,10 +680,13 @@ def _run_categorize_step(db: Database) -> StageOutcome:
     # must NOT be reported as a categorization failure (categorize succeeded).
     try:
         stats = CategorizationService(db).categorize_pending()
-    except (duckdb.CatalogException, duckdb.BinderException):
+    except (duckdb.CatalogException, duckdb.BinderException) as e:
         # Tables/views not built yet (first load precedes SQLMesh apply) —
         # an expected precondition, not a crash. No error surfaced.
-        logger.debug("Categorization skipped (tables may not exist yet)", exc_info=True)
+        logger.debug(
+            f"Categorization skipped (tables may not exist yet): {type(e).__name__} "
+            f"at {exception_origin(e.__cause__ or e)}"
+        )
         return StageOutcome(step="categorize", ran=False)
     except Exception as exc:  # surface a real crash; never abort the pipeline
         return StageOutcome(
@@ -702,8 +717,11 @@ def _run_categorize_step(db: Database) -> StageOutcome:
                 "  💡 Run 'moneybin transactions categorize auto review' "
                 "to review proposed rules"
             )
-    except Exception:  # informational post-step read; never fail refresh
-        logger.debug("Auto-rule proposal stats unavailable", exc_info=True)
+    except Exception as e:  # informational post-step read; never fail refresh
+        logger.debug(
+            f"Auto-rule proposal stats unavailable: {type(e).__name__} "
+            f"at {exception_origin(e.__cause__ or e)}"
+        )
     return StageOutcome(
         step="categorize",
         ran=True,

@@ -1535,8 +1535,8 @@ def test_cli_mcp_examples_use_coarse_operations_with_selectors() -> None:
     text = CLI_SPEC.read_text()
 
     for mapping in (
-        '`accounts get <id>` | `accounts(view="detail", reference=<id>)`',
-        '`accounts balance history` | `accounts_balances(view="history", reference=...)`',
+        '`accounts get <account>` | `accounts(view="detail", account=...)`',
+        '`accounts balance history` | `accounts_balances(view="history", account=...)`',
         '`reports net-worth` | `reports(report_id="core:net_worth")`',
         '`transactions matches pending` | `reviews(kind="matches", status="pending")`',
         '`transactions matches run` | `refresh_run(steps=["match"])`',
@@ -2067,10 +2067,11 @@ def test_surface_rule_uses_current_registry_examples() -> None:
         assert stale_example not in text
 
 
-def test_active_consent_guidance_discloses_deferred_enforcement() -> None:
+def test_active_consent_guidance_names_the_remote_gate() -> None:
     for path in (MCP_SPEC, ARCHITECTURE_SPEC, MCP_RULE):
-        text = path.read_text()
-        assert "global consent enforcement is deferred" in text, path
+        text = " ".join(path.read_text().split())
+        assert "enforced for AI apps connected over a network" in text, path
+        assert "consent enforcement is deferred" not in text, path
 
     current_contract = MCP_SPEC.read_text()
     rule = MCP_RULE.read_text()
@@ -3110,10 +3111,7 @@ def test_final_review_classification_and_consent_wording_match_runtime() -> None
         assert tier in architecture
     assert "`transactions` is statically high" in trust
     assert "dynamic; maximum critical" in privacy
-    assert (
-        "global consent enforcement and automatic degraded responses remain deferred"
-        in trust
-    )
+    assert "gets no Medium or High data until the person grants that app" in trust
     assert "Consent not granted, returning degraded response" not in observability
     assert "dynamic file-derived classification, maximum critical sensitivity" in pdf
 

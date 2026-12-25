@@ -28,8 +28,8 @@ from moneybin.tables import REPORTS_REALIZED_FX
         "transfer_pair_id": DataClass.RECORD_ID,
         "from_transaction_id": DataClass.RECORD_ID,
         "to_transaction_id": DataClass.RECORD_ID,
-        "from_source_transaction_id": DataClass.RECORD_ID,
-        "to_source_transaction_id": DataClass.RECORD_ID,
+        "from_source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
+        "to_source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_conversion_id": DataClass.RECORD_ID,
         "source_investment_transaction_id": DataClass.RECORD_ID,
         "source_transfer_id": DataClass.RECORD_ID,
@@ -102,12 +102,12 @@ from moneybin.tables import REPORTS_REALIZED_FX
         OutputColumn(
             "from_source_transaction_id",
             "Native reference supplying the sent leg.",
-            DataClass.RECORD_ID,
+            DataClass.ACCOUNT_IDENTIFIER,
         ),
         OutputColumn(
             "to_source_transaction_id",
             "Native reference supplying the received leg, when present.",
-            DataClass.RECORD_ID,
+            DataClass.ACCOUNT_IDENTIFIER,
         ),
         OutputColumn(
             "source_conversion_id",

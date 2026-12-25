@@ -69,11 +69,12 @@ $ moneybin synthetic generate --persona family --seed 42
 › Create it first: moneybin profile create bob
 $ moneybin profile create bob --no-init-inbox
 Profile created
-Profile:  bob (active)
+Profile:            bob (active)
+Reporting timezone: UTC
 ```
 
-Four lines are trimmed above the closing fence: the `Location:` label and the three
-lines its absolute path wrapped onto. Two SQLMesh `Target data object ... dropping
+Two lines are trimmed above the closing fence: the `Location:` label and the
+absolute path under it. Two SQLMesh `Target data object ... dropping
 it` lines above `Profile created` are trimmed as well. `profile create` makes `bob`
 the active profile; `synthetic generate` writes into the profile its persona names
 (or `--profile`), not the active one, and leaves the active profile as it found it.
@@ -91,8 +92,8 @@ Persona:             family
 Seed:                42
 History:             2023-01-01 through 2025-12-31
 Accounts saved:      4
-Transactions saved:  2886
-Ground-truth labels: 2886
+Transactions saved:  2,886
+Ground-truth labels: 2,886
 Transfer pairs:      108
 Transforms:          Completed
 ```
@@ -186,7 +187,7 @@ $ moneybin --profile bob db query "SELECT COUNT(*) AS ground_truth_rows FROM syn
 The four-line privacy notice and the initialization trace, both shown in the
 previous block, are trimmed above.
 
-The ground-truth row count matches the receipt's `Transactions saved: 2886`: one
+The ground-truth row count matches the receipt's `Transactions saved: 2,886`: one
 ground-truth row per generated transaction.
 
 To start over with a different seed or year count:

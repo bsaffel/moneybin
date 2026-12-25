@@ -174,7 +174,7 @@ class LocalOperator:
                     or not approval.operations <= supported_operations()
                     or not approval.classes
                     or not approval.classes
-                    <= frozenset(DataClass) - {DataClass.UNRESOLVED, DataClass.FLOORED}
+                    <= frozenset(DataClass) - {DataClass.UNRESOLVED}
                     or not self._session_healthy()
                 ):
                     raise LocalControlError("Local approval terms are not authorized.")

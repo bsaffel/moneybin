@@ -91,7 +91,7 @@ def test_the_identity_prompt_omits_categories_it_does_not_touch() -> None:
 def _facts(
     account_id: str,
     *,
-    display_name: str = "",
+    account_name: str = "",
     source_types: tuple[str, ...] = (),
     subtype: str | None = None,
     currency_code: str | None = None,
@@ -102,7 +102,7 @@ def _facts(
 ) -> AccountLedgerFacts:
     return AccountLedgerFacts(
         account_id=account_id,
-        display_name=display_name,
+        account_name=account_name,
         source_types=source_types,
         subtype=subtype,
         currency_code=currency_code,
@@ -123,7 +123,7 @@ def _colliding_pair() -> tuple[AccountLedgerFacts, AccountLedgerFacts]:
     shared_label = "Example Bank credit …0000"
     absorbed = _facts(
         "aaaaaaaaaaaa",
-        display_name=shared_label,
+        account_name=shared_label,
         source_types=("pdf",),
         transactions=346,
         first_date=date(2024, 5, 1),
@@ -131,7 +131,7 @@ def _colliding_pair() -> tuple[AccountLedgerFacts, AccountLedgerFacts]:
     )
     survivor = _facts(
         "ssssssssssss",
-        display_name=shared_label,
+        account_name=shared_label,
         source_types=("ofx",),
         subtype="credit card",
         currency_code="USD",
@@ -197,9 +197,9 @@ def test_an_account_fed_by_two_sources_names_both() -> None:
     avoid.
     """
     shared_label = "Example Bank credit …0000"
-    absorbed = _facts("aaaaaaaaaaaa", display_name=shared_label, source_types=("pdf",))
+    absorbed = _facts("aaaaaaaaaaaa", account_name=shared_label, source_types=("pdf",))
     survivor = _facts(
-        "ssssssssssss", display_name=shared_label, source_types=("pdf", "ofx")
+        "ssssssssssss", account_name=shared_label, source_types=("pdf", "ofx")
     )
 
     message = identity_confirm_message(
@@ -224,9 +224,9 @@ def test_a_synced_account_is_named_by_its_channel_not_its_provider() -> None:
     no user value, since the channel is what distinguishes the two sides.
     """
     shared_label = "Example Bank credit …0000"
-    absorbed = _facts("aaaaaaaaaaaa", display_name=shared_label, source_types=("pdf",))
+    absorbed = _facts("aaaaaaaaaaaa", account_name=shared_label, source_types=("pdf",))
     survivor = _facts(
-        "ssssssssssss", display_name=shared_label, source_types=("plaid",)
+        "ssssssssssss", account_name=shared_label, source_types=("plaid",)
     )
 
     message = identity_confirm_message(
@@ -248,9 +248,9 @@ def test_two_synced_sources_collapse_to_one_channel_label() -> None:
     "SYNC+SYNC" — a string that leaks the provider *count* and reads as a bug.
     """
     shared_label = "Example Bank credit …0000"
-    absorbed = _facts("aaaaaaaaaaaa", display_name=shared_label, source_types=("ofx",))
+    absorbed = _facts("aaaaaaaaaaaa", account_name=shared_label, source_types=("ofx",))
     survivor = _facts(
-        "ssssssssssss", display_name=shared_label, source_types=("plaid", "plaid")
+        "ssssssssssss", account_name=shared_label, source_types=("plaid", "plaid")
     )
 
     message = identity_confirm_message(
@@ -431,7 +431,7 @@ def test_a_two_merge_batch_describes_both_merges_in_the_batch_order() -> None:
     first_absorbed, first_survivor = _colliding_pair()
     second_absorbed = _facts(
         "bbbbbbbbbbbb",
-        display_name="Example Credit Union checking …0000",
+        account_name="Example Credit Union checking …0000",
         source_types=("csv",),
         transactions=57,
         first_date=date(2025, 2, 3),
@@ -439,7 +439,7 @@ def test_a_two_merge_batch_describes_both_merges_in_the_batch_order() -> None:
     )
     second_survivor = _facts(
         "tttttttttttt",
-        display_name="Example Credit Union checking …0000",
+        account_name="Example Credit Union checking …0000",
         source_types=("ofx",),
         transactions=612,
         first_date=date(2021, 6, 9),
@@ -535,7 +535,7 @@ def _twins(
     shared = "Example Bank credit …0000"
     absorbed = _facts(
         "aaaaaaaaaaaa",
-        display_name=shared,
+        account_name=shared,
         source_types=("ofx",),
         subtype="credit card",
         currency_code="USD",
@@ -546,7 +546,7 @@ def _twins(
     )
     survivor = _facts(
         "ssssssssssss",
-        display_name=shared,
+        account_name=shared,
         source_types=("ofx",),
         subtype="credit card",
         currency_code="USD",
@@ -558,10 +558,10 @@ def _twins(
     return absorbed, survivor
 
 
-def test_a_shared_display_name_survives_into_both_labels() -> None:
+def test_a_shared_account_name_survives_into_both_labels() -> None:
     """The name is dropped exactly when it is the most useful thing on the line.
 
-    ``_side_label`` discarded ``display_name`` whenever both sides carried the
+    ``_side_label`` discarded ``account_name`` whenever both sides carried the
     same one — which is the case the institution+last-four signal fires on, so
     the name vanished from every prompt that most needed it. "Example Bank
     credit" tells a reviewer more than "the account" even when both sides say it.
@@ -660,7 +660,7 @@ def test_two_accounts_alike_in_every_held_fact_say_so() -> None:
     absorbed, survivor = (
         _facts(
             account_id,
-            display_name="Example Bank credit …0000",
+            account_name="Example Bank credit …0000",
             source_types=("ofx",),
             subtype="credit card",
             currency_code="USD",

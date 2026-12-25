@@ -21,7 +21,7 @@ class TestSyncKeySubgroup:
         assert "rotate" not in listing.stdout
 
         invoked = runner.invoke(sync_app, ["key", "rotate"])
-        assert invoked.exit_code == 0
+        assert invoked.exit_code == 1
 
     @pytest.mark.unit
     def test_sync_rotate_key_no_longer_exists(self, runner: CliRunner) -> None:

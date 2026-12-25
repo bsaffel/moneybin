@@ -5,9 +5,9 @@ This is the shared primitive behind the ``sql_query`` MCP tool and the
 ``moneybin sql query`` CLI command. Both surfaces call
 :func:`execute_sql_query`, so privacy enforcement is
 structural rather than per-surface: the read-only gate, the queryable-schema
-allowlist, sqlglot column lineage, and CRITICAL masking all run here, below
-the adapters. Neither surface can return rows that skipped redaction, and a
-future third surface inherits the same guarantees by calling this primitive.
+allowlist, and the masked views a query runs against all live here, below the
+adapters. Neither surface can hand a query the real account numbers, and a
+future third surface inherits the same guarantee by calling this primitive.
 
 The read-only validation (``validate_read_only_query`` and its safety regexes)
 lives here too — it is a SQL-safety primitive alongside ``sql_lineage`` and
@@ -16,10 +16,10 @@ lives here too — it is a SQL-safety primitive alongside ``sql_lineage`` and
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import re
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -29,31 +29,35 @@ from sqlglot import exp
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.log_sanitizer import mask_pii_shaped, sql_digest
-from moneybin.privacy.redaction import redact_records
+from moneybin.privacy.masked_views import is_stand_in, masked_views, table_classes
 from moneybin.privacy.sql_lineage import (
-    FAIL_CLOSED_CLASS,
     SchemaSnapshot,
     SqlParseError,
     SqlSchemaError,
-    derive_query_tier,
+    column_class,
     expand_star,
     get_current_schema_snapshot,
+    input_columns,
+    input_tier,
     is_data_query,
     is_metadata_query,
     is_multi_statement,
+    is_pdf_seed_table,
     parse_cached,
+    reads_pdf_seeds,
     resolve_output_classes,
+    tables_in_scope,
     tables_outside_schemas,
 )
 from moneybin.privacy.taxonomy import DataClass, Tier
+from moneybin.sql_digest import sql_digest
 
 logger = logging.getLogger(__name__)
 
 # Data queries may reference these schemas: core/app (CLASSIFICATION registry),
 # reports (declared @report classes, ADR-013), and raw/prep (a short CRITICAL
-# declaration in INTERNAL_CRITICAL, everything else on the FLOORED content
-# net). meta/seeds stay internal — no consumer need has surfaced.
+# declaration in INTERNAL_CRITICAL, everything else readable). meta/seeds stay
+# internal — no consumer need has surfaced.
 #
 # Admitting a schema here is only half the gate: `get_current_schema_snapshot`
 # must ALSO cover it, or lineage resolves none of its columns, the conservative
@@ -175,6 +179,11 @@ def _contains_write_operation(tree: exp.Expr) -> bool:
     return any(tree.find_all(*_WRITE_EXPRESSION_TYPES))
 
 
+STAND_IN_NOTE = (
+    "Hidden values here are stand-ins such as ****5678~a3b54a21, which match only "
+    "the same value in another hidden column."
+)
+
 # This primitive backs both the MCP tool and `moneybin sql query`, and the CLI
 # has no `sql_schema` counterpart, so schema-discovery guidance names each
 # surface's own path: the cheap catalog over MCP, SHOW ALL TABLES on the CLI.
@@ -256,30 +265,33 @@ def validate_read_only_query(sql: str) -> str | None:
 class SqlQueryResult:
     """Outcome of a privacy-enforced SQL query, ready for either surface.
 
-    ``records`` are already redacted (CRITICAL columns masked); both adapters
-    consume them as-is. ``output_classes`` maps each result column to its
-    resolved data class — empty for metadata (DESCRIBE/SHOW) queries, which
-    carry no row-data classification.
+    ``records`` come from masked views, so both adapters consume them as-is.
+    ``classes_read`` is the class of every column the query read, filters
+    included — empty for metadata (DESCRIBE/SHOW) queries, which read no rows.
     """
 
     records: list[dict[str, Any]]
     columns: list[str]
-    output_classes: dict[str, DataClass]
-    tier: Tier
+    classes_read: frozenset[DataClass]
     total_count: int
     truncated: bool
-    is_metadata: bool = field(default=False)
+    is_metadata: bool = False
+    reads_stand_ins: bool = False
+    """Whether a column read holds stand-ins for real identifiers."""
+
+    @property
+    def tier(self) -> Tier:
+        """The highest tier the query read; LOW when it read no columns."""
+        return max((c.tier for c in self.classes_read), default=Tier.LOW)
 
     @property
     def classes_returned(self) -> list[str]:
         """Sorted data-class values for the envelope/audit.
 
-        ``["aggregate"]`` when no row-data classes apply (metadata or
-        pure-aggregate queries).
+        ``["aggregate"]`` when the query read no column (metadata or a bare
+        row count).
         """
-        if not self.output_classes:
-            return ["aggregate"]
-        return sorted({c.value for c in self.output_classes.values()})
+        return sorted(c.value for c in self.classes_read) or ["aggregate"]
 
 
 def _fetch(
@@ -294,102 +306,6 @@ def _fetch(
     rows = result.fetchmany(max_rows + 1)
     truncated = len(rows) > max_rows
     return columns, rows[:max_rows], truncated
-
-
-def classes_by_result_column(
-    columns: list[str],
-    output_classes: dict[str, DataClass],
-    query: str,
-) -> dict[str, DataClass]:
-    """Map every DuckDB RESULT column to a DataClass, failing closed on a miss.
-
-    Matching is BY NAME, which is robust to any divergence between sqlglot's
-    projection order and DuckDB's runtime column order (the ``SELECT *`` case) —
-    a positional join is not. Named projections and expanded ``*`` columns match
-    directly.
-
-    A miss means one of two very different things, and they must not be
-    conflated:
-
-    1. **Naming-only divergence.** sqlglot keyed an unaliased projection
-       differently than DuckDB named it (``COUNT(*)`` → DuckDB
-       ``count_star()`` vs lineage ``*``; ``MIN(account_id)`` → DuckDB
-       ``min(account_id)`` vs lineage ``?_0``). Lineage RESOLVED this column;
-       only the label differs.
-    2. **Missing lineage** — the dangerous case: the query produced runtime
-       columns lineage never saw at all. ``COLUMNS('.*')``, ``PIVOT``,
-       ``UNPIVOT``, ``SUMMARIZE`` and ``UNNEST`` over a row struct each emit
-       12–19 such columns from a single projection.
-
-    Cardinality separates them. Case 1 preserves the projection count, so when
-    it matches, position reconciles the two namings exactly (``output_classes``
-    is insertion-ordered by projection). Case 2 is precisely the case where one
-    projection fans out into many runtime columns, so the counts disagree and
-    every unmatched column fails closed to ``FAIL_CLOSED_CLASS``.
-
-    Failing closed on case 1 is not "merely conservative" — it masks
-    ``SELECT COUNT(*)``, returning ``'*****'`` and a CRITICAL tier for the most
-    common analytical query there is.
-
-    A miss must NOT fall back to the max class present in ``output_classes``.
-    That is what this code used to do, under a comment asserting "an unmasked
-    CRITICAL value can therefore never slip through" — and the assertion was
-    false in the only case that mattered. When lineage classified the single
-    opaque projection AGGREGATE, "the most sensitive class present" WAS
-    AGGREGATE, so all 19 columns of ``core.dim_accounts`` fell back to LOW and
-    ``routing_number`` was returned in the clear. A fallback computed from the
-    classes that happened to resolve cannot bound the classes that did not.
-    """
-    # A name shared by two result columns identifies neither. Lineage would
-    # hand both the one class it resolved — and since the caller builds records
-    # with dict(zip(columns, row)), the LAST value wins, so a safe literal's
-    # class can front for a sensitive column that overwrites it
-    # (SELECT 0 AS routing_number, COLUMNS('routing_number')). Nothing
-    # downstream can recover the association, so the whole row fails closed.
-    if len(set(columns)) != len(columns):
-        return {col: _fail_closed(col, query) for col in columns}
-
-    if all(col in output_classes for col in columns):
-        return {col: output_classes[col] for col in columns}
-
-    if len(columns) == len(output_classes):
-        positional = dict(zip(columns, output_classes.values(), strict=True))
-        # Position is only trustworthy if the two orderings actually agree, and
-        # every column whose name DID match is a free check on that: if any of
-        # them lands on a different class positionally, the orders are skewed
-        # and every positional answer here is suspect — including the ones for
-        # columns with no name to check against. Fall through to fail closed
-        # rather than shift a LOW class onto a CRITICAL column.
-        if all(
-            positional[col] is output_classes[col]
-            for col in columns
-            if col in output_classes
-        ):
-            return positional
-
-    return {
-        col: (
-            output_classes[col] if col in output_classes else _fail_closed(col, query)
-        )
-        for col in columns
-    }
-
-
-def _fail_closed(column: str, query: str) -> DataClass:
-    sql_hash = sql_digest(query)
-    column_hash = hashlib.sha256(column.encode()).hexdigest()[:12]
-    # For an ordinary named/expanded projection the column NAME is an
-    # identifier DuckDB derives from the query text. But the opaque-projection
-    # family this fail-closed path exists to catch — PIVOT, UNPIVOT,
-    # COLUMNS(lambda) — is exactly the case where DuckDB derives the column
-    # NAME from ROW DATA (e.g. one output column per distinct merchant name),
-    # so this path cannot assume the name is safe to log. Only its hash is
-    # logged, same treatment as the query text (No PII in logs).
-    logger.warning(
-        f"sql_query: result column (sha256={column_hash}) absent from lineage "
-        f"output; failing closed (sql sha256={sql_hash})"
-    )
-    return FAIL_CLOSED_CLASS
 
 
 def _shown_schema(tree: exp.Expr) -> str | None:
@@ -420,7 +336,16 @@ def _refuse_disallowed_schemas(tree: exp.Expr, snapshot: SchemaSnapshot) -> None
     Shared by the data and metadata paths so both refuse the same targets with
     the same code and message — a caller must not be able to learn which
     spelling the gate forgot about.
+
+    A catalog-qualified name is refused whatever its schema: it would read the
+    real table behind the masked view.
     """
+    if any(table.catalog for table in tree.find_all(exp.Table)):
+        raise UserError(
+            "Name a table as <schema>.<table>, without the database name.",
+            code=error_codes.SQL_SCHEMA_NOT_ALLOWED,
+            hint=SCHEMA_DISCOVERY_HINT,
+        )
     shown = _shown_schema(tree)
     if shown is not None:
         disallowed = [] if shown in ALLOWED_QUERY_SCHEMAS else [shown]
@@ -435,17 +360,13 @@ def _refuse_disallowed_schemas(tree: exp.Expr, snapshot: SchemaSnapshot) -> None
             # enumerated refused schemas — a few of roughly ten — which reads as
             # exhaustive and leaves an agent no reason to expect `sqlmesh__core.…`
             # or `main` to be refused. Physical table names are discoverable via
-            # SHOW ALL TABLES, so that gap was reachable in practice. The rule
-            # now covers raw/prep too: they carry no per-column registry, but
-            # every value they return passes the FLOORED content net, which is
-            # what makes them safe to admit — and is why naming the complement
-            # would have had to be rewritten again here.
+            # SHOW ALL TABLES, so that gap was reachable in practice.
             #
             # Discovery guidance is surface-qualified; see SCHEMA_DISCOVERY_HINT.
             hint=(
-                "Those carry per-column privacy classifications or a content-net "
-                "floor, which is what makes masking sound; every other schema is "
-                f"internal and has neither. {SCHEMA_DISCOVERY_HINT}"
+                "Those declare which columns hold account identifiers, which is "
+                "what makes masking sound; every other schema is internal and "
+                f"declares nothing. {SCHEMA_DISCOVERY_HINT}"
             ),
             details={"disallowed": sorted(set(disallowed))},
         )
@@ -463,12 +384,8 @@ def _refuse_disallowed_schemas(tree: exp.Expr, snapshot: SchemaSnapshot) -> None
 # identifier the CALLER wrote, verbatim, including a quoted string naming no
 # real column — `SELECT "4111 1111 1111 1111" FROM core.fct_transactions`
 # puts that exact text in the head, not just names `sql_schema` already
-# publishes. This is a round-trip of caller-authored text, not a new
-# disclosure, but it is not nothing either, so `mask_pii_shaped` runs over the
-# head as a backstop. That backstop is narrow: it catches exactly two shapes,
-# an SSN (`NNN-NN-NNNN`) and 8+ consecutive digits (see log_sanitizer.py) —
-# not general PII. A quoted name, address, or other free text the caller
-# wrote passes through unmasked. A CatalogException's first line can also
+# publishes. That is a round-trip of the caller's own text, not a disclosure,
+# so it passes through as written. A CatalogException's first line can also
 # carry a `Did you mean "x"?` suggestion DuckDB derived from its own catalog
 # (a table or function name) — not caller-authored, but not row data either,
 # and no more than `SHOW ALL TABLES` already discloses (see
@@ -496,7 +413,7 @@ _LINE_ECHO = re.compile(r"^LINE \d+:", re.MULTILINE)
 _CANDIDATE_ENUMERATION = re.compile(r"Candidate \w+:")
 
 
-def _identifier_detail(exc: Exception) -> str | None:
+def _binder_error_head(exc: Exception) -> str | None:
     """The identifier-bearing head of a DuckDB catalog/binder message.
 
     Truncates at whichever of the `LINE n:` query echo or the
@@ -513,8 +430,7 @@ def _identifier_detail(exc: Exception) -> str | None:
     ]
     if cutoffs:
         text = text[: min(cutoffs)]
-    masked, _ = mask_pii_shaped(text.strip())
-    return masked or None
+    return text.strip() or None
 
 
 # DuckDB BinderException heads for a missing column: a bare or qualified
@@ -535,7 +451,7 @@ _MISSING_COLUMN = re.compile(
 _QUALIFY_MISSING_COLUMN = re.compile(r"^(?:Unknown column|Cannot automatically join): ")
 
 
-def _is_missing_column(exc: Exception) -> bool:
+def is_missing_column(exc: Exception) -> bool:
     """Whether a bind failure names a missing column rather than a table."""
     if isinstance(exc, duckdb.BinderException):
         return _MISSING_COLUMN.match(str(exc)) is not None
@@ -544,18 +460,132 @@ def _is_missing_column(exc: Exception) -> bool:
     return False
 
 
-def execute_sql_query(db: Database, query: str, *, max_rows: int) -> SqlQueryResult:
+def _refuse_pdf_rows() -> None:
+    raise UserError(
+        "This query reads rows stored from a PDF, which need consent on this surface.",
+        code=error_codes.PRIVACY_PDF_CONSENT_REQUIRED,
+    )
+
+
+def allow_pdf_rows() -> None:
+    """The gate for a surface whose output stays with the person running it."""
+
+
+def _withhold_pdf_columns(
+    records: list[dict[str, Any]], pdf_row_gate: Callable[[], None]
+) -> None:
+    """Empty the PDF tables' column lists in a catalog listing, if the gate refuses.
+
+    ``SHOW ALL TABLES`` names no table, so the gate on the statement never sees
+    the PDF views whose columns it lists. The rest of the listing stays readable.
+    """
+    listed = [
+        record
+        for record in records
+        if "column_names" in record
+        and is_pdf_seed_table(str(record.get("schema")), str(record.get("name")))
+    ]
+    if not listed:
+        return
+    try:
+        pdf_row_gate()
+    except UserError:
+        for record in listed:
+            record["column_names"] = []
+            record["column_types"] = []
+
+
+def _pdf_text_allowed(
+    tables: set[tuple[str, str]],
+    snapshot: SchemaSnapshot,
+    pdf_row_gate: Callable[[], None],
+) -> bool:
+    """Whether saved PDF layout text may show; a refusal masks only that text."""
+    if not any(
+        key[:2] in tables and column_class(key) is DataClass.PDF_STATEMENT_TEXT
+        for key in snapshot.columns
+    ):
+        return False
+    try:
+        pdf_row_gate()
+    except UserError:
+        return False
+    return True
+
+
+def query_read_tier(db: Database, sql: str) -> Tier:
+    """The highest tier of every column ``sql`` reads; CRITICAL when unknowable."""
+    try:
+        tree = parse_cached(sql)
+        if is_metadata_query(tree):
+            return Tier.LOW
+        if not is_data_query(tree):
+            return Tier.CRITICAL
+        snapshot = get_current_schema_snapshot(db)
+        return input_tier(tree, expand_star(tree, snapshot), snapshot)
+    # sqlglot asserts, rather than raises, on shapes qualify() cannot scope.
+    except (SqlParseError, SqlSchemaError, AssertionError):
+        return Tier.CRITICAL
+
+
+def display_classes(
+    db: Database, query: str, result: SqlQueryResult
+) -> dict[str, DataClass]:
+    """The class of each result column, for choosing how a terminal prints it.
+
+    Never for masking: the views already did that, and lineage can miss a column.
+    """
+    if result.is_metadata:
+        return {}
+    snapshot = get_current_schema_snapshot(db)
+    try:
+        classes = resolve_output_classes(
+            expand_star(parse_cached(query), snapshot), snapshot, query
+        )
+    # The query already ran, so tracing it can only cost the formatting.
+    except (SqlParseError, SqlSchemaError, AssertionError):
+        return {}
+    if len(classes) == len(result.columns):
+        # DuckDB and sqlglot name an unaliased expression differently.
+        return dict(zip(result.columns, classes.values(), strict=True))
+    return {name: classes[name] for name in result.columns if name in classes}
+
+
+def _columns_read(
+    tree: exp.Expr, expanded: exp.Expr, snapshot: SchemaSnapshot
+) -> set[tuple[str, str, str]]:
+    """The columns a query reads, or every column of its tables if unknowable."""
+    read = input_columns(tree, expanded, snapshot)
+    if read is not None:
+        return read
+    tables = tables_in_scope(tree, snapshot)
+    return {key for key in snapshot.columns if key[:2] in tables}
+
+
+def execute_sql_query(
+    db: Database,
+    query: str,
+    *,
+    max_rows: int,
+    pdf_row_gate: Callable[[], None] = _refuse_pdf_rows,
+    read_gate: Callable[[Database, str], None] | None = None,
+) -> SqlQueryResult:
     """Run a read-only SQL query with full privacy enforcement.
 
     Pipeline: read-only gate → parse → metadata-or-data routing → allowlisted
-    schema gate (BOTH branches) → (data only: sqlglot lineage → execute →
-    CRITICAL masking). Returns redacted rows plus the resolved tier and
-    per-column classes.
+    schema gate (BOTH branches) → (data only: execute against masked views).
+    Returns the rows plus the classes and tier of the columns the query read.
 
     Args:
         db: An open (read-only) database connection.
         query: The SQL query to execute.
         max_rows: Row cap; one extra row is fetched to detect truncation.
+        pdf_row_gate: Raises to refuse PDF content. Called when the query names a
+            ``raw.pdf_*`` table, which it then refuses, and when a table holds
+            saved PDF layout text, which then stays masked. Refuses by default,
+            so a new surface has to choose.
+        read_gate: Raises to refuse a data query before it runs, from what it
+            reads (remote-consent-gate.md). Surfaces that stay local pass none.
 
     Raises:
         UserError: On a rejected, unparseable, out-of-scope, unknown-table, or
@@ -580,6 +610,7 @@ def execute_sql_query(db: Database, query: str, *, max_rows: int) -> SqlQueryRes
     # reach the CLI as an unhandled traceback (handle_cli_errors passes types it
     # doesn't recognize straight through) carrying DuckDB's message, which can
     # quote the query verbatim — the exact leak the `str(e)` note below guards.
+    hidden: list[str] = []
     try:
         snapshot = get_current_schema_snapshot(db)
 
@@ -602,13 +633,16 @@ def execute_sql_query(db: Database, query: str, *, max_rows: int) -> SqlQueryRes
             # a table `SELECT ... FROM raw.x` refuses, so the same secret had a
             # gated spelling and an ungated one.
             _refuse_disallowed_schemas(tree, snapshot)
+            # A PDF view's column names are the document's own table headers.
+            if reads_pdf_seeds(tree, snapshot):
+                pdf_row_gate()
             columns, rows, truncated = _fetch_metadata(db, query, max_rows)
             records = [dict(zip(columns, row, strict=False)) for row in rows]
+            _withhold_pdf_columns(records, pdf_row_gate)
             return SqlQueryResult(
                 records=records,
                 columns=columns,
-                output_classes={},
-                tier=Tier.LOW,
+                classes_read=frozenset(),
                 total_count=max_rows + 1 if truncated else len(records),
                 truncated=truncated,
                 is_metadata=True,
@@ -629,8 +663,28 @@ def execute_sql_query(db: Database, query: str, *, max_rows: int) -> SqlQueryRes
         require_current_query(db, query)
         qtree = expand_star(tree, snapshot)
         _refuse_disallowed_schemas(qtree, snapshot)
-        output_classes = resolve_output_classes(qtree, snapshot, query)
-        columns, rows, truncated = _fetch(db, query, max_rows)
+        if read_gate is not None:
+            read_gate(db, query)
+        if reads_pdf_seeds(tree, snapshot):
+            pdf_row_gate()
+        read = _columns_read(tree, qtree, snapshot)
+        tables = tables_in_scope(tree, snapshot)
+        pdf_text_allowed = _pdf_text_allowed(tables, snapshot, pdf_row_gate)
+        views = {
+            key: table_classes(*key, snapshot, pdf_text_allowed=pdf_text_allowed)
+            for key in sorted(tables)
+            if key[0] in ALLOWED_QUERY_SCHEMAS
+        }
+        classes = {
+            key: views[key[:2]][key[2]] for key in sorted(read) if key[:2] in views
+        }
+        hidden = [
+            ".".join(key)
+            for key, data_class in classes.items()
+            if data_class.tier is Tier.CRITICAL
+        ]
+        with masked_views(db, views, schemas=ALLOWED_QUERY_SCHEMAS):
+            columns, rows, truncated = _fetch(db, query, max_rows)
     # SqlSchemaError comes from the lineage qualify step; CatalogException from
     # DuckDB at execute time for an unknown TABLE; BinderException from DuckDB
     # at execute time for an unknown COLUMN (CatalogException is tables only —
@@ -668,7 +722,7 @@ def execute_sql_query(db: Database, query: str, *, max_rows: int) -> SqlQueryRes
         raise UserError(
             "Query could not be bound to the schema.",
             code=error_codes.SQL_UNKNOWN_COLUMN
-            if _is_missing_column(e)
+            if is_missing_column(e)
             else error_codes.SQL_UNKNOWN_TABLE,
             # `sql_unknown_table` is still the catch-all for every other binder
             # or catalog rejection (negative LIMIT/OFFSET, an out-of-range
@@ -680,10 +734,10 @@ def execute_sql_query(db: Database, query: str, *, max_rows: int) -> SqlQueryRes
             # for fallback behavior ("don't raise on unresolved"), not for
             # message safety. Flip it and sqlglot's OptimizeError starts
             # embedding the raw query with no `LINE n:` marker for
-            # `_identifier_detail` to split on, silently piping the query into
+            # `_binder_error_head` to split on, silently piping the query into
             # this hint. DuckDB's own CatalogException/BinderException don't
             # depend on that flag, so only they get the identifier thread.
-            hint=_identifier_detail(e) if isinstance(e, duckdb.Error) else None,
+            hint=_binder_error_head(e) if isinstance(e, duckdb.Error) else None,
         ) from e
     except duckdb.Error as e:
         # No detail: ConversionException and friends quote the offending VALUE
@@ -695,29 +749,33 @@ def execute_sql_query(db: Database, query: str, *, max_rows: int) -> SqlQueryRes
         raise UserError(
             "Query execution failed.",
             code=error_codes.SQL_QUERY_ERROR,
+            # Column names only: a cast or JSON lookup meets the mask, not the value.
+            hint=(
+                f"{', '.join(hidden)} read as stand-ins, so a "
+                "cast or JSON lookup on them fails."
+                if hidden
+                else None
+            ),
         ) from e
 
-    records = [dict(zip(columns, row, strict=False)) for row in rows]
-    col_classes = classes_by_result_column(columns, output_classes, query)
-    redacted = redact_records(records, col_classes, consent=None)
-
+    records = [
+        {
+            column: _format_wall_times(value)
+            for column, value in zip(columns, row, strict=False)
+        }
+        for row in rows
+    ]
     return SqlQueryResult(
-        records=[
-            {column: _format_wall_times(value) for column, value in record.items()}
-            for record in redacted
-        ],
+        records=records,
         columns=columns,
-        # The per-RESULT-column map, not lineage's raw output. Lineage keys its
-        # answer by sqlglot projection name, which for the opaque constructs
-        # below is not a result column name at all; reporting that map would let
-        # `tier` and `classes_returned` advertise LOW for a column this function
-        # just masked.
-        output_classes=col_classes,
-        tier=derive_query_tier(col_classes),
+        classes_read=frozenset(classes.values()),
         # total_count > returned makes has_more true downstream. We don't pay
         # for an exact COUNT(*); +1 signals "at least one more row".
         total_count=max_rows + 1 if truncated else len(records),
         truncated=truncated,
+        reads_stand_ins=any(
+            is_stand_in(key[2], data_class) for key, data_class in classes.items()
+        ),
     )
 
 
@@ -759,9 +817,9 @@ def _fetch_metadata(
         raise UserError(
             "Query could not be bound to the schema.",
             code=error_codes.SQL_UNKNOWN_COLUMN
-            if _is_missing_column(e)
+            if is_missing_column(e)
             else error_codes.SQL_UNKNOWN_TABLE,
-            hint=_identifier_detail(e),
+            hint=_binder_error_head(e),
         ) from e
     except duckdb.Error as e:
         # See execute_sql_query: keep str(e) out of both the envelope and the log.

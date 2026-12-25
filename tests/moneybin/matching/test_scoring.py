@@ -59,13 +59,15 @@ def _insert_unioned_row(
     source_origin: str,
     source_file: str = "test.csv",
     currency_code: str | None = "USD",
+    source_account_key: str = "key_1",
 ) -> None:
     db.execute(
         """
         INSERT INTO _test_unioned (
             source_transaction_id, account_id, transaction_date, amount,
-            description, source_type, source_origin, source_file, currency_code
-        ) VALUES (?, ?, ?::DATE, ?::DECIMAL(18,2), ?, ?, ?, ?, ?)
+            description, source_type, source_origin, source_file, currency_code,
+            source_account_key
+        ) VALUES (?, ?, ?::DATE, ?::DECIMAL(18,2), ?, ?, ?, ?, ?, ?)
         """,
         [
             source_transaction_id,
@@ -77,6 +79,7 @@ def _insert_unioned_row(
             source_origin,
             source_file,
             currency_code,
+            source_account_key,
         ],
     )
 
@@ -88,6 +91,7 @@ def unioned_table(db: Database) -> Database:
         CREATE TABLE _test_unioned (
             source_transaction_id VARCHAR,
             account_id VARCHAR,
+            source_account_key VARCHAR,
             transaction_date DATE,
             amount DECIMAL(18, 2),
             description VARCHAR,
@@ -1597,3 +1601,78 @@ class TestGetCandidatesWithinSource:
             rejected_pairs=rejected,
         )
         assert len(candidates) == 0
+
+
+class TestRepeatedSourceRow:
+    """One source id under two source account keys is one row imported twice."""
+
+    @staticmethod
+    def _copy(db: Database, key: str, **overrides: str) -> None:
+        row = {
+            "source_transaction_id": "pdf_a",
+            "account_id": "acct1",
+            "transaction_date": "2026-03-15",
+            "amount": "-42.50",
+            "description": "COFFEE SHOP",
+            "source_type": "pdf",
+            "source_origin": "document",
+            "source_file": f"{key}.pdf",
+        }
+        _insert_unioned_row(db, source_account_key=key, **(row | overrides))
+
+    @pytest.mark.parametrize("description", ["COFFEE SHOP", "DEPOSIT", ""])
+    def test_equal_source_ids_under_different_keys_agree(
+        self, unioned_table: Database, description: str
+    ) -> None:
+        """A blank description still agrees: the ids already prove the match."""
+        self._copy(unioned_table, "doc_1", description=description)
+        self._copy(unioned_table, "doc_2", description=description)
+
+        pairs = get_candidates_within_source(unioned_table, table="main._test_unioned")
+
+        assert [
+            (p.source_transaction_id_a, p.source_transaction_id_b) for p in pairs
+        ] == [("pdf_a", "pdf_a")]
+        assert pairs[0].descriptions_agree
+        assert pairs[0].confidence_score == pytest.approx(1.0)
+
+    def test_the_same_path_does_not_hide_a_repeat(
+        self, unioned_table: Database
+    ) -> None:
+        """A second download saved over the first keeps its path."""
+        self._copy(unioned_table, "doc_1", source_file="jan.pdf")
+        self._copy(unioned_table, "doc_2", source_file="jan.pdf")
+
+        assert (
+            len(get_candidates_within_source(unioned_table, table="main._test_unioned"))
+            == 1
+        )
+
+    def test_another_accounts_row_is_not_a_repeat(
+        self, unioned_table: Database
+    ) -> None:
+        self._copy(unioned_table, "doc_1")
+        self._copy(unioned_table, "doc_2", account_id="acct2")
+
+        assert not get_candidates_within_source(
+            unioned_table, table="main._test_unioned"
+        )
+
+    def test_a_reused_native_id_is_not_a_repeat(self, unioned_table: Database) -> None:
+        """An institution can reuse an id, so only a content-derived id is proof."""
+        for key in ("key_1", "key_2"):
+            self._copy(
+                unioned_table, key, source_type="ofx", source_transaction_id="FITID1"
+            )
+
+        assert not get_candidates_within_source(
+            unioned_table, table="main._test_unioned"
+        )
+
+    def test_cross_source_tier_ignores_repeats(self, unioned_table: Database) -> None:
+        self._copy(unioned_table, "doc_1")
+        self._copy(unioned_table, "doc_2")
+
+        assert not get_candidates_cross_source(
+            unioned_table, table="main._test_unioned"
+        )

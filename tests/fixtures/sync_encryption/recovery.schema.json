@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://moneybin.app/contracts/sync-encryption/v1/recovery.schema.json",
+  "$comment": "Local expected recovery input and AAD/secret formats; not a broker request or response.",
+  "type": "object",
+  "properties": {
+    "broker_origin": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^[^\ud800-\udfff]+$",
+      "format": "uri"
+    },
+    "subject": {
+      "type": "object",
+      "properties": {
+        "issuer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^[^\ud800-\udfff]+$"
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^[^\ud800-\udfff]+$"
+        }
+      },
+      "required": [
+        "issuer",
+        "subject"
+      ],
+      "additionalProperties": false
+    },
+    "generation": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "recipient": {
+      "type": "string",
+      "pattern": "^age1[023456789acdefghjklmnpqrstuvwxyz]{58}$"
+    },
+    "backup_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "required": [
+    "broker_origin",
+    "subject",
+    "generation",
+    "recipient",
+    "backup_digest"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "aad": {
+      "type": "object",
+      "properties": {
+        "broker_origin": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^[^\ud800-\udfff]+$",
+          "format": "uri"
+        },
+        "generation": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "issuer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^[^\ud800-\udfff]+$"
+        },
+        "recovery_suite": {
+          "const": "aes-256-gcm-v1"
+        },
+        "recipient_suite": {
+          "const": "age-x25519-v1"
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^[^\ud800-\udfff]+$"
+        },
+        "version": {
+          "type": "integer",
+          "const": 1
+        }
+      },
+      "required": [
+        "broker_origin",
+        "generation",
+        "issuer",
+        "recovery_suite",
+        "recipient_suite",
+        "subject",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "secret": {
+      "type": "string",
+      "minLength": 43,
+      "maxLength": 43,
+      "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"
+    }
+  }
+}

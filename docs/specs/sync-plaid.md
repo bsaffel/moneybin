@@ -200,7 +200,7 @@ These are defined in `sync-overview.md` and shared across all providers:
   validates into Pydantic models before `PlaidExtractor` builds typed Polars
   DataFrames for `Database.ingest_dataframe()`. No intermediate Parquet or
   plaintext temporary file is created. See ADR-007.
-- **Pending transactions.** Loaded with `pending = true`. Plaid may later confirm, modify, or remove them. Confirmed transactions arrive in subsequent syncs with `pending = false` and the same `transaction_id` — `INSERT OR REPLACE` handles the update. Removed transactions are handled via `removed_transactions`.
+- **Pending transactions.** Loaded with `pending = true`. Plaid may later confirm, modify, or remove them. A posted transaction arrives in a later sync with `pending = false` and a new `transaction_id`; its `pending_transaction_id` names the pending row, which Plaid lists in `removed_transactions`. A sync that removes a row also retires any undecided match naming it.
 
 ---
 

@@ -80,7 +80,7 @@ WITH ranked AS (
     deleted_from_source_at IS NULL
 )
 SELECT
-  COALESCE(links.account_id, ranked.account_id) AS account_id, /* canonical via the import-time resolver link; source-native only if unresolved */
+  links.account_id,
   ranked.account_id AS source_account_key,
   ranked.transaction_id,
   ranked.transaction_date,
@@ -110,7 +110,7 @@ SELECT
   ranked.extracted_at,
   ranked.loaded_at
 FROM ranked
-LEFT JOIN app.account_links AS links
+JOIN app.account_links AS links
   ON links.status = 'accepted'
   AND links.ref_kind = 'source_native'
   AND links.source_type = ranked.source_type

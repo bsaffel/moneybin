@@ -175,6 +175,13 @@ before release; digit masking leaves labels and anchors intact.
 Scanned or image-only PDFs keep today's explicit unsupported outcome. Nothing
 leaves, so no consent is asked.
 
+**What is recorded without consent.** No disclosure audit row and no document
+content. An import attempt does leave one content-free `failed` row in
+`app.import_log` (path, file digest, status, zero rows), with or without
+consent, because the statement did not load
+([`smart-import-recovery.md`](smart-import-recovery.md) Requirement 2).
+`import preview` writes no import-log row.
+
 **Where the gate lives.** The service stays synchronous. `pdf_preview` and
 `_import_pdf` gain a consent argument (an already-verified consent: a grant id
 or a verified binding). Without one they return the content-free result and
@@ -183,12 +190,12 @@ verifies a relay token, then calls the service again with the verified consent.
 The CLI does the same around its prompt or flag. Building the payload is the
 release point, so it happens only on the consented call.
 
-**Unattended paths.** Inbox processing already drains PDFs as a human actor
-(`inbox_service`), so a bridge-eligible PDF takes the seed fallback and never
-reaches the bridge. That stays: no unattended path builds a bridge request, and
-a remembered consent does **not** fire on one. A test pins it. Disclosure
-happens only when someone runs the import through MCP or `import preview` on
-the CLI.
+**Unattended paths.** Inbox processing drains PDFs as an unattended human actor
+(`inbox_service`), so a statement it cannot read moves to `failed/` with a
+needs-extraction sidecar and never reaches the bridge. No unattended path builds
+a bridge request, and a remembered consent does **not** fire on one. A test pins
+it. Disclosure happens only when someone runs the import through MCP or
+`import preview` on the CLI.
 
 ### 2. Binding
 
@@ -277,7 +284,7 @@ release; the MCP preview path re-uses the snapshot bytes.
 
 **The CLI disclosure path is new.** Today the CLI never sends PDF content.
 `import preview` on a bridge-eligible PDF prints a content-free receipt, and
-`import files` runs as a human actor and takes the seed fallback. The receipt's
+`import files` runs as a human actor and fails without disclosing. The receipt's
 hint points at `import confirm --bridge-response`, which an agent in a shell
 cannot use because it never received the material to write a response. This
 spec adds the missing step so shell-driven agents reach the same outcome as MCP
@@ -290,7 +297,8 @@ clients:
   a person can hand to any AI tool themselves.
 - `import confirm <pdf> --bridge-response <file> --confirm` already applies a
   response and is unchanged.
-- `import files` keeps its human-actor seed fallback. It never discloses.
+- `import files` stays a human-actor path: a statement it cannot read fails with
+  `import_pdf_needs_help` and is not seeded. It never discloses.
 
 The current `import preview` also writes the `smart_import_parse` audit row for
 a disclosure that never happened. §9 removes that write.
@@ -376,6 +384,39 @@ terminal prompt; that residual limit is accepted.
 One-time consents are **not** written to the ledger. They live only as the
 consumed binding plus their audit row.
 
+#### Rows already stored from a PDF
+
+A PDF that is not a statement stores its rows in `raw.pdf_seeds`, with one
+generated `raw.pdf_<alias>` view per document. Those rows are the document's
+content, so the same remembered consent governs them. An MCP `sql_query`, or a
+saved report run through the `reports` tool, that reads any of these tables is
+refused with `privacy_pdf_consent_required` unless the connected host has an
+active grant. The refusal says how the person grants it in a terminal, and its
+recovery action reads the grant status. A one-time approval covers one import
+request and never opens stored rows, so an unidentified host cannot read them.
+
+With the grant, rows are returned as stored; nothing is redacted, and the
+consent text says so. That sentence joined the text with redaction policy
+version 2, so a grant remembered under version 1 is inactive and is asked for
+again. The CLI does not gate these rows: its output goes to the person running
+it.
+
+A view's column names come from the document's headers, so they need the same
+grant. Without it, `DESCRIBE` on a PDF table is refused, and `SHOW ALL TABLES`,
+`sql_schema` and the `moneybin://schema` resource list the PDF views by name with
+no columns. The `reports` catalog lists a saved report that reads a PDF table the
+same way.
+
+A saved PDF layout (`app.pdf_formats`) keeps statement headers and lines in
+`layout_fingerprint` and `extraction_recipe`. An MCP `sql_query` returns those
+two columns as `*****` without the grant, leaving the rest of the row readable,
+and returns them as stored with it. A saved report over them always masks them.
+That sentence joined the consent text with redaction policy version 3.
+
+A saved report's stored definition is the person's own text and is not gated:
+its SQL and column map in `app.user_reports`, and their copies in the audit log,
+can name a PDF column.
+
 ### 6. Vendor terms summary
 
 Extend `privacy-and-ai-trust.md`'s provider profiles into a release-shipped
@@ -398,9 +439,7 @@ through a **new, narrow redactor**. It redacts:
 - strictly formatted SSNs (`NNN-NN-NNNN`) and nine-digit routing numbers that
   pass the ABA checksum.
 
-It does **not** reuse the log maskers (`log_sanitizer.mask_pii_shaped`). Those
-mask any long digit run by design, which would mangle unseparated amounts and
-break recipe replay. A Critical value MoneyBin did not identify can still go out.
+It does **not** mask any long digit run, which would mangle unseparated amounts and break recipe replay. A Critical value MoneyBin did not identify can still go out.
 The consent text names exactly what is redacted, never "all sensitive
 numbers", and says everything else is sent as-is.
 
@@ -536,8 +575,8 @@ number, an SSN):
   `surface-design.md` (no new MCP tool: consent rides the existing
   `import_preview` / `import_files` arguments).
 - The CLI flag name. Proposed: `--allow-ai-disclosure <request_id>`. It must
-  stay distinct from `import files --yes`, which already auto-accepts fuzzy
-  account matches.
+  stay distinct from `import files --yes`, which only stops the command from
+  asking questions and accepts nothing.
 - The CLI exit code for "consent needed".
 - The host-name and environment-marker table contents, verified against each
   host's docs.

@@ -20,7 +20,11 @@ from moneybin.cli.output import (
     quiet_option,
 )
 from moneybin.cli.render import build_summary, compose_human_result
-from moneybin.cli.utils import get_terminal_policy, handle_cli_errors
+from moneybin.cli.utils import (
+    abort_cli_error,
+    get_terminal_policy,
+    handle_cli_errors,
+)
 from moneybin.database import get_database
 from moneybin.tables import METRICS
 from moneybin.temporal import format_utc
@@ -130,9 +134,9 @@ def _value(
         # Requirement 24: declared, never derived — a metric that is not a
         # duration must not render `s`. An undeclared name is one persisted by
         # an older version and since renamed or dropped; it keeps its sum.
-        total = f"{value:.2f} {units.get(metric_name, '')}".rstrip()
-        return f"{snapshots} snapshots (sum={total})"
-    return f"{value:.2f}"
+        total = f"{value:,.2f} {units.get(metric_name, '')}".rstrip()
+        return f"{snapshots:,} snapshots (sum={total})"
+    return f"{value:,.2f}"
 
 
 def _grouped(
@@ -193,8 +197,7 @@ def stats_command(
         try:
             delta = parse_duration(since)
         except ValueError as e:
-            logger.error(str(e))
-            raise typer.Exit(1) from e
+            abort_cli_error(e, output=output, exit_code=2)
         cutoff = datetime.now(tz=UTC) - delta
         where_clauses.append("recorded_at >= ?")
         params.append(cutoff)
@@ -305,8 +308,8 @@ def stats_command(
                 [
                     ("Scope", _scope_description(since, metric)),
                     (
-                        "Metrics",
-                        f"{metric_count} across "
+                        "Recorded",
+                        f"{metric_count:,} across "
                         f"{len(grouped)} domain{'s' if len(grouped) != 1 else ''}",
                     ),
                 ],

@@ -1,14 +1,13 @@
 """Strict UTC instants and explicit legacy local-time interpretation."""
 
 from collections.abc import Callable
-from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from moneybin.temporal import (
     as_utc,
-    calendar_bounds,
     format_utc,
     interpret_legacy_time,
     parse_utc,
@@ -119,71 +118,3 @@ def test_legacy_interpretation_rejects_aware_input() -> None:
 def test_legacy_interpretation_rejects_invalid_fold(fold: int) -> None:
     with pytest.raises(ValueError):
         interpret_legacy_time(datetime(2026, 10, 15, 10), ZoneInfo("UTC"), fold=fold)
-
-
-@pytest.mark.parametrize(
-    ("start", "end", "expected_start", "expected_end", "hours"),
-    [
-        (
-            date(2026, 3, 8),
-            date(2026, 3, 9),
-            datetime(2026, 3, 8, 5, tzinfo=UTC),
-            datetime(2026, 3, 9, 4, tzinfo=UTC),
-            23,
-        ),
-        (
-            date(2026, 11, 1),
-            date(2026, 11, 2),
-            datetime(2026, 11, 1, 4, tzinfo=UTC),
-            datetime(2026, 11, 2, 5, tzinfo=UTC),
-            25,
-        ),
-    ],
-)
-def test_calendar_bounds_follow_dst(
-    start: date,
-    end: date,
-    expected_start: datetime,
-    expected_end: datetime,
-    hours: int,
-) -> None:
-    zone = ZoneInfo("America/New_York")
-
-    lower, upper = calendar_bounds(start, end, zone)
-
-    assert (lower, upper) == (expected_start, expected_end)
-    assert lower.tzinfo is UTC
-    assert upper.tzinfo is UTC
-    assert upper - lower == timedelta(hours=hours)
-    assert lower.astimezone(zone).date() == start
-    assert upper.astimezone(zone).date() == end
-
-
-@pytest.mark.parametrize(
-    ("start", "end", "zone"),
-    [
-        (date(2011, 12, 30), date(2011, 12, 31), "Pacific/Apia"),
-        (date(2011, 12, 29), date(2011, 12, 30), "Pacific/Apia"),
-        # Past transitions: tzdata releases revise upcoming ones (2026f did).
-        (date(2025, 11, 2), date(2025, 11, 3), "America/Havana"),
-        (date(2025, 11, 1), date(2025, 11, 2), "America/Havana"),
-    ],
-)
-def test_calendar_bounds_reject_missing_or_ambiguous_midnight(
-    start: date, end: date, zone: str
-) -> None:
-    with pytest.raises(ValueError):
-        calendar_bounds(start, end, ZoneInfo(zone))
-
-
-def test_calendar_bounds_allow_an_empty_interval() -> None:
-    expected = datetime(2026, 10, 15, 4, tzinfo=UTC)
-
-    assert calendar_bounds(
-        date(2026, 10, 15), date(2026, 10, 15), ZoneInfo("America/New_York")
-    ) == (expected, expected)
-
-
-def test_calendar_bounds_reject_reversed_dates() -> None:
-    with pytest.raises(ValueError):
-        calendar_bounds(date(2026, 10, 16), date(2026, 10, 15), ZoneInfo("UTC"))

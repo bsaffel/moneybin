@@ -314,7 +314,7 @@ def test_audit_temporal_decoder_preserves_nulls_omissions_and_business_dates(
     image = {
         "archived_changed_at": None,
         "archived_at": "2024-07-01",
-        "display_name": "2024-07-01T12:00:00",
+        "account_name": "2024-07-01T12:00:00",
         "metadata": {"nested": [1]},
     }
     decoded = decode_audit_row(

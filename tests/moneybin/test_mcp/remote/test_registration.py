@@ -4,6 +4,7 @@ from fastmcp import FastMCP
 
 from moneybin.mcp import server
 from moneybin.mcp.resources import register_resources
+from moneybin.mcp.surface import STANDARD_TOOL_NAMES
 
 
 async def test_independent_registries_are_complete_and_idempotent() -> None:
@@ -13,6 +14,7 @@ async def test_independent_registries_are_complete_and_idempotent() -> None:
     server.register_core_tools(first)
     first_tools, second_tools = await first.list_tools(), await second.list_tools()
     assert len(first_tools) == 50
+    assert {tool.name for tool in first_tools} == STANDARD_TOOL_NAMES
     assert {tool.name: tool.parameters for tool in first_tools} == {
         tool.name: tool.parameters for tool in second_tools
     }

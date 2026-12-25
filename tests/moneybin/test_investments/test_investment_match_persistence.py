@@ -87,9 +87,9 @@ def test_display_only_identity_edits_preserve_pending_proposal(
     service.run()
     original = service.pending()[0]["proposal_id"]
     comparison_db.execute(
-        "ALTER TABLE core.dim_accounts ADD COLUMN display_name VARCHAR"
+        "ALTER TABLE core.dim_accounts ADD COLUMN account_name VARCHAR"
     )
-    comparison_db.execute("UPDATE core.dim_accounts SET display_name = 'New display'")
+    comparison_db.execute("UPDATE core.dim_accounts SET account_name = 'New display'")
     result = service.run()
     assert result.proposed == result.stale == 0
     assert service.pending()[0]["proposal_id"] == original

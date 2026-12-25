@@ -279,6 +279,29 @@ def test_parquet_round_trips_native_typed_values_through_duckdb(
     assert relation.fetchall() == list(make_snapshot().tables[0].rows)
 
 
+def test_parquet_writes_an_unmasked_json_column_as_text(tmp_path: Path) -> None:
+    """A saved report over ``raw.pdf_seeds`` returns JSON, which is not masked."""
+    columns = (PreparedColumn("row_data", "JSON", DataClass.INTERNAL),)
+    rows = (('{"ref": "12345678"}',),)
+    table = PreparedTable(
+        name="probe",
+        source=TableRef("reports", "probe"),
+        columns=columns,
+        rows=rows,
+        checksum_sha256=prepared_table_checksum(columns, rows),
+    )
+    snapshot = replace(
+        make_snapshot(report=True),
+        tables=(table,),
+        _data_dictionary=build_data_dictionary((table,)),
+    )
+
+    rendered = render_parquet(snapshot, tmp_path / "bundle")
+
+    relation = duckdb.read_parquet(str(rendered.table_files["probe"]))
+    assert relation.fetchall() == [('{"ref": "12345678"}',)]
+
+
 def test_parquet_writes_a_masked_column_whose_value_is_no_longer_a_number(
     tmp_path: Path,
 ) -> None:

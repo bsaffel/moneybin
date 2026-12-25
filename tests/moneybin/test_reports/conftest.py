@@ -64,7 +64,7 @@ def saved_db(db: Database) -> Database:
     db.execute(
         """
         INSERT INTO core.dim_accounts
-            (account_id, routing_number, institution_name, display_name)
+            (account_id, routing_number, institution_name, account_name)
         VALUES ('acct_11112222', '021000021', 'Test Bank', 'Checking'),
                ('acct_99998888', '026009593', 'Other Bank', 'Savings')
         """

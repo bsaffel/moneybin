@@ -9,7 +9,7 @@ from tests.moneybin.test_stg_simplefin import bind_account, materialize
 
 @pytest.mark.integration
 @pytest.mark.slow
-def test_simplefin_display_uses_existing_masker_without_changing_original_name(
+def test_simplefin_name_drops_the_number_without_changing_original_name(
     db: Database,
 ) -> None:
     name = "Checking 123456789"
@@ -17,8 +17,8 @@ def test_simplefin_display_uses_existing_masker_without_changing_original_name(
     bind_account(db)
     materialize(db)
     assert db.execute(
-        "SELECT display_name FROM core.dim_accounts WHERE account_id='canonical'"
-    ).fetchone() == ("Checking ****6789",)
+        "SELECT account_name FROM core.dim_accounts WHERE account_id='canonical'"
+    ).fetchone() == ("Checking",)
     assert db.execute(
         "SELECT name, json_extract_string(original_record, '$.name') FROM raw.simplefin_accounts"
     ).fetchone() == (name, name)

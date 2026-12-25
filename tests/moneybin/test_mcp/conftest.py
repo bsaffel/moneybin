@@ -20,7 +20,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from moneybin.database import Database
-from tests.moneybin.db_helpers import create_core_tables_raw
+from tests.moneybin.db_helpers import create_core_tables_raw, link_dim_accounts
 
 _MOCK_KEY = "test-encryption-key-for-unit-tests"
 
@@ -58,6 +58,7 @@ def _mcp_db_template(  # pyright: ignore[reportUnusedFunction]  # pytest fixture
         ('ACC002', '222000050', 'SAVINGS', 'Other Bank', '5678', 'ofx',
          'other.qfx', '2025-01-01T00:00:00Z', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
     """)
+    link_dim_accounts(conn)
 
     conn.execute("""
         INSERT INTO raw.ofx_balances

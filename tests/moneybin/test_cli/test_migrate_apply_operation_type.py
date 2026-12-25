@@ -33,7 +33,7 @@ def test_migrate_apply_command_classifies_as_migration() -> None:
     ) -> Generator[MagicMock, None, None]:
         captured["read_only"] = read_only
         captured["operation_type"] = kwargs.get("operation_type")
-        yield MagicMock()
+        yield MagicMock(migrations_applied=0)
 
     runner = CliRunner()
     with (

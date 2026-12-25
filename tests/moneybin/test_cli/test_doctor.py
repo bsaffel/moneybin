@@ -115,6 +115,7 @@ def test_doctor_exits_0_when_all_pass(
     result = runner.invoke(app, ["system", "doctor"])
     assert result.exit_code == 0
     assert "all passing" in result.output
+    mock_get_db.assert_called_once_with(read_only=True)
 
 
 # --- Quiet on success (requirements 20-22) ---
@@ -528,7 +529,7 @@ def test_doctor_text_maps_an_accounts_set_fix_to_its_command(
                     RecoveryAction(
                         tool="accounts_set",
                         arguments={
-                            "account_id": "acc_choice",
+                            "account": "acc_choice",
                             "investment_source_type": "manual",
                         },
                         rationale="keep the recorded history",
@@ -537,7 +538,7 @@ def test_doctor_text_maps_an_accounts_set_fix_to_its_command(
                     ),
                     RecoveryAction(
                         tool="accounts_set",
-                        arguments={"account_id": "acc_choice"},
+                        arguments={"account": "acc_choice"},
                         rationale="rename it",
                         confidence="suggested",
                         idempotent=True,

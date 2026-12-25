@@ -384,8 +384,8 @@ Numbered, testable. Tagged by phase.
      names every overlapping pair (capped at 5, with the remainder counted
      rather than silently dropped) and sequences account-identity resolution
      (`accounts links run` / `accounts links set`) ahead of the currency
-     fix, including a concrete two-id `accounts links run <account_id>
-     <candidate_account_id>` fallback command for each shown pair, for when
+     fix, including a concrete two-account `accounts links run <account>
+     <candidate_account>` fallback command for each shown pair, for when
      the automatic sweep raises no proposal on it. Each fallback names the
      unknown-currency id first (`_orient_overlap_pair`) so `propose_pair`'s
      accepted-`source_native`-link check absorbs the likely duplicate into
@@ -411,7 +411,7 @@ Numbered, testable. Tagged by phase.
      a two-id `accounts links run` fallback would dead-end the same way the
      merged-away case's would. The detail names the pending pair and points
      at `accounts links pending` (to find the decision) then `accounts
-     links set <decision_id> --into <account_id>` (or `--standalone`)
+     links set <decision_id> --into <account>` (or `--standalone`)
      instead. A pending pair coexisting with `review_pairs` or
      `transform_ready_pairs` is named and routed the same way, through the
      shared closing described below, rather than silently dropped from a

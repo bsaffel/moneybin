@@ -13,6 +13,7 @@ names commands — and a shared hint is wrong for one of them whichever it names
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any, cast
 
 from moneybin.privacy.payloads.transactions import (
@@ -20,8 +21,13 @@ from moneybin.privacy.payloads.transactions import (
     MatchesPendingPayload,
     MatchHistoryRow,
     MatchPendingRow,
+    MatchSide,
 )
-from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
+from moneybin.protocol.envelope import (
+    ResponseEnvelope,
+    build_envelope,
+    resolve_display_currency,
+)
 from moneybin.temporal import format_utc
 
 
@@ -37,6 +43,20 @@ def _score(row: dict[str, Any]) -> float | None:
     return None if value is None else float(value)
 
 
+def _side(transaction: dict[str, Any] | None) -> MatchSide | None:
+    """Project one side's transaction; None says its source row is not loaded."""
+    if transaction is None:
+        return None
+    return MatchSide(
+        account_id=str(transaction["account_id"]),
+        account_name=transaction["account_name"],
+        transaction_date=str(transaction["transaction_date"]),
+        amount=transaction["amount"],
+        currency_code=transaction["currency_code"],
+        description=transaction["description"],
+    )
+
+
 def match_pending_row(row: dict[str, Any]) -> MatchPendingRow:
     """Project one pending decision row."""
     return MatchPendingRow(
@@ -50,6 +70,18 @@ def match_pending_row(row: dict[str, Any]) -> MatchPendingRow:
         source_transaction_id_b=str(row["source_transaction_id_b"]),
         match_status=str(row["match_status"]),
         component_key=str(row["component_key"]),
+        transaction_a=_side(row["transaction_a"]),
+        transaction_b=_side(row["transaction_b"]),
+    )
+
+
+def matches_display_currency(rows: Iterable[MatchPendingRow]) -> str | None:
+    """The one currency every loaded side is in, else None."""
+    return resolve_display_currency(
+        side.currency_code
+        for row in rows
+        for side in (row.transaction_a, row.transaction_b)
+        if side is not None
     )
 
 
@@ -82,11 +114,10 @@ def matches_pending_envelope(
     page, so a paginated reviewer still sees how many transactions really need
     review.
     """
+    matches = [match_pending_row(row) for row in rows]
     return build_envelope(
-        data=MatchesPendingPayload(
-            n_dedup_groups=n_dedup_groups,
-            matches=[match_pending_row(row) for row in rows],
-        ),
+        data=MatchesPendingPayload(n_dedup_groups=n_dedup_groups, matches=matches),
+        display_currency=matches_display_currency(matches),
         total_count=total_count,
         returned_count=len(rows),
         actions=actions,

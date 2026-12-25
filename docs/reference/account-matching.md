@@ -33,7 +33,7 @@ most reliable signal to the least, stopping at the first rung that fires:
 
 ```mermaid
 flowchart TD
-    A[New source account record] --> B{You named an account?<br/>--account-id / --account-name / binding}
+    A[New source account record] --> B{You named an account?<br/>--account / --new-account / binding}
     B -->|Yes| ADOPT[Adopt that account]
     B -->|No| C{Strong key already bound?<br/>same-source key · persistent token · scoped full number}
     C -->|Yes| AUTO[Auto-adopt silently]
@@ -44,8 +44,8 @@ flowchart TD
     F -->|No| E[Show your accounts as a pick-list<br/>choose one, or mint new]
 ```
 
-1. **Explicit binding.** You pinned the identity (`--account-id`,
-   `--account-name`, `import_confirm(preview_id=..., account_bindings=...)`, or "import into account
+1. **Explicit binding.** You pinned the identity (`--account`,
+   `--new-account`, `import_confirm(preview_id=..., account_bindings=...)`, or "import into account
    X"). Adopted above all detection.
 2. **Strong key → silent auto-adopt.** A stable, upstream-assigned key that's
    already bound to an account: the source's own account key on a same-source
@@ -84,7 +84,7 @@ Files:        1 of 1 imported
 Saved:        statement.ofx — 3 rows loaded (import 559f5441-ae3d-470c-980e-6d583890213e)
 Derived data: Core tables rebuilt
 ! Created account: Example Bank checking …4321 (f6d00a3b4665)
-   Rename with 'moneybin accounts set <account_id> --display-name <name>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account_id> <candidate_account_id>'.
+   Rename with 'moneybin accounts set <account_id> --account-name <name>'; if it duplicates an account you already have, 'moneybin accounts links run' proposes the merge — and if that proposes nothing, the pair shares no signal, so name it yourself with 'moneybin accounts links run <account_id> <candidate_account_id>'.
 ```
 
 Two lines are trimmed from that transcript: the pandas `FutureWarning` SQLMesh
@@ -93,7 +93,7 @@ emits while rebuilding.
 The name is the one `moneybin accounts` will show for that account — MoneyBin
 derives it at mint time by the same rules the accounts table is built from, so
 the two never disagree. If your file named the account itself — a spreadsheet's
-Account column, `--account-name`, or the name your bank shows in its own app —
+Account column, `--new-account`, or the name your bank shows in its own app —
 that name is used, with any account number in it masked and the last four added
 beside it (`Vacation Fund …1111`) so two accounts sharing a name stay
 distinguishable — unless the name already shows four digits of its own, which
@@ -179,7 +179,7 @@ of your existing accounts. Bind it in one command:
 moneybin import confirm <file> --accept --account-binding @0=<account_id|new>
 
 # Or name a brand-new account directly:
-moneybin import confirm <file> --accept --account-name "WF Business Checking"
+moneybin import confirm <file> --accept --new-account "WF Business Checking"
 ```
 
 `@0` is the first account the confirmation listed, `@1` the second — the gate

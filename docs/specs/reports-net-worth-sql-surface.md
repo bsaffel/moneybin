@@ -1106,7 +1106,7 @@ put them: counts of the grain are grouped at the head of the measure block, and
 
 ```
 account_id            VARCHAR        -- Grain. FK to core.dim_accounts
-account_name          VARCHAR        -- dim_accounts.display_name
+account_name          VARCHAR        -- dim_accounts.account_name
 currency_code         VARCHAR        -- The account's own denomination; NULL is the unknown segment
 home_currency_code    VARCHAR        -- app.profile_settings.home_currency
 account_type          VARCHAR        -- depository / credit / loan / investment / other
@@ -2337,11 +2337,9 @@ Decisions the plan above left implicit, made concrete while building M2B.2:
    means the latest total is NULL) and `moneybin_net_worth_stale_balance_accounts`
    are set on every run that reads its view, 0 included, and left untouched
    when the check skips, so a scrape reads stale rather than a false zero.
-   Both checks also return `affected_ids` through
-   `_masked_account_affected_ids` (`account:<id>`), as `account_archive_intent_ambiguous`
-   does: `core.dim_accounts.account_id` is still the raw source key for an
-   account the resolver has not linked, and `affected_ids` reaches the JSON
-   output and the MCP response unmasked (`.claude/rules/identifiers.md`).
+   Both checks also return account ids in `account_ids`, as
+   `account_archive_intent_ambiguous` does: the field is declared an account
+   identifier, so MCP masks it (`.claude/rules/identifiers.md`).
 
 Three controller rulings made while implementing M2B.3, not anticipated by
 the plan above:

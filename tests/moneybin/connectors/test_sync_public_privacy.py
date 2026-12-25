@@ -32,13 +32,13 @@ def client_after_database(db: Database, request: pytest.FixtureRequest) -> SyncC
     [
         SyncHistoryAccountRow(
             account_id="canonical",
-            display_name="Synthetic nickname",
+            account_name="Synthetic nickname",
             acknowledged_intervals=[],
             history_target=None,
         ),
         SyncScopeRow(
             account_id="canonical",
-            display_name="Synthetic nickname",
+            account_name="Synthetic nickname",
             scope_kind="account",
             status="partial",
             error_code="provider_error",

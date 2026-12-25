@@ -17,7 +17,7 @@ Schema is stable but not yet frozen — see [`docs/architecture.md`](../architec
 | `seeds` | Reference data shipped with MoneyBin — six registries: categories, provider-category map, account types, exchange MICs, institutions, price sources. | CSV-backed tables | **Refused** | SQLMesh |
 | `reports` | Curated presentation views, one per CLI/MCP report. | Views | Yes | **Blocked** |
 
-"Read?" answers for the agent-safe SQL surface — the `sql_query` MCP tool and `moneybin sql query`. Those admit `core`, `app`, `reports`, `raw`, and `prep`, and refuse `meta` and `seeds` by `DESCRIBE` as by `SELECT`. `raw` and `prep` are an inspection exception, not a widening of the analysis contract: their shapes change without notice, and they carry 58 column declarations with every other value masked by a value-shape scan rather than by a declared class. `moneybin db shell` and `moneybin db query` are raw operator access with no privacy middleware; they read every schema and mask nothing.
+"Read?" answers for the agent-safe SQL surface — the `sql_query` MCP tool and `moneybin sql query`. Those admit `core`, `app`, `reports`, `raw`, and `prep`, and refuse `meta` and `seeds` by `DESCRIBE` as by `SELECT`. `raw` and `prep` are an inspection exception, not a widening of the analysis contract: their shapes change without notice, and they carry 68 column declarations with every other value returned as stored. `moneybin db shell` and `moneybin db query` are raw operator access with no privacy middleware; they read every schema and mask nothing.
 
 Mutations use service-backed MCP or CLI write paths for `app.*` and loader-only `raw.*`. The general MCP SQL surface is read-only.
 
@@ -136,12 +136,12 @@ Canonical accounts dimension. Grain: one row per `account_id`. A `VIEW` over the
 | `routing_number` | VARCHAR | ABA routing number; NULL when not provided. |
 | `account_type` | VARCHAR | Canonical classification, normalized across all sources via `seeds.account_type_map`: `depository`, `credit`, `loan`, `investment`, `other`. `NULL` when the source spelling is unrecognized. |
 | `institution_name` | VARCHAR | Human-readable institution. For OFX, resolved from `<FI><FID>` via `seeds.institutions`, falling back to the raw `<ORG>` for an unregistered FID — `<ORG>` is a routing code (Chase publishes `B1`), not a name. |
-| `institution_slug` | VARCHAR | Canonical institution slug, the value account matching compares. Resolved from `seeds.institutions` for every source: OFX by exact `<FID>`, tabular and Plaid by normalizing their institution text (case and punctuation stripped) against both the registry's `slug` and its `display_name`. Falls back to the source's own text when the institution is unregistered. Slugifying a display name does not reproduce a curated slug (`U.S. Bank` → `u-s-bank`, not `us_bank`), so a consumer that matches on `institution_name` drops candidates. |
+| `institution_slug` | VARCHAR | Canonical institution slug, the value account matching compares. Resolved from `seeds.institutions` for every source: OFX by exact `<FID>`, tabular and Plaid by normalizing their institution text (case and punctuation stripped) against both the registry's `slug` and its `account_name`. Falls back to the source's own text when the institution is unregistered. Slugifying a display name does not reproduce a curated slug (`U.S. Bank` → `u-s-bank`, not `us_bank`), so a consumer that matches on `institution_name` drops candidates. |
 | `institution_fid` | VARCHAR | OFX FID; NULL for tabular sources. |
 | `source_type`, `source_file` | VARCHAR | Source of the winning record after dedup; source file path. |
-| `extracted_at`, `loaded_at`, `updated_at` | TIMESTAMP | Source-parse / DB-write times (UTC). `updated_at = GREATEST(loaded_at, account_settings.updated_at)`. |
-| `display_name` | VARCHAR | User override → derived default (`institution_name + account_subtype + …<last4>`; the subtype is preferred over the canonical type because "checking" reads to a human where "depository" does not) → `institution_name + …<last4>` for a typeless account → `institution_name + account_subtype` → `institution_name` alone → `account_subtype + …<last4>` for an account with no institution → the subtype alone → `…<last4>` alone → the literal `Unnamed account`. A last four outranks the category beside it at every level, because the category is shared and the last four is what tells two accounts apart. The terminal is never the `account_id`: for an account with no accepted link that id is the institution's own account number. |
-| `display_name_is_user_set` | BOOLEAN | Provenance flag, never for display: TRUE when `display_name` came from the user-set override or the source's own account label, FALSE for a generated fallback. `AccountResolver`'s weak name-match signal requires TRUE, since two accounts' generated descriptors coinciding is not evidence a person named either one. |
+| `extracted_at`, `loaded_at`, `updated_at` | TIMESTAMP | Source-parse / DB-write times (UTC). `updated_at = GREATEST(loaded_at, account_settings.updated_at, account_names.updated_at)`. |
+| `account_name` | VARCHAR | The account's one name, stored in `app.account_names` when the account is created and changed only by a person. The first name is the one given at import, else the source's own label with account numbers removed, else a suggestion from institution and subtype. Unique across accounts. `Unnamed account` marks an account that has not been named yet; the next refresh names it. |
+| `handle` | VARCHAR | Typeable form of `account_name` (`Joint Checking` → `joint-checking`), computed from it. NULL only while the account has no name. |
 | `official_name` | VARCHAR | User-set or Plaid-supplied formal name. |
 | `last_four` | VARCHAR | User-set or Plaid mask. |
 | `account_subtype` | VARCHAR | Plaid-style subtype (`checking`, `savings`, `credit card`, `mortgage`, ...). User override, else the provider's own subtype, else derived from the source spelling by `seeds.account_type_map`. |
@@ -154,7 +154,7 @@ Canonical accounts dimension. Grain: one row per `account_id`. A `VIEW` over the
 
 Logical grain key: `account_id`.
 
-The three staging views union into one set, then group on the canonical id — the `app.account_links` id when the source record is bound to one, its own source-native key when it is not. Each column is then merged across the group on its own, not taken wholesale from one winning row:
+The three staging views union into one set, then group on the canonical id from `app.account_links`. A source record with no accepted link is left out until it is linked; `moneybin system doctor` reports it with the command that restores it. Each column is then merged across the group on its own, not taken wholesale from one winning row:
 
 - **Structured bank fields** (`routing_number`, `institution_fid`, `last_four`, and the displayed `source_type` / `source_file`) — first non-null by source strength, then recency: `ARG_MIN` over `(source_rank, -EPOCH_US(extracted_at))`, with `ofx` = 0, `plaid` = 1, everything else 2.
 - **`institution_slug`** — resolved-first, then recency. A slug `seeds.institutions` resolved outranks raw text however recently the raw text arrived; ranking by recency alone would let one unregistered spelling in a later spreadsheet overwrite the canonical slug and stop the account matching itself on the next import.
@@ -372,6 +372,27 @@ account (several `source_origin`s) reduces in a fixed order: `TRUE`, then
 absent (no row at all), then `FALSE`, then `NULL` — one confirmed position
 always outranks a sibling item's silence, zero, or absence.
 
+### `core.dim_holdings_broker_positions`
+
+What the brokers' newest holdings snapshots say about each position: the
+broker's claim, not MoneyBin's ledger. It carries two facts `core.dim_holdings`
+cannot: a security the broker lists at zero shares, and how many of the reported
+shares have vested. `investments holdings` reads it for its company-stock
+warnings ([`investments-employer-equity.md`](../specs/investments-employer-equity.md)).
+`VIEW`. Grain: `(account_id, security_id)`; a security no accepted link resolves
+has no row.
+
+| Column | Type | Description |
+|---|---|---|
+| `account_id` | VARCHAR | FK → `core.dim_accounts` (grain). |
+| `security_id` | VARCHAR | FK → `core.dim_securities` (grain). |
+| `currency_code` | VARCHAR | Unit of the two value columns. NULL when the broker's rows disagree or one states none; both values are then NULL. |
+| `provider_reported_quantity` | DECIMAL(28,10) | Shares the broker reports, vested or not. NULL when any contributing row states none, so an unknown count never reads as zero. |
+| `provider_reported_value` | DECIMAL(18,2) | Value the broker reports for those shares. |
+| `vested_quantity` | DECIMAL(28,10) | Shares already vested. NULL when the broker does not state vesting for the position. |
+| `vested_value` | DECIMAL(18,2) | Value of the vested shares; same NULL rule. |
+| `provider_reported_as_of` | TIMESTAMPTZ | Oldest snapshot behind the row (MIN). |
+
 ### `core.fct_investment_transactions`
 
 The canonical investment-transaction ledger. Grain: one row per `investment_transaction_id`. `FULL` model (materialized table, not a view — unlike `fct_transactions`). Unions manual entry, Plaid transactions, and the Plaid opening-lot bootstrap (a reconstruction of pre-import-window lots, carrying the non-user-authorable `subtype = 'opening_bootstrap'` so it's always distinguishable from a real transfer).
@@ -533,7 +554,7 @@ Net worth per included account per day, in its own currency and converted to hom
 | Column | Type | Description |
 |---|---|---|
 | `account_id` | VARCHAR | Grain. Foreign key to `core.dim_accounts`. |
-| `account_name` | VARCHAR | Resolved `dim_accounts.display_name`. |
+| `account_name` | VARCHAR | Resolved `dim_accounts.account_name`. |
 | `currency_code` | VARCHAR | The account's own denomination; NULL is the unknown segment and is never priced. |
 | `home_currency_code` | VARCHAR | `app.profile_settings.home_currency`. |
 | `account_type` | VARCHAR | `depository` / `credit` / `loan` / `investment` / `other`. |
@@ -559,7 +580,7 @@ Monthly inflow/outflow/net per account × category. Grain: one row per `(year_mo
 | Column | Type | Description |
 |---|---|---|
 | `account_id` | VARCHAR | Joinable to `core.dim_accounts.account_id`. |
-| `account_name` | VARCHAR | Resolved `dim_accounts.display_name`. |
+| `account_name` | VARCHAR | Resolved `dim_accounts.account_name`. |
 | `category` | VARCHAR | NULL for uncategorized. |
 | `year_month` | VARCHAR | `'YYYY-MM'`. |
 | `txn_count` | INTEGER | Non-transfer transactions in this cell. |
@@ -689,7 +710,7 @@ SELECT
   t.amount,
   t.description,
   t.merchant_name,
-  a.display_name AS account_name,
+  a.account_name,
   c.category,
   c.subcategory
 FROM core.fct_transactions AS t
@@ -798,7 +819,7 @@ What not to do, and why.
 
 - **Don't `SUM(amount) FROM core.fct_transactions` without filtering `is_transfer = FALSE`.** Transfers appear as a debit on one account and credit on another. They cancel in aggregate over the whole table, but they double-count within any account-level slice.
 - **Don't aggregate both `core.fct_transactions.amount` and `core.fct_transaction_lines.line_amount` in the same query.** Pick one grain. The lines view sums to the same totals as the fact (whole = parent.amount, split lines sum to parent.amount); joining both yields 2×.
-- **Don't analyze from `prep.*` or `raw.*`.** The agent-safe SQL paths read both, but for inspection only — column shapes change without notice, no catalog comments are emitted, and masking there is a value-shape scan rather than a declared class. Answer questions from `core.*`; reach for `prep.*` / `raw.*` only when `core.*` cannot say what an importer actually produced.
+- **Don't analyze from `prep.*` or `raw.*`.** The agent-safe SQL paths read both, but for inspection only — column shapes change without notice, no catalog comments are emitted, and few columns there are declared, so most values come back unmasked. Answer questions from `core.*`; reach for `prep.*` / `raw.*` only when `core.*` cannot say what an importer actually produced.
 - **Don't `SUM(amount)` across mixed currencies.** The `reports.*` views already group by `currency_code`, but a query of your own over `core.fct_transactions`, `core.fct_transaction_lines`, or `core.fct_balances` does not — nothing converts, so adding dollars to euros yields a number in no currency. Group by `currency_code`, or filter to one.
 - **Don't drop `currency_code` when you re-aggregate a `reports.*` view.** Every money-summing view is one row per grain **per currency**; a `GROUP BY` that omits it silently re-blends the currencies the view separated.
 - **Don't mix sign conventions.** If you join `cash_flow.outflow` (negative) and `spending_trend.total_spend` (positive) in the same expression, the math is wrong. Pick one view per question.
@@ -810,7 +831,9 @@ Tables here capture state that cannot be re-derived from raw sources: categoriza
 
 | Table | Grain | Purpose |
 |---|---|---|
-| `app.account_settings` | One row per `account_id` | User-controlled account fields (`display_name`, `archived`, `include_in_net_worth`, etc.). Surfaced via `core.dim_accounts`. |
+| `app.account_settings` | One row per `account_id` | User-controlled account fields (`official_name`, `archived`, `include_in_net_worth`, etc.). Surfaced via `core.dim_accounts`. |
+| `app.account_names` | One row per `handle` | Every name an account has or had, and the one current name. A former name stays with its account and is never given to another. Surfaced via `core.dim_accounts`. |
+| `app.account_name_reviews` | One row per `account_id` | Accounts whose name MoneyBin suggested or had to change, and whether a person has settled it. |
 | `app.balance_assertions` | One row per `(account_id, assertion_date)` | User-entered balance anchors. Feeds `core.fct_balances` and `reports.balance_drift`. |
 | `app.transaction_categories` | One row per `transaction_id` | Category assignments. Carries `category_id`, `categorized_by` (`rule` / `ai` / `user`), `confidence`, `merchant_id`, `rule_id`. |
 | `app.transaction_notes` | One row per `note_id` | Free-form notes. Joined into `core.fct_transactions.notes`. Max 2000 chars (service-enforced). |

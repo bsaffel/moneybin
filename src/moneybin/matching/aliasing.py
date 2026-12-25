@@ -111,6 +111,7 @@ from typing import Any
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError, exception_origin
+from moneybin.matching.persistence import relations_exist
 from moneybin.metrics.registry import (
     TRANSACTION_CURATION_FORWARDED_TOTAL,
     TRANSACTION_CURATION_RESTORED_TOTAL,
@@ -128,7 +129,6 @@ from moneybin.tables import (
     TRANSACTION_NOTES,
     TRANSACTION_SPLITS,
     TRANSACTION_TAGS,
-    TableRef,
 )
 
 logger = logging.getLogger(__name__)
@@ -207,12 +207,12 @@ def resolve_curation_transaction_id(
     Absence of the liveness oracle is absence of evidence, not evidence the id
     is dead: a first load precedes the transform that builds
     ``core.fct_transactions``, exactly the case :func:`_heal_stranded_curation`
-    already guards with the same :func:`_relations_exist` probe. Passing the
+    already guards with the same :func:`relations_exist` probe. Passing the
     id through here (regardless of ``required``) keeps a pre-transform
     curation write from being refused for a view that simply doesn't exist
     yet.
     """
-    if not _relations_exist(db, INT_TRANSACTIONS_MATCHED, MANUAL_TRANSACTIONS):
+    if not relations_exist(db, INT_TRANSACTIONS_MATCHED, MANUAL_TRANSACTIONS):
         logger.debug(
             f"Curation resolution skipped: liveness oracle absent for {transaction_id}"
         )
@@ -231,7 +231,7 @@ def _walk_alias_chain(
 
     Split out of :func:`resolve_curation_transaction_id` so
     :func:`resolve_curation_transaction_ids`'s fallback loop can share one
-    ``reversed_edges`` set (and skip re-probing ``_relations_exist``, already
+    ``reversed_edges`` set (and skip re-probing ``relations_exist``, already
     known true by the caller) across a whole batch of stale ids instead of
     recomputing the heavier audit-log scan once per id.
     """
@@ -310,7 +310,7 @@ def resolve_curation_transaction_ids(
     ids = list(dict.fromkeys(transaction_ids))  # de-dup, preserve order
     if not ids:
         return {}
-    if not _relations_exist(db, INT_TRANSACTIONS_MATCHED, MANUAL_TRANSACTIONS):
+    if not relations_exist(db, INT_TRANSACTIONS_MATCHED, MANUAL_TRANSACTIONS):
         logger.debug(
             f"Curation resolution skipped: liveness oracle absent for {len(ids)} ids"
         )
@@ -360,7 +360,7 @@ def _live_transaction_ids(db: Database, transaction_ids: Sequence[str]) -> set[s
     ``core.fct_transactions``) has no edge to exclude, so that legitimate
     case is untouched.
 
-    Deliberately not added to the ``_relations_exist`` probe below: the
+    Deliberately not added to the ``relations_exist`` probe below: the
     probe already requires ``raw.manual_transactions``, which the same
     init-time DDL pass creates alongside ``app.transaction_id_aliases``
     (both listed in ``schema.py``'s ``_NON_PROVIDER_SCHEMA_FILES``). A DB
@@ -669,7 +669,7 @@ def forward_rekeyed_transaction_ids(
     written outlives the rollback that takes it back. Pass the result to
     :func:`record_committed_alias_forwarding` once the commit lands.
     """
-    if not _relations_exist(db, INT_TRANSACTIONS_MATCHED, INT_TRANSACTIONS_UNIONED):
+    if not relations_exist(db, INT_TRANSACTIONS_MATCHED, INT_TRANSACTIONS_UNIONED):
         # A first load precedes the SQLMesh apply that builds these views. That
         # is a precondition, not a failure — and the catalog is asked rather than
         # the view, because a failed statement poisons a caller's transaction.
@@ -731,7 +731,7 @@ def misdirected_alias_ids(db: Database) -> frozenset[str]:
     far side of a 3+-member component). Both cases leave its curation on the
     near side's transaction, and only the first is visible as a newly served id.
     """
-    if not _relations_exist(
+    if not relations_exist(
         db, INT_TRANSACTIONS_MATCHED, INT_TRANSACTIONS_UNIONED, TRANSACTION_ID_ALIASES
     ):
         # Same first-load precondition the derivation guards, asked of the
@@ -875,7 +875,7 @@ def _rehome_restored_curation(
     key, so the member keeps forwarding to the id it forwarded to before. Only
     the curation moves. Returns the rows that landed, for the log.
     """
-    if not member_ids or not _relations_exist(
+    if not member_ids or not relations_exist(
         db, INT_TRANSACTIONS_MATCHED, INT_TRANSACTIONS_UNIONED
     ):
         return 0
@@ -1013,19 +1013,6 @@ def _live_predecessor(
     return str(live_id)
 
 
-def _relations_exist(db: Database, *refs: TableRef) -> bool:
-    """Whether every named relation (view or table) is in the catalog."""
-    pairs = ", ".join("(?, ?)" for _ in refs)
-    row = db.execute(
-        f"""
-        SELECT COUNT(*) FROM information_schema.tables
-        WHERE (table_schema, table_name) IN ({pairs})
-        """,  # noqa: S608  # `pairs` is placeholders; every value is parameterized
-        [value for ref in refs for value in (ref.schema, ref.name)],
-    ).fetchone()
-    return bool(row) and int(row[0]) == len(refs)
-
-
 def _curation_repos(db: Database) -> tuple[Any, ...]:
     """The four repos that own a transaction's user curation, in write order."""
     # Deferred imports: the repos' base → services.audit_service chain re-enters
@@ -1134,7 +1121,7 @@ def _heal_stranded_curation(
     alias row standing but the two ids are separate transactions again, so
     following it would move a user's edit onto one they never touched.
     """
-    if not _relations_exist(db, INT_TRANSACTIONS_MATCHED, TRANSACTION_ID_ALIASES):
+    if not relations_exist(db, INT_TRANSACTIONS_MATCHED, TRANSACTION_ID_ALIASES):
         # A first load precedes the transform that builds the fact view, and the
         # catalog is asked rather than the view for the same reason the
         # derivation asks it: a failed statement poisons a caller's transaction.

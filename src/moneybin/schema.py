@@ -161,6 +161,8 @@ _NON_PROVIDER_SCHEMA_FILES: list[str] = [
     "app_investment_match_field_resolutions.sql",
     "app_account_links.sql",
     "app_account_link_decisions.sql",
+    "app_account_names.sql",
+    "app_account_name_reviews.sql",
     "app_merchant_links.sql",
     "app_merchant_link_decisions.sql",
     "app_transaction_id_aliases.sql",

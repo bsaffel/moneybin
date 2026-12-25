@@ -4,7 +4,7 @@ MODEL (
 );
 
 SELECT
-  COALESCE(links.account_id, t.account_id) AS account_id, /* canonical via the import-time resolver link; source-native only if unresolved */
+  links.account_id,
   t.account_id AS source_account_key,
   t.transaction_id,
   t.transaction_date AS posted_date,
@@ -37,7 +37,7 @@ SELECT
   t.extracted_at,
   t.loaded_at
 FROM raw.plaid_transactions AS t
-LEFT JOIN app.account_links AS links
+JOIN app.account_links AS links
   ON links.status = 'accepted'
   AND links.ref_kind = 'source_native'
   AND links.source_type = t.source_type

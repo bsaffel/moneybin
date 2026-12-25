@@ -82,6 +82,7 @@ from moneybin.services.categorization._shared import (
     CategorizationItem,
     CategorizationRuleInput,
     InternalMatchType,
+    RuleAuthor,
 )
 from moneybin.services.categorization._shared import (
     CategorizedBy as CategorizedBy,
@@ -105,13 +106,7 @@ from moneybin.services.categorization._shared import (
     priority_case_sql as priority_case_sql,
 )
 from moneybin.services.categorization._shared import (
-    score_match_shape as score_match_shape,
-)
-from moneybin.services.categorization._shared import (
     validate_items as validate_items,
-)
-from moneybin.services.categorization._shared import (
-    validate_match_type as validate_match_type,
 )
 from moneybin.services.categorization._shared import (
     validate_rule_items as validate_rule_items,
@@ -211,9 +206,8 @@ class CategorizationService:
         """Bind the service to a database connection.
 
         ``audit`` is keyword-only so existing positional callers continue
-        unchanged. Used by ``set_category`` / ``clear_category`` to emit
-        ``category.set`` / ``category.clear`` audit events alongside the
-        ``app.transaction_categories`` mutation.
+        unchanged. Pass one to share its audit chain with the caller's own
+        mutations.
         """
         self._db = db
         self._audit = audit if audit is not None else AuditService(db)
@@ -228,24 +222,6 @@ class CategorizationService:
 
     # -- Per-transaction category writes (audit emission via applier) --
 
-    def set_category(
-        self,
-        transaction_id: str,
-        *,
-        category: str,
-        subcategory: str | None = None,
-        categorized_by: Literal["user"] = "user",
-        actor: str,
-    ) -> None:
-        """Upsert a transaction's user category and emit ``category.set`` audit."""
-        self._applier.set_category(
-            transaction_id,
-            category=category,
-            subcategory=subcategory,
-            categorized_by=categorized_by,
-            actor=actor,
-        )
-
     def set_category_in_active_txn(
         self,
         transaction_id: str,
@@ -255,8 +231,9 @@ class CategorizationService:
         categorized_by: Literal["user"] = "user",
         actor: str,
         resolve_transaction_id: bool = True,
+        category_id: str | None = None,
     ) -> None:
-        """``set_category`` body without txn boundaries (caller owns the transaction)."""
+        """Set one transaction's category (caller owns the transaction)."""
         self._applier.set_category_in_active_txn(
             transaction_id,
             category=category,
@@ -264,6 +241,7 @@ class CategorizationService:
             categorized_by=categorized_by,
             actor=actor,
             resolve_transaction_id=resolve_transaction_id,
+            category_id=category_id,
         )
 
     def apply_review_categorization_in_active_txn(
@@ -335,13 +313,6 @@ class CategorizationService:
             touched_merchant_ids=touched_merchant_ids,
         )
 
-    def review_decision_for_transaction(
-        self,
-        transaction_id: str,
-    ) -> dict[str, Any] | None:
-        """Return the canonical review decision for one transaction."""
-        return self._review_decisions.fetch_by_transaction_id(transaction_id)
-
     def project_pending_review_attempts(
         self,
         transaction_ids: list[str],
@@ -353,17 +324,7 @@ class CategorizationService:
         """Return preserved categorization proposal-attempt history."""
         return self._review_decisions.history()
 
-    def clear_category(self, transaction_id: str, *, actor: str) -> None:
-        """Delete a transaction's category row and emit ``category.clear`` audit."""
-        self._applier.clear_category(transaction_id, actor=actor)
-
     # -- Merchant lookup / management --
-
-    def match_merchant(
-        self, description: str, memo: str | None = None
-    ) -> dict[str, str | None] | None:
-        """Look up a merchant by raw description (and optional memo)."""
-        return self._matcher.match_merchant(description, memo)
 
     def fetch_active_rules(self) -> list[tuple[Any, ...]]:
         """Return all active rules in priority order (priority ASC, created_at ASC)."""
@@ -440,6 +401,7 @@ class CategorizationService:
         self,
         items: Sequence[CategorizationRuleInput],
         *,
+        created_by: RuleAuthor,
         reapply: bool = False,
         actor: str = "system",
         allow_broad: bool = False,
@@ -459,12 +421,15 @@ class CategorizationService:
         ``actor`` is threaded to the audit rows
         (CLI/MCP pass their surface; default ``"system"``).
 
+        ``created_by`` is who authored the rules. It has no default, so a new
+        caller cannot inherit the wrong author.
+
         ``allow_broad`` overrides the unselective-``contains`` refusal (a
         pattern too short to discriminate) — see ``create_rules_core`` for
         why this differs from the auto-rule "broad" test.
         """
         result = self._applier.create_rules_core(
-            items, actor=actor, allow_broad=allow_broad
+            items, created_by=created_by, actor=actor, allow_broad=allow_broad
         )
         if reapply and result.created > 0:
             counts = self.categorize_pending()
@@ -998,10 +963,6 @@ class CategorizationService:
     def count_pending_review(self) -> int:
         """Count current pending attempts, distinct from uncategorized inventory."""
         return self._queries.count_pending_review()
-
-    def list_categorization_history(self) -> list[dict[str, Any]]:
-        """Return persisted transaction-category decisions newest first."""
-        return self._queries.list_categorization_history()
 
     def count_uncategorized(self) -> int:
         """Return how many transactions need a category."""

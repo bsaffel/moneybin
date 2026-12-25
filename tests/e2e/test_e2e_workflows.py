@@ -14,6 +14,7 @@ from tests.e2e.conftest import (
     make_workflow_env_fast,
     run_cli,
 )
+from tests.moneybin.pdf_statement_fixtures import write_holdings_pdf
 
 pytestmark = pytest.mark.e2e
 
@@ -73,8 +74,8 @@ class TestCSVImportPipeline:
             "import",
             "files",
             str(fixture),
-            "--account-id",
-            "e2e-test-acct",
+            "--new-account",
+            "Csv Pipeline",
             "--no-refresh",
             "--confirm",
             env=env,
@@ -281,7 +282,6 @@ _PDF_FIXTURE_DIR = (
     / "test_pdf"
     / "fixtures"
 )
-_PDF_FIXTURE = _PDF_FIXTURE_DIR / "simple_statement.pdf"
 _PDF_FIXTURE_CHASE = _PDF_FIXTURE_DIR / "chase_checking_simple.pdf"
 
 
@@ -289,18 +289,15 @@ class TestPDFImportPipeline:
     """Workflow 4a: profile create → db init → import PDF → query raw.pdf_seeds."""
 
     def test_pdf_import_lands_as_seed(
-        self, _mutating_profile_template: Path, e2e_home: Path
+        self, _mutating_profile_template: Path, e2e_home: Path, tmp_path: Path
     ) -> None:
-        if not _PDF_FIXTURE.exists():
-            pytest.skip(f"fixture missing: {_PDF_FIXTURE} (run _make_fixture.py)")
-
         env = make_workflow_env_fast(e2e_home, "wf-pdf", _mutating_profile_template)
 
-        # Import PDF — no transform needed; seed lands directly in raw.pdf_seeds
+        # Not a statement — no transform needed; seed lands directly in raw.pdf_seeds
         result = run_cli(
             "import",
             "files",
-            str(_PDF_FIXTURE),
+            str(write_holdings_pdf(tmp_path)),
             "--no-refresh",
             env=env,
         )
@@ -452,8 +449,8 @@ class TestCategorizationPipeline:
             "import",
             "files",
             str(fixture),
-            "--account-id",
-            "e2e-cat-acct",
+            "--new-account",
+            "Categorize Pipeline",
             "--no-refresh",
             "--confirm",
             env=env,
@@ -485,7 +482,7 @@ class TestSingleAccountConfirmPipeline:
 
         fixture = FIXTURES_DIR / "tabular" / "standard.csv"
 
-        # Step 1: Elicit — bare CSV (no account column, no --account-id) with
+        # Step 1: Elicit — bare CSV (no account column, no --account) with
         # --confirm so the layout mapping gate is auto-accepted and the import
         # reaches the account identity gate.
         result = run_cli(
@@ -518,15 +515,9 @@ class TestSingleAccountConfirmPipeline:
         assert len(proposals) >= 1, (
             f"Expected at least one account proposal, got {proposals!r}"
         )
-        # The gate reports the source key masked ("****" + last 4, from
-        # _mask_account_identifier): the confirmation payload is one declaration
-        # across every channel, and on OFX that key is the <ACCTID> the
-        # institution issued. It is deliberately not typeable, so proposal_ref is
-        # the referent a caller echoes back.
-        source_key = proposals[0]["source_account_key"]
-        assert source_key.startswith("****"), (
-            f"source_account_key must reach the caller masked, got {source_key!r}"
-        )
+        # Local CLI JSON is unredacted; proposal_ref is the referent a caller
+        # echoes back.
+        assert proposals[0]["source_account_key"]
         ref = proposals[0]["proposal_ref"]
         assert ref == "@0", f"the first proposal's ref must be @0, got {ref!r}"
         assert any("moneybin import confirm" in action for action in payload["actions"])
@@ -593,15 +584,12 @@ class TestAutoRulePipeline:
             "import",
             "files",
             str(fixture),
-            "--account-id",
-            "wf-autorule-acct-a",
-            # The two imports share one fixture but stand for two different
-            # accounts, so each must state its own account name: the native key
-            # is derived from the file, and a pin no longer replaces it. Without
-            # distinct names both imports derive the same key and the second is
-            # correctly refused as a contradicted binding.
-            "--account-name",
+            "--new-account",
             "Autorule A",
+            # The two imports share one fixture but stand for two different
+            # accounts, so each states its own account name: the native key is
+            # derived from it. Without distinct names both imports derive the
+            # same key and file under one account.
             "--no-refresh",
             "--confirm",
             env=env,
@@ -619,7 +607,7 @@ class TestAutoRulePipeline:
             "db",
             "query",
             "SELECT transaction_id FROM core.fct_transactions "
-            "WHERE description ILIKE '%COFFEE SHOP%' AND account_id = 'wf-autorule-acct-a' "
+            "WHERE description ILIKE '%COFFEE SHOP%' "
             "LIMIT 1",
             "--output",
             "csv",
@@ -667,10 +655,12 @@ class TestAutoRulePipeline:
             "import",
             "files",
             str(fixture),
-            "--account-id",
-            "wf-autorule-acct-b",
-            "--account-name",
+            "--new-account",
             "Autorule B",
+            # Looks like account A (same file, similar name), so say it is not.
+            "--account-binding",
+            "@0=new",
+            "--force",
             "--no-refresh",
             "--confirm",
             env=env,

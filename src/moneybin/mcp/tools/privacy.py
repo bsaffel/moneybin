@@ -1,13 +1,12 @@
 """Privacy namespace tools — AI consent ledger.
 
 Tools:
-    - privacy_consent_grant  — record consent to share an AI feature category
-    - privacy_consent_revoke — revoke consent
-    - privacy_status         — active grants + configured backend
-    - privacy_log            — recent privacy log events
+    - privacy             — active grants + configured backend, or the privacy log
+    - privacy_consent_set — grant or revoke consent for AI feature categories
 
-The consent enforcement gate (degrading responses without consent) is
-deferred — these tools record and report consent only.
+These tools record and report consent. Enforcement lives in
+``moneybin.mcp.sharing_consent`` (apps connected over a network) and
+``moneybin.mcp.pdf_disclosure`` (PDF content).
 """
 
 from __future__ import annotations
@@ -31,22 +30,20 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.sharing_consent import refuse_grant_from_network_caller
 from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.consent import ConsentMode
+from moneybin.privacy.disclosure import known_host_names
 from moneybin.privacy.log import (
     MAX_LOG_ROWS,
-    read_privacy_events,
     read_privacy_events_page,
 )
 from moneybin.privacy.payloads.consent import (
     ConsentGrantRow,
-    ConsentMutationPayload,
     ConsentSetPayload,
     PrivacyCoarsePayload,
-    PrivacyLogPayload,
     PrivacyLogRow,
     PrivacyLogView,
-    PrivacyStatusPayload,
     PrivacyStatusView,
 )
 from moneybin.privacy.revocation import (
@@ -62,6 +59,7 @@ from moneybin.protocol.pagination import (
     encode_keyset_cursor,
 )
 from moneybin.services.consent_service import (
+    SHARING_CATEGORY,
     ConsentService,
     ConsentTargetPlan,
     ConsentTargetResult,
@@ -70,127 +68,6 @@ from moneybin.services.mutation_context import current_operation_id
 from moneybin.services.remote_access.withdrawal import withdraw_remote_access
 from moneybin.temporal import format_utc
 from moneybin.vocabulary import ConsentFeatureCategory
-
-
-def privacy_consent_grant(
-    category: str,
-    backend: str | None = None,
-    mode: Literal["persistent", "one-time"] = "persistent",
-) -> ResponseEnvelope[ConsentMutationPayload]:
-    """Record consent to share a category of data with your AI backend.
-
-    Granting this means MoneyBin may return real <category> data (e.g.
-    transaction descriptions, amounts, dates) to the configured AI
-    backend when you ask questions that need it. Account numbers, routing
-    numbers, and other CRITICAL fields ALWAYS remain masked — consent
-    never unmasks them. Consent is per (category, backend).
-
-    Args:
-        category: One of mcp-data-sharing, smart-import-parsing,
-            ml-categorization, matching-overview.
-        backend: AI backend; defaults to the configured default backend.
-        mode: persistent (default) or one-time. NOTE: one-time enforcement is
-            pending — a one-time grant currently persists until revoked.
-            Re-granting an existing active category+backend is a no-op and does
-            NOT change the mode; revoke then grant again to change it.
-    """
-    with get_database(read_only=False) as db:
-        result = ConsentService(db).grant_consent(
-            feature_category=category,
-            backend=backend,
-            consent_mode=ConsentMode(mode),
-            actor="mcp.privacy_consent_set",
-        )
-    grant = result.grant
-    return build_envelope(
-        data=ConsentMutationPayload(
-            feature_category=grant.feature_category,
-            backend=grant.backend,
-            consent_mode=grant.consent_mode.value,
-            action="granted" if result.created else "noop",
-        ),
-        actions=["Use privacy(view='status') to see all active grants"],
-    )
-
-
-def privacy_consent_revoke(
-    category: str, backend: str | None = None
-) -> ResponseEnvelope[ConsentMutationPayload]:
-    """Revoke consent for a category; takes effect immediately.
-
-    Args:
-        category: The feature category to revoke.
-        backend: AI backend; defaults to the configured default backend.
-    """
-    with get_database(read_only=False) as db:
-        result = ConsentService(db).revoke_consent(
-            feature_category=category,
-            backend=backend,
-            actor="mcp.privacy_consent_set",
-        )
-    return build_envelope(
-        data=ConsentMutationPayload(
-            feature_category=category,
-            backend=result.backend,
-            consent_mode=None,
-            action="revoked" if result.count else "noop",
-        ),
-        actions=["Use privacy(view='status') to confirm"],
-    )
-
-
-def privacy_status() -> ResponseEnvelope[PrivacyStatusPayload]:
-    """Show active AI consent grants, the configured backend, and consent policy."""
-    with get_database(read_only=True) as db:
-        status = ConsentService(db).status()
-    return build_envelope(
-        data=PrivacyStatusPayload(
-            default_backend=status.default_backend,
-            consent_policy=status.consent_policy,
-            active_grants=[
-                ConsentGrantRow(
-                    feature_category=g.feature_category,
-                    backend=g.backend,
-                    consent_mode=g.consent_mode.value,
-                    granted_at=format_utc(g.granted_at),
-                    recipient_kind=g.recipient_kind,
-                    approved_via=g.approved_via,
-                    terms_version=g.terms_version,
-                )
-                for g in status.active_grants
-            ],
-        ),
-        actions=["Use privacy_consent_set(state='granted') to add consent"],
-    )
-
-
-def privacy_log(
-    last: int = 50, actor: str | None = None
-) -> ResponseEnvelope[PrivacyLogPayload]:
-    """Return recent privacy log events (consent grants/revokes + tool calls).
-
-    Args:
-        last: Maximum number of events to return (matches the CLI --last flag;
-            capped at 1000 server-side).
-        actor: Optional exact-match actor filter.
-    """
-    filters: dict[str, object] = {}
-    if actor is not None:
-        filters["actor"] = actor
-    effective = min(last, MAX_LOG_ROWS)
-    events = read_privacy_events(filters, max_rows=effective)
-    # A full page means more may exist — whether the caller's `last` or the
-    # server cap (MAX_LOG_ROWS) was the limiter. Over-signalling "more" beats a
-    # silent truncation; total_count is a floor (len+1), not an exact count
-    # (an exact count would require a second full scan of the log).
-    has_more = effective > 0 and len(events) >= effective
-    return build_envelope(
-        data=PrivacyLogPayload(
-            events=[PrivacyLogRow.from_event(e) for e in events],
-        ),
-        total_count=len(events) + 1 if has_more else None,
-        returned_count=len(events),
-    )
 
 
 def _privacy_position(cursor: str | None) -> KeysetPosition | None:
@@ -452,6 +329,8 @@ async def privacy_consent_set_coarse(
     confirmation_token: str | None = None,
 ) -> ResponseEnvelope[ConsentSetPayload]:
     """Atomically declare consent granted or revoked for feature categories."""
+    if state == "granted":
+        refuse_grant_from_network_caller()
     if state == "revoked" and mode != "persistent":
         raise UserError(
             "mode is only valid when granting consent.",
@@ -502,7 +381,8 @@ async def _withdraw_remote_consent(
     """Obtain owner approval outside the DB before profile-wide withdrawal."""
     settings = get_settings()
     remote = settings.mcp.remote
-    if "mcp-data-sharing" not in categories:
+    normalized = sorted(category.strip() for category in categories)
+    if SHARING_CATEGORY not in normalized:
         return None
     if all(
         value is None
@@ -515,15 +395,18 @@ async def _withdraw_remote_consent(
     ):
         await withdraw_remote_access(settings.profile, remote)
         return None
-    normalized = sorted(category.strip() for category in categories)
-    if not normalized or len(set(normalized)) != len(normalized):
+    if len(set(normalized)) != len(normalized):
         raise UserError(
             "Each consent category may appear only once.",
             code=error_codes.MUTATION_INVALID_INPUT,
         )
     for category in normalized:
         ConsentService.validate_category(category)
-    resolved_backend = ConsentService.resolve_backend(backend)
+    resolved_backend, kind = ConsentService.resolve_revocation_target(backend)
+    target = ["--backend", resolved_backend]
+    if kind == "ai_host":
+        name = resolved_backend.removeprefix("remote:")
+        target = ["--recipient", name] if name in known_host_names() else []
     binding = ConfirmationBinding(
         arguments={
             "categories": cast(JsonValue, normalized),
@@ -548,11 +431,16 @@ async def _withdraw_remote_consent(
             settings.profile,
             "privacy",
             "revoke",
-            "mcp-data-sharing",
-            "--backend",
-            resolved_backend,
-        ]),
-        cli_note="That command withdraws all profile remote access and updates only mcp-data-sharing for this backend. Review other requested categories separately.",
+            SHARING_CATEGORY,
+            *target,
+        ])
+        if target
+        else None,
+        cli_note=(
+            "That command withdraws all profile remote access and updates only mcp-data-sharing for this recipient. Review other requested categories separately."
+            if target
+            else None
+        ),
     )
     grant.verify(binding)
     return await withdraw_remote_access(settings.profile, remote)
@@ -658,11 +546,3 @@ def register_privacy_tools(mcp: FastMCP) -> None:
     """Register the standard privacy read and consent boundaries."""
     register_privacy_coarse_reads(mcp)
     register_privacy_coarse_writes(mcp)
-
-
-_LEGACY_INTERNAL_CALLBACKS = (
-    privacy_status,
-    privacy_log,
-    privacy_consent_grant,
-    privacy_consent_revoke,
-)

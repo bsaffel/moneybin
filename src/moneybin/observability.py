@@ -24,7 +24,7 @@ from moneybin.logging.config import setup_logging
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["setup_observability", "flush_metrics"]
+__all__ = ["setup_observability", "flush_metrics", "finish_cli_metrics"]
 
 _atexit_registered = False
 
@@ -48,7 +48,7 @@ def setup_observability(
         setup_observability(stream="sqlmesh")
 
     What it does:
-        1. Calls setup_logging() — handlers, formatters, sanitizer
+        1. Calls setup_logging() — handlers and formatters
         2. For ``stream="cli"`` only, registers an atexit hook that calls
            flush_metrics() at process shutdown. MCP sessions flush via
            ``close_db()`` in mcp/server.py instead.
@@ -120,3 +120,14 @@ def flush_metrics() -> None:
             flush_to_duckdb(db)
     except Exception:  # best-effort shutdown flush; DB may be unavailable
         logger.debug("Metrics flush on exit failed", exc_info=True)
+
+
+def finish_cli_metrics(*, persist: bool = True) -> None:
+    """Finish a guarded CLI session before its credential policy is restored."""
+    import atexit
+
+    global _atexit_registered
+    atexit.unregister(flush_metrics)
+    _atexit_registered = False
+    if persist:
+        flush_metrics()

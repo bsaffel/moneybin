@@ -23,7 +23,7 @@ from types import ModuleType
 
 import pytest
 
-from moneybin import database, secrets
+from moneybin import database, migrations, secrets
 from moneybin.errors import classify_user_error
 from moneybin.matching import application as matching_application
 
@@ -40,6 +40,10 @@ FAMILY_CONSTRUCTORS: dict[str, Callable[[], BaseException]] = {
     "DatabaseUpgradeRequiredError": lambda: database.DatabaseUpgradeRequiredError(
         "ladder behind"
     ),
+    "MigrationError": lambda: migrations.MigrationError(
+        "engine text", migration="V001__a.sql"
+    ),
+    "UnsupportedDatabaseError": lambda: migrations.UnsupportedDatabaseError("too old"),
     "SecretNotFoundError": lambda: secrets.SecretNotFoundError("no such secret"),
     "SecretStorageUnavailableError": lambda: secrets.SecretStorageUnavailableError(
         "no keyring backend"
@@ -53,7 +57,7 @@ FAMILY_CONSTRUCTORS: dict[str, Callable[[], BaseException]] = {
     ),
 }
 
-GUARDED_MODULES = (database, secrets, matching_application)
+GUARDED_MODULES = (database, migrations, secrets, matching_application)
 
 
 def _families_defined_in(module: ModuleType) -> set[str]:

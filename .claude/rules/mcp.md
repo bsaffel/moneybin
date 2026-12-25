@@ -36,11 +36,11 @@ MCP Tools / CLI  →  Privacy Middleware  →  Service Layer  →  DuckDB
    confirmation elicitation — declares it with `discloses=Tier.X`, which is
    folded in as a floor (it raises the derived tier, never lowers it). Without
    it, a prompt rendering transaction dates through a tool whose response holds
-   only record ids audits as `low`. Critical-field masking is wired;
-   **global consent enforcement is deferred**; the one enforced flow is PDF
-   content released to an AI host (`import_preview` / `import_files`, spec
-   `pdf-disclosure-consent.md`). Do not claim or depend on an automatic consent
-   gate or degraded response for any other tool until that gate ships.
+   only record ids audits as `low`. Critical-field masking is wired. Consent is
+   enforced for AI apps connected over a network (spec `remote-consent-gate.md`)
+   and for PDF content released to an AI host (spec
+   `pdf-disclosure-consent.md`). `mcp_tool` applies the first to every tool; a
+   tool body never checks it.
 3. **Batch-first, composable.** Each tool is called once per turn with a complete result. Collection operations accept lists, not single items.
 4. **AI-ergonomic.** Tool names, descriptions, and parameter schemas are designed for LLM tool selection.
 5. **CLI capability symmetry.** MCP and CLI map to the same capability IDs,
@@ -169,15 +169,18 @@ tell callers to refine the query or rerun with a larger limit.
 | Tier | Data | Consent |
 |---|---|---|
 | `low` | Aggregates, counts, category labels | None |
-| `medium` | Descriptions, merchant names, dates, and user notes | Consent ledger exists; enforcement deferred |
-| `high` | Financial amounts and balances | Consent ledger exists; enforcement deferred |
-| `critical` | Account and routing identifiers | Critical masking wired; consent enforcement deferred |
+| `medium` | Descriptions, merchant names, dates, and user notes | Over a network: `mcp-data-sharing` grant. `stdio`: none |
+| `high` | Financial amounts and balances | Over a network: `mcp-data-sharing` grant. `stdio`: none |
+| `critical` | Account and routing identifiers | Always masked, with or without a grant |
 
-The consent ledger is not a global runtime gate: for every tool, a missing
-grant neither degrades nor blocks data, and tool code must never rely on an
-automatic consent gate or a degraded response. The single exception is
-`smart-import-parsing`: PDF content is released only after consent for the
-identified AI host (a content-free `ai_assistance_required` result comes first).
+The remote gate decides from the declared tier: a static tool of Medium or
+higher, and any dynamic write, is refused before it runs; a dynamic read is
+judged on its answer. So an under-declared tier is a leak, and a Low write's
+prompts, errors and success text must hold no Medium data. SQL is judged by every
+column it reads. A resource or prompt bypasses the gate and must hold no rows.
+There is no degraded response. `smart-import-parsing` is separate: PDF content is
+released only after consent for the identified AI host, local apps included (a
+content-free `ai_assistance_required` result comes first).
 An approval the agent carries back (`confirmation_token`) is one-time only and
 never remembers; never add a tool parameter that lets an agent ask to remember.
 
@@ -219,7 +222,7 @@ does not imply a new MCP tool. Apply this filter at design time.
 The `FastMCP(instructions=...)` argument in `src/moneybin/mcp/server.py` is the canonical onboarding text injected into the LLM's system prompt at session start. Treat it as a load-bearing surface, not a comment.
 
 - **Keep in sync with taxonomy.** Any rename, new top-level group, or change to orientation tools (`system_status`, `reports`) must update the instructions text in the same change.
-- **Required content:** one-line product description, top-level group enumeration, naming convention with examples, orientation pointers, response envelope shape, collection-cap convention (list-typed parameters are capped per-call), sensitivity tiers, critical masking, and the deferred consent-enforcement status.
+- **Required content:** one-line product description, top-level group enumeration, naming convention with examples, orientation pointers, response envelope shape, collection-cap convention (list-typed parameters are capped per-call), sensitivity tiers, critical masking, and where consent is enforced.
 - **Length budget:** ~150–300 tokens. Loaded once per session, but competes with conversation and tool descriptions for working memory.
 - **Style:** triple-quoted string via `textwrap.dedent(...)` — not concatenated string literals.
 - See [`docs/specs/moneybin-mcp.md`](../../docs/specs/moneybin-mcp.md) for the

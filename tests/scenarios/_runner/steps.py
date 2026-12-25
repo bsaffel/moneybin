@@ -71,7 +71,7 @@ def _step_import_file(setup: SetupSpec, db: Database, env: dict[str, str]) -> No
                 institution=spec.institution,
                 force=spec.force,
                 interactive=False,
-                account_name=spec.account_name,
+                new_account=spec.account_name,
             )
         except Exception as exc:
             if not spec.expect_failure:

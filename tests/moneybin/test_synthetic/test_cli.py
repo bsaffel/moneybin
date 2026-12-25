@@ -51,7 +51,6 @@ class TestMissingTargetProfile:
         mocker: Any,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
         _target_profile_has_database: MagicMock,
     ) -> None:
         monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
@@ -64,9 +63,9 @@ class TestMissingTargetProfile:
         result = CliRunner().invoke(app, [command, "--persona", "family", *confirm])
 
         assert result.exit_code == 1
-        assert "Profile 'bob' does not exist." in caplog.text
+        assert "Profile 'bob' does not exist." in result.output
         assert "moneybin profile create bob" in result.output
-        assert "encryption key" not in caplog.text + result.output
+        assert "encryption key" not in result.output
         get_database.assert_not_called()
 
     def test_directory_without_database_says_so(
@@ -74,7 +73,6 @@ class TestMissingTargetProfile:
         mocker: Any,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
         _target_profile_has_database: MagicMock,
     ) -> None:
         monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
@@ -87,7 +85,7 @@ class TestMissingTargetProfile:
         result = CliRunner().invoke(app, ["generate", "--persona", "family"])
 
         assert result.exit_code == 1
-        assert "Profile 'bob' has no database yet." in caplog.text
+        assert "Profile 'bob' has no database yet." in result.output
         assert "moneybin profile create bob" in result.output
 
 

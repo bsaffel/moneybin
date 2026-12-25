@@ -1,4 +1,4 @@
-"""Tests for the curation MCP tools (notes, tags, splits, manual entry, audit).
+"""Tests for manual entry, import labels and the audit trail they leave.
 
 Verifies tool registration, envelope shape, and end-to-end happy paths
 against an in-process MCP DB. Service-layer correctness is tested
@@ -20,16 +20,11 @@ from moneybin.database import get_database
 from moneybin.mcp.tools.curation import (
     import_labels_set,
     register_curation_tools,
-    system_audit,
     transactions_create,
-    transactions_notes_add,
-    transactions_notes_delete,
-    transactions_notes_edit,
-    transactions_splits_set,
-    transactions_tags_rename,
-    transactions_tags_set,
 )
-from moneybin.services.audit_service import AuditService
+from moneybin.mcp.tools.system import system_audit_coarse
+from moneybin.mcp.tools.transactions import transactions_annotate_coarse
+from moneybin.protocol.write_contracts import TagsSet
 
 pytestmark = pytest.mark.usefixtures("mcp_db")
 
@@ -119,13 +114,13 @@ class TestTransactionsCreate:
             await transactions_create(
                 transactions=[
                     {
-                        "account_id": "ACC001",
+                        "account": "ACC001",
                         "amount": "-4.50",
                         "description": "Coffee",
                         "transaction_date": "2026-03-14",
                     },
                     {
-                        "account_id": "ACC001",
+                        "account": "ACC001",
                         "amount": "-10.00",
                         "description": "Lunch",
                         "transaction_date": "2026-03-14",
@@ -157,103 +152,6 @@ class TestTransactionsCreate:
         assert "batch size" in env["error"]["message"].lower()
 
 
-# ---------- notes ----------
-
-
-class TestNotesLifecycle:
-    """Add / edit / delete a note end-to-end through the MCP surface."""
-
-    @pytest.mark.unit
-    async def test_add_edit_delete_roundtrip(self, mcp_db: Path) -> None:
-        _seed_transaction("TXN_NOTE_1")
-
-        added = (
-            transactions_notes_add(transaction_id="TXN_NOTE_1", text="hello")
-        ).to_dict()
-        note_id = added["data"]["note_id"]
-        assert added["data"]["text"] == "hello"
-
-        edited = (transactions_notes_edit(note_id=note_id, text="world")).to_dict()
-        assert edited["data"]["text"] == "world"
-
-        deleted = (transactions_notes_delete(note_id=note_id)).to_dict()
-        assert deleted["data"] == {"note_id": note_id}
-
-
-# ---------- tags ----------
-
-
-class TestTagsSetAndRename:
-    """Declarative tag set diffing and global rename."""
-
-    @pytest.mark.unit
-    async def test_set_tags_computes_diff(self, mcp_db: Path) -> None:
-        _seed_transaction("TXN_TAG_1")
-
-        first = (
-            transactions_tags_set(transaction_id="TXN_TAG_1", tags=["a", "b"])
-        ).to_dict()
-        assert sorted(first["data"]["tags"]) == ["a", "b"]
-
-        second = (
-            transactions_tags_set(transaction_id="TXN_TAG_1", tags=["b", "c"])
-        ).to_dict()
-        assert sorted(second["data"]["tags"]) == ["b", "c"]
-
-        third = (
-            transactions_tags_set(transaction_id="TXN_TAG_1", tags=["b", "c"])
-        ).to_dict()
-        assert sorted(third["data"]["tags"]) == ["b", "c"]
-
-        # Audit log: one tag.add for 'a' (round 1), 'b' (round 1), 'c' (round 2),
-        # one tag.remove for 'a' (round 2). Round 3 is a no-op.
-        # target_id is the row PK ("TXN_TAG_1:<tag>", row-grain cascade), so filter
-        # by action + the transaction prefix rather than an exact target_id match.
-        with get_database(read_only=False) as db:
-            events = AuditService(db).list_events(action_pattern="tag.%", limit=100)
-        for_txn = [e for e in events if (e.target_id or "").startswith("TXN_TAG_1:")]
-        adds = [e for e in for_txn if e.action == "tag.add"]
-        removes = [e for e in for_txn if e.action == "tag.remove"]
-        assert {(e.after_value or {}).get("tag") for e in adds} == {"a", "b", "c"}
-        assert {(e.before_value or {}).get("tag") for e in removes} == {"a"}
-
-    @pytest.mark.unit
-    async def test_rename_tag(self, mcp_db: Path) -> None:
-        _seed_transaction("TXN_REN_1")
-        _seed_transaction("TXN_REN_2")
-        transactions_tags_set(transaction_id="TXN_REN_1", tags=["old"])
-        transactions_tags_set(transaction_id="TXN_REN_2", tags=["old"])
-
-        env = (transactions_tags_rename(old_tag="old", new_tag="new")).to_dict()
-        assert env["data"]["row_count"] == 2
-        assert env["data"]["parent_audit_id"]
-
-
-# ---------- splits ----------
-
-
-class TestSplitsSet:
-    """Declarative split replacement."""
-
-    @pytest.mark.unit
-    async def test_set_splits_replaces_atomically(self, mcp_db: Path) -> None:
-        _seed_transaction("TXN_SPLIT_1", amount="-30.00")
-
-        env = (
-            transactions_splits_set(
-                transaction_id="TXN_SPLIT_1",
-                splits=[
-                    {"amount": "-10.00", "category": "Food", "note": "lunch"},
-                    {"amount": "-20.00", "category": "Travel"},
-                ],
-            )
-        ).to_dict()
-        splits: list[dict[str, Any]] = list(env["data"]["splits"])
-        assert len(splits) == 2
-        assert [s["category"] for s in splits] == ["Food", "Travel"]
-        assert all(s["amount"] for s in splits)
-
-
 # ---------- import labels ----------
 
 
@@ -283,27 +181,21 @@ class TestSystemAudit:
     """Audit log query tool."""
 
     @pytest.mark.unit
-    async def test_filters_by_action_pattern(self, mcp_db: Path) -> None:
-        _seed_transaction("TXN_AUDIT_1")
-        transactions_tags_set(transaction_id="TXN_AUDIT_1", tags=["alpha"])
-        transactions_notes_add(transaction_id="TXN_AUDIT_1", text="hello")
-
-        env = (system_audit(filters={"action_pattern": "tag.%"}, limit=50)).to_dict()
-        assert env["summary"]["sensitivity"] == "low"
-        events: list[dict[str, Any]] = env["data"]["events"]
-        assert len(events) >= 1
-        assert all(str(e["action"]).startswith("tag.") for e in events)
-
-    @pytest.mark.unit
     async def test_events_expose_operation_id(self, mcp_db: Path) -> None:
         # MCP surface must carry operation_id like the CLI to_dict path — one
         # MCP call's writes share one op_<uuid4_hex> (REC-PR1 parity).
         _seed_transaction("TXN_AUDIT_OP")
-        transactions_tags_set(transaction_id="TXN_AUDIT_OP", tags=["beta"])
-
-        env = (system_audit(filters={"action_pattern": "tag.%"}, limit=50)).to_dict()
-        events: list[dict[str, Any]] = env["data"]["events"]
-        assert len(events) >= 1
-        assert all(
-            re.fullmatch(r"op_[0-9a-f]{32}", str(e["operation_id"])) for e in events
+        applied = await transactions_annotate_coarse(
+            requests=[
+                TagsSet(kind="tags_set", transaction_id="TXN_AUDIT_OP", tags=["beta"])
+            ]
         )
+        operation_id = applied.data.operation_id
+        assert re.fullmatch(r"op_[0-9a-f]{32}", str(operation_id))
+
+        listed = await system_audit_coarse(view="events")
+
+        assert {
+            event["action"]: event["operation_id"]
+            for event in listed.to_dict()["data"]["events"]
+        }["tag.add"] == operation_id

@@ -276,7 +276,8 @@ organizational prerequisites. Sequenced last, deliberately.
 ## Egress posture
 
 Cloud clients get remote MCP only behind authentication and enforced sensitivity
-consent. Remote access is opt-in; both live results and captured snapshots can
+consent for the verified caller ([consent gate](remote-consent-gate.md)).
+Remote access is opt-in. Both live results and captured snapshots can
 reach the cloud service. A protected self-hosted HTTPS ingress, including the
 optional Funnel recipe, must satisfy [the remote security contract](authenticated-remote-mcp.md).
 The current unauthenticated `--insecure` transport remains development-only and

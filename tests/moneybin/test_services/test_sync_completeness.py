@@ -74,7 +74,7 @@ def _bind(
     db.execute(
         """INSERT INTO core.dim_accounts
             (account_id, account_type, account_subtype, currency_code,
-             source_type, display_name, include_in_net_worth)
+             source_type, account_name, include_in_net_worth)
             VALUES (?, ?, 'checking', 'USD', 'simplefin', 'Synthetic', ?)""",
         [canonical_id, account_type, include],
     )

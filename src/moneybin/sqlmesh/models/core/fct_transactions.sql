@@ -76,7 +76,7 @@ WITH notes_agg AS (
     t.location_latitude,
     t.location_longitude,
     COALESCE(t.currency_code, a.currency_code) AS currency_code,
-    CASE WHEN t.currency_code IS NULL THEN a.updated_at END AS inherited_currency_latest,
+    CASE WHEN t.currency_code IS NULL THEN account_base.updated_at END AS inherited_currency_latest, /* Not dim_accounts' own updated_at, which also moves when the account is renamed. */
     a.archived_changed_at, /* Moves is_categorizable for every row of the account, so every row folds it into updated_at. */
     CASE
       WHEN EXISTS(

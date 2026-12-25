@@ -21,7 +21,6 @@ from moneybin.adapters.refresh_adapters import (
 )
 from moneybin.extractors.account_identity import (
     UNNAMED_ACCOUNT_LABEL,
-    mask_embedded_account_number,
 )
 from moneybin.privacy.payloads.sync import (
     SyncAuthView,
@@ -71,8 +70,8 @@ def sync_auth_view(result: SyncAuthResult) -> SyncAuthView:
 
 
 def sync_account_label(name: str) -> str:
-    """Mask native labels only for display, leaving confirmation identity intact."""
-    return mask_embedded_account_number(name.strip()) or UNNAMED_ACCOUNT_LABEL
+    """Strip a native label for display, leaving confirmation identity intact."""
+    return name.strip() or UNNAMED_ACCOUNT_LABEL
 
 
 def _history_payload(history: SyncHistoryView | None) -> SyncHistoryPayload | None:
@@ -88,7 +87,7 @@ def _history_payload(history: SyncHistoryView | None) -> SyncHistoryPayload | No
             SyncHistoryAccountRow(
                 # Accepted legacy targets do not prove safe minted-ID provenance.
                 account_id=None,
-                display_name=account.display_name,
+                account_name=account.account_name,
                 acknowledged_intervals=[
                     SyncCoverageInterval(
                         start=format_utc(window.start), end=format_utc(window.end)
@@ -116,7 +115,7 @@ def _source_row(source: SyncSourceView) -> SyncSourceRow:
             SyncScopeRow(
                 # Accepted legacy targets do not prove safe minted-ID provenance.
                 account_id=None,
-                display_name=outcome.display_name,
+                account_name=outcome.account_name,
                 scope_kind=outcome.scope_kind,
                 status=outcome.status,
                 error_code=outcome.error_code,

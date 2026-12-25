@@ -78,6 +78,7 @@ _CURATION_TABLES = (
 # Every prep model between raw and core, in dependency order.
 _PREP_MODELS = (
     "stg_ofx__transactions",
+    "int_accounts__survivors",
     "stg_manual__transactions",
     "stg_tabular__transactions",
     "stg_plaid__transactions",

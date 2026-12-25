@@ -19,16 +19,3 @@ def gold_key_unmatched(
     """Generate a gold key for an unmatched (single-source) record."""
     raw = f"{source_type}|{source_origin}|{source_account_key}|{source_transaction_id}"
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
-
-
-def gold_key_matched(
-    tuples: list[tuple[str, str, str]],
-) -> str:
-    """Generate a gold key for a matched group of source records.
-
-    The tuples are sorted before hashing so the key is insertion-order
-    independent.
-    """
-    sorted_tuples = sorted(tuples)
-    raw = "|".join(f"{st}|{stid}|{aid}" for st, stid, aid in sorted_tuples)
-    return hashlib.sha256(raw.encode()).hexdigest()[:16]

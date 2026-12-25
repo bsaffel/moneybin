@@ -90,7 +90,8 @@ def clean_profile_state() -> Generator[None, None, None]:
       stale ``--profile``, ``--verbose``, and ``--output`` values from one
       test cannot leak into the next.
     - Resets per-process database module state (``_cached_encryption_key``,
-      ``_active_write_conn``, ``_migration_check_done``, ``_database_written``)
+      ``_active_write_conn``, ``_migration_check_done``, ``_database_written``, the
+      model-rebuild hook)
       so a key cached by one test is never reused by the
       next test in the same xdist worker.
 
@@ -105,6 +106,7 @@ def clean_profile_state() -> Generator[None, None, None]:
         db_module._active_write_conn = None  # pyright: ignore[reportPrivateUsage]
         db_module._migration_check_done = set()  # pyright: ignore[reportPrivateUsage]
         db_module._database_written = False  # pyright: ignore[reportPrivateUsage]
+        db_module.register_model_rebuild_hook(None)
 
     # Setup: clean state before test
     register_profile_resolver(None)

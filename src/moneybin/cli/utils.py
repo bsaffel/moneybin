@@ -19,7 +19,7 @@ import typer
 from moneybin import error_codes
 from moneybin.cli.output import OutputFormat, derive_cli_actor, emit_json_error
 from moneybin.config import set_current_profile
-from moneybin.errors import UserError, classify_user_error
+from moneybin.errors import UserError, classify_user_error, exception_origin
 from moneybin.observability import setup_observability
 from moneybin.services.mutation_context import operation
 from moneybin.utils.user_config import ensure_default_profile, get_default_profile
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from moneybin.database import Database
     from moneybin.matching.engine import MatchResult
     from moneybin.services.refresh_outcome import RefreshStepOutcome
+    from moneybin.services.withheld_notice import WithheldAccounts
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,19 @@ def emit_json_failure(
     )
 
 
+def report_user_error(user_error: UserError) -> None:
+    """Print a refusal to the terminal; log only what kind it was.
+
+    A refusal can quote what the caller typed, such as an account number passed
+    as an account reference, and nothing filters a log line after it is written.
+    So the message and hint go straight to stderr, never through the logger.
+    """
+    logger.info(f"Command failed: {type(user_error).__name__} ({user_error.code})")
+    typer.echo(format_cli_failure(user_error.message), err=True)
+    if user_error.hint:
+        typer.echo(format_cli_hint(user_error.hint), err=True)
+
+
 def abort_cli_error(
     error: Exception,
     *,
@@ -163,9 +177,7 @@ def abort_cli_error(
                 user_error, cli_actor=cli_actor, payload_type=payload_type
             )
         else:
-            logger.error(format_cli_failure(user_error.message))
-            if user_error.hint:
-                typer.echo(format_cli_hint(user_error.hint), err=True)
+            report_user_error(user_error)
     raise typer.Exit(exit_code) from error
 
 
@@ -178,9 +190,8 @@ def handle_cli_errors(
     Catches classified user-facing exceptions (DatabaseKeyError,
     DatabaseLockError, DatabaseNotInitializedError, etc.) and exits with
     code 1. When the active output format is JSON (set via ``output_option``
-    callback), emits a structured error envelope to stdout; otherwise logs
-    the message with the terminal-policy failure marker and prints any hint straight to
-    stderr (never through the logger — see the text-mode branch below).
+    callback), emits a structured error envelope to stdout; otherwise prints
+    the message and any hint to stderr (see ``report_user_error``).
     Unrecognized exceptions propagate unchanged.
 
     On JSON-mode failure, writes a ``privacy.log.jsonl`` audit row mirroring
@@ -226,22 +237,7 @@ def handle_cli_errors(
                     user_error, cli_actor=cli_actor, payload_type=payload_type
                 )
             else:
-                logger.error(format_cli_failure(user_error.message))
-                if user_error.hint:
-                    # NOT logger.info: the root logger runs at INFO and the
-                    # file handler is unfiltered (`_ConsoleNoiseFilter` only
-                    # guards the console handler — see its docstring), so a
-                    # logged hint persists to the durable cli_YYYY-MM-DD.log.
-                    # `hint` is not always MoneyBin-authored: `sql_query`'s
-                    # hint threads the head of a DuckDB binder/catalog
-                    # message, which can carry text the caller typed into
-                    # the query. `message` above stays on the logger — it IS
-                    # a fixed MoneyBin string. This mirrors the "Secrets in
-                    # Error Output" pattern (cli.md): text that must reach
-                    # the console but never the log file goes straight to
-                    # stderr via typer.echo, bypassing the logging pipeline
-                    # entirely.
-                    typer.echo(format_cli_hint(user_error.hint), err=True)
+                report_user_error(user_error)
             raise typer.Exit(1) from e
 
 
@@ -282,6 +278,25 @@ def warn_transfers_retired(
     )
 
 
+def warn_withheld_accounts(held: WithheldAccounts) -> None:
+    """Say what imported data is held back, and the command that restores it.
+
+    Echoed to stderr rather than logged: this is an instruction to the person
+    at the terminal, and the command must reach them exactly as written.
+    """
+    if not held:
+        return
+    typer.echo(format_cli_attention(held.summary), err=True)
+    terminal = get_terminal_policy()
+    for repair in held.repairs:
+        command = generated_cli_command(*repair.command)
+        typer.echo(
+            f"   {terminal.symbols.action} "
+            f"{terminal_safe_text(f'{repair.rationale} {command}')}",
+            err=True,
+        )
+
+
 def warn_refresh_steps(outcome: RefreshStepOutcome | None) -> None:
     """Warn about every best-effort refresh step that failed or came up short.
 
@@ -299,6 +314,7 @@ def warn_refresh_steps(outcome: RefreshStepOutcome | None) -> None:
     """
     if outcome is None:
         return
+    warn_withheld_accounts(outcome.withheld)
     investment = outcome.stage("investment_match")
     if investment is not None and (investment.error is not None or not investment.ran):
         from moneybin.adapters.refresh_adapters import refresh_investment_hints
@@ -388,24 +404,55 @@ def warn_match_decisions_committed(partial: MatchResult) -> None:
     )
 
 
-def parse_cli_date(value: str, flag: str) -> date:
+def abort_mistyped_value(
+    flag: str, expected: str, value: str, *, cli_actor: str | None = None
+) -> Never:
+    """Refuse one argument as a usage error, in the invocation's output format."""
+    abort_cli_error(
+        ValueError(f"{flag} must be {expected}, got {value!r}"),
+        output=_flags.output,
+        exit_code=2,
+        cli_actor=cli_actor,
+    )
+
+
+def parse_cli_date(value: str, flag: str, *, cli_actor: str | None = None) -> date:
     """Parse an ISO date, exiting 2 on a usage error rather than raising.
 
     ``flag`` names the argument in the message, so one helper can speak for a
-    positional (``DATE``) and an option (``--since``) alike.
+    positional (``PRICE_DATE``) and an option (``--since``) alike. ``cli_actor`` is
+    for a command whose audit actor predates ``derive_cli_actor``.
     """
     try:
         return datetime.strptime(
             value, "%Y-%m-%d"
         ).date()  # a calendar date, not an instant
     except ValueError:
-        typer.echo(
-            f"error: {flag} must be an ISO date (YYYY-MM-DD), got {value!r}", err=True
+        abort_mistyped_value(
+            flag, "an ISO date (YYYY-MM-DD)", value, cli_actor=cli_actor
         )
-        raise typer.Exit(2) from None
 
 
-def parse_cli_decimal(value: str, flag: str) -> Decimal:
+def parse_cli_timestamp(value: str, flag: str) -> datetime:
+    """Parse an ISO date or timestamp; one without an offset stays naive."""
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        abort_mistyped_value(
+            flag,
+            "an ISO date or timestamp (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)",
+            value,
+        )
+
+
+# The largest amount DECIMAL(18,2) holds. Prices and quantities have wider columns;
+# an exchange rate has a narrower one, which its service checks.
+_MAX_CLI_DECIMAL = Decimal("9999999999999999.99")
+
+
+def parse_cli_decimal(
+    value: str, flag: str, *, cli_actor: str | None = None
+) -> Decimal:
     """Parse a number as an exact, finite Decimal — never through float.
 
     The finite check is not belt-and-braces: ``Decimal`` parses ``"NaN"`` and
@@ -417,11 +464,16 @@ def parse_cli_decimal(value: str, flag: str) -> Decimal:
     try:
         parsed = Decimal(value)
     except InvalidOperation:
-        typer.echo(f"error: {flag} must be a decimal number, got {value!r}", err=True)
-        raise typer.Exit(2) from None
+        abort_mistyped_value(flag, "a decimal number", value, cli_actor=cli_actor)
     if not parsed.is_finite():
-        typer.echo(f"error: {flag} must be a finite number, got {value!r}", err=True)
-        raise typer.Exit(2) from None
+        abort_mistyped_value(flag, "a finite number", value, cli_actor=cli_actor)
+    if abs(parsed) > _MAX_CLI_DECIMAL:
+        abort_mistyped_value(
+            flag,
+            "a number with at most 16 digits before the decimal point",
+            value,
+            cli_actor=cli_actor,
+        )
     return parsed
 
 
@@ -508,15 +560,15 @@ def sqlmesh_command(
     except Exception as e:
         user_error = classify_user_error(e)
         if user_error is not None:
-            logger.error(format_cli_failure(user_error.message))
-            if user_error.hint:
-                # See handle_cli_errors above: never logger.info — the file
-                # handler has no level filter, so a logged hint would persist
-                # to the durable log. Same fix, same reason, kept in sync so
-                # this path doesn't quietly reacquire the retired pattern.
-                typer.echo(format_cli_hint(user_error.hint), err=True)
+            report_user_error(user_error)
         else:
-            logger.error(format_cli_failure(f"{label} failed: {e}"))
+            # The engine message can quote row values, and this line is logged.
+            logger.error(
+                format_cli_failure(
+                    f"{label} failed: {type(e).__name__} "
+                    f"at {exception_origin(e.__cause__ or e)}"
+                )
+            )
         raise typer.Exit(1) from e
 
 
@@ -607,6 +659,14 @@ def get_terminal_policy(
         no_pager=no_pager,
         settings=settings,
     )
+
+
+def rebuild_outdated_models_hook() -> None:
+    """Load the rebuild check only once a command opens a database."""
+    from moneybin.orchestration.model_rebuild import rebuild_outdated_models
+
+    # stderr, so JSON on stdout stays valid.
+    rebuild_outdated_models(announce=lambda message: typer.echo(message, err=True))
 
 
 def resolve_profile(*, read_only: bool = False) -> None:

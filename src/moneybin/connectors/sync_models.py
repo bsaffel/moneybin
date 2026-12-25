@@ -167,21 +167,6 @@ class LinkStatusResponse(BaseModel):
         return self
 
 
-class SyncTriggerResponse(BaseModel):
-    """Response from POST /sync/trigger (synchronous)."""
-
-    job_id: str
-    status: Literal["pending", "running", "completed", "failed"]
-    transaction_count: int | None = None
-
-
-class SyncAckResponse(BaseModel):
-    """Response from POST /sync/ack."""
-
-    job_id: str
-    status: Literal["acked"]
-
-
 class PlaidSyncAccount(BaseModel):
     """One account entry in GET /sync/data response.
 
@@ -687,7 +672,7 @@ class SyncHistoryAccountView(BaseModel):
     """Coverage for an accepted local account, or an explicitly unresolved scope."""
 
     account_id: str | None
-    display_name: str
+    account_name: str
     acknowledged_intervals: list[UTCWindow]
     history_target: date | None
 
@@ -705,7 +690,7 @@ class SyncScopeView(BaseModel):
     """A retrieval scope using local account identity, never provider-native text."""
 
     account_id: str | None
-    display_name: str
+    account_name: str
     scope_kind: Literal["account", "connection", "general"]
     status: str
     error_code: str | None

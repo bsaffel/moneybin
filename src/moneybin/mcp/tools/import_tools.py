@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     )
     from moneybin.services.import_service import (
         CreatedAccount,
+        ImportResult,
         ImportRevertPlan,
         SavedFormatDeletePlan,
     )
@@ -65,15 +66,22 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.direct_input import (
+    pending_input_since,
+    require_no_pending_input,
+    supports_direct_input,
+)
 from moneybin.mcp.pdf_disclosure import (
     DisclosureConsentPendingError,
     obtain_disclosure_consent,
+    require_batch_consent,
     settle_after_error,
     settle_disclosure_consent,
 )
 from moneybin.privacy.classified_envelope import build_classified_envelope, classify
 from moneybin.privacy.payloads.imports import (
     ImportAIAssistanceRequiredPayload,
+    ImportAlreadyImportedPayload,
     ImportConfirmationPayload,
     ImportConfirmCoarsePayload,
     ImportConfirmRequiredPayload,
@@ -100,7 +108,6 @@ from moneybin.privacy.payloads.imports import (
     ImportStatusFormatsSection,
     ImportStatusImportsSection,
     ImportStatusInboxSection,
-    ImportStatusPayload,
     ImportTabularConfirmCoarsePayload,
     ImportTabularPreviewCoarsePayload,
 )
@@ -121,6 +128,7 @@ from moneybin.protocol.pagination import (
     validate_keyset_shape,
 )
 from moneybin.services.import_confirmation import (
+    SignConventionType,
     sign_convention_effect,
 )
 from moneybin.services.refresh_outcome import RefreshStepOutcome
@@ -189,24 +197,31 @@ def _validate_file_path(file_path: str) -> Path:
 
 def _reject_unsupported_pdf_account_signals(
     *,
-    account_name: str | None,
-    account_metadata: dict[str, dict[str, str]] | None,
+    new_account: str | None,
 ) -> None:
     """Refuse account-selection signals the PDF channel cannot honor.
 
     Delegates to the service's channel table, which is the same one
     ``import_file`` enforces, so this surface and that one cannot disagree about
     what a PDF accepts. The check lives here as well because the bridge branch
-    never forwards these two arguments to a service call at all — there is no
+    never forwards this argument to a service call at all — there is no
     later point at which the service could see them.
     """
     from moneybin.services.import_service import (
         reject_unhonored_account_signals,
     )
 
-    reject_unhonored_account_signals(
-        "pdf", account_name=account_name, account_metadata=account_metadata
-    )
+    reject_unhonored_account_signals("pdf", new_account=new_account)
+
+
+# Points at the field, never quotes the name: actions[] ships unclassified.
+_NAME_NEW_ACCOUNT_HINT = (
+    "For 'new', show the person that entry's suggested_name and pass the name "
+    "they want as account_metadata={'@0': {'account_name': ...}}."
+)
+
+
+_FORCE_ACTION = "Pass force=True only when the person wants a file loaded again."
 
 
 def _bridge_confirm_action(*, payload_ref: str) -> str:
@@ -237,7 +252,7 @@ def _created_account_rows(
 ) -> list[ImportCreatedAccount]:
     """Project the accounts an import minted into the typed envelope rows."""
     return [
-        ImportCreatedAccount(account_id=a.account_id, display_name=a.display_name)
+        ImportCreatedAccount(account_id=a.account_id, account_name=a.account_name)
         for a in accounts
     ]
 
@@ -294,13 +309,13 @@ def accounts_created_action(count: int) -> str | None:
     return (
         f"This import created {count} new account(s) — see accounts_created in "
         "the result, and report them to the user: a first-contact account is "
-        "bound without asking. Rename one with accounts_set(account_id=..., "
-        "display_name=...). If one duplicates an account they already have, "
+        "bound without asking. Rename one with accounts_set(account=..., "
+        "account_name=...). If one duplicates an account they already have, "
         "refresh_run(steps=['identity']) proposes the merge, "
         "reviews(kind='account_links') shows it, and identity_links_decide "
         "accepts it. If that sweep proposes nothing, the pair shares no signal "
-        "— name it directly with accounts_links_run(account_id=..., "
-        "candidate_account_id=...), which queues the same reviewable proposal."
+        "— name it directly with accounts_links_run(account=..., "
+        "candidate_account=...), which queues the same reviewable proposal."
     )
 
 
@@ -317,7 +332,7 @@ def _sign_confirm_actions(
     Ratifying an inferred convention inverts every amount, and a wrong flip
     corrupts the ledger on this import and on every future replay of the format.
     An agent cannot ratify it — every channel routes the decision to a human, in
-    place via elicitation, with the terminal as the fallback.
+    place via elicitation or by relaying the person's explicit decision.
 
     ``prior_sign`` switches the framing for the same reason it does in the CLI's
     ``_sign_recovery_commands`` (which this mirrors): a first-contact inference
@@ -340,8 +355,8 @@ def _sign_confirm_actions(
         error_message,
         (
             "Stage a preview with import_preview(file_path=...), then "
-            "import_confirm(preview_id=...) so MoneyBin can show the human the "
-            "sign-inversion approval. Do not answer it yourself — show them "
+            "import_confirm(preview_id=...) for a prompt or a request to relay "
+            "the person's approval. Do not answer it yourself — show them "
             f"{evidence_pointer} so THEY decide."
         ),
     ]
@@ -373,6 +388,7 @@ def import_files(
     refresh: bool = True,
     force: bool = False,
     account_bindings: dict[str, str] | None = None,
+    account_metadata: dict[str, dict[str, str]] | None = None,
 ) -> ResponseEnvelope[ImportFilesPayload]:
     """Import one or more financial data files into MoneyBin.
 
@@ -398,13 +414,18 @@ def import_files(
         account_bindings: Answer to an account_confirmation this tool
             previously returned, mapping each proposal's proposal_ref (e.g.
             "@0" for the file's first source account) to an existing
-            account_id, or the literal "new" to mint a fresh account. The
+            account (its name, handle or id), or the literal "new" to mint a fresh account. The
             proposal's source_account_key works too, but it masks in the
             response — bind by ref. Single-path only. This ratifies an account
             identity on any channel, including a tabular file whose column
             mapping is already settled and which therefore stopped only on the
             account gate. Use import_confirm when the same file also needs a
             column mapping ratified.
+        account_metadata: Name and settings for accounts this file creates,
+            keyed like account_bindings: {"@0": {"account_name": "..."}}. A
+            name given here is settled; without one the account takes the
+            proposal's suggested_name and is asked about later. Single-path
+            only.
 
     Returns:
         Envelope with data containing imported/failed/total counts,
@@ -419,15 +440,30 @@ def import_files(
 
     # Validate all paths upfront so a bad path fails before any service call.
     validated = [_validate_file_path(p) for p in paths]
+    pdf_bytes = None
+    if supports_direct_input() and any(p.suffix.lower() == ".pdf" for p in validated):
+        if len(validated) != 1:
+            raise UserError(
+                "A PDF approval cannot safely retry a batch. Nothing was imported.",
+                code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
+                hint="Use import_preview for each PDF separately and import_files for other files.",
+            )
+        # The batch importer reopens each path and may commit siblings. Pin
+        # this single file across the disclosure preflight and the actual load.
+        pdf_bytes = _read_pdf_preview_bytes(validated[0])
+        try:
+            _import_preview_pdf(validated[0], source_bytes=pdf_bytes)
+        except _PdfAIAssistancePendingError:
+            require_batch_consent()
 
     # A source_account_key is only unambiguous within one file, and the batch
     # path can't route bindings per-file. Refuse rather than drop them: an agent
     # whose answer is silently ignored gets the same account_confirmation back
     # and loops.
-    if account_bindings and len(validated) != 1:
+    if (account_bindings or account_metadata) and len(validated) != 1:
         raise UserError(
-            "account_bindings answers one file's account confirmation; call "
-            "import_files with a single path.",
+            "account_bindings and account_metadata answer one file's account "
+            "confirmation; call import_files with a single path.",
             code=error_codes.INFRA_INVALID_INPUT,
         )
 
@@ -451,14 +487,17 @@ def import_files(
         # load. The soft-failure path already preserves it via the else
         # branch's transforms_error wiring.
         loaded_import_id: str | None = None
+        transforms_duration: float | None = None
         try:
             with get_database(read_only=False) as db:
                 one = ImportService(db).import_file(
                     validated[0],
+                    source_bytes=pdf_bytes,
                     refresh=False,
                     force=force,
                     actor_kind="agent",
                     account_bindings=account_bindings,
+                    account_metadata=account_metadata,
                 )
                 loaded_import_id = one.import_id
                 # Gate rationale: see ImportResult.needs_refresh.
@@ -474,6 +513,7 @@ def import_files(
                     # best-effort outcomes the service path reads.
                     refresh_steps = step_outcome(refresh_result)
                     transforms_error = refresh_result.error
+                    transforms_duration = refresh_result.duration_seconds
         except ImportConfirmationRequiredError as e:
             # Match the multi-file path's shape: a confirmation-required
             # outcome on a single file lands as one entry in batch.per_file
@@ -573,7 +613,7 @@ def import_files(
                 per_file=[
                     PerFileResult(
                         path=str(validated[0]),
-                        status="imported",
+                        status=one.file_status,
                         source_type=one.file_type,
                         rows_loaded=one.rows_loaded,
                         import_id=one.import_id,
@@ -584,7 +624,7 @@ def import_files(
                     )
                 ],
                 transforms_applied=transforms_applied,
-                transforms_duration_seconds=None,
+                transforms_duration_seconds=transforms_duration,
                 transforms_error=transforms_error,
                 transfers_retired=transfers_retired,
                 refresh_steps=refresh_steps,
@@ -676,6 +716,11 @@ def import_files(
             "decision. Tell the user; change it by re-running via CLI with "
             "`moneybin import files <path> --sign <SignConventionType>`."
         )
+    if batch.already_imported_count:
+        actions.append(
+            f"{batch.already_imported_count} file(s) were already imported, so "
+            f"there was nothing to do. {_FORCE_ACTION}"
+        )
     if minted := accounts_created_action(
         sum(len(r.accounts_created) for r in batch.per_file)
     ):
@@ -694,6 +739,8 @@ def import_files(
     if retired := retired_transfers_action(batch.transfers_retired, operation="import"):
         actions.append(retired)
     actions.extend(refresh_rate_gap_hints(batch.refresh_steps))
+    if batch.refresh_steps is not None:
+        actions.extend(batch.refresh_steps.withheld.agent_hints)
     actions.extend(refresh_investment_hints(batch.refresh_steps))
     actions.append("Use system_status to confirm refreshed counts")
 
@@ -702,6 +749,7 @@ def import_files(
             imported_count=batch.imported_count,
             failed_count=batch.failed_count,
             total_count=batch.total_count,
+            already_imported_count=batch.already_imported_count,
             transforms_applied=batch.transforms_applied,
             transforms_duration_seconds=batch.transforms_duration_seconds,
             transforms_error=batch.transforms_error,
@@ -785,6 +833,8 @@ def _import_preview_pdf(
                     "sign_prior_convention": payload["sign_prior_convention"],
                     "sign_evidence": payload["sign_evidence"],
                     "sign_sample_rows": payload["sign_sample_rows"],
+                    "sign_positive_row_count": payload["sign_positive_row_count"],
+                    "sign_negative_row_count": payload["sign_negative_row_count"],
                 },
                 actions=_sign_confirm_actions(
                     str(path),
@@ -832,59 +882,11 @@ def _import_preview_pdf(
             ["Use import_files to import this PDF (loads to transactions)."]
             if preview.deterministic
             else [
-                "The deterministic rung could not structure this PDF as "
-                "transactions; import_files will store it as a queryable seed "
-                "(raw.pdf_<alias>). A scanned/image PDF has no text to extract."
+                "This PDF does not look like a statement; import_files will store "
+                "its tables as they are (raw.pdf_<alias>), not as transactions."
             ]
         ),
     )
-
-
-def import_preview(file_path: str) -> ResponseEnvelope[ImportPreviewPayload]:
-    """Preview a file's structure without importing.
-
-    Tabular files: runs the first 3 stages of the tabular pipeline (detect,
-    read, map) and returns format info, column mapping, sample values, and
-    confidence. ``has_header``/``skip_rows``/``rows_in_file`` let you
-    reconcile row accounting (``rows_in_file == skip_rows + (1 if has_header
-    else 0) + rows_read + rows_skipped_trailing``); ``header_row_looks_like_data``
-    flags a row consumed as the header that also parses as a transaction — a
-    likely misdetection. Any structural red flag forces ``confidence`` to
-    ``low`` regardless of column-name/content score, so a suspicious layout
-    routes to the confirm gate instead of being self-accepted.
-
-    PDF files: runs the deterministic extraction rung. A clean native-text
-    statement returns its routing outcome (row count, confidence,
-    fingerprint). A bridge-eligible layout returns a content-free
-    ``ai_assistance_required`` result: this legacy entry cannot obtain
-    disclosure consent, so the registered ``import_preview`` tool owns that.
-
-    Args:
-        file_path: Absolute path to the file to preview.
-    """
-    validated = _validate_file_path(file_path)
-
-    if validated.suffix.lower() == ".pdf":
-        try:
-            pdf_response = _import_preview_pdf(validated)
-        except _PdfAIAssistancePendingError as pending:
-            pdf_response = build_envelope(
-                sensitivity="low",
-                data={
-                    "status": "ai_assistance_required",
-                    "channel": "pdf",
-                    "file": validated.name,
-                    "decision_reason": pending.proposal.decision_reason,
-                    "request_kind": pending.proposal.request_kind,
-                },
-                actions=[
-                    "Use the import_preview tool to request the person's "
-                    "consent before MoneyBin sends this PDF to you."
-                ],
-            )
-        return cast(ResponseEnvelope[ImportPreviewPayload], pdf_response)
-
-    return _import_preview_tabular(validated)
 
 
 def _import_preview_tabular(
@@ -1207,6 +1209,7 @@ async def import_preview_coarse(
             mapping=mapping,
             omit_fields=omit_fields,
         )
+    require_no_pending_input()
     return await asyncio.to_thread(
         _stage_preview_coarse,
         path,
@@ -1342,7 +1345,7 @@ def _stage_preview_coarse(
         )
         actions = [
             "Use import_confirm(preview_id=...) before the preview expires; "
-            "MoneyBin will ask the human to approve the sign inversion.",
+            "MoneyBin prompts the person or asks you to relay their decision.",
         ]
     else:
         payload = ImportPdfDirectPreviewPayload(
@@ -1388,37 +1391,11 @@ def _stage_preview_coarse(
     elif isinstance(final_payload, ImportPdfSignPreviewPayload):
         actions = [
             f"Use import_confirm(preview_id='{preview_id}') before the preview "
-            "expires; MoneyBin will ask the human to approve the sign inversion.",
+            "expires. MoneyBin prompts the person or asks you to relay their decision.",
         ]
     return cast(
         ResponseEnvelope[ImportPreviewCoarsePayload],
         build_classified_envelope(final_payload, actions=actions),
-    )
-
-
-def import_status(
-    limit: int = 20, import_id: str | None = None
-) -> ResponseEnvelope[ImportStatusPayload]:
-    """List past import batches with status and row counts.
-
-    Returns import ID, source file, status, row counts, and detection
-    confidence for each completed import batch.
-
-    Args:
-        limit: Maximum number of records to return (default 20).
-        import_id: Filter to a specific import ID for full details.
-    """
-    from moneybin.services.import_service import ImportService
-
-    with get_database(read_only=True) as db:
-        records = ImportService(db).get_import_history(
-            limit=min(limit, 200), import_id=import_id
-        )
-    return build_envelope(
-        data=ImportStatusPayload(records=records),
-        actions=[
-            "Use import_files to import a new file",
-        ],
     )
 
 
@@ -1894,7 +1871,9 @@ def import_status_coarse(
     )
 
 
-def _sign_confirmation_message(payload: dict[str, Any], *, source: str) -> str:
+def _sign_confirmation_message(
+    payload: dict[str, Any], *, source: str, save_format: bool, relay: bool = False
+) -> str:
     """Describe the exact ledger-wide change a human must ratify.
 
     `source` is named by the caller rather than derived from `payload["channel"]`:
@@ -1910,13 +1889,6 @@ def _sign_confirmation_message(payload: dict[str, Any], *, source: str) -> str:
     self-healed recipe (Req 9a) can re-derive to the *opposite* polarity, and
     the card wording would then describe the reverse of what approving does.
     """
-    evidence = ", ".join(str(item) for item in payload["sign_evidence"])
-    sample_rows = payload["sign_sample_rows"][:3]
-    samples = (
-        f"Sample rows (printed amount → MoneyBin amount): {sample_rows}\n\n"
-        if sample_rows
-        else "\n"
-    )
     prior = payload.get("sign_prior_convention")
     proposed = payload.get("sign_convention")
     if prior:
@@ -1931,12 +1903,37 @@ def _sign_confirmation_message(payload: dict[str, Any], *, source: str) -> str:
         question = f"Approve this change from {prior!r} to {proposed!r}?"
     else:
         lead = (
-            f"This {source} identifies the file as a credit card and will "
-            "reverse every amount: charges become negative expenses and "
-            "payments become positive income.\n\n"
+            f"This {source} looks like a credit card export. The proposed "
+            f"convention {proposed!r} reverses every amount. Positive charges "
+            "become negative expenses and negative payments become credits.\n\n"
         )
         question = "Approve this sign inversion?"
-    return f"{lead}Evidence from the file: {evidence}.\n{samples}{question}"
+    retention = (
+        "MoneyBin will try to save this format. Future files recognized as "
+        "the same layout can reuse the convention without asking again."
+        if save_format
+        else "This approval covers one import. MoneyBin will not save the format."
+    )
+    # Error details bypass data masking. Only the native prompt may show rows.
+    if relay:
+        return f"{lead}{retention}\n\n{question}"
+    evidence = ", ".join(str(item) for item in payload["sign_evidence"])
+    sample_rows = payload["sign_sample_rows"][:3]
+    samples = (
+        f"Sample rows (printed amount → MoneyBin amount): {sample_rows}\n\n"
+        if sample_rows
+        else "\n"
+    )
+    positive = payload.get("sign_positive_row_count")
+    if positive is not None:
+        negative = payload.get("sign_negative_row_count")
+        samples = (
+            f"Statement rows: {positive} printed positive, "
+            f"{negative} printed negative.\n{samples}"
+        )
+    return (
+        f"{lead}Evidence from the file: {evidence}.\n{samples}{retention}\n\n{question}"
+    )
 
 
 def _load_import_confirm_preview(
@@ -1983,10 +1980,11 @@ def _import_sign_confirmation_binding(
     proposal: dict[str, object],
     bridge_response: dict[str, Any] | None,
     save_format: bool,
-    account_id: str | None,
-    account_name: str | None,
+    account: str | None,
+    new_account: str | None,
     account_bindings: dict[str, str] | None,
     account_metadata: dict[str, dict[str, str]] | None,
+    force: bool,
 ) -> ConfirmationBinding:
     """Bind one sign approval to the exact preview, proposal, and request."""
     source_sha256 = hashlib.sha256(source_bytes).hexdigest()
@@ -2003,10 +2001,11 @@ def _import_sign_confirmation_binding(
             else None
         ),
         "save_format": save_format,
-        "account_id": account_id,
-        "account_name": account_name,
+        "account": account,
+        "new_account": new_account,
         "account_bindings": account_bindings,
         "account_metadata": account_metadata,
+        "force": force,
     })
     return ConfirmationBinding(
         arguments=arguments,
@@ -2028,10 +2027,12 @@ def _run_import_confirm_attempt(
     pdf_sign: bool,
     bridge_response: dict[str, Any] | None,
     save_format: bool,
-    account_id: str | None,
-    account_name: str | None,
+    account: str | None,
+    new_account: str | None,
     account_bindings: dict[str, str] | None,
     account_metadata: dict[str, dict[str, str]] | None,
+    force: bool,
+    refresh: bool,
     approved_sign_proposal: dict[str, object] | None,
     confirmation_grant: ConfirmationGrant | None,
     started: float,
@@ -2051,6 +2052,7 @@ def _run_import_confirm_attempt(
     result: Any | None = None
     with get_database(read_only=False) as db:
         repo = ImportPreviewsRepo(db)
+        service = ImportService(db)
         live_identity = _file_identity(path)
         db.begin()
         try:
@@ -2062,7 +2064,6 @@ def _run_import_confirm_attempt(
                 actor="mcp",
                 in_outer_txn=True,
             )
-            service = ImportService(db)
             reviewed_plan: Any | None = None
             if channel != "pdf":
                 from moneybin.services.import_service import ReviewedTabularPlan
@@ -2088,10 +2089,12 @@ def _run_import_confirm_attempt(
                         path,
                         source_bytes=source_bytes,
                         save_format=save_format,
-                        account_id=account_id,
+                        account=account,
                         account_bindings=account_bindings,
+                        account_metadata=account_metadata,
                         actor_kind="agent",
                         confirm=confirm_sign,
+                        force=force,
                         refresh=False,
                         in_outer_txn=True,
                         emit_metrics=False,
@@ -2103,13 +2106,15 @@ def _run_import_confirm_attempt(
                         path,
                         cast(dict[str, Any], bridge_response),
                         save_format=save_format,
-                        account_id=account_id,
+                        account=account,
                         account_bindings=account_bindings,
+                        account_metadata=account_metadata,
                         source_bytes=source_bytes,
                         in_outer_txn=True,
                         emit_metrics=False,
                         observations=channel_observations,
                         confirm=confirm_sign,
+                        force=force,
                     )
                     return (
                         channel_bridge_result,
@@ -2121,12 +2126,13 @@ def _run_import_confirm_attempt(
                     source_bytes=source_bytes,
                     reviewed_plan=reviewed_plan,
                     save_format=save_format,
-                    account_id=account_id,
-                    account_name=account_name,
+                    account=account,
+                    new_account=new_account,
                     account_bindings=account_bindings,
                     account_metadata=account_metadata,
                     actor_kind="agent",
                     human_sign_confirmation=confirm_sign,
+                    force=force,
                     refresh=False,
                     in_outer_txn=True,
                     emit_metrics=False,
@@ -2170,22 +2176,27 @@ def _run_import_confirm_attempt(
                         proposal=approved_sign_proposal,
                         bridge_response=bridge_response,
                         save_format=save_format,
-                        account_id=account_id,
-                        account_name=account_name,
+                        account=account,
+                        new_account=new_account,
                         account_bindings=account_bindings,
                         account_metadata=account_metadata,
+                        force=force,
                     )
                 )
 
             channel_observations = (
                 MetricObservations()
-                if confirmation_grant is not None and approved_sign_proposal is None
+                if pending_input_since() is not None
+                or (confirmation_grant is not None and approved_sign_proposal is None)
                 else observations
             )
             bridge_result, result, import_id = run_channel(
                 confirm_sign=approved_sign_proposal is not None,
                 channel_observations=channel_observations,
             )
+            # A disappeared sign gate must roll back the speculative attempt,
+            # including preview consumption and all writes made by the channel.
+            require_no_pending_input()
             if confirmation_grant is not None and approved_sign_proposal is None:
                 raise UserError(
                     "The confirmation token does not match a pending sign proposal.",
@@ -2242,12 +2253,38 @@ def _run_import_confirm_attempt(
         except BaseException:
             db.rollback()
             observations.flush("rollback")
+            service.log_rolled_back_failure()
             raise
 
     from moneybin.services.inbox_service import InboxService
 
     InboxService.for_active_profile_no_db().archive_confirmed_file(path)
+    loaded = bridge_result.import_result if bridge_result is not None else result
+    if refresh and loaded is not None and loaded.needs_refresh:
+        _refresh_confirmed_import(loaded)
     return bridge_result, result, import_id
+
+
+def _refresh_confirmed_import(loaded: ImportResult) -> None:
+    """Refresh after a committed confirmation; record a failure, never raise it.
+
+    The rows are already saved, so an exception here would cost the agent the
+    ``import_id`` it needs to revert them.
+    """
+    from moneybin.services.import_service import (
+        ImportRefreshError,
+        ImportService,
+        per_file_failure,
+    )
+
+    try:
+        with get_database(read_only=False) as db:
+            ImportService(db).refresh_import(loaded)
+    except ImportRefreshError:
+        pass  # refresh_import recorded the outcome on `loaded`
+    except Exception as exc:  # the import committed; report, don't lose it
+        logger.warning(f"Refresh failed after import: {type(exc).__name__}")
+        loaded.transforms_error = per_file_failure(exc)[0]
 
 
 def _import_confirm_coarse_confirmation_actions(
@@ -2292,16 +2329,16 @@ def _import_confirm_coarse_confirmation_actions(
             f"{len(outcome.account_proposals)} source account(s) were detected; "
             "data.account_proposals[] describes them with identifiers masked. "
             "Key each binding by that entry's proposal_ref and give an existing "
-            "account_id or the literal 'new' — e.g. account_bindings={'@0': "
-            "'new'}."
+            "account (name, handle or id) or the literal 'new' — e.g. account_bindings={'@0': "
+            "'new'}. " + _NAME_NEW_ACCOUNT_HINT
         )
         if outcome.channel == "tabular":
             # Only tabular honors it. `_reject_unsupported_pdf_account_signals`
-            # raises on account_name for a PDF, so advertising it there names a
+            # raises on new_account for a PDF, so advertising it there names a
             # recovery that fails — and the OFX branch never reaches this text at
             # all, since import_confirm refuses that channel first.
             action += (
-                " account_name='<name>' also works when the file holds one account."
+                " new_account='<name>' also works when the file holds one new account."
             )
         actions.append(action)
         return actions
@@ -2364,19 +2401,29 @@ async def import_confirm_coarse(
     *,
     bridge_response: dict[str, Any] | None = None,
     save_format: bool = True,
-    account_id: str | None = None,
-    account_name: str | None = None,
+    account: str | None = None,
+    new_account: str | None = None,
     account_bindings: dict[str, str] | None = None,
     account_metadata: dict[str, dict[str, str]] | None = None,
     confirmation_token: str | None = None,
+    approved_sign_convention: SignConventionType | None = None,
+    refresh: bool = True,
+    force: bool = False,
 ) -> ResponseEnvelope[ImportConfirmCoarsePayload]:
-    """Consume one unchanged preview, eliciting human approval for sign inversion."""
+    """Consume one unchanged preview with human approval for sign changes."""
     from moneybin.services.import_confirmation import (
         ConfirmationRequired,
         ImportConfirmationRequiredError,
         confirmation_payload_dict,
     )
 
+    if (confirmation_token is None) != (approved_sign_convention is None):
+        raise UserError(
+            "Relaying a sign decision requires both confirmation_token and "
+            "approved_sign_convention.",
+            code=error_codes.MUTATION_INVALID_INPUT,
+            hint="Omit both to request a new decision. Never infer approval.",
+        )
     confirmation_grant: ConfirmationGrant | None = None
     if confirmation_token is not None:
         confirmation_grant = await grant_confirmation_or_raise(
@@ -2401,10 +2448,7 @@ async def import_confirm_coarse(
         )
     pdf_sign = channel == "pdf" and snapshot_data.get("reason") == "sign_convention"
     if channel == "pdf":
-        _reject_unsupported_pdf_account_signals(
-            account_name=account_name,
-            account_metadata=account_metadata,
-        )
+        _reject_unsupported_pdf_account_signals(new_account=new_account)
         if pdf_sign:
             if bridge_response is not None:
                 raise UserError(
@@ -2417,7 +2461,7 @@ async def import_confirm_coarse(
         ):
             raise UserError(
                 "This PDF preview does not require a bridge response; use "
-                "import_files to run its deterministic or seed path.",
+                "import_files to load it.",
                 code=error_codes.IMPORT_PREVIEW_DIRECT_IMPORT_REQUIRED,
             )
         elif bridge_response is None:
@@ -2446,10 +2490,12 @@ async def import_confirm_coarse(
                 pdf_sign=pdf_sign,
                 bridge_response=bridge_response,
                 save_format=save_format,
-                account_id=account_id,
-                account_name=account_name,
+                account=account,
+                new_account=new_account,
                 account_bindings=account_bindings,
                 account_metadata=account_metadata,
+                force=force,
+                refresh=refresh,
                 approved_sign_proposal=approved_sign_proposal,
                 confirmation_grant=confirmation_grant,
                 started=started,
@@ -2469,6 +2515,8 @@ async def import_confirm_coarse(
                     "sign_prior_convention",
                     "sign_evidence",
                     "sign_sample_rows",
+                    "sign_positive_row_count",
+                    "sign_negative_row_count",
                 ):
                     wire.pop(sign_key, None)
                 return cast(
@@ -2507,6 +2555,15 @@ async def import_confirm_coarse(
             else "tabular import"
         )
         approved_sign_proposal = confirmation_payload_dict(outcome)
+        if (
+            approved_sign_convention is not None
+            and approved_sign_convention != approved_sign_proposal["sign_convention"]
+        ):
+            raise UserError(
+                "The approved sign convention differs from the current proposal.",
+                code=error_codes.MUTATION_CONFIRMATION_MISMATCH,
+                hint="Request a fresh decision before importing.",
+            )
         binding = _import_sign_confirmation_binding(
             preview_id=preview_id,
             path=path,
@@ -2515,20 +2572,53 @@ async def import_confirm_coarse(
             proposal=approved_sign_proposal,
             bridge_response=bridge_response,
             save_format=save_format,
-            account_id=account_id,
-            account_name=account_name,
+            account=account,
+            new_account=new_account,
             account_bindings=account_bindings,
             account_metadata=account_metadata,
+            force=force,
         )
         if confirmation_grant is None:
-            confirmation_grant = await grant_confirmation_or_raise(
-                binding=binding,
-                message=_sign_confirmation_message(
-                    approved_sign_proposal,
-                    source=source,
-                ),
-                confirmation_token=None,
-            )
+            try:
+                confirmation_grant = await grant_confirmation_or_raise(
+                    binding=binding,
+                    message=_sign_confirmation_message(
+                        approved_sign_proposal, source=source, save_format=save_format
+                    ),
+                    confirmation_token=None,
+                )
+            except UserError as exc:
+                if (
+                    exc.code != error_codes.MUTATION_CONFIRMATION_REQUIRED
+                    or not exc.details
+                ):
+                    raise
+                raise UserError(
+                    "No confirmation form is available. A person must approve "
+                    "this sign convention before import.",
+                    code=exc.code,
+                    hint=(
+                        "Show approval_request to the person. Only after an explicit "
+                        "yes, repeat the unchanged call with confirmation_token and "
+                        "approved_sign_convention set to sign_convention. Never "
+                        "infer consent or retry automatically."
+                    ),
+                    details={
+                        **exc.details,
+                        "preview_id": preview_id,
+                        "sign_convention": approved_sign_proposal["sign_convention"],
+                        "sign_prior_convention": approved_sign_proposal[
+                            "sign_prior_convention"
+                        ],
+                        "save_format": save_format,
+                        "approval_request": _sign_confirmation_message(
+                            approved_sign_proposal,
+                            source=source,
+                            save_format=save_format,
+                            relay=True,
+                        ),
+                    },
+                ) from exc
         started = time.monotonic()
 
     if bridge_result is None and result is None:
@@ -2541,15 +2631,38 @@ async def import_confirm_coarse(
             raise RuntimeError("tabular import produced no result")
         rows_loaded = result.transactions
         merged_mapping = dict(result.field_mapping or {})
-    if bridge_result is not None:
+    loaded = bridge_result.import_result if bridge_result is not None else result
+    refresh_steps = loaded.refresh_steps if loaded is not None else None
+    transforms_applied = loaded is not None and loaded.core_tables_rebuilt
+    transforms_error = loaded.transforms_error if loaded is not None else None
+    transfers_retired = loaded.transfers_retired if loaded is not None else 0
+    refresh_fields: dict[str, Any] = {
+        "transforms_applied": transforms_applied,
+        "transforms_duration_seconds": (
+            loaded.transforms_duration_seconds if loaded is not None else None
+        ),
+        "transforms_error": transforms_error,
+        "transfers_retired": transfers_retired,
+        **refresh_steps_fields(refresh_steps),
+    }
+    payload: Any
+    created: list[ImportCreatedAccount] = []
+    already_imported = loaded is not None and loaded.already_imported
+    refresh_owed = loaded is not None and loaded.refresh_owed
+    if already_imported:
+        payload = ImportAlreadyImportedPayload(
+            preview_id=preview_id, import_id=import_id, **refresh_fields
+        )
+    elif bridge_result is not None:
         created = _created_account_rows(bridge_result.accounts_created)
-        payload: Any = ImportPdfBridgeAppliedPayload(
+        payload = ImportPdfBridgeAppliedPayload(
             preview_id=preview_id,
             import_id=import_id,
             rows_loaded=rows_loaded,
             merged_mapping=merged_mapping,
             format_name=bridge_result.format_name,
             accounts_created=created,
+            **refresh_fields,
         )
     elif channel == "pdf":
         if result is None:
@@ -2561,6 +2674,7 @@ async def import_confirm_coarse(
             rows_loaded=rows_loaded,
             format_name=result.pdf_format_name,
             accounts_created=created,
+            **refresh_fields,
         )
     else:
         created = _created_account_rows(result.accounts_created) if result else []
@@ -2570,9 +2684,12 @@ async def import_confirm_coarse(
             rows_loaded=rows_loaded,
             merged_mapping=merged_mapping,
             accounts_created=created,
+            **refresh_fields,
         )
     actions = [
-        f"Use import_revert(import_id='{import_id}') to undo this import.",
+        f"This file was already imported, so there was nothing to do. {_FORCE_ACTION}"
+        if already_imported
+        else f"Use import_revert(import_id='{import_id}') to undo this import.",
         "Use import_status(sections=['imports'], "
         f"import_id='{import_id}') to verify it.",
     ]
@@ -2592,25 +2709,31 @@ async def import_confirm_coarse(
         )
     if result is not None and result.sign_assumed:
         actions.insert(0, sign_assumed_action(result.sign_assumed, import_id))
+    # Same refresh hints, in the same order, as import_files.
+    if transforms_error:
+        actions.append("Refresh failed after import — call refresh_run to retry")
+    elif (
+        not transforms_applied
+        and refresh_steps is None
+        and (not already_imported or refresh_owed)
+    ):
+        actions.append("Run refresh_run when ready to refresh derived tables")
+    if retired := retired_transfers_action(transfers_retired, operation="import"):
+        actions.append(retired)
+    actions.extend(refresh_rate_gap_hints(refresh_steps))
+    if refresh_steps is not None:
+        actions.extend(refresh_steps.withheld.agent_hints)
+    actions.extend(refresh_investment_hints(refresh_steps))
     return cast(
         ResponseEnvelope[ImportConfirmCoarsePayload],
         build_classified_envelope(
             payload,
             actions=actions,
+            recovery_actions=refresh_step_actions(
+                refresh_steps, apply_failed=transforms_error is not None
+            )
+            or None,
         ),
-    )
-
-
-def register_import_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard import status read."""
-    register(
-        mcp,
-        import_status_coarse,
-        "import_status",
-        "Read selected import history, available format, and pending inbox "
-        "sections. Import history has exact cursor pagination; import_id is "
-        "valid only when imports is the sole section.",
-        privacy_actor="import_status",
     )
 
 
@@ -2720,21 +2843,30 @@ async def _with_disclosure_consent(
     return replace(response, data=replace(response.data, files=files)), actions
 
 
-@mcp_tool(read_only=False, idempotent=False)
+@mcp_tool(read_only=False, idempotent=False, timeout_seconds=180.0)
 async def import_files_coarse(
     paths: list[str],
     refresh: bool = True,
     force: bool = False,
     account_bindings: dict[str, str] | None = None,
+    account_metadata: dict[str, dict[str, str]] | None = None,
     confirmation_token: str | None = None,
 ) -> ResponseEnvelope[ImportFilesPayload]:
     """Import files while keeping actions inside the staged-import cohort."""
+    require_no_pending_input()
+    if confirmation_token is not None and supports_direct_input():
+        raise UserError(
+            "This client can prompt directly.",
+            code=error_codes.MUTATION_INVALID_INPUT,
+            hint="Use import_preview for each PDF without confirmation_token.",
+        )
     response = await asyncio.to_thread(
         import_files,
         paths=paths,
         refresh=refresh,
         force=force,
         account_bindings=account_bindings,
+        account_metadata=account_metadata,
     )
     response, disclosure_actions = await _with_disclosure_consent(
         response,
@@ -2780,8 +2912,8 @@ async def import_files_coarse(
                     "{...}) to ratify this file's account identity — one path "
                     "per call. Key each binding by a proposal_ref from "
                     "data.files[].confirmation_payload.account_proposals[] "
-                    f"({refs or 'none'}) and give an existing account_id or the "
-                    "literal 'new'."
+                    f"({refs or 'none'}) and give an existing account (name, handle or "
+                    f"id) or the literal 'new'. {_NAME_NEW_ACCOUNT_HINT}"
                 )
             else:
                 actions.append(
@@ -2855,7 +2987,7 @@ async def import_revert_coarse(
     )
 
 
-@mcp_tool(read_only=False, idempotent=False)
+@mcp_tool(read_only=False, idempotent=False, timeout_seconds=180.0)
 def import_inbox_sync_coarse(
     refresh: bool = True,
 ) -> ResponseEnvelope[ImportInboxSyncPayload]:
@@ -2910,8 +3042,9 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
             "Import one or more files. When a file's account identity is "
             "unresolved it imports nothing and returns account proposals whose "
             "source_account_key is masked; answer with account_bindings="
-            '{ref: account_id or "new"}, where ref is a proposal\'s '
-            "proposal_ref (@0 is the file's first source account). A completed "
+            '{ref: account or "new"}, where ref is a proposal\'s '
+            "proposal_ref (@0 is the file's first source account), and name a "
+            'new one with account_metadata={ref: {"account_name": ...}}. A completed '
             "import runs the refresh cascade, whose match step can reverse a "
             "transfer the user already accepted: `transfers_retired` counts "
             "those, and system_audit_undo(operation_id=...) restores them. "
@@ -2941,14 +3074,22 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
         (
             import_confirm_coarse,
             "import_confirm",
-            "Atomically consume an unchanged preview and import its file, "
-            "eliciting human approval before any sign inversion. When the "
+            "Atomically consume an unchanged preview and import its file, then "
+            "refresh derived tables (refresh=False defers it). force=True "
+            "re-imports a repeated file. "
+            "Sign changes require human approval. Omit both approval fields for "
+            "a native prompt. Without form support, show approval_request to the "
+            "person. Only on explicit approval repeat the same call with "
+            "confirmation_token and the matching approved_sign_convention. "
+            "Never decide for them. When the "
             "file's accounts are unresolved it imports nothing and returns "
-            "account proposals whose source_account_key is masked; bind a "
-            "single account with account_name, or any number with "
-            'account_bindings={ref: account_id or "new"}, where ref is a '
+            "account proposals whose source_account_key is masked; name a "
+            "new account with new_account, pick an existing one with account "
+            "(name, handle or id), or answer any number with "
+            'account_bindings={ref: account or "new"}, where ref is a '
             "proposal's proposal_ref (@0 is the file's first source account). "
-            "account_metadata takes the same refs to name an account it mints.",
+            "account_metadata takes the same refs to name a new account; offer "
+            "the person its suggested_name.",
         ),
         (
             import_status_coarse,
@@ -2994,9 +3135,3 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
 def register_import_tools(mcp: FastMCP) -> None:
     """Register the standard staged-import workflow."""
     register_import_workflow_tools(mcp)
-
-
-_LEGACY_INTERNAL_CALLBACKS = (
-    import_status,
-    import_formats,
-)

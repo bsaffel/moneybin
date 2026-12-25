@@ -180,41 +180,6 @@ class TestDiscoverMigrations:
             discover_migrations(tmp_path)
 
 
-class TestMigrationRunnerAppliedVersions:
-    """MigrationRunner.applied_versions() reads the tracking table."""
-
-    @pytest.fixture(autouse=True)
-    def _clear_baseline_stamp(self, db: Database) -> None:  # pyright: ignore[reportUnusedFunction]  # pytest autouse
-        db.execute("DELETE FROM app.schema_migrations")
-
-    def test_empty_tracking_table(self, db: Database) -> None:
-        """Returns empty dict when no migrations have been applied."""
-        runner = MigrationRunner(db)
-        assert runner.applied_versions() == {}
-
-    def test_returns_applied_versions_with_checksums(self, db: Database) -> None:
-        """Returns {version: checksum} for applied migrations."""
-        db.execute(
-            "INSERT INTO app.schema_migrations (version, filename, checksum) "
-            "VALUES (1, 'V001__test.sql', 'abc123')"
-        )
-        runner = MigrationRunner(db)
-        applied = runner.applied_versions()
-        assert applied == {1: "abc123"}
-
-    def test_includes_failed_migrations(self, db: Database) -> None:
-        """Failed migrations (success=false) are still returned — they represent stuck state."""
-        db.execute(
-            "INSERT INTO app.schema_migrations (version, filename, checksum, success) "
-            "VALUES (1, 'V001__ok.sql', 'aaa', TRUE), "
-            "(2, 'V002__fail.sql', 'bbb', FALSE)"
-        )
-        runner = MigrationRunner(db)
-        applied = runner.applied_versions()
-        assert 1 in applied
-        assert 2 in applied
-
-
 class TestMigrationRunnerPending:
     """MigrationRunner.pending() computes unapplied migrations."""
 
@@ -405,6 +370,25 @@ class TestMigrationRunnerApplyAll:
         assert result.applied_count == 0
         assert result.failed is False
 
+    def test_failure_log_omits_engine_error_text(
+        self, db: Database, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A failed migration logs its name and error type, not the engine's text."""
+        (tmp_path / "V001__bad.sql").write_text(
+            "SELECT CAST('SYNTHETIC MERCHANT ZQ7X' AS INTEGER);"
+        )
+        runner = MigrationRunner(db, migrations_dir=tmp_path)
+
+        with caplog.at_level("DEBUG"):
+            result = runner.apply_all()
+            result.log_failure()
+
+        # The terminal report of `db migrate apply` still shows the reason.
+        assert "ZQ7X" in (result.error_message or "")
+        assert "SYNTHETIC MERCHANT" not in caplog.text
+        assert "ZQ7X" not in caplog.text
+        assert "Migration V001__bad.sql failed: ConversionException at" in caplog.text
+
 
 class TestMigrationRunnerDrift:
     """MigrationRunner.check_drift() detects modified migration files."""
@@ -490,7 +474,7 @@ class TestMigrationRunnerStuck:
         result = runner.apply_all()
         assert result.failed is True
         assert result.applied_count == 0
-        assert result.failed_migration is None
+        assert result.failed_migration == "V001__stuck.sql"
         assert result.error_message is not None
         assert "stuck" in result.error_message.lower()
 

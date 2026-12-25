@@ -64,6 +64,9 @@ class DemoResult:
     categorized_count: int
     doctor_failing: int
     doctor_failing_names: list[str]
+    # Warnings do not fail a demo, but the receipt must not call a profile clean
+    # that `system doctor` warns about.
+    doctor_warning_names: list[str]
     # None once the profile holds more than one currency: no single total is
     # meaningful before conversion (multi-currency.md Requirement 5), so the
     # figure each currency does have lives in `per_currency`. A single-currency
@@ -384,6 +387,7 @@ class DemoService:
             #    (the default sampling would under-cover a 3-year `family` run).
             report = DoctorService(db).run_all(full=True)
             failing_names = [r.name for r in report.invariants if r.status == "fail"]
+            warning_names = [r.name for r in report.invariants if r.status == "warn"]
             # Unranged (no from_date/to_date) resolves to the latest available
             # day. No display or home currency: demo wants each currency's own
             # totals, not a converted one (multi-currency.md Requirement 5).
@@ -440,6 +444,7 @@ class DemoService:
             categorized_count=categorized_count,
             doctor_failing=report.failing,
             doctor_failing_names=failing_names,
+            doctor_warning_names=warning_names,
             net_worth=single.net_worth if single else None,
             total_assets=single.total_assets if single else None,
             total_liabilities=single.total_liabilities if single else None,

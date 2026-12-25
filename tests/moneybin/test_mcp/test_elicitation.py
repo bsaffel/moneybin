@@ -6,7 +6,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from fastmcp.server.elicitation import AcceptedElicitation
+from fastmcp.server.elicitation import AcceptedElicitation, get_elicitation_schema
 
 from moneybin import error_codes
 from moneybin.errors import UserError
@@ -181,11 +181,11 @@ async def test_confirm_or_raise_uses_explicit_boolean_schema(
         details={"file_path": "statement.csv"},
     )
 
-    ctx.elicit.assert_awaited_once_with(
-        "Invert every amount?",
-        response_type=bool,
-        response_title="Confirm inferred financial behavior",
-        response_description=(
-            "Select true only after reviewing the inference and affected data."
-        ),
-    )
+    ctx.elicit.assert_awaited_once()
+    assert ctx.elicit.await_args.args == ("Invert every amount?",)
+    schema = get_elicitation_schema(ctx.elicit.await_args.kwargs["response_type"])
+    assert schema["properties"]["value"] == {
+        "type": "boolean",
+        "title": "Confirm inferred financial behavior",
+        "description": "Select true only after reviewing the inference and affected data.",
+    }

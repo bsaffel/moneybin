@@ -54,10 +54,11 @@ from moneybin.temporal import format_utc
 # Every payload below classifies its `warnings` field AGGREGATE (Tier.LOW), not
 # DESCRIPTION: these are canned system-generated diagnostic strings (the
 # Pillar-C caveat, an oversold-row count) — never interpolated user-authored
-# free text — so classifying them as DESCRIPTION (Tier.MEDIUM) would
-# over-classify and, for InvestmentSecuritiesPayload (which has no other
-# elevated field), wrongly push the derived tier to "medium" instead of the
-# intended "low". (Each `warnings` field below points back to this comment
+# free text. The one value they may carry is a security's ticker or name, which
+# is TXN_TYPE (Tier.LOW) on every row here — so classifying them as DESCRIPTION
+# (Tier.MEDIUM) would over-classify and, for InvestmentSecuritiesPayload (which
+# has no other elevated field), wrongly push the derived tier to "medium"
+# instead of the intended "low". (Each `warnings` field below points back to this comment
 # rather than repeating it.)
 
 if TYPE_CHECKING:
@@ -564,8 +565,7 @@ class InvestmentRecordPayload:
     RECORD_ID tier (opaque ids, safe
     to echo back). ``error_details`` uses ``list[dict[str, str]]`` (not a
     typed nested dataclass) so the introspection walker does not recurse
-    into per-item content — same rationale/shape as
-    ``payloads/categories.py``'s ``MerchantsCreatePayload``.
+    into per-item content.
     """
 
     investment_transaction_ids: Annotated[list[str], DataClass.RECORD_ID]
@@ -677,14 +677,6 @@ class SecurityLinksPendingPayload:
             groups=[SecurityLinkPendingGroup.from_domain(g) for g in groups],
             n_pending=n_pending,
         )
-
-
-@dataclass(frozen=True, slots=True)
-class SecurityLinksSetPayload:
-    """Payload for ``investments_securities_links_set`` — confirmation of the decision applied."""
-
-    decision_id: Annotated[str, DataClass.RECORD_ID]
-    status: Annotated[str, DataClass.TXN_TYPE]  # "accepted" or "rejected"
 
 
 @dataclass(frozen=True, slots=True)

@@ -200,7 +200,7 @@ def test_status_scope_mapping_never_leaks_unresolved_native_identity(
     entries = row["history"]["accounts"]
     assert entries[0]["account_id"] is None
     assert entries[1]["account_id"] is None
-    assert entries[1]["display_name"] == "Unresolved account"
+    assert entries[1]["account_name"] == "Unresolved account"
     assert entries[1]["history_target"] == "2026-07-01"
 
 
@@ -219,7 +219,7 @@ def test_public_sync_instants_are_fixed_utc_and_dates_remain_days() -> None:
         accounts=[
             SyncHistoryAccountView(
                 account_id=None,
-                display_name="Synthetic",
+                account_name="Synthetic",
                 acknowledged_intervals=[
                     UTCWindow(
                         start=datetime(2026, 9, 1, tzinfo=UTC),

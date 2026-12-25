@@ -11,7 +11,11 @@ from moneybin.cli.output import (
     render_or_json,
 )
 from moneybin.cli.render import build_summary, compose_human_result
-from moneybin.cli.utils import get_terminal_policy, handle_cli_errors
+from moneybin.cli.utils import (
+    get_terminal_policy,
+    handle_cli_errors,
+    warn_withheld_accounts,
+)
 from moneybin.database import get_database
 
 from . import audit as _audit
@@ -40,28 +44,72 @@ def system_status(
     `--output json` returns the same `data` and sensitivity as the MCP call
     `system_status(sections=["overview", "exports"])`.
     """
+    from moneybin.adapters import system_status_adapters as status_adapters
+    from moneybin.config import get_settings
     from moneybin.exports.service import ExportService
-    from moneybin.services.system_service import SystemService
+    from moneybin.privacy.classified_envelope import build_classified_envelope
+    from moneybin.privacy.payloads.system import (
+        OverviewStatus,
+        SystemStatusCoarsePayload,
+        SystemStatusSection,
+    )
+    from moneybin.services.system_service import SystemService, database_connections
 
-    if output == OutputFormat.JSON:
-        _emit_status_json(output)
-        return
-
-    with handle_cli_errors():
+    # Text prints neither connections nor sheets, so it skips both lookups.
+    as_json = output == OutputFormat.JSON
+    with handle_cli_errors(
+        cli_actor="system_status", payload_type=SystemStatusCoarsePayload
+    ):
+        # Snapshot connections before opening, as the MCP tool does, so this
+        # command's own read never appears in the list.
+        db_connections = status_adapters.database_connections_info(
+            database_connections(get_settings().database.path)
+            if as_json
+            else {"writers": [], "readers": []}
+        )
         with get_database(read_only=True) as db:
-            s = SystemService(db).status()
+            service = SystemService(db)
+            s = service.status()
+            gsheet = status_adapters.gsheet_info(
+                service.gsheet_connections() if as_json else []
+            )
             exports = ExportService(db).status()
+
+    sections: list[SystemStatusSection] = [
+        OverviewStatus(
+            overview=status_adapters.overview_payload(s, gsheet, db_connections)
+        ),
+        status_adapters.exports_status(exports),
+    ]
+    if as_json:
+        warn_withheld_accounts(s.withheld)
+    envelope = build_classified_envelope(
+        SystemStatusCoarsePayload(sections=sections),
+        contract_type=[type(section) for section in sections],
+        total_count=len(sections),
+        returned_count=len(sections),
+    )
+    render_or_json(
+        envelope,
+        output,
+        cli_actor="system_status",
+        classes_returned=envelope.classes_returned,
+    )
+    if as_json:
+        return
 
     min_d, max_d = s.transactions_date_range
     transaction_range = (
-        f"{s.transactions_count} ({min_d} – {max_d})" if s.transactions_count else "0"
+        f"{s.transactions_count:,} ({min_d} – {max_d})" if s.transactions_count else "0"
     )
     pairs = [
-        ("Accounts", str(s.accounts_count)),
+        ("Accounts", s.accounts_count),
         ("Transactions", transaction_range),
         ("Last import", str(s.last_import_at or "never")),
-        ("Matches pending", str(s.matches_pending)),
-        ("Uncategorized", str(s.categorize_pending)),
+        ("Matches pending", s.review.counts["matches"]),
+        ("Uncategorized", s.categorize_pending),
+        ("Reviews pending", s.review.total),
+        ("Suggestions pending", s.review.suggestions),
     ]
     for destination in exports.destinations:
         state = "ready" if destination.ready else "not ready"
@@ -76,50 +124,4 @@ def system_status(
         finite_read=True,
         no_pager=no_pager,
     )
-
-
-def _emit_status_json(output: OutputFormat) -> None:
-    """Emit the overview and exports sections in the MCP tool's sectioned shape."""
-    from moneybin.adapters import system_status_adapters as status_adapters
-    from moneybin.config import get_settings
-    from moneybin.exports.service import ExportService
-    from moneybin.privacy.classified_envelope import build_classified_envelope
-    from moneybin.privacy.payloads.system import (
-        OverviewStatus,
-        SystemStatusCoarsePayload,
-        SystemStatusSection,
-    )
-    from moneybin.services.system_service import SystemService, database_connections
-
-    with handle_cli_errors(
-        cli_actor="system_status", payload_type=SystemStatusCoarsePayload
-    ):
-        # Snapshot connections before opening, as the MCP tool does, so this
-        # command's own read never appears in the list.
-        db_connections = status_adapters.database_connections_info(
-            database_connections(get_settings().database.path)
-        )
-        with get_database(read_only=True) as db:
-            service = SystemService(db)
-            status = service.status()
-            gsheet = status_adapters.gsheet_info(service.gsheet_connections())
-            readiness = ExportService(db).status()
-
-    sections: list[SystemStatusSection] = [
-        OverviewStatus(
-            overview=status_adapters.overview_payload(status, gsheet, db_connections)
-        ),
-        status_adapters.exports_status(readiness),
-    ]
-    envelope = build_classified_envelope(
-        SystemStatusCoarsePayload(sections=sections),
-        contract_type=[type(section) for section in sections],
-        total_count=len(sections),
-        returned_count=len(sections),
-    )
-    render_or_json(
-        envelope,
-        output,
-        cli_actor="system_status",
-        classes_returned=envelope.classes_returned,
-    )
+    warn_withheld_accounts(s.withheld)

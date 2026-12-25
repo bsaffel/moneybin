@@ -185,7 +185,10 @@ def test_resource_schema_omits_pdf_view_when_view_missing(
 def test_resource_schema_includes_pdf_view_after_import(
     schema_catalog_db: Database,
 ) -> None:
-    """Materialized pdf_* view appears in the schema doc with its columns."""
+    """A materialized pdf_* view is listed, without columns until PDF consent.
+
+    ``test_pdf_row_consent.py`` covers the same listing with consent.
+    """
     _insert_pdf_import(schema_catalog_db, import_id="p2", alias="my_statement")
     schema_catalog_db.execute(
         "CREATE OR REPLACE VIEW raw.pdf_my_statement AS "
@@ -199,9 +202,9 @@ def test_resource_schema_includes_pdf_view_after_import(
         (t for t in data["tables"] if t["name"] == "raw.pdf_my_statement"), None
     )
     assert entry is not None, "pdf view should appear once materialized"
-    col_names = {c["name"] for c in entry["columns"]}
-    assert {"date", "amount", "description"} <= col_names
+    assert entry["columns"] == []
     assert "alias=my_statement" in entry["purpose"]
+    assert "PDF consent" in entry["purpose"]
 
 
 def test_resource_schema_omits_failed_pdf_import(

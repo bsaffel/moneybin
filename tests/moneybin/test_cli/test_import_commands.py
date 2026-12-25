@@ -8,6 +8,7 @@ Business logic is tested in the import_service tests.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -147,8 +148,8 @@ class TestImportFilesCommand:
             institution="Wells Fargo",
             force=False,
             interactive=False,
-            account_id=None,
-            account_name=None,
+            account=None,
+            new_account=None,
             format_name=None,
             overrides=None,
             sign=None,
@@ -160,7 +161,6 @@ class TestImportFilesCommand:
             encoding=None,
             no_row_limit=False,
             no_size_limit=False,
-            auto_accept=False,
             confirm=False,
             actor_kind="human",
             account_bindings=None,
@@ -182,7 +182,42 @@ class TestImportFilesCommand:
         call_kwargs = mock_import_file.call_args.kwargs
         assert call_kwargs["force"] is True
 
-    def test_force_already_imported_error(
+    @pytest.mark.parametrize("command", [["files"], ["confirm", "--accept"]])
+    def test_a_repeated_file_exits_zero_and_says_nothing_to_do(
+        self,
+        runner: CliRunner,
+        mock_import_file: MagicMock,
+        mock_get_database: MagicMock,
+        tmp_path: Path,
+        command: list[str],
+    ) -> None:
+        test_file = tmp_path / "test.csv"
+        test_file.write_text("Date,Amount,Memo\n")
+        mock_import_file.return_value = ImportResult(
+            file_path=str(test_file),
+            file_type="tabular",
+            import_id="first123",
+            already_imported=True,
+        )
+        args = [command[0], str(test_file), *command[1:]]
+
+        text = runner.invoke(app, args)
+        assert text.exit_code == 0, text.output
+        assert "Already imported, nothing to do" in text.stdout
+        assert "--force" in text.stdout
+        assert "rows" not in text.stdout
+
+        machine = runner.invoke(app, [*args, "--output", "json"])
+        assert machine.exit_code == 0, machine.output
+        payload = json.loads(machine.stdout)
+        row = payload["data"]
+        if command == ["files"]:
+            assert (row["already_imported_count"], row["imported_count"]) == (1, 0)
+            [row] = row["files"]
+        assert (row["status"], row["import_id"]) == ("already_imported", "first123")
+        assert not any("import revert" in a for a in payload["actions"])
+
+    def test_a_file_error_is_a_classified_envelope(
         self,
         runner: CliRunner,
         mock_import_file: MagicMock,
@@ -195,11 +230,9 @@ class TestImportFilesCommand:
         exception it recognizes on this path — hence a real `error.code` rather
         than the bare exception class name.
         """
-        import json
-
         test_file = tmp_path / "test.ofx"
         test_file.touch()
-        mock_import_file.side_effect = ValueError("already imported")
+        mock_import_file.side_effect = ValueError("bad file")
 
         result = runner.invoke(app, ["files", str(test_file)])
         assert result.exit_code == 1
@@ -209,7 +242,7 @@ class TestImportFilesCommand:
         payload = json.loads(result.stdout)
         assert payload["status"] == "error"
         assert payload["error"]["code"] == "infra_invalid_input"
-        assert payload["error"]["message"] == "already imported"
+        assert payload["error"]["message"] == "bad file"
 
     def test_import_files_not_found(
         self,
@@ -542,7 +575,7 @@ class TestImportFilesCommand:
         payload = json.loads(result.output)
         assert payload["summary"]["sensitivity"] == "medium"
 
-    def test_batch_confirmation_payload_masks_the_institutions_account_number(
+    def test_batch_confirmation_payload_is_unredacted_in_cli_json(
         self,
         runner: CliRunner,
         mock_import_files: MagicMock,
@@ -599,12 +632,14 @@ class TestImportFilesCommand:
                                 candidates=(
                                     AccountCandidate(
                                         account_id="cand87654321",
-                                        display_name="Checking",
+                                        account_name="Checking",
                                         confidence=0.5,
                                         signal="name",
                                     ),
                                 ),
-                            ).to_dict(proposal_ref="@0")
+                            ).to_dict(
+                                proposal_ref="@0", suggested_name="Example Checking"
+                            )
                         ],
                     },
                 ),
@@ -623,22 +658,21 @@ class TestImportFilesCommand:
         result = runner.invoke(app, ["files", str(ofx), str(other), "--output", "json"])
 
         payload = json.loads(result.output)
-        assert acctid not in json.dumps(payload["data"])
         proposal = payload["data"]["files"][0]["confirmation_payload"][
             "account_proposals"
         ][0]
-        # The institution's own account number: masked.
-        assert proposal["source_account_key"] == "****6789"
+        # Local CLI JSON is unredacted.
+        assert proposal["source_account_key"] == acctid
         # MoneyBin's own ids and the positional referent: readable, because
         # these are what an answer names.
         assert proposal["proposal_ref"] == "@0"
         assert proposal["proposed_account_id"] == "prov12345678"
         assert proposal["candidates"][0]["account_id"] == "cand87654321"
-        # Masking is only half the contract: the declaration has to match too.
+        # The stamp survives the redaction cut: the declaration has to match.
         # A bare dict lets render_or_json derive neither the tier nor the
         # audited classes, so the same bytes MCP calls critical would ship as
         # medium here and the privacy-audit row would inherit it. Declared from
-        # the same ImportConfirmationPayload the masking above uses.
+        # the same ImportConfirmationPayload MCP uses.
         assert payload["summary"]["sensitivity"] == "critical"
 
     def test_failed_file_json_carries_error_code_and_hint(
@@ -863,7 +897,7 @@ class TestImportFilesCommand:
         # need the same nonzero partial-outcome signal as JSON callers while
         # retaining both rows' facts in the receipt.
         assert result.exit_code == 1, result.output
-        assert "Import partially completed" in result.stdout
+        assert "! Import partially completed" in result.stdout
         rendered = " ".join(result.stdout.split())
         assert "Operation not permitted" in rendered
         assert "Grant Full Disk Access" in rendered
@@ -1099,7 +1133,9 @@ class TestImportFilesCommand:
         result = runner.invoke(app, ["files", str(test_file)])
 
         assert result.exit_code == 1, result.output
-        assert "Import incomplete" in result.stdout
+        assert "× Import incomplete" in result.stdout
+        # Aligned with the success receipt, whose longest label this one lacks.
+        assert "Files:        0 of 1 imported" in result.stdout
         assert "Recovery" in result.stdout
 
     def test_clean_batch_stays_low_sensitivity(
@@ -1342,3 +1378,48 @@ class TestConfirmationEnvelopeData:
             "status": "confirmation_required",
             **confirmation_payload_dict(outcome),
         }
+
+
+@pytest.mark.parametrize(
+    ("values", "flag"),
+    [
+        (["1234567"], "--account-binding"),
+        (["1234567=new", "1234567=acct_a"], "--account-binding"),
+    ],
+)
+def test_parse_kv_refusal_keeps_the_raw_key_out_of_the_log(
+    values: list[str],
+    flag: str,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The key can be a raw source key; stderr shows it, the log file must not."""
+    import typer
+
+    from moneybin.cli.commands.import_cmd import (
+        _parse_kv,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    with caplog.at_level("DEBUG"), pytest.raises(typer.Exit):
+        _parse_kv(values, flag=flag, fmt="REF=ACCOUNT_ID|new")
+
+    assert "1234567" not in caplog.text
+    assert "1234567" in capsys.readouterr().err
+
+
+def test_parse_account_meta_refusal_keeps_the_raw_key_out_of_the_log(
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Same as ``_parse_kv``: a malformed --account-meta key goes to stderr only."""
+    import typer
+
+    from moneybin.cli.commands.import_cmd import (
+        _parse_account_metadata,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    with caplog.at_level("DEBUG"), pytest.raises(typer.Exit):
+        _parse_account_metadata(["1234567"])
+
+    assert "1234567" not in caplog.text
+    assert "1234567" in capsys.readouterr().err

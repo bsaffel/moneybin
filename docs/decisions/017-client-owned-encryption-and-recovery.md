@@ -13,14 +13,10 @@ does not replace every encryption contract.
 | [ADR-004](004-e2e-encryption.md) | Supersede its master-password-derived session-key scheme, password-coupled whole-data rotation, and no-recovery policy. | Client custody and encryption before durable broker storage remain principles; a library's appearance in the old proposal does not disqualify its selection by a later contract. |
 | [ADR-005](005-security-tradeoffs.md) | Correct end-to-end wording and blanket protection or deployment-verification claims. | Retain its broker-processing trust boundary: transient provider plaintext followed by encryption for the client. |
 | [ADR-009](009-encryption-key-management.md) | Clarify scope and the limits of a persisted derived key. | Local database key management; its passphrase persistence policy remains an unresolved decision. |
-| Client-owned sync encryption (`sync-client-encryption.md`; separately maintained, in-progress specification) | Do not reopen its selected cryptography or delivery lifecycle. | Its age/X25519 delivery format, encrypted recovery wrapper, and rotation/recovery rules govern bank delivery within that design's scope. |
+| [Client-owned sync encryption](../specs/sync-client-encryption.md) (in progress) | Do not reopen its selected cryptography or delivery lifecycle. | Its age/X25519 delivery format, encrypted recovery wrapper, and rotation/recovery rules govern bank delivery within that design's scope. |
 | Historical sync-overview device enrollment | Replace login-only enrollment as authority to decrypt existing financial history. | The opaque broker API boundary remains; authenticated login is still required but is insufficient to recover decryption authority. |
 
-The specification is maintained at `docs/specs/sync-client-encryption.md` on
-the separate, unpublished `codex/client-owned-sync-encryption` implementation
-branch. It has no public review link yet and is not part of this repository's
-published specification set. These references describe that in-progress design,
-not shipped protections. Its sync-delivery contract supports recovering the
+The in-progress sync-delivery contract specifies recovery of the
 same recipient key on another device. That creates another copy of the secret,
 not an independently revocable cryptographic recipient. Lost-device response requires session
 revocation and recipient rotation on a clean device. This remains a valid

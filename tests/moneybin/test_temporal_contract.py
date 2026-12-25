@@ -19,6 +19,8 @@ from moneybin.services.transform_service import TransformService
 _PERSISTED_INSTANTS = {
     "app.account_link_decisions": "decided_at reversed_at",
     "app.account_links": "decided_at reversed_at",
+    "app.account_names": "created_at replaced_at updated_at",
+    "app.account_name_reviews": "opened_at decided_at",
     "app.account_settings": "updated_at investment_source_type_changed_at archived_changed_at currency_code_changed_at default_cost_basis_method_changed_at account_type_changed_at account_subtype_changed_at",
     "app.ai_consent_grants": "granted_at revoked_at",
     "app.audit_log": "occurred_at",
@@ -95,6 +97,7 @@ _PERSISTED_INSTANTS = {
 
 _DERIVED_INSTANTS = {
     "prep.int_plaid__opening_positions": "snapshot_extracted_at",
+    "prep.int_balance_assertions__merged": "created_at updated_at",
     "prep.int_transactions__matched": "source_extracted_at loaded_at",
     "prep.int_transactions__merged": "source_extracted_at loaded_at",
     "prep.int_transactions__unioned": "source_extracted_at loaded_at",
@@ -126,6 +129,7 @@ _DERIVED_INSTANTS = {
     "core.dim_accounts": "extracted_at loaded_at updated_at investment_source_type_changed_at archived_changed_at",
     "core.dim_categories": "created_at updated_at",
     "core.dim_holdings": "provider_reported_as_of updated_at",
+    "core.dim_holdings_broker_positions": "provider_reported_as_of",
     "core.dim_merchants": "created_at updated_at",
     "core.fct_balances": "updated_at",
     "core.fct_currency_lots": "updated_at",

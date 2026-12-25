@@ -13,11 +13,12 @@ Usage: `moneybin sync [OPTIONS] COMMAND [ARGS]...`
 |---|---|
 | [`moneybin sync login`](#moneybin-sync-login) | Authenticate with moneybin-sync via Device Authorization Flow. |
 | [`moneybin sync logout`](#moneybin-sync-logout) | Clear stored JWTs and any in-progress device authorization sessions. |
-| [`moneybin sync link`](#moneybin-sync-link) | Link a bank account via Plaid (formerly: sync connect). |
+| [`moneybin sync link`](#moneybin-sync-link) | Link or re-authenticate a bank connection via Plaid or SimpleFIN. |
 | [`moneybin sync link-status`](#moneybin-sync-link-status) | Poll a sync link session for completion (formerly: sync connect-status). |
 | [`moneybin sync disconnect`](#moneybin-sync-disconnect) | Remove a bank connection, keeping or purging its local rows. |
 | [`moneybin sync pull`](#moneybin-sync-pull) | Pull data from connected institutions. |
 | [`moneybin sync status`](#moneybin-sync-status) | Show connected institutions, last sync times, and health. |
+| [`moneybin sync schedule`](#moneybin-sync-schedule) | Manage scheduled sync jobs |
 
 ## moneybin sync login
 
@@ -40,14 +41,14 @@ Usage: `moneybin sync logout [OPTIONS]`
 
 ## moneybin sync link
 
-Link a bank account via Plaid (formerly: sync connect).
+Link or re-authenticate a bank connection via Plaid or SimpleFIN.
 
-Establishes a new Plaid-mediated link to an institution, or
-re-authenticates one in error state. JSON output mode is event-driven:
-returns the initiate response immediately so an agent can present the
-link to the user and verify completion with `sync link-status` later.
-Text mode blocks until the user finishes the Plaid flow in their
-browser and returns the auto-pull summary.
+Use --provider simplefin for SimpleFIN. Enter the one-time setup token
+only in the browser form hosted by moneybin-sync.
+
+Text mode waits for the link to succeed, then attempts a pull unless you
+pass --no-pull. JSON mode returns the browser link immediately. Check completion
+with `sync link-status --session-id <session-id>` before running `sync pull`.
 
 Usage: `moneybin sync link [OPTIONS]`
 
@@ -67,9 +68,7 @@ Usage: `moneybin sync link [OPTIONS]`
 
 Poll a sync link session for completion (formerly: sync connect-status).
 
-CLI mirror of MCP sync_link_status. Single-shot — returns whatever state
-the server holds for `session_id` (pending, connected, or failed). Does
-not poll; the caller decides when to check again.
+Check the session once. In MCP, use `sync_status(session_id=...)`.
 
 Usage: `moneybin sync link-status [OPTIONS]`
 
@@ -135,3 +134,54 @@ Usage: `moneybin sync status [OPTIONS]`
 | `--wide` | flag |  | Render every column, not just the default set. |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 | `--json-fields` | text |  | Comma-separated field projection (json output only). Available: id, provider_item_id, institution_name, provider, status, last_sync, created_at, error_code, guidance |
+
+## moneybin sync schedule
+
+Manage scheduled sync jobs
+
+Usage: `moneybin sync schedule [OPTIONS] COMMAND [ARGS]...`
+
+**Commands**
+
+| Command | Purpose |
+|---|---|
+| [`moneybin sync schedule set`](#moneybin-sync-schedule-set) | Install daily sync schedule. |
+| [`moneybin sync schedule show`](#moneybin-sync-schedule-show) | Show current schedule details. |
+| [`moneybin sync schedule remove`](#moneybin-sync-schedule-remove) | Uninstall scheduled sync job. |
+
+## moneybin sync schedule set
+
+Install daily sync schedule.
+
+Usage: `moneybin sync schedule set [OPTIONS]`
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `--time` | text |  | Required. Daily time on this computer's clock, HH:MM (24-hour). |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
+
+## moneybin sync schedule show
+
+Show current schedule details.
+
+Usage: `moneybin sync schedule show [OPTIONS]`
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
+
+## moneybin sync schedule remove
+
+Uninstall scheduled sync job.
+
+Usage: `moneybin sync schedule remove [OPTIONS]`
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |

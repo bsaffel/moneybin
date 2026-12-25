@@ -8,8 +8,7 @@ from reintroducing one. This test closes that gap.
 
 **Scope.** The walk (``_scan_source_tree``) covers ``src/moneybin/**/*.py``
 AND ``scripts/**/*.py`` under one ``TABLE_LITERAL_ALLOWLIST`` — executable
-maintenance scripts are a real DuckDB consumer (``scripts/backfill_categorization_links.py``
-has three ``db.execute(...)`` call sites) and are not a special case. Only
+maintenance scripts can run SQL too and are not a special case. Only
 ``src/moneybin/sql/migrations/`` is exempt (see Exemptions below); nothing
 under ``scripts/`` is. ``tests/`` itself is NOT walked: its own synthetic
 fixtures (below) write throwaway SQL to ``tmp_path`` rather than executing
@@ -459,27 +458,7 @@ def _statement_key(text: str) -> str:
 # Every entry carries a `# why` comment; entries are asserted by set
 # equality against the live scan (`test_allowlist_has_no_dead_entries`), so
 # a stale entry fails as loudly as a new violation.
-TABLE_LITERAL_ALLOWLIST: frozenset[tuple[str, str, str, str]] = frozenset({
-    # `refresh_views` drops two pre-migration legacy view names during its
-    # backward-compat upgrade path. `app.categories` and `app.merchants`
-    # predate today's `core.dim_categories` / `core.dim_merchants` (CATEGORIES
-    # / MERCHANTS) and were retired by the V006/V032 migrations — they have
-    # no current TableRef *by design*: tables.py is a registry of live,
-    # current names, and the whole point of these two statements is to strip
-    # away a name that no longer exists in that registry. Giving them a
-    # TableRef would misrepresent them as live tables. Clause type is `DROP`
-    # (both are `DROP VIEW IF EXISTS ...`) — sqlglot represents `IF EXISTS`
-    # as a modifier on the `Drop` node, not a distinct clause.
-    ("src/moneybin/seeds.py", "DROP", "app.categories", "df05543d3c74"),
-    ("src/moneybin/seeds.py", "DROP", "app.merchants", "b5e4415a12b7"),
-    # NOT a retired-view drop — `app.merchants` here is read live, inside the
-    # pre-V006 backward-compat passthrough that wraps the legacy TABLE (still
-    # a BASE TABLE, not yet migrated to `app.user_merchants`) so
-    # categorization reads keep working before V006 runs. It has no
-    # TableRef because tables.py registers only the *current* schema shape;
-    # this statement exists specifically to read the pre-migration one.
-    ("src/moneybin/seeds.py", "FROM", "app.merchants", "3a45782f6cb3"),
-})
+TABLE_LITERAL_ALLOWLIST: frozenset[tuple[str, str, str, str]] = frozenset()
 
 
 # Placeholder substituted for each f-string interpolation hole in
@@ -1364,11 +1343,9 @@ def test_scripts_directory_is_scanned() -> None:
     fact independently of what the live tree happens to contain.
     """
     assert SCRIPTS_ROOT.is_dir(), "expected scripts/ to exist"
-    known_consumer = SCRIPTS_ROOT / "backfill_categorization_links.py"
-    assert known_consumer.is_file(), (
-        "expected scripts/backfill_categorization_links.py to exist"
-    )
-    assert known_consumer in _source_paths()
+    known_script = SCRIPTS_ROOT / "generate_reference_docs.py"
+    assert known_script.is_file(), "expected scripts/generate_reference_docs.py"
+    assert known_script in _source_paths()
 
 
 # --- Synthetic-fixture scanner unit tests -----------------------------------

@@ -21,6 +21,10 @@ from moneybin.privacy.taxonomy import DataClass, Tier
 from tests.scenarios._runner import load_shipped_scenario, run_scenario
 from tests.validation.result import AssertionResult
 
+# Views this single-currency persona leaves empty; their CRITICAL columns are
+# checked with real rows in test_international_realized_fx_ground_truth.
+_EXERCISED_ELSEWHERE = frozenset({("reports", "realized_fx")})
+
 
 def _masking_assertions(db: Database) -> list[AssertionResult]:
     from moneybin.privacy.sql_lineage import reports_class_map
@@ -39,11 +43,11 @@ def _masking_assertions(db: Database) -> list[AssertionResult]:
     returned_account_ids = [
         row["account_id"] for row in account_result.records if row["account_id"]
     ]
-    account_class = account_result.output_classes.get("account_id")
+    classes_read = account_result.classes_returned
     account_id_ok = (
         bool(raw_account_ids)
         and returned_account_ids == raw_account_ids
-        and account_class is DataClass.RECORD_ID
+        and account_result.classes_returned == [DataClass.RECORD_ID.value]
         and account_result.tier is Tier.LOW
     )
     results.append(
@@ -53,7 +57,7 @@ def _masking_assertions(db: Database) -> list[AssertionResult]:
             details={
                 "raw_sample": raw_account_ids[:1],
                 "returned_sample": returned_account_ids[:1],
-                "class": account_class.value if account_class else None,
+                "classes": classes_read,
                 "tier": account_result.tier.value,
             },
             error=(
@@ -64,7 +68,7 @@ def _masking_assertions(db: Database) -> list[AssertionResult]:
                     f"raw_count={len(raw_account_ids)}, "
                     f"returned_count={len(returned_account_ids)}, "
                     f"values_equal={returned_account_ids == raw_account_ids}, "
-                    f"class={account_class}, tier={account_result.tier}"
+                    f"classes={classes_read}, tier={account_result.tier}"
                 )
             ),
         )
@@ -74,6 +78,12 @@ def _masking_assertions(db: Database) -> list[AssertionResult]:
     verified_nonempty = 0
     for (schema, table), classes in reports_class_map().items():
         critical = [c for c, dc in classes.items() if dc.tier is Tier.CRITICAL]
+        if critical and (schema, table) in _EXERCISED_ELSEWHERE:
+            row = db.execute(
+                f"SELECT COUNT(*) FROM {schema}.{table}"  # noqa: S608  # view from declared class map, not user input
+            ).fetchone()
+            assert row == (0,), f"{table} has rows here; drop its exemption"
+            continue
         declared_critical += len(critical)
         for col in critical:
             res = execute_sql_query(

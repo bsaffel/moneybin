@@ -71,7 +71,7 @@ What `--help` cannot tell you:
 - `rules apply` is `run --methods rules`. It skips the merchant and provider-native passes.
 - `improve-ai` re-looks-up every `categorized_by='ai'` row against the Plaid category bridge and upgrades it to `provider_native` where the bridge match is MEDIUM confidence or higher. It never touches `user`, `rule`, or `auto_rule` rows.
 - `rules create` refuses a `contains` pattern shorter than 4 characters unless you pass `--allow-broad`, and refuses a matcher an active rule already owns under a different category — see [Auto-rule safety guards](#auto-rule-safety-guards) and [Rule conflicts](#rule-conflicts).
-- `ml status`, `ml train`, and `ml apply` are registered but hidden from `--help`; each prints a not-implemented notice and exits 0.
+- `ml status`, `ml train`, and `ml apply` are registered but hidden from `--help`; each prints a not-implemented notice and exits 1.
 
 ### MCP
 
@@ -171,7 +171,7 @@ If you're moving from Tiller, Beancount, hledger, Mint exports, or another tool 
 
 2. **Commit through `commit-from-file` as a stepping stone, then promote.** Acceptable if you understand the trade-off: the commit lands as `ai`-source (overwritable). Then over your next few sessions, the auto-rule proposer surfaces patterns it inferred from those categorizations; accepting them at `auto review` promotes the data to `auto_rule`-source. Anything still on `ai`-source after a few cycles is genuinely one-off — author a rule for it manually or leave it.
 
-3. **`moneybin transactions create` for new manual entries.** New transactions you enter via `moneybin transactions create --category X` write `categorized_by='user'` at creation time. This is the only path that writes user-source today, and it applies to *new* transactions, not imported historical rows.
+3. **`moneybin transactions create` for new manual entries.** New transactions you enter via `moneybin transactions create --category X` write `categorized_by='user'` at creation time. The category must already exist: a name that matches none is refused with the closest matches, and nothing is saved. This is the only path that writes user-source today, and it applies to *new* transactions, not imported historical rows.
 
 4. **Map the category column your export carries.** A category your old tool wrote into the file is not shown as a MoneyBin category on its own: until you map it, those transactions read as uncategorized. `moneybin categories mappings pending` lists each distinct term once, with suggestions, and `moneybin categories mappings set` maps a term to a MoneyBin category (or creates one), categorizing every transaction that carries it. Mappings write `categorized_by='provider_native'`, the lowest rank, so any rule or merchant mapping you add later overrides them.
 
@@ -248,7 +248,7 @@ A top-level JSON array. Each item:
 
 - **`commit-from-file` re-runs.** Re-running the same `proposals.json` is safe: each row attempts a write at `ai`-priority. The first run lands; the second run finds an existing row already at `ai`-priority and the SQL precedence guard (`<=`) lets it overwrite with identical values — no new exemplars accrue because the merchant accumulator only creates a new merchant or appends a new exemplar when the row's `match_text` isn't already covered (`list_distinct(list_append(...))`). Net effect: idempotent.
 - **Re-running after a higher-source write has happened.** If a rule or `user` write covered a row between two `commit-from-file` runs, the second `ai` write is rejected and surfaces as a per-row `lower_priority_source` skip — no overwrite, no error. See [Error taxonomy](#error-taxonomy).
-- **`rules create` dedup.** Active rules are deduped by their *canonical matcher* — `merchant_pattern`, `match_type`, `min_amount`, `max_amount`, `account_id` — plus `category` and `subcategory`; `name` and `priority` are metadata. The matcher is canonical, not literal: `contains` and `exact` patterns compare case-insensitively (matching the matcher's own behavior, which lower-cases both sides), amount bounds compare at the stored `DECIMAL(18,2)` grain, and a `regex` pattern compares verbatim. Retrying the same payload returns the existing `rule_id` and creates no new rows. Same matcher with a *different* category is a conflict, not a second rule — see [Rule conflicts](#rule-conflicts). The result envelope reports `created`, `existing`, `skipped`, and `conflicts` separately. A batch that creates one rule and refuses another reports both counts and keeps `status="ok"`; a batch that wrote nothing fails with `taxonomy_rule_conflict` instead.
+- **`rules create` dedup.** Active rules are deduped by their *canonical matcher* — `merchant_pattern`, `match_type`, `min_amount`, `max_amount`, `account_id` — plus `category` and `subcategory`; `name` and `priority` are metadata. The matcher is canonical, not literal: `contains` and `exact` patterns compare case-insensitively (matching the matcher's own behavior, which lower-cases both sides), amount bounds compare at the stored `DECIMAL(18,2)` grain, and a `regex` pattern compares verbatim. Retrying the same payload returns the existing `rule_id` and creates no new rows. Same matcher with a *different* category is a conflict, not a second rule — see [Rule conflicts](#rule-conflicts). The result envelope reports `created`, `existing`, `skipped`, and `conflicts` separately. A batch that creates one rule and refuses another reports both counts, keeps `status="ok"`, and exits 1 from the CLI; a batch that wrote nothing fails with `taxonomy_rule_conflict` instead.
 - **`run` / `rules apply` re-invocation.** `run` executes its selected deterministic engines; `rules apply` executes only rules. Both are idempotent against a stable database: a second run with no new uncategorized rows writes nothing.
 
   ```console
@@ -363,9 +363,9 @@ creation reports success. MoneyBin refuses that.
 - **Same matcher, different category or subcategory** → a conflict. No rule is
   activated. The refused proposal is recorded in `app.rule_conflicts`, the CLI
   prints an `Attention:` line naming the existing rule and both categories
-  followed by one runnable `rules resolve` command per resolution, and a call
-  that activated nothing fails with `taxonomy_rule_conflict` — its
-  `details.conflict_ids` names each refusal.
+  followed by one runnable `rules resolve` command per resolution, and the
+  command exits 1. In JSON and over MCP, a call that activated nothing fails
+  with `taxonomy_rule_conflict` — its `details.conflict_ids` names each refusal.
 
 Sameness is canonical, so a case variant of an existing pattern is the same
 rule, not a second one. It mirrors the matcher exactly, which is why
@@ -377,30 +377,34 @@ invert what it matches.
 
 **Captured run.** With the `TARGET` rule above already active, proposing the lower-case
 same matcher under a different category is refused — creation, queue, and
-resolution in one pass. Nothing is trimmed. The first command names the existing
-rule `9d03925e5ad7` and both categories, then prints one runnable command per
-resolution, so the conflict id need not be read off `rules list-conflicts`
-first. All five of its lines go to stderr.
+resolution in one pass. Nothing is trimmed. The first command prints its receipt
+to stdout, then names the existing rule `c18e2fc140f3`, both categories, and one
+runnable command per resolution on stderr, so the conflict id need not be read
+off `rules list-conflicts` first.
 
 ```console
 $ moneybin transactions categorize rules create "Target groceries" \
     --pattern "target" --category "Food & Drink" --subcategory "Groceries"
-Attention: Target groceries: Rule 9d03925e5ad7 already matches this pattern and assigns Shopping / Department Stores; the proposal assigns Food & Drink / Groceries.
-› Decide it: moneybin transactions categorize rules resolve conf_055b6a74d03b5ebf --replace
-› Or: moneybin transactions categorize rules resolve conf_055b6a74d03b5ebf --reprioritize <N>
-› Or: moneybin transactions categorize rules resolve conf_055b6a74d03b5ebf --cancel
-× A rule in this batch matches the same transactions as an active rule and assigns a different category.
+× No rules created
+Created:   0
+Existing:  0
+Skipped:   0
+Conflicts: 1
+Attention: Target groceries: Rule c18e2fc140f3 already matches this pattern and assigns Shopping / Department Stores; the proposal assigns Food & Drink / Groceries.
+› Decide it: moneybin transactions categorize rules resolve conf_8e226a6b9bbed962 --replace
+› Or: moneybin transactions categorize rules resolve conf_8e226a6b9bbed962 --reprioritize <N>
+› Or: moneybin transactions categorize rules resolve conf_8e226a6b9bbed962 --cancel
 $ moneybin transactions categorize rules list-conflicts
 Rule conflicts
 Conflicts: 1
 ┏━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 ┃ conflict              ┃ pattern ┃ assigns                      ┃ wants                    ┃
 ┡━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ conf_055b6a74d03b5ebf │ target  │ Shopping / Department Stores │ Food & Drink / Groceries │
+│ conf_8e226a6b9bbed962 │ target  │ Shopping / Department Stores │ Food & Drink / Groceries │
 └───────────────────────┴─────────┴──────────────────────────────┴──────────────────────────┘
 4 of 8 columns shown — --wide for all
 Next: moneybin transactions categorize rules resolve <conflict-id> --replace
-$ moneybin transactions categorize rules resolve conf_055b6a74d03b5ebf --cancel --yes
+$ moneybin transactions categorize rules resolve conf_8e226a6b9bbed962 --cancel --yes
 Rule conflicts resolved
 Resolved:   1
 Activated:  0
@@ -471,10 +475,11 @@ Two design choices that matter:
 - `transaction_type` — `DEBIT` / `CREDIT` / `CHECK` / `XFER` / `ATM` / ...
 - `check_number` — for handwritten checks
 - `is_transfer`, `transfer_pair_id` — flagged by the transfer-detection subsystem
+- `possible_transfer` — true when the source typed the row a transfer (`XFER`) but no other leg is confirmed; look for one in `moneybin review --type matches` before categorizing it as spending or income
 - `payment_channel` — `online` / `in_store` / `other` (Plaid-only today)
 - `amount_sign` — `+`, `-`, or `0` (no magnitude, no currency)
 
-Two rows as returned, unedited:
+Two rows from the demo profile, as returned:
 
 ```console
 $ moneybin transactions categorize assist --limit 2 --output json | jq .
@@ -490,28 +495,30 @@ $ moneybin transactions categorize assist --limit 2 --output json | jq .
   "data": {
     "transactions": [
       {
-        "transaction_id": "47fe2c55c4b683a4",
-        "description_scrubbed": "WAL-MART",
+        "transaction_id": "2d9eadf3b496d928",
+        "description_scrubbed": "ONLINE PAYMENT CHASE CARD",
         "memo_scrubbed": "",
         "source_type": "ofx",
-        "transaction_type": "DEBIT",
+        "transaction_type": "XFER",
         "check_number": null,
         "is_transfer": false,
+        "possible_transfer": true,
         "transfer_pair_id": null,
         "payment_channel": null,
         "amount_sign": "-"
       },
       {
-        "transaction_id": "cba9b820cd9d30f9",
+        "transaction_id": "f03fd1c463df54c2",
         "description_scrubbed": "TRANSFER TO SAVINGS",
         "memo_scrubbed": "",
         "source_type": "ofx",
         "transaction_type": "XFER",
         "check_number": null,
         "is_transfer": false,
+        "possible_transfer": true,
         "transfer_pair_id": null,
         "payment_channel": null,
-        "amount_sign": "+"
+        "amount_sign": "-"
       }
     ]
   },

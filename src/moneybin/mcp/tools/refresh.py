@@ -23,7 +23,7 @@ from moneybin.privacy.payloads.system import RefreshRunPayload
 from moneybin.protocol.envelope import ResponseEnvelope
 
 
-@mcp_tool(read_only=False)
+@mcp_tool(read_only=False, timeout_seconds=180.0)
 def refresh_run(
     steps: list[RefreshStep] | None = None,
 ) -> ResponseEnvelope[RefreshRunPayload]:

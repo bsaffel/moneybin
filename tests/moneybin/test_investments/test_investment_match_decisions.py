@@ -11,6 +11,7 @@ from moneybin.connectors.sync_models import SyncInvestmentTransaction
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.plaid.extractor import PlaidExtractor
+from moneybin.repositories.account_id_reissue_repo import AccountIdReissueRepo
 from moneybin.services.audit_service import AuditService
 from moneybin.services.investment_matching_service import InvestmentMatchingService
 from moneybin.services.mutation_context import operation
@@ -71,6 +72,29 @@ def test_reject_updates_existing_lifecycle_with_full_audit(
     assert comparison_db.execute(
         "SELECT * FROM core.fct_investment_transactions"
     ).fetchall() == [(42,)]
+
+
+def test_a_rejection_holds_and_can_be_undone_after_its_account_id_is_replaced(
+    comparison_db: Database,
+) -> None:
+    service, decision_id = planned_investment(comparison_db)
+    with operation() as rejection:
+        service.decide(decision_id, decision="reject", actor="test")
+    before = service.history()[0]
+
+    new_id = "a1b2c3d4e5f6"
+    repo = AccountIdReissueRepo(comparison_db)
+    repo.replace_ids({"account": new_id})
+    repo.link_manual_rows("account", new_id, live=True, actor="test")
+    comparison_db.execute("UPDATE core.dim_accounts SET account_id = ?", [new_id])
+
+    after = service.history()[0]
+    assert after["relationship_fingerprint"] != before["relationship_fingerprint"]
+    result = service.run()
+    assert (result.suppressed, result.proposed) == (1, 0)
+
+    UndoService(comparison_db).undo(rejection, actor="test")
+    assert service.history()[0]["status"] == "stale"
 
 
 def test_rejected_relationship_survives_new_alternative(

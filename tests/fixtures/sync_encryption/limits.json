@@ -1,0 +1,23 @@
+{
+  "plaintext_fragment_bytes": 1048576,
+  "ciphertext_fragment_bytes": 2097152,
+  "provider_response_bytes": 16777216,
+  "fragments_per_job": 256,
+  "plaintext_job_bytes": 134217728,
+  "manifest_ciphertext_bytes": 1048576,
+  "recovery_backup_bytes": 65536,
+  "job_deadline_seconds": 900,
+  "delivery_ttl_seconds": 3600,
+  "sweep_interval_seconds": 300,
+  "active_jobs_per_user": 1,
+  "active_workers": 4,
+  "staged_registration_ttl_seconds": 900,
+  "challenge_ttl_seconds": 300,
+  "staged_registration_cleanup_seconds": 300,
+  "ack_receipt_minimum_seconds": 86400,
+  "activation_receipt_minimum_seconds": 86400,
+  "recovery_plaintext_bytes": 65503,
+  "native_age_header_bytes": 4096,
+  "native_age_recipient_stanzas": 32,
+  "native_age_x25519_stanzas": 1
+}

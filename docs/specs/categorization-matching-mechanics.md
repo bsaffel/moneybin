@@ -56,6 +56,7 @@ with the following rules:
 | `transaction_type` | TEXT | `core.fct_transactions` (source-specific) | Filter signal; LLM disambiguator (debit vs credit vs check vs transfer vs ATM) |
 | `check_number` | TEXT | `core.fct_transactions` | Identity hint for handwritten checks |
 | `is_transfer` | BOOLEAN | `core.fct_transactions` (JOIN-derived from `core.bridge_transfers`) | Signal that this row is part of a confirmed transfer pair |
+| `possible_transfer` | BOOLEAN | derived: `transaction_type` is `XFER` or `TRANSFER` and `is_transfer` is false | The source typed this row a transfer but no other leg is confirmed, so spending and income categories are suspect. A signal, not a gate: the row stays in the queue |
 | `transfer_pair_id` | TEXT | `core.fct_transactions` | Identity of the matched transfer pair (LLM may use to label both sides consistently) |
 | `payment_channel` | TEXT | `core.fct_transactions` (Plaid-only today) | Channel hint (online / in store / other) |
 | `amount_sign` | TEXT (`'+'` / `'-'` / `'0'`) | derived from `core.fct_transactions.amount` | Coarse direction hint without exposing magnitude. `'0'` covers NULL/zero amounts so the LLM isn't biased toward income-side categories on balance adjustments / voided rows. |
@@ -78,6 +79,7 @@ class RedactedTransaction:
     transaction_type: str | None
     check_number: str | None
     is_transfer: bool
+    possible_transfer: bool
     transfer_pair_id: str | None
     payment_channel: str | None
     amount_sign: Literal["+", "-", "0"]
@@ -119,7 +121,7 @@ so the system cannot turn a single correction into a broad, silent rule:
 
 Higher score wins; tie-broken by `created_at ASC`. This replaces the current ad-hoc `CASE match_type WHEN 'exact' THEN 1 WHEN 'contains' THEN 2 WHEN 'regex' THEN 3` ordering. The amount-bounded operators (`isApprox` / `between` / `gt` / `gte` / `lt` / `lte`) were originally specified but never implemented — they are excluded from the OP_SCORES table until amount-bounded rules ship.
 
-Implementation: `score_match_shape(rule)` in `src/moneybin/services/categorization/_shared.py`. The score is rendered into the merchants-fetch `ORDER BY` SQL via `match_shape_case_sql()` so the Python and SQL ladders cannot drift.
+Implementation: `match_shape_case_sql()` in `src/moneybin/services/categorization/_shared.py` renders these scores into the merchants-fetch `ORDER BY` SQL.
 
 ### Exemplar accumulation
 
@@ -336,7 +338,7 @@ Existing metrics (`CATEGORIZE_BULK_*`, `CATEGORIZE_ASSIST_*`) remain unchanged.
 
 Per `.claude/rules/testing.md`, features that cross subsystem boundaries need coverage at every applicable layer:
 
-- **Unit:** `match_text` construction; `score_match_shape`; precedence-comparison correctness (table-test all 8 × 8 source combinations against expected outcomes); exemplar dedup; redactor behavior on `memo`.
+- **Unit:** `match_text` construction; precedence-comparison correctness (table-test all 8 × 8 source combinations against expected outcomes); exemplar dedup; redactor behavior on `memo`.
 - **Service:** `categorize_assist` projects all expected fields; `bulk_categorize` accumulates exemplars and triggers `categorize_pending`; `write_categorization` honors precedence.
 - **Integration:** Two-cycle `assist → apply` on a fixture dataset reproduces the snowball; precedence locks survive a re-import; user manual edit is immune to subsequent `categorize_pending`.
 - **Scenario:** `tests/scenarios/data/categorize-snowball-rolls.yaml` — full live-flow simulation.

@@ -190,7 +190,7 @@ def spec_from_row(
         # whole catalog, built-ins included (one unparseable row would break
         # `reports list`, `reports run`, `export report` and the `reports` MCP
         # tool for every tier), which is worse than any answer this row can give.
-        return _unreadable_row(row, e)
+        return _unreadable_row(row, e, provenance=_tables_if_parseable(db, row))
     unresolvable: UserError | None = None
     if current == str(row.get("class_fingerprint") or ""):
         classes, parameter_classes, changed = (
@@ -274,7 +274,17 @@ def spec_from_row(
     )
 
 
-def _unreadable_row(row: Mapping[str, Any], error: Exception) -> DynamicReport:
+def _tables_if_parseable(db: Database, row: Mapping[str, Any]) -> tuple[str, ...]:
+    """The tables an unreadable row's SQL reads, or none when it does not parse."""
+    try:
+        return read_tables(db, str(row["query_sql"]))
+    except (UserError, ValueError, KeyError, SqlParseError):
+        return ()
+
+
+def _unreadable_row(
+    row: Mapping[str, Any], error: Exception, *, provenance: tuple[str, ...]
+) -> DynamicReport:
     """A row whose stored tokens no longer decode: listed, wholly masked, unrunnable.
 
     Same answer the unresolvable-query branch gives, for the same reason —
@@ -298,10 +308,9 @@ def _unreadable_row(row: Mapping[str, Any], error: Exception) -> DynamicReport:
                 OutputColumn(name=name, description=name, data_class=data_class)
                 for name, data_class in classes.items()
             ),
-            # Provenance is derived from the SQL, but this row already proved it
-            # cannot be read as this build understands it; claiming a read set
-            # would be the same guess in a different field.
-            semantics=unknown_semantics(),
+            # Often only a stored token failed to decode and the SQL still
+            # parses. Empty when it does not: the read set is then unknown.
+            semantics=unknown_semantics(provenance=provenance),
             params=(),
         ),
         archived=not row.get("is_active", True),

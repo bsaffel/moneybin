@@ -33,7 +33,9 @@ from typing import NamedTuple
 
 import pytest
 from typer._click import Command
+from typer._coercion import resolve_type_descriptor
 from typer.core import TyperArgument, TyperCommand, TyperGroup, TyperOption
+from typer.models import ArgumentInfo, OptionInfo
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -771,6 +773,24 @@ def _fixture_callback() -> None:
     """Shared no-op callback: these commands are inspected, never invoked."""
 
 
+def _argument(name: str, *, required: bool, nargs: int = 1) -> TyperArgument:
+    return TyperArgument(
+        param_decls=[name],
+        type_descriptor=resolve_type_descriptor(str, ArgumentInfo()),
+        required=required,
+        nargs=nargs,
+    )
+
+
+def _option(*decls: str, is_flag: bool = False, required: bool = False) -> TyperOption:
+    return TyperOption(
+        param_decls=list(decls),
+        type_descriptor=resolve_type_descriptor(bool if is_flag else str, OptionInfo()),
+        is_flag=is_flag,
+        required=required,
+    )
+
+
 @pytest.fixture
 def _fixture_cli() -> TyperGroup:  # pyright: ignore[reportUnusedFunction]  # pytest fixture
     """A small synthetic command tree exercising the resolver's checks.
@@ -794,30 +814,30 @@ def _fixture_cli() -> TyperGroup:  # pyright: ignore[reportUnusedFunction]  # py
         "create",
         callback=_fixture_callback,
         params=[
-            TyperArgument(param_decls=["name"], required=True),
-            TyperArgument(param_decls=["amount"], required=False),
+            _argument("name", required=True),
+            _argument("amount", required=False),
         ],
     )
     commit = TyperCommand(
         "commit",
         callback=_fixture_callback,
-        params=[TyperOption(param_decls=["-y", "--yes"], is_flag=True)],
+        params=[_option("-y", "--yes", is_flag=True)],
     )
     rules = TyperCommand(
         "rules",
         callback=_fixture_callback,
-        params=[TyperOption(param_decls=["--pattern"])],
+        params=[_option("--pattern")],
     )
     secret = TyperCommand("secret", callback=_fixture_callback, hidden=True)
     deploy = TyperCommand(
         "deploy",
         callback=_fixture_callback,
-        params=[TyperOption(param_decls=["--target"], required=True)],
+        params=[_option("--target", required=True)],
     )
     files = TyperCommand(
         "files",
         callback=_fixture_callback,
-        params=[TyperArgument(param_decls=["file_paths"], nargs=-1, required=True)],
+        params=[_argument("file_paths", nargs=-1, required=True)],
     )
     return TyperGroup(
         name="cli",
@@ -1147,8 +1167,8 @@ def _spec_domain_table() -> dict[str, frozenset[str]]:
     return rows
 
 
-def _hidden_stub_counts() -> tuple[int, int]:
-    """(all whole-command stubs, the ones that exit 1) from the one enumeration.
+def _hidden_stub_count() -> int:
+    """How many whole-command stubs the one enumeration lists.
 
     test_capability_parity.py owns that list and explains why it is written by
     hand rather than grepped for `_not_implemented`; a second derivation here
@@ -1156,11 +1176,9 @@ def _hidden_stub_counts() -> tuple[int, int]:
     """
     from tests.moneybin.test_mcp.test_capability_parity import (
         UNIMPLEMENTED_CLI_PATHS,
-        UNIMPLEMENTED_EXIT_ONE_CLI_PATHS,
     )
 
-    exit_one = len(UNIMPLEMENTED_EXIT_ONE_CLI_PATHS)
-    return len(UNIMPLEMENTED_CLI_PATHS) + exit_one, exit_one
+    return len(UNIMPLEMENTED_CLI_PATHS)
 
 
 def _doctor_investment_check_count() -> int:
@@ -1276,7 +1294,7 @@ def _stated_figures() -> list[_Figure]:
     seeded_primaries = len({row["category"] for row in seed_rows})
     mcp_defaults = MCPConfig()
     duckdb_pinned, duckdb_floor = _duckdb_versions()
-    stub_count, exit_one_stub_count = _hidden_stub_counts()
+    stub_count = _hidden_stub_count()
     n = _NUMBER
     return [
         _Figure(
@@ -1323,22 +1341,12 @@ def _stated_figures() -> list[_Figure]:
         ),
         _Figure(
             "hidden stub commands",
-            (rf"\b{n} commands are stubs\b",),
-            (stub_count,),
-        ),
-        _Figure(
-            "hidden stubs that exit 0",
             (
-                rf"\bthe first {n} exit `0`",
+                rf"\b{n} commands are stubs\b",
                 rf"\b{n} reserved Typer paths that are still explicit "
                 r"`_not_implemented` stubs",
             ),
-            (stub_count - exit_one_stub_count,),
-        ),
-        _Figure(
-            "hidden stubs under `db key`",
-            (rf"\b{n} `db key` names\b",),
-            (exit_one_stub_count,),
+            (stub_count,),
         ),
         _Figure(
             "seeded categories",
@@ -1593,7 +1601,6 @@ def test_cli_reference_enumerates_exactly_the_hidden_stubs() -> None:
     """
     from tests.moneybin.test_mcp.test_capability_parity import (
         UNIMPLEMENTED_CLI_PATHS,
-        UNIMPLEMENTED_EXIT_ONE_CLI_PATHS,
     )
 
     text = (_REPO_ROOT / "docs" / "guides" / "cli-reference.md").read_text()
@@ -1611,13 +1618,9 @@ def test_cli_reference_enumerates_exactly_the_hidden_stubs() -> None:
         prefix = names[0].rsplit(" ", 1)[0]
         listed.add(names[0])
         listed.update(f"{prefix} {name}" for name in names[1:])
-    expected = UNIMPLEMENTED_CLI_PATHS | UNIMPLEMENTED_EXIT_ONE_CLI_PATHS
+    expected = UNIMPLEMENTED_CLI_PATHS
     assert listed == expected, (
         f"missing={sorted(expected - listed)!r}; extra={sorted(listed - expected)!r}"
-    )
-    assert all(path.startswith("db key ") for path in UNIMPLEMENTED_EXIT_ONE_CLI_PATHS)
-    assert not any(path.startswith("db key ") for path in UNIMPLEMENTED_CLI_PATHS), (
-        "the sentence's `db key` exit-1 attribution no longer holds"
     )
 
 

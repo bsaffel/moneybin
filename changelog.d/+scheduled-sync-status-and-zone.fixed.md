@@ -1,0 +1,1 @@
+A scheduled sync now reports its own result when its receipt can't be saved, instead of "refused". `sync schedule` names this computer's time zone in full, such as `America/New_York`, and warns when it ignores a different `TZ` setting in your terminal.

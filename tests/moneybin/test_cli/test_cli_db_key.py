@@ -115,8 +115,6 @@ class TestDbKeyRotateSecrets:
     ``logger.error(f"... {e}")``. DuckDB echoes the failing statement back in
     ``ParserException`` messages, and the file handler has no level filter, so
     an unscrubbed message persists to ``cli_YYYY-MM-DD.log``.
-    ``SanitizedLogFormatter`` cannot help: it masks SSNs, dollar amounts and
-    8+ *digit* runs, and a 64-hex key is none of those.
     """
 
     _OLD_KEY = "8c4b1f70d29e35a6be08d417c5392fda60b7e148a2c93f5d071e6ba4c82d9e17"

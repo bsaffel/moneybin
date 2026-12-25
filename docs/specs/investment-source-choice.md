@@ -353,9 +353,9 @@ instead of "0 trades".
 
 ### Doctor: `investment_source_overlap`
 
-- `affected_ids` switch to the masked `account:<id>` form every other
-  account-scoped check emits (`_masked_account_affected_ids`). Today the check
-  returns raw ids, which is a pre-existing gap that this change closes.
+- Account ids are published in `account_ids`, the field every account-scoped
+  check uses, which MCP masks by its declared class; `affected_ids` carries no
+  account ids.
 - `detail` drops the "revert the redundant import batch" prose and says each
   overlapping account needs a source chosen, and that choosing deletes nothing.
 - The recipe replaces the single `import_revert` action with two `accounts_set`

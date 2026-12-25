@@ -9,7 +9,7 @@ MODEL (
 
    Every free-text column here is wrapped in NULLIF(TRIM(...), '') for the same
    reason: dim_accounts merges these with FILTER(WHERE NOT ... IS NULL) and
-   concatenates them into display_name, and '' passes a NULL check while
+   concatenates them into account_name, and '' passes a NULL check while
    rendering as a malformed label. Plaid's SyncAccount declares them `str | None`
    and nothing upstream promises blank arrives as NULL rather than ''.
 
@@ -48,7 +48,7 @@ MODEL (
    own string, and masking a name field to cover it would mangle every real
    name the rung exists to surface. */
 SELECT
-  COALESCE(links.account_id, a.account_id) AS account_id, /* canonical via the import-time resolver link; source-native only if unresolved */
+  links.account_id,
   a.account_id AS source_account_key,
   NULL::TEXT AS routing_number,
   m.account_type,
@@ -71,7 +71,7 @@ SELECT
   a.extracted_at,
   a.loaded_at
 FROM raw.plaid_accounts AS a
-LEFT JOIN app.account_links AS links
+JOIN app.account_links AS links
   ON links.status = 'accepted'
   AND links.ref_kind = 'source_native'
   AND links.source_type = a.source_type

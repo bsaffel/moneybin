@@ -1,0 +1,1 @@
+`moneybin review` and `system_status` now count every review queue. Suggested automatic rules, rule conflicts and imported category terms waiting for a mapping were missing, so either could report nothing pending while they held items.

@@ -229,7 +229,7 @@ def test_gsheet_connect_text_output(mock_build: MagicMock) -> None:
             "gsheet",
             "connect",
             "https://docs.google.com/spreadsheets/d/ssid_xyz/edit#gid=0",
-            "--account-name",
+            "--new-account",
             "Checking",
         ],
     )
@@ -1356,12 +1356,22 @@ def test_gsheet_disconnect_purge_requires_confirmation_or_yes(
 @pytest.mark.unit
 @patch("moneybin.cli.commands.gsheet._build_connection_service")
 def test_gsheet_disconnect_purge_with_yes_proceeds(mock_build: MagicMock) -> None:
+    from moneybin.connectors.gsheet.connection_service import GSheetPurgePlan
+
     service = MagicMock()
+    service.plan_purge.return_value = GSheetPurgePlan(
+        "conn_abc123",
+        {"adapter": "transactions"},
+        tuple({"row": n} for n in range(1200)),
+        tuple({"row": n} for n in range(34)),
+        {"connections": 1, "raw_rows": 1200, "raw_account_rows": 34, "views": 1},
+    )
     mock_build.return_value.__enter__.return_value = service
     result = runner.invoke(
         app, ["gsheet", "disconnect", "conn_abc123", "--purge", "--yes"]
     )
     assert result.exit_code == 0, result.output
+    assert "Purge conn_abc123: 1,234 raw row(s)" in result.stderr
     service.plan_purge.assert_called_once_with("conn_abc123")
     service.purge_confirmed.assert_called_once()
     assert service.purge_confirmed.call_args.args == ("conn_abc123",)
@@ -1412,7 +1422,16 @@ def test_gsheet_disconnect_purge_non_tty_requires_yes(
     mock_build: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """In non-TTY (script/agent), --purge without --yes must fail loudly, not auto-confirm."""
+    from moneybin.connectors.gsheet.connection_service import GSheetPurgePlan
+
     service = MagicMock()
+    service.plan_purge.return_value = GSheetPurgePlan(
+        "conn_abc123",
+        {"adapter": "transactions"},
+        (),
+        (),
+        {"connections": 1, "raw_rows": 1200, "raw_account_rows": 34, "views": 1},
+    )
     mock_build.return_value.__enter__.return_value = service
 
     def noninteractive_policy(*, no_pager: bool = False) -> object:
@@ -1460,7 +1479,7 @@ def test_gsheet_connect_text_output_shows_detection_notes(
             "gsheet",
             "connect",
             "https://docs.google.com/spreadsheets/d/ssid_xyz/edit#gid=0",
-            "--account-name",
+            "--new-account",
             "Checking",
         ],
     )

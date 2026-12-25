@@ -186,7 +186,10 @@ def test_remote_filesystem_refused_on_read_only_connection(
     read_db: Database, url: str
 ) -> None:
     """The agent-facing handle is the one that matters most."""
-    with pytest.raises(duckdb.PermissionException, match="disabled by configuration"):
+    # DuckDB 2 refuses remote paths before filesystem dispatch on a cold reader.
+    with pytest.raises(
+        duckdb.Error, match="requires the extension httpfs to be loaded"
+    ):
         read_db.execute(f"SELECT * FROM read_csv('{url}')")  # noqa: S608  # fixed test URLs, not user input
 
 
@@ -204,7 +207,10 @@ def test_agent_cannot_undo_the_seal(read_db: Database, sql: str) -> None:
         read_db.execute(sql)
 
 
-def test_loading_httpfs_does_not_restore_remote_access(read_db: Database) -> None:
+@pytest.mark.parametrize("url", REMOTE_URLS)
+def test_loading_httpfs_does_not_restore_remote_access(
+    read_db: Database, url: str
+) -> None:
     """The sharp edge: `LOAD` is NOT gated by `lock_configuration`.
 
     A session can still load httpfs — DuckDB permits it. What it cannot do is
@@ -216,7 +222,7 @@ def test_loading_httpfs_does_not_restore_remote_access(read_db: Database) -> Non
     read_db.execute("LOAD httpfs")
 
     with pytest.raises(duckdb.PermissionException, match="disabled by configuration"):
-        read_db.execute("SELECT * FROM read_csv('https://example.com/x.csv')")
+        read_db.execute(f"SELECT * FROM read_csv('{url}')")  # noqa: S608  # fixed test URLs
 
 
 def test_write_connection_cannot_re_enable_a_disabled_filesystem(

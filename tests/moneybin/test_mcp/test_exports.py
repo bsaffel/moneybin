@@ -9,7 +9,11 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastmcp.server.elicitation import AcceptedElicitation, DeclinedElicitation
+from fastmcp.server.elicitation import (
+    AcceptedElicitation,
+    DeclinedElicitation,
+    get_elicitation_schema,
+)
 from mcp.types import TextContent
 from typer.testing import CliRunner
 
@@ -273,8 +277,9 @@ async def test_export_run_elicits_redaction_choice_when_omitted(
     assert _structured(response)["data"]["redaction_mode"] == "redacted"
     assert run.call_args.args[0].redaction_mode == "redacted"
     elicitation = ctx.elicit.await_args
-    assert elicitation.kwargs["response_type"] == ["redacted", "unredacted"]
-    assert "redacted" in elicitation.kwargs["response_description"]
+    schema = get_elicitation_schema(elicitation.kwargs["response_type"])
+    assert schema["properties"]["value"]["enum"] == ["redacted", "unredacted"]
+    assert "redacted" in schema["properties"]["value"]["description"]
 
 
 async def test_export_run_without_redaction_or_elicitation_returns_refusal(

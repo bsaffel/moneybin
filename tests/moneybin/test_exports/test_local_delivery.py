@@ -172,7 +172,7 @@ def test_cancelled_local_publish_cleans_staging_before_visible_output(
         staging_root: Path,
     ) -> Path:
         rendered = original_render(snapshot, format, staging_root)
-        lifetime.cancel_and_wait()
+        lifetime.cancel()
         return rendered
 
     monkeypatch.setattr(publisher, "_render", render_then_cancel)
@@ -214,7 +214,8 @@ def test_request_lifetime_waits_for_entered_publication_barrier_to_drain() -> No
         worker_done.set()
 
     def cancel() -> None:
-        lifetime.cancel_and_wait()
+        lifetime.cancel()
+        lifetime.wait_for_publication()
         cancellation_done.set()
 
     worker = threading.Thread(target=publish)

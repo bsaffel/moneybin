@@ -76,16 +76,17 @@ def test_security_merge_refuses_when_selected_disposal_is_missing(
 def test_account_merge_refuses_unmaterialized_selections_before_identity_writes(
     db: Database,
 ) -> None:
-    AccountLinksRepo(db).insert(
-        link_id="link_a",
-        account_id="a",
-        ref_kind="source_native",
-        ref_value="native_a",
-        source_type="manual",
-        source_origin="user",
-        decided_by="user",
-        actor="cli",
-    )
+    for account_id in ("a", "b"):
+        AccountLinksRepo(db).insert(
+            link_id=f"link_{account_id}",
+            account_id=account_id,
+            ref_kind="source_native",
+            ref_value=f"native_{account_id}",
+            source_type="manual",
+            source_origin="user",
+            decided_by="user",
+            actor="cli",
+        )
     AccountLinkDecisionsRepo(db).insert(
         decision_id="merge",
         provisional_account_id="a",

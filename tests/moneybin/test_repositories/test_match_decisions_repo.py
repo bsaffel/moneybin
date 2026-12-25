@@ -208,7 +208,7 @@ def _statuses(db: Database) -> dict[str, str]:
     }
 
 
-def test_accept_pending_filters_by_type_and_audits_each(db: Database) -> None:
+def test_accept_ids_leaves_other_pending_matches_and_audits_each(db: Database) -> None:
     repo = MatchDecisionsRepo(db)
     _insert(repo, match_id="d1", match_status="pending")
     _insert(repo, match_id="d2", match_status="pending")
@@ -221,9 +221,9 @@ def test_accept_pending_filters_by_type_and_audits_each(db: Database) -> None:
         account_id_b="acct2",
     )
 
-    flipped = repo.accept_pending(match_type="dedup", decided_by="user", actor="cli")
+    flipped = repo.accept_ids(("d1", "d2"), decided_by="user", actor="cli")
 
-    # The ids name exactly the matching rows; transfer is untouched. Asserted as
+    # The ids name exactly the accepted rows; the transfer is untouched. Asserted as
     # a set rather than a length because the caller uses them to ask which of
     # its own rows survived the reconciliation — a right-sized wrong list would
     # answer that question wrongly and still pass a count check.
@@ -235,18 +235,6 @@ def test_accept_pending_filters_by_type_and_audits_each(db: Database) -> None:
         "SELECT COUNT(*) FROM app.audit_log WHERE action = 'match_decision.update_status'"
     ).fetchone()
     assert updates is not None and updates[0] == 2
-
-
-def test_accept_pending_no_filter_accepts_all_pending(db: Database) -> None:
-    repo = MatchDecisionsRepo(db)
-    _insert(repo, match_id="p1", match_status="pending")
-    _insert(repo, match_id="p2", match_status="pending")
-    _insert(repo, match_id="r1", match_status="rejected")  # not pending — skipped
-
-    flipped = repo.accept_pending(decided_by="user", actor="cli")
-
-    assert set(flipped) == {"p1", "p2"}
-    assert _statuses(db) == {"p1": "accepted", "p2": "accepted", "r1": "rejected"}
 
 
 def test_accept_ids_refuses_stale_member_before_any_write(db: Database) -> None:

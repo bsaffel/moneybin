@@ -40,7 +40,8 @@ from moneybin.reports._framework.contract import (
 )
 from moneybin.reports._framework.execute import (
     CatalogReportResult,
-    build_catalog_result,
+    build_catalog_execution,
+    redact_catalog_execution,
 )
 from moneybin.tables import TableRef
 
@@ -425,7 +426,7 @@ def test_result_payload_never_recovers_raw_account_parameter_values() -> None:
         classes={"value": DataClass.AGGREGATE},
         examples=(),
     )
-    result = build_catalog_result(
+    execution = build_catalog_execution(
         spec,
         parameters=cast(
             Mapping[str, JsonValue],
@@ -436,8 +437,11 @@ def test_result_payload_never_recovers_raw_account_parameter_values() -> None:
         ),
         records=[{"value": 1}],
         columns=["value"],
+        sql=None,
+        column_types=[],
         max_rows=100,
     )
+    result = redact_catalog_execution(spec, execution)
 
     payload = result_to_payload(result)
     serialized = build_envelope(data=payload).to_json()

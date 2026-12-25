@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
@@ -12,8 +13,10 @@ from uuid import UUID
 
 import pytest
 
+from moneybin import error_codes
 from moneybin.connectors.sync_models import ScopeOutcome, SimpleFINSource
 from moneybin.database import Database
+from moneybin.errors import UserError
 from moneybin.privacy.sql_query import execute_sql_query
 
 BASE = datetime(2026, 9, 20, tzinfo=UTC)
@@ -271,6 +274,17 @@ def test_zero_batch_receipts_preserve_failure_and_broker_job_order(
     assert db.execute("SELECT count(*) FROM raw.simplefin_responses").fetchone() == (1,)
 
 
+def _assert_hidden(db: Database, query: str) -> None:
+    """Stored JSON reads as a digitless stand-in, so looking inside it fails."""
+    if "json_extract" in query:
+        with pytest.raises(UserError) as refused:
+            execute_sql_query(db, query, max_rows=10)
+        assert refused.value.code == error_codes.SQL_QUERY_ERROR
+        return
+    (row,) = execute_sql_query(db, query, max_rows=10).records
+    assert all(re.fullmatch(r"\*{5}~[0-9a-f]{8}", value) for value in row.values())
+
+
 def test_nested_originals_mask_through_raw_and_prep_queries(db: Database) -> None:
     load(db, source())
     for query in [
@@ -278,8 +292,7 @@ def test_nested_originals_mask_through_raw_and_prep_queries(db: Database) -> Non
         "SELECT json_extract_string(original_record, '$.extra.hostile[0].secret') AS secret FROM raw.simplefin_accounts",
         "WITH nested AS (SELECT original_record FROM raw.simplefin_accounts) SELECT original_record AS secret FROM nested",
     ]:
-        result = execute_sql_query(db, query, max_rows=10)
-        assert result.records[0]["secret"] == "*****"  # noqa: S105  # expected privacy mask, not a credential
+        _assert_hidden(db, query)
 
 
 def test_v1_scope_precedence_and_framing(db: Database) -> None:
@@ -387,8 +400,7 @@ def test_prep_original_json_cannot_disclose_nested_identifiers(
         f"SELECT json_extract_string(native_scope, '$.conn_id') AS evidence FROM prep.stg_simplefin__{entity}",  # noqa: S608  # fixed test table names
     ]
     for query in queries:
-        result = execute_sql_query(db, query, max_rows=10)
-        assert result.records == [{"evidence": "*****"}]
+        _assert_hidden(db, query)
 
 
 def test_response_and_source_outcome_json_are_lossless_and_whole_masked(
@@ -425,8 +437,7 @@ def test_response_and_source_outcome_json_are_lossless_and_whole_masked(
         "SELECT json_extract_string(source_metadata, '$.outcomes[0].account_id') AS evidence FROM raw.simplefin_sync_receipts",
         "SELECT local_outcomes AS evidence FROM raw.simplefin_sync_receipts",
     ]:
-        result = execute_sql_query(db, query, max_rows=10)
-        assert result.records == [{"evidence": "*****"}]
+        _assert_hidden(db, query)
 
 
 def test_equal_fetch_tie_is_independent_of_arrival_order(db: Database) -> None:

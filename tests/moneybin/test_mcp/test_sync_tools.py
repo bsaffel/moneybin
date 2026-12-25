@@ -253,6 +253,7 @@ def address() -> Generator[MagicMock, None, None]:
         patch.object(sync_module, "get_settings") as settings,
     ):
         settings.return_value.profile = "alice"
+        settings.return_value.sync.server_url = None
         service.LOGIN_COMMAND = "moneybin sync login --server <url>"
         service.start_login.return_value = LoginStart(
             client=MagicMock(), challenge=MagicMock(name="challenge"), outcome="saved"
@@ -464,6 +465,42 @@ def unconfigured(address: MagicMock) -> Generator[MagicMock, None, None]:
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("suggested", [True, False])
+async def test_direct_login_cannot_skip_disappeared_prompt(
+    address: MagicMock,
+    suggested: bool,
+) -> None:
+    from fastmcp import Client, FastMCP
+    from mcp.types import ElicitResult, InputRequiredResult
+
+    address.SUGGESTED_SERVER_URL = SUGGESTED_SERVER_URL
+    address.plan_server_address.side_effect = [_plan("first"), _plan("unchanged")]
+    app = FastMCP("synthetic")
+    sync_module.register_sync_workflow_tools(app)
+    args = {"mode": "login"} if suggested else {"mode": "login", "server_url": _SERVER}
+    with patch.object(
+        sync_module, "_build_sync_auth_service", side_effect=_not_configured()
+    ) as build:
+        async with Client(app, elicitation_handler=AsyncMock()) as client:
+            call = client.session.call_tool
+            ask = await call("sync_link", args, allow_input_required=True)
+            assert isinstance(ask, InputRequiredResult) and ask.input_requests
+            [key] = ask.input_requests
+            build.side_effect = None
+            result = await call(
+                "sync_link",
+                args,
+                request_state=ask.request_state,
+                input_responses={
+                    key: ElicitResult(action="accept", content={"value": True})
+                },
+            )
+            assert result.structured_content and result.structured_content["error"]
+            build.return_value.begin.assert_not_called()
+            address.start_login.assert_not_called()
+
+
+@pytest.mark.unit
 async def test_sync_link_unconfigured_login_offers_the_local_server(
     unconfigured: MagicMock,
 ) -> None:
@@ -510,7 +547,7 @@ async def test_sync_link_unanswered_local_server_prompt_does_not_rule_it_out(
     async def _nobody_answers(prompt: object, **_kwargs: object) -> None:
         prompt.close()  # type: ignore[attr-defined]  # the unawaited elicit coroutine
 
-    monkeypatch.setattr("moneybin.mcp.confirmation.elicit_bounded", _nobody_answers)
+    monkeypatch.setattr("moneybin.mcp.elicitation.elicit_bounded", _nobody_answers)
     with _prompt(AcceptedElicitation(data=True)):
         envelope = await sync_module.sync_link_coarse(mode="login")
 

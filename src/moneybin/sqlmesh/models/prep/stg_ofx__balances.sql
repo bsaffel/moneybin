@@ -4,7 +4,7 @@ MODEL (
 );
 
 SELECT
-  COALESCE(links.account_id, b.account_id) AS account_id, /* canonical via the import-time resolver link; source-native only if unresolved */
+  links.account_id,
   b.account_id AS source_account_key,
   b.statement_start_source_date AS statement_start_date,
   b.statement_end_source_date AS statement_end_date,
@@ -19,7 +19,7 @@ SELECT
   b.source_type,
   b.source_origin
 FROM raw.ofx_balances AS b
-LEFT JOIN app.account_links AS links
+JOIN app.account_links AS links
   ON links.status = 'accepted'
   AND links.ref_kind = 'source_native'
   AND links.source_type = b.source_type

@@ -1,4 +1,4 @@
-"""Typed payload dataclasses for transform, system, and refresh surfaces.
+"""Typed payload dataclasses for the system and refresh surfaces.
 
 Each field carries ``Annotated[T, DataClass.X]`` metadata so the Phase 6
 middleware can derive sensitivity via ``derive_tier`` without inspecting
@@ -13,12 +13,6 @@ Tier derivation summary:
   RECORD_ID derive Tier.LOW. DESCRIPTION and USER_NOTE derive Tier.MEDIUM;
   payloads that include either class inherit that tier.
 
-  - ``TransformStatusPayload``      → Tier.LOW (RECORD_ID + TXN_TYPE + TIMESTAMP_OBSERVABILITY)
-  - ``TransformPlanPayload``        → Tier.LOW (model name lists = RECORD_ID, bool = TXN_TYPE)
-  - ``TransformValidationError``    → Tier.MEDIUM (message = DESCRIPTION)
-  - ``TransformValidatePayload``    → Tier.MEDIUM (via TransformValidationError)
-  - ``TransformAuditRow``           → Tier.MEDIUM (detail = DESCRIPTION)
-  - ``TransformAuditPayload``       → Tier.MEDIUM (via TransformAuditRow)
   - ``SystemStatusAccountsInfo``    → Tier.LOW (AGGREGATE only)
   - ``SystemStatusTransactionsInfo``→ Tier.LOW (AGGREGATE + TIMESTAMP_OBSERVABILITY only)
   - ``SchemaDriftTable``            → Tier.LOW (RECORD_ID + TXN_TYPE)
@@ -28,17 +22,16 @@ Tier derivation summary:
   - ``SystemStatusBuildInfo``       → Tier.LOW (AGGREGATE + RECORD_ID)
   - ``SystemStatusPayload``         → Tier.LOW (no DESCRIPTION fields)
   - ``ExportsStatus``               → Tier.MEDIUM (destination name = USER_NOTE)
-  - ``InvariantResultPayload``      → Tier.MEDIUM (detail = DESCRIPTION, affected_ids = RECORD_ID)
+  - ``InvariantResultPayload``      → Tier.MEDIUM (detail = DESCRIPTION, affected_ids = RECORD_ID, account_ids = ACCOUNT_IDENTIFIER)
   - ``SystemDoctorPayload``         → Tier.MEDIUM (via InvariantResultPayload)
   - ``RefreshRunPayload``           → Tier.MEDIUM (error = DESCRIPTION)
-  - ``SystemAuditEventPayload``     → Tier.HIGH (before_value, after_value = TXN_AMOUNT)
-  - ``SystemAuditPayload``          → Tier.HIGH (via SystemAuditEventPayload)
+  - ``SystemAuditEventPayload``     → Tier.HIGH (masked before_value, after_value = TXN_AMOUNT)
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -49,20 +42,12 @@ from moneybin.privacy.payloads.categorize import (
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.row_set import NO_ROW_SET, row_set
 
+if TYPE_CHECKING:
+    from moneybin.services.audit_service import AuditEvent
+
 # ---------------------------------------------------------------------------
 # transform_status payload
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class TransformStatusPayload:
-    """Payload for ``transform_status`` — SQLMesh environment + freshness."""
-
-    environment: Annotated[str, DataClass.RECORD_ID]
-    initialized: Annotated[bool, DataClass.TXN_TYPE]
-    last_apply_at: Annotated[str | None, DataClass.TIMESTAMP_OBSERVABILITY]
-    pending: Annotated[bool, DataClass.TXN_TYPE]
-    latest_import_at: Annotated[str | None, DataClass.TIMESTAMP_OBSERVABILITY]
 
 
 # ---------------------------------------------------------------------------
@@ -70,62 +55,14 @@ class TransformStatusPayload:
 # ---------------------------------------------------------------------------
 
 
-@row_set(NO_ROW_SET)
-@dataclass(frozen=True, slots=True)
-class TransformPlanPayload:
-    """Payload for ``transform_plan`` — pending SQLMesh model change sets."""
-
-    has_changes: Annotated[bool, DataClass.TXN_TYPE]
-    directly_modified: Annotated[list[str], DataClass.RECORD_ID]
-    indirectly_modified: Annotated[list[str], DataClass.RECORD_ID]
-    added: Annotated[list[str], DataClass.RECORD_ID]
-    removed: Annotated[list[str], DataClass.RECORD_ID]
-
-
 # ---------------------------------------------------------------------------
 # transform_validate payload
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class TransformValidationError:
-    """One parse/resolve error from ``transform_validate``."""
-
-    model: Annotated[str, DataClass.RECORD_ID]
-    message: Annotated[str, DataClass.DESCRIPTION]
-
-
-@row_set(NO_ROW_SET)
-@dataclass(frozen=True, slots=True)
-class TransformValidatePayload:
-    """Payload for ``transform_validate`` — parse/resolve check result."""
-
-    valid: Annotated[bool, DataClass.TXN_TYPE]
-    errors: list[TransformValidationError]
-
-
 # ---------------------------------------------------------------------------
 # transform_audit payload
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class TransformAuditRow:
-    """One per-audit result row from ``transform_audit``."""
-
-    name: Annotated[str, DataClass.RECORD_ID]
-    status: Annotated[str, DataClass.TXN_TYPE]
-    detail: Annotated[str | None, DataClass.DESCRIPTION]
-
-
-@row_set("audits")
-@dataclass(frozen=True, slots=True)
-class TransformAuditPayload:
-    """Payload for ``transform_audit`` — SQLMesh data-quality audit results."""
-
-    passed: Annotated[int, DataClass.AGGREGATE]
-    failed: Annotated[int, DataClass.AGGREGATE]
-    audits: list[TransformAuditRow]
 
 
 # ---------------------------------------------------------------------------
@@ -138,6 +75,8 @@ class SystemStatusAccountsInfo:
     """Account count sub-object inside SystemStatusPayload."""
 
     count: Annotated[int, DataClass.AGGREGATE]
+    # Imported but unlinked, so absent from `count`; actions[] names the repair.
+    withheld: Annotated[int, DataClass.AGGREGATE] = 0
 
 
 @row_set(NO_ROW_SET)
@@ -153,38 +92,32 @@ class SystemStatusTransactionsInfo:
 
 
 @dataclass(frozen=True, slots=True)
-class SystemStatusMatchesInfo:
-    """Match queue sub-object inside SystemStatusPayload."""
+class SystemStatusReviewQueueInfo:
+    """Review queue sub-object inside SystemStatusPayload."""
 
     pending_review: Annotated[int, DataClass.AGGREGATE]
 
 
 @dataclass(frozen=True, slots=True)
-class SystemStatusAccountLinksInfo:
-    """Account-link review queue sub-object inside SystemStatusPayload."""
+class SystemStatusReviewsInfo:
+    """Every review queue together, inside SystemStatusPayload."""
 
+    # Items that need the person. Optional suggestions are counted apart.
     pending_review: Annotated[int, DataClass.AGGREGATE]
-
-
-@dataclass(frozen=True, slots=True)
-class SystemStatusMerchantLinksInfo:
-    """Merchant-link review queue sub-object inside SystemStatusPayload."""
-
-    pending_review: Annotated[int, DataClass.AGGREGATE]
-
-
-@dataclass(frozen=True, slots=True)
-class SystemStatusSecurityLinksInfo:
-    """Security-link review queue sub-object inside SystemStatusPayload."""
-
-    pending_review: Annotated[int, DataClass.AGGREGATE]
+    suggestions: Annotated[int, DataClass.AGGREGATE]
+    # Pending count by `reviews` kind, one per declared queue, so a new queue
+    # is reported here without a block of its own.
+    queues: Annotated[dict[str, int], DataClass.AGGREGATE]
 
 
 @dataclass(frozen=True, slots=True)
 class SystemStatusCategorizationInfo:
     """Categorization queue sub-object inside SystemStatusPayload."""
 
+    # Every transaction with no category. ``pending_review`` is smaller: it
+    # leaves out the ones whose last proposal was rejected.
     uncategorized: Annotated[int, DataClass.AGGREGATE]
+    pending_review: Annotated[int, DataClass.AGGREGATE]
 
 
 @row_set(NO_ROW_SET)
@@ -318,11 +251,18 @@ class SystemStatusPayload:
 
     accounts: SystemStatusAccountsInfo
     transactions: SystemStatusTransactionsInfo
-    matches: SystemStatusMatchesInfo
-    account_links: SystemStatusAccountLinksInfo
-    merchant_links: SystemStatusMerchantLinksInfo
-    security_links: SystemStatusSecurityLinksInfo
+    # Per-queue blocks published before ``reviews.queues`` listed every queue.
+    matches: SystemStatusReviewQueueInfo
+    account_links: SystemStatusReviewQueueInfo
+    merchant_links: SystemStatusReviewQueueInfo
+    security_links: SystemStatusReviewQueueInfo
+    investment_matches: SystemStatusReviewQueueInfo
+    account_names: SystemStatusReviewQueueInfo
+    auto_rules: SystemStatusReviewQueueInfo
+    rule_conflicts: SystemStatusReviewQueueInfo
+    source_categories: SystemStatusReviewQueueInfo
     categorization: SystemStatusCategorizationInfo
+    reviews: SystemStatusReviewsInfo
     transforms: SystemStatusTransformsInfo
     schema_drift: SystemStatusSchemaDrift | None
     gsheet: SystemStatusGsheetInfo
@@ -356,6 +296,7 @@ class InvariantResultPayload:
     status: Annotated[str, DataClass.TXN_TYPE]
     detail: Annotated[str | None, DataClass.DESCRIPTION]
     affected_ids: Annotated[list[str], DataClass.RECORD_ID]
+    account_ids: list[Annotated[str, DataClass.ACCOUNT_IDENTIFIER]]
     recovery_actions: list[RecoveryActionPayload]
 
 
@@ -586,11 +527,12 @@ class RefreshRunPayload:
 
 @dataclass(frozen=True, slots=True)
 class SystemAuditEventPayload:
-    """One audit log event row inside SystemAuditPayload.
+    """One audit log event row.
 
-    ``before_value`` and ``after_value`` are TXN_AMOUNT (Tier.HIGH) per
-    taxonomy.py ("app", "audit_log") block — audit deltas can carry
-    financial values (e.g. a budget monthly_amount change).
+    ``before_value`` and ``after_value`` are masked per column before they reach
+    this payload (``audit_event_payload``). What survives can carry financial
+    values (e.g. a budget monthly_amount change), hence TXN_AMOUNT (Tier.HIGH)
+    here rather than the registry's whole-masking class for the raw JSON column.
     """
 
     audit_id: Annotated[str, DataClass.RECORD_ID]
@@ -609,12 +551,25 @@ class SystemAuditEventPayload:
     undoes_operation_id: Annotated[str | None, DataClass.RECORD_ID]
 
 
-@row_set("events")
-@dataclass(frozen=True, slots=True)
-class SystemAuditPayload:
-    """Payload for ``system_audit`` — filtered audit log events."""
-
-    events: list[SystemAuditEventPayload]
+def audit_event_payload(event: AuditEvent) -> SystemAuditEventPayload:
+    """Project one audit row into the classified wire row, masked."""
+    masked = event.masked()
+    return SystemAuditEventPayload(
+        audit_id=masked.audit_id,
+        occurred_at=masked.occurred_at,
+        actor=masked.actor,
+        action=masked.action,
+        target_schema=masked.target_schema,
+        target_table=masked.target_table,
+        target_id=masked.target_id,
+        before_value=masked.before_value,
+        after_value=masked.after_value,
+        parent_audit_id=masked.parent_audit_id,
+        operation_id=masked.operation_id,
+        context_json=masked.context_json,
+        is_undo=masked.is_undo,
+        undoes_operation_id=masked.undoes_operation_id,
+    )
 
 
 # ---------------------------------------------------------------------------

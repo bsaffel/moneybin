@@ -61,7 +61,7 @@ def test_manual_entry_auto_rule_training() -> None:
         manual_result = TransactionService(db).create_manual_batch(
             [
                 {
-                    "account_id": "curation-checking",
+                    "account": "curation-checking",
                     "transaction_date": "2024-07-11",
                     "amount": Decimal("-6.25"),
                     "description": "BLUE BOTTLE COFFEE",

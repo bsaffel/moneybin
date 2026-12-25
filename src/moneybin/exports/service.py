@@ -377,9 +377,7 @@ class ExportService:
                 reason=type(exc).__name__,
             ).inc()
             # Type and origin, never the message or traceback: a lock or
-            # attach failure carries the database path, and
-            # SanitizedLogFormatter masks amounts and account numbers, not
-            # filesystem paths. Same boundary rule as mcp/decorator.py.
+            # attach failure carries the database path. Same boundary rule as mcp/decorator.py.
             logger.error(
                 f"Export {receipt.export_id} published successfully but its "
                 f"receipt could not be recorded to the audit log "

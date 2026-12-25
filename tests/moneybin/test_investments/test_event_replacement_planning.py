@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from moneybin.investments.event_planning import build_plan
+from moneybin.investments.event_planning import evaluate_plan
 from tests.moneybin.test_investments.test_event_planning import planning_inputs
 
 
@@ -17,7 +17,7 @@ def test_active_match_cannot_split_into_two_later_pairs() -> None:
         "field_resolutions": [],
         "curation_impact": [],
     }
-    assert build_plan(*inputs, locked_components=[locked]) == ()
+    assert evaluate_plan(*inputs, locked_components=[locked]).proposals == ()
 
 
 def test_complete_replacement_names_prior_component_and_curation() -> None:
@@ -31,7 +31,7 @@ def test_complete_replacement_names_prior_component_and_curation() -> None:
         "field_resolutions": [{"field": "trade_date", "choice_id": "choice"}],
         "curation_impact": [{"selection_id": "selection"}],
     }
-    plan = build_plan(*inputs, locked_components=[locked])
+    plan = evaluate_plan(*inputs, locked_components=[locked]).proposals
     assert len(plan) == 1
     assert plan[0].members == ("a", "b", "c")
     assert plan[0].supersedes_decision_ids == ("prior",)
@@ -51,7 +51,7 @@ def test_missing_reserved_successor_blocks_entire_component() -> None:
         "field_resolutions": [],
         "curation_impact": [],
     }
-    plan = build_plan(*inputs, locked_components=[locked])
+    plan = evaluate_plan(*inputs, locked_components=[locked]).proposals
     assert [p.members for p in plan] == [("b", "c")]
 
 
@@ -66,9 +66,9 @@ def test_changed_curation_impact_changes_replacement_fingerprint() -> None:
         "field_resolutions": [],
         "curation_impact": [],
     }
-    before = build_plan(*inputs, locked_components=[locked])[0]
+    before = evaluate_plan(*inputs, locked_components=[locked]).proposals[0]
     locked["curation_impact"] = [{"selection_id": "new_selection"}]
-    after = build_plan(*inputs, locked_components=[locked])[0]
+    after = evaluate_plan(*inputs, locked_components=[locked]).proposals[0]
     assert before.relationship_fingerprint != after.relationship_fingerprint
     assert before.candidate_graph_fingerprint != after.candidate_graph_fingerprint
 
@@ -84,7 +84,7 @@ def test_stale_match_with_same_event_keys_proposes_current_revisions() -> None:
         "field_resolutions": [],
         "curation_impact": [],
     }
-    plan = build_plan(*inputs, locked_components=[locked])
+    plan = evaluate_plan(*inputs, locked_components=[locked]).proposals
     assert len(plan) == 1
     assert plan[0].members == ("a", "b")
     assert plan[0].supersedes_decision_ids == ("prior",)

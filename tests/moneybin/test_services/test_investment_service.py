@@ -38,7 +38,11 @@ from moneybin.services.investment_service import (
     SecurityResolutionError,
 )
 from moneybin.services.transform_service import TransformService
-from tests.moneybin.db_helpers import create_core_dim_stub_views, create_core_tables
+from tests.moneybin.db_helpers import (
+    create_core_dim_stub_views,
+    create_core_tables,
+    link_raw_accounts,
+)
 from tests.moneybin.test_investments._overlap_seed import (
     ACCOUNT,
     seed_manual_buy,
@@ -104,7 +108,6 @@ def _set_account_default_method(db: Database, method: str) -> None:
     """Elect ``method`` as the account-level cost-basis default via the real repo."""
     AccountSettingsRepo(db).set(
         account_id="acct_brokerage",
-        display_name=None,
         official_name=None,
         last_four=None,
         account_subtype=None,
@@ -957,7 +960,7 @@ class TestRecordRefusesAnExcludedSource:
         _add_account(db)
         _add_account(db, self._OTHER)
         db.execute(
-            "UPDATE core.dim_accounts SET display_name = 'Quiet Brokerage' "
+            "UPDATE core.dim_accounts SET account_name = 'Quiet Brokerage' "
             "WHERE account_id = 'acct_brokerage'"
         )
         _add_security(db, security_id="sec_1", name="Apple Inc.", ticker="AAPL")
@@ -3008,6 +3011,7 @@ def _seed_second_account(db: Database, account_id: str = _CLEAN_ACCOUNT) -> None
         """,  # test fixture, not executing user SQL
         [account_id],
     )
+    link_raw_accounts(db)
 
 
 def _seed_liquidating_sell(db: Database) -> None:

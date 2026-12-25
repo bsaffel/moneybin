@@ -1,0 +1,1 @@
+`moneybin system doctor` and the doctor section of `system_status` no longer load SQLMesh or take the write lock, so a health check finishes in about a third of the time and other reads can run beside it. A doctor run on its own no longer saves its gauges to `app.metrics`.

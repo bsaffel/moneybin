@@ -58,7 +58,7 @@ def restate_models(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
         "moneybin.services.restate.sqlmesh_registry.model_presence",
         _built,
     )
-    monkeypatch.setattr("moneybin.services.restate._has_prod_environment", _promoted)
+    monkeypatch.setattr("moneybin.services.restate.has_prod_environment", _promoted)
     spy = MagicMock(return_value=ApplyResult(applied=True, duration_seconds=0.0))
     monkeypatch.setattr(TransformService, "restate_models", spy)
     return spy
@@ -164,7 +164,7 @@ def test_a_failed_restate_reports_the_committed_write(
         "moneybin.services.restate.sqlmesh_registry.model_presence",
         _built,
     )
-    monkeypatch.setattr("moneybin.services.restate._has_prod_environment", _promoted)
+    monkeypatch.setattr("moneybin.services.restate.has_prod_environment", _promoted)
     monkeypatch.setattr(
         TransformService,
         "restate_models",

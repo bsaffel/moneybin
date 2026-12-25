@@ -17,7 +17,7 @@ SELECT
   l.source_conversion_id, /* Conversion that originally acquired the consumed lot */
   l.source_investment_transaction_id, /* Foreign Security sale that originally acquired the lot */
   l.source_transfer_id, /* Accepted same-Currency Transfer that last moved the lot */
-  a.display_name AS account_name, /* Account display name */
+  a.account_name, /* Account display name */
   g.currency_code, /* ISO 4217 Currency disposed */
   g.home_currency, /* ISO 4217 Home currency for accounting amounts */
   c.from_currency, /* ISO 4217 Currency sent in the conversion */

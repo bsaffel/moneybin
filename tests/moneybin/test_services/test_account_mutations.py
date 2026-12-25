@@ -45,7 +45,7 @@ def test_refresh_audit_belongs_to_setting_and_undo_operations(
     account_db: Database, monkeypatch: pytest.MonkeyPatch, actor: str
 ) -> None:
     def refresh(db: Database, *, steps: list[str], actor: str) -> RefreshResult:
-        assert steps == ["match", "transform", "categorize"]
+        assert steps == ["match", "categorize"]
         AuditService(db).record_audit_event(
             action="refresh.test_marker",
             target=(None, None, None),
@@ -54,11 +54,10 @@ def test_refresh_audit_belongs_to_setting_and_undo_operations(
             actor=actor,
         )
         return RefreshResult(
-            applied=True,
-            duration_seconds=0.1,
+            applied=False,
+            duration_seconds=None,
             stages=tuple(
-                StageOutcome(step=step, ran=True)
-                for step in ("match", "investment_match", "transform", "categorize")
+                StageOutcome(step=step, ran=True) for step in ("match", "categorize")
             ),
         )
 
@@ -75,9 +74,7 @@ def test_refresh_audit_belongs_to_setting_and_undo_operations(
         assert any(event.target_table == "account_settings" for event in events)
 
 
-@pytest.mark.parametrize(
-    "failure", ["skipped", "stage_error", "apply_failed", "raised"]
-)
+@pytest.mark.parametrize("failure", ["skipped", "stage_error", "raised"])
 @pytest.mark.parametrize("undo", [False, True], ids=["setting", "undo"])
 def test_refresh_failure_reports_the_durable_classification_change(
     account_db: Database,
@@ -91,12 +88,10 @@ def test_refresh_failure_reports_the_durable_classification_change(
         )
     assert initial.account_type_changed_at is not None
     result = RefreshResult(
-        applied=failure != "apply_failed",
-        duration_seconds=0.1,
+        applied=False,
+        duration_seconds=None,
         stages=(
             StageOutcome(step="match", ran=failure != "skipped"),
-            StageOutcome(step="investment_match", ran=True),
-            StageOutcome(step="transform", ran=failure != "apply_failed"),
             StageOutcome(
                 step="categorize",
                 ran=True,
@@ -154,13 +149,13 @@ def test_settings_without_new_warehouse_eligibility_do_not_refresh(
         "account",
         actor="cli",
         account_type="depository" if kind == "never_built" else "credit",
-        display_name="New name" if kind == "display_only" else None,
+        account_name="New name" if kind == "display_only" else None,
     )
     assert settings.account_type == (
         "depository" if kind == "never_built" else "credit"
     )
     if kind == "display_only":
-        assert settings.display_name == "New name"
+        assert settings.account_name == "New name"
 
 
 @pytest.mark.parametrize("actor", ["cli", "mcp"])

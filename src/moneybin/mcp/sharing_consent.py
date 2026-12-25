@@ -1,0 +1,268 @@
+"""Consent before Medium or High data reaches an AI app over a network.
+
+Contract: docs/specs/remote-consent-gate.md. The ``mcp_tool`` decorator opens one
+``SharingGate`` per call and asks it before the tool runs and again before the
+response leaves. ``stdio`` calls get no gate.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal
+
+from fastmcp.server.dependencies import get_context
+
+from moneybin import error_codes
+from moneybin.database import Database, get_database
+from moneybin.errors import RecoveryAction, UserError
+from moneybin.metrics.registry import MCP_SHARING_CONSENT_TOTAL
+from moneybin.privacy.disclosure import AIHost, remote_host_for_recipient_name
+from moneybin.privacy.sensitivity import Sensitivity, sensitivity_to_tier
+from moneybin.privacy.sql_query import query_read_tier
+from moneybin.privacy.taxonomy import Tier
+from moneybin.protocol.envelope import (
+    ErrorDetail,
+    ResponseEnvelope,
+    build_envelope,
+    build_error_envelope,
+)
+from moneybin.services.consent_service import SHARING_CATEGORY, ConsentService
+
+if TYPE_CHECKING:
+    from fastmcp import Context
+
+logger = logging.getLogger(__name__)
+
+SharingDecision = Literal["not_required", "allowed", "refused"]
+
+# Refusals this module's rules author word for word, so they quote no stored value.
+_CONTENT_FREE_CODES = frozenset({
+    error_codes.PRIVACY_SHARING_CONSENT_REQUIRED,
+    error_codes.PRIVACY_CONSENT_GRANT_NOT_ALLOWED,
+})
+
+
+@dataclass(frozen=True)
+class VerifiedCaller:
+    """The AI app the authentication layer verified, by its known-host id."""
+
+    app: str
+
+
+def _verified_caller(ctx: Context) -> VerifiedCaller | None:
+    """The authenticated caller; always None until authenticated transport ships.
+
+    An implementation returns a caller only when the signed-in person owns the
+    active profile, and names the app from the verified sign-in. The name in
+    ``clientInfo`` is self-reported and never belongs here.
+    """
+    del ctx
+    return None
+
+
+def _request_context() -> Context | None:
+    try:
+        return get_context()
+    except RuntimeError:
+        return None
+
+
+def _transport(ctx: Context) -> str | None:
+    return getattr(ctx, "transport", None)
+
+
+@dataclass
+class SharingGate:
+    """One gated call: who is asking, what it read, and what was decided."""
+
+    host: AIHost | None
+    read_tier: Tier = Tier.LOW
+    operation_id: str | None = None
+    wrote: bool = False
+    grant_id: str | None = None
+    decision: SharingDecision | None = None
+
+    @property
+    def recipient_key(self) -> str | None:
+        """The ledger key of the verified app, or None without one."""
+        return self.host.recipient_key if self.host is not None else None
+
+    def granted(self, db: Database | None = None) -> bool:
+        """Read the ledger now; anything short of an active grant is False."""
+        self.grant_id = None
+        if self.host is None:
+            return False
+        try:
+            if db is not None:
+                grant = ConsentService(db).active_host_grant(
+                    host=self.host, category=SHARING_CATEGORY
+                )
+            else:
+                with get_database(read_only=True) as own:
+                    grant = ConsentService(own).active_host_grant(
+                        host=self.host, category=SHARING_CATEGORY
+                    )
+        except Exception as exc:  # an unreadable ledger must refuse, whatever raised
+            logger.warning(f"Consent ledger unreadable: {type(exc).__name__}")
+            return False
+        self.grant_id = grant.grant_id if grant is not None else None
+        return grant is not None
+
+    def refusal(self) -> ResponseEnvelope[Any]:
+        """The refusal envelope: no data, and nothing about what was withheld."""
+        return build_error_envelope(error=self.refusal_error(), sensitivity="low")
+
+    def refusal_error(self) -> UserError:
+        """Why the call was refused and what the person can do."""
+        if self.host is None:
+            return UserError(
+                "This needs the person's consent to share financial data, and "
+                "MoneyBin cannot verify which AI app is asking.",
+                code=error_codes.PRIVACY_SHARING_CONSENT_REQUIRED,
+                hint=(
+                    "No consent can cover a connection without a verified "
+                    "sign-in. The person can use the `moneybin` command or an AI "
+                    "app on the same computer."
+                ),
+            )
+        return UserError(
+            f"{self.host.display_name or self.host.name} does not have the "
+            "person's consent to receive financial data.",
+            code=error_codes.PRIVACY_SHARING_CONSENT_REQUIRED,
+            hint=(
+                f"To allow it, the person can run `moneybin privacy grant "
+                f"{SHARING_CATEGORY} --recipient {self.host.name}` in their own "
+                "terminal; an agent cannot grant it."
+            ),
+            recovery_actions=[
+                RecoveryAction(
+                    tool="privacy",
+                    arguments={"view": "status"},
+                    rationale=(
+                        "Shows whether the grant is active once the person has "
+                        "run the command in the hint; then repeat the call."
+                    ),
+                    confidence="suggested",
+                    idempotent=True,
+                )
+            ],
+        )
+
+    def _withheld_error(self, error: ErrorDetail) -> ResponseEnvelope[Any]:
+        """Keep a failure's code; its text can quote stored values."""
+        return build_error_envelope(
+            error=UserError(
+                "The call failed. MoneyBin withholds the details until the person "
+                "consents to share financial data with this AI app.",
+                code=error.code,
+                details=(
+                    {"operation_id": self.operation_id}
+                    if self.wrote and self.operation_id is not None
+                    else None
+                ),
+            ),
+            sensitivity="low",
+        )
+
+    def _withheld_write(self) -> ResponseEnvelope[Any]:
+        """A committed write whose consent ended mid-call: say so, so nobody retries."""
+        return build_envelope(
+            data={"operation_id": self.operation_id, "result_withheld": True},
+            sensitivity="low",
+            classes_returned=["record_id"],
+            actions=[
+                "The operation finished; do not repeat it. Its result was withheld "
+                "because consent to share financial data ended during the call."
+            ],
+        )
+
+    def release(self, envelope: ResponseEnvelope[Any]) -> ResponseEnvelope[Any]:
+        """Decide one finished response; call immediately before it leaves."""
+        error = envelope.error
+        if error is not None and error.code in _CONTENT_FREE_CODES:
+            self.decision = "refused"
+            return envelope
+        tier = max(
+            sensitivity_to_tier(Sensitivity(envelope.summary.sensitivity)),
+            self.read_tier,
+        )
+        if error is None and tier < Tier.MEDIUM:
+            self.decision = "not_required"
+            return envelope
+        if self.granted():
+            self.decision = "allowed"
+            return envelope
+        self.decision = "refused"
+        if error is not None:
+            return self._withheld_error(error)
+        return self._withheld_write() if self.wrote else self.refusal()
+
+    def audit_fields(self) -> dict[str, str | None]:
+        """What the privacy log records about this decision."""
+        return {
+            "sharing_decision": self.decision,
+            "sharing_grant_id": self.grant_id if self.decision == "allowed" else None,
+            "recipient_key": self.recipient_key,
+        }
+
+    def count(self) -> None:
+        """Count the decision once per finished call."""
+        MCP_SHARING_CONSENT_TOTAL.labels(decision=self.decision or "refused").inc()
+
+
+_active_gate: ContextVar[SharingGate | None] = ContextVar(
+    "mcp_sharing_gate", default=None
+)
+
+
+def open_sharing_gate() -> SharingGate | None:
+    """The gate for the current request, or None when it needs none.
+
+    No request context means an in-process call, not a client. Every transport
+    except ``stdio`` is gated, an unknown one included.
+    """
+    ctx = _request_context()
+    if ctx is None or _transport(ctx) == "stdio":
+        return None
+    caller = _verified_caller(ctx)
+    host = remote_host_for_recipient_name(caller.app) if caller is not None else None
+    return SharingGate(host=host)
+
+
+@contextmanager
+def sharing_gate_scope(gate: SharingGate | None) -> Generator[None]:
+    """Let a tool body reach its call's gate, on whichever thread it runs."""
+    token = _active_gate.set(gate)
+    try:
+        yield
+    finally:
+        _active_gate.reset(token)
+
+
+def require_consent_for_query(db: Database, sql: str) -> None:
+    """Refuse a gated query, before it runs, on the tier of every column it reads.
+
+    The output tier is not enough: a count filtered on an amount answers a
+    question about the amount.
+    """
+    gate = _active_gate.get()
+    if gate is None:
+        return
+    gate.read_tier = max(gate.read_tier, query_read_tier(db, sql))
+    if gate.read_tier >= Tier.MEDIUM and not gate.granted(db):
+        raise gate.refusal_error()
+
+
+def refuse_grant_from_network_caller() -> None:
+    """Only the person grants consent, so an agent on a gated call cannot."""
+    if _active_gate.get() is None:
+        return
+    raise UserError(
+        "An AI app connected over a network cannot grant consent.",
+        code=error_codes.PRIVACY_CONSENT_GRANT_NOT_ALLOWED,
+        hint="The person can run `moneybin privacy grant` in their own terminal.",
+    )

@@ -31,7 +31,7 @@ Tier derivation summary:
                                      and vendor-terms metadata)
   - ``ImportConfirmCoarsePayload`` → Tier.MEDIUM (union max; reject_reason on
                                      ImportPdfBridgeInvalidPayload = DESCRIPTION
-                                     and accounts_created[].display_name =
+                                     and accounts_created[].account_name =
                                      USER_NOTE; every other member field is LOW);
                                      confirmation_required re-surfaces build a
                                      raw dict envelope instead (see
@@ -150,7 +150,7 @@ class ImportConfirmationAccountCandidate(TypedDict, total=False):
     """
 
     account_id: Annotated[str, DataClass.RECORD_ID]
-    display_name: Annotated[str, DataClass.USER_NOTE]
+    account_name: Annotated[str, DataClass.USER_NOTE]
     signal: Annotated[str, DataClass.TXN_TYPE]
     overlap_matched: Annotated[int, DataClass.AGGREGATE]
     overlap_comparable: Annotated[int, DataClass.AGGREGATE]
@@ -166,14 +166,14 @@ class ImportCreatedAccount(TypedDict, total=False):
 
     Same two fields, and the same classes, as an existing-account candidate: a
     minted account is the account a candidate would have been, and USER_NOTE is
-    what ``core.dim_accounts.display_name`` carries everywhere else — because
-    ``display_name`` here IS that label, derived at mint time from the same seed
+    what ``core.dim_accounts.account_name`` carries everywhere else — because
+    ``account_name`` here IS that label, derived at mint time from the same seed
     registries the model joins, so this row and ``accounts`` name the account
     identically.
 
     There is no ``source_account_key`` field, because an OFX ``<ACCTID>`` can be
     an account number and the opaque ``account_id`` already names the row.
-    ``display_name`` may still be built from a file's own account column — it is
+    ``account_name`` may still be built from a file's own account column — it is
     the model's top derived rung — but only in the display-safe form the
     importer writes to ``raw.tabular_accounts.account_label``, with embedded
     account numbers masked and a label carrying no letter rejected outright as
@@ -181,7 +181,7 @@ class ImportCreatedAccount(TypedDict, total=False):
     """
 
     account_id: Annotated[str, DataClass.RECORD_ID]
-    display_name: Annotated[str, DataClass.USER_NOTE]
+    account_name: Annotated[str, DataClass.USER_NOTE]
 
 
 class ImportConfirmationAccountProposal(TypedDict, total=False):
@@ -199,6 +199,8 @@ class ImportConfirmationAccountProposal(TypedDict, total=False):
     adopted_via: Annotated[str | None, DataClass.TXN_TYPE]
     requires_confirm: Annotated[bool, DataClass.TXN_TYPE]
     candidates: list[ImportConfirmationAccountCandidate]
+    # What the account is called if it is created and nobody names it.
+    suggested_name: Annotated[str, DataClass.USER_NOTE]
 
 
 class ImportConfirmationPayload(TypedDict, total=False):
@@ -220,6 +222,8 @@ class ImportConfirmationPayload(TypedDict, total=False):
     sign_prior_convention: Annotated[str | None, DataClass.TXN_TYPE]
     sign_evidence: Annotated[list[str], DataClass.DESCRIPTION]
     sign_sample_rows: list[ImportConfirmationSignSample]
+    sign_positive_row_count: Annotated[int | None, DataClass.AGGREGATE]
+    sign_negative_row_count: Annotated[int | None, DataClass.AGGREGATE]
     account_proposals: list[ImportConfirmationAccountProposal]
     # The disputed row(s) behind reason='header_position_ambiguous',
     # allowlisted (disputed_row_fields, applied in confirmation_payload_dict)
@@ -277,6 +281,8 @@ class CLIConfirmationRequiredPayload:
     sign_prior_convention: Annotated[str | None, DataClass.TXN_TYPE]
     sign_evidence: Annotated[list[str], DataClass.DESCRIPTION]
     sign_sample_rows: list[ImportConfirmationSignSample]
+    sign_positive_row_count: Annotated[int | None, DataClass.AGGREGATE]
+    sign_negative_row_count: Annotated[int | None, DataClass.AGGREGATE]
     account_proposals: list[ImportConfirmationAccountProposal]
     # Mirrors ImportConfirmationPayload's field of the same name; already
     # allowlisted by confirmation_payload_dict (disputed_row_fields).
@@ -351,6 +357,8 @@ class ImportFilesPayload:
     transforms_duration_seconds: Annotated[float | None, DataClass.AGGREGATE]
     transforms_error: Annotated[str | None, DataClass.DESCRIPTION]
     files: list[ImportPerFileRow]
+    # Files the import log already held: a success that loaded nothing.
+    already_imported_count: Annotated[int, DataClass.AGGREGATE] = 0
     # Accepted transfers this import's refresh reversed (AGGREGATE, Tier.LOW).
     transfers_retired: Annotated[int, DataClass.AGGREGATE] = 0
     # This import's own refresh, step by step. Named exactly as
@@ -560,6 +568,8 @@ class ImportPdfSignPreviewPayload(BaseModel):
     sign_convention: Annotated[str, DataClass.TXN_TYPE]
     sign_evidence: Annotated[list[str], DataClass.DESCRIPTION]
     sign_sample_rows: list[ImportPdfSignSample]
+    sign_positive_row_count: Annotated[int | None, DataClass.AGGREGATE] = None
+    sign_negative_row_count: Annotated[int | None, DataClass.AGGREGATE] = None
 
 
 @row_set(NO_ROW_SET)
@@ -771,8 +781,8 @@ class ImportPdfFormatDetail:
     times_used: Annotated[int, DataClass.AGGREGATE]
     last_used_at: Annotated[str | None, DataClass.TIMESTAMP_OBSERVABILITY]
     source: Annotated[str | None, DataClass.TXN_TYPE]
-    # The derived layout program — column anchors and row rules, no cell values.
-    extraction_recipe: Annotated[dict[str, Any] | None, DataClass.DESCRIPTION]
+    # Anchors are verbatim statement lines.
+    extraction_recipe: Annotated[dict[str, Any] | None, DataClass.PDF_STATEMENT_TEXT]
     type: Annotated[Literal["pdf"], DataClass.TXN_TYPE] = "pdf"
 
 
@@ -785,7 +795,7 @@ class ImportInboxProcessedEntry(TypedDict, total=False):
     """One file the inbox drain imported successfully.
 
     Declared rather than opaque for the same reason as
-    ``ImportInboxPendingEntry``: ``accounts_created[].display_name`` is the
+    ``ImportInboxPendingEntry``: ``accounts_created[].account_name`` is the
     resolved label ``core.dim_accounts`` stores for an account it just minted
     (USER_NOTE → MEDIUM), and an opaque ``dict[str, object]`` would have handed
     the whole row one class.
@@ -799,6 +809,28 @@ class ImportInboxProcessedEntry(TypedDict, total=False):
     file_type: Annotated[str, DataClass.TXN_TYPE]
     sign_correction_suggested: Annotated[bool, DataClass.TXN_TYPE]
     sign_override_replayed: Annotated[bool, DataClass.TXN_TYPE]
+    accounts_created: list[ImportCreatedAccount]
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    row_count: Annotated[int, DataClass.AGGREGATE]
+    row_kind: Annotated[str, DataClass.TXN_TYPE]
+
+
+class ImportInboxFailedEntry(TypedDict, total=False):
+    """One file the inbox drain could not import; keys are omitted, never null."""
+
+    filename: Annotated[str, DataClass.RECORD_ID]
+    error_code: Annotated[str, DataClass.TXN_TYPE]
+    stage: Annotated[str, DataClass.TXN_TYPE]
+    error_class: Annotated[str, DataClass.TXN_TYPE]
+    message: Annotated[str, DataClass.DESCRIPTION]
+    suggestion: Annotated[str, DataClass.DESCRIPTION]
+    route_reason: Annotated[str, DataClass.TXN_TYPE]
+    moved_to: Annotated[str, DataClass.RECORD_ID]
+    sidecar: Annotated[str, DataClass.RECORD_ID]
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    row_count: Annotated[int, DataClass.AGGREGATE]
+    row_kind: Annotated[str, DataClass.TXN_TYPE]
+    # A balances-only file mints accounts without importing a transaction.
     accounts_created: list[ImportCreatedAccount]
 
 
@@ -825,6 +857,9 @@ class ImportInboxPendingEntry(TypedDict, total=False):
     moved_to: Annotated[str, DataClass.RECORD_ID]
     sidecar: Annotated[str, DataClass.RECORD_ID]
     account_proposals: list[ImportConfirmationAccountProposal]
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    row_count: Annotated[int, DataClass.AGGREGATE]
+    row_kind: Annotated[str, DataClass.TXN_TYPE]
     # Present only for reason='header_position_ambiguous'; already allowlisted
     # (disputed_row_fields) where the entry is built, same as
     # ImportConfirmationPayload's field of the same name. This is the live
@@ -844,8 +879,8 @@ class ImportInboxSyncPayload:
 
     ``skipped`` and ``ignored`` are opaque per-file metadata dicts with no PII
     fields; annotated as AGGREGATE (LOW).
-    ``failed`` may contain error strings (DESCRIPTION, MEDIUM) — pushed by
-    the service layer and user-visible in the tool's action hints.
+    ``failed`` carries error strings and any accounts a balances-only file
+    minted, so it is typed per-entry; see ``ImportInboxFailedEntry``.
     ``processed`` names the accounts a drain minted, so it is typed per-entry
     rather than opaque; see ``ImportInboxProcessedEntry``.
     ``pending`` carries the account-confirmation gate's proposals, so it is
@@ -854,7 +889,7 @@ class ImportInboxSyncPayload:
     """
 
     processed: list[ImportInboxProcessedEntry]
-    failed: Annotated[list[dict[str, object]], DataClass.DESCRIPTION]
+    failed: list[ImportInboxFailedEntry]
     pending: list[ImportInboxPendingEntry]
     skipped: Annotated[list[dict[str, object]], DataClass.AGGREGATE]
     ignored: Annotated[list[dict[str, object]], DataClass.AGGREGATE]
@@ -972,8 +1007,33 @@ class ImportLabelsSetPayload:
     labels: Annotated[list[str], DataClass.USER_NOTE]
 
 
+@row_set(NO_ROW_SET)
+class _ImportConfirmRefreshFields(BaseModel):
+    """The confirmed import's own refresh, named as ``ImportFilesPayload`` names it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    transforms_applied: Annotated[bool, DataClass.TXN_TYPE] = False
+    transforms_duration_seconds: Annotated[float | None, DataClass.AGGREGATE] = None
+    transforms_error: Annotated[str | None, DataClass.DESCRIPTION] = None
+    transfers_retired: Annotated[int, DataClass.AGGREGATE] = 0
+    stages: list[RefreshStageRow] = Field(default_factory=list)
+    identity_errors: Annotated[list[str], DataClass.TXN_TYPE] = Field(
+        default_factory=list
+    )
+    rate_pairs_failed: Annotated[list[str], DataClass.CURRENCY] = Field(
+        default_factory=list
+    )
+    rate_pairs_unsupported: Annotated[list[str], DataClass.CURRENCY] = Field(
+        default_factory=list
+    )
+    rate_pairs_discarded: Annotated[list[str], DataClass.CURRENCY] = Field(
+        default_factory=list
+    )
+
+
 @row_set("accounts_created")
-class ImportTabularConfirmCoarsePayload(BaseModel):
+class ImportTabularConfirmCoarsePayload(_ImportConfirmRefreshFields):
     """Successful tabular preview confirmation."""
 
     model_config = ConfigDict(frozen=True)
@@ -992,7 +1052,7 @@ class ImportTabularConfirmCoarsePayload(BaseModel):
 
 
 @row_set("accounts_created")
-class ImportPdfBridgeAppliedPayload(BaseModel):
+class ImportPdfBridgeAppliedPayload(_ImportConfirmRefreshFields):
     """Successful PDF bridge confirmation."""
 
     model_config = ConfigDict(frozen=True)
@@ -1011,7 +1071,7 @@ class ImportPdfBridgeAppliedPayload(BaseModel):
 
 
 @row_set("accounts_created")
-class ImportPdfSignAppliedPayload(BaseModel):
+class ImportPdfSignAppliedPayload(_ImportConfirmRefreshFields):
     """Successful human-confirmed PDF sign inversion."""
 
     model_config = ConfigDict(frozen=True)
@@ -1026,6 +1086,23 @@ class ImportPdfSignAppliedPayload(BaseModel):
     format_name: Annotated[str | None, DataClass.RECORD_ID]
     accounts_created: list[ImportCreatedAccount] = Field(default_factory=list)
     """Accounts this confirmed import minted; empty when it adopted existing ones."""
+
+
+@row_set(NO_ROW_SET)
+class ImportAlreadyImportedPayload(_ImportConfirmRefreshFields):
+    """A confirmation of a file the import log already held: nothing loaded."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Annotated[Literal["already_imported"], DataClass.TXN_TYPE] = (
+        "already_imported"
+    )
+    preview_id: Annotated[str, DataClass.RECORD_ID]
+    import_id: Annotated[str, DataClass.RECORD_ID]
+    """The earlier import that holds the file."""
+    status: Annotated[Literal["already_imported"], DataClass.TXN_TYPE] = (
+        "already_imported"
+    )
 
 
 class ImportPdfBridgeInvalidPayload(BaseModel):
@@ -1109,6 +1186,7 @@ ImportConfirmCoarsePayload = Annotated[
     ImportTabularConfirmCoarsePayload
     | ImportPdfBridgeAppliedPayload
     | ImportPdfSignAppliedPayload
+    | ImportAlreadyImportedPayload
     | ImportPdfBridgeInvalidPayload
     | ImportConfirmRequiredPayload,
     Field(discriminator="kind"),

@@ -18,11 +18,12 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from moneybin.database import Database
 from moneybin.metrics.registry import audit_events_emitted_total
+from moneybin.privacy.redaction import mask_audit_identifier, redact_audit_image
 from moneybin.services.mutation_context import current_operation_id
 from moneybin.tables import AUDIT_LOG
 from moneybin.temporal import format_utc
@@ -54,23 +55,35 @@ class AuditEvent:
     is_undo: bool = False
     undoes_operation_id: str | None = None
 
+    def masked(self) -> AuditEvent:
+        """Return the copy a surface may show; undo keeps reading the stored images."""
+        schema, table = self.target_schema, self.target_table
+        return replace(
+            self,
+            target_id=mask_audit_identifier(schema, table, self.target_id),
+            before_value=redact_audit_image(schema, table, self.before_value),
+            after_value=redact_audit_image(schema, table, self.after_value),
+            context_json=redact_audit_image(None, None, self.context_json),
+        )
+
     def to_dict(self) -> dict[str, Any]:
-        """Serialize to a JSON-friendly dict (CLI/MCP envelope payload)."""
+        """Serialize the masked event to a JSON-friendly CLI envelope payload."""
+        event = self.masked()
         return {
-            "audit_id": self.audit_id,
-            "occurred_at": self.occurred_at,
-            "actor": self.actor,
-            "action": self.action,
-            "target_schema": self.target_schema,
-            "target_table": self.target_table,
-            "target_id": self.target_id,
-            "before_value": self.before_value,
-            "after_value": self.after_value,
-            "parent_audit_id": self.parent_audit_id,
-            "operation_id": self.operation_id,
-            "context_json": self.context_json,
-            "is_undo": self.is_undo,
-            "undoes_operation_id": self.undoes_operation_id,
+            "audit_id": event.audit_id,
+            "occurred_at": event.occurred_at,
+            "actor": event.actor,
+            "action": event.action,
+            "target_schema": event.target_schema,
+            "target_table": event.target_table,
+            "target_id": event.target_id,
+            "before_value": event.before_value,
+            "after_value": event.after_value,
+            "parent_audit_id": event.parent_audit_id,
+            "operation_id": event.operation_id,
+            "context_json": event.context_json,
+            "is_undo": event.is_undo,
+            "undoes_operation_id": event.undoes_operation_id,
         }
 
 
@@ -80,30 +93,6 @@ class AuditService:
     def __init__(self, db: Database) -> None:
         """Bind the service to an open Database connection."""
         self._db = db
-        self._has_undo_columns: bool | None = None
-
-    def _undo_columns_sql(self) -> str:
-        """SELECT fragment for the V024 undo columns, degrading on a pre-V024 schema.
-
-        ``get_database(read_only=True)`` skips migrations, so a V023 ``audit_log``
-        (not yet opened in write mode) lacks ``is_undo`` / ``undoes_operation_id``.
-        Substituting literal defaults keeps the existing read tools working —
-        pre-V024 rows have no undo data — instead of failing every audit SELECT
-        with a missing-column error. Column positions are preserved so
-        ``_row_to_event`` (indices 12/13) is unaffected. Probed once and cached.
-        """
-        if self._has_undo_columns is None:
-            row = self._db.conn.execute(
-                "SELECT 1 FROM information_schema.columns "
-                "WHERE table_schema = 'app' AND table_name = 'audit_log' "
-                "AND column_name = 'is_undo'"
-            ).fetchone()
-            self._has_undo_columns = row is not None
-        return (
-            "is_undo, undoes_operation_id"
-            if self._has_undo_columns
-            else "FALSE AS is_undo, NULL AS undoes_operation_id"
-        )
 
     def record_audit_event(
         self,
@@ -310,7 +299,7 @@ class AuditService:
             SELECT audit_id, occurred_at, actor, action,
                    target_schema, target_table, target_id,
                    before_value, after_value, parent_audit_id,
-                   operation_id, context_json, {self._undo_columns_sql()}
+                   operation_id, context_json, is_undo, undoes_operation_id
               FROM {AUDIT_LOG.full_name}
               {where}
               ORDER BY occurred_at DESC, audit_id DESC
@@ -356,7 +345,7 @@ class AuditService:
             SELECT audit_id, occurred_at, actor, action,
                    target_schema, target_table, target_id,
                    before_value, after_value, parent_audit_id,
-                   operation_id, context_json, {self._undo_columns_sql()}
+                   operation_id, context_json, is_undo, undoes_operation_id
               FROM {AUDIT_LOG.full_name}
              WHERE target_id = ?
                 OR json_extract_string(before_value, '$.transaction_id') = ?
@@ -386,7 +375,7 @@ class AuditService:
             SELECT audit_id, occurred_at, actor, action,
                    target_schema, target_table, target_id,
                    before_value, after_value, parent_audit_id,
-                   operation_id, context_json, {self._undo_columns_sql()}
+                   operation_id, context_json, is_undo, undoes_operation_id
               FROM {AUDIT_LOG.full_name}
              WHERE operation_id = ?
              ORDER BY occurred_at ASC, rowid ASC
@@ -402,7 +391,7 @@ class AuditService:
             SELECT audit_id, occurred_at, actor, action,
                    target_schema, target_table, target_id,
                    before_value, after_value, parent_audit_id,
-                   operation_id, context_json, {self._undo_columns_sql()}
+                   operation_id, context_json, is_undo, undoes_operation_id
               FROM {AUDIT_LOG.full_name}
              WHERE audit_id = ? OR parent_audit_id = ?
              ORDER BY occurred_at ASC, audit_id ASC

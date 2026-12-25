@@ -46,6 +46,7 @@ from moneybin.services.transaction_service import (
     Transaction,
     TransactionService,
 )
+from moneybin.services.withheld_notice import WithheldAccounts
 from tests.moneybin.test_mcp.remote.test_state import (
     MemorySecrets,
     make_approval,
@@ -76,6 +77,7 @@ def sources() -> Generator[None]:
     """Keep real adapters/builders and replace only database/service boundaries."""
     rows = [account("account-a"), account("account-b"), account("account-c")]
     accounts = create_autospec(AccountService, instance=True)
+    accounts.resolve_account.return_value = "account-a"
     accounts.list_accounts.return_value = AccountListPayload(rows)
     accounts.summary.return_value = AccountSummaryStats(
         3, {"depository": 3}, {"checking": 3}, 0, 0, 3
@@ -83,7 +85,7 @@ def sources() -> Generator[None]:
     accounts.resolve.return_value = AccountResolvePayload([
         AccountResolutionItem(
             row.account_id,
-            row.display_name,
+            row.account_name,
             row.account_subtype,
             row.institution_name,
             0.1,
@@ -139,6 +141,10 @@ def sources() -> Generator[None]:
             return_value=nullcontext(object()),
         ),
         patch("moneybin.mcp.tools.accounts.AccountService", return_value=accounts),
+        patch(
+            "moneybin.mcp.tools.accounts.withheld_accounts_or_none",
+            return_value=WithheldAccounts(),
+        ),
         patch(
             "moneybin.mcp.tools.transactions.get_database",
             return_value=nullcontext(object()),
@@ -199,7 +205,7 @@ def transactions_read(**kwargs: Any) -> ResponseEnvelope[Any]:
     "arguments",
     [
         {"view": "list", "limit": 1},
-        {"view": "detail", "reference": "account-a"},
+        {"view": "detail", "account": "account-a"},
         {"view": "summary"},
         {"view": "resolve", "query": "Synthetic", "limit": 1},
     ],
@@ -268,7 +274,7 @@ async def test_unminted_account_snapshot_has_no_remote_proof_but_preserves_local
         {"limit": 1, "account": "account-a"},
         {
             "limit": 1,
-            "account": "Synthetic Bank",
+            "account": "Synthetic label",
             "text": "Synthetic",
             "category": "Food",
             "min_amount": Decimal("12.50"),
@@ -291,20 +297,17 @@ async def test_transaction_metadata_is_approved_without_changing_wire(
 
 
 @pytest.mark.usefixtures("sources")
-async def test_account_query_metadata_retains_searched_semantic_classes(
+async def test_account_query_metadata_retains_only_the_resolved_name_class(
     requester: Any,
 ) -> None:
-    envelope = transactions_read(account="Synthetic Bank", limit=1)
+    envelope = transactions_read(account="Synthetic label", limit=1)
     payload_classes = classify(TransactionGetPayload).classes
     assert DataClass.INSTITUTION not in payload_classes
     assert envelope.metadata_disclosures is not None
     proof = envelope.metadata_disclosures["next_cursor"]
     assert isinstance(proof, ClassifiedValue)
-    assert {
-        DataClass.USER_NOTE,
-        DataClass.INSTITUTION,
-        DataClass.TXN_TYPE,
-    } <= proof.classes
+    assert DataClass.USER_NOTE in proof.classes
+    assert DataClass.INSTITUTION not in proof.classes
     authority, request = await requester(payload_classes | {DataClass.MERCHANT_NAME})
     with remote_request_scope(authority, request, profile_id="alpha"):
         authorize_envelope(envelope, static_classes=payload_classes)

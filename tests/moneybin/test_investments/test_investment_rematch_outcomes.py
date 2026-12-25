@@ -1,8 +1,6 @@
 """Account merges retain planner failures after the durable identity decision."""
 
 import logging
-from types import SimpleNamespace
-from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -11,12 +9,8 @@ from typer.testing import CliRunner
 from moneybin import error_codes
 from moneybin.adapters import rematch_report
 from moneybin.cli.commands.accounts.links import app
-from moneybin.mcp.tools import accounts as accounts_module
 from moneybin.orchestration.refresh import RefreshResult
 from moneybin.services.refresh_outcome import StageOutcome
-from tests.moneybin.test_mcp.test_accounts import (
-    _stub_merge_prompt,  # pyright: ignore[reportPrivateUsage]  # existing tool-boundary fixture
-)
 from tests.moneybin.test_mcp.test_review import (
     _decide_with_rematch,  # pyright: ignore[reportPrivateUsage]  # existing tool-boundary fixture
 )
@@ -99,34 +93,15 @@ def test_cli_merge_exits_nonzero_when_planner_prevents_rebuild(
         assert "moneybin refresh --step transform" in result.output
 
 
-@pytest.mark.parametrize("surface", ["accounts", "identity_batch"])
 @pytest.mark.parametrize("deterministic", [True, False])
 @pytest.mark.asyncio
 async def test_mcp_merge_surfaces_blocked_planner_with_classified_recovery(
-    surface: str,
     deterministic: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    rematch = _blocked(deterministic=deterministic)
-    if surface == "identity_batch":
-        response = await _decide_with_rematch(monkeypatch, rematch)
-    else:
-
-        def apply(*_args: Any, **_kwargs: Any) -> RefreshResult:
-            return rematch
-
-        async def granted(**_kwargs: Any) -> Any:
-            def verify(_binding: Any) -> None:
-                return None
-
-            return SimpleNamespace(verify=verify)
-
-        monkeypatch.setattr(accounts_module, "_apply_account_accept", apply)
-        monkeypatch.setattr(accounts_module, "grant_confirmation_or_raise", granted)
-        _stub_merge_prompt(monkeypatch, accounts_module)
-        response = await accounts_module.accounts_links_set(
-            decision_id="dec001", action="accept", target_account_id="CAND001"
-        )
+    response = await _decide_with_rematch(
+        monkeypatch, _blocked(deterministic=deterministic)
+    )
     assert response.error is None
     assert "not reflected" in " ".join(response.actions)
     steps = [

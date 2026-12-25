@@ -23,8 +23,8 @@ MODEL (
                             stg_plaid__opening_lots — a zero-basis oversold disposal
                             that basis_incomplete flags downstream but never explains
 
-   Ids resolve exactly as they do in the sibling stg_plaid__ views: account_id falls
-   back to the source-native id, security_id is NULL-passthrough (no COALESCE — a
+   Ids resolve exactly as they do in the sibling stg_plaid__ views: account_id comes
+   from the accepted link (no link, no row), security_id is NULL-passthrough (no COALESCE — a
    provider id in the canonical column would masquerade as a real catalog entry).
    Both source keys are carried so the raw provider row stays addressable. */
 WITH guard_reasons AS (
@@ -107,14 +107,14 @@ WITH guard_reasons AS (
   FROM sold_out_prewindow
 )
 SELECT
-  COALESCE(al.account_id, f.source_account_key) AS account_id,
+  al.account_id,
   f.source_account_key,
   sl.security_id AS security_id,
   f.source_security_key,
   f.source_origin,
   f.reason
 FROM flagged AS f
-LEFT JOIN app.account_links AS al
+JOIN app.account_links AS al
   ON al.status = 'accepted'
   AND al.ref_kind = 'source_native'
   AND al.source_type = 'plaid'

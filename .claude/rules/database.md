@@ -48,7 +48,9 @@ escalates**: it briefly opens write-mode (through the same file lock) to
 apply the ladder, then re-attaches read-only — a read is never served from a
 stale or empty schema. If the upgrade can't run (`no_auto_upgrade` set, an
 unwritable file, or a lock timeout), the open raises the classified
-`DatabaseUpgradeRequiredError` instead of proceeding. See
+`DatabaseUpgradeRequiredError` instead of proceeding. So code never guards
+against a missing `app.*` or `raw.*` table or column; `has_column` is for the
+SQLMesh-built `core.*` and `seeds.*`, which can lag until the next transform. See
 [`database-writer-coordination.md`](../../docs/specs/database-writer-coordination.md)
 § "Read-only migration escalation".
 
@@ -86,9 +88,9 @@ A column name — especially identifiers — must contain the same logical value
 ## Core Dimensions Are the Single Source of Truth
 
 When app-layer metadata refines or overrides a `core.dim_*` entity (e.g.,
-`app.account_settings.display_name` overriding `dim_accounts.account_id`-derived
-display), join the metadata into the dim model itself — do NOT duplicate the
-join in every consumer (CLI, MCP, agg models, services).
+`app.account_settings.official_name` overriding the name the source reported),
+join the metadata into the dim model itself — do NOT duplicate the join in every
+consumer (CLI, MCP, agg models, services).
 
 The dim's job is to present one canonical resolved view per entity. Consumers
 read the dim and trust it. This keeps the resolution chain in exactly one place

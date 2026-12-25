@@ -124,7 +124,7 @@ def ladder_db_path(tmp_path: Path, store: MagicMock) -> Path:
 def test_manifest_records_the_alpha_endpoint() -> None:
     baseline = load_alpha_baseline()
     assert baseline.version == 82
-    assert baseline.source_revision == "65ea33199277bfa6078483b12c35772597819c7f"
+    assert baseline.source_revision == "713e192812d1bb4e5e20b33b52d9ed01b8fda827"
     assert max(baseline.absorbed) == 82
     assert len(baseline.absorbed) == 79
     # Never-shipped gaps stay gaps; the renumbered file is history, not absorbed.
@@ -138,8 +138,9 @@ def test_shipped_ladder_stays_above_the_baseline() -> None:
 
 
 def test_fresh_database_stamps_one_row_and_reopens_unchanged(
-    tmp_path: Path, store: MagicMock
+    tmp_path: Path, store: MagicMock, ladder_dir: Path
 ) -> None:
+    # ladder_dir empties the post-baseline ladder, so pending() isolates the stamp.
     path = tmp_path / "fresh.duckdb"
     query = "SELECT version, filename, checksum, applied_at FROM app.schema_migrations"
     db = _open(path, store)

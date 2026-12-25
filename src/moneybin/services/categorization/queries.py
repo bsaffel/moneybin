@@ -524,7 +524,7 @@ class CategorizationQueries:
                 SELECT
                     t.transaction_id,
                     t.account_id,
-                    a.display_name AS account_name,
+                    a.account_name,
                     t.transaction_date AS txn_date,
                     t.amount,
                     t.currency_code,
@@ -615,23 +615,6 @@ class CategorizationQueries:
         for row in result_rows:
             row["pending_transfer_match"] = row["transaction_id"] in pending_matches
         return result_rows
-
-    def list_categorization_history(self) -> list[dict[str, Any]]:
-        """Return persisted transaction-category decisions in stable newest-first order."""
-        try:
-            result = self._db.execute(
-                f"""
-                SELECT transaction_id, category, subcategory, category_id,
-                       categorized_at, categorized_by, merchant_id, confidence,
-                       rule_id, source_type
-                FROM {TRANSACTION_CATEGORIES.full_name}
-                ORDER BY categorized_at DESC NULLS LAST, transaction_id DESC
-                """  # TableRef constant, no user values
-            )
-            columns = [desc[0] for desc in result.description]
-            return [dict(zip(columns, row, strict=True)) for row in result.fetchall()]
-        except duckdb.CatalogException:
-            return []
 
     def _transactions_with_pending_matches(
         self, transaction_ids: list[str] | None = None

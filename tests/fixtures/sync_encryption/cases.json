@@ -1,0 +1,1178 @@
+[
+  {
+    "name": "delivery accepted",
+    "schema": "delivery",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "manifest_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+      "manifest_bytes": 31,
+      "expires_at": "2026-10-14T13:00:00Z"
+    }
+  },
+  {
+    "name": "delivery refuses version",
+    "schema": "delivery",
+    "accepted": false,
+    "payload": {
+      "version": 2,
+      "suite": "age-x25519-v1",
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "manifest_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+      "manifest_bytes": 31,
+      "expires_at": "2026-10-14T13:00:00Z"
+    }
+  },
+  {
+    "name": "delivery refuses suite",
+    "schema": "delivery",
+    "accepted": false,
+    "payload": {
+      "version": 1,
+      "suite": "age-unknown",
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "manifest_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+      "manifest_bytes": 31,
+      "expires_at": "2026-10-14T13:00:00Z"
+    }
+  },
+  {
+    "name": "delivery refuses unexpected",
+    "schema": "delivery",
+    "accepted": false,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "manifest_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+      "manifest_bytes": 31,
+      "expires_at": "2026-10-14T13:00:00Z",
+      "unexpected": "refuse"
+    }
+  },
+  {
+    "name": "manifest accepted",
+    "schema": "manifest",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "schema_version": 1,
+      "fetched_at": "2026-10-14T12:00:00Z",
+      "connections": [
+        {
+          "connection_id": "33333333-3333-4333-8333-333333333333",
+          "provider": "plaid",
+          "provider_item_id": "synthetic-item",
+          "institution_name": null
+        }
+      ],
+      "fragments": [
+        {
+          "sequence": 0,
+          "connection_id": "33333333-3333-4333-8333-333333333333",
+          "provider": "plaid",
+          "domain": "cash",
+          "kind": "transactions",
+          "ciphertext_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+          "ciphertext_bytes": 31
+        }
+      ],
+      "outcomes": [
+        {
+          "connection_id": "33333333-3333-4333-8333-333333333333",
+          "provider": "plaid",
+          "domain": "cash",
+          "state": "complete",
+          "error": null,
+          "transactions_update_status": null
+        },
+        {
+          "connection_id": "33333333-3333-4333-8333-333333333333",
+          "provider": "plaid",
+          "domain": "investments",
+          "state": "not_requested",
+          "error": null,
+          "holdings_fetched": false
+        }
+      ]
+    }
+  },
+  {
+    "name": "manifest refuses version",
+    "schema": "manifest",
+    "accepted": false,
+    "payload": {
+      "version": 2,
+      "suite": "age-x25519-v1",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "schema_version": 1,
+      "fetched_at": "2026-10-14T12:00:00Z",
+      "connections": [
+        {
+          "connection_id": "33333333-3333-4333-8333-333333333333",
+          "provider": "plaid",
+          "provider_item_id": "synthetic-item",
+          "institution_name": null
+        }
+      ],
+      "fragments": [
+        {
+          "sequence": 0,
+          "connection_id": "33333333-3333-4333-8333-333333333333",
+          "provider": "plaid",
+          "domain": "cash",
+          "kind": "transactions",
+          "ciphertext_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+          "ciphertext_bytes": 31
+        }
+      ],
+      "outcomes": [
+        {
+          "connection_id": "33333333-3333-4333-8333-333333333333",
+          "provider": "plaid",
+          "domain": "cash",
+          "state": "complete",
+          "error": null,
+          "transactions_update_status": null
+        },
+        {
+          "connection_id": "33333333-3333-4333-8333-333333333333",
+          "provider": "plaid",
+          "domain": "investments",
+          "state": "not_requested",
+          "error": null,
+          "holdings_fetched": false
+        }
+      ]
+    }
+  },
+  {
+    "name": "manifest refuses suite",
+    "schema": "manifest",
+    "accepted": false,
+    "payload": {
+      "version": 1,
+      "suite": "age-unknown",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "schema_version": 1,
+      "fetched_at": "2026-10-14T12:00:00Z",
+      "connections": [
+        {
+          "connection_id": "33333333-3333-4333-8333-333333333333",
+          "provider": "plaid",
+          "provider_item_id": "synthetic-item",
+          "institution_name": null
+        }
+      ],
+      "fragments": [
+        {
+          "sequence": 0,
+          "connection_id": "33333333-3333-4333-8333-333333333333",
+          "provider": "plaid",
+          "domain": "cash",
+          "kind": "transactions",
+          "ciphertext_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+          "ciphertext_bytes": 31
+        }
+      ],
+      "outcomes": [
+        {
+          "connection_id": "33333333-3333-4333-8333-333333333333",
+          "provider": "plaid",
+          "domain": "cash",
+          "state": "complete",
+          "error": null,
+          "transactions_update_status": null
+        },
+        {
+          "connection_id": "33333333-3333-4333-8333-333333333333",
+          "provider": "plaid",
+          "domain": "investments",
+          "state": "not_requested",
+          "error": null,
+          "holdings_fetched": false
+        }
+      ]
+    }
+  },
+  {
+    "name": "manifest refuses unexpected",
+    "schema": "manifest",
+    "accepted": false,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "schema_version": 1,
+      "fetched_at": "2026-10-14T12:00:00Z",
+      "connections": [
+        {
+          "connection_id": "33333333-3333-4333-8333-333333333333",
+          "provider": "plaid",
+          "provider_item_id": "synthetic-item",
+          "institution_name": null
+        }
+      ],
+      "fragments": [
+        {
+          "sequence": 0,
+          "connection_id": "33333333-3333-4333-8333-333333333333",
+          "provider": "plaid",
+          "domain": "cash",
+          "kind": "transactions",
+          "ciphertext_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+          "ciphertext_bytes": 31
+        }
+      ],
+      "outcomes": [
+        {
+          "connection_id": "33333333-3333-4333-8333-333333333333",
+          "provider": "plaid",
+          "domain": "cash",
+          "state": "complete",
+          "error": null,
+          "transactions_update_status": null
+        },
+        {
+          "connection_id": "33333333-3333-4333-8333-333333333333",
+          "provider": "plaid",
+          "domain": "investments",
+          "state": "not_requested",
+          "error": null,
+          "holdings_fetched": false
+        }
+      ],
+      "unexpected": "refuse"
+    }
+  },
+  {
+    "name": "fragment accepted",
+    "schema": "fragment",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "sequence": 0,
+      "connection_id": "33333333-3333-4333-8333-333333333333",
+      "provider": "plaid",
+      "domain": "cash",
+      "kind": "transactions",
+      "records": [
+        {
+          "transaction_id": "synthetic-transaction",
+          "account_id": "synthetic-account",
+          "amount": "12.3400",
+          "iso_currency_code": "USD",
+          "pending": false,
+          "date": "2026-01-01",
+          "provider_extension": {
+            "retained": true
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "fragment refuses version",
+    "schema": "fragment",
+    "accepted": false,
+    "payload": {
+      "version": 2,
+      "suite": "age-x25519-v1",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "sequence": 0,
+      "connection_id": "33333333-3333-4333-8333-333333333333",
+      "provider": "plaid",
+      "domain": "cash",
+      "kind": "transactions",
+      "records": [
+        {
+          "transaction_id": "synthetic-transaction",
+          "account_id": "synthetic-account",
+          "amount": "12.3400",
+          "iso_currency_code": "USD",
+          "pending": false,
+          "date": "2026-01-01",
+          "provider_extension": {
+            "retained": true
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "fragment refuses suite",
+    "schema": "fragment",
+    "accepted": false,
+    "payload": {
+      "version": 1,
+      "suite": "age-unknown",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "sequence": 0,
+      "connection_id": "33333333-3333-4333-8333-333333333333",
+      "provider": "plaid",
+      "domain": "cash",
+      "kind": "transactions",
+      "records": [
+        {
+          "transaction_id": "synthetic-transaction",
+          "account_id": "synthetic-account",
+          "amount": "12.3400",
+          "iso_currency_code": "USD",
+          "pending": false,
+          "date": "2026-01-01",
+          "provider_extension": {
+            "retained": true
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "fragment refuses unexpected",
+    "schema": "fragment",
+    "accepted": false,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "sequence": 0,
+      "connection_id": "33333333-3333-4333-8333-333333333333",
+      "provider": "plaid",
+      "domain": "cash",
+      "kind": "transactions",
+      "records": [
+        {
+          "transaction_id": "synthetic-transaction",
+          "account_id": "synthetic-account",
+          "amount": "12.3400",
+          "iso_currency_code": "USD",
+          "pending": false,
+          "date": "2026-01-01",
+          "provider_extension": {
+            "retained": true
+          }
+        }
+      ],
+      "unexpected": "refuse"
+    }
+  },
+  {
+    "name": "registration accepted",
+    "schema": "registration",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "expected_generation": null,
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "recipient": "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
+      "backup_ciphertext": "TUJLUgEAAQIDBAUGBwgJCgs8ILRpqo6nadIu5eLWgBZPufTvQIQLLEYXSIf3cgJlwC911p3CsX79Ws0Rm+nrQVzMdULqP7jGqF7jQ3Z2wc/Mwg70SOHjFFMxZphc3aI62gq45FpEUWFFz8+s/krCi7/5ymvUhm3qaux1SNM8EH4U3x5AkcGEYt9grBKO0KM6I/AXWeuFhpoCWbAZ8GyLHZNnpbJkZEDCG90OuSarg7i/wsbPRLiunS/2MoyrjtHX6syfm3Pa+iLtNI6RliCU5tE/bvifbrSmoFI4p8SAY7jjhE+JGg56jZkb6K/zMT+8kjpUo5qHWXpDNXDCedJnH2bfoNNH+Fz+nW0GFRm59yW0Z7ecqfyrJV0WvEp3lQEYea/WoKjj/6OVCg0EInmB3zkjOfwgzrG+ZKgTFTNu8M6n8b4icCzsrnroXXg4/lMziKX8GwWpTFqa1oIRRT6nP1ixaa7q6HzgfCDAVRb/3i6WNUrbpKl2Ab5J28EBrZcDT+HQZ0vbxDH4spMF/vB1L1fX8Km26SXp7dyLbEYM1d6/mS+CVDUDomTk",
+      "backup_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+      "operation": "enroll"
+    }
+  },
+  {
+    "name": "registration refuses version",
+    "schema": "registration",
+    "accepted": false,
+    "payload": {
+      "version": 2,
+      "suite": "age-x25519-v1",
+      "expected_generation": null,
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "recipient": "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
+      "backup_ciphertext": "TUJLUgEAAQIDBAUGBwgJCgs8ILRpqo6nadIu5eLWgBZPufTvQIQLLEYXSIf3cgJlwC911p3CsX79Ws0Rm+nrQVzMdULqP7jGqF7jQ3Z2wc/Mwg70SOHjFFMxZphc3aI62gq45FpEUWFFz8+s/krCi7/5ymvUhm3qaux1SNM8EH4U3x5AkcGEYt9grBKO0KM6I/AXWeuFhpoCWbAZ8GyLHZNnpbJkZEDCG90OuSarg7i/wsbPRLiunS/2MoyrjtHX6syfm3Pa+iLtNI6RliCU5tE/bvifbrSmoFI4p8SAY7jjhE+JGg56jZkb6K/zMT+8kjpUo5qHWXpDNXDCedJnH2bfoNNH+Fz+nW0GFRm59yW0Z7ecqfyrJV0WvEp3lQEYea/WoKjj/6OVCg0EInmB3zkjOfwgzrG+ZKgTFTNu8M6n8b4icCzsrnroXXg4/lMziKX8GwWpTFqa1oIRRT6nP1ixaa7q6HzgfCDAVRb/3i6WNUrbpKl2Ab5J28EBrZcDT+HQZ0vbxDH4spMF/vB1L1fX8Km26SXp7dyLbEYM1d6/mS+CVDUDomTk",
+      "backup_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+      "operation": "enroll"
+    }
+  },
+  {
+    "name": "registration refuses suite",
+    "schema": "registration",
+    "accepted": false,
+    "payload": {
+      "version": 1,
+      "suite": "age-unknown",
+      "expected_generation": null,
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "recipient": "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
+      "backup_ciphertext": "TUJLUgEAAQIDBAUGBwgJCgs8ILRpqo6nadIu5eLWgBZPufTvQIQLLEYXSIf3cgJlwC911p3CsX79Ws0Rm+nrQVzMdULqP7jGqF7jQ3Z2wc/Mwg70SOHjFFMxZphc3aI62gq45FpEUWFFz8+s/krCi7/5ymvUhm3qaux1SNM8EH4U3x5AkcGEYt9grBKO0KM6I/AXWeuFhpoCWbAZ8GyLHZNnpbJkZEDCG90OuSarg7i/wsbPRLiunS/2MoyrjtHX6syfm3Pa+iLtNI6RliCU5tE/bvifbrSmoFI4p8SAY7jjhE+JGg56jZkb6K/zMT+8kjpUo5qHWXpDNXDCedJnH2bfoNNH+Fz+nW0GFRm59yW0Z7ecqfyrJV0WvEp3lQEYea/WoKjj/6OVCg0EInmB3zkjOfwgzrG+ZKgTFTNu8M6n8b4icCzsrnroXXg4/lMziKX8GwWpTFqa1oIRRT6nP1ixaa7q6HzgfCDAVRb/3i6WNUrbpKl2Ab5J28EBrZcDT+HQZ0vbxDH4spMF/vB1L1fX8Km26SXp7dyLbEYM1d6/mS+CVDUDomTk",
+      "backup_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+      "operation": "enroll"
+    }
+  },
+  {
+    "name": "registration refuses unexpected",
+    "schema": "registration",
+    "accepted": false,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "expected_generation": null,
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "recipient": "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
+      "backup_ciphertext": "TUJLUgEAAQIDBAUGBwgJCgs8ILRpqo6nadIu5eLWgBZPufTvQIQLLEYXSIf3cgJlwC911p3CsX79Ws0Rm+nrQVzMdULqP7jGqF7jQ3Z2wc/Mwg70SOHjFFMxZphc3aI62gq45FpEUWFFz8+s/krCi7/5ymvUhm3qaux1SNM8EH4U3x5AkcGEYt9grBKO0KM6I/AXWeuFhpoCWbAZ8GyLHZNnpbJkZEDCG90OuSarg7i/wsbPRLiunS/2MoyrjtHX6syfm3Pa+iLtNI6RliCU5tE/bvifbrSmoFI4p8SAY7jjhE+JGg56jZkb6K/zMT+8kjpUo5qHWXpDNXDCedJnH2bfoNNH+Fz+nW0GFRm59yW0Z7ecqfyrJV0WvEp3lQEYea/WoKjj/6OVCg0EInmB3zkjOfwgzrG+ZKgTFTNu8M6n8b4icCzsrnroXXg4/lMziKX8GwWpTFqa1oIRRT6nP1ixaa7q6HzgfCDAVRb/3i6WNUrbpKl2Ab5J28EBrZcDT+HQZ0vbxDH4spMF/vB1L1fX8Km26SXp7dyLbEYM1d6/mS+CVDUDomTk",
+      "backup_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+      "operation": "enroll",
+      "unexpected": "refuse"
+    }
+  },
+  {
+    "name": "upgrade_required",
+    "schema": "delivery",
+    "accepted": true,
+    "payload": {
+      "error": "Sync request refused",
+      "details": {
+        "code": "upgrade_required"
+      }
+    },
+    "definition": "error"
+  },
+  {
+    "name": "encryption_not_ready",
+    "schema": "delivery",
+    "accepted": true,
+    "payload": {
+      "error": "Sync request refused",
+      "details": {
+        "code": "encryption_not_ready"
+      }
+    },
+    "definition": "error"
+  },
+  {
+    "name": "step_up_required",
+    "schema": "delivery",
+    "accepted": true,
+    "payload": {
+      "error": "Sync request refused",
+      "details": {
+        "code": "step_up_required"
+      }
+    },
+    "definition": "error"
+  },
+  {
+    "name": "step_up_unavailable",
+    "schema": "delivery",
+    "accepted": true,
+    "payload": {
+      "error": "Sync request refused",
+      "details": {
+        "code": "step_up_unavailable"
+      }
+    },
+    "definition": "error"
+  },
+  {
+    "name": "generation_conflict",
+    "schema": "delivery",
+    "accepted": true,
+    "payload": {
+      "error": "Sync request refused",
+      "details": {
+        "code": "generation_conflict"
+      }
+    },
+    "definition": "error"
+  },
+  {
+    "name": "delivery_expired",
+    "schema": "delivery",
+    "accepted": true,
+    "payload": {
+      "error": "Sync request refused",
+      "details": {
+        "code": "delivery_expired"
+      }
+    },
+    "definition": "error"
+  },
+  {
+    "name": "delivery_invalid",
+    "schema": "delivery",
+    "accepted": true,
+    "payload": {
+      "error": "Sync request refused",
+      "details": {
+        "code": "delivery_invalid"
+      }
+    },
+    "definition": "error"
+  },
+  {
+    "name": "payload_limit_exceeded",
+    "schema": "delivery",
+    "accepted": true,
+    "payload": {
+      "error": "Sync request refused",
+      "details": {
+        "code": "payload_limit_exceeded"
+      }
+    },
+    "definition": "error"
+  },
+  {
+    "name": "busy",
+    "schema": "delivery",
+    "accepted": true,
+    "payload": {
+      "error": "Sync request refused",
+      "details": {
+        "code": "busy"
+      }
+    },
+    "definition": "error"
+  },
+  {
+    "name": "status queued",
+    "schema": "delivery",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "status": "queued",
+      "expires_at": "2026-10-14T13:00:00Z",
+      "error": null
+    },
+    "definition": "status"
+  },
+  {
+    "name": "status running",
+    "schema": "delivery",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "status": "running",
+      "expires_at": "2026-10-14T13:00:00Z",
+      "error": null
+    },
+    "definition": "status"
+  },
+  {
+    "name": "status complete",
+    "schema": "delivery",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "status": "complete",
+      "expires_at": "2026-10-14T13:00:00Z",
+      "error": null
+    },
+    "definition": "status"
+  },
+  {
+    "name": "status failed",
+    "schema": "delivery",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "status": "failed",
+      "expires_at": "2026-10-14T13:00:00Z",
+      "error": "delivery_invalid"
+    },
+    "definition": "status"
+  },
+  {
+    "name": "admission",
+    "schema": "delivery",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "status": "queued",
+      "expires_at": "2026-10-14T13:00:00Z"
+    },
+    "definition": "admission"
+  },
+  {
+    "name": "ack exact digest",
+    "schema": "delivery",
+    "accepted": true,
+    "payload": {
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "manifest_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf"
+    },
+    "definition": "ack"
+  },
+  {
+    "name": "ack missing digest",
+    "schema": "delivery",
+    "accepted": false,
+    "payload": {
+      "job_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "definition": "ack"
+  },
+  {
+    "name": "ready",
+    "schema": "registration",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "ready": true,
+      "active": {
+        "generation": "22222222-2222-4222-8222-222222222222",
+        "recipient": "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
+        "backup_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf"
+      },
+      "recovery_ready": true,
+      "current_generation": "22222222-2222-4222-8222-222222222222"
+    },
+    "definition": "readiness"
+  },
+  {
+    "name": "revoked keeps generation head",
+    "schema": "registration",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "ready": false,
+      "active": null,
+      "recovery_ready": false,
+      "current_generation": "22222222-2222-4222-8222-222222222222"
+    },
+    "definition": "readiness"
+  },
+  {
+    "name": "challenge ciphertext",
+    "schema": "registration",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "registration_id": "44444444-4444-4444-8444-444444444444",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "challenge_id": "55555555-5555-4555-8555-555555555555",
+      "challenge_ciphertext": "TUJLUgEAAQIDBAUGBwgJCgs8ILRpqo6nadIu5eLWgBZPufTvQIQLLEYXSIf3cgJlwC911p3CsX79Ws0Rm+nrQVzMdULqP7jGqF7jQ3Z2wc/Mwg70SOHjFFMxZphc3aI62gq45FpEUWFFz8+s/krCi7/5ymvUhm3qaux1SNM8EH4U3x5AkcGEYt9grBKO0KM6I/AXWeuFhpoCWbAZ8GyLHZNnpbJkZEDCG90OuSarg7i/wsbPRLiunS/2MoyrjtHX6syfm3Pa+iLtNI6RliCU5tE/bvifbrSmoFI4p8SAY7jjhE+JGg56jZkb6K/zMT+8kjpUo5qHWXpDNXDCedJnH2bfoNNH+Fz+nW0GFRm59yW0Z7ecqfyrJV0WvEp3lQEYea/WoKjj/6OVCg0EInmB3zkjOfwgzrG+ZKgTFTNu8M6n8b4icCzsrnroXXg4/lMziKX8GwWpTFqa1oIRRT6nP1ixaa7q6HzgfCDAVRb/3i6WNUrbpKl2Ab5J28EBrZcDT+HQZ0vbxDH4spMF/vB1L1fX8Km26SXp7dyLbEYM1d6/mS+CVDUDomTk",
+      "challenge_expires_at": "2026-10-14T12:05:00Z",
+      "registration_expires_at": "2026-10-14T12:15:00Z"
+    },
+    "definition": "challenge"
+  },
+  {
+    "name": "activation",
+    "schema": "registration",
+    "accepted": true,
+    "payload": {
+      "challenge_id": "55555555-5555-4555-8555-555555555555",
+      "challenge_response": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "reauth_proof": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    },
+    "definition": "activation"
+  },
+  {
+    "name": "revoke without replacement registration",
+    "schema": "registration",
+    "accepted": true,
+    "payload": {
+      "action_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    },
+    "definition": "revoke"
+  },
+  {
+    "name": "revoke refuses malformed action reference",
+    "schema": "registration",
+    "accepted": false,
+    "payload": {
+      "action_id": "not-a-uuid"
+    },
+    "definition": "revoke"
+  },
+  {
+    "name": "revoke refuses client-selected generation",
+    "schema": "registration",
+    "accepted": false,
+    "payload": {
+      "operation": "revoke",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "reauth_proof": "synthetic-opaque-proof-shape-only"
+    },
+    "definition": "revoke"
+  },
+  {
+    "name": "rotation CAS",
+    "schema": "registration",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "expected_generation": "66666666-6666-4666-8666-666666666666",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "recipient": "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
+      "backup_ciphertext": "TUJLUgEAAQIDBAUGBwgJCgs8ILRpqo6nadIu5eLWgBZPufTvQIQLLEYXSIf3cgJlwC911p3CsX79Ws0Rm+nrQVzMdULqP7jGqF7jQ3Z2wc/Mwg70SOHjFFMxZphc3aI62gq45FpEUWFFz8+s/krCi7/5ymvUhm3qaux1SNM8EH4U3x5AkcGEYt9grBKO0KM6I/AXWeuFhpoCWbAZ8GyLHZNnpbJkZEDCG90OuSarg7i/wsbPRLiunS/2MoyrjtHX6syfm3Pa+iLtNI6RliCU5tE/bvifbrSmoFI4p8SAY7jjhE+JGg56jZkb6K/zMT+8kjpUo5qHWXpDNXDCedJnH2bfoNNH+Fz+nW0GFRm59yW0Z7ecqfyrJV0WvEp3lQEYea/WoKjj/6OVCg0EInmB3zkjOfwgzrG+ZKgTFTNu8M6n8b4icCzsrnroXXg4/lMziKX8GwWpTFqa1oIRRT6nP1ixaa7q6HzgfCDAVRb/3i6WNUrbpKl2Ab5J28EBrZcDT+HQZ0vbxDH4spMF/vB1L1fX8Km26SXp7dyLbEYM1d6/mS+CVDUDomTk",
+      "backup_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+      "operation": "rotate"
+    }
+  },
+  {
+    "name": "replacement CAS",
+    "schema": "registration",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "expected_generation": "66666666-6666-4666-8666-666666666666",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "recipient": "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
+      "backup_ciphertext": "TUJLUgEAAQIDBAUGBwgJCgs8ILRpqo6nadIu5eLWgBZPufTvQIQLLEYXSIf3cgJlwC911p3CsX79Ws0Rm+nrQVzMdULqP7jGqF7jQ3Z2wc/Mwg70SOHjFFMxZphc3aI62gq45FpEUWFFz8+s/krCi7/5ymvUhm3qaux1SNM8EH4U3x5AkcGEYt9grBKO0KM6I/AXWeuFhpoCWbAZ8GyLHZNnpbJkZEDCG90OuSarg7i/wsbPRLiunS/2MoyrjtHX6syfm3Pa+iLtNI6RliCU5tE/bvifbrSmoFI4p8SAY7jjhE+JGg56jZkb6K/zMT+8kjpUo5qHWXpDNXDCedJnH2bfoNNH+Fz+nW0GFRm59yW0Z7ecqfyrJV0WvEp3lQEYea/WoKjj/6OVCg0EInmB3zkjOfwgzrG+ZKgTFTNu8M6n8b4icCzsrnroXXg4/lMziKX8GwWpTFqa1oIRRT6nP1ixaa7q6HzgfCDAVRb/3i6WNUrbpKl2Ab5J28EBrZcDT+HQZ0vbxDH4spMF/vB1L1fX8Km26SXp7dyLbEYM1d6/mS+CVDUDomTk",
+      "backup_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+      "operation": "replace_compromised"
+    }
+  },
+  {
+    "name": "manifest connection",
+    "schema": "manifest",
+    "accepted": true,
+    "payload": {
+      "connection_id": "33333333-3333-4333-8333-333333333333",
+      "provider": "plaid",
+      "provider_item_id": "synthetic-item",
+      "institution_name": null
+    },
+    "definition": "connection"
+  },
+  {
+    "name": "cash complete",
+    "schema": "manifest",
+    "accepted": true,
+    "payload": {
+      "connection_id": "33333333-3333-4333-8333-333333333333",
+      "provider": "plaid",
+      "domain": "cash",
+      "state": "complete",
+      "error": null,
+      "transactions_update_status": null
+    },
+    "definition": "outcome"
+  },
+  {
+    "name": "cash partial_resumable",
+    "schema": "manifest",
+    "accepted": true,
+    "payload": {
+      "connection_id": "33333333-3333-4333-8333-333333333333",
+      "provider": "plaid",
+      "domain": "cash",
+      "state": "partial_resumable",
+      "error": null,
+      "transactions_update_status": null
+    },
+    "definition": "outcome"
+  },
+  {
+    "name": "cash failed",
+    "schema": "manifest",
+    "accepted": true,
+    "payload": {
+      "connection_id": "33333333-3333-4333-8333-333333333333",
+      "provider": "plaid",
+      "domain": "cash",
+      "state": "failed",
+      "error": "PROVIDER_ERROR"
+    },
+    "definition": "outcome"
+  },
+  {
+    "name": "cash not_requested",
+    "schema": "manifest",
+    "accepted": true,
+    "payload": {
+      "connection_id": "33333333-3333-4333-8333-333333333333",
+      "provider": "plaid",
+      "domain": "cash",
+      "state": "not_requested",
+      "error": null
+    },
+    "definition": "outcome"
+  },
+  {
+    "name": "investment complete empty snapshot",
+    "schema": "manifest",
+    "accepted": true,
+    "payload": {
+      "connection_id": "33333333-3333-4333-8333-333333333333",
+      "provider": "plaid",
+      "domain": "investments",
+      "state": "complete",
+      "error": null,
+      "holdings_fetched": true,
+      "transactions_window_start": "2026-01-01"
+    },
+    "definition": "outcome"
+  },
+  {
+    "name": "investment partial prohibited",
+    "schema": "manifest",
+    "accepted": false,
+    "payload": {
+      "connection_id": "33333333-3333-4333-8333-333333333333",
+      "provider": "plaid",
+      "domain": "investments",
+      "state": "partial_resumable",
+      "error": null,
+      "holdings_fetched": false
+    },
+    "definition": "outcome"
+  },
+  {
+    "name": "first enrollment no generation head",
+    "schema": "registration",
+    "definition": "readiness",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "current_generation": null,
+      "ready": false,
+      "active": null,
+      "recovery_ready": false
+    }
+  },
+  {
+    "name": "native Plaid account extension",
+    "schema": "fragment",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "sequence": 0,
+      "connection_id": "33333333-3333-4333-8333-333333333333",
+      "provider": "plaid",
+      "domain": "cash",
+      "kind": "accounts",
+      "records": [
+        {
+          "account_id": "synthetic-account",
+          "balances": {
+            "iso_currency_code": "EUR",
+            "current": "12.3400",
+            "available": "10.0000"
+          },
+          "future_extension": {
+            "unchanged": true
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "encrypted fragment refuses SimpleFIN",
+    "schema": "fragment",
+    "accepted": false,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "sequence": 0,
+      "connection_id": "33333333-3333-4333-8333-333333333333",
+      "provider": "simplefin",
+      "domain": "cash",
+      "kind": "accounts",
+      "records": [
+        {
+          "id": "synthetic-account",
+          "currency": "EUR",
+          "balance": "12.3400",
+          "available-balance": "10.0000",
+          "balance-date": 1767225600,
+          "future_extension": {
+            "unchanged": true
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "trigger shape",
+    "schema": "delivery",
+    "definition": "trigger",
+    "accepted": true,
+    "payload": {}
+  },
+  {
+    "name": "trigger refuses unknown field",
+    "schema": "delivery",
+    "definition": "trigger",
+    "accepted": false,
+    "payload": {
+      "unexpected": "refuse"
+    }
+  },
+  {
+    "name": "ack_response shape",
+    "schema": "delivery",
+    "definition": "ack_response",
+    "accepted": true,
+    "payload": {
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "status": "acked"
+    }
+  },
+  {
+    "name": "ack_response refuses unknown field",
+    "schema": "delivery",
+    "definition": "ack_response",
+    "accepted": false,
+    "payload": {
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "status": "acked",
+      "unexpected": "refuse"
+    }
+  },
+  {
+    "name": "entry shape",
+    "schema": "manifest",
+    "definition": "entry",
+    "accepted": true,
+    "payload": {
+      "sequence": 0,
+      "connection_id": "33333333-3333-4333-8333-333333333333",
+      "provider": "plaid",
+      "domain": "cash",
+      "kind": "transactions",
+      "ciphertext_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+      "ciphertext_bytes": 31
+    }
+  },
+  {
+    "name": "entry refuses unknown field",
+    "schema": "manifest",
+    "definition": "entry",
+    "accepted": false,
+    "payload": {
+      "sequence": 0,
+      "connection_id": "33333333-3333-4333-8333-333333333333",
+      "provider": "plaid",
+      "domain": "cash",
+      "kind": "transactions",
+      "ciphertext_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+      "ciphertext_bytes": 31,
+      "unexpected": "refuse"
+    }
+  },
+  {
+    "name": "challenge_plaintext shape",
+    "schema": "registration",
+    "definition": "challenge_plaintext",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "registration_id": "44444444-4444-4444-8444-444444444444",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "expected_generation": null,
+      "operation": "enroll",
+      "challenge_id": "55555555-5555-4555-8555-555555555555",
+      "challenge_response": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    }
+  },
+  {
+    "name": "challenge_plaintext refuses unknown field",
+    "schema": "registration",
+    "definition": "challenge_plaintext",
+    "accepted": false,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "registration_id": "44444444-4444-4444-8444-444444444444",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "expected_generation": null,
+      "operation": "enroll",
+      "challenge_id": "55555555-5555-4555-8555-555555555555",
+      "challenge_response": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "unexpected": "refuse"
+    }
+  },
+  {
+    "name": "backup_plaintext shape",
+    "schema": "registration",
+    "definition": "backup_plaintext",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "broker_origin": "https://broker.example.invalid",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "recipient": "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
+      "private_key": "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
+    }
+  },
+  {
+    "name": "backup_plaintext refuses unknown field",
+    "schema": "registration",
+    "definition": "backup_plaintext",
+    "accepted": false,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "broker_origin": "https://broker.example.invalid",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "recipient": "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
+      "private_key": "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+      "unexpected": "refuse"
+    }
+  },
+  {
+    "name": "activation_result shape",
+    "schema": "registration",
+    "definition": "activation_result",
+    "accepted": true,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "registration_id": "44444444-4444-4444-8444-444444444444",
+      "expected_generation": null,
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "recipient": "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
+      "backup_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+      "committed_at": "2026-10-14T12:01:00Z",
+      "receipt_expires_at": "2026-10-15T12:01:00Z"
+    }
+  },
+  {
+    "name": "activation_result refuses unknown field",
+    "schema": "registration",
+    "definition": "activation_result",
+    "accepted": false,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "subject": {
+        "issuer": "https://identity.example.invalid/",
+        "subject": "synthetic-profile"
+      },
+      "registration_id": "44444444-4444-4444-8444-444444444444",
+      "expected_generation": null,
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "recipient": "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
+      "backup_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+      "committed_at": "2026-10-14T12:01:00Z",
+      "receipt_expires_at": "2026-10-15T12:01:00Z",
+      "unexpected": "refuse"
+    }
+  },
+  {
+    "name": "malformed UTC ending Z refused",
+    "schema": "delivery",
+    "accepted": false,
+    "payload": {
+      "version": 1,
+      "suite": "age-x25519-v1",
+      "job_id": "11111111-1111-4111-8111-111111111111",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "manifest_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf",
+      "manifest_bytes": 31,
+      "expires_at": "not-a-dateZ"
+    }
+  }
+]

@@ -578,3 +578,21 @@ def test_noninstant_review_cursor_keeps_legacy_scope(
         total=2,
     )
     assert _review_position(cursor, kind=cast(Any, kind), status="pending") is not None
+
+
+def test_imported_term_history_pages_on_the_term() -> None:
+    """Its key opens with a source type, which must not be read as a timestamp."""
+    from moneybin.mcp.tools.reviews import (
+        _review_position,  # pyright: ignore[reportPrivateUsage]
+        _review_scope,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    cursor = encode_keyset_cursor(
+        namespace="reviews",
+        scope=_review_scope("source_categories", "history"),
+        snapshot=("csv", "exporter", "A", ""),
+        after=("csv", "exporter", "B", ""),
+        total=3,
+    )
+
+    assert _review_position(cursor, kind="source_categories", status="history")

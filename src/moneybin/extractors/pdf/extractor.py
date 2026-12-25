@@ -82,7 +82,7 @@ def _to_table(page_no: int, raw: list[list[str | None]]) -> PdfTable | None:
     if "" in header or len(set(header)) != len(header):
         logger.warning(
             f"pdf extract: skipping table on page {page_no} — "
-            f"header has duplicate or empty cells: {header}"
+            f"header has duplicate or empty cells ({len(header)} columns)"
         )
         return None
     width = len(header)

@@ -1,6 +1,6 @@
 """Tests for gold key hashing."""
 
-from moneybin.matching.hashing import gold_key_matched, gold_key_unmatched
+from moneybin.matching.hashing import gold_key_unmatched
 
 
 class TestGoldKeyUnmatched:
@@ -26,35 +26,3 @@ class TestGoldKeyUnmatched:
 
         expected = hashlib.sha256(b"csv|export|acct1|txn123").hexdigest()[:16]
         assert gold_key_unmatched("csv", "export", "acct1", "txn123") == expected
-
-
-class TestGoldKeyMatched:
-    """Tests for gold_key_matched."""
-
-    def test_deterministic(self) -> None:
-        tuples = [("csv", "abc", "acct1"), ("ofx", "xyz", "acct1")]
-        key1 = gold_key_matched(tuples)
-        key2 = gold_key_matched(tuples)
-        assert key1 == key2
-
-    def test_order_independent(self) -> None:
-        key1 = gold_key_matched([
-            ("ofx", "xyz", "acct1"),
-            ("csv", "abc", "acct1"),
-        ])
-        key2 = gold_key_matched([
-            ("csv", "abc", "acct1"),
-            ("ofx", "xyz", "acct1"),
-        ])
-        assert key1 == key2
-
-    def test_length_is_16_hex(self) -> None:
-        key = gold_key_matched([("csv", "a", "x"), ("ofx", "b", "x")])
-        assert len(key) == 16
-
-    def test_different_from_unmatched(self) -> None:
-        matched = gold_key_matched([("csv", "abc", "acct1"), ("ofx", "xyz", "acct1")])
-        unmatched_csv = gold_key_unmatched("csv", "export", "acct1", "abc")
-        unmatched_ofx = gold_key_unmatched("ofx", "institution", "acct1", "xyz")
-        assert matched != unmatched_csv
-        assert matched != unmatched_ofx

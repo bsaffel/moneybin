@@ -103,22 +103,25 @@ class TestTabularFormatModel:
         file_headers = ["TRANSACTION DATE", "AMOUNT", "DESC"]
         assert fmt.matches_headers(file_headers)
 
-    def test_to_yaml_roundtrip(self, tmp_path: Path) -> None:
-        fmt = TabularFormat(
-            name="roundtrip_test",
-            institution_name="Test",
-            header_signature=["Date", "Amount"],
-            field_mapping={"transaction_date": "Date", "amount": "Amount"},
-            sign_convention="negative_is_expense",
-            date_format="%Y-%m-%d",
-            number_format="european",
-            skip_trailing_patterns=["^Total"],
+    def test_from_yaml_keeps_number_format_and_skip_patterns(
+        self, tmp_path: Path
+    ) -> None:
+        yaml_path = tmp_path / "european.yaml"
+        yaml_path.write_text(
+            """
+            name: european
+            institution_name: Test
+            header_signature: [Date, Amount]
+            field_mapping: {transaction_date: Date, amount: Amount}
+            sign_convention: negative_is_expense
+            date_format: "%Y-%m-%d"
+            number_format: european
+            skip_trailing_patterns: ["^Total"]
+            """
         )
-        yaml_path = tmp_path / "roundtrip_test.yaml"
-        fmt.to_yaml(yaml_path)
 
         loaded = TabularFormat.from_yaml(yaml_path)
-        assert loaded.name == fmt.name
+        assert loaded.name == "european"
         assert loaded.number_format == "european"
         assert loaded.skip_trailing_patterns == ["^Total"]
 
@@ -160,27 +163,27 @@ class TestFormatDBOperations:
         assert isinstance(formats, dict)
         assert len(formats) == 0
 
-    def test_delete_format_from_db(self, db: Database) -> None:
-        from moneybin.extractors.tabular.formats import (
-            delete_format_from_db,
-            save_format_to_db,
-        )
+    def test_malformed_format_log_omits_row_values(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        import logging
+        from unittest.mock import MagicMock
 
-        fmt = TabularFormat(
-            name="test_bank",
-            institution_name="Test Bank",
-            header_signature=["Date", "Amount"],
-            field_mapping={"transaction_date": "Date", "amount": "Amount"},
-            sign_convention="negative_is_expense",
-            date_format="%m/%d/%Y",
-        )
-        save_format_to_db(db, fmt, actor="cli")
-        assert delete_format_from_db(db, "test_bank", actor="cli") is True
+        from moneybin.extractors.tabular.formats import load_formats_from_db
 
-    def test_delete_nonexistent_format(self, db: Database) -> None:
-        from moneybin.extractors.tabular.formats import delete_format_from_db
+        # header_signature is a string, not a list, so validation quotes it.
+        row = ("broken", "Test Bank", "csv", ",", "utf-8", 0, None)
+        row += ('"SYNTHETIC CAFE ZQ7"', "{}", "negative_is_expense", "%m/%d/%Y")
+        row += ("us", None, False, "detected", 0, None)
+        mock_db = MagicMock()
+        mock_db.execute.return_value.fetchall.return_value = [row]
 
-        assert delete_format_from_db(db, "nonexistent", actor="cli") is False
+        with caplog.at_level(logging.DEBUG):
+            assert load_formats_from_db(mock_db) == {}
+
+        assert "SYNTHETIC CAFE" not in caplog.text
+        assert "Traceback" not in caplog.text
+        assert "ValidationError" in caplog.text
 
     def test_user_format_overrides_builtin(self) -> None:
         from moneybin.extractors.tabular.formats import (

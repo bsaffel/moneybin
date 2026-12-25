@@ -21,12 +21,42 @@ def configured(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     settings = get_settings()
     remote = RemoteMCPConfig(state_dir=tmp_path / "remote")
     updated = settings.model_copy(
-        update={"mcp": settings.mcp.model_copy(update={"remote": remote})}
+        update={
+            "mcp": settings.mcp.model_copy(update={"remote": remote}),
+            "ai": settings.ai.model_copy(update={"default_backend": "anthropic"}),
+        }
     )
     monkeypatch.setattr(privacy, "get_settings", lambda: updated)
     monkeypatch.setattr(
-        privacy.ConsentService, "resolve_backend", Mock(return_value="anthropic")
+        "moneybin.services.consent_service.get_settings", lambda: updated
     )
+
+
+async def test_remote_recipient_withdrawal_binds_the_app_before_ledger_access(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    configured(monkeypatch, tmp_path)
+    confirm = AsyncMock(return_value=Mock())
+    receipt = RemoteWithdrawalReceipt(privacy.get_settings().profile, True)
+    withdraw = AsyncMock(return_value=receipt)
+    monkeypatch.setattr(privacy, "grant_confirmation_or_raise", confirm)
+    monkeypatch.setattr(privacy, "withdraw_remote_access", withdraw)
+    preview = Mock(side_effect=UserError("Locked", code="database_locked"))
+    monkeypatch.setattr(privacy, "_preview_consent_targets", preview)
+
+    response = await privacy.privacy_consent_set_coarse(
+        categories=["mcp-data-sharing"], state="revoked", backend=" remote:claude-ai "
+    )
+
+    confirm.assert_awaited_once()
+    kwargs = confirm.call_args.kwargs
+    assert kwargs["binding"].arguments["backend"] == "remote:claude-ai"
+    assert kwargs["elicitation_only"] is True
+    assert "--recipient claude-ai" in kwargs["cli_equivalent"]
+    withdraw.assert_awaited_once()
+    preview.assert_called_once()
+    assert response.error is not None
+    assert "Remote access withdrawn" in response.error.message
 
 
 async def test_owner_confirmation_precedes_withdrawal_and_database(
@@ -156,9 +186,7 @@ async def test_timeout_preserves_withdrawal_outcome_and_cancellation(
             cancelled.set()
 
     monkeypatch.setattr(privacy, "_set_consent_targets", ledger)
-    monkeypatch.setattr(
-        privacy.privacy_consent_set_coarse, "_mcp_timeout_seconds", 0.01
-    )
+    monkeypatch.setattr("moneybin.mcp.decorator._get_timeout_seconds", lambda: 0.01)
     result = await privacy.privacy_consent_set_coarse(
         categories=["mcp-data-sharing"], state="revoked"
     )

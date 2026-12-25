@@ -89,17 +89,41 @@ class _LogEntry:
         return d
 
 
-def _parse_log_lines(lines: list[str]) -> list[_LogEntry]:
-    """Parse raw log lines into structured entries.
+def _parse_json_line(line: str) -> _LogEntry | None:
+    """Read one JSONFormatter record, or None when the line is not one."""
+    if not line.startswith("{"):
+        return None
+    try:
+        record = json.loads(line)
+        # JSON records are stamped in UTC, human ones in local time; the time
+        # filters compare against local.
+        stamp = datetime.fromisoformat(record["timestamp"]).astimezone()
+        entry = _LogEntry(
+            f"{stamp:%Y-%m-%d %H:%M:%S},{stamp.microsecond // 1000:03d}",
+            record["logger"],
+            record["level"],
+            record["message"],
+        )
+    except (ValueError, KeyError, TypeError):
+        return None
+    if exception := record.get("exception"):
+        entry.extra_lines = str(exception).splitlines()
+    return entry
 
-    Lines that don't match the log format (e.g. traceback continuations)
-    are attached to the preceding entry.
+
+def _parse_log_lines(lines: list[str]) -> list[_LogEntry]:
+    """Parse raw human- or JSON-format log lines into structured entries.
+
+    Lines that match neither format (e.g. traceback continuations) are
+    attached to the preceding entry.
     """
     entries: list[_LogEntry] = []
     for line in lines:
         m = _LOG_LINE_RE.match(line)
         if m:
             entries.append(_LogEntry(m.group(1), m.group(2), m.group(3), m.group(4)))
+        elif entry := _parse_json_line(line):
+            entries.append(entry)
         elif entries:
             entries[-1].extra_lines.append(line)
     return entries
@@ -181,7 +205,7 @@ def _parse_time_bound(value: str) -> datetime:
     if parsed.tzinfo is not None:
         # Convert tz-aware input to naive local time so comparisons against
         # the naive datetimes parsed out of log lines (which are written in
-        # local time by `SanitizedLogFormatter`) reference the same instant.
+        # local time by the log formatters) reference the same instant.
         # Naive stripping (`.replace(tzinfo=None)`) would silently drop the
         # offset and shift the cutoff by the offset's magnitude.
         parsed = parsed.astimezone().replace(tzinfo=None)
@@ -220,18 +244,18 @@ def _render_prune_outcome(outcome: _PruneOutcome, *, dry_run: bool) -> None:
         lines = [action]
         if outcome.regular_file_count:
             verb = "Selected" if dry_run else "Removed"
-            lines.append(f"{verb} regular files: {outcome.regular_file_count}")
+            lines.append(f"{verb} regular files: {outcome.regular_file_count:,}")
             lines.append(
                 f"Removed file sizes: {outcome.regular_file_bytes} bytes "
                 "(logical sizes; not reclaimed disk space)"
             )
         if outcome.symlink_count:
             verb = "Selected" if dry_run else "Removed"
-            lines.append(f"{verb} symlinks: {outcome.symlink_count}")
+            lines.append(f"{verb} symlinks: {outcome.symlink_count:,}")
         for path, _ in outcome.removed:
             lines.append(f"  {path.name}")
         if outcome.failures:
-            lines.append(f"Failed: {len(outcome.failures)} file(s)")
+            lines.append(f"Failed: {len(outcome.failures):,} file(s)")
             lines.extend(
                 f"  {path.name}: {reason}" for path, reason in outcome.failures
             )
@@ -393,14 +417,9 @@ def _do_view(
         filtered = filtered[-lines:]
         if output == OutputFormat.JSON:
             # Not `render_or_json`: the effective control for log content is
-            # write-time — the no-PII log policy plus `SanitizedLogFormatter`.
+            # write-time — the no-PII log policy.
             # `redact_typed` is type-driven and cannot mask free text after the
             # fact, so enveloping this would add shape without adding masking.
-            # The known gap rides with the exemption rather than being papered
-            # over: the sanitizer's account-number mask is digit-pattern based,
-            # so a label carrying fewer than five digits reaches the log
-            # verbatim (see the refusal path in `import_cmd.py`) — and would
-            # reach this output verbatim either way.
             typer.echo(json.dumps([e.to_dict() for e in filtered], indent=2))
         else:
             scope = f"Logs · {stream} · requested line cap {lines}"

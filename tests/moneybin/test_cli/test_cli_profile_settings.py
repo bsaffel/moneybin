@@ -196,7 +196,7 @@ def test_show_survives_a_database_that_predates_the_settings_table(
 
 
 def test_managed_key_on_a_non_active_profile_is_refused(
-    profile_home: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    profile_home: Path, tmp_path: Path
 ) -> None:
     """A managed key targets the active profile's database, or errors clearly.
 
@@ -209,13 +209,10 @@ def test_managed_key_on_a_non_active_profile_is_refused(
     other.mkdir(parents=True)
     (other / "config.yaml").write_text("logging:\n  level: INFO\n")
 
-    with caplog.at_level(logging.ERROR, logger="moneybin.cli.commands.profile"):
-        result = runner.invoke(
-            app, ["set", "home_currency", "EUR", "--profile", "other"]
-        )
+    result = runner.invoke(app, ["set", "home_currency", "EUR", "--profile", "other"])
 
     assert result.exit_code == 1
-    assert "moneybin profile switch other" in caplog.text
+    assert "moneybin profile switch other" in result.output
 
 
 @pytest.fixture()

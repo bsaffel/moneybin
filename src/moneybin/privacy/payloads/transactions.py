@@ -110,8 +110,12 @@ class ReviewStatusPayload:
     account_links_pending: Annotated[int, DataClass.AGGREGATE]
     merchant_links_pending: Annotated[int, DataClass.AGGREGATE]
     security_links_pending: Annotated[int, DataClass.AGGREGATE]
+    investment_matches_pending: Annotated[int, DataClass.AGGREGATE]
+    account_names_pending: Annotated[int, DataClass.AGGREGATE]
+    auto_rules_pending: Annotated[int, DataClass.AGGREGATE]
+    rule_conflicts_pending: Annotated[int, DataClass.AGGREGATE]
+    source_categories_pending: Annotated[int, DataClass.AGGREGATE]
     total: Annotated[int, DataClass.AGGREGATE]
-    investment_matches_pending: Annotated[int, DataClass.AGGREGATE] = 0
 
 
 # ---------------------------------------------------------------------------
@@ -275,11 +279,23 @@ class SplitRemovePayload:
 
 
 @dataclass(frozen=True, slots=True)
+class MatchSide:
+    """One transaction of a pending pair, as its source reported it."""
+
+    account_id: Annotated[str, DataClass.RECORD_ID]
+    account_name: Annotated[str | None, DataClass.USER_NOTE]
+    transaction_date: Annotated[str, DataClass.TXN_DATE]
+    amount: Annotated[Decimal, DataClass.TXN_AMOUNT]
+    currency_code: Annotated[str | None, DataClass.CURRENCY]
+    description: Annotated[str | None, DataClass.DESCRIPTION]
+
+
+@dataclass(frozen=True, slots=True)
 class MatchPendingRow:
     """One pending pair decision (transactions_matches_pending result).
 
-    app.match_decisions carries no description/amount columns — only IDs,
-    source types, and a confidence score — so this row is low-sensitivity.
+    ``transaction_a`` and ``transaction_b`` are what a reviewer decides from;
+    either is None when its source row is not loaded.
     The CLI renders the same queue via `moneybin transactions matches pending`.
 
     ``component_key`` groups edges that belong to the same N-way dedup
@@ -297,11 +313,13 @@ class MatchPendingRow:
     # null.
     confidence_score: Annotated[float | None, DataClass.AGGREGATE]
     source_type_a: Annotated[str, DataClass.TXN_TYPE]
-    source_transaction_id_a: Annotated[str, DataClass.RECORD_ID]
+    source_transaction_id_a: Annotated[str, DataClass.ACCOUNT_IDENTIFIER]
     source_type_b: Annotated[str, DataClass.TXN_TYPE]
-    source_transaction_id_b: Annotated[str, DataClass.RECORD_ID]
+    source_transaction_id_b: Annotated[str, DataClass.ACCOUNT_IDENTIFIER]
     match_status: Annotated[str, DataClass.TXN_TYPE]
     component_key: Annotated[str, DataClass.RECORD_ID]
+    transaction_a: MatchSide | None
+    transaction_b: MatchSide | None
 
 
 @row_set("matches")
@@ -391,20 +409,3 @@ class MatchesHistoryPayload:
     """Payload for transactions_matches_history."""
 
     matches: list[MatchHistoryRow]
-
-
-@dataclass(frozen=True, slots=True)
-class MatchRunPayload:
-    """Payload for transactions_matches_run — counts from the matcher run.
-
-    ``transfers_retired`` counts accepted transfers the run reversed. It is not
-    one of the three counts above and does not move ``auto_merged``: nothing was
-    *found*, something the user had decided was undone. Defaulted so the three
-    original counts keep their positions for callers constructing this
-    positionally.
-    """
-
-    auto_merged: Annotated[int, DataClass.AGGREGATE]
-    pending_review: Annotated[int, DataClass.AGGREGATE]
-    pending_transfers: Annotated[int, DataClass.AGGREGATE]
-    transfers_retired: Annotated[int, DataClass.AGGREGATE] = 0

@@ -15,7 +15,7 @@ Reference for engineers wiring automation against the import path and for migran
 |--------|---------------------|--------------------|
 | Tabular files (CSV/TSV/Excel/Parquet/Feather) | `csv`, `tsv`, `excel`, `parquet`, `feather` | `raw.tabular_transactions`, `raw.tabular_accounts` |
 | OFX / QFX / QBO | `ofx` | `raw.ofx_transactions`, `raw.ofx_accounts`, `raw.ofx_balances` |
-| PDF statements | `pdf` | `raw.tabular_transactions` (transaction-shaped documents); `raw.pdf_seeds` + generated `raw.pdf_<alias>` views (everything else — no `source_type` column; see the note above) |
+| PDF statements | `pdf` | `raw.tabular_transactions` (transaction-shaped documents); `raw.pdf_seeds` + generated `raw.pdf_<alias>` views (documents that are not statements — no `source_type` column; see the note above) |
 | Plaid sync | `plaid` | `raw.plaid_transactions`, `raw.plaid_accounts`, `raw.plaid_balances`; investments: `raw.plaid_securities`, `raw.plaid_investment_transactions`, `raw.plaid_investment_holdings`, `raw.plaid_investment_holding_lots`, `raw.plaid_investment_holdings_snapshots` |
 | Manual entry | `manual` | `raw.manual_transactions`; investments: `raw.manual_investment_transactions` |
 
@@ -58,7 +58,7 @@ The order below is what `ImportService._import_tabular_file` executes (`src/mone
    - `low` — any required field is missing. Raises `ValueError`; the import does not proceed.
 6. **Profile persistence.** When a detected mapping is accepted, it's saved as a user format in `app.tabular_formats` keyed by header signature, so subsequent files of the same shape skip to step 3 (first-match success).
 
-**`--yes` semantics — read before scripting.** `--yes` auto-accepts the top fuzzy match when resolving an `--account-name` against existing `dim_accounts` rows. It does **NOT** auto-accept low-confidence first-time column mappings; a low-confidence mapping raises `ValueError` regardless. For unattended automation against an unknown export shape: run one interactive import first to save the format profile, then re-run with `--yes` against subsequent files.
+**`--yes` semantics — read before scripting.** `--yes` means "do not ask". It accepts no column mapping or account match on your behalf: a first-time column mapping, or an account in the file that resembles one you already have, still stops the import and waits for you. For unattended automation against an unknown export shape: run one interactive import first to save the format profile and settle the account, then re-run with `--yes` against subsequent files.
 
 **Programmatic profile authoring is not exposed today.** New built-in profiles require a YAML file in `src/moneybin/data/tabular_formats/`; user formats are populated only via interactive smart-import acceptance and the `moneybin import formats list / show / delete` surface. There is no public API to register a format from outside the repo.
 
@@ -142,7 +142,7 @@ Each named profile below ships in `src/moneybin/data/tabular_formats/<name>.yaml
 - **Required columns:** `Transaction Date`, `Post Date`, `Description`, `Category`, `Type`, `Amount`, `Memo`.
 - **Field mapping:** all seven columns map 1:1 to canonical fields (`Transaction Date` → `transaction_date`, `Post Date` → `post_date`, `Type` → `transaction_type`; remaining columns retain their lower-cased name).
 - **Fields dropped:** none.
-- **Notes:** Date `%m/%d/%Y`, sign `negative_is_expense`. Single-account file — `--account-name` required.
+- **Notes:** Date `%m/%d/%Y`, sign `negative_is_expense`. Single-account file — `--new-account` required.
 
 ### `citi_credit`
 
@@ -153,7 +153,7 @@ Each named profile below ships in `src/moneybin/data/tabular_formats/<name>.yaml
 
 ### Per-file overrides
 
-Combinable with named profiles (override only the named flag) or with smart-detected files: `--account-name`, `--account-id`, `--format`, `--override field=column` (repeatable), `--sign`, `--number-format`, `--date-format`, `--sheet`, `--encoding`, `--delimiter`, `--no-row-limit`, `--no-size-limit`.
+Combinable with named profiles (override only the named flag) or with smart-detected files: `--new-account`, `--account`, `--format`, `--override field=column` (repeatable), `--sign`, `--number-format`, `--date-format`, `--sheet`, `--encoding`, `--delimiter`, `--no-row-limit`, `--no-size-limit`.
 
 ## OFX / QFX / QBO
 
@@ -187,16 +187,17 @@ Generic PDF ingestion, not a per-institution parser — one extractor drives eve
 2. **Deterministic auto-derive.** No fingerprint match — `derive_recipe` reconstructs the transaction table from pdfplumber's ruled tables, falling back to whitespace-column reconstruction from raw text lines when the statement draws no ruling lines. A confidence threshold gates whether the derived recipe saves and runs, or escalates.
 3. **Bridge escalation.** A transaction-shaped document (`transaction_table_underivable`) the deterministic rung can't crack is surfaced to the driving agent, which proposes a recipe; a `smart_import_parse` audit-log row records the hand-off every time. A scanned PDF with no text layer returns `import_pdf_no_text_layer` instead of attempting extraction — no vision/OCR backend runs today.
 
-**Routing — two outcomes**, gated by a ±1¢ reconciliation check (statement balance math, row count) before either one commits:
+**Routing — three outcomes**. Transactions are gated by a ±1¢ reconciliation check (statement balance math, row count) before they load:
 
 | Outcome | Where it lands | Notes |
 |---|---|---|
 | Transaction-shaped, reconciles | `raw.tabular_transactions`, `source_type='pdf'` | Same categorization / reports pipeline as every other tabular source. The account resolver uses an opaque document-content native key under an issuer-independent origin. An identifier proven complete is retained only as a validated-routing-scoped encrypted `full_number` ref and may auto-adopt. Issuer, last four, labelled name/product, and incoming-ledger overlap support candidate review; currency constrains that overlap, while balances remain reconciliation evidence. Partial or unscoped statements never become strong keys. Existing links made under the legacy issuer-plus-last-four derivation are shown alongside current candidates, not silently adopted. |
-| Not transaction-shaped (`no_transaction_table`), or transaction-shaped with a non-US number locale (`unsupported_number_format`) | `raw.pdf_seeds` (JSON) + auto-generated `raw.pdf_<alias>` typed view | Catch-all. The alias is derived from the file stem (`extractors.pdf.fingerprint.pdf_alias`) — there is no `--alias` flag on `import files`; rename the file to change the view name. Does not participate in matching, categorization, or `reports.*`. Read the view with `moneybin db query` / `db shell`, `moneybin sql query`, or the `sql_query` MCP tool — the last two reach `raw` and `prep` as well as `core`/`app`/`reports`, and mask a `raw.pdf_<alias>` view by value shape rather than by column class. That scan is the only masking these views get; see [`sql_query` rules](../guides/sql-access.md#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli). |
+| Not a statement (`no_transaction_table`, with no credit-card disclosures and no transaction header) and has at least one table | `raw.pdf_seeds` (JSON) + auto-generated `raw.pdf_<alias>` typed view | Catch-all. The alias is derived from the file stem (`extractors.pdf.fingerprint.file_alias`) — there is no `--alias` flag on `import files`; rename the file to change the view name. Does not participate in matching, categorization, or `reports.*`. Read the view with `moneybin db query` / `db shell`, `moneybin sql query`, or the `sql_query` MCP tool — nothing in it is masked, and the MCP tool refuses it until the person has remembered PDF consent for that AI app; see [`sql_query` rules](../guides/sql-access.md#sql_query-rules-mcp-tool-and-moneybin-sql-query-cli). |
+| A statement MoneyBin cannot read: any other routing reason | Nowhere. Zero rows, and one `failed` row in `app.import_log` | Fails with `import_pdf_needs_help`, or `needs_extraction` in the inbox. Never stored as tables. |
 
-**Sign convention.** A bank statement is `negative_is_expense`, like OFX. A credit-card statement is natively `negative_is_income` (charges post positive, payments negative) — the inverse of every other source. MoneyBin requires explicit human ratification before a `negative_is_income` recipe writes anything: MCP elicitation when the client supports it, otherwise `moneybin import files <file> --confirm` for a deterministically derived recipe. (`moneybin import confirm <file> --bridge-response <response>.json --confirm` is the separate agent-bridge path — it ratifies a recipe the driving agent proposed and needs that response file, which a deterministic derivation never produces.) The confirmation carries the evidence (a printed-vs-recorded sample) and is never applied silently — a wrong inversion corrupts every row, and a saved recipe would replay the error forever. `--sign` is a durable override but only ratifies; an agent actor can never set it (rejected at the bridge boundary).
+**Sign convention.** A bank statement usually uses `negative_is_expense`. On a card statement with `negative_is_income`, charges print positive and payments negative. Review the proposed inversion before approving it through [MCP](../guides/data-import.md#approving-import-signs-over-mcp) or the CLI. For a deterministic recipe, use `moneybin import files <file> --confirm`. For a recipe proposed by the driving agent, use `moneybin import confirm <file> --bridge-response <response>.json --confirm`. Only a person can override the proposal with `--sign` on the CLI.
 
-**Reversibility.** Every PDF import gets an `import_id` in `app.import_log`, identical to tabular and OFX — `moneybin import revert` undoes it. The two PDF outcomes identify rows differently. A transaction-shaped row hashes its **content** — statement period, date, raw amount or debit/credit, description, and account — and deliberately excludes page and row position, so re-running a recipe that reorders rows does not change transaction IDs; two genuinely identical rows survive because a collision appends an occurrence index. A seed row is position-aware instead, hashing `alias|<doc_key>|p<page>r<row_index>|content`, which preserves duplicate cells within a page. Either way, re-importing the same statement adds no transaction rows, though it does open a second batch in the import log: only the OFX channel is refused there.
+**Reversibility.** Every PDF import gets an `import_id` in `app.import_log`, identical to tabular and OFX — `moneybin import revert` undoes it. The two outcomes that load rows identify them differently. A transaction-shaped row hashes its **content** — statement period, date, raw amount or debit/credit, description, and account — and deliberately excludes page and row position, so re-running a recipe that reorders rows does not change transaction IDs; two genuinely identical rows survive because a collision appends an occurrence index. A seed row is position-aware instead, hashing `alias|<doc_key>|p<page>r<row_index>|content`, which preserves duplicate cells within a page. Either way, re-importing the same statement adds no transaction rows, though it does open a second batch in the import log: only the OFX channel is refused there.
 
 **Out of scope today.** Brokerage positions/holdings PDFs route to seed — no core investments table reads `raw.pdf_seeds`. W-2, 1099, and other tax-form PDFs are not extracted; no tax-form parser exists. Scanned/image-only PDFs (no text layer) are declined outright.
 
@@ -257,13 +258,14 @@ Every read-only and write-shaped CLI command supports `--output json` and emits 
 }
 ```
 
-`status` flips to `"error"` and an `error` block is added on classified failure. `summary.degraded` + `summary.degraded_reason` appear when the response is less than what was asked for — three cases today: an MCP tool returns aggregates in place of row-level data without consent, a `system status` section could not be read, or a report's stored column classification is stale. `degraded_reason` names which one. `summary.display_currency` is always emitted and is `null` when the rows span more than one currency or none is known — read each row's `currency_code` in that case.
+`status` flips to `"error"` and an `error` block is added on classified failure. `summary.degraded` + `summary.degraded_reason` appear when the response is less than what was asked for — two cases: a `system status` section could not be read, or a report's stored column classification is stale. `degraded_reason` names which one. `summary.display_currency` is always emitted and is `null` when the rows span more than one currency or none is known — read each row's `currency_code` in that case.
 
 **`moneybin import files --output json` `data` shape** (`src/moneybin/cli/commands/import_cmd.py`):
 
 ```json
 {
   "imported_count": 142,
+  "already_imported_count": 0,
   "failed_count": 0,
   "total_count": 142,
   "transforms_applied": true,
@@ -338,10 +340,12 @@ Per-source error surfaces. CLI exits 1 with the exception class name visible in 
 
 | Source | Exception | Trigger |
 |---|---|---|
-| Tabular | `ValueError` | Smart-import confidence `low` (date / amount / description not all mapped); unknown `--format` name; zero data rows; single-account profile with no `--account-name` / `--account-id`; unsupported extension; size-limit trip (use `--no-size-limit`). |
+| Tabular | `ValueError` | Smart-import confidence `low` (date / amount / description not all mapped); unknown `--format` name; zero data rows; single-account profile with no `--new-account` / `--account`; unsupported extension; size-limit trip (use `--no-size-limit`). |
 | OFX | `ValueError` | Malformed OFX payload or read error (wraps the underlying parser exception). |
 | OFX | `InstitutionResolutionError` | Institution chain exhausted with no match and no `--institution` override (non-interactive only). |
 | PDF | `UserError` (code `import_pdf_no_text_layer`) | Scanned / image-only PDF with no selectable text layer; no vision backend to fall back to. |
+| PDF | `UserError` (code `import_pdf_needs_help`) | A statement MoneyBin could not read. Nothing is imported. An agent-driven import of a layout AI help could read returns `ai_assistance_required` instead. |
+| PDF | `UserError` (code `import_pdf_no_tables`) | Not a statement, and no table in the text layer to store. |
 | PDF | `typer.BadParameter` (exit 2, `moneybin import confirm`) | `--bridge-response` combined with `--accept`/`--mapping`; or supplied without `--confirm`, since its recipe may invert every amount in the statement. |
 | Plaid | `httpx`-shaped errors via `sync_client` | Auth / network / rate-limit failures from moneybin-sync. |
 | All | `DatabaseKeyError`, `DatabaseLockError`, `DatabaseNotInitializedError` | Database lifecycle; surfaced with `db unlock` guidance. |

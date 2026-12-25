@@ -27,9 +27,8 @@ columns that grow with every import format, and ``raw.gsheet_<alias>`` /
 ``raw.pdf_<alias>`` views are minted at connect time from a user's own
 headers, so no completeness test is possible. A short ``INTERNAL_CRITICAL``
 declaration covers the columns that provably hold account material; every
-other column resolves to ``DataClass.FLOORED``, a content net that passes a
-value through unless it is SHAPED like an SSN or a run of eight or more
-digits. So an undeclared column there is *floored*, never *unresolved*.
+other column resolves to ``DataClass.INTERNAL``, which passes values through.
+So an undeclared column there is readable, never *unresolved*.
 
 A query referencing a schema outside those five yields no classifiable input
 columns, and an unresolvable projection over one falls back to ``AGGREGATE``
@@ -61,7 +60,6 @@ from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, build_scope
 
 from moneybin.database import Database
-from moneybin.log_sanitizer import sql_digest
 from moneybin.privacy.redaction import mask_strength
 from moneybin.privacy.taxonomy import (
     CLASSIFICATION,
@@ -69,6 +67,7 @@ from moneybin.privacy.taxonomy import (
     DataClass,
     Tier,
 )
+from moneybin.sql_digest import sql_digest
 from moneybin.tables import SCHEMA_MIGRATIONS
 
 logger = logging.getLogger(__name__)
@@ -550,11 +549,12 @@ def collect_input_columns(
 # ---------------------------------------------------------------------------
 
 
-# The schemas that answer with a content floor instead of a declaration gap.
-_FLOORED_SCHEMAS = frozenset({"raw", "prep"})
+# The schemas where an undeclared column is readable, not a declaration gap.
+_INTERNAL_SCHEMAS = frozenset({"raw", "prep"})
 
 
-def _class_of_key(key: tuple[str, str, str]) -> DataClass | None:
+def column_class(key: tuple[str, str, str]) -> DataClass | None:
+    """The declared class of one catalog column; None when it has none."""
     schema, table, column = key
     dc = CLASSIFICATION.get((schema, table), {}).get(column)
     if dc is not None:
@@ -564,19 +564,13 @@ def _class_of_key(key: tuple[str, str, str]) -> DataClass | None:
     # lineage can't classify (ADR-013).
     if schema == "reports":
         return reports_class_map().get((schema, table), {}).get(column)
-    # raw/prep: a short CRITICAL declaration, everything else floored. Resolved
+    # raw/prep: a short CRITICAL declaration, everything else INTERNAL. Resolved
     # HERE rather than at the redaction layer so `class_fingerprint` — which
     # keys on the classes of every column a query reads — moves when a
     # declaration is added, forcing saved reports to re-derive.
-    #
-    # Answering FLOORED instead of None also retires the `or FAIL_CLOSED_CLASS`
-    # short-circuits in `resolve_placeholder_classes` and `read_column_classes`
-    # for these two schemas. That is the intent: a raw/prep parameter or
-    # fingerprint entry is now shape-masked rather than whole-masked, which is
-    # the whole point of making these schemas readable.
-    if schema in _FLOORED_SCHEMAS:
+    if schema in _INTERNAL_SCHEMAS:
         declared = INTERNAL_CRITICAL.get((schema, table), {}).get(column)
-        return declared if declared is not None else DataClass.FLOORED
+        return declared if declared is not None else DataClass.INTERNAL
     return None
 
 
@@ -632,23 +626,12 @@ def _combined_class(classes: list[DataClass]) -> DataClass:
     # tie-break. Tier says how sensitive a class is; it says NOTHING about how
     # hard its transform hides a value, and seven classes above Tier.LOW are
     # `_passthrough` today (BALANCE, DESCRIPTION, INCOME_AMOUNT, MERCHANT_NAME,
-    # TXN_AMOUNT, TXN_DATE, USER_NOTE — PR 3 wires their transforms). Ranking on
-    # tier alone therefore handed a mixed position to a class that masks
-    # nothing: `SELECT description FROM prep.x UNION ALL SELECT description FROM
-    # core.fct_transactions` answered DESCRIPTION and published the prep row's
-    # digit run in the clear. Strength-first keeps whichever input masks
-    # hardest, so the merged class can never mask more weakly than any value the
-    # position actually draws from.
+    # TXN_AMOUNT, TXN_DATE, USER_NOTE — PR 3 wires their transforms). Strength
+    # first keeps whichever input masks hardest, so the merged class can never
+    # mask more weakly than any value the position actually draws from.
     #
-    # NAMED LIMITATION, accepted: the reported TIER can now understate. The case
-    # above reports Tier.LOW (FLOORED's) for a position that also carries MEDIUM
-    # `core` data, and `sql_query.derive_query_tier` reads this same class. That
-    # is inert today because no consent gate reads a tier at any tier — the
-    # tier's only consumers are the envelope's `sensitivity` string and the
-    # privacy event. It becomes a real understatement the moment one does.
-    #
-    # `best` is therefore no longer guaranteed to be the highest-TIER input, so
-    # the CRITICAL branch below could stop firing if a future non-CRITICAL class
+    # `best` is therefore not guaranteed to be the highest-TIER input, so the
+    # CRITICAL branch below could stop firing if a future non-CRITICAL class
     # masked WHOLE. That direction over-masks rather than leaking, and
     # `test_two_disagreeing_critical_classes_still_collapse` derives its pairs
     # from the registry so the change is red rather than silent.
@@ -684,12 +667,12 @@ def _scope_input_max(
     """
     best: DataClass = DataClass.AGGREGATE
     for key in collect_input_columns(select, snapshot):
-        dc = _class_of_key(key) or _coverage_gap_class(key, sql_for_log)
+        dc = column_class(key) or _coverage_gap_class(key, sql_for_log)
         best = _combined_class([best, dc])
     return best
 
 
-def _tables_in_scope(tree: exp.Expr, snapshot: SchemaSnapshot) -> set[tuple[str, str]]:
+def tables_in_scope(tree: exp.Expr, snapshot: SchemaSnapshot) -> set[tuple[str, str]]:
     """Every classified ``(schema, table)`` ``tree`` reads from, however it reads it.
 
     Resolution mirrors ``tables_outside_schemas``: schema-qualified tables are
@@ -730,6 +713,16 @@ def _tables_in_scope(tree: exp.Expr, snapshot: SchemaSnapshot) -> set[tuple[str,
     return found
 
 
+def is_pdf_seed_table(schema: str, table: str) -> bool:
+    """True for ``raw.pdf_seeds`` and every ``raw.pdf_<alias>`` view over it."""
+    return schema.lower() == "raw" and table.lower().startswith("pdf_")
+
+
+def reads_pdf_seeds(tree: exp.Expr, snapshot: SchemaSnapshot) -> bool:
+    """True when ``tree`` names a table holding rows stored from a PDF."""
+    return any(is_pdf_seed_table(*key) for key in tables_in_scope(tree, snapshot))
+
+
 def _table_scope_max(
     tree: exp.Expr, snapshot: SchemaSnapshot, sql_for_log: str
 ) -> DataClass:
@@ -756,13 +749,13 @@ def _table_scope_max(
     # different class run to run whenever a table carries two classes at its top
     # tier. `classes_returned` is user- and audit-visible and must be
     # reproducible.
-    for schema, table in sorted(_tables_in_scope(tree, snapshot)):
+    for schema, table in sorted(tables_in_scope(tree, snapshot)):
         for col in sorted(columns_by_table.get((schema, table), set())):
             key = (schema, table, col)
             # One warning per undeclared table, not per undeclared column: the
             # gap is a property of the registry entry, and the first hit already
             # pins the floor at its ceiling.
-            dc = _class_of_key(key)
+            dc = column_class(key)
             if dc is None:
                 return _coverage_gap_class(key, sql_for_log)
             best = _combined_class([best, dc])
@@ -778,10 +771,7 @@ def _table_scope_max(
     #   * Reporting `institution_account_number` for a whole-row struct claims a
     #     precision this path does not have.
     #
-    # Below CRITICAL, the loop above merges each column via `_combined_class`,
-    # so a FLOORED column keeps this bound sticky the same way it keeps a
-    # projection sticky — never silently outvoted by an AGGREGATE/CATEGORY/etc.
-    # sibling column in the same table. Reporting UNRESOLVED there would
+    # Below CRITICAL the merged class is kept. Reporting UNRESOLVED there would
     # inflate a HIGH bound to CRITICAL, which is the over-classification this
     # floor must not introduce.
     return FAIL_CLOSED_CLASS if best.tier is Tier.CRITICAL else best
@@ -820,8 +810,8 @@ def _conservative_floor(
     over a ``VALUES`` list, whose values are the caller's own literals rather
     than database data). It remains correct only because the caller restricts
     the query to the classified schemas — core/app via CLASSIFICATION, reports
-    via declared @report class maps, raw/prep via INTERNAL_CRITICAL over the
-    FLOORED content net. See the module docstring.
+    via declared @report class maps, raw/prep via INTERNAL_CRITICAL.
+    See the module docstring.
     """
     # Never log the raw SQL — it can carry literal PII (e.g. a description or
     # account-number filter). A short hash gives forensic correlation without
@@ -853,10 +843,8 @@ def _conservative_floor(
     #   * Naming any specific CRITICAL class here claims a precision this path
     #     does not have, and CRITICAL transforms are not interchangeable.
     #
-    # Below CRITICAL, both merges above (the per-select loop and this one) go
-    # through `_combined_class`, so a FLOORED column stays sticky through
-    # either floor rather than losing to a same-tier sibling; otherwise the
-    # more specific of the two floors is kept. Reporting UNRESOLVED there would
+    # Below CRITICAL the stronger of the two floors is kept. Reporting
+    # UNRESOLVED there would
     # inflate a HIGH bound to CRITICAL.
     return FAIL_CLOSED_CLASS if floor.tier is Tier.CRITICAL else floor
 
@@ -1121,8 +1109,12 @@ class _ResolveCtx:
     placeholder_classes: Mapping[str, DataClass]
 
 
-def _output_index(source: Scope, name: str) -> int | None:
-    """Position of output column ``name`` within nested scope ``source``.
+def _output_indexes(source: Scope, name: str) -> list[int]:
+    """Every position of output column ``name`` within nested scope ``source``.
+
+    A name can sit at several: ``*`` over a ``NATURAL`` or ``SEMI`` join expands
+    to both sides' ``x`` where DuckDB returns one, so the caller must combine
+    them rather than let either side answer alone.
 
     Resolution is positional rather than by-name because a set operation takes
     its output NAMES from the first branch while drawing VALUES from every
@@ -1132,7 +1124,7 @@ def _output_index(source: Scope, name: str) -> int | None:
     Unwraps ``exp.Union`` only — deliberately narrower than
     ``_union_select_branches``, which must handle ``exp.SetOperation`` because
     nothing above it can supply a fallback. Here an ``EXCEPT`` / ``INTERSECT``
-    scope falls out of the loop as a non-Select and returns None, which the
+    scope falls out of the loop as a non-Select and returns nothing, which the
     caller turns into the conservative floor. That is safe (a floor is never
     lower than the per-position answer), so widening this to ``SetOperation``
     would only trade over-redaction for precision — not a correctness fix, and
@@ -1143,11 +1135,8 @@ def _output_index(source: Scope, name: str) -> int | None:
     while isinstance(select, exp.Union):
         select = select.left
     if not isinstance(select, exp.Select):
-        return None
-    for i, proj in enumerate(select.selects):
-        if proj.alias_or_name == name:
-            return i
-    return None
+        return []
+    return [i for i, p in enumerate(select.selects) if p.alias_or_name == name]
 
 
 def _class_at_index(source: Scope, index: int, ctx: _ResolveCtx) -> DataClass | None:
@@ -1272,6 +1261,47 @@ def _source_scope_of(col: exp.Column, scope: Scope | None) -> Scope | None:
     return source if isinstance(source, Scope) else None
 
 
+# What a literal parses to, sign and type included (``-7``, ``DATE '2026-01-01'``).
+# An allow-list, so a column, subquery, function or placeholder is never literal.
+_LITERAL_NODES: tuple[type[exp.Expr], ...] = (
+    exp.Literal,
+    exp.Boolean,
+    exp.Null,
+    exp.Neg,
+    exp.Paren,
+    exp.Cast,
+    exp.DataType,
+    exp.DataTypeParam,
+)
+
+
+def _reads_literal_values(col: exp.Column, scope: Scope | None) -> bool:
+    """True if ``col`` reads a ``VALUES`` position that is a literal in every row.
+
+    Such a column holds only what the query's author typed. Without this it took
+    ``_conservative_floor``, the class of whatever table shared the ``FROM``.
+    The source is found through ``_binding_scope``, never by name, and any doubt
+    (a pivot, a repeated or missing column name) leaves the floor in place: a row
+    may hold ``a.routing_number``, one position from a literal.
+    """
+    binding = _binding_scope(col, scope) if scope is not None else None
+    if binding is None:
+        return False
+    node = binding.selected_sources[col.table][0]
+    if not isinstance(node, exp.Values) or node.args.get("pivots"):
+        return False
+    names = [name.lower() for name in node.alias_column_names]
+    if names.count(col.name.lower()) != 1:
+        return False
+    index = names.index(col.name.lower())
+    return all(
+        isinstance(row, exp.Tuple)
+        and len(row.expressions) == len(names)
+        and all(isinstance(n, _LITERAL_NODES) for n in row.expressions[index].walk())
+        for row in node.expressions
+    )
+
+
 def _class_in_source_scope(
     col: exp.Column, source: Scope, ctx: _ResolveCtx
 ) -> DataClass | None:
@@ -1280,10 +1310,13 @@ def _class_in_source_scope(
     None means "this scope could not answer" — never "look somewhere else". See
     ``_source_scope_of`` for the invariant that makes the difference load-bearing.
     """
-    index = _output_index(source, col.name)
-    if index is None:
-        return None
-    return _class_at_index(source, index, ctx)
+    found: list[DataClass] = []
+    for index in _output_indexes(source, col.name):
+        dc = _class_at_index(source, index, ctx)
+        if dc is None:
+            return None
+        found.append(dc)
+    return _combined_class(found) if found else None
 
 
 def _subquery_scopes_by_select(scope: Scope) -> dict[int, Scope]:
@@ -1330,7 +1363,7 @@ def _scope_of_column(
 # literal-expression branch of ``_resolve_projection`` and be answered
 # AGGREGATE (LOW) with full confidence:
 #
-#   * ``exp.Columns`` — DuckDB's ``COLUMNS('regex')`` / ``COLUMNS(c -> …)``.
+#   * ``exp.Columns`` — DuckDB's ``COLUMNS('regex')`` / ``COLUMNS(lambda c: …)``.
 #     Parses as an opaque call over a string literal or lambda; sqlglot models
 #     the ARGUMENT, never the columns it selects. ``COLUMNS('.*') FROM
 #     core.dim_accounts`` expands to all 19 columns at runtime.
@@ -1455,7 +1488,7 @@ def _resolves_to_a_classified_catalog_column(
     if _reads_a_pivot(col, col_scope):
         return False
     key = _catalog_key(col, col_scope, alias_map, ctx.snapshot, ctx.shadowed)
-    return key is not None and _class_of_key(key) is not None
+    return key is not None and column_class(key) is not None
 
 
 def _capped_null_test(
@@ -1733,6 +1766,9 @@ def _resolve_projection(
     classes: list[DataClass] = []
     for col in cols:
         col_scope = _scope_of_column(col, inner, scope, subscopes)
+        if _reads_literal_values(col, col_scope):
+            classes.append(DataClass.AGGREGATE)  # as a projected literal is
+            continue
         source_scope = _source_scope_of(col, col_scope)
         if source_scope is not None:
             # INVARIANT: a CTE / derived-table column resolves INSIDE that
@@ -1749,7 +1785,7 @@ def _resolve_projection(
         key = _catalog_key(col, col_scope, alias_map, snapshot, ctx.shadowed)
         if key is None:
             return None  # unresolvable — the outermost caller supplies the floor
-        dc = _class_of_key(key)
+        dc = column_class(key)
         if dc is None:
             return _coverage_gap_class(key, sql_for_log)
         classes.append(dc)
@@ -1915,7 +1951,11 @@ def resolve_output_classes(
         # `_combined_class`, not `max`: this output position receives rows from
         # every branch, so branches carrying different CRITICAL classes leave it
         # with no representative — see that helper.
-        out[name] = _combined_class(candidates) if candidates else DataClass.AGGREGATE
+        dc = _combined_class(candidates) if candidates else DataClass.AGGREGATE
+        # A repeated name combines too. `*` over a NATURAL or SEMI join expands to
+        # both sides' `x` where DuckDB returns one, so letting the last one answer
+        # published a routing number under a joined literal's class.
+        out[name] = _combined_class([out[name], dc]) if name in out else dc
     return out
 
 
@@ -2150,7 +2190,7 @@ def resolve_placeholder_classes(
             resolved = (
                 FAIL_CLOSED_CLASS
                 if key is None
-                else (_class_of_key(key) or FAIL_CLOSED_CLASS)
+                else (column_class(key) or FAIL_CLOSED_CLASS)
             )
         prior = found.get(name)
         found[name] = (
@@ -2283,7 +2323,7 @@ def read_column_classes(
     differently-prepared trees would produce two keys for one query and leave
     every run on the mismatch branch.
     """
-    tables = _tables_in_scope(tree, snapshot)
+    tables = tables_in_scope(tree, snapshot)
     read: list[tuple[str, str, str, str]] = []
     for key in snapshot.columns:
         schema, table, column = key
@@ -2292,9 +2332,120 @@ def read_column_classes(
                 schema,
                 table,
                 column,
-                (_class_of_key(key) or FAIL_CLOSED_CLASS).value,
+                (column_class(key) or FAIL_CLOSED_CLASS).value,
             ))
     return tuple(sorted(read))
+
+
+# Constructs that read columns without naming them, so no column walk can bound them.
+_UNNAMED_READS = (
+    exp.Columns,
+    exp.Pivot,
+    exp.PositionalColumn,
+    exp.Summarize,
+)
+
+
+def _reads_unnamed_columns(tree: exp.Expr) -> bool:
+    if any(tree.find_all(*_UNNAMED_READS)):
+        return True
+    if any(
+        join.args.get("method") in ("NATURAL", "POSITIONAL")
+        for join in tree.find_all(exp.Join)
+    ):
+        return True
+    if any(
+        not isinstance(table.this, exp.Identifier) or _renames_columns(table)
+        for table in tree.find_all(exp.Table)
+    ):
+        return True
+    # COUNT(*) counts rows; any other star left after expansion is unresolved.
+    return any(
+        not isinstance(star.parent, exp.Count)
+        or any(value for value in star.args.values())
+        for star in tree.find_all(exp.Star)
+    )
+
+
+def input_tier(tree: exp.Expr, expanded: exp.Expr, snapshot: SchemaSnapshot) -> Tier:
+    """The highest tier among every column a query reads, filters included.
+
+    For deciding whether a caller may ask the question at all, so columns that
+    cannot be named are CRITICAL.
+    """
+    read = input_columns(tree, expanded, snapshot)
+    if read is None:
+        return Tier.CRITICAL
+    return max((_input_column_tier(key) for key in read), default=Tier.LOW)
+
+
+def input_columns(
+    tree: exp.Expr, expanded: exp.Expr, snapshot: SchemaSnapshot
+) -> set[tuple[str, str, str]] | None:
+    """Every catalog column a query reads, filters included; None if unknowable.
+
+    Errs toward more: a name resolves to every same-named column of every table
+    in the query. ``tree`` is the query as written and ``expanded`` its
+    ``expand_star`` form; ``qualify`` drops ``NATURAL`` and ``USING``, and only
+    it names the columns behind ``*``.
+    """
+    # Star expansion is what `expanded` is for, so only its leftovers count.
+    written = tree.copy()
+    for star in list(written.find_all(exp.Star)):
+        projection = star.parent if isinstance(star.parent, exp.Column) else star
+        if isinstance(projection.parent, exp.Select):
+            projection.replace(exp.Literal.number(1))
+    if _reads_unnamed_columns(written) or _reads_unnamed_columns(expanded):
+        return None
+
+    columns: dict[str, list[tuple[str, str, str]]] = {}
+    tables = tables_in_scope(tree, snapshot)
+    for key in snapshot.columns:
+        if key[:2] in tables:
+            columns.setdefault(key[2].lower(), []).append(key)
+    binders = {
+        name.lower()
+        for table in tree.find_all(exp.Table)
+        for name in (table.name, table.alias)
+        if name
+    }
+    # Names the query itself defines. Whatever they were built from is walked too.
+    derived_binders = {
+        node.alias_or_name.lower()
+        for source in (tree, expanded)
+        for node in source.find_all(exp.DerivedTable)
+    }
+    derived = {alias.alias.lower() for alias in tree.find_all(exp.Alias)} | {
+        column.name.lower()
+        for alias in tree.find_all(exp.TableAlias)
+        for column in alias.columns
+    }
+
+    names: set[str] = set()
+    qualifiers: set[str] = set()
+    for column in (*written.find_all(exp.Column), *expanded.find_all(exp.Column)):
+        names.add(column.name.lower())
+        if column.table:
+            qualifiers.add(column.table.lower())
+    for join in tree.find_all(exp.Join):
+        names.update(item.name.lower() for item in join.args.get("using") or ())
+
+    # `t` alone is the whole row, and `x.y` may be a field of a column named `x`.
+    if names & binders or qualifiers - binders - derived_binders:
+        return None
+    if names - columns.keys() - derived - derived_binders:
+        return None
+    return {key for name in names | qualifiers for key in columns.get(name, ())}
+
+
+def _input_column_tier(key: tuple[str, str, str]) -> Tier:
+    """A column's tier as a question's subject; undeclared raw/prep counts High."""
+    schema, table, column = key
+    if schema in _INTERNAL_SCHEMAS:
+        declared = INTERNAL_CRITICAL.get((schema, table), {}).get(column)
+        return declared.tier if declared is not None else Tier.HIGH
+    data_class = column_class(key)
+    return data_class.tier if data_class is not None else Tier.CRITICAL
 
 
 def derive_query_tier(output_classes: dict[str, DataClass]) -> Tier:

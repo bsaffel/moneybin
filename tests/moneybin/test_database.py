@@ -458,9 +458,7 @@ class TestDatabaseOperations:
         """sql() method works for parameter-free queries."""
         db.execute("CREATE TABLE test2 (id INTEGER)")
         db.execute("INSERT INTO test2 VALUES (42)")
-        result = db.sql("SELECT * FROM test2").fetchone()
-        assert result is not None
-        assert result[0] == 42
+        assert db.sql("SELECT * FROM test2").fetchall() == [(42,)]
 
     def test_conn_property(self, db: Database) -> None:
         """Conn property exposes the underlying DuckDB connection."""
@@ -1151,11 +1149,11 @@ class TestCheckCoreSchemaDrift:
         from tests.moneybin.db_helpers import create_core_tables_raw
 
         create_core_tables_raw(db.conn)
-        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN display_name")
+        db.execute("ALTER TABLE core.dim_accounts DROP COLUMN account_name")
 
         drift = check_core_schema_drift(db)
         assert "core.dim_accounts" in drift
-        assert "display_name" in drift["core.dim_accounts"]
+        assert "account_name" in drift["core.dim_accounts"]
 
     def test_check_core_schema_drift_perf(self, db: Database) -> None:
         """Drift check is fast enough to run at every server boot."""

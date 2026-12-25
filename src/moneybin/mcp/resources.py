@@ -26,6 +26,7 @@ import logging
 
 from fastmcp import FastMCP
 
+from moneybin.mcp.pdf_disclosure import has_pdf_row_consent
 from moneybin.services.schema_catalog import build_schema_doc
 
 from .server import mcp
@@ -36,7 +37,7 @@ logger = logging.getLogger(__name__)
 def resource_schema() -> str:
     """Curated schema for ad-hoc SQL: interface tables, columns, comments, example queries."""
     logger.info("Resource read: moneybin://schema")
-    doc = build_schema_doc()
+    doc = build_schema_doc(pdf_columns_allowed=has_pdf_row_consent)
     return json.dumps(doc, indent=2, default=str)
 
 

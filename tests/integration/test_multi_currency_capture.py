@@ -16,6 +16,7 @@ import pytest
 from moneybin.database import Database, sqlmesh_context
 from moneybin.services.import_service import ImportService
 from tests.integration.conftest import make_secret_store
+from tests.moneybin.db_helpers import link_raw_accounts
 
 pytestmark = pytest.mark.integration
 
@@ -132,6 +133,7 @@ def test_tabular_currency_case_and_whitespace_variants_are_one_currency(
             [f"variant-txn-{i}", f"variant-acct-{i}", raw_currency],
         )
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -184,6 +186,7 @@ def test_plaid_account_currency_falls_back_to_the_unofficial_code(
             [account_id, iso_code, unofficial_code],
         )
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 

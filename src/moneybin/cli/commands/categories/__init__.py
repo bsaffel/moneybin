@@ -55,8 +55,8 @@ def categories_list(
             )
 
     envelope = build_envelope(data=payload, sensitivity="low")
+    render_or_json(envelope, output, cli_actor="categories_list")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="categories_list")
         return
     policy = get_terminal_policy(no_pager=no_pager)
     if not payload.categories:

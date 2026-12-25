@@ -1,0 +1,1 @@
+`moneybin investments holdings` and the matching AI read now warn when your broker lists a security with no shares, or with shares that have not vested, because company stock can then be missing or overstated. The investments guide explains how to record those shares by hand.

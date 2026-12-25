@@ -109,6 +109,22 @@ Origin: the account-identity work (`account-identity-resolution.md`),
 where a column-mapping confirm that *existed* went unseen because the
 agent path self-accepted it silently.
 
+## Privacy: guard what leaves the machine
+
+MoneyBin runs for one person on their own machine, so showing them their own
+data is not a leak. Privacy work protects data that leaves: to the AI host and
+its model provider, into logs and bug reports, or into public text. At the AI
+boundary the guarantee is narrow and absolute: Critical identifiers (account
+and routing numbers, and fields that can carry one) never reach the AI host in
+the clear. Free text, headers, names, messages and local CLI output are not
+masked for a number someone might have typed into them.
+
+Before adding a mask, name the egress it blocks and what it costs the normal
+case. A mask that guards an edge case and makes every ordinary use worse is a
+cost with no privacy return. Canonical statement and decision test:
+[`privacy-and-ai-trust.md` → "What MoneyBin guarantees when data leaves the
+machine"](../../docs/specs/privacy-and-ai-trust.md#what-moneybin-guarantees-when-data-leaves-the-machine).
+
 ## Coherence: one way to do each thing
 
 Coherence makes the foundation feel consistent from outside: every part

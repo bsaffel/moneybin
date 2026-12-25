@@ -12,8 +12,9 @@ does not promise a hosted or remote product.
 - The CLI and local MCP server are the primary interfaces. MCP write operations
   use dedicated, audited application paths; direct SQL access remains an
   operator capability, not a privacy boundary.
-- Using an AI client is an explicit data-sharing decision. MoneyBin does not
-  provide a general egress or consent gate for MCP tool results today.
+- Using a local AI client is an explicit data-sharing decision, and its tool
+  results are not gated. An AI app connected over a network gets no Medium or
+  High data without consent ([`remote-consent-gate.md`](remote-consent-gate.md)).
 
 Read the [Threat Model](../guides/threat-model.md) before using real data. It
 explains the protections that exist, the data flows that do not stay local, and

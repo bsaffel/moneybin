@@ -102,7 +102,7 @@ def test_an_accept_path_retirement_points_at_the_rematch_it_owes(
 ) -> None:
     """A reversal frees legs, and only the matcher can re-propose over them.
 
-    `set_status` and `accept_all_pending` reconcile inside their own transaction
+    `set_status` and `accept_previewed` reconcile inside their own transaction
     and return without a Tier 4 pass, so a transfer the freed leg now allows
     stays unproposed until some unrelated refresh runs. `TransactionMatcher.run`
     closes that gap by re-running Tier 4 itself; the accept paths cannot, so they

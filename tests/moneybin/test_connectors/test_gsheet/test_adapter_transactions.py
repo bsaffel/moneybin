@@ -17,24 +17,19 @@ from moneybin.connectors.gsheet.adapters.base import GSheetConnection
 from moneybin.connectors.gsheet.adapters.transactions import TransactionsAdapter
 from moneybin.database import Database
 from moneybin.extractors.tabular.transforms import TransformResult
-from tests.moneybin.db_helpers import create_core_tables
+from moneybin.repositories.account_links_repo import AccountLinksRepo
+from tests.moneybin.db_helpers import create_core_tables, name_account
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def _seed_dim_account(db: Database, *, account_id: str, display_name: str) -> None:
-    """Insert a minimal, person-named ``core.dim_accounts`` row.
-
-    Mirrors ``test_account_resolver.py``'s ``_seed_dim_account`` (kept local
-    here rather than imported cross-module): ``display_name_is_user_set``
-    defaults ``True`` because every candidate this file seeds stands in for
-    an account a person actually named.
-    """
+def _seed_dim_account(db: Database, *, account_id: str, account_name: str) -> None:
+    """Insert a minimal, person-named ``core.dim_accounts`` row."""
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, display_name, "
-        "display_name_is_user_set) VALUES (?, ?, TRUE)",  # test fixture insert
-        [account_id, display_name],
+        "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",
+        [account_id, account_name],
     )
+    name_account(db, account_id, account_name)
 
 
 def load_fixture(name: str) -> dict[str, Any]:
@@ -426,6 +421,44 @@ def test_accounts_named_in_a_non_latin_script_stay_distinct(
     assert keys[0] != keys[1]
 
 
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("Savings!", "Savings?"), ("Joint-Checking", "Joint Checking"), ("", "Unknown")],
+)
+def test_labels_that_derive_one_key_stay_separate_from_the_first_pull(
+    in_memory_db: Database,
+    sample_connection: GSheetConnection,
+    first: str,
+    second: str,
+) -> None:
+    """Two labels never share an account, and the next pull changes nothing.
+
+    Sharing one on the first pull filed both accounts' transactions together,
+    and the second pull then split them under new transaction ids, which
+    orphans the notes and splits keyed to the old ones.
+    """
+    adapter = TransactionsAdapter()
+    conn = _unbound(sample_connection)
+    df = _multi_account_df().with_columns(pl.Series("Account", [first, second, first]))
+
+    pulled = adapter.transform(df, conn, in_memory_db)
+    adapter.load(pulled, conn, in_memory_db, import_id="imp1", source_df=df)
+    keys = pulled["account_id"].to_list()
+    assert keys[0] == keys[2]
+    assert keys[0] != keys[1]
+    registered = in_memory_db.execute(
+        "SELECT account_id, account_name FROM raw.tabular_accounts "
+        "WHERE source_origin = ? ORDER BY account_id",
+        [conn.connection_id],
+    ).fetchall()
+    assert registered == [(keys[0], first or "unknown"), (keys[1], second)]
+
+    again = adapter.transform(df, conn, in_memory_db)
+    result = adapter.load(again, conn, in_memory_db, import_id="imp2", source_df=df)
+    assert again["transaction_id"].to_list() == pulled["transaction_id"].to_list()
+    assert result.rows_soft_deleted == 0
+
+
 def test_a_filler_label_is_not_recorded_as_an_authored_account_label(
     in_memory_db: Database, sample_connection: GSheetConnection
 ) -> None:
@@ -455,7 +488,7 @@ def test_a_filler_label_is_not_recorded_as_an_authored_account_label(
 def test_an_authored_name_outranks_a_filler_that_reached_the_key_first(
     in_memory_db: Database, sample_connection: GSheetConnection
 ) -> None:
-    """A blank cell and a typed "Unknown" share a key; the typed name wins.
+    """A blank cell and a typed "unknown" share a key; the typed name wins.
 
     First-label-wins would otherwise record the synthesized filler as the
     account's authored label — the exact promotion the filler is flagged to
@@ -464,7 +497,7 @@ def test_an_authored_name_outranks_a_filler_that_reached_the_key_first(
     adapter = TransactionsAdapter()
     conn = _unbound(sample_connection)
     df = _multi_account_df().with_columns(
-        pl.Series("Account", ["", "Unknown", "Unknown"])
+        pl.Series("Account", ["", "unknown", "unknown"])
     )
 
     transformed = adapter.transform(df, conn, in_memory_db)
@@ -475,28 +508,22 @@ def test_an_authored_name_outranks_a_filler_that_reached_the_key_first(
         "FROM raw.tabular_accounts WHERE source_origin = ?",
         [conn.connection_id],
     ).fetchall()
-    assert rows == [("unknown", "Unknown", "Unknown")]
+    assert rows == [("unknown", "unknown", "unknown")]
 
 
-def test_account_name_is_user_set_gates_the_resolvers_name_signal(
+def test_a_filler_label_is_not_a_name_the_resolver_matches(
     in_memory_db: Database, sample_connection: GSheetConnection
 ) -> None:
-    """``_link_sheet_accounts`` threads ``account_name_is_user_set`` correctly.
+    """Only a label a person typed in the sheet can match an existing account.
 
-    "Everyday Checking" is text a person typed in the sheet's Account column;
-    a blank cell's filler ("unknown") is not, even though it reads exactly
-    like a name. Seed a real, person-set candidate account under each label
-    and confirm the resolver's weak "name" rung proposes a merge candidate
-    only for the authored one -- mirrors
-    ``test_a_generated_source_name_is_not_a_name_match`` (test_account_resolver.py)
-    at the source side, exercised through the real gsheet ``load()`` wiring
-    rather than a directly constructed ``SourceAccount``.
+    A blank cell's filler ("unknown") reads like a name but is not one, so it
+    must not match the account that really is called that.
     """
     create_core_tables(in_memory_db)
     _seed_dim_account(
-        in_memory_db, account_id="acct_authored", display_name="Everyday Checking"
+        in_memory_db, account_id="acct_authored", account_name="Everyday Checking"
     )
-    _seed_dim_account(in_memory_db, account_id="acct_filler", display_name="unknown")
+    _seed_dim_account(in_memory_db, account_id="acct_filler", account_name="unknown")
 
     adapter = TransactionsAdapter()
     conn = _unbound(sample_connection)
@@ -508,8 +535,7 @@ def test_account_name_is_user_set_gates_the_resolvers_name_signal(
     # The resolver's separate, weaker "fallback" rung also proposes the
     # unnamed sheet account against every unremarkable existing account
     # regardless of this fix -- orthogonal noise this assertion excludes by
-    # scoping to the "name" signal specifically, which is the one
-    # account_name_is_user_set gates.
+    # scoping to the "name" signal specifically.
     name_candidates = in_memory_db.execute(
         "SELECT candidate_account_id FROM app.account_link_decisions "
         "WHERE status = 'pending' "
@@ -1042,3 +1068,75 @@ def test_a_dormant_account_returning_with_its_history_keeps_its_key(
         "rewards-card",
         "rewards-card",
     ]
+
+
+def _link(db: Database, *, account_id: str, key: str, status: str = "accepted") -> None:
+    AccountLinksRepo(db).insert(
+        link_id=f"{status}-{account_id}-{key}",
+        account_id=account_id,
+        ref_kind="source_native",
+        ref_value=key,
+        source_type="ofx",
+        source_origin="synthetic-bank",
+        decided_by="auto",
+        actor="test",
+        status=status,
+    )
+
+
+def _pull_bound(db: Database, conn: GSheetConnection) -> list[tuple[str, str]]:
+    adapter = TransactionsAdapter()
+    df = df_from_fixture(load_fixture("tiller_basic.yaml"))
+    adapter.load(adapter.transform(df, conn, db), conn, db, import_id="imp1")
+    return db.execute(
+        """
+        SELECT ref_value, account_id FROM app.account_links
+        WHERE source_type = 'gsheet' AND source_origin = ? AND status = 'accepted'
+        """,
+        [conn.connection_id],
+    ).fetchall()
+
+
+def test_a_bound_connection_links_its_rows_to_the_bound_account(
+    in_memory_db: Database, sample_connection: GSheetConnection
+) -> None:
+    """Staging drops rows with no link, so a pull has to write the bound one."""
+    conn = replace(sample_connection, account_id="canonical-a")
+    _link(in_memory_db, account_id="canonical-a", key="471166339912")
+
+    assert _pull_bound(in_memory_db, conn) == [("canonical-a", "canonical-a")]
+    # Every refresh pulls again.
+    assert _pull_bound(in_memory_db, conn) == [("canonical-a", "canonical-a")]
+
+
+def test_a_bound_connection_follows_a_merge(
+    in_memory_db: Database, sample_connection: GSheetConnection
+) -> None:
+    conn = replace(sample_connection, account_id="merged-away")
+    _link(in_memory_db, account_id="merged-away", key="471166339912", status="reversed")
+    _link(in_memory_db, account_id="survivor", key="471166339912")
+
+    assert _pull_bound(in_memory_db, conn) == [("merged-away", "survivor")]
+
+
+def test_a_connection_bound_to_a_source_key_never_borrows_a_matching_account(
+    in_memory_db: Database, sample_connection: GSheetConnection
+) -> None:
+    """Two institutions can use one key, so a match does not say whose sheet it is."""
+    conn = replace(sample_connection, account_id="471166339912")
+    _link(in_memory_db, account_id="unrelated", key="471166339912")
+
+    assert _pull_bound(in_memory_db, conn) == []
+
+
+def test_a_connection_bound_to_an_unknown_account_is_not_linked_to_itself(
+    in_memory_db: Database,
+    sample_connection: GSheetConnection,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The bound value may be an account number, so it never becomes an id."""
+    conn = replace(sample_connection, account_id="471166339912")
+    with caplog.at_level(logging.WARNING):
+        assert _pull_bound(in_memory_db, conn) == []
+    assert "moneybin system doctor" in caplog.text
+    assert "471166339912" not in caplog.text

@@ -31,7 +31,6 @@ def settings(
 ) -> None:
     AccountSettingsRepo(db).set(
         account_id="account",
-        display_name=None,
         official_name=None,
         last_four=None,
         account_subtype=None,
@@ -132,6 +131,10 @@ def test_reversing_account_route_retires_unresolved_standalone(
         link_id="account_link", reversed_by="user", actor="test"
     )
     assert InvestmentEventMembersRepo(comparison_db).active_members() == []
+    # Still evidence, but never under the provider's own account key.
+    assert comparison_db.execute(
+        "SELECT account_id FROM prep.stg_plaid__investment_transactions"
+    ).fetchall() == [(None,)]
     assert (
         comparison_db.execute(
             "SELECT COUNT(*) FROM raw.plaid_investment_transactions"

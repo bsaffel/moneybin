@@ -33,7 +33,6 @@ from moneybin.privacy.payloads.system import (
     RecoveryActionPayload,
     SectionUnavailable,
     SystemAuditCoarsePayload,
-    SystemAuditEventPayload,
     SystemAuditGetPayload,
     SystemAuditHistoryEntryPayload,
     SystemAuditHistoryPayload,
@@ -42,6 +41,7 @@ from moneybin.privacy.payloads.system import (
     SystemStatusCoarsePayload,
     SystemStatusGsheetRow,
     SystemStatusPayload,
+    audit_event_payload,
 )
 from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
@@ -173,6 +173,7 @@ def system_status() -> ResponseEnvelope[SystemStatusPayload]:
         actions.append(f"Run refresh_run to refresh derived tables ({cause})")
 
     actions.extend(_gsheet_action_hints(gsheet.needs_attention))
+    actions.extend(status.withheld.agent_hints)
 
     return build_envelope(
         data=status_adapters.overview_payload(status, gsheet, db_connections),
@@ -188,8 +189,8 @@ def system_doctor(full: bool = False) -> ResponseEnvelope[SystemDoctorPayload]:
     pre-built, directly-executable tool calls (each with ``tool``,
     ``arguments``, ``rationale``, ``confidence``, ``idempotent``) the
     agent can dispatch to remediate the issue without further reasoning.
-    May write SQLMesh state tables on first Context init. Call before
-    relying on analytical results to confirm the pipeline is self-consistent.
+    Call before relying on analytical results to confirm the pipeline is
+    self-consistent.
 
     Args:
         full: Scan every protected app.* row for audit coverage instead of the
@@ -199,7 +200,7 @@ def system_doctor(full: bool = False) -> ResponseEnvelope[SystemDoctorPayload]:
     from moneybin.database import get_database
     from moneybin.services.doctor_service import DoctorService
 
-    with get_database(read_only=False) as db:
+    with get_database(read_only=True) as db:
         report = DoctorService(db).run_all(verbose=False, full=full)
 
     actions: list[str] = []
@@ -221,6 +222,7 @@ def system_doctor(full: bool = False) -> ResponseEnvelope[SystemDoctorPayload]:
                     status=r.status,
                     detail=r.detail,
                     affected_ids=r.affected_ids,
+                    account_ids=r.account_ids,
                     recovery_actions=[
                         RecoveryActionPayload(
                             tool=a.tool,
@@ -386,25 +388,7 @@ def system_audit_get(operation_id: str) -> ResponseEnvelope[SystemAuditGetPayloa
     return build_envelope(
         data=SystemAuditGetPayload(
             operation_id=detail.operation_id,
-            events=[
-                SystemAuditEventPayload(
-                    audit_id=e.audit_id,
-                    occurred_at=e.occurred_at,
-                    actor=e.actor,
-                    action=e.action,
-                    target_schema=e.target_schema,
-                    target_table=e.target_table,
-                    target_id=e.target_id,
-                    before_value=e.before_value,
-                    after_value=e.after_value,
-                    parent_audit_id=e.parent_audit_id,
-                    operation_id=e.operation_id,
-                    context_json=e.context_json,
-                    is_undo=e.is_undo,
-                    undoes_operation_id=e.undoes_operation_id,
-                )
-                for e in detail.events
-            ],
+            events=[audit_event_payload(e) for e in detail.events],
             can_undo=detail.can_undo,
             undo_blocked_by=detail.undo_blocked_by,
         ),
@@ -488,26 +472,6 @@ def _export_status_section() -> ExportsStatus:
     return status_adapters.exports_status(readiness)
 
 
-def _audit_event_payload(event: Any) -> SystemAuditEventPayload:
-    """Project one existing AuditService row into the classified wire row."""
-    return SystemAuditEventPayload(
-        audit_id=event.audit_id,
-        occurred_at=event.occurred_at,
-        actor=event.actor,
-        action=event.action,
-        target_schema=event.target_schema,
-        target_table=event.target_table,
-        target_id=event.target_id,
-        before_value=event.before_value,
-        after_value=event.after_value,
-        parent_audit_id=event.parent_audit_id,
-        operation_id=event.operation_id,
-        context_json=event.context_json,
-        is_undo=event.is_undo,
-        undoes_operation_id=event.undoes_operation_id,
-    )
-
-
 def _audit_position(
     cursor: str | None,
     view: Literal["events", "history"],
@@ -581,7 +545,7 @@ def _audit_list_actions(
 
 @mcp_tool(
     dynamic_classification=True,
-    maximum_sensitivity=Sensitivity.MEDIUM,
+    maximum_sensitivity=Sensitivity.CRITICAL,
     read_only=False,
 )
 async def system_status_coarse(
@@ -722,7 +686,7 @@ async def system_audit_coarse(
                 snapshot=snapshot,
                 after=after,
             )
-            page = [_audit_event_payload(event) for event in events[:limit]]
+            page = [audit_event_payload(event) for event in events[:limit]]
             has_more = len(events) > limit
             snapshot_key = (
                 snapshot
@@ -842,7 +806,7 @@ async def system_audit_coarse(
     payload = AuditDetail(
         operation_id=None,
         audit_id=audit_id_value,
-        events=[_audit_event_payload(event) for event in events],
+        events=[audit_event_payload(event) for event in events],
         can_undo=None,
         undo_blocked_by=None,
     )
@@ -900,9 +864,3 @@ def register_system_tools(mcp: FastMCP) -> None:
 # Internal granular helpers retained for standard-boundary composition and
 # parity. They are never individually registered; the surface-budget guard
 # derives the complete required inventory from the replaced public cohorts.
-_LEGACY_INTERNAL_CALLBACKS = (
-    system_status,
-    system_doctor,
-    system_audit_history,
-    system_audit_get,
-)

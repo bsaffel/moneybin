@@ -1,0 +1,1 @@
+Removed the unused `app.account_settings.display_name` column. Account names live in `app.account_names` and show as `core.dim_accounts.account_name`; undoing an old change to a name is refused with the command that sets it. (MB-360)

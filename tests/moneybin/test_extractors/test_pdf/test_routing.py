@@ -827,25 +827,26 @@ def test_route_yearless_drift_row_fails_extraction_to_bridge(db: Database) -> No
 
 
 def test_mixed_width_wrapped_header_reaches_bridge_not_seed(db: Database) -> None:
-    """A wrapped-header statement with one odd-width row must reach the bridge.
+    """A wrapped-header statement with one unrejoinable row must reach the bridge.
 
-    Shape reconstruction refuses to derive a recipe when the rows aren't a single
-    uniform width (a description with an internal 2+-space gap gains a cell), but
-    the statement IS transaction-shaped — no line names the columns, so no other
-    rung recognises it. The failure classifier must still see it and report
-    ``transaction_table_underivable`` (→ bridge) rather than ``no_transaction_table``
-    (→ silent seed with no path to the assisted reader).
+    Shape reconstruction refuses when a wider row can't be rejoined (its surplus
+    cell may be a running balance), but the statement IS transaction-shaped — no
+    line names the columns, so no other rung recognises it. The failure classifier
+    must still see it and report ``transaction_table_underivable`` (→ bridge)
+    rather than ``no_transaction_table`` (→ silent seed with no path to the
+    assisted reader).
     """
     doc = PdfDocument(
-        source_file="chase_card.pdf",
+        source_file="sample_card.pdf",
         tables=[],
         text_lines=[
-            "CHASE FREEDOM UNLIMITED",
+            "SAMPLE CARD",
             "Minimum Payment Due: $25.00",
+            "Opening/Closing Date   12/23/24 - 01/22/25",
             "Date of",
             "Transaction   Merchant Name or Description   $ Amount",
             "12/24   COFFEE SHOP   25.00",
-            "12/26   PAYPAL   *SOMEVENDOR   40.00",  # internal 2-space gap → 4 cells
+            "12/26   SAMPLE VENDOR   40.00   1,234.56",  # trailing running balance
             "01/15   BOOKSTORE   15.00",
         ],
     )
@@ -854,6 +855,35 @@ def test_mixed_width_wrapped_header_reaches_bridge_not_seed(db: Database) -> Non
 
     assert decision.outcome == "seed"
     assert decision.reason == "transaction_table_underivable"
+
+
+def test_split_description_statement_routes_to_transactions(db: Database) -> None:
+    """One split description no longer sends a reconciling statement to seed."""
+    doc = PdfDocument(
+        source_file="sample_card.pdf",
+        tables=[],
+        text_lines=[
+            "SAMPLE CARD",
+            "Minimum Payment Due: $25.00",
+            "Previous Balance: $0.00",
+            "New Balance: $80.00",
+            "Opening/Closing Date   12/23/24 - 01/22/25",
+            "Date of",
+            "Transaction   Merchant Name or Description   $ Amount",
+            "12/24   COFFEE SHOP   25.00",
+            "12/26   SAMPLE   *SOMEVENDOR   40.00",
+            "01/15   BOOKSTORE   15.00",
+        ],
+    )
+
+    decision = route_pdf_import(doc, db)
+
+    assert decision.outcome == "transactions"
+    assert [r["description"] for r in decision.rows] == [
+        "COFFEE SHOP",
+        "SAMPLE *SOMEVENDOR",
+        "BOOKSTORE",
+    ]
 
 
 def test_european_number_format_is_not_bridge_eligible(
@@ -1535,7 +1565,7 @@ def test_declining_a_digitless_repair_logs_that_the_statement_still_loads(
     db: Database,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A decline is only "routing to seed" when the replay had nothing loadable.
+    """A decline is only "not loading" when the replay had nothing loadable.
 
     The digitless trigger fires on a replay that already reconciled, so declining
     the repair lets the statement load under the account id the saved recipe
@@ -1566,7 +1596,7 @@ def test_declining_a_digitless_repair_logs_that_the_statement_still_loads(
 
     assert decision.outcome == "transactions"
     assert decision.rederived is False
-    assert "routing to seed" not in caplog.text
+    assert "not loading the statement" not in caplog.text
     assert "loading the statement under the account id" in caplog.text
 
 

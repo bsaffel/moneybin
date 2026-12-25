@@ -29,13 +29,13 @@ def test_accounts_set_help_lists_new_flags() -> None:
     result = runner.invoke(app, ["accounts", "set", "--help"])
     assert result.exit_code == 0
     # Behavioral flags folded in from the removed narrow commands
-    assert "--display-name" in result.output
+    assert "--account-name" in result.output
     assert "--include" in result.output and "--exclude" in result.output
     assert "--archive" in result.output and "--unarchive" in result.output
 
 
 def test_accounts_rename_command_removed() -> None:
-    """`accounts rename` was folded into `accounts set --display-name`."""
+    """`accounts rename` was folded into `accounts set --account-name`."""
     result = runner.invoke(app, ["accounts", "rename", "x", "y"])
     assert result.exit_code != 0
 

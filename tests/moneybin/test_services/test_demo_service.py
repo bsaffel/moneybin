@@ -88,6 +88,7 @@ def _mock_pipeline(
     *,
     net_worth: str | None = "100.00",
     failing: int = 0,
+    warning: int = 0,
     segments: list[tuple[str, str]] | None = None,
 ) -> None:
     """Patch the heavy collaborators DemoService.run imports lazily.
@@ -122,6 +123,9 @@ def _mock_pipeline(
     invariants = [
         InvariantResult(name=f"chk{i}", status="fail", detail=None, affected_ids=[])
         for i in range(failing)
+    ] + [
+        InvariantResult(name=f"warn{i}", status="warn", detail=None, affected_ids=[])
+        for i in range(warning)
     ]
     doctor = mocker.patch("moneybin.services.doctor_service.DoctorService")
     doctor.return_value.run_all.return_value = DoctorReport(
@@ -204,11 +208,12 @@ def test_run_populates_fresh_demo_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mocker: Any
 ) -> None:
     monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
-    _mock_pipeline(mocker, net_worth="12345.67")
+    _mock_pipeline(mocker, net_worth="12345.67", warning=1)
 
     result = DemoService().run(persona="basic", seed=42)
 
     assert isinstance(result, DemoResult)
+    assert result.doctor_warning_names == ["warn0"]
     assert result.profile == DEMO_PROFILE
     assert result.account_count == 2
     assert result.transaction_count == 5

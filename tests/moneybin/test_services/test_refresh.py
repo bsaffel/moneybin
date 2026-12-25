@@ -32,6 +32,7 @@ from moneybin.orchestration.refresh import (
     # The step's own branches are the subject of the last section in this file.
     # Only two of them are swallows; a step that ran and crashed reports an
     # error `refresh()` carries out to the caller.
+    _run_gsheet_step,  # pyright: ignore[reportPrivateUsage]
     _run_identity_step,  # pyright: ignore[reportPrivateUsage]
     _run_rates_step,  # pyright: ignore[reportPrivateUsage]
     refresh,
@@ -82,7 +83,7 @@ def patched_services() -> Iterator[dict[str, MagicMock]]:
     gsheet_pull = MagicMock(return_value=[])
     matcher_run = MagicMock(return_value=_match_double())
     transform_apply = MagicMock(return_value=_make_apply_result(applied=True))
-    transform_sqlmesh = MagicMock(return_value=_make_apply_result(applied=True))
+    restate_models = MagicMock(return_value=_make_apply_result(applied=True))
     categorize_pending = MagicMock(
         return_value={
             "total": 0,
@@ -114,7 +115,7 @@ def patched_services() -> Iterator[dict[str, MagicMock]]:
             "moneybin.orchestration.refresh.TransformService",
             return_value=MagicMock(
                 apply=transform_apply,
-                _apply_sqlmesh=transform_sqlmesh,
+                restate_models=restate_models,
                 prepare_investments=MagicMock(
                     return_value=StageOutcome(step="investment_match", ran=True)
                 ),
@@ -138,7 +139,7 @@ def patched_services() -> Iterator[dict[str, MagicMock]]:
             "gsheet_pull": gsheet_pull,
             "matcher_run": matcher_run,
             "transform_apply": transform_apply,
-            "transform_sqlmesh": transform_sqlmesh,
+            "restate_models": restate_models,
             "categorize_pending": categorize_pending,
             "auto_stats": auto_stats,
             "identity": identity,
@@ -173,8 +174,12 @@ def patch_all_refresh_stages(monkeypatch: pytest.MonkeyPatch, calls: list[str]) 
             calls.append("transform")
             return _make_apply_result()
 
+        def _restate_models(models: Collection[str]) -> ApplyResult:
+            calls.append(f"restate {' '.join(sorted(models))}")
+            return _make_apply_result()
+
         service.apply.side_effect = _apply
-        service._apply_sqlmesh.side_effect = _apply
+        service.restate_models.side_effect = _restate_models
         return service
 
     def _categorize(_db: Database) -> StageOutcome:
@@ -466,7 +471,7 @@ def test_identity_can_run_surgically(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_rates_run_after_transform_when_no_new_rates_need_consuming(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Rate planning needs Core rows, and a no-op backfill needs no second apply."""
+    """Rate planning needs Core rows, and a no-op backfill needs no rebuild."""
     calls: list[str] = []
     patch_all_refresh_stages(monkeypatch, calls)
 
@@ -477,7 +482,7 @@ def test_rates_run_after_transform_when_no_new_rates_need_consuming(
 
 
 @pytest.mark.unit
-def test_refresh_rebuilds_transforms_after_writing_rates(
+def test_refresh_rebuilds_only_rate_readers_after_writing_rates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A fetched rate affects FX accounting before the same refresh succeeds."""
@@ -500,7 +505,7 @@ def test_refresh_rebuilds_transforms_after_writing_rates(
         "categorize",
         "identity",
         "rates",
-        "transform",
+        "restate raw.exchange_rate_coverage raw.exchange_rates",
     ]
     assert [stage.step for stage in result.stages].count("transform") == 1
     assert result.stage("transform") == StageOutcome(step="transform", ran=True)
@@ -515,7 +520,7 @@ def test_refresh_surfaces_failure_while_consuming_written_rates(
     patch_all_refresh_stages(monkeypatch, calls)
     transform = MagicMock()
     transform.apply.return_value = _make_apply_result()
-    transform._apply_sqlmesh.return_value = ApplyResult(
+    transform.restate_models.return_value = ApplyResult(
         applied=False, duration_seconds=2.0, error="SecondPassError"
     )
     monkeypatch.setattr(
@@ -1610,7 +1615,7 @@ def test_refresh_surfaces_a_blocking_investment_match_failure(
     # The service attempted prerequisites, but SQLMesh never ran.
     assert result.stage("transform") is None
     patched_services["transform_apply"].assert_called_once_with(actor="system")
-    patched_services["transform_sqlmesh"].assert_not_called()
+    patched_services["restate_models"].assert_not_called()
 
 
 def test_refresh_marks_a_requested_categorize_that_could_not_run(
@@ -1835,3 +1840,29 @@ def test_refresh_lists_stages_in_canonical_pipeline_order(
         "identity",
         "rates",
     ]
+
+
+def test_gsheet_step_logs_omit_engine_error_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Engine errors quote row values; only the type and origin are logged."""
+    caplog.set_level(logging.DEBUG, logger="moneybin.orchestration.refresh")
+
+    with (
+        patch("moneybin.secrets.SecretStore"),
+        patch("moneybin.config.get_settings"),
+        patch(
+            "moneybin.connectors.gsheet.pull_service.GSheetPullService",
+            side_effect=duckdb.ConversionException("bad 'SYNTHETIC CAFE ZQ7X'"),
+        ),
+        patch(
+            "moneybin.repositories.gsheet_connections_repo.GSheetConnectionsRepo"
+        ) as repo,
+    ):
+        repo.return_value.list_healthy.return_value = []
+        assert _run_gsheet_step(MagicMock(spec=Database)) == []
+
+    assert "ConversionException" in caplog.text
+    assert "SYNTHETIC CAFE" not in caplog.text
+    assert "ZQ7X" not in caplog.text
+    assert "Traceback" not in caplog.text

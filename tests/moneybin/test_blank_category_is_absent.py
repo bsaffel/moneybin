@@ -18,6 +18,7 @@ from __future__ import annotations
 import pytest
 
 from moneybin.database import Database, sqlmesh_context
+from tests.moneybin.db_helpers import link_raw_accounts
 
 pytestmark = pytest.mark.integration
 
@@ -90,6 +91,7 @@ def test_a_whitespace_category_from_a_csv_is_absent_as_a_term(
     """
     _insert_tabular_transaction(db, txn_id="csv_blank", category="   ")
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -105,6 +107,7 @@ def test_a_whitespace_category_from_a_manual_entry_is_absent_as_a_term(
     """The manual arm trims nothing at all, so it has the same gap."""
     _insert_manual_transaction(db, txn_id="manual_blank", category="   ")
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -127,6 +130,7 @@ def test_a_non_breaking_space_category_is_absent_as_a_term(
     """
     _insert_tabular_transaction(db, txn_id="csv_nbsp", category="\xa0　")
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -151,6 +155,7 @@ def test_a_blanked_category_takes_its_subcategory_with_it(db: Database) -> None:
         db, txn_id="csv_orphan", category="   ", subcategory="Coffee"
     )
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -168,6 +173,7 @@ def test_a_blanked_category_takes_its_subcategory_with_it_on_the_manual_arm(
         db, txn_id="manual_orphan", category="   ", subcategory="Coffee"
     )
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -188,6 +194,7 @@ def test_a_blank_subcategory_leaves_its_category_standing(db: Database) -> None:
         db, txn_id="csv_blank_sub", category="Groceries", subcategory="   "
     )
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -205,6 +212,7 @@ def test_a_category_a_person_wrote_survives_the_trim(db: Database) -> None:
     """
     _insert_tabular_transaction(db, txn_id="csv_real", category="  Groceries  ")
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -223,6 +231,7 @@ def test_a_category_the_source_supplied_never_reaches_the_fact(db: Database) -> 
     """
     _insert_tabular_transaction(db, txn_id="csv_term", category="Groceries")
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 

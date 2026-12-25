@@ -134,6 +134,11 @@ def detect_format(
     return FormatInfo(file_type=file_type, file_size=file_size)
 
 
+def file_type_from_extension(path: Path) -> str:
+    """The file type the extension claims; ``csv`` when it claims none."""
+    return _EXTENSION_MAP.get(path.suffix.lower(), "csv")
+
+
 def _detect_type_from_extension(path: Path) -> str:
     suffix = path.suffix.lower()
     if suffix in _EXTENSION_MAP:
@@ -167,6 +172,10 @@ def _verify_magic_bytes(
     )
 
 
+class TabularLimitError(ValueError):
+    """The file is over a size or row limit: refused, not unreadable."""
+
+
 def _check_size_limit(path: Path, file_type: str, file_size: int) -> None:
     from moneybin.config import get_settings
 
@@ -181,7 +190,7 @@ def _check_size_limit(path: Path, file_type: str, file_size: int) -> None:
 
     if file_size > limit:
         size_mb = file_size / (1024 * 1024)
-        raise ValueError(
+        raise TabularLimitError(
             f"File {path.name} is {size_mb:.1f} MB, exceeding the "
             f"{limit_mb} MB limit for {'binary' if is_binary else 'text'} "
             f"formats. Use --no-size-limit to override."

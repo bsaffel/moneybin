@@ -16,6 +16,7 @@ import pytest
 
 from moneybin.database import Database, sqlmesh_context
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
+from tests.moneybin.db_helpers import link_raw_accounts
 
 pytestmark = pytest.mark.integration
 
@@ -102,6 +103,7 @@ def test_is_categorizable_is_true_only_for_the_row_failing_no_condition(
     db: Database,
 ) -> None:
     seed_one_row_per_exclusion(db)
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -165,6 +167,7 @@ def test_an_archive_change_advances_updated_at_on_every_row_of_the_account(
     _insert_transaction(
         db, source_id="t_renamed", account_id="acct_renamed", amount=Decimal("-9.00")
     )
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 

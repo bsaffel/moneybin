@@ -8,11 +8,11 @@ from moneybin.config import MatchingSettings
 from moneybin.database import Database
 from moneybin.matching.engine import MatchResult, TransactionMatcher
 from moneybin.matching.persistence import (
-    get_active_matches,
     get_pending_matches,
 )
 from moneybin.matching.scoring import CandidatePair
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
+from tests.moneybin.db_helpers import active_match_decisions
 from tests.moneybin.matching.conftest import create_matcher_tables as _create_test_table
 from tests.moneybin.matching.conftest import insert_matcher_row as _insert
 
@@ -186,7 +186,7 @@ class TestRunTierAssignment:
         )
 
         assert result.auto_merged == 1
-        matches = get_active_matches(db, match_type="dedup")
+        matches = active_match_decisions(db, match_type="dedup")
         assert [m["source_transaction_id_b"] for m in matches] == ["z"]
 
 
@@ -429,7 +429,7 @@ class TestTransactionMatcher:
         assert result1.auto_merged == 1
 
         # Undo and reject
-        matches = get_active_matches(db, match_type="dedup")
+        matches = active_match_decisions(db, match_type="dedup")
         repo = MatchDecisionsRepo(db)
         repo.reverse(matches[0]["match_id"], reversed_by="user", actor="cli")
         repo.update_status(
@@ -736,7 +736,7 @@ class TestCrossSourceAgreementGate:
         result = matcher.run()
         assert result.auto_merged == 1
 
-        matches = get_active_matches(db, match_type="dedup")
+        matches = active_match_decisions(db, match_type="dedup")
         assert len(matches) == 1
         signals = matches[0]["match_signals"]
         if isinstance(signals, str):
@@ -935,3 +935,97 @@ class TestTransferDetection:
         matcher = TransactionMatcher(db, settings, table="main._test_unioned")
         result = matcher.run()
         assert result.pending_transfers == 0
+
+
+class TestRepeatedSourceRows:
+    """Copies of one source row, told apart only by their source account key."""
+
+    @staticmethod
+    def _import_copy(db: Database, copy: int, *stids: str) -> None:
+        for stid in stids:
+            _insert(
+                db,
+                stid,
+                "acct1",
+                "2026-03-15",
+                "-5.00",
+                "COFFEE SHOP",
+                "pdf",
+                "document",
+                f"copy{copy}.pdf",
+                f"pdf_doc_{copy}",
+            )
+
+    @staticmethod
+    def _edges(db: Database) -> list[tuple[str, str]]:
+        return [
+            (m["source_transaction_id_a"], m["source_transaction_id_b"])
+            for m in active_match_decisions(db)
+        ]
+
+    def test_every_further_copy_shares_one_decision(self, db: Database) -> None:
+        _create_test_table(db)
+        matcher = TransactionMatcher(db, MatchingSettings(), table="main._test_unioned")
+        for copy in (1, 2, 3):
+            self._import_copy(db, copy, "pdf_a")
+        assert matcher.run().auto_merged == 1
+
+        self._import_copy(db, 4, "pdf_a")
+
+        assert matcher.run().auto_merged == 0
+        assert self._edges(db) == [("pdf_a", "pdf_a")]
+
+    def test_identical_purchases_in_one_statement_stay_separate(
+        self, db: Database
+    ) -> None:
+        """Two coffees, imported twice: two decisions, neither joining the coffees."""
+        _create_test_table(db)
+        for copy in (1, 2):
+            self._import_copy(db, copy, "pdf_a", "pdf_b")
+
+        TransactionMatcher(db, MatchingSettings(), table="main._test_unioned").run()
+
+        assert sorted(self._edges(db)) == [("pdf_a", "pdf_a"), ("pdf_b", "pdf_b")]
+
+    def test_a_repeat_still_matches_another_source(self, db: Database) -> None:
+        _create_test_table(db)
+        for copy in (1, 2):
+            self._import_copy(db, copy, "pdf_a")
+        _insert(
+            db,
+            "fitid_1",
+            "acct1",
+            "2026-03-15",
+            "-5.00",
+            "COFFEE SHOP",
+            "ofx",
+            "bank",
+            "jan.ofx",
+        )
+
+        TransactionMatcher(db, MatchingSettings(), table="main._test_unioned").run()
+
+        assert sorted(self._edges(db)) == [("fitid_1", "pdf_a"), ("pdf_a", "pdf_a")]
+
+    def test_one_id_under_two_origins_is_not_a_repeat(self, db: Database) -> None:
+        """Review looks sides up by id, so it could not tell these two apart."""
+        _create_test_table(db)
+        for origin in ("bank_a", "bank_b"):
+            _insert(
+                db,
+                "FITID1",
+                "acct1",
+                "2026-03-15",
+                "-5.00",
+                "COFFEE SHOP",
+                "ofx",
+                origin,
+                f"{origin}.ofx",
+            )
+
+        result = TransactionMatcher(
+            db, MatchingSettings(), table="main._test_unioned"
+        ).run()
+
+        assert not result.has_matches
+        assert not result.has_pending

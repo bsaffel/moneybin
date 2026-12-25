@@ -43,11 +43,10 @@ from pydantic import BaseModel
 # private path fails at import, not silently, if typer moves it.
 from typer._click.globals import get_current_context
 
-from moneybin.cli.render import render_human_text, render_note
+from moneybin.cli.render import render_human_text
 from moneybin.errors import UserError
 from moneybin.privacy.classified_envelope import classify
 from moneybin.privacy.log import build_tool_call_event, write_privacy_event
-from moneybin.privacy.redaction import has_active_transform, redact_typed
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import (
     ResponseEnvelope,
@@ -106,6 +105,9 @@ def emit_human_result(
         if page_text(answer, color=policy.color, wide=wide):
             return
     sys.stdout.write(text)
+    # A redirected stdout is block-buffered, so notes a command writes to stderr
+    # next would otherwise land above the outcome they explain.
+    sys.stdout.flush()
 
 
 # DEPRECATED: direct-human-output — migrate this text path through the shared
@@ -153,33 +155,6 @@ def share_count(value: Decimal | None) -> str | None:
     """
     # `f`, because `normalize()` alone turns `60` into `6E+1`.
     return None if value is None else format(value.normalize(), "f")
-
-
-def echo_applied_rates(
-    applied_rates: Sequence[ResolvedRate], target_currency: str | None
-) -> None:
-    """State the rates behind a converted figure, on stderr.
-
-    Requirement 10 on the surfaces that cannot read `applied_rates` off an
-    envelope. Shared by every terminal path that prints a converted number —
-    the registered reports and the investments portfolio total — because two
-    renderings of one disclosure drift apart, and the one that drifts is the
-    one nobody is looking at.
-
-    Summarized rather than enumerated: a twelve-month rollup in three
-    currencies applies thirty-six rates, and thirty-six lines under a table is
-    a wall nobody reads. The exact rate prints when there is exactly one — the
-    common case, and the only one a single line can state without choosing
-    which rate to favour. The full set rides the JSON envelope.
-
-    stderr per `cli.md` "Exit Codes & stderr": this is a diagnostic about the
-    answer, not the answer, and redirecting to a file or a downstream parser
-    must not append prose to the data stream.
-    """
-    note = applied_rates_note(applied_rates, target_currency)
-    if note is None:
-        return
-    render_note(note)
 
 
 def applied_rates_note(
@@ -420,26 +395,28 @@ def render_or_json(
 ) -> None:
     """Render a response envelope as text or JSON.
 
-    TEXT path: delegates to ``render_fn`` (caller owns text formatting and
-    is expected to display only appropriate fields such as last_4). No
-    redaction and no privacy.log event.
+    Both formats write a ``privacy.log.jsonl`` event with
+    ``actor="cli.<actor>"`` and ``action="tool_call"``: an AI host reads a
+    command's text as easily as its JSON. A command that renders its own text
+    calls this first, unguarded, then returns when ``output`` is JSON.
+    ``actor`` is ``cli_actor`` when given and the derived command path
+    otherwise, so a command cannot lose its audit row by forgetting a keyword.
+    A call with no click context writes nothing rather than falling back to
+    ``"unknown"`` the way the error path does: that path only ever runs under a
+    CLI invocation, while this one is also called directly by unit tests and
+    library code, where a row would name an invocation that never happened. The
+    context is a ``ContextVar``, so render on the thread handling the command —
+    a render dispatched to a worker thread inherits no context and would audit
+    nothing.
+
+    TEXT path: delegates to ``render_fn`` (caller owns text formatting).
 
     JSON path:
-    - Applies ``redact_typed`` to mask CRITICAL fields (e.g. ACCOUNT_IDENTIFIER)
-      before serialising, mirroring the ``@mcp_tool`` decorator's behaviour.
-    - Writes a ``privacy.log.jsonl`` event with ``actor="cli.<actor>"`` and
-      ``action="tool_call"``. ``actor`` is ``cli_actor`` when given and the
-      derived command path otherwise, so a command cannot lose its audit row
-      by forgetting a keyword. A call with no click context writes nothing
-      rather than falling back to ``"unknown"`` the way the error path does:
-      that path only ever runs under a CLI invocation, while this one is also
-      called directly by unit tests and library code, where a row would name
-      an invocation that never happened. The context is a ``ContextVar``, so
-      render on the thread handling the command — a render dispatched to a
-      worker thread inherits no context and would audit nothing.
-    - ``json_fields`` field-filter (``--json-fields`` flag) runs post-redaction,
-      on a bare ``list`` payload or on the single list-valued field of a typed
-      payload. See ``_project_fields`` for why exactly one is the condition.
+    - Serialises the payload unredacted: local CLI output is the user's own
+      data on their own machine. The envelope's sensitivity is still stamped.
+    - ``json_fields`` field-filter (``--json-fields`` flag) runs on a bare
+      ``list`` payload or on the single list-valued field of a typed payload.
+      See ``_project_fields`` for why exactly one is the condition.
 
     When ``json_fields`` is supplied (and non-empty) and ``output`` is JSON,
     only those comma-separated keys are kept in each row.
@@ -452,11 +429,6 @@ def render_or_json(
     SQL lineage rather than the payload type; for typed payloads leave it
     ``None`` and the classes are derived from the payload's annotations.
     """
-    if output == OutputFormat.TEXT:
-        if render_fn is not None:
-            render_fn(envelope)
-        return
-
     # Capture the payload's declared classes BEFORE the json_fields filter
     # mutates envelope.data into a bare list[dict] — otherwise the privacy
     # log records classes_returned=[] for filtered responses, losing the
@@ -465,34 +437,21 @@ def render_or_json(
         type(envelope.data) if envelope.data is not None else type(None)
     )  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
 
-    # Redact fields with an active transform before serialising. Skip the walk
-    # for payloads with none — the result would be value-identical and the cost
-    # is real. Derive from the payload TYPE (same source the MCP decorator uses)
-    # rather than envelope.summary.sensitivity, which CLI commands set manually
-    # and often understate (e.g. accounts_resolve passes "low" but its payload
-    # contains ACCOUNT_IDENTIFIER → an active transform).
-    #
-    # Deliberately NOT gated on `envelope.error is None`. That gate was only
-    # safe while every error envelope came from build_error_envelope, which
-    # forces data=[]. A caller may now attach `error` to a payload-carrying
-    # envelope when the payload explains the failure, so skipping on `error`
-    # would leave real payload data unwalked. Walking a data=[] error envelope
-    # is nearly free. Mirrors the same removal in the @mcp_tool decorator.
-    if (
-        envelope.data is not None  # pyright: ignore[reportUnknownMemberType]
-        and _has_active_transform(original_data_type)  # pyright: ignore[reportUnknownArgumentType]
-    ):
-        redacted_data = redact_typed(envelope.data, consent=None)  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
-        envelope = dataclasses.replace(envelope, data=redacted_data)  # pyright: ignore[reportUnknownArgumentType]
-
     # Stamp summary.sensitivity from the derived tier so the emitted envelope's
     # summary matches what was actually returned. Mirrors the MCP decorator's
     # post-call correction. Agents using `summary.sensitivity` to decide trust
     # level would otherwise underestimate the tier whenever a CLI command
     # passes a too-low value to build_envelope().
-    derived_sensitivity = derive_log_sensitivity(
-        original_data_type,  # pyright: ignore[reportUnknownArgumentType]
-        envelope.summary.sensitivity,
+    # A dynamic-classification caller (``classes_returned`` given) already derived
+    # its tier from the variants it returned, as the MCP decorator's no-op stamp
+    # does for dynamic tools; the static payload type would only overstate it.
+    derived_sensitivity = (
+        envelope.summary.sensitivity
+        if classes_returned is not None
+        else derive_log_sensitivity(
+            original_data_type,  # pyright: ignore[reportUnknownArgumentType]
+            envelope.summary.sensitivity,
+        )
     )
     if derived_sensitivity != envelope.summary.sensitivity:
         updated_summary = dataclasses.replace(
@@ -501,7 +460,7 @@ def render_or_json(
         )
         envelope = dataclasses.replace(envelope, summary=updated_summary)  # pyright: ignore[reportUnknownArgumentType]
 
-    if json_fields:
+    if json_fields and output == OutputFormat.JSON:
         fields = {f.strip() for f in json_fields.split(",") if f.strip()}
         projected = _project_fields(envelope.data, fields)  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
         if projected is not None:
@@ -528,6 +487,11 @@ def render_or_json(
                 row_count=envelope.summary.returned_count,
             )
         )
+
+    if output == OutputFormat.TEXT:
+        if render_fn is not None:
+            render_fn(envelope)
+        return
 
     typer.echo(envelope.to_json())
 
@@ -569,11 +533,9 @@ def _project_fields(data: Any, fields: set[str]) -> Any | None:
     apply" behaviour. An untyped ``dict`` payload carries no declaration and
     no-ops for the same reason its count is 1.
 
-    Runs on the *serialized* payload, after ``redact_typed`` has walked the
-    original: a projection naming a CRITICAL field must hand back the mask, not
-    the value. Returning a plain dict rather than a rebuilt dataclass is what
-    makes that safe — a rebuilt payload would have to hold `dict` rows in a
-    field typed for row objects.
+    Runs on the *serialized* payload. Returning a plain dict rather than a
+    rebuilt dataclass keeps it safe — a rebuilt payload would have to hold
+    `dict` rows in a field typed for row objects.
     """
     if isinstance(data, list):
         return _project_rows(cast("list[Any]", data), fields)
@@ -674,36 +636,6 @@ def derive_log_sensitivity(payload_type: type, envelope_sensitivity: str) -> str
     if payload_type in (list, dict, tuple, set, type(None)):
         return envelope_sensitivity
     return classify(payload_type).sensitivity
-
-
-def _has_active_transform(payload_type: type) -> bool:
-    """Return True if ``payload_type`` carries any field with an active transform.
-
-    Used by the JSON output path to skip ``redact_typed`` for payloads that
-    would pass through unchanged. Delegates to the same
-    ``has_active_transform`` gate the ``@mcp_tool`` decorator's wrapper uses
-    (``decorator.py``) — and the call site pairs it with the same
-    data-presence-only check, never an ``envelope.error is None`` clause — so
-    the CLI and MCP redaction paths stay coherent:
-    when PR3 wires HIGH/MEDIUM transforms (hash-placeholder for MERCHANT_NAME,
-    date-shifting for TXN_DATE), both paths begin redacting those fields
-    together. A ``tier == CRITICAL`` check here would be the "CRITICAL-only
-    trap" — it would leave the CLI ``--output json`` path leaking MEDIUM/HIGH
-    fields the MCP path masks.
-
-    ``PrivacyContractError`` deliberately propagates: a typed payload
-    missing ``Annotated[T, DataClass]`` metadata is a contract bug, not
-    a "non-critical" case. The MCP path fails the same way at
-    registration time; the CLI has no equivalent gate so this is the
-    only place the violation can surface.
-    """
-    # Bare builtin containers (legacy CLI commands still passing dict/list
-    # payloads pre-typed-payload migration) have no field annotations.
-    # Short-circuit so we don't conflate "no annotation possible" with
-    # "annotation missing on a typed payload".
-    if payload_type in (list, dict, tuple, set):
-        return False
-    return has_active_transform(payload_type)
 
 
 def emit_json_error(user_error: UserError) -> None:

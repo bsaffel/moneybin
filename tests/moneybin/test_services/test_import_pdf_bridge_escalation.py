@@ -1,19 +1,21 @@
 """Tests for Phase 2b Option B: import_files escalates bridge-eligible PDFs.
 
 When a driving agent is present (``actor_kind="agent"``), ``_import_pdf`` stops
-on a bridge-eligible layout instead of silently seeding: without a recorded
-consent it raises a content-free ``AIAssistanceRequired``; with one it raises a
-redacted ``BridgePayload``. With no agent (``actor_kind="human"``), the Phase 2a
-seed fallback is preserved and a consent argument changes nothing.
+on a bridge-eligible layout and offers AI help: without a recorded consent it
+raises a content-free ``AIAssistanceRequired``; with one it raises a redacted
+``BridgePayload``. With no agent (``actor_kind="human"``) it raises
+``PDFNeedsExtractionError`` and a consent argument changes nothing. Every one of
+these attempts leaves one ``failed`` import-log row and no seed.
 
 These stub ``PDFExtractor.extract`` + ``route_pdf_import`` so the unit under
-test is ``_import_pdf``'s escalate-vs-seed branch, not routing math.
+test is ``_import_pdf``'s escalate-vs-fail branch, not routing math.
 """
 
 from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -30,7 +32,7 @@ from moneybin.services.import_confirmation import (
     ImportConfirmationRequiredError,
     confirmation_payload_dict,
 )
-from moneybin.services.import_service import ImportService
+from moneybin.services.import_service import ImportService, PDFNeedsExtractionError
 
 
 def _consent(path: Path) -> DisclosureConsent:
@@ -128,11 +130,16 @@ def _audit_count(db: Database) -> int:
     return row[0] if row else 0
 
 
-def _import_log_count(db: Database, source_file: Path) -> int:
-    row = db.conn.execute(
-        "SELECT COUNT(*) FROM app.import_log WHERE source_file = ?",
+def _import_log_rows(db: Database, source_file: Path) -> list[tuple[str, int, int]]:
+    return db.conn.execute(
+        "SELECT status, rows_total, rows_imported FROM app.import_log "
+        "WHERE source_file = ?",
         [str(source_file)],
-    ).fetchone()
+    ).fetchall()
+
+
+def _seed_count(db: Database) -> int:
+    row = db.conn.execute("SELECT COUNT(*) FROM raw.pdf_seeds").fetchone()
     return row[0] if row else 0
 
 
@@ -178,17 +185,24 @@ def test_agent_bridge_eligible_with_consent_releases_payload(
     assert isinstance(excinfo.value.outcome.proposed, BridgePayload)
 
 
-def test_agent_escalation_writes_no_import_log_row(
-    db: Database, tmp_path: Path, stub_pipeline: list[RouteDecision]
+@pytest.mark.parametrize("consented", [False, True], ids=["no-consent", "consent"])
+def test_agent_escalation_logs_one_failed_attempt(
+    db: Database, tmp_path: Path, stub_pipeline: list[RouteDecision], consented: bool
 ) -> None:
-    # A hand-off loads nothing, so begin_import must not have run.
+    # A hand-off loads nothing, and the attempt is on record as having failed.
     stub_pipeline.append(_decision(reason="low_confidence"))
     path = _pdf_path(tmp_path)
 
     with pytest.raises(ImportConfirmationRequiredError):
-        ImportService(db).import_file(path, refresh=False, actor_kind="agent")
+        ImportService(db).import_file(
+            path,
+            refresh=False,
+            actor_kind="agent",
+            disclosure_consent=_consent(path) if consented else None,
+        )
 
-    assert _import_log_count(db, path) == 0
+    assert _import_log_rows(db, path) == [("failed", 0, 0)]
+    assert _seed_count(db) == 0
 
 
 def test_agent_escalation_without_consent_neither_audits_nor_counts(
@@ -280,36 +294,53 @@ def test_confirmation_payload_dict_ai_assistance_is_none_for_other_channels() ->
 
 
 @pytest.mark.parametrize("reason", ["no_transaction_table", "no_rows"])
-def test_agent_non_bridge_reason_seeds_not_escalates(
+def test_agent_non_bridge_reason_fails_not_escalates(
     db: Database, tmp_path: Path, reason: str, stub_pipeline: list[RouteDecision]
 ) -> None:
-    # Non-bridge-eligible failures always seed, even with an agent present.
+    # AI help can't fix these, so even an agent gets the plain failure.
     stub_pipeline.append(_decision(reason=reason))
     path = _pdf_path(tmp_path)
 
-    result = ImportService(db).import_file(path, refresh=False, actor_kind="agent")
+    with pytest.raises(PDFNeedsExtractionError):
+        ImportService(db).import_file(
+            path, refresh=False, actor_kind="agent", disclosure_consent=_consent(path)
+        )
 
-    assert result.import_id is not None
-    assert _import_log_count(db, path) == 1
+    assert _import_log_rows(db, path) == [("failed", 0, 0)]
+    assert _seed_count(db) == 0
+    assert _audit_count(db) == 0
 
 
 # ---------------------------------------------------------------------------
-# No agent → Phase 2a seed fallback preserved
+# No agent → plain failure
 # ---------------------------------------------------------------------------
 
 
-def test_human_bridge_eligible_seeds_not_escalates(
-    db: Database, tmp_path: Path, stub_pipeline: list[RouteDecision]
+@pytest.mark.parametrize(
+    ("actor_kind", "unattended"),
+    [("human", False), ("human", True), ("agent", True)],
+)
+def test_bridge_eligible_without_a_driven_agent_fails_not_escalates(
+    db: Database,
+    tmp_path: Path,
+    stub_pipeline: list[RouteDecision],
+    actor_kind: Literal["human", "agent"],
+    unattended: bool,
 ) -> None:
-    # Same bridge-eligible decision, but no agent → seed, no escalation.
+    # Same bridge-eligible decision, but nobody to hand it to.
     stub_pipeline.append(_decision(reason="low_confidence"))
     path = _pdf_path(tmp_path)
 
-    result = ImportService(db).import_file(
-        path, refresh=False, actor_kind="human", disclosure_consent=_consent(path)
-    )
+    with pytest.raises(PDFNeedsExtractionError):
+        ImportService(db).import_file(
+            path,
+            refresh=False,
+            actor_kind=actor_kind,
+            unattended=unattended,
+            disclosure_consent=_consent(path),
+        )
 
-    assert result.import_id is not None
-    assert _import_log_count(db, path) == 1
+    assert _import_log_rows(db, path) == [("failed", 0, 0)]
+    assert _seed_count(db) == 0
     # A consent never turns a human-actor import into a disclosure.
     assert _audit_count(db) == 0

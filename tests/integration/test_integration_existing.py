@@ -251,13 +251,7 @@ class TestQueryFormatFlag:
         mock_settings.database.path = db_path
         monkeypatch.setattr("moneybin.config.get_settings", lambda: mock_settings)
 
-        # Mock _create_init_script to avoid SecretStore
-        init_script = tmp_path / "init.sql"
-        init_script.touch()
-        monkeypatch.setattr(
-            "moneybin.cli.commands.db._create_init_script",
-            lambda _path: init_script,  # type: ignore[reportUnknownLambdaType]
-        )
+        # Mock the key lookup to avoid SecretStore
         monkeypatch.setattr(
             "moneybin.cli.commands.db._duckdb_cli_environment",
             lambda: os.environ.copy(),  # type: ignore[reportUnknownLambdaType]

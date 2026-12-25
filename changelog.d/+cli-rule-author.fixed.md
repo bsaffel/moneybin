@@ -1,0 +1,1 @@
+Categorization rules created with `moneybin transactions categorize rules create` are now stored as the user's own (`created_by = 'user'`). They were stored as if an AI had written them; rules already stored keep their old value.

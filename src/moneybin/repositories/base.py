@@ -96,6 +96,10 @@ class BaseRepo:
     #: :meth:`_require_admissible`.
     _CATEGORY_TEXT_COLUMNS: ClassVar[tuple[str, ...]] = ()
 
+    #: Old column name to new, for columns a migration renamed. Audit images
+    #: keep the names they were captured with, so undo translates them.
+    renamed_columns: ClassVar[Mapping[str, str]] = {}
+
     #: The one grandfathered non-``app`` table a ``BaseRepo`` subclass owns
     #: (MB-255). ``ManualInvestmentTransactionsRepo`` predates this guard and
     #: owns ``raw.manual_investment_transactions`` — a deliberate exception,
@@ -391,6 +395,7 @@ class BaseRepo:
                 if event.after_value is not None
                 else None
             )
+            before, after = self._current_columns(before), self._current_columns(after)
         except ValueError:
             raise UserError(
                 "Cannot undo: historical timestamps lack unambiguous accepted "
@@ -436,6 +441,12 @@ class BaseRepo:
                 is_undo=True,
                 undoes_operation_id=event.operation_id,
             )
+
+    def _current_columns(self, image: dict[str, Any] | None) -> dict[str, Any] | None:
+        """An audit image with columns renamed since it was captured."""
+        if image is None:
+            return None
+        return {self.renamed_columns.get(key, key): v for key, v in image.items()}
 
     def _not_null_columns(self) -> set[str]:
         """Column names of ``table_ref`` that reject NULL, from the live catalog.

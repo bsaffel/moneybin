@@ -122,7 +122,7 @@ def test_v1_history_uses_the_delivered_organization_identity(db: Database) -> No
     ]
     result = _service(db, client).list_connections()
     assert result[0].safe_history is not None
-    assert result[0].safe_history.accounts[0].display_name == "Unresolved account"
+    assert result[0].safe_history.accounts[0].account_name == "Unresolved account"
 
 
 def test_completed_refresh_is_invalidated_by_repaired_native_binding(

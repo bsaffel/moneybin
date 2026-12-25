@@ -13,6 +13,7 @@ import yaml
 from moneybin.connectors.sync_models import PlaidSyncDataResponse
 from moneybin.database import Database, sqlmesh_context
 from moneybin.extractors.plaid import PlaidExtractor
+from tests.moneybin.db_helpers import link_raw_accounts
 
 FIXTURE = Path(__file__).parent / "fixtures" / "plaid_sync_response.yaml"
 
@@ -470,6 +471,7 @@ def test_loader_writes_balance_unofficial_currency(
     assert raw_row is not None
     assert raw_row == (None, "USDC")
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 

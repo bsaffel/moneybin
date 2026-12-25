@@ -13,6 +13,7 @@ from decimal import Decimal
 import pytest
 
 from moneybin.database import Database, sqlmesh_context
+from tests.moneybin.db_helpers import link_raw_accounts
 
 pytestmark = pytest.mark.integration
 
@@ -131,6 +132,7 @@ def test_ofx_arm_leaves_currency_null_when_curdef_missing(db: Database) -> None:
     """An OFX file with no captured CURDEF must NOT be relabeled USD in the union."""
     _insert_ofx_transaction(db, txn_id="t1", account_id="a1", currency_code=None)
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -147,6 +149,7 @@ def test_ofx_arm_passes_through_captured_curdef(db: Database) -> None:
     """A captured non-USD CURDEF must survive the union unchanged."""
     _insert_ofx_transaction(db, txn_id="t2", account_id="a1", currency_code="EUR")
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -163,6 +166,7 @@ def test_manual_arm_leaves_currency_null_when_unspecified(db: Database) -> None:
     """A manual entry with no currency must NOT be relabeled USD in the union."""
     _insert_manual_transaction(db, txn_id="m1", account_id="a1", currency_code=None)
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -179,6 +183,7 @@ def test_manual_arm_passes_through_explicit_currency(db: Database) -> None:
     """A captured non-USD manual currency must survive the union unchanged."""
     _insert_manual_transaction(db, txn_id="m2", account_id="a1", currency_code="EUR")
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -232,6 +237,7 @@ def test_received_leg_and_provenance_reach_each_prep_layer_unchanged(
         to_currency="EUR",
     )
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 
@@ -306,6 +312,7 @@ def test_merged_received_leg_prefers_one_complete_pair_with_its_provenance(
         """
     )
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 

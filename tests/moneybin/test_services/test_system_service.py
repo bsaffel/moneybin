@@ -43,15 +43,15 @@ def system_db(db: Database) -> Database:
         INSERT INTO core.dim_accounts (
             account_id, routing_number, account_type, institution_name,
             institution_slug, institution_fid, source_type, source_file,
-            extracted_at, loaded_at, updated_at, display_name,
-            display_name_is_user_set, currency_code, archived, include_in_net_worth
+            extracted_at, loaded_at, updated_at, account_name,
+            currency_code, archived, include_in_net_worth
         ) VALUES
         ('ACC001', '111000025', 'CHECKING', 'Test Bank', 'test_bank', '1234', 'ofx',
          'test.qfx', '2025-01-01', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
-         'Test Bank CHECKING ...0001', TRUE, 'USD', FALSE, TRUE),
+         'Test Bank CHECKING ...0001', 'USD', FALSE, TRUE),
         ('ACC002', '222000050', 'SAVINGS', 'Other Bank', 'other_bank', '5678', 'ofx',
          'other.qfx', '2025-01-01', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
-         'Other Bank SAVINGS ...0002', TRUE, 'USD', FALSE, TRUE)
+         'Other Bank SAVINGS ...0002', 'USD', FALSE, TRUE)
     """)  # test input, not executing SQL
 
     conn.execute(_INSERT_TRANSACTIONS)
@@ -78,7 +78,7 @@ def test_status_has_required_fields(system_db: Database) -> None:
     assert hasattr(result, "transactions_count")
     assert hasattr(result, "transactions_date_range")
     assert hasattr(result, "last_import_at")
-    assert hasattr(result, "matches_pending")
+    assert hasattr(result, "review")
     assert hasattr(result, "categorize_pending")
     assert hasattr(result, "transforms_pending")
     assert hasattr(result, "transforms_last_apply_at")
@@ -154,22 +154,22 @@ def test_status_queue_counts_integer_types(system_db: Database) -> None:
     """matches, account_links, merchant_links, security_links, and categorize pending counts are integers."""
     svc = SystemService(db=system_db)
     result = svc.status()
-    assert isinstance(result.matches_pending, int)
-    assert isinstance(result.account_links_pending, int)
-    assert isinstance(result.merchant_links_pending, int)
-    assert isinstance(result.security_links_pending, int)
+    assert isinstance(result.review.counts["matches"], int)
+    assert isinstance(result.review.counts["account_links"], int)
+    assert isinstance(result.review.counts["merchant_links"], int)
+    assert isinstance(result.review.counts["security_links"], int)
     assert isinstance(result.categorize_pending, int)
     # matches_pending is 0 because match_decisions table is empty
-    assert result.matches_pending == 0
+    assert result.review.counts["matches"] == 0
     # account_links_pending is 0 because account_link_decisions is empty —
     # the count is surfaced (no longer computed-then-dropped), not stuck at 0.
-    assert result.account_links_pending == 0
+    assert result.review.counts["account_links"] == 0
     # merchant_links_pending is 0 because merchant_link_decisions is empty —
     # surfaced end-to-end (dataclass + MCP payload), not computed-then-dropped.
-    assert result.merchant_links_pending == 0
+    assert result.review.counts["merchant_links"] == 0
     # security_links_pending is 0 because security_link_decisions is empty —
     # surfaced end-to-end (dataclass + MCP payload), Task 12.
-    assert result.security_links_pending == 0
+    assert result.review.counts["security_links"] == 0
     # categorize_pending reflects the 2 uncategorized transactions in the fixture
     assert result.categorize_pending == 2
 
@@ -212,12 +212,12 @@ def _insert_dim_account(
         INSERT INTO core.dim_accounts (
             account_id, routing_number, account_type, institution_name,
             institution_slug, institution_fid, source_type, source_file,
-            extracted_at, loaded_at, updated_at, display_name,
-            display_name_is_user_set, currency_code, archived, include_in_net_worth
+            extracted_at, loaded_at, updated_at, account_name,
+            currency_code, archived, include_in_net_worth
         ) VALUES
         ('ACC001', '111000025', 'CHECKING', 'Test Bank', 'test_bank', '1234', 'ofx',
          'test.qfx', ?, CURRENT_TIMESTAMP, ?,
-         'Test Bank CHECKING ...0001', TRUE, 'USD', FALSE, TRUE)
+         'Test Bank CHECKING ...0001', 'USD', FALSE, TRUE)
         """,
         [dim_extracted_at, dim_updated_at],
     )

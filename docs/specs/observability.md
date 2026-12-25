@@ -1,7 +1,7 @@
 # Observability
 
 > Status: implemented
-> Dependencies: privacy-data-protection.md (provides `SanitizedLogFormatter`)
+> Dependencies: privacy-data-protection.md (defines what a log may contain)
 > Scope: Logging consolidation, structured metrics, instrumentation API, CLI commands
 
 ## Overview
@@ -12,7 +12,7 @@ MoneyBin's observability system provides unified logging, metrics collection, an
 
 - **Developer/operator quality of life is first-class.** It should be trivially easy to add observability to any new operation.
 - **Metrics and logs coexist.** They serve different purposes — metrics for aggregates/trends, logs for event-level detail.
-- **PII never reaches logs.** The `SanitizedLogFormatter` wraps all formatters unconditionally.
+- **PII never reaches logs.** Log statements leave it out; nothing filters a line after it is written.
 - **Profile-bound.** All log files and metrics are scoped to the active profile.
 
 ## Architecture
@@ -22,7 +22,6 @@ MoneyBin's observability system provides unified logging, metrics collection, an
 | `src/moneybin/observability.py` | Public API: `setup_observability()`, `flush_metrics()` |
 | `src/moneybin/logging/config.py` | `setup_logging()` implementation |
 | `src/moneybin/logging/formatters.py` | `HumanFormatter`, `JSONFormatter` |
-| `src/moneybin/log_sanitizer.py` | `SanitizedLogFormatter` (PII safety net) |
 | `src/moneybin/metrics/registry.py` | Metric definitions (Counter, Histogram, Gauge) and their manual record sites |
 | `src/moneybin/metrics/persistence.py` | `flush_to_duckdb()`, `load_from_duckdb()` |
 | `src/moneybin/cli/commands/logs.py` | `moneybin logs` subcommands |
@@ -64,10 +63,6 @@ class LoggingConfig(BaseModel):
     max_file_size_mb: int = Field(default=50, ge=1, le=1000)
     backup_count: int = Field(default=5, ge=1, le=50)
     format: Literal["human", "json"] = "human"
-    sanitize: bool = Field(
-        default=True,
-        description="PII sanitization on all log output. Always on — exists for visibility only.",
-    )
 ```
 
 Env var override: `MONEYBIN_LOGGING__FORMAT=json`, etc.
@@ -125,23 +120,7 @@ moneybin logs --prune --older-than 30d            # Delete old logs
 moneybin logs --prune --older-than 30d --dry-run  # Preview
 ```
 
-## 3. Formatters & Sanitization
-
-### Formatter Stack
-
-`SanitizedLogFormatter` (outermost — always applied) wraps either `HumanFormatter` or `JSONFormatter`.
-
-The `SanitizedLogFormatter` decorates the inner formatter's output, applying regex-based masking before records reach any handler. It is format-agnostic — works identically on human or JSON output.
-
-### Sanitization Patterns
-
-From the privacy-data-protection spec:
-
-- SSN: `123-45-6789` → `***-**-****`
-- Account numbers (8+ digits): `12345678901234` → `****...1234`
-- Dollar amounts: `$1,234.56` → `$***`
-
-Always on. Not configurable to disable.
+## 3. Formatters
 
 ### HumanFormatter
 
@@ -158,9 +137,9 @@ One JSON object per line. Includes `timestamp`, `logger`, `level`, `message`, pl
 
 | Handler | Formatter |
 |---------|-----------|
-| stderr (CLI) | Sanitized → Human (message-only) |
-| stderr (MCP) | Sanitized → Human (full format) |
-| File (all streams) | Sanitized → Human or JSON (per config) |
+| stderr (CLI) | Human (message-only) |
+| stderr (MCP) | Human (full format) |
+| File (all streams) | Human or JSON (per config) |
 
 ## 4. Metrics — Registry & Instrumentation
 
@@ -181,6 +160,7 @@ Metric definitions live in `src/moneybin/metrics/registry.py` (single source of 
 | `moneybin_materialized_restate_total` | Counter | `input`, `outcome` |
 | `moneybin_dedup_matches_total` | Counter | `match_tier`, `decided_by` |
 | `moneybin_transfer_retirements_total` | Counter | `cause` |
+| `moneybin_pending_matches_retired_total` | Counter | — |
 | `moneybin_categorization_auto_rate` | Gauge | — |
 | `moneybin_categorization_rules_fired_total` | Counter | `rule_id` |
 | `moneybin_profile_currencies` | Gauge | — |
@@ -291,8 +271,9 @@ The MCP server calls `setup_observability(stream="mcp")` at startup.
   registered tool — that case is coalesced to a fixed `unknown` sentinel so a
   client cannot mint unbounded label cardinality by spraying garbage names.
 - Privacy instrumentation records the classified tier and masking outcome.
-  Consent-based degradation is deferred and therefore emits no runtime decision
-  log today.
+  A call from an AI app connected over a network also records its consent
+  decision in the privacy log and in
+  `moneybin_mcp_sharing_consent_total{decision}`.
 
 ### What the AI Host Sees on stderr
 
@@ -358,14 +339,10 @@ setup_observability(stream="sqlmesh", profile=profile)
 ### What `setup_observability()` Does
 
 1. Reads `get_settings().logging` for configuration
-2. Calls `setup_logging()` — configures handlers, formatters, sanitizer for the given stream
+2. Calls `setup_logging()` — configures handlers and formatters for the given stream
 3. Calls `init_metrics()` — initializes prometheus registry, loads prior state from DuckDB
 4. Registers `atexit` handler for metrics flush on shutdown
 5. For MCP stream: starts periodic flush timer (every 5 min)
-
-### Dependency on privacy-data-protection
-
-The `SanitizedLogFormatter` is defined in `src/moneybin/log_sanitizer.py` by the privacy spec. This spec wires it into all handlers. If privacy ships first (expected), the formatter exists. If observability ships first, the sanitizer is a no-op passthrough until privacy lands.
 
 ## 9. Migration Path
 

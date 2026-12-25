@@ -20,12 +20,23 @@ import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from typing import Literal
 
 _OP_PREFIX = "op_"
 
 _current_operation_id: ContextVar[str | None] = ContextVar(
     "moneybin_operation_id", default=None
 )
+
+
+Surface = Literal["cli", "mcp"]
+
+_current_surface: ContextVar[Surface] = ContextVar("moneybin_surface", default="cli")
+
+
+def current_surface() -> Surface:
+    """Which surface the running call came through, for metric labels."""
+    return _current_surface.get()
 
 
 def new_operation_id() -> str:
@@ -50,17 +61,22 @@ def current_operation_id() -> str:
 
 
 @contextmanager
-def operation(operation_id: str | None = None) -> Generator[str, None, None]:
+def operation(
+    operation_id: str | None = None, *, surface: Surface | None = None
+) -> Generator[str, None, None]:
     """Bind one operation id for the duration of the block.
 
     Every audit row written inside shares ``operation_id``. Pass an explicit
     id for the self-heal form (``op_self_heal_<recipe>_<uuid4_hex>``) or to
     make an undo's own rows share a chosen id; otherwise a fresh
-    ``op_<uuid4_hex>`` is minted.
+    ``op_<uuid4_hex>`` is minted. ``surface`` names the calling surface; left
+    out, a nested block keeps its caller's.
     """
     op = operation_id if operation_id is not None else new_operation_id()
     token = _current_operation_id.set(op)
+    surface_token = _current_surface.set(surface or current_surface())
     try:
         yield op
     finally:
+        _current_surface.reset(surface_token)
         _current_operation_id.reset(token)

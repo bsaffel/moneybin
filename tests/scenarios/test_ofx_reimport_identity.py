@@ -51,8 +51,7 @@ def test_reimport_identity_follows_content_not_path(tmp_path: Path) -> None:
         # calls this new and double-imports; content identity recognizes it.
         second_download = tmp_path / "statement (1).qfx"
         shutil.copy(_FIXTURES / "wf_checking.qfx", second_download)
-        with pytest.raises(ValueError, match="already imported"):
-            svc.import_file(second_download, refresh=False)
+        assert svc.import_file(second_download, refresh=False).already_imported
 
         # Next month's statement saved over the same filename. A path key
         # refuses this as a duplicate; the bytes say otherwise.

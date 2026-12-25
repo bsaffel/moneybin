@@ -15,12 +15,18 @@ import json
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
-from fastmcp.tools import FunctionTool, ToolResult
+from fastmcp.tools import FunctionTool, InputRequiredToolResult, ToolResult
 from mcp.types import ToolAnnotations
 from pydantic import JsonValue, TypeAdapter
 
+from moneybin.errors import UserError
 from moneybin.mcp.decorator import privacy_actor_scope
-from moneybin.protocol.envelope import ResponseEnvelope
+from moneybin.mcp.direct_input import (
+    DirectInputRequiredError,
+    direct_input_scope,
+    require_no_pending_input,
+)
+from moneybin.protocol.envelope import ResponseEnvelope, build_error_envelope
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -47,15 +53,25 @@ def _wire_result_adapter(
             refusal_envelope,
         )
 
+        async def invoke() -> ResponseEnvelope[Any]:
+            with privacy_actor_scope(privacy_actor), direct_input_scope():
+                result = cast(ResponseEnvelope[Any], await fn(*args, **kwargs))
+                if result.error is None:
+                    require_no_pending_input()
+                return result
+
         disclosure_classes = None
         if current_remote_context() is None:
-            with privacy_actor_scope(privacy_actor):
-                envelope = cast(ResponseEnvelope[Any], await fn(*args, **kwargs))
+            try:
+                envelope = await invoke()
+            except DirectInputRequiredError as ask:
+                return InputRequiredToolResult(ask.result)
+            except UserError as exc:
+                envelope = build_error_envelope(error=exc, sensitivity="low")
         else:
             try:
                 classes = authorize_known_floor(fn)
-                with privacy_actor_scope(privacy_actor):
-                    envelope = cast(ResponseEnvelope[Any], await fn(*args, **kwargs))
+                envelope = await invoke()
                 envelope = authorize_envelope(envelope, static_classes=classes)
                 from moneybin.privacy.taxonomy import DataClass
 

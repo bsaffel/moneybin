@@ -12,10 +12,12 @@ import pytest
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
+from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.manual_investment_transactions_repo import (
     ManualInvestmentTransactionsRepo,
 )
 from moneybin.repositories.security_links_repo import SecurityLinksRepo
+from moneybin.services.account_id_reissue import AccountIdReissueService
 from moneybin.services.audit_service import AuditService
 from moneybin.services.mutation_context import operation
 from moneybin.services.undo_service import UndoService
@@ -265,6 +267,33 @@ def test_legacy_undo_redo_routes_without_restoring_raw(db: Database) -> None:
         )
         is None
     )
+
+
+def test_legacy_undo_works_after_the_account_id_is_replaced(db: Database) -> None:
+    op = legacy_repoint(db)
+    row = db.execute(
+        "SELECT account_id FROM raw.manual_investment_transactions"
+    ).fetchone()
+    assert row is not None
+    AccountLinksRepo(db).insert(
+        link_id="link1",
+        account_id=str(row[0]),
+        ref_kind="source_native",
+        ref_value="key",
+        source_type="ofx",
+        source_origin="bank",
+        decided_by="auto",
+        actor="system",
+    )
+    frozen = raw_observations(db)
+    assert AccountIdReissueService(db).apply().replaced == 1
+
+    UndoService(db).undo(op, actor="cli")
+
+    assert raw_observations(db) == frozen
+    assert ManualInvestmentTransactionsRepo(db).list_ids_for_security("a") == [
+        "manual_buy"
+    ]
 
 
 def test_legacy_nonidentity_mutation_refuses_atomically(db: Database) -> None:

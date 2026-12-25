@@ -43,7 +43,7 @@ WITH home AS (
 )
 SELECT
   s.account_id, /* Grain. Foreign key to core.dim_accounts */
-  a.display_name AS account_name, /* Resolved display label from core.dim_accounts */
+  a.account_name, /* Resolved display label from core.dim_accounts */
   s.currency_code, /* The account's own denomination; NULL is the unknown segment and is never priced */
   h.home_currency_code, /* app.profile_settings.home_currency; NULL until the user chooses one */
   a.account_type, /* Canonical account classification: depository, credit, loan, investment, other */

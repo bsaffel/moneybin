@@ -30,6 +30,7 @@ def _fake_result(**overrides: Any) -> DemoResult:
         categorized_count=850,
         doctor_failing=0,
         doctor_failing_names=[],
+        doctor_warning_names=[],
         net_worth=Decimal("12345.67"),
         total_assets=Decimal("20000.00"),
         total_liabilities=Decimal("7654.33"),
@@ -393,3 +394,21 @@ def test_demo_receipt_names_where_it_wrote_the_inbox(mocker: Any) -> None:
     assert result.exit_code == 0, result.output
     assert "Import inbox:" in result.stdout
     assert "/synthetic/inbox-root/demo" in result.stdout
+
+
+@pytest.mark.unit
+def test_demo_receipt_names_what_doctor_warns_about(mocker: Any) -> None:
+    """A warning leaves the demo ready, but the receipt must not say Clean."""
+    warned = _fake_result(doctor_warning_names=["net_worth_stale_balance"])
+    _patch_service(mocker, warned)
+
+    text = runner.invoke(app, ["demo", "--yes"])
+    envelope = runner.invoke(app, ["demo", "--yes", "--output", "json"])
+
+    assert text.exit_code == 0, text.output
+    assert "Demo profile ready" in text.stdout
+    assert "1 warning: net_worth_stale_balance" in text.stdout
+    assert "Clean" not in text.stdout
+    assert json.loads(envelope.stdout)["data"]["doctor_warning_names"] == [
+        "net_worth_stale_balance"
+    ]

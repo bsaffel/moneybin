@@ -1,0 +1,91 @@
+# Seed sheet read back through sql_query, which returns its rows as stored.
+#
+# Consumed by `tests/scenarios/test_sql_query_internal_schemas.py`. Lives here
+# because it is a gsheet workbook fixture and `synthetic_workbook.yaml` is its
+# sibling — but it is deliberately a SECOND file: that one's hand-derived counts
+# (rows_in_raw_tabular, gold_record_count, two named unmatched rows) back the
+# cross-source matching scenario, and adding a row or repurposing a column there
+# would break all three.
+#
+# Every expected value below is derived by hand from the cell values in this
+# file, against one published rule, BEFORE the pipeline runs. See
+# `.claude/rules/testing.md` "Scenario Expectations Must Be Independently
+# Derived".
+#
+# Column type (`connectors/gsheet/adapters/raw_seed.py::_infer_type`),
+# evaluated over every non-empty cell in the column, in this order:
+#   all plain-numeric AND any has a decimal point -> DECIMAL(18,2)
+#   all plain-numeric AND none has one            -> BIGINT
+#   all match ^\d{4}-\d{2}-\d{2}$                 -> DATE
+#   anything else                                 -> VARCHAR
+#
+# No masking rule applies: nothing declares a sheet's columns, and masking
+# follows declarations only. Two cells are account- and SSN-shaped on purpose.
+
+description: >
+  One Google Sheet connected with the seed adapter, minting raw.gsheet_budget.
+  Seven data columns covering every inferred type, two of them holding values
+  shaped like an account number and an SSN.
+
+gsheet:
+  spreadsheet_id: ss_seed_floor
+  workbook_title: "Household Budget"
+  tab_name: "Ledger"
+  gid: 0
+  alias: budget # -> raw.gsheet_budget
+  headers:
+    ["Date", "Category", "Account Ref", "Member Id", "Ledger Code", "Card Ref", "Balance"]
+  rows:
+    - date: "2026-03-01"
+      category: "Groceries"
+      account_ref: "ACH 87654321"
+      member_id: "123-45-6789"
+      ledger_code: "4821"
+      card_ref: "1234-5678"
+      balance: "12345678.90"
+    - date: "2026-03-02"
+      category: "Utilities"
+      account_ref: "ACH 87654322"
+      member_id: "987-65-4321"
+      ledger_code: "5190"
+      card_ref: "2345-6789"
+      balance: "2.50"
+    - date: "2026-03-03"
+      category: "Transit"
+      account_ref: "ACH 87654323"
+      member_id: "246-80-1357"
+      ledger_code: "6033"
+      card_ref: "3456-7890"
+      balance: "3.75"
+
+# Hand-derived expectations for the FIRST data row (_row_number = 1).
+expectations:
+  # Three data rows listed above; the view carries no others.
+  rows_in_view: 3
+
+  # Inferred column types, by the rule above over all three rows.
+  #   date        every cell is ^\d{4}-\d{2}-\d{2}$          -> DATE
+  #   category    letters                                    -> VARCHAR
+  #   account_ref letters and a space                        -> VARCHAR
+  #   member_id   dashes, and 3-2-4 is not 4-2-2             -> VARCHAR
+  #   ledger_code 4821/5190/6033, all digits, no point       -> BIGINT
+  #   card_ref    a dash                                     -> VARCHAR
+  #   balance     12345678.90/2.50/3.75, numeric with points -> DECIMAL(18,2)
+  column_types:
+    date: DATE
+    category: VARCHAR
+    account_ref: VARCHAR
+    member_id: VARCHAR
+    ledger_code: BIGINT
+    card_ref: VARCHAR
+    balance: "DECIMAL(18,2)"
+
+  # What sql_query must return for row 1: the row-1 cells, typed as above.
+  row_one:
+    date: "2026-03-01"
+    category: "Groceries"
+    account_ref: "ACH 87654321"
+    member_id: "123-45-6789"
+    ledger_code: 4821
+    card_ref: "1234-5678"
+    balance: "12345678.90"

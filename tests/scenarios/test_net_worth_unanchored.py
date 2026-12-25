@@ -377,7 +377,7 @@ def test_mixed_profile_guard() -> None:
         # Doctor fails naming exactly the three.
         result = _invariant(db, "net_worth_unanchored_accounts")
         assert result.status == "fail"
-        assert set(result.affected_ids) == {f"account:{c}" for c in candidates}
+        assert set(result.account_ids) == set(candidates)
 
         # S9: archive m2b3_cash 5 days before the spine max. Its rows count
         # through archived_on and no later, so the unranged read (spine_max)
@@ -409,9 +409,9 @@ def test_mixed_profile_guard() -> None:
         assert [r["balance_date"] for r in cash_rows] == [
             archived_on - timedelta(days=d) for d in (2, 1, 0)
         ]
-        assert set(_invariant(db, "net_worth_unanchored_accounts").affected_ids) == {
-            f"account:{c}" for c in candidates - {"m2b3_cash"}
-        }
+        assert set(_invariant(db, "net_worth_unanchored_accounts").account_ids) == set(
+            candidates - {"m2b3_cash"}
+        )
 
 
 def test_wholly_unanchored_profile_guard() -> None:
@@ -477,7 +477,7 @@ def test_wholly_unanchored_profile_guard() -> None:
 
         result = _invariant(db, "net_worth_unanchored_accounts")
         assert result.status == "fail"
-        assert sorted(result.affected_ids) == ["account:w_broker", "account:w_cash"]
+        assert sorted(result.account_ids) == ["w_broker", "w_cash"]
 
         # S4/S11: archive both 40 days ago (after both first-evidence dates).
         # Both count through archived_on and not after, so archived_on is the
@@ -518,7 +518,7 @@ def test_wholly_unanchored_profile_guard() -> None:
         assert all(r["net_worth"] is None for r in hist)
         result = _invariant(db, "net_worth_unanchored_accounts")
         assert result.status == "fail"
-        assert sorted(result.affected_ids) == ["account:w_broker", "account:w_cash"]
+        assert sorted(result.account_ids) == ["w_broker", "w_cash"]
 
 
 def test_liquidated_investment_accounts_still_fail_the_guard() -> None:
@@ -625,8 +625,8 @@ def test_liquidated_investment_accounts_still_fail_the_guard() -> None:
 
         result = _invariant(db, "net_worth_unanchored_accounts")
         assert result.status == "fail"
-        assert sorted(result.affected_ids) == [
-            "account:liq_checking",
-            "account:liq_empty",
-            "account:liq_zero_row",
+        assert sorted(result.account_ids) == [
+            "liq_checking",
+            "liq_empty",
+            "liq_zero_row",
         ]

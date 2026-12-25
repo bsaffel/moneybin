@@ -85,8 +85,8 @@ class ConnectionRequest:
     url: str
     adapter: str | None = None
     alias: str | None = None
-    account_name: str | None = None
-    account_id: str | None = None
+    account: str | None = None
+    new_account: str | None = None
     column_mapping: dict[str, str] | None = None
     sign: SignConventionType | None = None
     # Internal MCP retry signal after human elicitation; never persisted.
@@ -275,6 +275,23 @@ class GSheetConnectionService:
         except ValueError as exc:
             raise GSheetError(f"Invalid Google Sheets URL: {exc}") from exc
         self._repo.assert_not_export_destination(spreadsheet_id)
+        from moneybin.services.account_service import AccountService
+
+        if req.account and req.new_account:
+            raise GSheetError(
+                "Pass either an existing account or a new account's name, not both."
+            )
+        accounts = AccountService(self._db)
+        account_id = (
+            accounts.resolve_account(req.account, allow_archived=False)
+            if req.account
+            else None
+        )
+        new_account = (
+            accounts.check_new_account_name(req.new_account)
+            if req.new_account
+            else None
+        )
         if not self._oauth.is_authorized(require_write=False):
             self._oauth.authorize(require_write=False)
         meta = self._sheets.get_workbook_metadata(spreadsheet_id, require_write=False)
@@ -303,7 +320,7 @@ class GSheetConnectionService:
                 f"Valid options: {sorted(ADAPTERS)}"
             )
         adapter = ADAPTERS[target_adapter]
-        detection = adapter.detect(df, account_name=req.account_name)
+        detection = adapter.detect(df, account_name=new_account)
 
         # Derive tier from normalized score + shared confidence bands.
         if target_adapter == "transactions":
@@ -360,28 +377,6 @@ class GSheetConnectionService:
                 "Pick a short identifier; it becomes the view name "
                 "raw.gsheet_<alias>."
             )
-
-        # TransactionsAdapter.transform needs an account for every row: either
-        # one bound here, or the sheet's own account column. Accept account_name
-        # as a free-text alias and resolve to the canonical id at the service
-        # boundary (identifiers.md Guard 2 — bind filters to the id; resolve
-        # free-text at the boundary). The "neither" refusal waits until the
-        # mapping is merged below, because a --column-mapping override can add
-        # or drop the account column that decides it.
-        resolved_account_id: str | None = req.account_id
-        if target_adapter == "transactions" and not resolved_account_id:
-            if req.account_name:
-                from moneybin.services.account_service import (
-                    AccountService,
-                )
-
-                # resolve_strict accepts an account_id or a display_name and
-                # raises AccountNotFoundError / AmbiguousAccountError (both
-                # UserError subclasses, surface cleanly via the MCP/CLI
-                # boundary handlers).
-                resolved_account_id = AccountService(self._db).resolve_strict(
-                    req.account_name
-                )
 
         # For seed adapter the column_mapping field holds inferred typed_columns
         # (the raw_seed adapter reuses the field for its typed view).
@@ -470,11 +465,11 @@ class GSheetConnectionService:
 
         _require_keyable_accounts(
             adapter=target_adapter,
-            account_id=resolved_account_id,
+            account=account_id or new_account,
             column_mapping=column_mapping,
             remedy=(
-                "Pass --account-name=<display> (resolved via dim_accounts) or "
-                "--account-id=<dim_accounts.account_id>."
+                "Pass --account to name an existing account, or --new-account to "
+                "name a new one."
             ),
         )
 
@@ -511,8 +506,8 @@ class GSheetConnectionService:
             workbook_name=meta.title,
             adapter=target_adapter,
             alias=req.alias,
-            account_id=resolved_account_id,
-            account_name=req.account_name,
+            account_id=account_id,
+            account_name=new_account,
             column_mapping=column_mapping,
             header_signature=detection.header_signature,
             date_format=detection.date_format,
@@ -829,11 +824,11 @@ class GSheetConnectionService:
         # both problems names the same blocker whichever verb reached it.
         _require_keyable_accounts(
             adapter=existing["adapter"],
-            account_id=existing["account_id"],
+            account=existing["account_id"] or existing["account_name"],
             column_mapping=column_mapping,
             remedy=(
                 "Restore the account column in the sheet, or disconnect and "
-                "reconnect with --account-name / --account-id to bind it."
+                "reconnect with --account or --new-account."
             ),
         )
 
@@ -886,7 +881,7 @@ class GSheetConnectionService:
 def _require_keyable_accounts(
     *,
     adapter: str,
-    account_id: str | None,
+    account: str | None,
     column_mapping: dict[str, str],
     remedy: str,
 ) -> None:
@@ -900,7 +895,7 @@ def _require_keyable_accounts(
     """
     if (
         adapter == "transactions"
-        and account_id is None
+        and account is None
         and "account_name" not in column_mapping.values()
     ):
         raise GSheetError(

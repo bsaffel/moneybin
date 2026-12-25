@@ -36,7 +36,11 @@ def test_revert_already_reverted_returns_already_reverted(db: Database) -> None:
         account_names=["checking"],
     )
     ImportLogRepo(db).finalize_import(
-        import_id, status="complete", rows_total=0, rows_imported=0
+        import_id,
+        status="complete",
+        rows_total=0,
+        rows_imported=0,
+        outcome="imported",
     )
     # First revert flips status; the second is the one we're asserting on.
     ImportService(db).revert_confirmed(import_id, verify=lambda _live: None)
@@ -85,7 +89,11 @@ def test_revert_tabular_deletes_matching_rows_and_marks_reverted(
         ],
     )
     ImportLogRepo(db).finalize_import(
-        import_id, status="complete", rows_total=2, rows_imported=2
+        import_id,
+        status="complete",
+        rows_total=2,
+        rows_imported=2,
+        outcome="imported",
     )
 
     result = ImportService(db).revert_confirmed(import_id, verify=lambda _live: None)
@@ -212,7 +220,11 @@ def test_revert_stuck_investment_import_not_superseded_by_cash_batch(
         actor="cli",
     )
     ImportLogRepo(db).finalize_import(
-        cash_import_id, status="complete", rows_total=1, rows_imported=1
+        cash_import_id,
+        status="complete",
+        rows_total=1,
+        rows_imported=1,
+        outcome="imported",
     )
 
     result = ImportService(db).revert_confirmed(
@@ -251,7 +263,11 @@ def test_plan_revert_reports_counts_without_deleting_anything(db: Database) -> N
         ],
     )
     ImportLogRepo(db).finalize_import(
-        import_id, status="complete", rows_total=1, rows_imported=1
+        import_id,
+        status="complete",
+        rows_total=1,
+        rows_imported=1,
+        outcome="imported",
     )
 
     plan = ImportService(db).plan_revert(import_id)
@@ -318,7 +334,11 @@ def _complete_tabular_batch(db: Database, *, rows: int = 1) -> str:
             ],
         )
     ImportLogRepo(db).finalize_import(
-        import_id, status="complete", rows_total=rows, rows_imported=rows
+        import_id,
+        status="complete",
+        rows_total=rows,
+        rows_imported=rows,
+        outcome="imported",
     )
     return import_id
 

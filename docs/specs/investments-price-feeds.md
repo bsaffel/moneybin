@@ -990,11 +990,12 @@ separately against the ledger rather than here.
 
 Adapters live in `src/moneybin/connectors/prices/`, matching the
 `connectors/gsheet/` shape: a network client that pulls into `raw.*`. Two
-concrete modules behind one Protocol. Provider identity is data in the
-`source_type` column, so nothing needs runtime registration.
+concrete modules, which `PriceService` reads through one Protocol of its own.
+Provider identity is data in the `source_type` column, so nothing needs runtime
+registration.
 
 ```python
-class PriceAdapter(Protocol):
+class _PriceAdapter(Protocol):
     source_type: str
     price_basis: str
 
@@ -1381,7 +1382,7 @@ investment/report integration. The first-available floor was dropped as a no-op
 - **Intraday and real-time quotes.** Daily grain only.
 - **Bid, ask, and NAV as distinct price types.** One close per source per date.
 - **Benchmark comparison, time-weighted and money-weighted return.**
-- **Options, derivatives, short positions.**
+- **Options, derivatives, short positions.** Employer options: [`investments-employer-equity.md`](investments-employer-equity.md).
 - **Tier 3, a sync-brokered keyed provider.** The `source` column and resolution
   rule accommodate it; nothing cross-repo lands here.
 - **Split-source symmetry.** M1J.5.

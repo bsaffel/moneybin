@@ -64,7 +64,11 @@ def _seed_revertable_batch(database: Database, rows: int) -> str:
             ],
         )
     ImportLogRepo(database).finalize_import(
-        import_id, status="complete", rows_total=rows, rows_imported=rows
+        import_id,
+        status="complete",
+        rows_total=rows,
+        rows_imported=rows,
+        outcome="imported",
     )
     return import_id
 

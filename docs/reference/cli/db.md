@@ -18,6 +18,7 @@ Usage: `moneybin db [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin db info`](#moneybin-db-info) | Display database metadata: file size, tables, encryption status, versions. |
 | [`moneybin db backup`](#moneybin-db-backup) | Create a verified encrypted backup after closing database writers. |
 | [`moneybin db restore`](#moneybin-db-restore) | Restore database from a backup file. |
+| [`moneybin db reissue-account-ids`](#moneybin-db-reissue-account-ids) | Replace account ids that may be account numbers with random ones. |
 | [`moneybin db lock`](#moneybin-db-lock) | Clear the cached encryption key from OS keychain. |
 | [`moneybin db unlock`](#moneybin-db-unlock) | Derive key from passphrase and cache in OS keychain. |
 | [`moneybin db ps`](#moneybin-db-ps) | Show processes holding the MoneyBin database file open. |
@@ -149,6 +150,23 @@ Usage: `moneybin db restore [OPTIONS]`
 | `--yes, -y` | flag |  | Skip confirmation prompt |
 | `--recover` | flag |  | Reconcile a completed interrupted restore using retained recovery evidence |
 | `--latest` | flag |  | Auto-select the most recent backup (non-interactive) |
+
+## moneybin db reissue-account-ids
+
+Replace account ids that may be account numbers with random ones.
+
+Older versions could store a source's account number as an account id, which
+is shown unmasked. This gives each such account a new id and updates
+everything that refers to it: balances, settings, investments, transactions,
+links and history. It cannot be undone, so a backup is made first.
+
+Usage: `moneybin db reissue-account-ids [OPTIONS]`
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `--yes, -y` | flag |  | Skip confirmation prompt |
 
 ## moneybin db lock
 

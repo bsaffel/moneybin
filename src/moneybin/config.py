@@ -178,6 +178,11 @@ def get_base_dir() -> Path:
     return (Path.home() / ".moneybin").resolve()
 
 
+def get_sync_schedule_dir(home: Path) -> Path:
+    """Metadata-only scheduling state, outside every profile database."""
+    return home / "sync-schedules"
+
+
 # Retired tabular env-var namespace. ``MoneyBinSettings.__init__`` errors out
 # if any key with this prefix appears in ``os.environ`` or the active dotenv
 # file — the knobs moved to ``MONEYBIN_PROVIDERS__TABULAR__*`` in Plan 1 of
@@ -225,7 +230,8 @@ class DatabaseConfig(BaseModel):
     )
     no_auto_upgrade: bool = Field(
         default=False,
-        description="Skip versioned migrations and SQLMesh migrate on startup. "
+        description="Skip versioned migrations, SQLMesh migrate, and the rebuild "
+        "of calculated tables after an update. "
         "Encryption and schema init still run.",
     )
 
@@ -285,8 +291,6 @@ class LoggingConfig(BaseModel):
     format: Literal["human", "json"] = Field(
         default="human", description="Log output format: human-readable or JSON"
     )
-    # PII sanitization (SanitizedLogFormatter) is always on and cannot be
-    # disabled — it's a security invariant, not a tunable preference.
 
     @field_validator("level", mode="before")
     @classmethod
@@ -613,9 +617,10 @@ class MCPConfig(BaseModel):
         default=DEFAULT_MCP_TOOL_TIMEOUT_SECONDS,
         gt=0.0,
         description=(
-            "Hard wall-clock cap for any single MCP tool dispatch. On timeout, "
-            "the active DuckDB statement is interrupted and the connection is "
-            "reset so subsequent calls aren't wedged behind a stale write lock. "
+            "Hard wall-clock cap for any single MCP tool dispatch. Tools that can "
+            "rebuild tables get at least 180 seconds. On timeout, the active "
+            "DuckDB statement is interrupted and the connection is reset so "
+            "subsequent calls aren't wedged behind a stale write lock. "
             "Must be >= the write-lock wait so a timed-out write tool's worker "
             "can never acquire the lock and commit after the caller gave up."
         ),
@@ -655,8 +660,8 @@ class AIConfig(BaseModel):
     assumed consumer recorded on consent grants (the MCP/CLI surfaces
     cannot reliably introspect which AI host consumes their output —
     see privacy-and-ai-trust.md). ``consent_policy`` is recorded and
-    surfaced today; its enforcement (re-prompt on every call) lands with
-    the deferred consent-enforcement gate. (Distinct from a grant's
+    surfaced today; nothing enforces ``strict`` (re-prompt on every call).
+    (Distinct from a grant's
     per-grant ``consent_mode`` of persistent/one-time.) The per-provider
     API-key tree (Anthropic/OpenAI/Ollama configs) is deferred until an AI
     backend client exists.
@@ -669,15 +674,12 @@ class AIConfig(BaseModel):
         description="Default AI backend (e.g. anthropic, openai, ollama). "
         "None = no assumed backend; consent grants must name --backend explicitly.",
     )
-    # Default is "standard" (non-disruptive). The field is inert until the
-    # enforcement gate ships, so the default only takes effect then — at which
-    # point the enforcement PR MUST make the secure-vs-ergonomic posture an
-    # explicit decision rather than silently inheriting "standard". Tracked
-    # with the deferred consent-enforcement gate (privacy-and-ai-trust.md).
+    # "standard" is the decided posture: a grant lasts until revoked
+    # (remote-consent-gate.md, Requirement 19). "strict" is out of its scope.
     consent_policy: Literal["standard", "strict"] = Field(
         default="standard",
         description="standard: persistent consent grants persist. strict: "
-        "(future) all AI calls re-prompt; recorded now, enforced with the consent gate.",
+        "recorded only; no surface re-prompts on every AI call.",
     )
 
 
@@ -1849,38 +1851,6 @@ def get_current_profile(*, auto_resolve: bool = True) -> str:
             "No profile set. Call set_current_profile() before get_current_profile()."
         )
     return _current_profile
-
-
-def get_settings_for_profile(profile: str) -> MoneyBinSettings:
-    """Get settings for a specific user profile.
-
-    This is a convenience function that switches to the specified profile
-    and returns its settings. The profile change persists after this call.
-
-    Args:
-        profile: User profile name (e.g., 'alice', 'bob', 'household')
-                 Will be normalized to lowercase with hyphens
-
-    Returns:
-        MoneyBinSettings: The configuration instance for the specified profile
-
-    Raises:
-        ValueError: If required configuration is missing or invalid
-
-    Note:
-        This function changes the current profile via set_current_profile().
-        If you need the current profile to remain unchanged, consider saving
-        it first and restoring it after.
-    """
-    if not profile:
-        raise ValueError("Profile name cannot be empty")
-
-    # Switch to the requested profile
-    try:
-        set_current_profile(profile)
-        return get_settings()
-    except ValueError as e:
-        raise ValueError(f"Invalid profile name: {e}") from e
 
 
 def reload_settings(profile: str | None = None) -> MoneyBinSettings:

@@ -286,7 +286,7 @@ SELECT
     1,
     16
   ) AS investment_transaction_id,
-  COALESCE(al.account_id, a.source_account_key) AS account_id,
+  al.account_id,
   a.source_account_key,
   sl.security_id AS security_id,
   a.source_security_key,
@@ -316,7 +316,7 @@ SELECT
   a.source_origin,
   a.snapshot_extracted_at AS created_at
 FROM all_rows AS a
-LEFT JOIN app.account_links AS al
+JOIN app.account_links AS al
   ON al.status = 'accepted'
   AND al.ref_kind = 'source_native'
   AND al.source_type = 'plaid'

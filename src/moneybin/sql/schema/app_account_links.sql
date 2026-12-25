@@ -1,7 +1,7 @@
 /* Durable native-ref -> canonical account mapping + idempotency substrate (M1S, account-identity-resolution.md Decision 2).
    One row per (canonical account, native ref). Status is binary: accepted (live) or reversed (undone) -- no
-   pending/provisional state lives here (that is app.account_link_decisions). Every source account always has an
-   accepted source_native mapping, so it is always translatable to a canonical id by the staging JOIN.
+   pending/provisional state lives here (that is app.account_link_decisions). Staging requires an
+   accepted source_native mapping: a source account without one is left out of prep and core (and reported).
    Written only through AccountLinksRepo, which pairs every mutation with an app.audit_log row (Invariant 10). */
 /* Invariant: at most one accepted binding per (source_type, ref_kind, ref_value).
    Enforced at the repository layer (AccountLinksRepo._guard_uniqueness) — DuckDB cannot

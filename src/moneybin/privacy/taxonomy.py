@@ -77,6 +77,10 @@ class DataClass(StrEnum):
     # explicitly would defeat the completeness tests that exist to catch that
     # gap. Origin: match_signals (issue #451).
     COMPOSITE_IDENTIFIER = "composite_identifier"
+    # Verbatim statement text in a saved PDF layout (table headers, anchor
+    # lines). Masked whole like COMPOSITE_IDENTIFIER; ``execute_sql_query``
+    # alone relabels it DESCRIPTION once its PDF consent gate passes.
+    PDF_STATEMENT_TEXT = "pdf_statement_text"
     # Not a classification — the absence of one. Assigned by the fail-closed
     # paths in ``sql_lineage`` / ``sql_query`` when a column reaches the user
     # WITHOUT lineage having positively established what it holds (an
@@ -88,13 +92,17 @@ class DataClass(StrEnum):
     # ``CLASSIFICATION`` or a ``@report(classes=…)`` map — declaring a column
     # "unresolved" defeats the completeness tests that exist to catch gaps.
     UNRESOLVED = "unresolved"
-    # Not a classification either — the absence of a DECLARED one, in a schema
-    # where declaring every column was never the plan. Assigned by
-    # ``_class_of_key`` to an undeclared raw/prep column. Unlike UNRESOLVED it
-    # is LOW and passes values through, masking only account/routing/SSN
-    # SHAPES: raw/prep exist to be read while debugging an import. Never write
-    # it into ``CLASSIFICATION`` or a ``@report(classes=…)`` map.
-    FLOORED = "floored"
+    # An undeclared raw/prep column, assigned by ``column_class``. LOW and
+    # passed through: every raw/prep column that can carry an identifier is
+    # declared in ``INTERNAL_CRITICAL``, and the rest exist to be read while
+    # debugging an import. Never write it into ``CLASSIFICATION`` or a
+    # ``@report(classes=…)`` map.
+    INTERNAL = "internal"
+
+    @classmethod
+    def _missing_(cls, value: object) -> DataClass | None:
+        """Read the retired name saved reports still store."""
+        return cls.INTERNAL if value == "floored" else None
 
     @property
     def tier(self) -> Tier:
@@ -121,8 +129,9 @@ _TIER_BY_CLASS: dict[DataClass, Tier] = {
     DataClass.RECORD_ID: Tier.LOW,
     DataClass.TIMESTAMP_OBSERVABILITY: Tier.LOW,
     DataClass.COMPOSITE_IDENTIFIER: Tier.CRITICAL,
+    DataClass.PDF_STATEMENT_TEXT: Tier.CRITICAL,
     DataClass.UNRESOLVED: Tier.CRITICAL,
-    DataClass.FLOORED: Tier.LOW,
+    DataClass.INTERNAL: Tier.LOW,
 }
 
 #: The data classes whose columns hold an amount of money. ``AGGREGATE`` is
@@ -145,18 +154,9 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
     ("app", "account_link_decisions"): {
         "candidate_account_id": DataClass.RECORD_ID,
         # Both names as they stood when the decision was made, frozen because an
-        # accepted merge removes the provisional from every live lookup. USER_NOTE
-        # matches display_name everywhere else — and holds because the freeze
-        # reads core.dim_accounts alone (a constructed institution + subtype +
-        # last4 label) *and* refuses an 'Account ' || account_id label, which
-        # for an unlinked account embeds the source-native key. The model no
-        # longer emits one -- its terminal arm is the literal 'Unnamed account'
-        # -- so that refusal is now defence in depth. Core alone is not
-        # sufficient either way; see
-        # fetch_core_display_names. The raw fallback derives its label from
-        # INSTITUTION_ACCOUNT_NUMBER columns, so it is deliberately never written
-        # here; see AccountLinksService._frozen_names.
-        "candidate_display_name": DataClass.USER_NOTE,
+        # accepted merge moves the provisional's names to the survivor. USER_NOTE
+        # matches account_name everywhere else.
+        "candidate_account_name": DataClass.USER_NOTE,
         "confidence_score": DataClass.AGGREGATE,
         "decided_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "decided_by": DataClass.TXN_TYPE,
@@ -172,8 +172,8 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         # (M1S.5) presents signals with structured masking.
         "match_signals": DataClass.COMPOSITE_IDENTIFIER,
         "provisional_account_id": DataClass.RECORD_ID,
-        # Frozen alongside candidate_display_name above; same reasoning.
-        "provisional_display_name": DataClass.USER_NOTE,
+        # Frozen alongside candidate_account_name above; same reasoning.
+        "provisional_account_name": DataClass.USER_NOTE,
         "reversed_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "reversed_by": DataClass.TXN_TYPE,
         "status": DataClass.TXN_TYPE,
@@ -196,6 +196,22 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "source_type": DataClass.TXN_TYPE,
         "status": DataClass.TXN_TYPE,
     },
+    ("app", "account_names"): {
+        "handle": DataClass.USER_NOTE,
+        "account_id": DataClass.RECORD_ID,
+        "account_name": DataClass.USER_NOTE,
+        "is_current": DataClass.TXN_TYPE,
+        "created_at": DataClass.TIMESTAMP_OBSERVABILITY,
+        "replaced_at": DataClass.TIMESTAMP_OBSERVABILITY,
+        "updated_at": DataClass.TIMESTAMP_OBSERVABILITY,
+    },
+    ("app", "account_name_reviews"): {
+        "account_id": DataClass.RECORD_ID,
+        "status": DataClass.TXN_TYPE,
+        "opened_at": DataClass.TIMESTAMP_OBSERVABILITY,
+        "decided_at": DataClass.TIMESTAMP_OBSERVABILITY,
+        "decided_by": DataClass.TXN_TYPE,
+    },
     ("app", "account_settings"): {
         "account_type": DataClass.TXN_TYPE,
         "account_id": DataClass.RECORD_ID,
@@ -207,7 +223,6 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "archived_at": DataClass.TXN_DATE,
         "credit_limit": DataClass.BALANCE,
         "currency_code": DataClass.CURRENCY,
-        "display_name": DataClass.USER_NOTE,
         "holder_category": DataClass.TXN_TYPE,
         "default_cost_basis_method": DataClass.TXN_TYPE,
         "include_in_net_worth": DataClass.TXN_TYPE,
@@ -249,9 +264,13 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
     ("app", "audit_log"): {
         "action": DataClass.TXN_TYPE,
         "actor": DataClass.TXN_TYPE,
-        "after_value": DataClass.TXN_AMOUNT,
+        # Full row images of any audited table, including account_links.ref_value.
+        # COMPOSITE_IDENTIFIER for the same reason as match_signals: sql_query sees
+        # JSON text and cannot mask per column. Audit reads mask per column through
+        # redact_audit_image and show the rest of the image.
+        "after_value": DataClass.COMPOSITE_IDENTIFIER,
         "audit_id": DataClass.RECORD_ID,
-        "before_value": DataClass.TXN_AMOUNT,
+        "before_value": DataClass.COMPOSITE_IDENTIFIER,
         "context_json": DataClass.DESCRIPTION,
         "is_undo": DataClass.TXN_TYPE,
         "occurred_at": DataClass.TIMESTAMP_OBSERVABILITY,
@@ -406,8 +425,8 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "updated_at": DataClass.TIMESTAMP_OBSERVABILITY,
     },
     # --- Import log (MB-255 moved this table raw -> app; it used to ride
-    # raw's FLOORED content net with only `account_names` declared in
-    # INTERNAL_CRITICAL). `app` is not floored, so every column needs an
+    # raw's INTERNAL default with only `account_names` declared in
+    # INTERNAL_CRITICAL). `app` has no such default, so every column needs an
     # explicit class now — an undeclared one fails closed to UNRESOLVED and
     # whole-masks, silently hiding a column that used to display.
     ("app", "sync_job_state"): {
@@ -441,18 +460,11 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "format_source": DataClass.TXN_TYPE,
         "import_id": DataClass.RECORD_ID,
         "number_format": DataClass.TXN_TYPE,
-        "rejection_details": (
-            # JSON [{row_number, reason}]. `reason` can embed the raw
-            # unparseable source value verbatim — transforms.py's
-            # `_extract_amounts` writes reasons like `f"Unparseable amount:
-            # {s!r}"` — so this can carry an un-redacted amount string at an
-            # unknown position, the same "worst case is a money value" shape
-            # as import_previews.snapshot_json. TXN_AMOUNT (HIGH) rather than
-            # DESCRIPTION, which the sibling structural-metadata JSON columns
-            # (tabular_formats.field_mapping/header_signature) get — those
-            # only ever hold column names, never row values.
-            DataClass.TXN_AMOUNT
-        ),
+        "outcome": DataClass.TXN_TYPE,
+        # JSON [{row_number, reason}]; `reason` quotes a date or amount cell of a
+        # tabular file verbatim, so a misaligned row can carry other cell text.
+        # Readable by decision (MB-350). PDF imports never write it.
+        "rejection_details": DataClass.DESCRIPTION,
         "reverted_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "rows_imported": DataClass.AGGREGATE,
         "rows_rejected": DataClass.AGGREGATE,
@@ -464,6 +476,7 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         # transform_dataframe's docstring — same shape as
         # tabular_formats.institution_name.
         "source_origin": DataClass.INSTITUTION,
+        "source_sheet": DataClass.TXN_TYPE,
         "source_type": DataClass.TXN_TYPE,
         "started_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "status": DataClass.TXN_TYPE,
@@ -484,7 +497,9 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "import_id": DataClass.RECORD_ID,
         "issued_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "preview_id": DataClass.RECORD_ID,
-        "snapshot_json": DataClass.TXN_AMOUNT,
+        # Nests source account keys (`source_account_key`) inside JSON, which
+        # sql_query sees as text and cannot mask per field.
+        "snapshot_json": DataClass.COMPOSITE_IDENTIFIER,
         "updated_at": DataClass.TIMESTAMP_OBSERVABILITY,
     },
     ("app", "lot_selections"): {
@@ -511,8 +526,10 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "reversed_by": DataClass.TXN_TYPE,
         "source_origin_a": DataClass.TXN_TYPE,
         "source_origin_b": DataClass.TXN_TYPE,
-        "source_transaction_id_a": DataClass.RECORD_ID,
-        "source_transaction_id_b": DataClass.RECORD_ID,
+        # A tabular id packs `<source account key>:<transaction id>`, and that key
+        # can be the account number. The partial mask keeps the transaction end.
+        "source_transaction_id_a": DataClass.ACCOUNT_IDENTIFIER,
+        "source_transaction_id_b": DataClass.ACCOUNT_IDENTIFIER,
         "source_type_a": DataClass.TXN_TYPE,
         "source_type_b": DataClass.TXN_TYPE,
     },
@@ -800,12 +817,14 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "created_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "date_format": DataClass.TXN_TYPE,
         "document_kind": DataClass.TXN_TYPE,
-        "extraction_recipe": DataClass.DESCRIPTION,
+        # `row_region.start_anchor` is a whole statement line.
+        "extraction_recipe": DataClass.PDF_STATEMENT_TEXT,
         "field_mapping": DataClass.DESCRIPTION,
         "front_end": DataClass.TXN_TYPE,
         "institution_name": DataClass.INSTITUTION,
         "last_used_at": DataClass.TIMESTAMP_OBSERVABILITY,
-        "layout_fingerprint": DataClass.DESCRIPTION,
+        # `headers` are raw table cells.
+        "layout_fingerprint": DataClass.PDF_STATEMENT_TEXT,
         "name": DataClass.RECORD_ID,
         "number_format": DataClass.TXN_TYPE,
         "routing": DataClass.TXN_TYPE,
@@ -939,10 +958,10 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "valuation_source_type": DataClass.TXN_TYPE,
         "from_source_type": DataClass.TXN_TYPE,
         "from_source_origin": DataClass.TXN_TYPE,
-        "from_source_transaction_id": DataClass.RECORD_ID,
+        "from_source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
         "to_source_type": DataClass.TXN_TYPE,
         "to_source_origin": DataClass.TXN_TYPE,
-        "to_source_transaction_id": DataClass.RECORD_ID,
+        "to_source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
         "coverage_status": DataClass.TXN_TYPE,
         "coverage_reason": DataClass.TXN_TYPE,
         "updated_at": DataClass.TIMESTAMP_OBSERVABILITY,
@@ -961,8 +980,9 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "archived_at": DataClass.TXN_DATE,
         "credit_limit": DataClass.BALANCE,
         "currency_code": DataClass.CURRENCY,
-        "display_name": DataClass.USER_NOTE,
-        "display_name_is_user_set": DataClass.TXN_TYPE,
+        "account_name": DataClass.USER_NOTE,
+        # Computed from account_name, so it takes the same class.
+        "handle": DataClass.USER_NOTE,
         "extracted_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "holder_category": DataClass.TXN_TYPE,
         "include_in_net_worth": DataClass.TXN_TYPE,
@@ -1043,6 +1063,18 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         # (database.md) then settles it: every "as_of" in the codebase is this
         # same concept, so it takes the same class throughout.
         "as_of": DataClass.TXN_DATE,
+    },
+    # The broker's claim per position: each column takes the class of the
+    # core.dim_holdings column it mirrors.
+    ("core", "dim_holdings_broker_positions"): {
+        "account_id": DataClass.RECORD_ID,
+        "security_id": DataClass.RECORD_ID,
+        "currency_code": DataClass.CURRENCY,
+        "provider_reported_quantity": DataClass.TXN_AMOUNT,
+        "provider_reported_value": DataClass.BALANCE,
+        "vested_quantity": DataClass.TXN_AMOUNT,
+        "vested_value": DataClass.BALANCE,
+        "provider_reported_as_of": DataClass.TIMESTAMP_OBSERVABILITY,
     },
     ("core", "dim_merchants"): {
         "canonical_name": DataClass.MERCHANT_NAME,
@@ -1360,15 +1392,16 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
 # not a part of it: CLASSIFICATION's completeness test asserts total coverage,
 # and raw/prep have hundreds of columns that grow with every new import format
 # (raw.gsheet_<alias> views are minted from a user's own spreadsheet headers and
-# cannot be enumerated at all). Everything not listed here rides the FLOORED
-# content net instead, which passes a value through unless it is SHAPED like an
-# SSN or a run of eight or more digits.
+# cannot be enumerated at all). Everything not listed here is INTERNAL and
+# reaches the caller as stored, so a column that can carry an account or routing
+# number MUST be listed: nothing downstream looks at the value.
 #
 # `account_id` is NOT one class across these tables — it holds each source's
 # NATIVE key, and what that is differs per source. `core`/`app` declare
 # `account_id` RECORD_ID because there it is an opaque minted surrogate
-# (account-identity-resolution.md Decisions 1 and 6); that precedent stops at
-# the `core` boundary and must not be carried down here.
+# (account-identity-resolution.md Decisions 1 and 6). In `prep` that same id is
+# `account_id`, joined from `app.account_links`, so it is not declared here; the
+# source's own key is `source_account_key`. In `raw`, `account_id` IS that key.
 #
 # Two classes appear for account keys, following the live core/app precedent:
 # INSTITUTION_ACCOUNT_NUMBER where the value provably IS the institution's
@@ -1381,19 +1414,16 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     ("prep", "stg_simplefin__accounts"): {
         "original_record": DataClass.COMPOSITE_IDENTIFIER,
         "native_scope": DataClass.COMPOSITE_IDENTIFIER,
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
     },
     ("prep", "stg_simplefin__transactions"): {
         "original_record": DataClass.COMPOSITE_IDENTIFIER,
         "native_scope": DataClass.COMPOSITE_IDENTIFIER,
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
     },
     ("prep", "stg_simplefin__balances"): {
         "original_record": DataClass.COMPOSITE_IDENTIFIER,
         "native_scope": DataClass.COMPOSITE_IDENTIFIER,
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
     },
     ("raw", "simplefin_accounts"): {
@@ -1433,16 +1463,13 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
         "account_id": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
     ("prep", "stg_ofx__accounts"): {
-        "account_id": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         "source_account_key": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         "routing_number": DataClass.ROUTING_NUMBER,
     },
     ("prep", "stg_ofx__balances"): {
-        "account_id": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         "source_account_key": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
     ("prep", "stg_ofx__transactions"): {
-        "account_id": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         "source_account_key": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
     # --- Plaid: `account_id` is the provider's own surrogate, globally unique
@@ -1454,6 +1481,7 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
         "mask": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
     ("prep", "stg_plaid__accounts"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
         "mask": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         # `NULL::TEXT AS routing_number` — a schema-uniformity placeholder that
         # is always NULL today (stg_plaid__accounts.sql). Declared anyway: it
@@ -1470,69 +1498,104 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     # [slugify(name) for name in raw_names]` while `acct_id_to_name` retains the
     # original, which is written straight to this column (import_service.py).
     # Declaring only the slug masks the derivative and publishes the source.
-    # The content net cannot cover the gap: a 7-digit number is under the 8-digit
-    # run it looks for, and a separator-formatted one contains no run at all.
-    # `core` is no precedent for passing it through — `dim_accounts.display_name`
+    # `core` is no precedent for passing it through — `dim_accounts.account_name`
     # is CONSTRUCTED from institution + subtype + last4, never the raw file value.
     ("raw", "tabular_accounts"): {
         "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "account_name": DataClass.ACCOUNT_IDENTIFIER,
-        # `account_label` beside it is deliberately ABSENT, and that is the
-        # difference between the two columns: it is account_name after the
-        # importer stripped the last four and masked any embedded number, and it
-        # becomes core.dim_accounts.display_name (USER_NOTE). Declaring it in a
-        # registry of CRITICAL columns would claim one string is two classes
-        # depending on which layer read it. It rides the FLOORED content net,
-        # which its masking has already put it on the safe side of.
+        # The same file value again, with only a trailing last-four token removed,
+        # so an Account column of bare numbers lands here whole. The name core
+        # stores drops such numbers (`written_label`), hence USER_NOTE there.
+        "account_label": DataClass.ACCOUNT_IDENTIFIER,
         "account_number": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         "account_number_masked": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
     ("raw", "tabular_transactions"): {
         "account_id": DataClass.ACCOUNT_IDENTIFIER,
+        # `<account_id>:<source transaction id>` when the file has its own ids
+        # (transforms.py::_generate_transaction_ids), so it packs the key above.
+        # The file's bare id stays readable in `source_transaction_id`.
+        "transaction_id": DataClass.ACCOUNT_IDENTIFIER,
     },
     ("prep", "stg_tabular__accounts"): {
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
         "account_name": DataClass.ACCOUNT_IDENTIFIER,
+        "account_label": DataClass.ACCOUNT_IDENTIFIER,
         "account_number": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         "account_number_masked": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         # `NULL::TEXT AS routing_number` placeholder, as for Plaid above.
         "routing_number": DataClass.ROUTING_NUMBER,
     },
     ("prep", "stg_tabular__transactions"): {
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+        "transaction_id": DataClass.ACCOUNT_IDENTIFIER,
     },
     # --- Cross-source int models: these UNION every source's native key into
     # one column, so the OFX branch alone makes the whole column an account
     # number for some rows. Which source a row came from is not knowable from
     # the column, hence the may-be-a-number class.
     ("prep", "int_transactions__unioned"): {
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+        # The tabular branch fills this from the packed `transaction_id`.
+        "source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
     },
     ("prep", "int_transactions__matched"): {
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
-        # `match_group_id` is `account_id || '|' || MIN(packed member)`
-        # (int_transactions__matched.sql), so it carries the account key of
-        # every row it groups — a real <ACCTID> whenever the account has no
-        # resolver link. The content net cannot reach it: the account sits at
-        # the HEAD of a longer string, and the two documented gaps (a 4-to-7
-        # digit key, a separator-formatted one) leave no 8-digit run to find.
-        # UNRESOLVED rather than the partial mask `account_id` takes, for the
-        # same reason as the two payloads below: this is a composite, so
-        # ACCOUNT_IDENTIFIER would misname the shape AND `"****" + value[-4:]`
-        # would publish the tail of a member id. Whole-masking costs only the
-        # rendered label — masking runs on result rows, so `GROUP BY
-        # match_group_id` still aggregates correctly.
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+        "source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
+        # `account_id || '|' || MIN(packed member)` (int_transactions__matched.sql),
+        # and a packed member can hold the source's account key.
+        # UNRESOLVED: a composite, so ACCOUNT_IDENTIFIER would misname the shape
+        # and publish the tail of a member id.
         "match_group_id": DataClass.UNRESOLVED,
     },
     ("prep", "int_transactions__merged"): {
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
+        "conversion_source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    # --- Every other prep model that carries `source_account_key` (the
+    # source-native key re-aliased from each provider's `account_id`). The name
+    # means the same thing in all of them, so the class is the same: it may be
+    # an institution's number or an opaque token and the column cannot say which
+    # (see the cross-source note below). `tests/moneybin/test_privacy/
+    # test_prep_identifier_columns_declared.py` fails when a prep model projects
+    # one of these identifier names without a declaration here.
+    ("prep", "stg_plaid__balances"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    ("prep", "stg_plaid__transactions"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    ("prep", "stg_plaid__investment_holdings"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    ("prep", "stg_plaid__investment_revisions"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    ("prep", "stg_plaid__opening_lots"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    ("prep", "stg_plaid__opening_lot_review"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    ("prep", "int_plaid__opening_positions"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    ("prep", "int_investment_events__opening_projection"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    ("prep", "stg_manual__transactions"): {
+        # A manual entry stores the canonical account id, copied here as the pin.
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+    },
+    # `int_accounts__merged` and `int_transactions__matched` read the key in a
+    # working CTE rather than projecting it, but the catalog test checks every
+    # projection and a later edit can expose it, so both are declared now.
+    ("prep", "int_accounts__merged"): {
+        "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+        "account_label": DataClass.ACCOUNT_IDENTIFIER,
+        "routing_number": DataClass.ROUTING_NUMBER,
     },
     # --- Staged import bytes: a bank file held verbatim (an OFX export carries
-    # <ACCTID> and <BANKID> in the clear). `_mask_floored` deliberately passes
-    # `bytes` through untouched, so the content net offers this column nothing.
+    # <ACCTID> and <BANKID> in the clear).
     # UNRESOLVED is the honest class — we cannot name what the bytes hold — and
     # is the only one that masks WHOLE without claiming a shape. The prohibition
     # in UNRESOLVED's own comment is scoped to CLASSIFICATION and

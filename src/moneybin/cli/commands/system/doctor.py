@@ -62,10 +62,17 @@ def _recovery_command(action: RecoveryAction) -> tuple[str, ...] | None:
         return (
             "accounts",
             "set",
-            str(args.get("account_id") or "<account_id>"),
+            str(args.get("account") or "<account>"),
             "--investment-source-type",
             str(source),
         )
+    if action.tool == "import_files":
+        force = ("--force",) if args.get("force") else ()
+        return ("import", "files", *cast("list[str]", args["paths"]), *force)
+    if action.tool == "sync_pull":
+        return ("sync", "pull")
+    if action.tool == "gsheet_pull":
+        return ("gsheet", "pull", str(args["connection_id"]))
     if action.tool == "import_revert":
         # `import_id` is never known at recovery-construction time (the
         # rationale tells the agent to read it from import_status); the
@@ -119,11 +126,7 @@ def doctor_command(
     invariants pass or warn; exits 1 when any fail.
     """
     with handle_cli_errors(cli_actor="doctor_command"):
-        # read_only=False matches the MCP system_doctor tool: DoctorService
-        # initializes a SQLMesh Context which may write internal state tables
-        # on first init; a read-only connection silently marks SQLMesh audits
-        # as unavailable.
-        with get_database(read_only=False) as db:
+        with get_database(read_only=True) as db:
             report = DoctorService(db).run_all(verbose=verbose, full=full)
 
     policy = get_terminal_policy()
@@ -140,48 +143,49 @@ def doctor_command(
     passing = report.passing
     skipped = report.skipped
 
+    data = {
+        "passing": passing,
+        "failing": failing,
+        "warning": warning,
+        "skipped": skipped,
+        "transaction_count": report.transaction_count,
+        "invariants": [
+            {
+                "name": r.name,
+                "status": r.status,
+                "detail": r.detail,
+                "affected_ids": r.affected_ids,
+                "account_ids": r.account_ids,
+                "recovery_actions": [
+                    a.model_dump() for a in (r.recovery_actions or [])
+                ],
+            }
+            for r in report.invariants
+        ],
+    }
+    actions: list[str] = []
+    if failing > 0:
+        actions.append("Run with --verbose to see affected transaction IDs")
+    base = build_envelope(data=data, sensitivity="low", actions=actions)
+    if failing > 0:
+        envelope = build_error_envelope(
+            error=UserError(
+                f"{failing} invariant(s) failing",
+                code=error_codes.AUDIT_INVARIANT_FAILURE,
+            ),
+            actions=base.actions,
+        )
+        # Unlike a typical error envelope, doctor's payload IS the diagnosis
+        # — the per-invariant results and their recovery actions are what the
+        # caller ran the command for. build_error_envelope zeroes `data` by
+        # contract, so restore it here. `dataclasses.replace` rather than
+        # assignment, for the same reason mark_total_failure uses it: fields
+        # derived in __post_init__ only settle when the envelope is rebuilt.
+        envelope = dataclasses.replace(envelope, data=data, summary=base.summary)
+    else:
+        envelope = base
+    render_or_json(envelope, output, cli_actor="doctor_command")
     if output == OutputFormat.JSON:
-        data = {
-            "passing": passing,
-            "failing": failing,
-            "warning": warning,
-            "skipped": skipped,
-            "transaction_count": report.transaction_count,
-            "invariants": [
-                {
-                    "name": r.name,
-                    "status": r.status,
-                    "detail": r.detail,
-                    "affected_ids": r.affected_ids,
-                    "recovery_actions": [
-                        a.model_dump() for a in (r.recovery_actions or [])
-                    ],
-                }
-                for r in report.invariants
-            ],
-        }
-        actions: list[str] = []
-        if failing > 0:
-            actions.append("Run with --verbose to see affected transaction IDs")
-        base = build_envelope(data=data, sensitivity="low", actions=actions)
-        if failing > 0:
-            envelope = build_error_envelope(
-                error=UserError(
-                    f"{failing} invariant(s) failing",
-                    code=error_codes.AUDIT_INVARIANT_FAILURE,
-                ),
-                actions=base.actions,
-            )
-            # Unlike a typical error envelope, doctor's payload IS the diagnosis
-            # — the per-invariant results and their recovery actions are what the
-            # caller ran the command for. build_error_envelope zeroes `data` by
-            # contract, so restore it here. `dataclasses.replace` rather than
-            # assignment, for the same reason mark_total_failure uses it: fields
-            # derived in __post_init__ only settle when the envelope is rebuilt.
-            envelope = dataclasses.replace(envelope, data=data, summary=base.summary)
-        else:
-            envelope = base
-        render_or_json(envelope, output, cli_actor="doctor_command")
         if failing > 0:
             raise typer.Exit(1)
         return
@@ -201,8 +205,9 @@ def doctor_command(
         if result.detail:
             line += f" — {result.detail}"
         lines.append(line)
-        if result.status != "pass" and result.affected_ids:
-            lines.append(f"   Affected: {', '.join(result.affected_ids)}")
+        affected = [*result.affected_ids, *(f"account:{a}" for a in result.account_ids)]
+        if result.status != "pass" and affected:
+            lines.append(f"   Affected: {', '.join(affected)}")
         # Affected IDs and every recovery action remain visible for non-pass
         # checks; quiet preserves the guidance needed to act on a failed check.
         recovery = result.recovery_actions or []

@@ -46,6 +46,7 @@ from moneybin.mcp.confirmation import (
     grant_confirmation_or_raise,
 )
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.direct_input import pending_input_since, require_no_pending_input
 from moneybin.metrics.registry import SYNC_SERVER_ADDRESS_OUTCOMES
 from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.sync import (
@@ -225,6 +226,8 @@ def _pull_actions(result: PullResult) -> list[str]:
             "system_status(sections=['doctor']) shows each source's trade counts."
         )
     actions.extend(refresh_rate_gap_hints(result.refresh_steps))
+    if result.refresh_steps is not None:
+        actions.extend(result.refresh_steps.withheld.agent_hints)
     actions.append("Use sync_status to see connection health going forward.")
     return actions
 
@@ -332,7 +335,12 @@ def sync_status_coarse(
 
 def _server_address_binding(plan: AddressPlan) -> ConfirmationBinding:
     return ConfirmationBinding(
-        arguments={"mode": "login", "server_url": plan.url, "change": plan.change},
+        arguments={
+            "mode": "login",
+            "server_url": plan.url,
+            "change": plan.change,
+            "previous_server_url": get_settings().sync.server_url,
+        },
         resolved_ids=(plan.url,),
         actor="mcp",
         profile=get_settings().profile,
@@ -415,6 +423,7 @@ async def _begin_login_at(
             sync_server_address.plan_server_address, server_url, surface="mcp"
         )
         grant.verify(_server_address_binding(plan))
+    require_no_pending_input()
     start = await asyncio.to_thread(
         sync_server_address.start_login, plan, surface="mcp"
     )
@@ -445,6 +454,10 @@ async def sync_link_coarse(
             )
         if server_url is not None:
             result = await _begin_login_at(server_url)
+        elif pending_input_since() is not None:
+            result = await _begin_login_at(
+                sync_server_address.SUGGESTED_SERVER_URL, suggested=True
+            )
         else:
             try:
                 result = await asyncio.to_thread(

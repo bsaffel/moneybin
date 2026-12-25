@@ -254,7 +254,7 @@ def parse_bridge_response(payload: object) -> BridgeResponse:
     # (recipe._resolve_yearless_date) — either metadata_anchors=None (DEFAULT_ANCHORS
     # carry period patterns) or an explicit list naming period_start AND period_end.
     # This is what makes the deterministic path's yearless-no-period decline
-    # (auto_derive._period_capturable → transaction_table_underivable) a PRODUCTIVE
+    # (auto_derive._document_period → transaction_table_underivable) a PRODUCTIVE
     # escalation: the agent reads the period off a non-default label, declares it as
     # an anchor, and the statement imports. An explicit anchor list that omits the
     # period leaves the executor nothing to bracket with — every year-less row would

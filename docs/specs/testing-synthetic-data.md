@@ -65,6 +65,10 @@ evaluation without exposing real financial data.
 4a. Write opening balance snapshots: to `raw.ofx_balances` for OFX-sourced accounts,
     and as a populated `balance` column (running balance) on `raw.tabular_transactions`
     for tabular-sourced accounts.
+4b. Open and close one `app.import_log` batch per source (each OFX institution, and
+    the persona's CSV feed) under `synthetic://{persona}/{seed}/{source}`, and stamp
+    its `import_id` on every raw row, so `import history` accounts for seeded data.
+    A regeneration or `synthetic reset` marks the batches it replaces `reverted`.
 5. Persona accounts declare their `source_type` (`ofx`, `csv`, etc.) to control which
    raw table they write to — exercising the multi-source union in core models.
 6. Follow the accounting sign convention: negative = expense, positive = income.
@@ -219,7 +223,6 @@ class SeededRandom:
 
     def log_normal(self, mean: float, stddev: float) -> float: ...
     def weighted_choice(self, items: list, weights: list[float]) -> Any: ...
-    def poisson(self, lam: float) -> int: ...
     def day_in_month(
         self, year: int, month: int, day_weights: dict[str, float] | None = None
     ) -> int: ...

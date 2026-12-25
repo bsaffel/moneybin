@@ -12,6 +12,7 @@ from fastmcp.server.elicitation import (
     DeclinedElicitation,
 )
 from fastmcp.tools import ToolResult
+from mcp.types import ClientCapabilities
 
 from moneybin import error_codes
 from moneybin.mcp.first_run import FirstRunSetupMiddleware
@@ -21,7 +22,10 @@ from moneybin.services.profile_service import ProfileExistsError
 def _fake_ctx(*, supports_elicit: bool, elicit_result: Any = None) -> MagicMock:
     """Build a fake fastmcp Context with session + elicit wired."""
     ctx = MagicMock()
-    ctx.session.check_client_capability.return_value = supports_elicit
+    ctx.is_background_task = False
+    ctx.session.client_capabilities = ClientCapabilities.model_validate({
+        "elicitation": {} if supports_elicit else None
+    })
     ctx.elicit = AsyncMock(return_value=elicit_result)
     return ctx
 
@@ -176,8 +180,7 @@ async def test_invalid_name_retries_once_then_succeeds() -> None:
     """A blank first answer re-elicits once; the valid second answer proceeds."""
     mw = FirstRunSetupMiddleware()
     call_next = AsyncMock(return_value="ok")
-    ctx = MagicMock()
-    ctx.session.check_client_capability.return_value = True
+    ctx = _fake_ctx(supports_elicit=True)
     ctx.elicit = AsyncMock(
         side_effect=[
             AcceptedElicitation(data="   "),  # invalid → ValueError
@@ -198,8 +201,7 @@ async def test_two_invalid_names_returns_envelope() -> None:
     """Two invalid answers exhaust the single retry and return the envelope."""
     mw = FirstRunSetupMiddleware()
     call_next = AsyncMock()
-    ctx = MagicMock()
-    ctx.session.check_client_capability.return_value = True
+    ctx = _fake_ctx(supports_elicit=True)
     ctx.elicit = AsyncMock(
         side_effect=[
             AcceptedElicitation(data="   "),  # invalid → ValueError

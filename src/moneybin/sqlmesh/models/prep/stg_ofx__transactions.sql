@@ -101,7 +101,7 @@ WITH superseding AS (
     )
 )
 SELECT
-  COALESCE(links.account_id, ranked.account_id) AS account_id, /* canonical via the import-time resolver link; source-native only if unresolved */
+  links.account_id,
   ranked.account_id AS source_account_key,
   ranked.source_transaction_id,
   ranked.transaction_type,
@@ -120,7 +120,7 @@ SELECT
   ranked.source_type,
   ranked.source_origin
 FROM ranked
-LEFT JOIN app.account_links AS links
+JOIN app.account_links AS links
   ON links.status = 'accepted'
   AND links.ref_kind = 'source_native'
   AND links.source_type = ranked.source_type

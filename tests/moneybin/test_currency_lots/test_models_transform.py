@@ -14,6 +14,7 @@ from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.services.currency_service import CurrencyService
 from moneybin.services.transform_service import TransformService
 from moneybin.services.undo_service import UndoService
+from tests.moneybin.db_helpers import link_raw_accounts
 from tests.moneybin.test_investments.comparison_helpers import seed_account_metadata
 
 pytestmark = pytest.mark.integration
@@ -344,6 +345,7 @@ def test_empty_transform_materializes_exact_currency_accounting_schemas(
     db: Database,
 ) -> None:
     """Empty inputs still build all fixed schemas without yielding empty frames."""
+    link_raw_accounts(db)
     result = TransformService(db).apply()
     assert result.applied, f"transform apply failed: {result.error}"
 
@@ -443,6 +445,7 @@ def test_transform_moves_same_currency_basis_and_realizes_only_on_later_disposal
         """
     )
 
+    link_raw_accounts(db)
     result = TransformService(db).apply()
 
     assert result.applied, f"transform apply failed: {result.error}"
@@ -611,6 +614,7 @@ def test_cross_currency_reversal_advances_both_position_watermarks(
         """
     )
 
+    link_raw_accounts(db)
     result = TransformService(db).apply()
     assert result.applied, f"transform apply failed: {result.error}"
     cross_conversion = db.execute(
@@ -689,6 +693,7 @@ def test_transform_materializes_currency_lots_gains_and_bounded_metrics(
     """Real conversion and sale inputs materialize exact M1K.3 accounting rows."""
     _seed_real_transform_inputs(db)
 
+    link_raw_accounts(db)
     result = TransformService(db).apply()
     assert result.applied, f"transform apply failed: {result.error}"
 
@@ -1035,6 +1040,7 @@ def test_transform_materializes_currency_lots_gains_and_bounded_metrics(
         "DELETE FROM raw.manual_transactions "
         "WHERE source_transaction_id = 'single-incomplete'"
     )
+    link_raw_accounts(db)
     result = TransformService(db).apply()
     assert result.applied, f"second transform apply failed: {result.error}"
 

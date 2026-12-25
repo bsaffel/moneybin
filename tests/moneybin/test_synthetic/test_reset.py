@@ -3,6 +3,8 @@
 import pytest
 
 from moneybin.database import Database
+from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
+from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 from moneybin.synthetic.reset import (
     GENERATOR_WRITTEN_TABLES,
@@ -12,6 +14,7 @@ from moneybin.synthetic.reset import (
     reset_synthetic_rows,
 )
 from moneybin.tables import AUDIT_LOG, UTC_UPGRADE_PROVENANCE
+from tests.moneybin.db_helpers import name_account
 
 _INSERT = (
     "INSERT INTO raw.tabular_transactions "
@@ -285,6 +288,44 @@ def test_has_non_synthetic_data_detects_a_user_authored_merchant(
         "VALUES (?, ?, ?, ?, ?)",
         ["m2", "MY CORNER STORE", "contains", "My Corner Store", "user"],
     )
+    assert has_non_synthetic_data(db) is True
+
+
+def _name_a_generated_account(db: Database) -> None:
+    db.execute(
+        """
+        INSERT INTO app.account_links (
+            link_id, account_id, ref_kind, ref_value, source_type,
+            source_origin, status, decided_by, decided_at
+        ) VALUES ('synthetic-ACC1', 'ACC1', 'source_native', 'ACC1', 'ofx',
+                  'synthetic', 'accepted', 'auto', CURRENT_TIMESTAMP)
+        """
+    )
+    name_account(db, "ACC1", "Northbank Checking")
+    AccountNameReviewsRepo(db).open("ACC1", actor="test")
+
+
+@pytest.mark.unit
+def test_has_non_synthetic_data_ignores_names_given_to_generated_accounts(
+    db: Database,
+) -> None:
+    """A refresh names the demo's accounts; that must not block a rebuild."""
+    _name_a_generated_account(db)
+    assert has_non_synthetic_data(db) is False
+
+
+@pytest.mark.unit
+def test_has_non_synthetic_data_detects_a_renamed_generated_account(
+    db: Database,
+) -> None:
+    _name_a_generated_account(db)
+    AccountNamesRepo(db).rename("ACC1", "Everyday Spending", actor="test")
+    assert has_non_synthetic_data(db) is True
+
+
+@pytest.mark.unit
+def test_has_non_synthetic_data_detects_a_named_real_account(db: Database) -> None:
+    name_account(db, "REAL1", "Northbank Checking")
     assert has_non_synthetic_data(db) is True
 
 

@@ -6,6 +6,8 @@ a confidence tier. This is the core intelligence of the smart importer.
 
 import logging
 from dataclasses import dataclass, field
+from decimal import Decimal
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -18,6 +20,7 @@ from moneybin.extractors.tabular.date_detection import (
 from moneybin.extractors.tabular.field_aliases import (
     ACCOUNT_IDENTIFYING_FIELDS,
     match_header_to_field,
+    names_a_balance,
 )
 from moneybin.extractors.tabular.formats import (
     ConfidenceType,
@@ -223,6 +226,11 @@ def map_columns(
     # misidentified as descriptions and claimed prematurely.
     discovery_order = ("transaction_date", "amount", "description")
     for req_field in discovery_order:
+        # Half of a debit/credit pair already says how this file carries amounts;
+        # the missing half is the question to ask (``score_mapping``), and a
+        # guessed ``amount`` beside it would contradict the pair.
+        if req_field == "amount" and mapping.keys() & {"debit_amount", "credit_amount"}:
+            continue
         if req_field not in mapping:
             candidate = _discover_by_content(
                 df, req_field, claimed, declared_date_format=declared_date_format
@@ -313,13 +321,62 @@ def _discover_by_content(
         score = _score_column_for_field(
             clean, target_field, declared_date_format=declared_date_format
         )
-        if score > 0:
+        if score > 0 and not (
+            target_field == "amount"
+            and (names_a_balance(col) or _accumulates_another_column(df, col))
+        ):
             candidates.append((col, score))
 
     if candidates:
         candidates.sort(key=lambda x: x[1], reverse=True)
         return candidates[0][0]
     return None
+
+
+# Fewer steps than this can match another column by coincidence.
+_MIN_BALANCE_STEPS = 3
+# Below 1.0 because a multi-account file breaks the chain at each account.
+_BALANCE_STEP_RATIO = 0.8
+
+
+def _accumulates_another_column(df: pl.DataFrame, col: str) -> bool:
+    """Whether ``col`` is a running balance over another column's amounts.
+
+    Each step between neighbouring rows must equal, ignoring sign, some other
+    column's value on one of the two rows: the later row in an oldest-first
+    file, the earlier one in a newest-first file. Requires two different step
+    sizes, so a counter beside a constant column does not qualify.
+    """
+
+    def parsed(name: str) -> list[Decimal | None]:
+        values = collect_samples(df, name)
+        number_format = detect_number_format(values)
+        return [
+            parse_amount_str(v, number_format) if v is not None else None
+            for v in values
+        ]
+
+    balances = parsed(col)
+    others = [parsed(name) for name in df.columns if name != col]
+    steps = [
+        (row, abs(after - before))
+        for row, (before, after) in enumerate(pairwise(balances))
+        if before is not None and after is not None and after != before
+    ]
+    if len(steps) < _MIN_BALANCE_STEPS or len({size for _, size in steps}) < 2:
+        return False
+    for offset in (1, 0):
+        explained = sum(
+            1
+            for row, size in steps
+            if any(
+                (value := other[row + offset]) is not None and abs(value) == size
+                for other in others
+            )
+        )
+        if explained >= _BALANCE_STEP_RATIO * len(steps):
+            return True
+    return False
 
 
 def _score_column_for_field(

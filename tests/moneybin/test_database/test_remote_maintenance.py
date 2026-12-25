@@ -69,7 +69,7 @@ def shipped_incremental(
 
     directory = tmp_path / "migrations"
     directory.mkdir()
-    migration = directory / "V083__remote_readiness_probe.sql"
+    migration = directory / "V998__remote_readiness_probe.sql"
     migration.write_text(
         "ALTER TABLE app.user_categories ADD COLUMN remote_probe INTEGER;"
     )
@@ -133,31 +133,31 @@ def test_remote_open_refuses_unready_database_without_repair(
             db.execute(
                 f"""
                 DELETE FROM {SCHEMA_MIGRATIONS.full_name}
-                WHERE version = 83
+                WHERE version = 998
                 """,  # noqa: S608  # TableRef constants; synthetic values
             )
         elif damage == "failed":
             db.execute(
                 f"""
-                UPDATE {SCHEMA_MIGRATIONS.full_name} SET success = FALSE WHERE version = 83
+                UPDATE {SCHEMA_MIGRATIONS.full_name} SET success = FALSE WHERE version = 998
                 """,  # noqa: S608  # TableRef constants; synthetic values
             )
         elif damage == "checksum":
             db.execute(
                 f"""
-                UPDATE {SCHEMA_MIGRATIONS.full_name} SET checksum = ? WHERE version = 83
+                UPDATE {SCHEMA_MIGRATIONS.full_name} SET checksum = ? WHERE version = 998
                 """,  # noqa: S608  # TableRef constants; synthetic values
                 ["changed"],
             )
         elif damage in {"filename", "content_hash"}:
             if damage == "filename":
                 db.execute(
-                    "UPDATE app.schema_migrations SET filename = ? WHERE version = 83",
-                    ["V083__different.sql"],
+                    "UPDATE app.schema_migrations SET filename = ? WHERE version = 998",
+                    ["V998__different.sql"],
                 )
             else:
                 db.execute(
-                    "UPDATE app.schema_migrations SET content_hash = ? WHERE version = 83",
+                    "UPDATE app.schema_migrations SET content_hash = ? WHERE version = 998",
                     ["changed"],
                 )
         elif damage == "legacy":
@@ -198,7 +198,7 @@ def test_remote_open_refuses_unready_database_without_repair(
         "unknown_success",
     ],
 )
-def test_remote_accepts_supported_baseline_without_incrementals(
+def test_remote_accepts_supported_baseline_with_current_incrementals(
     configured_db: tuple[Path, MagicMock], read_only: bool, history: str
 ) -> None:
     """Historical warning-only drift cannot become a remote support-policy refusal."""
@@ -208,7 +208,7 @@ def test_remote_accepts_supported_baseline_without_incrementals(
         path, read_only=False, secret_store=store, assume_initialized=True
     ) as db:
         if history in {"ladder", "retired", "historical_drift"}:
-            db.execute("DELETE FROM app.schema_migrations")
+            db.execute("DELETE FROM app.schema_migrations WHERE version <= 82")
             db.executemany(
                 "INSERT INTO app.schema_migrations (version, filename, checksum) "
                 "VALUES (?, ?, ?)",
@@ -258,7 +258,7 @@ def test_remote_refuses_unsupported_baseline_without_repair(
         path, read_only=False, secret_store=store, assume_initialized=True
     ) as db:
         if damage == "missing":
-            db.execute("DELETE FROM app.schema_migrations")
+            db.execute("DELETE FROM app.schema_migrations WHERE version <= 82")
         elif damage == "failed":
             db.execute("UPDATE app.schema_migrations SET success = FALSE")
         else:
@@ -388,10 +388,9 @@ def test_remote_current_open_skips_all_maintenance(
     monkeypatch.setattr(schema, "init_schemas", forbidden)
     monkeypatch.setattr(migrations.MigrationRunner, "pending", forbidden)
     monkeypatch.setattr(migrations.MigrationRunner, "check_stuck", forbidden)
-    monkeypatch.setattr(
-        migrations.MigrationRunner, "_ensure_tracking_schema", forbidden
-    )
+    monkeypatch.setattr(migrations.MigrationRunner, "_record_migration", forbidden)
     monkeypatch.setattr(db_module, "_read_only_ladder_is_behind", forbidden)
+    monkeypatch.setattr(db_module, "_run_model_rebuild_hook", forbidden)
     monkeypatch.setattr(db_module, "_upgrade_then_reopen_read_only", forbidden)
     monkeypatch.setattr(Database, "migrate_sqlmesh_state", forbidden)
     monkeypatch.setattr(seeds, "refresh_views", forbidden)

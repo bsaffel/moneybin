@@ -63,8 +63,8 @@ Usage: `moneybin gsheet connect [OPTIONS] {url}`
 |---|---|---|---|
 | `--adapter` | text |  | Force adapter selection ('transactions' or 'seed'). Default: auto-detect transactions, fall through to seed when --accept-seed-fallback is set. |
 | `--alias` | text |  | Short identifier for seed adapter — becomes raw.gsheet_\<alias>. Required when --adapter=seed. |
-| `--account-name` | text |  | Account name to attribute every imported transaction to. Omit for a sheet with its own account column — each row is then attributed to the account it names. |
-| `--account-id` | text |  | Canonical account_id to attribute every imported transaction to. Omit for a sheet with its own account column. |
+| `--account` | text |  | Existing account every row belongs to: name, handle or id. Omit for a sheet with its own account column — each row is then attributed to the account it names. |
+| `--new-account` | text |  | Name for a new account every row belongs to. |
 | `--column-mapping` | text |  | Override auto-detected mapping. JSON ({"Date":"date",...}) or comma-separated key=value pairs. |
 | `--sign` | one of `negative_is_expense`, `negative_is_income`, `split_debit_credit` |  | Sign-convention override for the saved connection. Required when MoneyBin cannot derive polarity from the selected source. Split-to-single mappings derive polarity from the selected detected debit or credit role; replacing a detected single amount source requires an explicit sign. Choices: negative_is_expense, negative_is_income, split_debit_credit. |
 | `--yes, -y` | flag |  | Skip any interactive confirmation prompts. |

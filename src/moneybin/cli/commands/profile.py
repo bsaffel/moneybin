@@ -205,12 +205,12 @@ def profile_list(
     svc = ProfileService()
     profiles = svc.list()
 
+    render_or_json(
+        build_envelope(data=profiles, sensitivity="low"),
+        output,
+        cli_actor="profile_list",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(data=profiles, sensitivity="low"),
-            output,
-            cli_actor="profile_list",
-        )
         return
 
     if not profiles:
@@ -411,12 +411,12 @@ def profile_show(
     with handle_cli_errors(cli_actor="profile_show"):
         info = svc.show(name)
         info["settings"] = _read_managed_settings(svc, info)
+        render_or_json(
+            build_envelope(data=info, sensitivity="low"),
+            output,
+            cli_actor="profile_show",
+        )
         if output == OutputFormat.JSON:
-            render_or_json(
-                build_envelope(data=info, sensitivity="low"),
-                output,
-                cli_actor="profile_show",
-            )
             return
         marker = " (active)" if info["active"] else ""
         db_status = "exists" if info["database_exists"] else "not created"

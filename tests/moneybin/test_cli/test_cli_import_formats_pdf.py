@@ -359,7 +359,7 @@ class TestFormatsShowPdf:
         assert fmt["type"] == "pdf"
         assert fmt["name"] == "chase_a1b2c3d4e5f6"
         assert fmt["routing"] == "transactions"
-        assert "extraction_recipe" in fmt
+        assert fmt["extraction_recipe"] == {"fields": []}
 
     def test_unknown_name_lists_both_namespaces(
         self, runner: CliRunner, mocker: Any

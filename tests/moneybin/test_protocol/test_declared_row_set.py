@@ -23,6 +23,7 @@ import pytest
 
 from moneybin.cli.output import OutputFormat, render_or_json
 from moneybin.privacy.payloads.imports import (
+    ImportInboxFailedEntry,
     ImportInboxProcessedEntry,
     ImportInboxSyncPayload,
 )
@@ -83,11 +84,12 @@ def _inbox_sync() -> ImportInboxSyncPayload:
     processed: list[ImportInboxProcessedEntry] = [
         {"filename": f"p{index}.csv", "transactions": 7} for index in range(2)
     ]
+    failed: list[ImportInboxFailedEntry] = [
+        {"filename": f"f{index}.csv", "message": "unreadable"} for index in range(3)
+    ]
     return ImportInboxSyncPayload(
         processed=processed,
-        failed=[
-            {"filename": f"f{index}.csv", "error": "unreadable"} for index in range(3)
-        ],
+        failed=failed,
         pending=[],
         skipped=[{"filename": f"s{index}.csv"} for index in range(4)],
         ignored=[{"filename": f"i{index}.csv"} for index in range(5)],

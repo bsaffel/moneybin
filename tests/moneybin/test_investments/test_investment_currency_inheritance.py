@@ -169,7 +169,6 @@ def _record_event(
 def _publish_currency(db: Database, currency: str | None) -> None:
     AccountSettingsRepo(db).set(
         account_id=_ACCOUNT_ID,
-        display_name=None,
         official_name=None,
         last_four=None,
         account_subtype=None,

@@ -18,9 +18,11 @@ from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
+from moneybin.mcp.pdf_disclosure import has_pdf_row_consent, require_pdf_row_consent
+from moneybin.mcp.sharing_consent import require_consent_for_query
 from moneybin.privacy.metadata import public_literal, sequence_value
 from moneybin.privacy.sensitivity import Sensitivity, get_max_rows, tier_to_sensitivity
-from moneybin.privacy.sql_query import execute_sql_query
+from moneybin.privacy.sql_query import STAND_IN_NOTE, execute_sql_query
 from moneybin.protocol.envelope import (
     ResponseEnvelope,
     build_envelope,
@@ -42,15 +44,18 @@ def sql_query(query: str) -> ResponseEnvelope[Any]:
     Amounts use the accounting convention: negative = expense, positive = income.
     Currency is named in summary.display_currency.
 
-    Privacy: each output column is resolved to its data class via SQL lineage
-    (sqlglot). CRITICAL columns (account/routing numbers) are ALWAYS masked
-    (****<last4>). ``core``/``app``/``reports`` declare a class for every
-    deployed column; ``raw``/``prep`` carry 58 declarations and floor the rest
-    on a value-shape scan that reaches text and integer values only, masking
-    SSN and 8-or-more-digit shapes. So a 4-to-7 digit account number in an
-    undeclared column passes through, and a ``DECIMAL`` or ``FLOAT`` one is
-    never scanned at all. Other tiers (amounts, descriptions, dates) are
-    returned in the clear, matching the typed tools' current behavior.
+    Privacy: account and routing numbers are hidden before the query runs, so
+    no query returns one and a filter on a full number matches nothing. An
+    account number reads as a stand-in (``****5678~a3b54a21``) that stays the
+    same while the server runs and matches the same number in other hidden
+    columns; routing numbers and stored JSON show no digits
+    (``*****~a3b54a21``); ``last_four`` reads as its digits. ``core``/``app``/``reports`` declare a class for every
+    deployed column; ``raw``/``prep`` declare the columns built to hold an
+    account identifier. Everything else is returned as stored. ``raw.pdf_*``
+    tables hold rows stored from a PDF and are refused until this AI app has a
+    remembered consent to receive PDF content. Without it,
+    ``app.pdf_formats.extraction_recipe`` and ``layout_fingerprint`` (statement
+    text) come back as ``*****``.
 
     Results are capped; when truncated, summary.has_more is true and total_count
     exceeds returned_count. For schema, columns, and example queries, read
@@ -63,14 +68,34 @@ def sql_query(query: str) -> ResponseEnvelope[Any]:
     # unparseable, out-of-scope, unknown-table, or failed queries; the
     # @mcp_tool decorator converts that to a low-sensitivity error envelope.
     with get_database(read_only=True) as db:
-        result = execute_sql_query(db, query, max_rows=get_max_rows())
-    return build_envelope(
+        result = execute_sql_query(
+            db,
+            query,
+            max_rows=get_max_rows(),
+            pdf_row_gate=lambda: require_pdf_row_consent(db),
+            read_gate=require_consent_for_query,
+        )
+    actions = (
+        sequence_value([
+            public_literal(
+                f"{STAND_IN_NOTE} To find an account by its number, call "
+                "accounts(view='resolve', query='<number>')."
+            )
+        ])
+        if result.reads_stand_ins
+        else None
+    )
+    envelope = build_envelope(
         data=result.records,
         sensitivity=tier_to_sensitivity(result.tier).value,
         total_count=result.total_count,
         returned_count=len(result.records),
         classes_returned=result.classes_returned,
+        actions=cast(list[str], actions.value) if actions else None,
     )
+    if actions:
+        envelope.metadata_disclosures = {"actions": actions}
+    return envelope
 
 
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.CRITICAL)
@@ -101,7 +126,7 @@ def sql_schema(table: str | None = None) -> ResponseEnvelope[Any]:
     if table is not None and table.endswith(".*"):
         return _live_schema_listing(table.removesuffix(".*"))
 
-    doc = build_schema_doc()
+    doc = build_schema_doc(pdf_columns_allowed=has_pdf_row_consent)
     tables: list[dict[str, Any]] = doc["tables"]
 
     if table is None:
@@ -164,7 +189,7 @@ def sql_schema(table: str | None = None) -> ResponseEnvelope[Any]:
         # uncurated: the second read is strictly later than the live read, so
         # it holds whatever the live catalog just saw. A relation dropped in
         # that window stays missing and falls through below.
-        doc = build_schema_doc()
+        doc = build_schema_doc(pdf_columns_allowed=has_pdf_row_consent)
         tables = doc["tables"]
         matches = [t for t in tables if t["name"].lower() == table.lower()]
 
@@ -316,13 +341,12 @@ def register_sql_tools(mcp: FastMCP) -> None:
         "Execute a read-only SQL query against the database. "
         "Supports SELECT, WITH, DESCRIBE, SHOW (not PRAGMA or EXPLAIN). "
         "Reaches core, app, reports, raw, and prep; meta and seeds are refused. "
-        "Each output column is classified via SQL lineage; CRITICAL columns "
-        "(account/routing numbers) are ALWAYS masked (****<last4>). "
-        "core/app/reports declare a class for every column. raw and prep declare 58 "
-        "and scan every other text or integer value, masking only SSN and "
-        "8-or-more-digit shapes — a 4-to-7 digit account number passes through, and "
-        "a DECIMAL or FLOAT is never scanned at all, so treat those two schemas as "
-        "less protected, not equally protected. "
+        "Account and routing numbers read as stand-ins (****5678~a3b54a21) that "
+        "join only to other hidden columns; to find an account by number, use "
+        "accounts(view='resolve'), not a filter. Other columns read as stored, "
+        "including raw.gsheet_* rows from a connected sheet. raw.pdf_* rows are "
+        "refused until the person consents to share PDF content with this AI app; "
+        "app.pdf_formats layout text is hidden until then. "
         "Amounts use the accounting convention (negative=expense, positive=income); "
         "currency is in summary.display_currency. "
         "Call sql_schema (or read resource moneybin://schema) for tables, "

@@ -24,16 +24,16 @@ has already produced bugs that leak one while intending the other.
 
 | | `source_account_key` | `account_id`, `proposed_account_id` | `proposal_ref` (`@0`, `@1`) |
 |---|---|---|---|
-| **What it holds** | The source-native key — often the institution's, sometimes MoneyBin-synthesized or a copied pin (below) | Three different things: MoneyBin's canonical id once the account is resolved, the source-native key when it is not, and a throwaway preview id on the mint path (all below) | A position in this file's full detected source-account list — always MoneyBin's (below) |
+| **What it holds** | The source-native key — often the institution's, sometimes MoneyBin-synthesized or a copied pin (below) | MoneyBin's canonical id, or a throwaway preview id on the mint path (below). In `raw.*` the column of the same name is the source-native key | A position in this file's full detected source-account list — always MoneyBin's (below) |
 | **Privacy class** | `ACCOUNT_IDENTIFIER` → CRITICAL (`imports.py:115`) | `RECORD_ID` (`imports.py:86`, `:108`, `:122`) | `RECORD_ID` (`imports.py:121`) |
-| **In any surface** | Masked (`****6789`) | Printed readably | Printed readably |
-| **Unconditionally safe to show?** | **No** | **No** | **Yes** |
+| **Via MCP and `sql_query`** | Masked (`****6789`; `sql_query` adds a suffix, `****6789~a3b54a21`) | Printed readably | Printed readably |
+| **Unconditionally safe to show?** | **No** | **Yes** from `prep`, `core` and `app`; **no** from `raw` | **Yes** |
 
 **None of the three holds one kind of value.** `source_account_key` is always a
 source-native key, but never uniformly the institution's: `<ACCTID>` on OFX, the
 provider's own account id on Plaid, the sheet's own key on Sheets, and
-MoneyBin-synthesized only where the channel supplies none; `account_id`
-surfaces a source-native key whenever the resolver never linked the account;
+MoneyBin-synthesized only where the channel supplies none; `account_id` is
+canonical everywhere but `raw`, because staging leaves an unlinked account out;
 `proposed_account_id` on the mint path is a preview that is never written; and
 `@N` indexes the file's full detected list, not the proposals you can see —
 renumbering the surfaced list to start at `@0` binds the wrong account. The
@@ -51,65 +51,35 @@ outside. Three rules follow:
 - **Address the user and the agent with `proposal_ref`.** A CLI hint, MCP
   `actions[]` entry, error message, or sidecar that names an account inside an
   import flow uses `@N`. The source-native key is masked by the time it reaches
-  a response, so an agent told to act on it has nothing to act on — it cannot
-  reconstruct `****6789` — and `account_id` is print-safe only for a resolved
-  account. `@N` is the only referent that is always both readable and MoneyBin's.
+  an MCP response, so an agent told to act on it has nothing to act on — it cannot
+  reconstruct `****6789` — and an account mid-import has no `account_id` yet.
+  `@N` is the only referent every proposal has.
   It is not, however, universally *bindable*: on OFX the source key is untrusted
   file content, so a key spelled `@0` is simultaneously one account's key and
   another's ref. `_resolve_binding_targets` refuses that rather than guess
   (`import_service.py:1110-1118`) and sends the caller to the file itself — the
   one place the raw key stays legible once the confirmation has masked it.
-- **Echoing a caller's own input back is not automatically safe.** A refusal
-  that quotes the unknown key the caller passed still writes the institution's
-  identifier into a log line and a response envelope. Mask on the way out
-  regardless of who supplied it. The masked form — and only the masked form —
-  is what AGENTS.md's "no PII or financial data in logs" rule carves out for a
-  refusal: the caller who passed several keys has to learn which one was
-  rejected, and a count cannot tell them. Mind the shortfall, though: the
-  masker is digit-pattern based (`mask_embedded_account_number`), so it leaves
-  a key carrying fewer than five digits unchanged — `'1234'` and `'ACCT-XY9Z'`
-  both render verbatim, and `import_cmd.py:812` writes that refusal to
-  `logger.error`. Passing through the masker is not what makes a key safe.
-- **That shortfall has exactly three accepted surfaces, and this is the list.**
-  The refusal message above is one. The second is the authored account label:
-  `usable_source_label` asks only that a label hold a letter, so a value the
-  masker declined to touch — `'ACCT-XY9Z'`, `'AB1234C'` — becomes the account's
-  `display_name` in `core.dim_accounts` and reaches every report and MCP
-  response. Accepted, with the bound stated rather than assumed: the masker
-  fires at five digits counted across the run, gaps included, so at most four
-  digits plus the label's own letters can survive it — and four digits is
-  precisely what MoneyBin already prints beside every account as `****1234`.
-  Refusing identifier-shaped labels was the alternative, and it takes
-  `CD-2024` and the rest of the real names that rung exists to surface with it.
-
-  The third is `currency_integrity`'s duplicate-overlap remediation
-  (`doctor_service.py::_run_currency_integrity`), which masks the `account_id`
-  of each overlapping pair in its `detail` text. An altered (masked or
-  sanitized) id is never pasted into the `accounts links run <a> <b>`
-  fallback it publishes, either — that command substitutes a `<...>`
-  placeholder for it instead, so the fallback shows neither the raw id nor
-  its masked form. Taken on the same
-  arithmetic, not read off the two above: `core.dim_accounts.account_id` is
-  `COALESCE(links.account_id, a.account_id)`, so an *unresolved* account
-  surfaces its source-native key there — and that check's entire subject is the
-  account whose identity was never resolved, making unresolved the expected case
-  rather than the edge one. Publishing it raw put a possible `<ACCTID>` in CLI
-  stdout and the MCP response. Masking bounds what survives to four digits plus
-  non-digit characters, which is what MoneyBin already prints beside every
-  account as `****1234`. The cost is that a masked id cannot be pasted back into
-  the published command, so the message names `moneybin accounts list` as where
-  to read the full id locally; unmasking to keep the command convenient was the
-  alternative and it trades the leak back. `duplicate_account_overlap`'s own
-  message still publishes the same ids unmasked — a pre-existing gap, not a
-  sanctioned fourth entry.
-
-  Three entries, no fourth: another surface is a decision to take deliberately,
-  on its own arithmetic, not a precedent to read off these three.
+- **Mask by declaration, never by pattern.** Only fields declared with an identifier data class are masked, so an account id belongs in a declared field (`account_ids`, `source_account_key`), not in prose (refusal hints are the one exception, below); labels, names, messages and local CLI output are free text, and nothing masks them on the way out. Logs are not local CLI output: never interpolate a caller's key or an `account_id` into a `logger` call; echo it to stderr instead.
+- **A refusal hint echoes only what the caller sent, plus opaque account ids.**
+  `CallerKeyRefusalError` and `propose_pair` put the refused keys in `hint`,
+  which reaches MCP unmasked. That is accepted: every key there is one the
+  caller passed, so the AI host already holds it, and an `account_id` is
+  opaque (MB-333). The contradicted-binding refusal also names the account a
+  key is already accepted onto, an id the caller did not type; that is the same
+  opaque-id decision. Never put a key the caller did not send, such as one read
+  from the file, in a hint.
+- **Names MoneyBin writes are not masks.** A name taken from a source's label
+  passes through `written_label`, which drops every word, and every run of
+  words, holding four or more digits (`account-names.md`). That is a naming
+  rule, not an egress guarantee. A name a person types is stored as typed.
 - **Never narrow the mask by arguing a particular key is synthetic.** "This
   channel derives its key from the filename, so it is not PII" is true of the
   value and wrong about the field: the same column carries a real `<ACCTID>`
   on the next row. Masking is decided per field, once, on the worst case it can
-  hold.
+  hold. The worst case is what the field's writers can put there (a parsed
+  identifier slot, a whole source row), not what free text a person might type:
+  see [`privacy-and-ai-trust.md` → "What MoneyBin guarantees when data leaves
+  the machine"](../../docs/specs/privacy-and-ai-trust.md#what-moneybin-guarantees-when-data-leaves-the-machine).
 
 ## Content Hashes
 
@@ -229,14 +199,17 @@ Worked example: `core.fct_transactions` joins `core.dim_merchants` to resolve `m
 
 ### Guard 2 — Bind filters to the ID; resolve free-text at the boundary
 
-User-facing filters (CLI flags, MCP parameters) that reference a canonical entity SHOULD accept free-text (`display_name` or `account_id`) for agent ergonomics — but the SQL `WHERE` clause MUST bind to the ID column. Resolve the free-text to the canonical ID at the service boundary; raise an explicit error on ambiguity instead of silently returning doubled or empty results.
+User-facing filters (CLI flags, MCP parameters) that reference a canonical entity SHOULD accept free-text (`account_name` or `account_id`) for agent ergonomics — but the SQL `WHERE` clause MUST bind to the ID column. Resolve the free-text to the canonical ID at the service boundary; raise an explicit error when nothing, or more than one thing, matches instead of silently returning doubled or empty results.
 
-A strict-resolver lives alongside fuzzy resolvers when both exist. The two precedents serve different contracts:
+A strict-resolver lives alongside fuzzy resolvers when both exist. The precedents serve different contracts:
 
 | Resolver shape | Use case | Returns on no match | Returns on ambiguity |
 |---|---|---|---|
-| Strict (filter contract) | `AccountService.resolve_strict` | Raises `AccountNotFoundError` with candidate list | Raises `AmbiguousAccountError` with id+name pairs |
+| Strict (filter contract) | `AccountService.resolve_account` | Raises `AccountNotFoundError` listing current handles | N/A — a name or handle belongs to one account (`docs/specs/account-names.md`) |
+| Strict (write a person named) | `require_category_id` in `services/categorization/_shared.py` | Raises `UserError` listing close matches | Raises `UserError` listing the candidate ids |
 | Permissive (dual-write writer) | `resolve_category_id` in `services/categorization/_shared.py` | `None` (caller handles orphan) | N/A — single result expected by design |
+
+Every CLI option and MCP parameter that selects an existing account is named `account` (`accounts` for an MCP list) and goes through `resolve_account`; `tests/moneybin/test_mcp/test_account_selectors.py` fails on another name.
 
 If a filter accepts free-text, ALSO update the MCP tool description and CLI `--help` text to document the resolution behavior — the agent never reads this rules file. The resolver errors should subclass `UserError` (per `src/moneybin/errors.py`) so CLI and MCP surface them cleanly without leaking stack traces.
 

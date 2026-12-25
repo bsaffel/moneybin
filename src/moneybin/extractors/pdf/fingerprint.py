@@ -161,13 +161,12 @@ def match_format(fp: dict[str, Any], repo: PdfFormatsRepo) -> PdfFormat | None:
     return repo.get_by_fingerprint(fp)
 
 
-def pdf_alias(file_path: Path) -> str:
-    """Resolve the seed alias from the file stem.
+def file_alias(file_path: Path) -> str:
+    """Slugify a file stem into the alias an import is recorded under.
 
-    Returns a slug used in ``raw.pdf_<alias>`` view names. The ``pdf_``
-    prefix is added by the view-name construction, so the alias itself can
-    start with any character (including digits) — the view regex sees
-    ``pdf_{alias}``, not just ``{alias}``.
+    Any file type may use it. PDF seeds also use it in ``raw.pdf_<alias>``
+    view names; the ``pdf_`` prefix is added there, so the alias itself can
+    start with any character (including digits).
 
     Capped at 59 chars so the ``pdf_{alias}`` view name fits the shared
     builder's 63-char limit. When truncation would silently merge distinct

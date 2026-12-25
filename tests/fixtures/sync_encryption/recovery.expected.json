@@ -1,0 +1,10 @@
+{
+  "broker_origin": "https://broker.example.invalid",
+  "subject": {
+    "issuer": "https://identity.example.invalid/",
+    "subject": "synthetic-profile"
+  },
+  "generation": "22222222-2222-4222-8222-222222222222",
+  "recipient": "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
+  "backup_digest": "3f7762157c6ddc5a188d0024ace6d5966f43830962a77960102df10e83bdaddf"
+}

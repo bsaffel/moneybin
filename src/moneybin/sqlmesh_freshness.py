@@ -18,6 +18,7 @@ from enum import StrEnum
 from moneybin.tables import (
     ACCOUNT_LINK_DECISIONS,
     ACCOUNT_LINKS,
+    ACCOUNT_NAMES,
     ACCOUNT_SETTINGS,
     AUDIT_LOG,
     BALANCE_ASSERTIONS,
@@ -78,7 +79,6 @@ _T = InputFreshness.READ_THROUGH
 #: Display-only account settings: only core.dim_accounts (a view) reads them,
 #: so editing them costs no restate. Every other column restates.
 _ACCOUNT_SETTINGS_READ_THROUGH = (
-    "display_name",
     "official_name",
     "last_four",
     "holder_category",
@@ -98,6 +98,8 @@ APP_INPUTS: tuple[InputClass, ...] = (
         _R,
         dict.fromkeys(_ACCOUNT_SETTINGS_READ_THROUGH, _T),
     ),
+    # Names are display only: core.dim_accounts (a view) is the one reader.
+    InputClass(ACCOUNT_NAMES, _T),
     InputClass(BALANCE_ASSERTIONS, _R),
     InputClass(SECURITIES, _R),
     InputClass(SECURITY_LINKS, _R),

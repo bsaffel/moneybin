@@ -114,11 +114,7 @@ def test_audit_amount_is_the_only_signal_it_reads(db: Database) -> None:
 
 @pytest.mark.integration
 def test_audit_is_discovered_as_a_sqlmesh_standalone_audit(db: Database) -> None:
-    """DoctorService only runs what SQLMesh registers in ``standalone_audits``.
-
-    Without this wiring the audit is dead weight at runtime and the sign
-    invariant would be defended in CI only — never on a user's real ledger.
-    """
+    """SQLMesh must keep reading the file as standalone, hence non-blocking."""
     with sqlmesh_context(db) as ctx:
         audits = ctx.standalone_audits
     assert "fct_investment_transactions_sign_convention" in audits
@@ -132,7 +128,7 @@ def _seed_account(db: Database, account_id: str) -> None:
         """
         INSERT INTO core.dim_accounts (
             account_id, account_type, institution_name, source_type, source_file,
-            extracted_at, loaded_at, updated_at, display_name, currency_code,
+            extracted_at, loaded_at, updated_at, account_name, currency_code,
             archived, include_in_net_worth
         ) VALUES (?, 'INVESTMENT', 'Alpha Brokerage', 'plaid', 'sync_job-1',
                   CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
@@ -202,7 +198,7 @@ def test_uniqueness_audit_catches_a_duplicated_id(db: Database) -> None:
 
 @pytest.mark.integration
 def test_fk_audit_is_discovered_as_a_sqlmesh_standalone_audit(db: Database) -> None:
-    """An audit file without ``standalone TRUE`` never reaches DoctorService."""
+    """SQLMesh must keep reading the file as standalone, hence non-blocking."""
     with sqlmesh_context(db) as ctx:
         audits = ctx.standalone_audits
     assert "fct_investment_transactions_fk_integrity" in audits

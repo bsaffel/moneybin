@@ -179,8 +179,8 @@ flowchart TD
 ```
 
 `DemoResult` is a small dataclass carrying `profile`, `persona`, `seed`,
-account/transaction counts, the `doctor` outcome (`doctor_failing` count +
-`doctor_failing_names`), and the net-worth summary — everything the CLI renders
+account/transaction counts, the `doctor` outcome (`doctor_failing` count,
+`doctor_failing_names`, and `doctor_warning_names`), and the net-worth summary — everything the CLI renders
 in both `text` and `json` modes.
 
 The net-worth summary follows `NetWorthSnapshotPayload`: `net_worth`,
@@ -316,8 +316,9 @@ removing the arbitrary target removed the need for it.
 
 On success the CLI prints:
 
-1. The **net-worth headline** (from `DemoResult`) and a one-line doctor status
-   (`✅ system doctor clean`).
+1. The **net-worth headline** (from `DemoResult`) and a one-line doctor status:
+   `Clean`, or the names of the checks that failed or warned. A warning leaves the
+   run successful; the receipt still names it, because `system doctor` will.
 2. A short **next-steps menu** — a few CLI commands (`moneybin reports
    spending-trend`, `reports cash-flow`, `review`) and a few example MCP prompts
    (e.g. *"What did I spend on dining last month?"*, *"Show my net-worth

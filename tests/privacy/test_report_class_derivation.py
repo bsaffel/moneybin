@@ -75,8 +75,8 @@ def test_counting_aggregate_is_not_over_classified() -> None:
     assert derived[("reports", "net_worth")]["account_count"] is DataClass.AGGREGATE
 
 
-def test_balance_columns_derive_from_app_schema() -> None:
-    """balance_drift reads app.balance_assertions, which has no SQLMesh model.
+def test_asserted_balance_derives_as_a_balance() -> None:
+    """balance_drift reads its asserted balances from core.fct_balances.
 
     Asserts the CLASS, not the tier: BALANCE shares Tier.HIGH with TXN_AMOUNT,
     so a tier-only assertion passed even if the column derived as a transaction
@@ -117,7 +117,7 @@ def test_derivation_rejects_star_in_a_cte_body(tmp_path: Path) -> None:
     """``SELECT *`` is rejected anywhere, not just in the final projection.
 
     A star in a CTE body is equally underivable — nothing expands it, so
-    ``_output_index`` cannot name-match through it and the column degrades to a
+    ``_output_indexes`` cannot name-match through it and the column degrades to a
     silent fallback instead of the hard error this check exists to raise.
     """
     model = """
@@ -288,6 +288,7 @@ def test_core_excludes_views_the_deriver_cannot_resolve() -> None:
         "core.dim_accounts",  # reads prep.int_accounts__merged
         "core.dim_categories",  # reads seeds.categories
         "core.dim_holdings",  # reads prep.stg_plaid__investment_holdings* and core.fct_security_prices
+        "core.dim_holdings_broker_positions",  # reads prep.stg_plaid__investment_holdings*
         "core.dim_holdings_broker_reported",  # reads prep.stg_plaid__accounts and prep.stg_plaid__investment_holdings*
         "core.dim_securities",  # unaliased single-table SELECT (no qualify())
         "core.fct_balances",  # bare SELECT * inside a UNION ALL branch
@@ -407,12 +408,9 @@ def _declaration_is_safe(declared: DataClass, derived: DataClass) -> bool:
     declaration publishes the real routing number's last four digits while the
     guard reports nothing.
 
-    Below CRITICAL every transform is passthrough except FLOORED, so strength
-    is otherwise equal and this reduces to the tier comparison it replaces —
-    an over-declaration like TXN_AMOUNT-where-CATEGORY-was-derived still
-    passes. FLOORED is the one exception: declaring a passthrough class over a
-    FLOORED derivation is unsafe (it drops the content net), same as at
-    CRITICAL — intended and fail-closed, not a bug.
+    Below CRITICAL every transform is passthrough, so strength is equal and
+    this reduces to the tier comparison it replaces — an over-declaration like
+    TXN_AMOUNT-where-CATEGORY-was-derived still passes.
 
     Strength comes from ``redaction.mask_strength``, which measures each
     class's own ``_TRANSFORMS`` entry rather than consulting a list of
@@ -441,10 +439,7 @@ def _is_unwaivable_weakening(declared: DataClass, derived: DataClass) -> bool:
     IS an institution account number, so derivation returns the partial-masking
     class too and there is no mismatch to excuse.
 
-    Below CRITICAL every transform is passthrough except FLOORED, so this
-    never fires there — but it CAN fire at equal LOW tier between FLOORED and
-    a passthrough class, and that weakening is unwaivable for the same reason
-    it is at CRITICAL: fail-closed, not a bug.
+    Below CRITICAL every transform is passthrough, so this never fires there.
     """
     return declared.tier == derived.tier and mask_strength(declared) < mask_strength(
         derived
@@ -473,8 +468,7 @@ def test_declared_classes_match_derivation() -> None:
     ``report_class_derivation.py``) recomputes each column's class from the
     SQLMesh model source; this compares it against the declared contract via
     ``_declaration_is_safe`` — **tier, then mask strength**, not class
-    identity. Over-declaring is safe below CRITICAL except over ``FLOORED``
-    (every other transform there is passthrough) and not automatically safe
+    identity. Over-declaring is safe below CRITICAL (every transform there is passthrough) and not automatically safe
     at CRITICAL, where the five classes share a tier and differ in transform;
     see that helper. Only a declaration
     that masks strictly more weakly than derivation requires an explicit,
@@ -668,8 +662,7 @@ def test_core_declared_classes_match_derivation() -> None:
             DataClass.TXN_AMOUNT,
             DataClass.CATEGORY,
             True,
-            "below-CRITICAL over-declare: neither class here is FLOORED, so "
-            "both transforms are passthrough",
+            "below-CRITICAL over-declare: both transforms are passthrough",
         ),
         (
             DataClass.ACCOUNT_IDENTIFIER,
@@ -694,40 +687,20 @@ def test_declaration_safety_compares_mask_strength_not_only_tier(
 def test_below_critical_comparison_is_unchanged_by_the_strength_rule() -> None:
     """Adding strength must not start demanding class identity below CRITICAL.
 
-    The one exception is FLOORED, the one below-CRITICAL class that masks.
-    Every transform below CRITICAL is passthrough EXCEPT FLOORED, so strength
-    is otherwise constant and the ordering still reduces to the plain tier
-    comparison for every other below-CRITICAL pair. A rule that tightened
-    there would fail every one of the many legitimate over-declarations in the
-    tree (``account_id`` declared ACCOUNT_IDENTIFIER where derivation says
-    RECORD_ID, and so on) — noise, not signal.
-
-    The exempt set is checked by SET EQUALITY, not `<=` or a count: a second
-    below-CRITICAL non-passthrough class would break the tier-reduction
-    argument the rest of this test relies on, and only equality is guaranteed
-    to catch it arriving unnoticed.
+    Every transform below CRITICAL is passthrough, so the ordering reduces to the
+    plain tier comparison. A rule that tightened there would fail every one of the
+    many legitimate over-declarations in the tree (``account_id`` declared
+    ACCOUNT_IDENTIFIER where derivation says RECORD_ID, and so on).
     """
     below_critical = [dc for dc in DataClass if dc.tier is not Tier.CRITICAL]
     assert below_critical, "fixture assumption: some classes sit below CRITICAL"
-    non_passthrough = {
-        dc for dc in below_critical if mask_strength(dc) is not MaskStrength.PASSTHROUGH
-    }
-    assert non_passthrough == {DataClass.FLOORED}, (
-        "FLOORED must be the ONLY below-CRITICAL class whose transform masks; "
-        "a second one here would silently invalidate the tier-only reduction "
-        "the rest of this test (and _declaration_is_safe's below-CRITICAL "
-        "docstring claim) depends on"
-    )
-    passthrough_only = [dc for dc in below_critical if dc is not DataClass.FLOORED]
-    for declared in passthrough_only:
-        for derived in passthrough_only:
+    assert {mask_strength(dc) for dc in below_critical} == {MaskStrength.PASSTHROUGH}
+
+    for declared in below_critical:
+        for derived in below_critical:
             assert _declaration_is_safe(declared, derived) is (
                 declared.tier >= derived.tier
             )
-    # FLOORED pairs: declaring passthrough over a floored column drops the
-    # content net (unsafe); over-declaring FLOORED over passthrough is fine.
-    assert _declaration_is_safe(DataClass.CATEGORY, DataClass.FLOORED) is False
-    assert _declaration_is_safe(DataClass.FLOORED, DataClass.CATEGORY) is True
 
 
 def test_every_data_class_has_a_measurable_mask_strength() -> None:

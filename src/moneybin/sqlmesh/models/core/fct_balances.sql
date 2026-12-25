@@ -40,7 +40,7 @@ WITH ofx_balances AS (
     'user' AS source_ref,
     updated_at,
     NULL::TEXT AS currency_code
-  FROM app.balance_assertions
+  FROM prep.int_balance_assertions__merged
 ), plaid_balances AS (
   /* Plaid reports credit/loan balances as a positive amount owed, core.fct_balances
      and reports.net_worth treat liabilities as negative (net_worth sums balances,

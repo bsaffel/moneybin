@@ -30,7 +30,6 @@ from sqlglot import exp
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.log_sanitizer import sql_digest
 from moneybin.privacy.redaction import is_safe_to_publish_verbatim, mask_strength
 from moneybin.privacy.sql_lineage import (
     FAIL_CLOSED_CLASS,
@@ -47,11 +46,12 @@ from moneybin.privacy.sql_lineage import (
     tables_outside_schemas,
 )
 from moneybin.privacy.sql_query import (
-    classes_by_result_column,
+    is_missing_column,
     validate_read_only_query,
 )
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.reports._framework.contract import ParamSpec
+from moneybin.sql_digest import sql_digest
 
 logger = logging.getLogger(__name__)
 
@@ -61,13 +61,12 @@ logger = logging.getLogger(__name__)
 #: *inputs*, so a change to the algorithm moves no tuple: without this term a
 #: fix that raises a computed column from LOW to HIGH would leave every saved
 #: report on the match branch, serving the old class indefinitely.
-DERIVATION_VERSION: Final = 1
+DERIVATION_VERSION: Final = 3
 
 #: Report creation tracks the ``sql_query`` gate exactly. M2O.2 answered the
 #: question this constant used to defer: a durable report MAY read raw/prep.
-#: Redaction runs per value at execution, so a stored FLOORED is a standing
-#: instruction to re-scan live values, not a cached verdict — and graduation to
-#: a materialized ``reports.*`` view stays blocked by
+#: Declared CRITICAL columns there mask as they do anywhere else, and graduation
+#: to a materialized ``reports.*`` view stays blocked by
 #: ``report_materialization.DERIVABLE_UPSTREAM_SCHEMAS``, surfaced through
 #: ``reports explain``.
 SAVE_SCHEMAS: Final = frozenset({"core", "app", "reports", "raw", "prep"})
@@ -107,20 +106,12 @@ class DerivedClassification:
     ``classes`` is keyed by **DuckDB result column name**, which is what
     ``classify_columns`` looks up at run time. ``unresolved_columns`` feeds R3's
     non-blocking save note — an unresolvable projection never fails the save.
-
-    ``floored_columns`` is the second, quieter half of that note. A FLOORED
-    column returns values in the clear, so nothing else in the response tells
-    the author its protection is a value-shape scan rather than a declaration —
-    and the scan has stated gaps (4-to-7 digit runs, separator-formatted
-    values, and every ``DECIMAL`` or ``FLOAT``). Disjoint from
-    ``unresolved_columns`` by construction: FLOORED is not ``FAIL_CLOSED_CLASS``.
     """
 
     classes: Mapping[str, DataClass]
     parameter_classes: Mapping[str, DataClass]
     fingerprint: str
     unresolved_columns: tuple[str, ...]
-    floored_columns: tuple[str, ...]
 
 
 def annotation_of(token: str) -> type:
@@ -261,12 +252,103 @@ def derive_classification(
             for name, data_class in classes.items()
             if data_class is FAIL_CLOSED_CLASS
         ),
-        floored_columns=tuple(
-            name
-            for name, data_class in classes.items()
-            if data_class is DataClass.FLOORED
-        ),
     )
+
+
+def classes_by_result_column(
+    columns: list[str],
+    output_classes: dict[str, DataClass],
+    query: str,
+) -> dict[str, DataClass]:
+    """Map every DuckDB RESULT column to a DataClass, failing closed on a miss.
+
+    Matching is BY NAME, which is robust to any divergence between sqlglot's
+    projection order and DuckDB's runtime column order (the ``SELECT *`` case) —
+    a positional join is not. Named projections and expanded ``*`` columns match
+    directly.
+
+    A miss means one of two very different things, and they must not be
+    conflated:
+
+    1. **Naming-only divergence.** sqlglot keyed an unaliased projection
+       differently than DuckDB named it (``COUNT(*)`` → DuckDB
+       ``count_star()`` vs lineage ``*``; ``MIN(account_id)`` → DuckDB
+       ``min(account_id)`` vs lineage ``?_0``). Lineage RESOLVED this column;
+       only the label differs.
+    2. **Missing lineage** — the dangerous case: the query produced runtime
+       columns lineage never saw at all. ``COLUMNS('.*')``, ``PIVOT``,
+       ``UNPIVOT``, ``SUMMARIZE`` and ``UNNEST`` over a row struct each emit
+       12–19 such columns from a single projection.
+
+    Cardinality separates them. Case 1 preserves the projection count, so when
+    it matches, position reconciles the two namings exactly (``output_classes``
+    is insertion-ordered by projection). Case 2 is precisely the case where one
+    projection fans out into many runtime columns, so the counts disagree and
+    every unmatched column fails closed to ``FAIL_CLOSED_CLASS``.
+
+    Failing closed on case 1 is not "merely conservative" — it masks
+    ``SELECT COUNT(*)``, returning ``'*****'`` and a CRITICAL tier for the most
+    common analytical query there is.
+
+    A miss must NOT fall back to the max class present in ``output_classes``.
+    That is what this code used to do, under a comment asserting "an unmasked
+    CRITICAL value can therefore never slip through" — and the assertion was
+    false in the only case that mattered. When lineage classified the single
+    opaque projection AGGREGATE, "the most sensitive class present" WAS
+    AGGREGATE, so all 19 columns of ``core.dim_accounts`` fell back to LOW and
+    ``routing_number`` was returned in the clear. A fallback computed from the
+    classes that happened to resolve cannot bound the classes that did not.
+    """
+    # A name shared by two result columns identifies neither. Lineage would
+    # hand both the one class it resolved — and since the caller builds records
+    # with dict(zip(columns, row)), the LAST value wins, so a safe literal's
+    # class can front for a sensitive column that overwrites it
+    # (SELECT 0 AS routing_number, COLUMNS('routing_number')). Nothing
+    # downstream can recover the association, so the whole row fails closed.
+    if len(set(columns)) != len(columns):
+        return {col: _fail_closed(col, query) for col in columns}
+
+    if all(col in output_classes for col in columns):
+        return {col: output_classes[col] for col in columns}
+
+    if len(columns) == len(output_classes):
+        positional = dict(zip(columns, output_classes.values(), strict=True))
+        # Position is only trustworthy if the two orderings actually agree, and
+        # every column whose name DID match is a free check on that: if any of
+        # them lands on a different class positionally, the orders are skewed
+        # and every positional answer here is suspect — including the ones for
+        # columns with no name to check against. Fall through to fail closed
+        # rather than shift a LOW class onto a CRITICAL column.
+        if all(
+            positional[col] is output_classes[col]
+            for col in columns
+            if col in output_classes
+        ):
+            return positional
+
+    return {
+        col: (
+            output_classes[col] if col in output_classes else _fail_closed(col, query)
+        )
+        for col in columns
+    }
+
+
+def _fail_closed(column: str, query: str) -> DataClass:
+    sql_hash = sql_digest(query)
+    column_hash = hashlib.sha256(column.encode()).hexdigest()[:12]
+    # For an ordinary named/expanded projection the column NAME is an
+    # identifier DuckDB derives from the query text. But the opaque-projection
+    # family this fail-closed path exists to catch — PIVOT, UNPIVOT,
+    # COLUMNS(lambda) — is exactly the case where DuckDB derives the column
+    # NAME from ROW DATA (e.g. one output column per distinct merchant name),
+    # so this path cannot assume the name is safe to log. Only its hash is
+    # logged, same treatment as the query text (No PII in logs).
+    logger.warning(
+        f"reports: result column (sha256={column_hash}) absent from lineage "
+        f"output; failing closed (sql sha256={sql_hash})"
+    )
+    return FAIL_CLOSED_CLASS
 
 
 def downgrade_pair(entry: Mapping[str, str]) -> tuple[DataClass, DataClass]:
@@ -472,14 +554,21 @@ def read_tables(
     Feeds a dynamic report's ``semantics.provenance``, which is what the export
     receipt's ``lineage`` carries — the only place a query-time report's read set
     appears, since its manifest ``source`` is ``null``.
+
+    A schema-qualified table that no longer exists is still named: the PDF
+    consent gate reads this list, and a dropped view must not open it.
     """
     tree, snapshot = _tree_and_snapshot(db, query_sql, snapshot)
-    return tuple(
-        sorted({
-            f"{schema}.{table}"
-            for schema, table, _column, _class in read_column_classes(tree, snapshot)
-        })
-    )
+    read = {
+        f"{schema}.{table}"
+        for schema, table, _column, _class in read_column_classes(tree, snapshot)
+    }
+    known = {name.lower() for name in read}
+    for table in tree.find_all(exp.Table):
+        name = f"{table.db}.{table.name}"
+        if table.db and name.lower() not in known:
+            read.add(name)
+    return tuple(sorted(read))
 
 
 def _tree_and_snapshot(
@@ -549,7 +638,10 @@ def _qualified_or_refuse(
             f"(sql sha256={sql_digest(query_sql)})"
         )
         raise UserError(
-            "Unknown table or column.", code=error_codes.SQL_UNKNOWN_TABLE
+            "Unknown table or column.",
+            code=error_codes.SQL_UNKNOWN_COLUMN
+            if is_missing_column(e)
+            else error_codes.SQL_UNKNOWN_TABLE,
         ) from e
 
     disallowed = tables_outside_schemas(qualified, snapshot, SAVE_SCHEMAS)
@@ -575,11 +667,6 @@ def _refuse_sensitive_defaults(
     no execution required. A default masked to ``'*****'`` is not a useful
     default anyway, so the parameter becomes required instead.
 
-    The test is :func:`is_safe_to_publish_verbatim`, not ``tier > Tier.LOW``.
-    A FLOORED parameter — an undeclared ``raw``/``prep`` column — is ``Tier.LOW``
-    yet masks per value at execution, and this path never executes anything, so
-    a tier-only test published it in the clear.
-
     This lives in the same function that derives the class so no path can reach
     a stored default without passing it. The run path re-derives with defaults
     stripped, which is why re-resolution can never trip this on a read.
@@ -591,12 +678,9 @@ def _refuse_sensitive_defaults(
         if not is_safe_to_publish_verbatim(data_class):
             # The name is withheld from the message and carried in `details`
             # instead. A parameter name is the author's own text — `amazon_spend`
-            # is as plausible a merchant name as a filter one — and in text mode
-            # `handle_cli_errors` writes `message` and `hint` through
-            # `logger.error`, which persists them where `SanitizedLogFormatter`
-            # cannot recognize either. `details` reaches the JSON envelope and the
-            # caller, neither of which is a durable log. Same rule as the
-            # reclassify log, which withholds the column for the same reason.
+            # is as plausible a merchant name as a filter one — and a message
+            # travels further than the caller. Same rule as the reclassify log, which withholds the column for
+            # the same reason.
             raise UserError(
                 f"A parameter classifying as {data_class.value} "
                 f"({data_class.tier.name} tier) cannot carry a default.",
@@ -626,10 +710,7 @@ def _refuse_duplicate_parameters(params: Sequence[ParamSpec]) -> None:
     if repeated:
         # Names withheld from the message and carried in `details`, the same split
         # `_refuse_sensitive_defaults` makes below and for the same reason: a
-        # declaration name is the author's own text, `handle_cli_errors` writes
-        # `message` and `hint` through `logger.error`, and `SanitizedLogFormatter`
-        # cannot recognize `amazon_spend` as anything worth masking. `details`
-        # reaches the caller and the JSON envelope, neither a durable log.
+        # declaration name is the author's own text.
         raise UserError(
             "A parameter name is declared more than once.",
             code=error_codes.REPORT_PARAMETER_DUPLICATE,
@@ -709,9 +790,7 @@ def _describe_result_columns(
             f"{type(e).__name__} (sql sha256={sql_digest(query_sql)})"
         )
         # The declarations move to `details` for the same reason the warning above
-        # logs only a digest: this message reaches `logger.error` through
-        # `handle_cli_errors`, and a parameter name is author-chosen text the
-        # sanitizer cannot recognize. The type is usually the culprit here, so it
+        # logs only a digest: a parameter name is author-chosen text. The type is usually the culprit here, so it
         # travels with the name rather than being dropped.
         raise UserError(
             "Could not resolve the report's result columns. Every column must "

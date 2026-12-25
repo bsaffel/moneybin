@@ -1254,26 +1254,11 @@ def derive_currency_accounting(
     account_methods: Mapping[str, str | None],
     *,
     transfers: Sequence[CurrencyTransfer] = (),
-) -> CurrencyAccountingResult:
-    """Adapt Currency events and accepted Transfers to the cost-basis engine."""
-    return _derive_currency_accounting(
-        conversions,
-        security_sales,
-        account_methods,
-        transfers=transfers,
-        account_method_updated_at={},
-    )
-
-
-def _derive_currency_accounting(
-    conversions: Sequence[CurrencyConversionRow],
-    security_sales: Sequence[ForeignSecuritySale],
-    account_methods: Mapping[str, str | None],
-    *,
-    transfers: Sequence[CurrencyTransfer] = (),
-    account_method_updated_at: Mapping[str, datetime],
+    account_method_updated_at: Mapping[str, datetime] | None = None,
     position_updated_at: Mapping[tuple[str, str], datetime] | None = None,
 ) -> CurrencyAccountingResult:
+    """Adapt Currency events and accepted Transfers to the cost-basis engine."""
+    account_method_updated_at = account_method_updated_at or {}
     event_rows: list[tuple[LedgerEvent, _EventMetadata]] = []
     engine_transfers: list[PairedTransfer] = []
     incomplete_sales: list[tuple[LedgerEvent, _EventMetadata, str]] = []
@@ -1927,7 +1912,7 @@ def load_currency_accounting(
         home_updated_at=home_updated_at,
     )
     position_updated_at = _load_transfer_position_watermarks(context)
-    return _derive_currency_accounting(
+    return derive_currency_accounting(
         conversions,
         sales,
         account_methods,

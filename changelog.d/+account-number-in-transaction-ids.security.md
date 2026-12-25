@@ -1,0 +1,1 @@
+An account number from a CSV's Account column no longer reaches an AI app inside transaction ids. MCP and `sql_query` now mask the ids that start with it, and the CSV `account_label` columns, to their last four characters, for past imports too.

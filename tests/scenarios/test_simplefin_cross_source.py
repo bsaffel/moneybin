@@ -157,7 +157,7 @@ def test_confirmed_overlap_preserves_two_purchases_and_three_provenance_rows(
                 source_type=kind,
                 source_origin="bank",
                 source_account_key="other",
-                account_name="Synthetic",
+                source_label=None,
                 force_standalone=True,
             )
         )

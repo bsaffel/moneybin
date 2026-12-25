@@ -10,7 +10,7 @@ terminal. The MCP server is local-only today (per mcp.md
 instead, but that's outside the launch trigger.
 
 Connections that surface in drift_detected status carry an `actions[]` hint
-pointing at `gsheet_reconnect(connection_id=...)` so an agent inspecting
+pointing at `gsheet_connect(connection_id=...)` so an agent inspecting
 status sees the recovery path without a second tool call.
 """
 
@@ -59,13 +59,10 @@ from moneybin.privacy.payloads.gsheet import (
     GsheetConnectAuthView,
     GsheetConnectBindingView,
     GsheetConnectCoarsePayload,
-    GsheetConnectionRow,
-    GsheetConnectionsPayload,
     GsheetConnectionsView,
     GsheetConnectPayload,
     GsheetDetection,
     GsheetDisconnectCoarsePayload,
-    GsheetDisconnectPayload,
     GsheetPullPayload,
     GsheetStatusView,
 )
@@ -73,7 +70,6 @@ from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.protocol.envelope import (
     ResponseEnvelope,
     build_envelope,
-    build_error_envelope,
 )
 
 if TYPE_CHECKING:
@@ -95,15 +91,6 @@ def _reconnect_hint(connection_id: str) -> str:
         f"Run gsheet_connect(connection_id='{connection_id}') to re-detect "
         "the sheet structure and re-pin the column mapping."
     )
-
-
-def _drift_hints(connections: list[GsheetConnectionRow]) -> list[str]:
-    """Append a reconnect hint per drifted connection."""
-    return [
-        _reconnect_hint(c.connection_id)
-        for c in connections
-        if c.status == "drift_detected"
-    ]
 
 
 def _connect(req: ConnectionRequest) -> ConnectResult:
@@ -151,8 +138,8 @@ def _connect_cli_equivalent(
     for flag, value in (
         ("--adapter", req.adapter),
         ("--alias", req.alias),
-        ("--account-name", req.account_name),
-        ("--account-id", req.account_id),
+        ("--account", req.account),
+        ("--new-account", req.new_account),
     ):
         if value is not None:
             parts.extend((flag, value))
@@ -227,8 +214,8 @@ async def gsheet_connect(
     url: str,
     adapter: str | None = None,
     alias: str | None = None,
-    account_name: str | None = None,
-    account_id: str | None = None,
+    account: str | None = None,
+    new_account: str | None = None,
     column_mapping: dict[str, str] | None = None,
     yes: bool = False,
     accept_seed_fallback: bool = False,
@@ -262,8 +249,8 @@ async def gsheet_connect(
         url=url,
         adapter=adapter,
         alias=alias,
-        account_name=account_name,
-        account_id=account_id,
+        account=account,
+        new_account=new_account,
         column_mapping=column_mapping,
         yes=yes,
         no_initial_pull=no_initial_pull,
@@ -344,51 +331,6 @@ def gsheet_pull(
     return build_envelope(
         data=GsheetPullPayload(pulls=pulls),
         actions=actions,
-    )
-
-
-def gsheet() -> ResponseEnvelope[GsheetConnectionsPayload]:
-    """List every Google Sheets connection.
-
-    Shape 5 collection read. Each connection that surfaces in drift_detected
-    status carries a paired gsheet_reconnect hint in actions[].
-    """
-    with _build_connection_service() as service:
-        connections = service.list_connections()
-    rows = [_connection_row(c) for c in connections]
-    return build_envelope(
-        data=GsheetConnectionsPayload(connections=rows),
-        actions=_drift_hints(rows),
-    )
-
-
-def gsheet_status(
-    connection_id: str | None = None,
-) -> ResponseEnvelope[GsheetConnectionsPayload]:
-    """Show status for one connection, or a summary of all of them.
-
-    Returns the connection row(s) with status, last_pull_at, last_success_at,
-    last_status_reason, and consecutive_failure_count. Drift-detected connections
-    carry a paired gsheet_reconnect hint in actions[].
-    """
-    with _build_connection_service() as service:
-        if connection_id is None:
-            connections = service.list_connections()
-        else:
-            single = service.get(connection_id)
-            if single is None:
-                return build_error_envelope(
-                    error=UserError(
-                        f"Unknown gsheet connection: {connection_id}",
-                        code=INFRA_NOT_FOUND,
-                        hint="Run gsheet (collection read) to list known connection_ids.",
-                    ),
-                )
-            connections = [single]
-    rows = [_connection_row(c) for c in connections]
-    return build_envelope(
-        data=GsheetConnectionsPayload(connections=rows),
-        actions=_drift_hints(rows),
     )
 
 
@@ -517,32 +459,6 @@ async def gsheet_reconnect(
     )
 
 
-def gsheet_disconnect(
-    connection_id: str, purge: bool = False
-) -> ResponseEnvelope[GsheetDisconnectPayload]:
-    """Soft-disconnect (default) or purge a Google Sheets connection.
-
-    Without purge: sets status='disconnected', retains raw rows for analytics.
-    With purge=True: hard-deletes the connection row, drops the seed view
-    (if any), and deletes raw rows. Purge is permanent — no revert path.
-
-    Mutation surface: writes app.gsheet_connections.status (audited). With
-    purge=True also deletes raw.gsheet_seeds rows (seed adapter) or
-    raw.tabular_transactions and raw.tabular_accounts rows (transactions
-    adapter) for this connection, then rebuilds the materialized models those
-    rows feed.
-    """
-    with _build_connection_service() as service:
-        service.disconnect(connection_id, purge=purge, actor="mcp")
-    return build_envelope(
-        data=GsheetDisconnectPayload(
-            connection_id=connection_id,
-            status="purged" if purge else "disconnected",
-            purged=purge,
-        ),
-    )
-
-
 @mcp_tool(
     read_only=False,
     idempotent=False,
@@ -557,8 +473,8 @@ async def gsheet_connect_coarse(
     force_reauth: StrictBool = False,
     adapter: str | None = None,
     alias: str | None = None,
-    account_name: str | None = None,
-    account_id: str | None = None,
+    account: str | None = None,
+    new_account: str | None = None,
     column_mapping: dict[str, str] | None = None,
     confirm_mapping: StrictBool = False,
     accept_seed_fallback: StrictBool = False,
@@ -566,9 +482,10 @@ async def gsheet_connect_coarse(
 ) -> ResponseEnvelope[GsheetConnectCoarsePayload]:
     """Authenticate, connect, or reconnect through one mode-aware workflow.
 
-    account_name/account_id attribute every row to one account. Omit both for a
-    sheet with its own account column: each row is attributed to the account it
-    names, and new accounts reach the account-link review queue.
+    account attributes every row to one existing account (name, handle or id);
+    new_account names one to create for them. Omit both for a sheet with its own
+    account column: each row is attributed to the account it names, and new
+    accounts reach the account-link review queue.
     """
     if url is not None and connection_id is not None:
         raise UserError(
@@ -579,8 +496,8 @@ async def gsheet_connect_coarse(
         auth_only = {
             "adapter": adapter,
             "alias": alias,
-            "account_name": account_name,
-            "account_id": account_id,
+            "account": account,
+            "new_account": new_account,
             "column_mapping": column_mapping,
             "confirm_mapping": bool(confirm_mapping),
             "accept_seed_fallback": bool(accept_seed_fallback),
@@ -609,8 +526,8 @@ async def gsheet_connect_coarse(
             url=url,
             adapter=adapter,
             alias=alias,
-            account_name=account_name,
-            account_id=account_id,
+            account=account,
+            new_account=new_account,
             column_mapping=column_mapping,
             yes=bool(confirm_mapping),
             accept_seed_fallback=bool(accept_seed_fallback),
@@ -633,8 +550,8 @@ async def gsheet_connect_coarse(
     unsupported = {
         "adapter": adapter,
         "alias": alias,
-        "account_name": account_name,
-        "account_id": account_id,
+        "account": account,
+        "new_account": new_account,
         "column_mapping": column_mapping,
         "accept_seed_fallback": bool(accept_seed_fallback),
         "no_initial_pull": bool(no_initial_pull),
@@ -810,18 +727,6 @@ def gsheet_pull_coarse(
     return replace(response, actions=actions)
 
 
-def register_gsheet_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard Google Sheets read."""
-    register(
-        mcp,
-        gsheet_coarse,
-        "gsheet",
-        "Read every Google Sheets connection or inspect connection health. "
-        "The status view accepts one connection ID; without it status covers all.",
-        privacy_actor="gsheet",
-    )
-
-
 def register_gsheet_workflow_tools(mcp: FastMCP) -> None:
     """Register the standard four-boundary Google Sheets workflow."""
     for callback, name, description in (
@@ -832,7 +737,8 @@ def register_gsheet_workflow_tools(mcp: FastMCP) -> None:
             "Connect a sheet with url, reconnect with connection_id, or omit "
             "both to authenticate only. Passing both is an error. "
             "Naming an account is required only when the sheet has no account "
-            "column: omit account_id and account_name for a sheet that names "
+            "column: pass account (name, handle or id) for an existing one or "
+            "new_account to name a new one. Omit both for a sheet that names "
             "its own accounts, and each row is filed under the account it names.",
         ),
         (gsheet_pull_coarse, "gsheet_pull", "Pull one or all connections."),
@@ -854,9 +760,3 @@ def register_gsheet_workflow_tools(mcp: FastMCP) -> None:
 def register_gsheet_tools(mcp: FastMCP) -> None:
     """Register the standard Google Sheets workflow."""
     register_gsheet_workflow_tools(mcp)
-
-
-_LEGACY_INTERNAL_CALLBACKS = (
-    gsheet,
-    gsheet_status,
-)

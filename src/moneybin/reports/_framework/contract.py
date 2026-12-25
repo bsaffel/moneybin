@@ -82,7 +82,7 @@ class Binding:
     R9 of ``reports-dynamic.md``: the class attaches to the binding, not to the
     runner signature. ``balance_drift`` declares ``account: str`` — free text a
     user typed, which classifies as the account name it is — and binds
-    ``AccountService.resolve_strict(account)``, a minted opaque ``account_id``
+    ``AccountService.resolve_account(account)``, a minted opaque ``account_id``
     (``RECORD_ID``, LOW). Neither class describes the other's value, so a
     renderer that recovered the class from the signature would print one value
     under another's class. Positional inference fails one step earlier still:

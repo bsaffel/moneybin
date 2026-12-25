@@ -20,7 +20,7 @@ def test_autosaved_format_does_not_store_account_name_as_institution(
     import_answering_gate(
         svc,
         csv,
-        account_name="WF Checking (...1212)",
+        new_account="WF Checking (...1212)",
         confirm=True,
         actor_kind="human",
         save_format=True,
@@ -52,7 +52,7 @@ def test_explicit_account_name_overrides_saved_format_binding(
     import_answering_gate(
         svc,
         a,
-        account_name="WF Checking",
+        new_account="WF Checking",
         confirm=True,
         actor_kind="human",
         save_format=True,
@@ -63,7 +63,7 @@ def test_explicit_account_name_overrides_saved_format_binding(
     import_answering_gate(
         svc,
         b,
-        account_name="WF Savings",
+        new_account="WF Savings",
         confirm=True,
         actor_kind="human",
         refresh=False,
@@ -105,7 +105,7 @@ def test_autosaved_format_never_pins_a_header_position(
     result = import_answering_gate(
         svc,
         csv,
-        account_name="Checking",
+        new_account="Checking",
         confirm=True,
         actor_kind="human",
         save_format=True,
@@ -140,7 +140,7 @@ def test_autosaved_format_records_resolved_institution(
     import_answering_gate(
         svc,
         csv,
-        account_name="Checking",
+        new_account="Checking",
         confirm=True,
         actor_kind="human",
         save_format=True,

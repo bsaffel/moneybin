@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.services.import_service import ImportService
 from tests.import_helpers import import_answering_gate
 from tests.scenarios._runner.loader import Scenario, SetupSpec
@@ -38,7 +39,7 @@ def _import_csv_with_label(svc: ImportService) -> None:
     import_answering_gate(
         svc,
         _CAPTURE / "transactions.csv",
-        account_name="Everyday Spending (...7777)",
+        new_account="Everyday Spending (...7777)",
         confirm=True,
         actor_kind="human",
         refresh=False,
@@ -50,7 +51,7 @@ def _import_bare_csv(svc: ImportService) -> None:
     import_answering_gate(
         svc,
         _CAPTURE / "transactions.csv",
-        account_name="Plain Savings",
+        new_account="Plain Savings",
         confirm=True,
         actor_kind="human",
         refresh=False,
@@ -73,14 +74,26 @@ def _import_csv_number_col(svc: ImportService) -> None:
 
 
 def _import_explicit_id_digits(svc: ImportService) -> None:
-    """A --account-id whose value ends in 4 digits must NOT fabricate a bank last4.
+    """A --account whose value ends in 4 digits must NOT fabricate a bank last4.
 
     The canonical id ("acct-1234") is opaque, not an account label; parsing its
     trailing digits as a mask would write a fake "****1234" to dim_accounts.
     """
+    # A pin only selects, so the account has to exist under that id first.
+    db = svc._db  # pyright: ignore[reportPrivateUsage]  # test fixture
+    AccountLinksRepo(db).insert(
+        link_id="link-acct-1234",
+        account_id="acct-1234",
+        ref_kind="source_native",
+        ref_value="seeded",
+        source_type="ofx",
+        source_origin="synthetic-bank",
+        decided_by="auto",
+        actor="test",
+    )
     svc.import_file(
         _CAPTURE / "transactions.csv",
-        account_id="acct-1234",
+        account="acct-1234",
         confirm=True,
         actor_kind="human",
         refresh=False,

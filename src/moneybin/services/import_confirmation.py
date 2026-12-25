@@ -13,15 +13,15 @@ invoked only when a confirm decision is needed.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from moneybin.extractors.confidence import Confidence, Tier
 from moneybin.extractors.tabular.formats import (
     DATE_TYPED_TABULAR_FIELDS,
     NumberFormatType,
-    SignConventionType,
 )
+from moneybin.extractors.tabular.formats import SignConventionType as SignConventionType
 from moneybin.privacy.disclosure import AIHost
 from moneybin.services.account_resolution_types import AccountProposalDict
 
@@ -131,6 +131,10 @@ class SignConventionProposal:
     #: with one, the flip can run either direction and the question is instead
     #: "keep the old convention or take the new one?".
     prior_sign_convention: str | None = None
+    #: Rows printed positive and negative across the whole statement, not just
+    #: the sample. None when the channel has no parsed amounts to count.
+    positive_row_count: int | None = None
+    negative_row_count: int | None = None
 
 
 #: What each sign convention does to the ledger, in the user's terms. Lives here
@@ -295,7 +299,7 @@ class ConfirmationRequired:
 # columns, and the amount/description names are FIELD_ALIASES's own keys
 # (column_mapper.py's _score_column_for_field uses the identical four).
 # identifiers.md "Account identifiers" closes the list of surfaces allowed
-# to leak a short/alphanumeric key past mask_pii_shaped's digit-run shape —
+# to show a short/alphanumeric key the account masker leaves unchanged —
 # this PR does not add one, so an unmapped or non-allowed cell is OMITTED
 # here, never masked and shown.
 _DISPUTED_ROW_ALLOWED_FIELDS: frozenset[str] = frozenset(DATE_TYPED_TABULAR_FIELDS) | {
@@ -326,8 +330,8 @@ def disputed_row_fields(
     elsewhere in the header means identity can't be established) AND maps
     to an allowed field (``_DISPUTED_ROW_ALLOWED_FIELDS``: the date fields,
     the amount fields including the split debit/credit variants, and
-    description). Every other cell is OMITTED, not masked: any shape-based
-    masker (mask_pii_shaped included) has a short/alphanumeric-key hole
+    description). Every other cell is OMITTED, not masked: the account
+    masker leaves a short or alphanumeric key unchanged
     (identifiers.md "Account identifiers"), so an account-shaped cell in an
     unmapped or non-allowed column must never reach a surface at all. Row
     length plays no other part in this rule: a row SHORTER than
@@ -380,7 +384,8 @@ def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object
     ``BridgePayload`` proposal; ``ai_assistance`` (content-free: file digest,
     routing reason, request kind) from an ``AIAssistanceRequired`` proposal;
     ``sign_convention``/``sign_prior_convention``/
-    ``sign_evidence``/``sign_sample_rows`` from a ``SignConventionProposal``;
+    ``sign_evidence``/``sign_sample_rows``/``sign_positive_row_count``/
+    ``sign_negative_row_count`` from a ``SignConventionProposal``;
     the unused fields are empty/None for the channel.
 
     Every surface that renders a sign decision — the CLI prompt and recovery
@@ -399,6 +404,8 @@ def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object
     sign_prior_convention: str | None = None
     sign_evidence: list[str] = []
     sign_sample_rows: list[dict[str, str]] = []
+    sign_positive_row_count: int | None = None
+    sign_negative_row_count: int | None = None
     ai_assistance: dict[str, str] | None = None
     if isinstance(proposed, ProposedMapping):
         proposed_mapping = dict(proposed.field_mapping)
@@ -408,6 +415,8 @@ def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object
         sign_prior_convention = proposed.prior_sign_convention
         sign_evidence = list(proposed.evidence)
         sign_sample_rows = [dict(r) for r in proposed.sample_rows]
+        sign_positive_row_count = proposed.positive_row_count
+        sign_negative_row_count = proposed.negative_row_count
     elif isinstance(proposed, AIAssistanceRequired):
         ai_assistance = {
             "file_sha256": proposed.file_sha256,
@@ -433,6 +442,8 @@ def confirmation_payload_dict(outcome: ConfirmationRequired) -> dict[str, object
         "sign_prior_convention": sign_prior_convention,
         "sign_evidence": sign_evidence,
         "sign_sample_rows": sign_sample_rows,
+        "sign_positive_row_count": sign_positive_row_count,
+        "sign_negative_row_count": sign_negative_row_count,
         "account_proposals": list(outcome.account_proposals),
         # Allowlisted to date/amount/description cells only: this dict feeds
         # both the CLI recovery renderer and MCP's confirmation_required
@@ -468,13 +479,22 @@ class TabularReadOptions:
     encoding: str | None = None
     no_row_limit: bool = False
     no_size_limit: bool = False
+    force: bool = False
+    """Not a read option, but every import retry needs it: without it the printed
+    command is refused as a repeat. ``import preview`` has no such flag, so its
+    hints use ``for_preview``."""
+
+    def for_preview(self) -> TabularReadOptions:
+        """These options as ``import preview`` accepts them."""
+        return replace(self, force=False)
 
     def cli_args(self) -> list[str]:
         """Serialize as CLI flag/value pairs.
 
         One serialization for every command MoneyBin prints: ``import files``,
-        ``import confirm`` and ``import preview`` accept the same eight options,
-        so no caller has to remember which of them a given command omits.
+        ``import confirm`` and ``import preview`` accept the same eight read
+        options, so no caller has to remember which of them a given command
+        omits. ``--force`` is the exception; see ``for_preview``.
 
         The two limit overrides belong here rather than beside the size and row
         thresholds they answer, because they shape whether the read happens at
@@ -501,6 +521,8 @@ class TabularReadOptions:
             args.append("--no-row-limit")
         if self.no_size_limit:
             args.append("--no-size-limit")
+        if self.force:
+            args.append("--force")
         return args
 
     def cli_fragment(self) -> str:
@@ -546,7 +568,6 @@ def unreadable_date_recovery(
     placeholder for it.
     """
     import shlex
-    from dataclasses import replace
 
     opts = read_options or TabularReadOptions()
     # Quoted like every other suggested command in the CLI: a bank export
@@ -556,15 +577,16 @@ def unreadable_date_recovery(
     # Neither printed command repeats the format that just failed — the
     # preview would re-read the file with it, and the retry carries its own
     # <strptime> placeholder in its place.
-    read_args_str = replace(
-        opts, date_format=None
-    ).cli_fragment() + tabular_omission_fragment(omitted_fields)
+    retry = replace(opts, date_format=None)
+    omission_str = tabular_omission_fragment(omitted_fields)
+    read_args_str = retry.cli_fragment() + omission_str
+    preview_args_str = retry.for_preview().cli_fragment() + omission_str
     return (
         "No date format could be read from the mapped date column. If the "
         "wrong column is mapped — a status column can claim the date alias "
         "while the real dates sit in an unmapped one — re-run with `--mapping "
         "transaction_date=<source_column>`, which re-runs detection against "
-        f"that column; `moneybin import preview {quoted}{read_args_str}` "
+        f"that column; `moneybin import preview {quoted}{preview_args_str}` "
         "names the file's columns. If the mapped column is right and its "
         "format is simply unrecognized, no mapping can change that: re-run "
         f"`moneybin import files {quoted} --confirm --date-format "
@@ -703,13 +725,14 @@ def header_row_consumed_recovery(
     inspecting via preview should be told to preview again, not to load.
     """
     import shlex
-    from dataclasses import replace
 
     quoted_file = shlex.quote(file_path)
     # Belt and braces: the caller builds these with format_name already
     # dropped, but a retry that re-names the format is the one command this
     # text must never print — it reproduces the failure it is answering.
     retry_args = replace(read_options or TabularReadOptions(), format_name=None)
+    if retry_command == "import preview":
+        retry_args = retry_args.for_preview()
     read_args_str = retry_args.cli_fragment() + tabular_omission_fragment(
         omitted_fields
     )

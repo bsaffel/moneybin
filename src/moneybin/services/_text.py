@@ -137,19 +137,6 @@ def redact_for_llm(description: str) -> str:
     return s
 
 
-def build_match_text(description: str | None, memo: str | None) -> str:
-    """Concatenate description and memo into the canonical matcher/LLM input.
-
-    Each side is passed through normalize_description first (deterministic;
-    same input → same output across calls). Empty or whitespace-only sides
-    are dropped along with their separator so a description-only row produces
-    just the description. The literal newline separator prevents accidental
-    cross-field token fusion (e.g. PAYPAL+INST → PAYPALINST).
-    """
-    match_text, _, _ = build_match_inputs(description, memo)
-    return match_text
-
-
 def build_match_inputs(
     description: str | None, memo: str | None
 ) -> tuple[str, str, str]:

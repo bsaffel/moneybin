@@ -72,8 +72,6 @@ class SaveOutcome:
 
     ``unresolved_columns`` is a note and never a gate: an unresolvable
     projection masks at run time but must not block the save.
-    ``floored_columns`` is its raw/prep counterpart — columns with no declared
-    class, protected only by the value-shape scan and its stated gaps.
     ``cleared_downgrades`` names approvals the mutation dropped, because a
     downgrade is a human judgment about one column of one query and carrying it
     onto rewritten SQL would be the same stale-authority failure one level down.
@@ -82,7 +80,6 @@ class SaveOutcome:
     report_id: str
     name: str
     unresolved_columns: tuple[str, ...] = ()
-    floored_columns: tuple[str, ...] = ()
     cleared_downgrades: tuple[str, ...] = ()
 
 
@@ -234,7 +231,6 @@ class UserReportsService:
             report_id=report_id,
             name=name,
             unresolved_columns=derived.unresolved_columns,
-            floored_columns=derived.floored_columns,
         )
 
     def update(
@@ -341,7 +337,6 @@ class UserReportsService:
             report_id=report_id,
             name=str(name) if not isinstance(name, Unset) else str(row["name"]),
             unresolved_columns=derived.unresolved_columns,
-            floored_columns=derived.floored_columns,
             cleared_downgrades=cleared,
         )
 
@@ -616,7 +611,7 @@ class UserReportsService:
         # The column is withheld for the same reason the catalog's collision
         # warning withholds a report name: a saved report's output alias is
         # user-authored text, and `amazon_spend` is as plausible a merchant name
-        # as a column one. `SanitizedLogFormatter` cannot recognize either. The
+        # as a column one. The
         # report_id and the two classes identify the event, and `app.audit_log`
         # holds the column inside the encrypted database where it belongs.
         logger.warning(

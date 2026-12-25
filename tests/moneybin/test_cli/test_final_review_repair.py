@@ -188,7 +188,7 @@ def test_pending_invalid_min_amount_preserves_text_guidance() -> None:
     )
 
     assert result.exit_code == 2, result.output
-    assert "Invalid --min-amount: nope" in result.output
+    assert "--min-amount must be a decimal number, got 'nope'" in result.output
     assert "ConversionSyntax" not in result.output
 
 
@@ -209,7 +209,7 @@ def test_create_invalid_amount_preserves_text_guidance() -> None:
     )
 
     assert result.exit_code == 2, result.output
-    assert "Invalid --amount 'not-a-decimal': not a decimal" in result.output
+    assert "AMOUNT must be a decimal number, got 'not-a-decimal'" in result.output
     assert "ConversionSyntax" not in result.output
 
 
@@ -232,7 +232,7 @@ def test_create_invalid_date_preserves_text_guidance() -> None:
     )
 
     assert result.exit_code == 2, result.output
-    assert "Invalid --date '2026-13-40': expected YYYY-MM-DD" in result.output
+    assert "--date must be an ISO date (YYYY-MM-DD), got '2026-13-40'" in result.output
 
 
 @pytest.mark.unit
@@ -244,13 +244,12 @@ def test_split_invalid_amount_preserves_text_guidance() -> None:
     )
 
     assert result.exit_code == 2, result.output
-    assert "Invalid amount 'not-a-decimal'" in result.output
+    assert "AMOUNT must be a decimal number, got 'not-a-decimal'" in result.output
     assert "ConversionSyntax" not in result.output
 
 
 @pytest.mark.unit
 def test_logs_invalid_regex_preserves_text_guidance(
-    caplog: pytest.LogCaptureFixture,
     tmp_path: Path,
 ) -> None:
     """Log filtering keeps its command-specific regex failure prefix."""
@@ -261,7 +260,7 @@ def test_logs_invalid_regex_preserves_text_guidance(
         result = runner.invoke(logs_command_app, ["cli", "--grep", "[invalid"])
 
     assert result.exit_code == 2, result.output
-    assert "Invalid regex pattern: " in caplog.text
+    assert "Invalid regex pattern: " in result.output
 
 
 @pytest.mark.unit

@@ -1,0 +1,1 @@
+`moneybin logs` filters (`--level`, `--grep`, `--since`, `--until`, `--output json`) now find lines written by CLI commands, and lines in JSON-format log files. CLI log files now carry a timestamp, logger and level on every line.

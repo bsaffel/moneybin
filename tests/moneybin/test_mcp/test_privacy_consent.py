@@ -1,4 +1,4 @@
-"""MCP tests for the privacy consent tools (grant/revoke/status/log)."""
+"""MCP tests for granting, revoking and reading consent."""
 
 from __future__ import annotations
 
@@ -6,11 +6,12 @@ import pytest
 
 from moneybin import error_codes
 from moneybin.config import clear_settings_cache, set_current_profile
-from moneybin.errors import UserError
 from moneybin.mcp.tools.privacy import (
+    privacy_coarse,
     privacy_consent_set_coarse,
     register_privacy_coarse_writes,
 )
+from moneybin.vocabulary import ConsentFeatureCategory
 
 from .schema_assertions import isolated_server, listed_tool
 
@@ -21,6 +22,13 @@ def _set_backend(monkeypatch: pytest.MonkeyPatch, backend: str = "anthropic") ->
     monkeypatch.setenv("MONEYBIN_AI__DEFAULT_BACKEND", backend)
     clear_settings_cache()
     set_current_profile("test")
+
+
+async def _grant(*categories: ConsentFeatureCategory) -> None:
+    response = await privacy_consent_set_coarse(
+        categories=list(categories), state="granted"
+    )
+    assert response.error is None
 
 
 async def test_register_privacy_tools_registers_expected() -> None:
@@ -34,18 +42,6 @@ async def test_register_privacy_tools_registers_expected() -> None:
     assert names == {"privacy", "privacy_consent_set"}
 
 
-async def test_grant_consent_tool(
-    mcp_db: object, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _set_backend(monkeypatch)
-    from moneybin.mcp.tools.privacy import privacy_consent_grant
-
-    env = privacy_consent_grant(category="mcp-data-sharing")
-    assert env.error is None
-    assert env.data.action in ("granted", "noop")
-    assert env.data.backend == "anthropic"
-
-
 async def test_grant_no_backend_returns_error_envelope(
     mcp_db: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -53,20 +49,19 @@ async def test_grant_no_backend_returns_error_envelope(
     monkeypatch.delenv("MONEYBIN_AI__DEFAULT_BACKEND", raising=False)
     clear_settings_cache()
     set_current_profile("test")
-    from moneybin.mcp.tools.privacy import privacy_consent_grant
+    response = await privacy_consent_set_coarse(
+        categories=["mcp-data-sharing"], state="granted"
+    )
 
-    with pytest.raises(UserError) as exc_info:
-        privacy_consent_grant(category="mcp-data-sharing")
-    assert exc_info.value.code == error_codes.MUTATION_INVALID_INPUT
+    assert response.error is not None
+    assert response.error.code == error_codes.MUTATION_INVALID_INPUT
 
 
 async def test_status_tool_reflects_grant(
     mcp_db: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _set_backend(monkeypatch)
-    from moneybin.mcp.tools.privacy import privacy_consent_grant, privacy_status
-
-    privacy_consent_grant(category="mcp-data-sharing")
+    await _grant("mcp-data-sharing")
     from moneybin.database import get_database
 
     with get_database(read_only=False) as db:
@@ -74,7 +69,7 @@ async def test_status_tool_reflects_grant(
             "UPDATE app.ai_consent_grants SET granted_at = "
             "TIMESTAMPTZ '2025-11-02 01:30:00.123456-04:00'"
         )
-    env = privacy_status()
+    env = await privacy_coarse()
     assert env.error is None
     cats = {g.feature_category for g in env.data.active_grants}
     assert "mcp-data-sharing" in cats
@@ -83,35 +78,11 @@ async def test_status_tool_reflects_grant(
     )
 
 
-async def test_revoke_consent_tool(
-    mcp_db: object, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _set_backend(monkeypatch)
-    from moneybin.mcp.tools.privacy import (
-        privacy_consent_grant,
-        privacy_consent_revoke,
-        privacy_status,
-    )
-
-    privacy_consent_grant(category="mcp-data-sharing")
-    env = privacy_consent_revoke(category="mcp-data-sharing")
-    assert env.error is None
-    assert env.data.action == "revoked"
-    status = privacy_status()
-    assert status.data.active_grants == []
-
-
 async def test_consent_revoke_confirms_exact_categories(
     mcp_db: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _set_backend(monkeypatch)
-    from moneybin.mcp.tools.privacy import (
-        privacy_consent_grant,
-        privacy_consent_set_coarse,
-    )
-
-    privacy_consent_grant(category="mcp-data-sharing")
-    privacy_consent_grant(category="matching-overview")
+    await _grant("mcp-data-sharing", "matching-overview")
 
     first = await privacy_consent_set_coarse(
         categories=["matching-overview", "mcp-data-sharing"],
@@ -128,6 +99,7 @@ async def test_consent_revoke_confirms_exact_categories(
 
     assert second.error is None
     assert second.data.state == "revoked"
+    assert (await privacy_coarse()).data.active_grants == []
 
 
 async def test_consent_grant_normalizes_order_and_returns_effective_set(
@@ -148,6 +120,7 @@ async def test_consent_grant_normalizes_order_and_returns_effective_set(
     ]
     assert response.data.effective_categories == response.data.categories
     assert response.data.consent_mode == "one-time"
+    assert response.data.backend == "anthropic"
 
     from moneybin.database import get_database
 
@@ -173,16 +146,20 @@ async def test_consent_revoke_rejects_token_after_live_state_changes(
     mcp_db: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _set_backend(monkeypatch)
-    from moneybin.mcp.tools.privacy import privacy_consent_grant, privacy_consent_revoke
+    from moneybin.database import get_database
+    from moneybin.services.consent_service import ConsentService
 
-    privacy_consent_grant(category="mcp-data-sharing")
+    await _grant("mcp-data-sharing")
     first = await privacy_consent_set_coarse(
         categories=["mcp-data-sharing"],
         state="revoked",
     )
     assert first.error is not None
 
-    privacy_consent_revoke(category="mcp-data-sharing")
+    with get_database(read_only=False) as db:
+        ConsentService(db).revoke_consent(
+            feature_category="mcp-data-sharing", backend=None, actor="cli"
+        )
     stale = await privacy_consent_set_coarse(
         categories=["mcp-data-sharing"],
         state="revoked",
@@ -229,31 +206,13 @@ async def test_log_tool_returns_events(
     mcp_db: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _set_backend(monkeypatch)
-    from moneybin.mcp.tools.privacy import privacy_consent_grant, privacy_log
-
-    privacy_consent_grant(category="mcp-data-sharing")
-    env = privacy_log(last=20)
+    await _grant("mcp-data-sharing")
+    env = await privacy_coarse(view="log", limit=20)
     assert env.error is None
     grants = [e for e in env.data.events if e.action == "consent.grant"]
-    assert grants, "consent.grant event missing from privacy_log"
+    assert grants, "consent.grant event missing from the privacy log"
     # consent_mode must survive the round-trip — auditors need persistent vs one-time.
     assert grants[0].consent_mode == "persistent"
-
-
-async def test_log_signals_truncation_on_full_page(
-    mcp_db: object, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """has_more fires when `last` (not just the server cap) is the limiter."""
-    _set_backend(monkeypatch)
-    from moneybin.mcp.tools.privacy import privacy_consent_grant, privacy_log
-
-    # Two grants → at least two log events; request fewer than exist.
-    privacy_consent_grant(category="mcp-data-sharing")
-    privacy_consent_grant(category="ml-categorization")
-    env = privacy_log(last=1)
-    assert env.error is None
-    assert len(env.data.events) == 1
-    assert env.summary.has_more is True
 
 
 async def test_privacy_consent_set_refuses_ai_host_recipient(

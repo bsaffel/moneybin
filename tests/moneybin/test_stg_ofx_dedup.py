@@ -18,6 +18,7 @@ from moneybin.database import SQLMESH_ROOT, Database
 from moneybin.extractors.ofx.extractor import (
     _FITID_COLLISION_MARKER,  # pyright: ignore[reportPrivateUsage]  # cross-language constant, pinned below
 )
+from tests.moneybin.db_helpers import link_raw_accounts
 
 _MODEL_FILE = SQLMESH_ROOT / "models" / "prep" / "stg_ofx__transactions.sql"
 _RAW_DDL_FILE = (
@@ -110,6 +111,7 @@ def _insert_ofx_row(
             fitid_repaired,
         ],
     )
+    link_raw_accounts(db)
 
 
 def _staged_ids(db: Database) -> list[str]:

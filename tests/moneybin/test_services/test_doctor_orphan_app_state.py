@@ -218,13 +218,8 @@ def test_run_all_populates_recovery_actions_for_orphan_app_state(
 ) -> None:
     """End-to-end wiring check for the orphan_app_state recipe.
 
-    SQLMesh isn't booted in this fixture (no ``monkeypatch`` of
-    ``sqlmesh_context``), so ``_run_sqlmesh_audits`` degrades to a single
-    ``transform_audits_unavailable`` skipped result instead of producing the
-    real 3 SQLMesh-audit results. That's fine for this test — we filter by
-    name to find ``orphan_app_state`` and exercise ``_apply_recipe`` for it
-    plus every non-SQLMesh ``_run_*`` method. SQLMesh-recipe wiring is
-    covered separately by the round-trip-executable test.
+    Exercises ``_apply_recipe`` for ``orphan_app_state`` alongside every other
+    check; the audits' own recipes are covered by the round-trip-executable test.
     """
     create_core_tables(db)
     _insert_note(db, note_id="orphan_n1", transaction_id="missing_txn_a")

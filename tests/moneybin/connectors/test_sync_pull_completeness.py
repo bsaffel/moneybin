@@ -60,7 +60,7 @@ def _completed_pull(protocol: str) -> PullResult:
                         {
                             **account,
                             "account_id": "canonical-account",
-                            "display_name": "Synthetic account",
+                            "account_name": "Synthetic account",
                         }
                         for account in history["accounts"]
                     ],
@@ -69,7 +69,7 @@ def _completed_pull(protocol: str) -> PullResult:
                     {
                         **outcome,
                         "account_id": "canonical-account",
-                        "display_name": "Synthetic account",
+                        "account_name": "Synthetic account",
                         "scope_kind": "account",
                     }
                     for outcome in source["outcomes"]

@@ -409,10 +409,8 @@ def _table_row_count(path: Path, format: Literal["csv", "parquet"]) -> int:
             reader = csv.reader(handle)
             next(reader)
             return sum(1 for _row in reader)
-    row = duckdb.read_parquet(str(path)).aggregate("count(*)").fetchone()
-    if row is None:
-        raise ValueError("Parquet row count validation returned no result")
-    return cast(int, row[0])
+    rows = duckdb.read_parquet(str(path)).aggregate("count(*)").fetchall()
+    return cast(int, rows[0][0])
 
 
 def _validate_table_content(

@@ -1,6 +1,7 @@
 """Only classified payloads cross the canonical remote envelope boundary."""
 
 import json
+import re
 from dataclasses import dataclass, replace
 from typing import Annotated, Any, cast
 from unittest.mock import Mock
@@ -424,7 +425,9 @@ async def test_actual_dynamic_sql_retains_lineage_mask_before_remote_serializati
             )
     assert result.structured_content is not None
     assert result.structured_content["status"] == "ok", result.structured_content
-    assert result.structured_content["data"] == [{"routing_number": "*****"}]
+    [row] = result.structured_content["data"]
+    assert set(row) == {"routing_number"}
+    assert re.fullmatch(r"\*{5}~[0-9a-f]{8}", row["routing_number"])
     assert "123456789" not in str(result)
     assert json.loads(result.content[0].text) == result.structured_content
 
@@ -814,4 +817,40 @@ async def test_metadata_value_change_after_authorization_cannot_be_pinned(
             mark_authorized_output(
                 envelope.to_json(), classes=frozenset({DataClass.RECORD_ID})
             )
+    assert holder.authorized_json is None
+
+
+@pytest.mark.parametrize("at_send", [False, True])
+async def test_unresolved_class_blocks_the_whole_remote_result(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+    monkeypatch: pytest.MonkeyPatch,
+    at_send: bool,
+) -> None:
+    from types import SimpleNamespace
+
+    from moneybin.mcp.remote.app import HOLDER_SCOPE_KEY
+    from moneybin.mcp.remote.egress import (
+        RemoteEgressDeniedError,
+        RequestHolder,
+        authorize_envelope,
+        mark_authorized_output,
+    )
+
+    authority, request = authorized_request
+    holder = RequestHolder(request)
+    monkeypatch.setattr(
+        "fastmcp.server.dependencies.get_http_request",
+        lambda: SimpleNamespace(scope={HOLDER_SCOPE_KEY: holder}),
+    )
+    classes = frozenset({DataClass.RECORD_ID, DataClass.UNRESOLVED})
+    envelope = build_envelope(
+        data={"record_id": "record-1", "unknown": "SENTINEL"},
+        classes_returned=[item.value for item in classes],
+    )
+    with remote_request_scope(authority, request, profile_id="alpha"):
+        with pytest.raises(RemoteEgressDeniedError, match="not fully classified"):
+            if at_send:
+                mark_authorized_output(envelope.to_json(), classes=classes)
+            else:
+                authorize_envelope(envelope, static_classes=None)
     assert holder.authorized_json is None

@@ -6,7 +6,7 @@ implemented
 
 ## Goal
 Protect financial data at rest through DuckDB encryption, centralized connection
-management, file permission enforcement, and PII log sanitization — so that a stolen
+management, file permission enforcement, and rules for what a log may contain — so that a stolen
 laptop, cloud-synced directory, or shared machine never exposes transaction history,
 account numbers, or spending patterns.
 
@@ -28,7 +28,7 @@ account numbers, or spending patterns.
 - [`database-migration.md`](database-migration.md) — migration system that must work
   against encrypted databases. This spec defines the connection contract it depends on.
 - [`privacy-and-ai-trust.md`](privacy-and-ai-trust.md) — data sensitivity taxonomy
-  referenced by the log sanitization rules.
+  referenced by the log content rules.
 
 ### Security outcome
 
@@ -49,7 +49,7 @@ encryption at rest.
 | **Cloud sync exposure** (iCloud, Dropbox, Time Machine) | High | Invisible replication to unintended cloud providers | **Encryption at rest** |
 | **Shared machine access** | Low-moderate | Full read access — DuckDB has no built-in auth | Encryption + **file permissions** |
 | **Temp file leakage** (crash leaves spill files) | Low | Partial exposure of in-flight query data | Encryption (DuckDB encrypts temps) + **file permissions** |
-| **Log/error PII leakage** | Moderate | Partial exposure via log files, stack traces, bug reports | **Log sanitization** |
+| **Log/error PII leakage** | Moderate | Partial exposure via log files, stack traces, bug reports | **Log content rules** |
 | **File permission drift** | Low-moderate | Other local users can read the database | **File permissions** + encryption as defense in depth |
 | **Forensic recovery** (deleted files, SSD wear-leveling) | Low | Historical data recoverable from disk sectors | **Encryption at rest** |
 | **Malware / process-level exfiltration** | Low | Full exposure — malware has user's OS privileges | **Not protected** (honest limitation) |
@@ -62,13 +62,12 @@ raises the bar slightly (attacker must keylog the passphrase or extract from key
 but auto-key mode offers no additional protection here. This is documented, not
 engineered around.
 
-**DuckDB CLI shell history:** The `db shell`, `db ui`, and `db query` commands build a
-key-free `-init` temp script. The script reads the encryption key with DuckDB CLI's
+**DuckDB CLI shell history:** The `db shell`, `db ui`, and `db query` commands pass
+a key-free `-cmd` startup command. It reads the encryption key with DuckDB CLI's
 `getenv` function; MoneyBin supplies that value only in the child process environment.
-DuckDB only records lines typed interactively in `~/.duckdb/history` — commands
-executed from `-init` files are not written to history. The init script itself is
-deleted in a `finally` block, including when preparing the child environment fails.
-MoneyBin does not write the encryption key into the init script or command arguments.
+DuckDB only records lines typed interactively in its history file — `-cmd` commands
+are not written to history. MoneyBin does not write the encryption key into a file or
+the command arguments.
 
 ## Requirements
 
@@ -118,8 +117,6 @@ MoneyBin does not write the encryption key into the init script or command argum
       keychain. Used by CLI commands (`db init`, `db lock`, `db unlock`,
       `db key rotate`) to manage key lifecycle. SecretStore does not own the
       lifecycle logic — it provides the keychain interface.
-    - **`get_env(name)`**: `MONEYBIN_{NAME}` env var → `SecretNotFoundError`. Used
-      for API keys, server credentials — secrets that don't need keychain storage.
 12. Sync tokens also use `SecretStore`, preserving the existing `moneybin-sync`
     keychain service and opaque profile-ID usernames. Sync login and refresh
     require writable keychain storage; tokens have no environment or plaintext
@@ -180,8 +177,9 @@ MoneyBin does not write the encryption key into the init script or command argum
     to exit codes or error envelopes. Services never format output for a specific
     consumer.
 27. No shared base exception class is required. The convention is: domain exceptions
-    carry clean, PII-free messages. The `SanitizedLogFormatter` (logging) and privacy
-    middleware (MCP) act as independent safety nets at output boundaries.
+    carry clean, PII-free messages. Privacy middleware masks declared Critical
+    fields in MCP responses; nothing filters a log line, so the message itself is
+    the control there.
 
 ### File Permissions
 28. Database file created with `0600` (owner read-write only) on macOS/Linux.
@@ -199,19 +197,23 @@ MoneyBin does not write the encryption key into the init script or command argum
 35. DuckDB encrypts temp files automatically when the database is encrypted — no
     additional work needed beyond ensuring the database is encrypted.
 
-### PII Sanitization in Logs and Errors
-36. A custom `SanitizedLogFormatter` scans formatted log output for PII patterns before
-    they reach the log file:
-    - Account number patterns (sequences of 8+ digits)
-    - SSN patterns (NNN-NN-NNNN)
-    - Dollar amounts ($N,NNN.NN or similar)
-    - Known high-sensitivity field names in structured output
-37. When a pattern matches: mask it in the output and emit a separate `WARNING`-level
-    entry identifying the leak source (module, line number).
-38. The formatter masks and emits — it never suppresses log entries.
-39. The formatter is a runtime safety net, not a substitute for writing clean log
-    statements. Developers are still responsible for following the PII rules in
-    `CLAUDE.md` and `.claude/rules/security.md`.
+### PII in Logs and Errors
+36. Log statements never contain what "What must NEVER appear" lists below. The
+    statement is the only control: nothing filters a line after it is written.
+37. A formatter that masked log output by pattern (long digit runs, SSN shapes,
+    dollar amounts) shipped first and was removed. It missed names, descriptions,
+    bare amounts and short identifiers, and it garbled ids and commands a person
+    needed to read.
+
+    **Database engine error text is never logged.** A DuckDB or SQLMesh error can quote row values, and nothing masks them on the way to the log. Where the failing operation reads or writes
+    financial rows, or app rows holding descriptions or merchant names, log the
+    exception type and `exception_origin(exc)` only: no `exc_info`, no
+    `logger.exception`, no interpolated exception, at any level. Sites that cannot
+    quote row data (catalog, metadata, keychain, file system, network) may keep a
+    traceback, and each is listed with its reason in
+    `tests/moneybin/test_architecture/test_exception_logging_classification.py`.
+    That test covers `exc_info` and `logger.exception`; interpolation of an
+    exception into a message is checked by review.
 40. Error messages returned to users (CLI output, MCP responses) follow the same rules:
     generic descriptions, never raw financial data. CLI error handlers catch specific
     exceptions and return clean messages.
@@ -238,6 +240,13 @@ has to communicate — which file failed. The log is still a concentrating
 artifact, though, so support guidance says what a masking rule should not:
 `moneybin doctor` and import output carry file paths verbatim, and are worth a
 glance before being pasted into an issue.
+
+### Audit Log Output
+`app.audit_log.before_value` and `after_value` store full row images because undo
+replays them. Every audit read masks a copy (`AuditEvent.masked`): critical columns
+by the target table's classes, and in `context_json` by key name. No value is
+masked for what it looks like. `sql_query` cannot mask JSON per column, so
+it whole-masks both image columns. `moneybin db query` remains the operator bypass.
 
 ### Database Backup and Restore
 41. `db backup` validates a quiescent encrypted snapshot before publishing it in
@@ -310,26 +319,22 @@ Key export/import and passphrase policy are outside this verification slice.
 
 ### Files to Create
 - `src/moneybin/secrets.py` — `SecretStore` class, `SecretNotFoundError` exception.
-  Sole `keyring` consumer: `get_key()`, `set_key()`, `delete_key()` for keychain
-  secrets; `get_env()` for sensitive env vars.
+  Sole `keyring` consumer: `get_key()`, `set_key()`, `delete_key()`.
 - `src/moneybin/database.py` — `Database` class, `get_database()` factory
   (short-lived per-operation connections per ADR-010), `DatabaseKeyError`
   exception. Uses `SecretStore` for key retrieval.
-- `src/moneybin/log_sanitizer.py` — `SanitizedLogFormatter` with PII pattern detection
 - `src/moneybin/cli/commands/db.py` — `lock`, `unlock`, `key show`, `key rotate`,
   `key export`, `key import`, `key verify` subcommands (integrated into existing
   `db.py`). Uses `SecretStore.set_key()` / `delete_key()` for keychain operations.
 - `tests/moneybin/test_secrets.py` — `SecretStore` unit tests (keychain hit, env
   fallback, missing secret, set/delete)
 - `tests/moneybin/test_database.py` — `Database` class unit tests
-- `tests/moneybin/test_log_sanitizer.py` — formatter tests with PII patterns
 
 ### Files to Modify
 - `src/moneybin/config.py` — add `encryption_key_mode`, `temp_directory` to
-  `DatabaseConfig`; add `backup_path` default resolution to `MoneyBinSettings.__init__`;
-  use `SecretStore.get_env()` for sensitive config values instead of raw `os.getenv()`
+  `DatabaseConfig`; add `backup_path` default resolution to `MoneyBinSettings.__init__`
 - `src/moneybin/cli/commands/db.py` — rewrite `init`, `shell`, `ui`, `query` to use
-  `Database` class and `-init` temp script approach for DuckDB CLI/UI launch; add
+  `Database` class and `-cmd` startup command approach for DuckDB CLI/UI launch; add
   `info`, `backup`, `restore` commands
 - `src/moneybin/schema.py` — `init_schemas` receives a connection from `Database`,
   no longer opens its own
@@ -345,8 +350,6 @@ Key export/import and passphrase policy are outside this verification slice.
   (`refresh_read_connection`, `get_write_connection`) with `get_database()`
 - `src/moneybin/cli/commands/categorize.py` — replace `duckdb.connect()` calls
 - `src/moneybin/cli/commands/import_cmd.py` — replace `duckdb.connect()` calls
-- `src/moneybin/logging_config.py` (or wherever logging is configured) — wire in
-  `SanitizedLogFormatter`
 - `src/moneybin/utils/secrets_manager.py` — delete (replaced by `secrets.py`)
 
 ### Key Decisions
@@ -378,14 +381,11 @@ Key export/import and passphrase policy are outside this verification slice.
 - **`keyring` library for OS keychain:** Abstracts macOS Keychain, Linux Secret
   Service, Windows Credential Manager. Well-maintained, widely used. Accessed
   exclusively through `SecretStore`.
-- **`-init` temp script for CLI/UI launch:** DuckDB CLI supports `-init <file>` to run
+- **`-cmd` startup command for CLI/UI launch:** DuckDB CLI supports `-cmd <sql>` to run
   SQL on startup. Combined with `-ui`, this enables seamless encrypted database access
-  in the DuckDB web UI without manual paste. Temp script created with `0600`, deleted
-  after launch. Falls back to printing `ATTACH` statement if `-init` + `-ui`
-  combination doesn't work (validated during implementation).
-- **PII sanitization as a safety net:** The `SanitizedLogFormatter` catches accidental
-  PII logging at runtime. It does not replace the developer's responsibility to log
-  correctly — it's a backstop for the cases that slip through code review.
+  in the DuckDB web UI without manual paste. The SQL names the key's environment
+  variable, never its value. An `-init <file>` script would also work, but the CLI
+  announces its path around every result. `-no-init` keeps `~/.duckdbrc` out.
 - **Backup = verified encrypted snapshot:** Preserve the whole database under a
   quiescent-source lease, validate the copy with the original key, and publish
   complete bytes atomically. Report exports do not preserve recovery state.
@@ -433,18 +433,18 @@ files, updates keychain. Warns that existing backups remain encrypted with the o
 ```
 moneybin db shell [--database PATH]
 ```
-Opens interactive DuckDB CLI with auto-attach via `-init` temp script.
+Opens interactive DuckDB CLI with auto-attach via a `-cmd` startup command.
 
 ```
 moneybin db ui [--database PATH]
 ```
-Opens DuckDB web UI with auto-attach via `-init` temp script. If DuckDB CLI is not
+Opens DuckDB web UI with auto-attach via a `-cmd` startup command. If DuckDB CLI is not
 installed, prints installation instructions.
 
 ```
 moneybin db query <SQL> [--database PATH] [--format table|csv|json|markdown|box]
 ```
-One-shot SQL execution with auto-attach via `-init` temp script.
+One-shot SQL execution with auto-attach via a `-cmd` startup command.
 
 ### Database Management
 
@@ -485,7 +485,6 @@ this spec — the CLI is the primary interface for infrastructure concerns.
 - **`get_key` denied:** keychain backend reports the read as denied/locked
   (e.g. `keyring.errors.KeyringLocked`) → raises `SecretUnavailableError`
   (subclass of `SecretNotFoundError`), distinct from a routine miss.
-- **`get_env`:** env var set → returns value. Missing → raises `SecretNotFoundError`.
 - **`set_key` / `delete_key`:** writes to / clears from keychain (mock keyring in
   tests).
 - **Isolation:** no other module imports `keyring` — verified by test or lint rule.
@@ -514,14 +513,6 @@ this spec — the CLI is the primary interface for infrastructure concerns.
 - **Typed returns:** service functions return dataclass/Pydantic instances, not dicts.
 - **Domain exceptions:** infrastructure errors (e.g., `duckdb.Error`) are caught and
   re-raised as domain exceptions with PII-free messages.
-
-### Unit: `SanitizedLogFormatter`
-- SSN patterns masked: `123-45-6789` → `***-**-****`
-- Account number patterns masked: `12345678901234` → `****...1234`
-- Dollar amounts masked: `$1,234.56` → `$***`
-- Clean log lines pass through unchanged.
-- Warning emitted with source location when masking occurs.
-- Known field names in structured output detected and masked.
 
 ### Unit: File permissions
 - Database file created with `0600`.
@@ -578,7 +569,7 @@ this spec — the CLI is the primary interface for infrastructure concerns.
 
 The `keyring` library supports Windows Credential Manager out of the box. Auto-key and
 passphrase modes work identically. The env var fallback works on all platforms. The
-DuckDB CLI/UI `-init` approach is platform-independent.
+DuckDB CLI/UI `-cmd` approach is platform-independent.
 
 File permission enforcement (`chmod 0600`, permission validation on open) is
 macOS/Linux-specific. Windows uses ACLs via a completely different API (`icacls` or
@@ -598,7 +589,6 @@ common interface.
 - All services accept `db: Database` as their first parameter, return typed results,
   and raise domain exceptions — no `db_path: Path` or raw `DuckDBPyConnection`.
 - `moneybin db shell`, `db ui`, and `db query` open encrypted databases seamlessly.
-- The `SanitizedLogFormatter` catches and masks PII patterns in log output.
 - Migration system works transparently against encrypted databases.
 - `db backup` / `db restore` round-trips successfully, including cross-key-rotation
   restore with original key provided.

@@ -15,19 +15,19 @@ caller that already holds a spec and wants neither — today only tests.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from types import MappingProxyType
 from typing import Any, Protocol, cast, get_type_hints
 
 import duckdb
+import sqlglot
 from pydantic import JsonValue
 
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import NextStep, RecoveryAction, UserError, next_step_text
-from moneybin.log_sanitizer import sql_digest
 from moneybin.privacy.envelope_metadata import summary_disclosures
 from moneybin.privacy.metadata import (
     ClassifiedValue,
@@ -65,6 +65,7 @@ from moneybin.reports._framework.contract import (
 )
 from moneybin.reports._framework.convert import convert_records, rates_pricing
 from moneybin.services.currency_service import CurrencyService, ResolvedRate
+from moneybin.sql_digest import sql_digest
 
 logger = logging.getLogger(__name__)
 
@@ -235,6 +236,8 @@ class CatalogReportResult(ReportResult):
     parameters: Mapping[str, FrozenJsonValue]
     semantics: ReportSemantics
     provenance: tuple[str, ...]
+    #: True when every parameter holds its default: the caller filtered nothing.
+    default_scope: bool = False
 
 
 @row_set("records")
@@ -289,6 +292,8 @@ class CatalogReportExecution:
     recovery_disclosures: tuple[ClassifiedValue | None, ...] = field(
         default=(), repr=False, compare=False
     )
+    #: See ``CatalogReportResult.default_scope``.
+    default_scope: bool = False
     #: The row cap this execution still owes, or ``None`` once one has been
     #: applied. Set only on the converting path, where the cap has to wait for
     #: ``on_converted`` — see ``truncate_execution``.
@@ -481,9 +486,11 @@ def truncate_execution(execution: CatalogReportExecution) -> CatalogReportExecut
         )
         if truncated
         else execution.applied_rates,
-        # Same sentinel `build_catalog_execution` uses: one past the cap means
-        # "at least this many", which is all a bounded fetch can honestly claim.
-        total_count=max_rows + 1 if truncated else len(records),
+        # Floored at one past the cap, which the fetch proved exists: a callback
+        # that merges rows subtracts only the ones it was handed.
+        total_count=max(execution.total_count, max_rows + 1)
+        if truncated
+        else len(records),
         pending_limit=None,
     )
 
@@ -561,31 +568,6 @@ def redact_report_parameters(
     })
 
 
-def build_catalog_result(
-    spec: _CatalogSpec,
-    *,
-    parameters: Mapping[str, JsonValue],
-    records: list[dict[str, Any]],
-    columns: list[str],
-    max_rows: int,
-    actions: list[NextStep | str] | None = None,
-    period: str | None = None,
-) -> CatalogReportResult:
-    """Redact and truncate tabular rows using the shared report rules."""
-    execution = build_catalog_execution(
-        spec,
-        parameters=parameters,
-        sql=None,
-        records=records,
-        columns=columns,
-        column_types=[],
-        max_rows=max_rows,
-        actions=actions,
-        period=period,
-    )
-    return redact_catalog_execution(spec, execution)
-
-
 def build_catalog_execution(
     spec: _CatalogSpec,
     *,
@@ -598,8 +580,12 @@ def build_catalog_execution(
     actions: list[NextStep | str] | None = None,
     period: str | None = None,
     defer_truncation: bool = False,
+    total_count: int | None = None,
 ) -> CatalogReportExecution:
     """Build one raw, classified execution from already-fetched rows.
+
+    ``total_count`` is every row the query matches, for a caller that fetched
+    only part of them.
 
     ``defer_truncation`` keeps ``max_rows`` as the fetch bound while leaving the
     rows uncut, for a caller that must run ``on_converted`` over the whole
@@ -655,9 +641,12 @@ def build_catalog_execution(
         column_types=column_types,
         output_classes=col_classes,
         tier=derive_query_tier(col_classes),
-        total_count=(max_rows + 1)
-        if truncated and max_rows is not None
-        else len(limited),
+        total_count=len(records) if total_count is None else total_count,
+        default_scope=all(
+            not parameter.required
+            and parameters.get(parameter.name, parameter.default) == parameter.default
+            for parameter in spec.parameters
+        ),
         truncated=truncated,
         actions=actions or [],
         action_disclosures=next_step_disclosures(actions or []),
@@ -680,7 +669,7 @@ def masked_columns(output_classes: Mapping[str, DataClass]) -> tuple[str, ...]:
 
     Measured from the class's own transform rather than from a tier comparison:
     all five CRITICAL classes share a tier but two of them mask only partially,
-    and below CRITICAL every transform is passthrough except FLOORED. The
+    and below CRITICAL every transform is passthrough. The
     transform is what the reader actually sees.
     """
     return tuple(
@@ -785,10 +774,17 @@ def redact_catalog_execution(
     # R3: masked output self-explains. Appended rather than inserted — a runner
     # that positions its own hints did so deliberately.
     masked = masked_columns(execution.output_classes)
-    actions = list(execution.actions)
-    action_facts = list(
-        execution.action_disclosures or next_step_disclosures(execution.actions)
+    unwanted = "empty" if redacted else "rows"
+    disclosures = execution.action_disclosures or next_step_disclosures(
+        execution.actions
     )
+    actions: list[NextStep | str] = []
+    action_facts: list[ClassifiedValue | None] = []
+    for action, fact in zip(execution.actions, disclosures, strict=True):
+        if isinstance(action, NextStep) and action.when == unwanted:
+            continue
+        actions.append(action)
+        action_facts.append(fact)
     if masked:
         hint = inspection_hint(execution.report_id, masked)
         actions.append(hint)
@@ -814,6 +810,7 @@ def redact_catalog_execution(
         parameters=redact_report_parameters(spec, execution.parameters),
         semantics=execution.semantics,
         provenance=execution.provenance,
+        default_scope=execution.default_scope,
         records=redacted,
         columns=execution.columns,
         output_classes=execution.output_classes,
@@ -835,18 +832,37 @@ def redact_catalog_execution(
     )
 
 
+def _as_subquery(sql: str) -> str:
+    """``sql`` without its terminator or anything after it.
+
+    Tokenized because a saved report may end ``; -- note``: a plain strip leaves
+    that semicolon in, and the comment would swallow the closing parenthesis.
+    """
+    tokens = sqlglot.tokenize(sql, read="duckdb")
+    while tokens and tokens[-1].token_type.name == "SEMICOLON":
+        tokens.pop()
+    return sql[: tokens[-1].end + 1] if tokens else sql
+
+
 def execute_catalog_report(
     spec: ReportSpec,
     db: Database,
     *,
     max_rows: int | None,
     defer_truncation: bool = False,
+    read_gate: Callable[[Database, str], None] | None = None,
     **params: Any,
 ) -> CatalogReportExecution:
-    """Execute a catalog runner once; do not apply terminal redaction."""
+    """Execute a catalog runner once; do not apply terminal redaction.
+
+    ``read_gate`` raises to refuse the report's SQL before it runs, from what it
+    reads (remote-consent-gate.md).
+    """
     from moneybin.investments.freshness import require_current_query
 
     rq = spec.runner(db, **params)
+    if read_gate is not None:
+        read_gate(db, rq.sql)
     require_current_query(db, rq.sql)
     # `list()` on a Mapping yields its KEYS, which would bind parameter names as
     # values. A named-binding runner's params must reach DuckDB as the mapping.
@@ -884,6 +900,15 @@ def execute_catalog_report(
     ]
     rows = cursor.fetchall() if max_rows is None else cursor.fetchmany(max_rows + 1)
     records = [dict(zip(columns, row, strict=False)) for row in rows]
+    # Counted only when the cap cut the result, so a complete read pays nothing.
+    total_count = len(records)
+    if max_rows is not None and total_count > max_rows:
+        counted = db.execute(
+            f"SELECT COUNT(*) FROM ({_as_subquery(rq.sql)})",  # noqa: S608  # the report query that just ran, with the same bindings
+            bindings,
+        ).fetchone()
+        if counted is not None:
+            total_count = max(total_count, int(counted[0]))
     execution = build_catalog_execution(
         spec,
         parameters=cast(Mapping[str, JsonValue], params),
@@ -895,6 +920,7 @@ def execute_catalog_report(
         period=rq.period,
         max_rows=max_rows,
         defer_truncation=defer_truncation,
+        total_count=total_count,
     )
     scope = rq.sync_scope
     if scope is None:

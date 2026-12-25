@@ -38,6 +38,7 @@ from moneybin.services.categorization import (
     matches_pattern,
 )
 from moneybin.services.categorization._shared import (
+    CategoryIdCache,
     is_unselective_contains,
     resolve_category_id,
 )
@@ -157,6 +158,7 @@ class RecordingContext:
     txn_rows: dict[str, TxnRow]
     active_rules: list[tuple[Any, ...]]
     merchant_mappings: list[Merchant]
+    category_ids: CategoryIdCache | None = None
     new_merchant_count: int = field(default=0)
 
     def txn_row_for(self, transaction_id: str) -> TxnRow | None:
@@ -297,8 +299,8 @@ class AutoRuleService:
         before that row exists — so omitting the parameter forces the
         description fallback for every fresh categorization.
 
-        ``context`` supplies pre-loaded transaction rows, active rules, and
-        merchant mappings for the batch path so no read queries are issued
+        ``context`` supplies pre-loaded transaction rows, active rules,
+        merchant mappings, and the category cache for the batch path so no read queries are issued
         per-transaction. When ``None``, the existing DB-backed behavior is used.
         """
         # Manual-source exemption: per transaction-curation spec Req 7, user
@@ -323,6 +325,9 @@ class AutoRuleService:
         threshold = settings.auto_rule_proposal_threshold
         sample_cap = settings.auto_rule_sample_txn_cap
         existing = self._find_pending_proposal(pattern, match_type)
+        category_ids = (
+            context.category_ids if context is not None else None
+        ) or CategoryIdCache(self._db)
 
         # Merchant coverage is only a reason to skip when there is no
         # in-progress proposal for this pattern. Otherwise tracking proposals
@@ -375,7 +380,7 @@ class AutoRuleService:
                 # Re-resolve to heal rows whose FK was NULL at V014 backfill
                 # time (target category created after the proposal first
                 # landed) — without this, later FK-based cascades miss them.
-                category_id = resolve_category_id(self._db, category, subcategory)
+                category_id = category_ids.resolve(category, subcategory)
                 self._proposed.reinforce(
                     proposed_rule_id,
                     trigger_count=new_count,
@@ -393,7 +398,7 @@ class AutoRuleService:
             ).audit_id
 
         initial_status = "pending" if threshold <= 1 else "tracking"
-        category_id = resolve_category_id(self._db, category, subcategory)
+        category_id = category_ids.resolve(category, subcategory)
         event = self._proposed.insert(
             merchant_pattern=pattern,
             match_type=match_type,

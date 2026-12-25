@@ -84,7 +84,13 @@ def test_list_text_keeps_amount_currency_and_identity_at_all_terminal_widths(
 ) -> None:
     """A narrow terminal cannot turn a money cell into a plausible smaller value."""
     txn = _make_txn(amount=Decimal("-1234567.89"), currency_code="EUR")
-    with patch("moneybin.database.get_database", _mock_db_ctx):
+    with (
+        patch("moneybin.database.get_database", _mock_db_ctx),
+        patch(
+            "moneybin.services.account_resolver.fetch_account_names",
+            return_value={"A1": "Everyday"},
+        ),
+    ):
         with patch("moneybin.cli.utils.handle_cli_errors", _mock_db_ctx):
             with patch.object(
                 TransactionService, "get", return_value=_mock_result([txn])
@@ -95,27 +101,33 @@ def test_list_text_keeps_amount_currency_and_identity_at_all_terminal_widths(
     assert result.exit_code == 0, result.output
     assert "1,234,567.89" in result.output
     assert "EUR" in result.output
-    assert "A1" in result.output
+    assert "Everyday" in result.output
     assert "Coffee" in result.output
 
 
 @pytest.mark.unit
-def test_list_text_names_the_account_column_for_the_key_it_holds() -> None:
-    """Requirement 28: the column is `account_id` on both sides of the join.
-
-    It has always held an id. Calling it `account` left the reader to guess
-    whether they were looking at a name, and left the shared key with
-    `accounts list` — the whole of the F7 fix — implicit.
-    """
-    with patch("moneybin.database.get_database", _mock_db_ctx):
-        with patch("moneybin.cli.utils.handle_cli_errors", _mock_db_ctx):
-            with patch.object(
-                TransactionService, "get", return_value=_mock_result([_make_txn()])
-            ):
-                result = runner.invoke(app, ["transactions", "list"])
-    assert result.exit_code == 0
-    assert "account_id" in result.output
-    assert "A1" in result.output
+def test_list_text_names_the_account_and_wide_adds_its_id() -> None:
+    """The name is what a person recognizes; the id joins with `accounts list`."""
+    with (
+        patch("moneybin.database.get_database", _mock_db_ctx),
+        patch("moneybin.cli.utils.handle_cli_errors", _mock_db_ctx),
+        patch(
+            "moneybin.services.account_resolver.fetch_account_names",
+            return_value={"A1": "Everyday"},
+        ),
+        patch.object(
+            TransactionService, "get", return_value=_mock_result([_make_txn()])
+        ),
+    ):
+        plain = runner.invoke(app, ["transactions", "list"])
+        wide = runner.invoke(
+            app, ["transactions", "list", "--wide"], env={"COLUMNS": "200"}
+        )
+    assert plain.exit_code == wide.exit_code == 0
+    assert "Everyday" in plain.output
+    assert "account_id" not in plain.output
+    assert "account_id" in wide.output
+    assert "A1" in wide.output
 
 
 @pytest.mark.unit

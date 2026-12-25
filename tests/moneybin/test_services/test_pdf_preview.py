@@ -41,7 +41,11 @@ from moneybin.services.import_confirmation import (
     ImportConfirmationRequiredError,
     SignConventionProposal,
 )
-from moneybin.services.import_service import ImportService, PdfPreviewResult
+from moneybin.services.import_service import (
+    ImportService,
+    PDFNeedsExtractionError,
+    PdfPreviewResult,
+)
 from tests.moneybin.pdf_statement_fixtures import (
     CANARIES,
     CANARY_ACCOUNT_LAST_FOUR,
@@ -401,11 +405,45 @@ def test_pdf_preview_release_increments_egress_metric(
     assert _released() == before + 1
 
 
+def _holdings_doc() -> PdfDocument:
+    """Not a statement: no transaction header anywhere."""
+    return PdfDocument(
+        source_file="holdings.pdf",
+        text_lines=["Holding  Units", "Example Index Fund  12"],
+        tables=[
+            PdfTable(
+                page=1,
+                header=["Holding", "Units"],
+                rows=[["Example Index Fund", "12"]],
+            )
+        ],
+    )
+
+
+def test_pdf_preview_non_statement_returns_non_deterministic(
+    db: Database,
+    tmp_path: Path,
+    stub_pdf_pipeline: tuple[list[RouteDecision], list[PdfDocument]],
+) -> None:
+    decisions, docs = stub_pdf_pipeline
+    docs.append(_holdings_doc())
+    decisions.append(_decision(reason="no_transaction_table", confidence=0.0))
+
+    result = ImportService(db).pdf_preview(_make_pdf_path(tmp_path))
+
+    assert isinstance(result, PdfPreviewResult)
+    assert result.deterministic is False
+    assert result.decision_reason == "no_transaction_table"
+    assert result.row_count == 0
+
+
+# `_doc()` prints a transaction header, so even `no_transaction_table` on it is an
+# unreadable statement rather than a document to store.
 @pytest.mark.parametrize(
     "reason",
     ["no_transaction_table", "no_rows", "unsupported_number_format"],
 )
-def test_pdf_preview_non_bridge_reason_returns_non_deterministic(
+def test_pdf_preview_non_bridge_statement_raises_without_audit_row(
     db: Database,
     tmp_path: Path,
     reason: str,
@@ -415,29 +453,11 @@ def test_pdf_preview_non_bridge_reason_returns_non_deterministic(
     docs.append(_doc())
     decisions.append(_decision(reason=reason, confidence=0.0))
 
-    result = ImportService(db).pdf_preview(_make_pdf_path(tmp_path))
+    with pytest.raises(PDFNeedsExtractionError) as excinfo:
+        ImportService(db).pdf_preview(_make_pdf_path(tmp_path))
 
-    assert isinstance(result, PdfPreviewResult)
-    assert result.deterministic is False
-    assert result.decision_reason == reason
-    assert result.row_count == 0
-
-
-def test_pdf_preview_non_bridge_reason_does_not_write_audit_row(
-    db: Database,
-    tmp_path: Path,
-    stub_pdf_pipeline: tuple[list[RouteDecision], list[PdfDocument]],
-) -> None:
-    decisions, docs = stub_pdf_pipeline
-    docs.append(_doc())
-    decisions.append(_decision(reason="no_transaction_table", confidence=0.0))
-
-    ImportService(db).pdf_preview(_make_pdf_path(tmp_path))
-
-    rows = db.conn.execute(
-        "SELECT COUNT(*) FROM app.audit_log WHERE action = 'smart_import_parse'"
-    ).fetchone()
-    assert rows[0] == 0  # type: ignore[index]  # COUNT(*) always returns a 1-tuple
+    assert excinfo.value.reason == reason
+    assert _parse_audit_count(db) == 0
 
 
 def test_pdf_preview_underivable_transaction_table_escalates_to_bridge(
@@ -449,8 +469,7 @@ def test_pdf_preview_underivable_transaction_table_escalates_to_bridge(
 
     This is the case routing used to bury: every derivation failure reported
     `no_transaction_table`, which is excluded from bridge escalation, so real
-    transactions landed in an opaque seed instead of being handed to the agent
-    that could read them.
+    transactions never reached the agent that could read them.
     """
     decisions, docs = stub_pdf_pipeline
     docs.append(_doc())
@@ -810,7 +829,10 @@ def test_pdf_preview_returned_fingerprint_headers_are_redacted(
         PdfDocument(
             source_file="stub.pdf",
             text_lines=["Account Number: 3141 5926 5358", "Date Description Amount"],
-            tables=[],
+            # A document that is not a statement still needs a table to preview.
+            tables=[
+                PdfTable(page=1, header=["Symbol", "Shares"], rows=[["ABC", "10"]])
+            ],
         )
     )
     decision = _decision(outcome=outcome, reason=reason, confidence=0.9)

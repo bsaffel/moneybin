@@ -363,8 +363,9 @@ _Avoid_: masking, sanitization, scrubbing, anonymization, obfuscation
 The user's recorded, revocable grant pairing one feature category with the one
 recipient that may receive data for it: an AI backend, or an **AI host**. A
 persistent grant is a ledger row; a one-time consent leaves only its audit row.
-The per-call gate is enforced for one category, `smart-import-parsing` (PDF
-content reaching an AI host); the other categories remain ledger-only.
+Two categories are enforced per call: `smart-import-parsing` (PDF content
+reaching an AI host) and `mcp-data-sharing` (Medium and High data reaching an AI
+host over a network). The other categories remain ledger-only.
 _Avoid_: permission, opt-in, authorization, approval
 
 **AI host**:

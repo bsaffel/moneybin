@@ -86,6 +86,8 @@ class NextStep:
     """'Run' or 'Rerun' — used by the MCP text only."""
     required: bool = False
     """Required terminal recovery remains visible under quiet; never a wire field."""
+    when: Literal["always", "rows", "empty"] = "always"
+    """Offer the step on any result, only beside rows, or only on an empty one."""
     mcp_disclosure: ClassifiedValue | None = field(
         default=None, repr=False, compare=False
     )
@@ -272,9 +274,8 @@ def exception_origin(exc: BaseException) -> str:
 
     ``logger.exception`` writes the whole traceback, whose last line is
     ``<Type>: <str(exc)>`` — and an exception message can carry an amount, a
-    description, or a SQL fragment. ``SanitizedLogFormatter`` is not a backstop
-    for that: its money pattern requires a literal ``$``, so a bare
-    ``-2412.55`` passes through unmasked. AGENTS.md forbids financial data in
+    description, or a SQL fragment, and nothing scrubs a log record after it is
+    written. AGENTS.md forbids financial data in
     logs with no local-log carve-out, so the diagnosable part — the frame
     chain — is extracted and the message is dropped.
 
@@ -319,7 +320,7 @@ def classify_user_error(exc: BaseException) -> UserError | None:
         SchemaDriftError,
         database_key_error_hint,
     )
-    from moneybin.migrations import UnsupportedDatabaseError
+    from moneybin.migrations import MigrationError, UnsupportedDatabaseError
     from moneybin.secrets import (  # keeps errors.py import-light
         SecretNotFoundError,
         SecretStorageUnavailableError,
@@ -332,6 +333,25 @@ def classify_user_error(exc: BaseException) -> UserError | None:
             str(exc),
             code=error_codes.INFRA_DATABASE_BASELINE_UNSUPPORTED,
             hint="Keep the original file until a restored or upgraded copy opens.",
+        )
+    if isinstance(exc, MigrationError):
+        if not exc.retryable:
+            return UserError(
+                f"An earlier database update did not finish: "
+                f"{exc.migration or 'unknown'}. This version of MoneyBin does not "
+                "include it.",
+                code=error_codes.INFRA_MIGRATION_FAILED,
+                hint="Install the newest version of MoneyBin, then run the command again.",
+            )
+        # Never str(exc): it can carry engine text.
+        return UserError(
+            f"A database update did not finish: {exc.migration or 'unknown'}. "
+            "Its changes were rolled back.",
+            code=error_codes.INFRA_MIGRATION_FAILED,
+            hint=(
+                "Run 'moneybin db migrate apply' to try again. If it fails "
+                "again, update MoneyBin, then report the failure from the log."
+            ),
         )
     if isinstance(exc, UTCUpgradeRequiredError):
         return UserError(
@@ -422,7 +442,7 @@ def classify_user_error(exc: BaseException) -> UserError | None:
         return UserError(
             str(exc),
             code=error_codes.INFRA_SCHEMA_DRIFT,
-            hint="💡 Run 'moneybin transform apply' to rebuild stale models",
+            hint="💡 Run 'moneybin refresh' to rebuild the tables",
         )
     if isinstance(exc, SecretUnavailableError):
         # Above its SecretNotFoundError base on purpose: the keychain reported

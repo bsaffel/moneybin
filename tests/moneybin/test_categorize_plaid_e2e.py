@@ -34,6 +34,7 @@ from moneybin.database import Database, sqlmesh_context
 from moneybin.extractors.plaid import PlaidExtractor
 from moneybin.services.categorization import CategorizationService
 from moneybin.services.categorization.queries import CategorizationQueries
+from tests.moneybin.db_helpers import link_raw_accounts
 
 pytestmark = pytest.mark.integration
 
@@ -201,6 +202,7 @@ def test_plaid_pfc_categorization_end_to_end(db: Database) -> None:
     sync_data = _build_sync_data()
     PlaidExtractor(db).load(sync_data, job_id=_JOB_ID)
 
+    link_raw_accounts(db)
     with sqlmesh_context(db) as ctx:
         ctx.plan(auto_apply=True, no_prompts=True)
 

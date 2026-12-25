@@ -1,0 +1,1 @@
+`moneybin db reissue-account-ids` replaces account ids that older versions took from an account number with random ones, and keeps balances, settings, investments and transactions attached. It asks first and makes a backup; `moneybin system doctor` says when a profile needs it.

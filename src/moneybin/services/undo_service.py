@@ -46,6 +46,7 @@ from moneybin.sqlmesh_freshness import (
 from moneybin.tables import (
     ACCOUNT_LINKS,
     ACCOUNT_SETTINGS,
+    AI_CONSENT_GRANTS,
     AUDIT_LOG,
     FCT_INVESTMENT_LOTS,
     FCT_INVESTMENT_TRANSACTIONS,
@@ -680,8 +681,8 @@ class UndoService:
             )
         if undoability.unsupported_actions:
             return UserError(
-                f"Operation {operation_id!r} has investment actions without an "
-                "available undo path: "
+                f"Operation {operation_id!r} has actions without an available "
+                "undo path: "
                 f"{', '.join(undoability.unsupported_actions)}.",
                 code=error_codes.RECOVERY_NO_PATH,
             )
@@ -857,6 +858,16 @@ class UndoService:
                 and not lifecycle_only
             ):
                 unsupported_actions = sorted(actions)
+        if (AI_CONSENT_GRANTS.schema, AI_CONSENT_GRANTS.name) in targets:
+            # Mirrors ConsentRepo._require_admissible: undo never re-grants an app.
+            restores = self._db.conn.execute(
+                f"SELECT DISTINCT action FROM {AUDIT_LOG.full_name} "  # TableRef constant
+                "WHERE operation_id = ? AND target_schema = ? AND target_table = ? "
+                "AND json_extract_string(before_value, '$.recipient_kind') = 'ai_host' "
+                "AND json_extract_string(before_value, '$.revoked_at') IS NULL",
+                [operation_id, AI_CONSENT_GRANTS.schema, AI_CONSENT_GRANTS.name],
+            ).fetchall()
+            unsupported_actions += sorted(str(row[0]) for row in restores)
         # An operation with nothing to reverse — only marker rows (target_id NULL,
         # e.g. a tag.rename matching zero rows) or only no-ops (before == after,
         # e.g. legacy idempotent tag re-adds) — is refused by undo(), so can_undo

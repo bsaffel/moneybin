@@ -110,7 +110,7 @@ def test_archive_excludes_from_networth_without_cascading_include() -> None:
         from moneybin.services.account_service import AccountService
 
         svc = AccountService(db)
-        updated = svc.archive(checking_id)
+        updated, _ = svc.settings_update(checking_id, actor="cli", archived=True)
 
         # Verify the service write is immediately reflected in app.account_settings
         # (before the next transform propagates it to dim_accounts).

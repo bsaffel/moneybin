@@ -1318,7 +1318,7 @@ def _money_report() -> ReportSpec:
     )
 
 
-def _run(saved_db: Database, **currency: str | None) -> Any:
+def _run(saved_db: Database, **currency: Any) -> Any:
     return ReportCatalog((_money_report(),)).execute(
         saved_db,
         report_id="core:money",

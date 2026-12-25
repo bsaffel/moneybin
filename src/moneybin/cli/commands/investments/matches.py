@@ -14,8 +14,6 @@ from moneybin.cli.output import (
 from moneybin.cli.render import build_summary, compose_human_result
 from moneybin.cli.utils import get_terminal_policy, handle_cli_errors
 from moneybin.database import get_database
-from moneybin.privacy.payloads.reviews import InvestmentMatchDetails
-from moneybin.privacy.redaction import redact_typed
 
 app = typer.Typer(help="Plan investment matches for review", no_args_is_help=True)
 
@@ -87,12 +85,7 @@ def _inspect(
             )
         ]
         for row in view.rows:
-            # render_or_json's TEXT path applies no redaction by design — the
-            # caller owns what it displays. Legs can carry a raw, user-authored
-            # account_id, so redact the typed detail before any field is formatted.
-            details = redact_typed(
-                row.details, None, declared_type=InvestmentMatchDetails
-            )
+            details = row.details
             parts.append(
                 build_summary(
                     [

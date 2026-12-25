@@ -25,6 +25,7 @@ integration test ``_insert_investment_txn``.
 from __future__ import annotations
 
 from moneybin.database import Database
+from tests.moneybin.db_helpers import link_raw_accounts
 
 _IMPORT_ID = "scenario_import"
 
@@ -162,6 +163,7 @@ def insert_event(
         """,
         [account_id, created_at, account_id],
     )
+    link_raw_accounts(db)
     db.execute(
         """
         INSERT INTO raw.manual_investment_transactions

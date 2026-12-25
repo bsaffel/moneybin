@@ -1,4 +1,4 @@
-<!-- Last reviewed: 2026-10-07 -->
+<!-- Last reviewed: 2026-11-07 -->
 # Configuring MCP Clients
 
 MoneyBin's MCP server runs over stdio today and connects to any MCP-spec-compliant client. This guide covers the eight clients we test against and the install steps for each. For the protocol-level details (envelope shape, tool catalog, sensitivity tiers), see the [MCP server guide](mcp-server.md).
@@ -154,6 +154,8 @@ These resolve to `claude --mcp-config <profile-config-path>`, attaching MoneyBin
 
 Inside a `make claude-mcp` session, the `/mcp` slash command shows MoneyBin's tool list as a quick sanity check.
 
+**Claude's built-in Personal Finance feature does not reach here.** Anthropic's [help article](https://support.claude.com/en/articles/18185620-use-personal-finance-in-claude) states that linked bank accounts cannot be used in Claude Code, scheduled tasks, or Cowork. A `make claude-mcp` session is one way bank data gets into a Claude Code conversation, and the data stays in your profile's encrypted file.
+
 ### Cursor
 
 AI-first editor with native MCP support.
@@ -255,7 +257,7 @@ moneybin mcp install --client chatgpt-desktop -y
 
 > **ChatGPT on the web cannot see this.** "ChatGPT web doesn't read local Codex configuration files" — it reaches MCP only through *remote* connectors over HTTPS, and MoneyBin's server is local.
 >
-> **Do not** reach for `moneybin mcp serve --transport streamable-http --insecure` to bridge that gap. It has no authentication at all — anyone who can reach the port can read and write your finances — and ChatGPT's cloud can't reach a port on your laptop anyway. See [Transport](#transport).
+> **Do not** reach for `moneybin mcp serve --transport streamable-http --insecure` to bridge that gap. It has no authentication at all — anyone who can reach the port can change your data, MoneyBin withholds amounts, descriptions, and dates — and ChatGPT's cloud can't reach a port on your laptop anyway. See [Transport](#transport).
 
 ## Concurrency: which clients share a server
 
@@ -301,7 +303,8 @@ Both return the standard MoneyBin envelope. `system_status(sections=["overview"]
         "kind": "overview",
         "overview": {
           "accounts": {
-            "count": 4
+            "count": 4,
+            "withheld": 0
           },
           "transactions": {
             "count": 2886,
@@ -323,12 +326,31 @@ Both return the standard MoneyBin envelope. `system_status(sections=["overview"]
           "security_links": {
             "pending_review": 0
           },
+          "investment_matches": {
+            "pending_review": 0
+          },
+          "account_names": {
+            "pending_review": 4
+          },
+          "auto_rules": {
+            "pending_review": 0
+          },
+          "rule_conflicts": {
+            "pending_review": 0
+          },
+          "source_categories": {
+            "pending_review": 0
+          },
           "categorization": {
-            "uncategorized": 413
+            "uncategorized": 413,
+            "pending_review": 413
+          },
+          "reviews": {
+            "pending_review": 525
           },
           "transforms": {
             "pending": false,
-            "last_apply_at": "2026-09-14T14:52:42.574010",
+            "last_apply_at": "2026-12-24T23:31:25.137334Z",
             "missing_models": []
           },
           "schema_drift": null,
@@ -343,7 +365,7 @@ Both return the standard MoneyBin envelope. `system_status(sections=["overview"]
           },
           "build": {
             "version": "0.1.0",
-            "revision": "692e4edfe0b743f7379a9654f112413e38dd3874"
+            "revision": "e6c963697f9904aeef5d27eddf7a489e6ca81c1a"
           }
         }
       }
@@ -362,7 +384,7 @@ The CLI reaches the same inventory without a client in the loop:
 
 ```console
 $ uv run moneybin system status --output json
-{"status": "ok", "summary": {"total_count": 2, "returned_count": 2, "has_more": false, "sensitivity": "medium", "display_currency": null}, "data": {"kind": "sections", "sections": [{"kind": "overview", "overview": {"accounts": {"count": 4}, "transactions": {"count": 2886, "date_range": ["2023-01-01", "2025-12-31"], "last_import_at": null}, "matches": {"pending_review": 108}, "account_links": {"pending_review": 0}, "merchant_links": {"pending_review": 0}, "security_links": {"pending_review": 0}, "categorization": {"uncategorized": 413}, "transforms": {"pending": false, "last_apply_at": "2026-10-07T21:01:15.341626", "missing_models": []}, "schema_drift": null, "gsheet": {"total_connections": 0, "by_status": {}, "needs_attention": []}, "database_connections": {"writers": [], "readers": []}, "build": {"version": "0.1.0", "revision": "bf060f4b35af91a7fb1e08d5c681e6ee2aba71e8"}}}, {"kind": "exports", "destinations": [{"name": "local:exports", "kind": "local", "ready": true, "write_capable": true, "reasons": []}]}]}, "actions": []}
+{"status": "ok", "summary": {"total_count": 2, "returned_count": 2, "has_more": false, "sensitivity": "medium", "display_currency": null}, "data": {"kind": "sections", "sections": [{"kind": "overview", "overview": {"accounts": {"count": 4, "withheld": 0}, "transactions": {"count": 2886, "date_range": ["2023-01-01", "2025-12-31"], "last_import_at": null}, "matches": {"pending_review": 108}, "account_links": {"pending_review": 0}, "merchant_links": {"pending_review": 0}, "security_links": {"pending_review": 0}, "investment_matches": {"pending_review": 0}, "account_names": {"pending_review": 4}, "auto_rules": {"pending_review": 0}, "rule_conflicts": {"pending_review": 0}, "source_categories": {"pending_review": 0}, "categorization": {"uncategorized": 413, "pending_review": 413}, "reviews": {"pending_review": 525}, "transforms": {"pending": false, "last_apply_at": "2026-12-24T23:31:25.137334Z", "missing_models": []}, "schema_drift": null, "gsheet": {"total_connections": 0, "by_status": {}, "needs_attention": []}, "database_connections": {"writers": [], "readers": []}, "build": {"version": "0.1.0", "revision": "e6c963697f9904aeef5d27eddf7a489e6ca81c1a"}}}, {"kind": "exports", "destinations": [{"name": "local:exports", "kind": "local", "ready": true, "write_capable": true, "reasons": []}]}]}, "actions": []}
 ```
 
 That is the `data` and `summary` of `system_status(sections=["overview", "exports"])`: the overview section above, then the exports section. Export destinations carry names you chose, which is why `sensitivity` is `medium` here and `low` for the overview alone. Only `actions` differ between the two surfaces: MCP fills them with tool calls, and the CLI leaves them empty. The MCP tool's default call, with no `sections`, adds the `doctor` and `categorization` sections; on the CLI those are separate commands, `moneybin system doctor` and `moneybin transactions categorize stats`. `moneybin accounts list --output json` is the CLI side of `accounts`; the [CLI reference](cli-reference.md) has the full command list.
@@ -401,11 +423,56 @@ Every MoneyBin tool emits the four MCP protocol annotations (`readOnlyHint`, `de
 
 Where the client doesn't render a distinct destructive-tool confirmation, treat every tool-call approval as "yes, run this." MoneyBin's tool descriptions name the mutation surface explicitly — read them before approving.
 
+### Confirmation and choice prompts
+
+Tool-call approval lets the client start a tool. MoneyBin separately asks
+you to confirm the operation or choose an option. Answer the native form.
+If MoneyBin refuses a supplied `confirmation_token`, retry without it.
+The token remains unconsumed. A declined, cancelled, expired or invalid
+answer stops the operation. A failed prompt never produces a fallback token.
+
+On MCP 2026-07-28, the client [repeats the call with your answer](https://gofastmcp.com/docs/servers/elicitation).
+Let the client handle that retry. Each prompt works once for the same
+operation and profile. If the preview or destination changed, review it
+again in a fresh call.
+
+An explicit `redaction_mode` covers one export. Current remembered consent
+covers PDF disclosure to the identified AI app. When forms are unavailable,
+choose `redacted` or `unredacted` explicitly for an export. Only operations
+that allow confirmation by token return one. For a prompt-only operation,
+follow the terminal instructions in the refusal.
+
+On a direct MCP 2026-07-28 connection, submit PDFs individually. If
+`import_files` needs disclosure approval, start with `import_preview` for
+that PDF, then use `import_confirm`. Approving disclosure lets the AI app
+see the requested material. Sign reversal needs separate approval.
+Never repeat a whole batch to answer a prompt for one file.
+For Google Sheets sign confirmation, use the suggested terminal command.
+MoneyBin cannot safely repeat the connection flow to collect an answer.
+
+The following checks used a local synthetic model and test harness with
+FastMCP 4.1.6 and MCP Python SDK 2.3.0. The harness called the registered
+`import_confirm` and `export_run` tools with simulated storage and publication.
+Both clients advertised forms on direct stdio but displayed none before
+the change. Each accepted prompt authorized one simulated operation.
+
+| Client | Route | Negotiated MCP version | Request and display evidence |
+|---|---|---|---|
+| Claude Code 2.1.352 | Direct stdio and in-process FastMCP proxy | 2026-07-28 | Displayed a confirmation toggle and a redaction selector. Repeated each call with the answer. |
+| Codex CLI 0.179.0 | Direct stdio and in-process FastMCP proxy | 2026-07-28 | Displayed True/False and redacted/unredacted selectors. Repeated each call with the answer. |
+| Claude Code 2.1.352 | Test-only stdio bridge | 2025-11-25 | Displayed a confirmation toggle and a single-choice control during the original calls. |
+| Codex CLI 0.179.0 | Test-only stdio bridge | 2025-06-18 | Displayed True/False and redacted/unredacted selectors during the original calls. |
+
+The test bridge returned “method not found” for `server/discover` and relayed
+`initialize`. MoneyBin does not ship this bridge. Separate Codex app-server
+checks confirmed receipt of both requests on all three routes. Other
+clients and routes remain unverified.
+
 ## Transport
 
 Today MoneyBin's MCP server speaks **stdio only** for the install paths above — the client launches MoneyBin as a child process and communicates over stdin/stdout. One server process per client session; the server's lifetime is bound to the client's.
 
-The network transports (`sse`, `streamable-http`) exist in the underlying FastMCP runtime, but MoneyBin ships **no HTTP authentication** — an HTTP listener would let anyone who can reach the port read and write your financial data. So `moneybin mcp serve` refuses to start any non-stdio transport unless you pass `--insecure`, and even then only as a localhost-only escape hatch (e.g. ChatGPT Desktop builds that accept no stdio connector), printing a loud startup warning. A fully-supported HTTP transport — with real authentication, tunneling, and a remote-client story — is planned alongside the web UI. Never expose the `--insecure` listener to an untrusted network.
+The network transports (`sse`, `streamable-http`) exist in the underlying FastMCP runtime, but MoneyBin ships **no HTTP authentication** — an HTTP listener lets anyone who can reach the port change your data, and MoneyBin answers it with Low-sensitivity data only. So `moneybin mcp serve` refuses to start any non-stdio transport unless you pass `--insecure`, and even then only as a localhost-only escape hatch (e.g. ChatGPT Desktop builds that accept no stdio connector), printing a loud startup warning. A fully-supported HTTP transport — with real authentication, tunneling, and a remote-client story — is planned alongside the web UI. Never expose the `--insecure` listener to an untrusted network.
 
 ### Headless and daemon use
 
@@ -442,5 +509,9 @@ Stability of the MCP surface (tool names, parameter shapes, envelope fields) is 
 - **No `.mcpb` bundle.** Claude Desktop's one-click extension install does not list MoneyBin. Run `moneybin mcp install --client claude-desktop -y` and restart the app.
 - **No `moneybin mcp uninstall`.** <!-- cli-invocation-ok: names a command that deliberately does not exist --> Removal is a hand edit; [Uninstall and reset](#uninstall-and-reset) gives the file and the key per client.
 - **Remote Cowork sessions cannot reach a local server.** A session running in Anthropic's cloud sees no MoneyBin tools. Use a local Claude Desktop session.
-- **Consent gating is not enforced.** Critical fields are masked; nothing else is withheld on the basis of a consent grant. Treat every answer as sent to the client's model provider, and read [`what-the-ai-sees.md`](what-the-ai-sees.md) before connecting real data.
+- **Local AI apps are not consent-gated.** A client on your computer gets
+  amounts, balances, descriptions, and dates with no consent step; only account
+  and routing numbers are masked, and PDF content needs consent. Treat every
+  answer as sent to that client's model provider, and read
+  [What the AI Provider Sees](what-the-ai-sees.md) before you connect real data.
 - **No local-model client is supported.** Ollama exposes no MCP interface and LM Studio's is experimental, so neither appears in the `--client` list above. Run a hosted client, or drive the CLI directly.

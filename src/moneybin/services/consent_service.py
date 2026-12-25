@@ -2,9 +2,10 @@
 
 Thin wrapper over ``ConsentRepo`` that resolves the backend, validates
 the feature category, and emits a ``privacy.log`` event after each
-mutation (fail-soft, outside the DB transaction). ``smart-import-parsing``
-is enforced by the PDF disclosure gate (``ai_host`` grants); every other
-category remains record-only until its gate ships.
+mutation (fail-soft, outside the DB transaction). Two categories are enforced,
+both through ``ai_host`` grants: ``smart-import-parsing`` by the PDF disclosure
+gate, and ``mcp-data-sharing`` for AI apps connected over a network. The other
+categories are record-only until their gates ship.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from moneybin.privacy.disclosure import (
     REDACTION_POLICY_VERSION,
     AIHost,
     risk_statement,
+    sharing_statement,
     terms_version_for,
 )
 from moneybin.privacy.log import build_consent_event, write_privacy_event
@@ -31,7 +33,9 @@ from moneybin.services.mutation_context import operation
 
 # Recipient keys of ai_host rows; never valid as an ai_backend name.
 _HOST_KEY_PREFIXES = ("local:", "remote:")
-_HOST_CATEGORY = "smart-import-parsing"
+PDF_CATEGORY = "smart-import-parsing"
+SHARING_CATEGORY = "mcp-data-sharing"
+HOST_CATEGORIES = frozenset({PDF_CATEGORY, SHARING_CATEGORY})
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +82,7 @@ class ConsentTargetPlan:
     mode: ConsentMode | None
     before: tuple[GrantInfo, ...]
     changed_categories: tuple[str, ...]
+    recipient_kind: Literal["ai_backend", "ai_host"] = "ai_backend"
 
     @property
     def changed(self) -> bool:
@@ -141,6 +146,16 @@ class ConsentService:
             code=error_codes.MUTATION_INVALID_INPUT,
             hint="Pass --backend, or set MONEYBIN_AI__DEFAULT_BACKEND.",
         )
+
+    @staticmethod
+    def resolve_revocation_target(
+        backend: str | None,
+    ) -> tuple[str, Literal["ai_backend", "ai_host"]]:
+        """Resolve the same recipient before withdrawal and in the ledger plan."""
+        host_key = (backend or "").strip()
+        if host_key.startswith(_HOST_KEY_PREFIXES):
+            return host_key, "ai_host"
+        return ConsentService.resolve_backend(backend), "ai_backend"
 
     @staticmethod
     def validate_category(feature_category: str) -> None:
@@ -211,7 +226,7 @@ class ConsentService:
         """
         self.validate_category(feature_category)
         resolved_backend = self.resolve_backend(backend)
-        if feature_category == "mcp-data-sharing":
+        if feature_category == SHARING_CATEGORY:
             require_remote_withdrawal(get_settings().profile)
         count = self._repo.revoke(
             feature_category=feature_category, backend=resolved_backend, actor=actor
@@ -228,7 +243,9 @@ class ConsentService:
             )
         return RevokeResult(backend=resolved_backend, count=count)
 
-    def active_host_grant(self, *, host: AIHost) -> GrantInfo | None:
+    def active_host_grant(
+        self, *, host: AIHost, category: str = PDF_CATEGORY
+    ) -> GrantInfo | None:
         """The remembered consent for this host under current terms, if any."""
         key = host.recipient_key
         if key is None:
@@ -236,7 +253,7 @@ class ConsentService:
         for grant in self._repo.list_active():
             if (
                 grant.recipient_kind == "ai_host"
-                and grant.feature_category == _HOST_CATEGORY
+                and grant.feature_category == category
                 and grant.consent_mode == ConsentMode.PERSISTENT
                 and grant.backend == key
                 and grant.terms_version == terms_version_for(host)
@@ -252,11 +269,12 @@ class ConsentService:
         approved_via: str,
         actor: str,
         grant_prompt: str | None = None,
+        category: str = PDF_CATEGORY,
     ) -> tuple[GrantInfo, bool]:
-        """Remember consent to disclose PDF content to an identified AI host.
+        """Remember consent to disclose ``category`` data to an identified AI host.
 
         Returns ``(grant, created)``; ``grant_prompt`` is the exact text the
-        person saw (defaults to the shared risk statement).
+        person saw (defaults to the category's shared statement).
         """
         key = host.recipient_key
         if key is None:
@@ -267,7 +285,7 @@ class ConsentService:
             g
             for g in self._repo.list_active()
             if g.recipient_kind == "ai_host"
-            and g.feature_category == _HOST_CATEGORY
+            and g.feature_category == category
             and g.backend == key
             and (
                 g.terms_version != terms_version
@@ -275,7 +293,7 @@ class ConsentService:
             )
         ]
         if stale and self._repo.revoke(
-            feature_category=_HOST_CATEGORY,
+            feature_category=category,
             backend=key,
             actor=actor,
             recipient_kind="ai_host",
@@ -284,16 +302,16 @@ class ConsentService:
                 build_consent_event(
                     actor=actor,
                     action="consent.revoke",
-                    feature_category=_HOST_CATEGORY,
+                    feature_category=category,
                     backend=key,
                     consent_mode=None,
                 )
             )
         grant, created = self._repo.grant(
-            feature_category=_HOST_CATEGORY,
+            feature_category=category,
             backend=key,
             consent_mode=ConsentMode.PERSISTENT,
-            grant_prompt=grant_prompt or risk_statement(host, file_names=[]),
+            grant_prompt=grant_prompt or self.host_statement(host, category),
             actor=actor,
             recipient_kind="ai_host",
             terms_version=terms_version,
@@ -305,17 +323,28 @@ class ConsentService:
                 build_consent_event(
                     actor=actor,
                     action="consent.grant",
-                    feature_category=_HOST_CATEGORY,
+                    feature_category=category,
                     backend=key,
                     consent_mode=ConsentMode.PERSISTENT.value,
                 )
             )
         return grant, created
 
-    def revoke_host_consent(self, *, recipient_key: str, actor: str) -> RevokeResult:
+    @staticmethod
+    def host_statement(host: AIHost, category: str) -> str:
+        """The shared consent text for one enforced category."""
+        if category == SHARING_CATEGORY:
+            return sharing_statement(host)
+        return risk_statement(host, file_names=[])
+
+    def revoke_host_consent(
+        self, *, recipient_key: str, actor: str, category: str = PDF_CATEGORY
+    ) -> RevokeResult:
         """Revoke the remembered consent for a host recipient key."""
+        if category == SHARING_CATEGORY:
+            require_remote_withdrawal(get_settings().profile)
         count = self._repo.revoke(
-            feature_category=_HOST_CATEGORY,
+            feature_category=category,
             backend=recipient_key,
             actor=actor,
             recipient_kind="ai_host",
@@ -325,7 +354,7 @@ class ConsentService:
                 build_consent_event(
                     actor=actor,
                     action="consent.revoke",
-                    feature_category=_HOST_CATEGORY,
+                    feature_category=category,
                     backend=recipient_key,
                     consent_mode=None,
                 )
@@ -381,12 +410,17 @@ class ConsentService:
             )
         for category in normalized:
             self.validate_category(category)
-        resolved_backend = self.resolve_backend(backend)
+        # Anyone may withdraw an app's consent; granting one never comes this way.
+        if state == "revoked":
+            resolved_backend, recipient_kind = self.resolve_revocation_target(backend)
+        else:
+            recipient_kind = "ai_backend"
+            resolved_backend = self.resolve_backend(backend)
         active = {
             grant.feature_category: grant
             for grant in self._repo.list_active()
             if grant.backend == resolved_backend
-            and grant.recipient_kind == "ai_backend"
+            and grant.recipient_kind == recipient_kind
             and grant.feature_category in normalized
         }
         before = tuple(
@@ -404,6 +438,7 @@ class ConsentService:
             mode=mode if state == "granted" else None,
             before=before,
             changed_categories=changed_categories,
+            recipient_kind=recipient_kind,
         )
 
     def apply_targets(
@@ -415,7 +450,7 @@ class ConsentService:
         verify: Callable[[ConsentTargetPlan], None] | None = None,
     ) -> ConsentTargetResult:
         """Revalidate and commit a consent set in one operation and transaction."""
-        if plan.state == "revoked" and "mcp-data-sharing" in plan.categories:
+        if plan.state == "revoked" and SHARING_CATEGORY in plan.categories:
             require_remote_withdrawal(get_settings().profile)
         changed: list[str] = []
         with operation(operation_id):
@@ -449,6 +484,7 @@ class ConsentService:
                             feature_category=category,
                             backend=live.backend,
                             actor=actor,
+                            recipient_kind=live.recipient_kind,
                             in_outer_txn=True,
                         )
                     changed.append(category)
@@ -478,7 +514,7 @@ class ConsentService:
                 grant.feature_category
                 for grant in self._repo.list_active()
                 if grant.backend == plan.backend
-                and grant.recipient_kind == "ai_backend"
+                and grant.recipient_kind == plan.recipient_kind
             )
         )
         return ConsentTargetResult(plan=live, effective_categories=effective)

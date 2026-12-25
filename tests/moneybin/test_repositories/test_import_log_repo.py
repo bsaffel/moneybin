@@ -72,6 +72,7 @@ class TestFinalizeImport:
             status="complete",
             rows_total=100,
             rows_imported=100,
+            outcome="imported",
         )
         row = db.execute(
             "SELECT status, rows_imported, completed_at "
@@ -104,6 +105,7 @@ class TestFinalizeImport:
             status="partial",
             rows_total=20,
             rows_imported=18,
+            outcome="imported",
             rows_rejected=2,
             rejection_details=details,
         )
@@ -132,6 +134,7 @@ class TestFinalizeImport:
             status="complete",
             rows_total=20,
             rows_imported=20,
+            outcome="imported",
             rejection_details=[],
         )
         row = db.execute(
@@ -157,7 +160,11 @@ class TestFindExistingImport:
             account_names=["checking"],
         )
         ImportLogRepo(db).finalize_import(
-            import_id, status="complete", rows_total=1, rows_imported=1
+            import_id,
+            status="complete",
+            rows_total=1,
+            rows_imported=1,
+            outcome="imported",
         )
         result = ImportLogRepo(db).find_existing_import("/tmp/once.ofx")  # noqa: S108  # test fixture path
         assert result == (import_id, "complete")
@@ -182,7 +189,11 @@ class TestFindExistingImport:
             account_names=["checking"],
         )
         ImportLogRepo(db).finalize_import(
-            import_id, status="complete", rows_total=0, rows_imported=0
+            import_id,
+            status="complete",
+            rows_total=0,
+            rows_imported=0,
+            outcome="imported",
         )
         # Revert lives on the service, not the repo; use it as setup so the
         # real assertion (find_existing_import skips reverted batches) stays
@@ -214,7 +225,11 @@ class TestFindExistingImportByContent:
             file_sha256=self._DIGEST,
         )
         ImportLogRepo(db).finalize_import(
-            import_id, status="complete", rows_total=1, rows_imported=1
+            import_id,
+            status="complete",
+            rows_total=1,
+            rows_imported=1,
+            outcome="imported",
         )
         result = ImportLogRepo(db).find_existing_import(
             "/tmp/Statements/2026-06 chase.pdf",  # noqa: S108  # test fixture path
@@ -242,7 +257,11 @@ class TestFindExistingImportByContent:
             file_sha256=self._DIGEST,
         )
         ImportLogRepo(db).finalize_import(
-            import_id, status="complete", rows_total=1, rows_imported=1
+            import_id,
+            status="complete",
+            rows_total=1,
+            rows_imported=1,
+            outcome="imported",
         )
         result = ImportLogRepo(db).find_existing_import(
             "/tmp/Downloads/statement.ofx",  # noqa: S108  # same path...
@@ -259,7 +278,11 @@ class TestFindExistingImportByContent:
             file_sha256=self._DIGEST,
         )
         ImportLogRepo(db).finalize_import(
-            import_id, status="complete", rows_total=1, rows_imported=1
+            import_id,
+            status="complete",
+            rows_total=1,
+            rows_imported=1,
+            outcome="imported",
         )
         result = ImportLogRepo(db).find_existing_import(
             "/tmp/Downloads/july.pdf",  # noqa: S108  # test fixture path
@@ -278,7 +301,11 @@ class TestFindExistingImportByContent:
             account_names=["checking"],
         )
         ImportLogRepo(db).finalize_import(
-            import_id, status="complete", rows_total=1, rows_imported=1
+            import_id,
+            status="complete",
+            rows_total=1,
+            rows_imported=1,
+            outcome="imported",
         )
         result = ImportLogRepo(db).find_existing_import(
             "/tmp/Downloads/legacy-copy.ofx",  # noqa: S108  # test fixture path
@@ -297,7 +324,11 @@ class TestFindExistingImportByContent:
             account_names=["checking"],
         )
         ImportLogRepo(db).finalize_import(
-            import_id, status="complete", rows_total=1, rows_imported=1
+            import_id,
+            status="complete",
+            rows_total=1,
+            rows_imported=1,
+            outcome="imported",
         )
         result = ImportLogRepo(db).find_existing_import(
             "/tmp/Downloads/unrelated.ofx",  # noqa: S108  # test fixture path
@@ -322,7 +353,11 @@ class TestFindExistingImportByContent:
             account_names=["checking"],
         )
         ImportLogRepo(db).finalize_import(
-            legacy, status="complete", rows_total=1, rows_imported=1
+            legacy,
+            status="complete",
+            rows_total=1,
+            rows_imported=1,
+            outcome="imported",
         )
         result = ImportLogRepo(db).find_existing_import(
             "/tmp/Downloads/statement.ofx",  # noqa: S108  # test fixture path
@@ -350,7 +385,11 @@ class TestFindExistingImportByContent:
             account_names=["checking"],
         )
         ImportLogRepo(db).finalize_import(
-            legacy, status="complete", rows_total=1, rows_imported=1
+            legacy,
+            status="complete",
+            rows_total=1,
+            rows_imported=1,
+            outcome="imported",
         )
         digest_backed = ImportLogRepo(db).begin_import(
             source_file="/tmp/Downloads/statement.ofx",  # noqa: S108  # test fixture path
@@ -360,7 +399,11 @@ class TestFindExistingImportByContent:
             file_sha256=self._DIGEST,
         )
         ImportLogRepo(db).finalize_import(
-            digest_backed, status="complete", rows_total=1, rows_imported=1
+            digest_backed,
+            status="complete",
+            rows_total=1,
+            rows_imported=1,
+            outcome="imported",
         )
 
         # Next month's statement, saved over the same filename: neither row
@@ -382,7 +425,11 @@ class TestFindExistingImportByContent:
             account_names=["checking"],
         )
         ImportLogRepo(db).finalize_import(
-            legacy, status="complete", rows_total=1, rows_imported=1
+            legacy,
+            status="complete",
+            rows_total=1,
+            rows_imported=1,
+            outcome="imported",
         )
         digest_backed = ImportLogRepo(db).begin_import(
             source_file="/tmp/Downloads/statement.ofx",  # noqa: S108  # test fixture path
@@ -392,7 +439,11 @@ class TestFindExistingImportByContent:
             file_sha256=self._DIGEST,
         )
         ImportLogRepo(db).finalize_import(
-            digest_backed, status="complete", rows_total=1, rows_imported=1
+            digest_backed,
+            status="complete",
+            rows_total=1,
+            rows_imported=1,
+            outcome="imported",
         )
         result = ImportLogRepo(db).find_existing_import(
             "/tmp/Downloads/statement.ofx",  # noqa: S108  # test fixture path
@@ -412,6 +463,79 @@ class TestBeginImportValidatesSourceType:
                 source_origin="x",
                 account_names=[],
             )
+
+
+class TestImportOutcome:
+    """The outcome column carries one of the five recovery outcomes."""
+
+    @staticmethod
+    def _begin(db: Database) -> str:
+        return ImportLogRepo(db).begin_import(
+            source_file="/tmp/outcome.csv",  # noqa: S108  # test fixture path
+            source_type="csv",
+            source_origin="bank",
+            account_names=["checking"],
+        )
+
+    @pytest.mark.parametrize(
+        ("status", "outcome"),
+        [
+            ("complete", "imported"),
+            ("complete", "kept_as_tables"),
+            ("failed", "needs_help"),
+            ("failed", "needs_decision"),
+            ("failed", "unsupported"),
+        ],
+    )
+    def test_finalize_persists_each_outcome(
+        self, db: Database, status: str, outcome: str
+    ) -> None:
+        import_id = self._begin(db)
+        ImportLogRepo(db).finalize_import(
+            import_id,
+            status=status,  # type: ignore[arg-type]  # parametrized literal
+            rows_total=3,
+            rows_imported=3,
+            outcome=outcome,  # type: ignore[arg-type]  # parametrized literal
+        )
+        row = db.execute(
+            "SELECT outcome FROM app.import_log WHERE import_id = ?", [import_id]
+        ).fetchone()
+        assert row == (outcome,)
+
+    def test_finalize_rejects_unknown_outcome(self, db: Database) -> None:
+        import_id = self._begin(db)
+        with pytest.raises(ValueError, match="Invalid import outcome"):
+            ImportLogRepo(db).finalize_import(
+                import_id,
+                status="complete",
+                rows_total=1,
+                rows_imported=1,
+                outcome="nope",  # type: ignore[arg-type]  # intentional: testing runtime validation
+            )
+        row = db.execute(
+            "SELECT status, outcome FROM app.import_log WHERE import_id = ?",
+            [import_id],
+        ).fetchone()
+        assert row == ("importing", None)
+
+    def test_close_import_persists_and_validates_outcome(self, db: Database) -> None:
+        repo = ImportLogRepo(db)
+        import_id = self._begin(db)
+        with pytest.raises(ValueError, match="Invalid import outcome"):
+            repo.close_import(
+                import_id,
+                status="complete",
+                rows_imported=1,
+                outcome="nope",  # type: ignore[arg-type]  # intentional: testing runtime validation
+            )
+        repo.close_import(
+            import_id, status="complete", rows_imported=1, outcome="imported"
+        )
+        row = db.execute(
+            "SELECT outcome FROM app.import_log WHERE import_id = ?", [import_id]
+        ).fetchone()
+        assert row == ("imported",)
 
 
 def test_utc_import_cursor_keeps_offset_ties_in_non_utc_session(db: Database) -> None:

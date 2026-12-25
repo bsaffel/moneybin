@@ -123,7 +123,7 @@ Verifies: profile creation, DB init, synthetic generation, SQLMesh transforms, c
 
 ```
 profile create → db init
-→ import file <fixture.csv> --account-id test-acct
+→ import file <fixture.csv> --account test-acct
 → transform apply
 → db query "SELECT COUNT(*) FROM core.fct_transactions"
 ```

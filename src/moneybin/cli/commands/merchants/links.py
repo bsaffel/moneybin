@@ -63,20 +63,20 @@ def links_pending(
 
     payload = MerchantLinksPendingPayload.from_service(groups, n_pending)
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
+    from moneybin.cli.output import render_or_json
 
-        render_or_json(
-            build_envelope(data=payload),
-            output,
-            cli_actor="merchants_links_pending",
-        )
+    render_or_json(
+        build_envelope(data=payload),
+        output,
+        cli_actor="merchants_links_pending",
+    )
+    if output == OutputFormat.JSON:
         return
 
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [
         build_summary(
-            [("Pending decisions", str(n_pending))], title="Merchant-link decisions"
+            [("Pending decisions", n_pending)], title="Merchant-link decisions"
         )
     ]
     if not groups:
@@ -87,7 +87,7 @@ def links_pending(
                 ("Provider entity", group.ref_value),
                 ("Provider merchant", group.provider_merchant_name or "-"),
                 ("Source", group.source_type),
-                ("Candidates", str(len(group.candidates))),
+                ("Candidates", len(group.candidates)),
             ]),
             build_rows(
                 ["decision id", "merchant id", "confidence", "canonical name"],
@@ -193,19 +193,19 @@ def links_history(
 
     payload = MerchantLinksHistoryPayload.from_rows(rows)
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
+    from moneybin.cli.output import render_or_json
 
-        render_or_json(
-            build_envelope(data=payload),
-            output,
-            cli_actor="merchants_links_history",
-        )
+    render_or_json(
+        build_envelope(data=payload),
+        output,
+        cli_actor="merchants_links_history",
+    )
+    if output == OutputFormat.JSON:
         return
 
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [
-        build_summary([("Maximum records", str(limit))], title="Merchant-link history")
+        build_summary([("Maximum records", limit)], title="Merchant-link history")
     ]
     if payload.decisions:
         parts.append(
@@ -292,8 +292,8 @@ def links_run(
             [
                 build_summary(
                     [
-                        ("Bindings recorded", str(result.bound)),
-                        ("Conflicts queued", str(result.conflicts)),
+                        ("Bindings recorded", result.bound),
+                        ("Conflicts queued", result.conflicts),
                     ],
                     title="Merchant-link harvest complete",
                 )

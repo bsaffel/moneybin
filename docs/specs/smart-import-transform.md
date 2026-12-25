@@ -23,7 +23,7 @@ Close the agent-driven ingest loop. An agent (Claude Code, Codex CLI, MCP client
 5. If the refresh itself fails after successful imports, raw rows stay durable; the envelope reports `transforms_applied=false` with a generic error message and an action hint to retry.
 6. `import_inbox_sync` internally builds the discovered-file list and calls the same batch path. New `refresh` parameter on the MCP tool and `--no-refresh` flag on the CLI.
 7. CLI command renamed to `moneybin import files PATHS...` (variadic). `--output json` parity for all transform commands and the renamed import command per `cli.md`.
-8. `system_status` adds a `transforms` block: `{"pending": bool, "last_apply_at": iso|None}`. Pending heuristic: the newest landing stamp across all 17 raw tables a SQLMesh model reads (`_RAW_LANDING_COLUMNS`, guarded set-equal against `raw_tables_read_by_models()`) is newer than `MIN(last_executed_at)` over the rows of `meta.model_freshness` a refresh actually rebuilds (`_UNREBUILT_MODEL_KINDS` excludes the symbolic kinds plus `VIEW` and `SEED`) — the oldest model execution, so an untouched model holds the comparison down. Rows belonging to a reverted or failed `app.import_log` batch are excluded. When pending, `actions` includes a hint to run `refresh_run`. No SQLMesh Context init on the `system_status` hot path.
+8. `system_status` adds a `transforms` block: `{"pending": bool, "last_apply_at": iso|None}`. Pending heuristic: the newest landing stamp across all 17 raw tables a SQLMesh model reads (`_RAW_LANDING_COLUMNS`, guarded set-equal against `raw_tables_read_by_models()`) is newer than `MIN(last_executed_at)` over the rows of `meta.model_freshness` a refresh actually rebuilds (`_UNREBUILT_MODEL_KINDS` excludes the symbolic kinds plus `VIEW` and `SEED`) — the oldest model execution, so an untouched model holds the comparison down. The two exchange-rate tables are compared only with the models that read them, because a refresh rebuilds just those after storing rates. Rows belonging to a reverted or failed `app.import_log` batch are excluded. When pending, `actions` includes a hint to run `refresh_run`. No SQLMesh Context init on the `system_status` hot path.
 9. A new `TransformService` owns SQLMesh interaction. `TransformService.apply()` replaces the prior inline transform call; source-priority seeding and `refresh_views` calls migrate with it. `ImportService` invokes the full refresh pipeline via `orchestration.refresh.refresh(db)` at end-of-batch (PR #151), which calls `TransformService(db).apply()` along with matching and categorization steps. `ImportService.run_transforms()` is retained as a thin compatibility shim.
 10. A scenario test imports multiple files and asserts `MAX(dim_accounts.updated_at)` advances and all imported accounts appear in `accounts` — regression guard for the originating finding.
 11. Metrics: a new `IMPORT_BATCH_SIZE` histogram per `AGENTS.md` observability requirement. The existing `SQLMESH_RUN_DURATION_SECONDS` is reused; no per-pending gauge (derived signal, not state to scrape).
@@ -142,7 +142,7 @@ def refresh_run(steps: list[str] | None = None) -> ResponseEnvelope: ...
   "data": {
     "transforms": {"pending": true, "last_apply_at": "2026-05-13T18:24:00Z"},
     "schema_drift": {
-      "tables": [{"name": "core.dim_accounts", "missing_columns": ["display_name", "last_four"]}],
+      "tables": [{"name": "core.dim_accounts", "missing_columns": ["account_name", "last_four"]}],
       "remediation": "moneybin transform apply"
     }
   },
@@ -155,7 +155,7 @@ def refresh_run(steps: list[str] | None = None) -> ResponseEnvelope: ...
 
 The `transforms` action appears only when `pending=true`. The `schema_drift` action appears only when drift is detected.
 
-**Failure mode of schema drift.** When the materialized snapshot of a core table lacks columns that current service code selects (for example, an account projection needs `display_name`, `last_four`, and `archived` after a model revision), DuckDB raises a binder error and user-facing reads fail with opaque envelopes. Drift detection makes the problem loud and actionable at boot rather than surfacing as one-off tool failures.
+**Failure mode of schema drift.** When the materialized snapshot of a core table lacks columns that current service code selects (for example, an account projection needs `account_name`, `last_four`, and `archived` after a model revision), DuckDB raises a binder error and user-facing reads fail with opaque envelopes. Drift detection makes the problem loud and actionable at boot rather than surfacing as one-off tool failures.
 
 ## Data Flow
 

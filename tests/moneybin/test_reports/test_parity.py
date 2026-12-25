@@ -388,3 +388,25 @@ async def test_report_calendar_sql_cli_mcp_parity(saved_db: Database) -> None:
     ).fetchone()
     assert day is not None
     assert str(day[0]) == "2026-02-28"
+
+
+def test_every_generated_command_shares_its_reports_defaults() -> None:
+    """``reports <name>`` and ``reports run core:<name>`` answer the same question.
+
+    The generic runner takes its defaults from the spec, so a generated command
+    that offered another would give one report two answers.
+    """
+    app = typer.Typer()
+    register_reports_cli(ALL_REPORTS, app)
+    group = cast(Any, typer.main.get_command(app))
+
+    for runner in ALL_REPORTS:
+        spec = spec_of(runner)
+        command = group.commands[spec.name.replace("_", "-")]
+        generated = {option.name: option.default for option in command.params}
+        for parameter in spec.parameters:
+            if parameter.required:
+                continue
+            assert generated[parameter.name] == parameter.default, (
+                f"{spec.report_id}: {parameter.name}"
+            )
