@@ -522,8 +522,9 @@ class TestSeededImportHistory:
                 opening_balance=Decimal("1000.00"),
             )
             for name, account_id, source_type, institution in (
-                ("Bank A Checking", "SYN00420001", "ofx", "Bank A"),
-                ("Bank B Checking", "SYN00420002", "ofx", "Bank B"),
+                # One feed's name starts with the other's, the longer one first.
+                ("Bank A Card", "SYN00420001", "ofx", "Bank A Credit"),
+                ("Bank A Checking", "SYN00420002", "ofx", "Bank A"),
                 ("CSV Card", "SYN00420003", "csv", "Bank C"),
                 ("CSV Savings", "SYN00420004", "csv", "Bank D"),
             )
@@ -549,9 +550,12 @@ class TestSeededImportHistory:
             for origin, row in history.items()
         } == {
             "Bank A": ("ofx", "complete", 1),
-            "Bank B": ("ofx", "complete", 1),
+            "Bank A Credit": ("ofx", "complete", 1),
             "synthetic_test": ("csv", "complete", 2),
         }
+        assert db.execute(
+            "SELECT COUNT(*) FROM app.import_log WHERE reverted_at IS NOT NULL"
+        ).fetchone() == (0,)
         for table in (
             "ofx_accounts",
             "ofx_balances",

@@ -166,11 +166,14 @@ class SyntheticWriter:
         source_types = {
             _source_origin(acct, result): acct.source_type for acct in result.accounts
         }
-        for origin, account_names in names.items():
-            source_file = _source_file(result, slugify(origin))
+        source_files = {o: _source_file(result, slugify(o)) for o in names}
+        # Before any batch opens: the match is a prefix, and one feed's name can
+        # start with another's.
+        for source_file in source_files.values():
             repo.mark_reverted_under(source_file)
+        for origin, account_names in names.items():
             self._import_ids[origin] = repo.begin_import(
-                source_file=source_file,
+                source_file=source_files[origin],
                 source_type="ofx" if source_types[origin] == "ofx" else "csv",
                 source_origin=origin,
                 account_names=account_names,
