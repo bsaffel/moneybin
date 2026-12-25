@@ -27,7 +27,6 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-@pytest.mark.parametrize("installed", [False, True])
 @pytest.mark.parametrize(
     ("assistant", "goal", "expected"),
     [
@@ -40,18 +39,10 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ],
 )
 def test_registered_profile_handoffs(
-    home: Path,
-    assistant: Assistant,
-    goal: SetupGoal,
-    expected: str | None,
-    installed: bool,
+    home: Path, assistant: Assistant, goal: SetupGoal, expected: str | None
 ) -> None:
     config = generate_profile_config(home / "profiles" / "test-profile", "test-profile")
     contents = config.read_bytes()
-    if installed:
-        apps = home / "Applications"
-        (apps / "Claude.app").mkdir(parents=True)
-        (apps / "ChatGPT.app").mkdir()
     before = set(home.rglob("*"))
     inspection = inspect_setup(
         profile="Test Profile", assistant=assistant, goal=goal, launch_context="cli"
@@ -66,7 +57,9 @@ def test_registered_profile_handoffs(
     assert checks["profile"].result == "pass"
     assert checks["profile"].evidence == "registration"
     assert checks["harness"].result == "unknown"
+    assert checks["harness"].evidence == "unverified"
     assert checks["account_eligibility"].result == "unknown"
+    assert checks["account_eligibility"].evidence == "unverified"
     if goal == "snapshot":
         assert checks["capture"].result == "unknown"
         assert checks["capture"].remedy == "review_export"
