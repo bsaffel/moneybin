@@ -4878,18 +4878,22 @@ class ImportService:
 
         if _prepare_only:
             # Count what the load would accept; rejection ignores the account.
-            accepted = transform_dataframe(
-                df=df,
-                field_mapping=resolved.field_mapping,
-                date_format=resolved.date_format,
-                sign_convention=resolved.sign_convention,
-                number_format=resolved.number_format,
-                account_id="preview",
-                source_file=str(file_path),
-                source_type=source_type,
-                source_origin=source_origin,
-                import_id="preview",
-            )
+            try:
+                accepted = transform_dataframe(
+                    df=df,
+                    field_mapping=resolved.field_mapping,
+                    date_format=resolved.date_format,
+                    sign_convention=resolved.sign_convention,
+                    number_format=resolved.number_format,
+                    account_id="preview",
+                    source_file=str(file_path),
+                    source_type=source_type,
+                    source_origin=source_origin,
+                    import_id="preview",
+                )
+            except Exception as e:  # classified like the load path's failure
+                # Type name only: Polars errors quote the offending cell.
+                raise ValueError(f"Transform failed: {type(e).__name__}") from e
             return PreparedTabularImport(
                 prepared_plan, importable_rows=len(accepted.transactions)
             )

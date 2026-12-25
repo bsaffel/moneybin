@@ -20,7 +20,12 @@ from pytest_mock import MockerFixture
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.import_cmd import app
-from moneybin.config import get_settings
+from moneybin.config import (
+    clear_settings_cache,
+    get_current_profile,
+    get_settings,
+    set_current_profile,
+)
 from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.mcp.tools.import_tools import (
@@ -757,4 +762,42 @@ async def test_ofx_preview_predicts_the_account_stop(
     imported = await import_files_coarse(paths=[str(source)], refresh=False)
     [row] = json.loads(imported.to_json())["data"]["files"]
     assert row["outcome"] == "needs_decision"
+    assert _outcome(predicted) == _outcome(row)
+
+
+async def test_preview_of_an_unconvertible_amount_needs_help(
+    files: Path, preview_path: Preview
+) -> None:
+    source = files / "known.csv"
+    source.write_text(source.read_text().replace("-4.50", "-99999999999999999.99"))
+
+    predicted = _result_fields(await preview_path(source))
+
+    imported = await import_files_coarse(paths=[str(source)], refresh=False)
+    [row] = json.loads(imported.to_json())["data"]["files"]
+    assert row["outcome"] == "needs_help"
+    assert _outcome(predicted) == _outcome(row)
+
+
+async def test_mcp_preview_predicts_an_agent_self_accept(
+    files: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MONEYBIN_IMPORT___SELF_ACCEPT_HIGH", "true")
+    profile = get_current_profile()
+    clear_settings_cache()
+    set_current_profile(profile)
+    assert get_settings().import_.self_accept_high is True
+    source = files / "unseen.csv"
+    source.write_text(
+        "Transaction Date,Description,Amount,Account,Account #\n"
+        "01/13/2026,Coffee,-4.50,Everyday,1234\n"
+        "01/14/2026,Paycheck,100.00,Everyday,1234\n"
+    )
+
+    env = await import_preview_coarse(file_path=str(source))
+    predicted = _result_fields(json.loads(env.to_json()))
+
+    imported = await import_files_coarse(paths=[str(source)], refresh=False)
+    [row] = json.loads(imported.to_json())["data"]["files"]
+    assert row["outcome"] == "imported"
     assert _outcome(predicted) == _outcome(row)

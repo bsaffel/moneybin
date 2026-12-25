@@ -968,6 +968,7 @@ def _import_preview_tabular(
                     source_bytes=source_bytes,
                     overrides=mapping,
                     omitted_fields=frozenset(omit_fields or ()),
+                    actor_kind="agent",  # as import_files runs it
                 )
         except (DatabaseNotInitializedError, DatabaseKeyError):
             outcome = "needs_decision"  # accounts cannot be checked without one
