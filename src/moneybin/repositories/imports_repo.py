@@ -14,18 +14,9 @@ other repo uses — rather than per-label semantic events; the full before/after
 
 from __future__ import annotations
 
-from typing import Any
-
 from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import IMPORTS
-
-_IMPORTS_COLUMNS = (
-    "import_id",
-    "labels",
-    "updated_at",
-    "updated_by",
-)
 
 
 class ImportsRepo(BaseRepo):
@@ -35,9 +26,12 @@ class ImportsRepo(BaseRepo):
 
     table_ref = IMPORTS
     pk_columns = ("import_id",)
-
-    def _fetch_row(self, import_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(IMPORTS, _IMPORTS_COLUMNS, "import_id", import_id)
+    columns = (
+        "import_id",
+        "labels",
+        "updated_at",
+        "updated_by",
+    )
 
     def set(
         self,
@@ -56,8 +50,7 @@ class ImportsRepo(BaseRepo):
         semantics. ``target_id`` is ``import_id``.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(import_id)
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {IMPORTS.full_name} (import_id, labels, updated_at, updated_by)
                 VALUES (?, ?, NOW(), ?)
@@ -67,13 +60,9 @@ class ImportsRepo(BaseRepo):
                     updated_by = EXCLUDED.updated_by
                 """,  # noqa: S608  # TableRef + parameterized values
                 [import_id, labels, actor],
-            )
-            after = self._fetch_row(import_id)
-            return self._emit_audit(
+                key=import_id,
+                before=self._read_row(import_id),
                 action="import.set",
-                target=(*self._audit_target, import_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )

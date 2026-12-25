@@ -20,8 +20,4 @@ SELECT
   b.source_origin
 FROM raw.ofx_balances AS b
 JOIN app.account_links AS links
-  ON links.status = 'accepted'
-  AND links.ref_kind = 'source_native'
-  AND links.source_type = b.source_type
-  AND links.source_origin = b.source_origin
-  AND links.ref_value = b.source_account_key
+  ON @accepted_account_link(links, b.source_type, b.source_origin, b.source_account_key)

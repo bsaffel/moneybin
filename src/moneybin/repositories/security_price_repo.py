@@ -22,26 +22,10 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
 
-from moneybin.repositories.base import BaseRepo, quote_ident
+from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import SECURITY_PRICE_OVERRIDES
-
-_OVERRIDE_COLUMNS = (
-    "security_id",
-    "price_date",
-    "quote_currency",
-    "close",
-    "note",
-    "created_at",
-    "updated_at",
-)
-
-
-def _target_id(security_id: str, price_date: date, quote_currency: str) -> str:
-    """Composite ``target_id``: ``pk_columns`` joined by ``target_id_separator``."""
-    return f"{security_id}|{price_date.isoformat()}|{quote_currency}"
 
 
 class SecurityPriceRepo(BaseRepo):
@@ -51,25 +35,15 @@ class SecurityPriceRepo(BaseRepo):
 
     table_ref = SECURITY_PRICE_OVERRIDES
     pk_columns = ("security_id", "price_date", "quote_currency")
-
-    def _fetch_row(
-        self, security_id: str, price_date: date, quote_currency: str
-    ) -> dict[str, Any] | None:
-        """Read one mark by the composite PK as a ``column → value`` dict, or ``None``.
-
-        ``BaseRepo._fetch_one`` keys on a single column; this table's PK is
-        composite, so the read is spelled out here (identifiers quoted per
-        ``.claude/rules/security.md``).
-        """
-        cols = ", ".join(quote_ident(c) for c in _OVERRIDE_COLUMNS)
-        row = self._db.execute(
-            f"SELECT {cols} FROM {SECURITY_PRICE_OVERRIDES.full_name} "  # noqa: S608  # TableRef + sqlglot-quoted identifiers
-            f"WHERE security_id = ? AND price_date = ? AND quote_currency = ?",
-            [security_id, price_date, quote_currency],
-        ).fetchone()
-        if row is None:
-            return None
-        return dict(zip(_OVERRIDE_COLUMNS, row, strict=True))
+    columns = (
+        "security_id",
+        "price_date",
+        "quote_currency",
+        "close",
+        "note",
+        "created_at",
+        "updated_at",
+    )
 
     def set(
         self,
@@ -102,8 +76,7 @@ class SecurityPriceRepo(BaseRepo):
         correction, and both take the row's real times.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(security_id, price_date, quote_currency)
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {SECURITY_PRICE_OVERRIDES.full_name}
                     (security_id, price_date, quote_currency, close, note, created_at)
@@ -114,16 +87,9 @@ class SecurityPriceRepo(BaseRepo):
                     updated_at = NOW()
                 """,  # noqa: S608  # TableRef + parameterized values
                 [security_id, price_date, quote_currency, close, note, created_at],
-            )
-            after = self._fetch_row(security_id, price_date, quote_currency)
-            return self._emit_audit(
+                key=(security_id, price_date, quote_currency),
+                before=self._read_row((security_id, price_date, quote_currency)),
                 action="security_price_override.set",
-                target=(
-                    *self._audit_target,
-                    _target_id(security_id, price_date, quote_currency),
-                ),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -144,22 +110,12 @@ class SecurityPriceRepo(BaseRepo):
         ``BalanceAssertionsRepo`` precedent for a composite-PK delete.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(security_id, price_date, quote_currency)
+            before = self._read_row((security_id, price_date, quote_currency))
             if before is None:
                 return None
-            self._db.execute(
-                f"DELETE FROM {SECURITY_PRICE_OVERRIDES.full_name} "  # noqa: S608  # TableRef + parameterized values
-                f"WHERE security_id = ? AND price_date = ? AND quote_currency = ?",
-                [security_id, price_date, quote_currency],
-            )
-            return self._emit_audit(
+            return self._audited_delete(
+                before,
                 action="security_price_override.delete",
-                target=(
-                    *self._audit_target,
-                    _target_id(security_id, price_date, quote_currency),
-                ),
-                before=self._serialize_for_audit(before),
-                after=None,
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )

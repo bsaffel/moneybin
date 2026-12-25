@@ -229,7 +229,7 @@ def test_categorize_stats_json_is_an_envelope_over_the_typed_coverage_payload(
     from moneybin.cli.commands.transactions import categorize as categorize_cli
 
     service = MagicMock()
-    service.stats.return_value = CategorizationStats(
+    service.queries.stats.return_value = CategorizationStats(
         total=10,
         categorized=7,
         uncategorized=3,

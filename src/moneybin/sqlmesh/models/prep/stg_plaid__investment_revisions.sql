@@ -300,11 +300,7 @@ SELECT
   r.loaded_at AS created_at
 FROM reviewed AS r
 LEFT JOIN app.account_links AS al
-  ON al.status = 'accepted'
-  AND al.ref_kind = 'source_native'
-  AND al.source_type = r.source_type
-  AND al.source_origin = r.source_origin
-  AND al.ref_value = r.source_account_key
+  ON @accepted_account_link(al, r.source_type, r.source_origin, r.source_account_key)
 LEFT JOIN app.security_links AS sl
   ON sl.status = 'accepted'
   AND sl.ref_kind = 'plaid_security_id'

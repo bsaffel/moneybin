@@ -34,11 +34,7 @@ SELECT
   h.loaded_at
 FROM raw.plaid_investment_holdings AS h
 JOIN app.account_links AS al
-  ON al.status = 'accepted'
-  AND al.ref_kind = 'source_native'
-  AND al.source_type = h.source_type
-  AND al.source_origin = h.source_origin
-  AND al.ref_value = h.source_account_key
+  ON @accepted_account_link(al, h.source_type, h.source_origin, h.source_account_key)
 LEFT JOIN app.security_links AS sl
   ON sl.status = 'accepted'
   AND sl.ref_kind = 'plaid_security_id'

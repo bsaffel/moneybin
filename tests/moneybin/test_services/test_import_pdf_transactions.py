@@ -3709,3 +3709,22 @@ def test_import_result_needs_refresh(
 ) -> None:
     result = ImportResult(file_path="f", file_type=file_type, details=details)
     assert result.needs_refresh is expected
+
+
+def test_preview_of_a_statement_with_no_account_anchor_needs_a_decision(
+    db: Database,
+    tmp_path: Path,
+) -> None:
+    """Preview runs the account gate the import runs, and writes nothing."""
+    create_core_tables(db)
+    doc = _anchorless_doc()
+    svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
+
+    with patch(
+        "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
+        return_value=doc,
+    ):
+        preview = svc.pdf_preview(fake_pdf, confirm=True)
+
+    assert preview.outcome == "needs_decision"
+    assert db.execute("SELECT COUNT(*) FROM app.import_log").fetchone() == (0,)

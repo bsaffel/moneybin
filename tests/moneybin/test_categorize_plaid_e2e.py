@@ -211,7 +211,7 @@ def test_plaid_pfc_categorization_end_to_end(db: Database) -> None:
     low_confidence_id = _gold_id(db, "ACME COFFEE TEST LOW CONFIDENCE")
     unmapped_id = _gold_id(db, "ACME MYSTERY VENDOR TEST UNMAPPED")
 
-    stats = CategorizationService(db).categorize_pending()
+    stats = CategorizationService(db).orchestrator.categorize_pending()
     assert stats["plaid"] == 2, (
         f"expected exactly the 2 confidently-mapped PFC rows to categorize, got {stats}"
     )

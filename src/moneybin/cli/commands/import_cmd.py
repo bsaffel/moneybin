@@ -7,6 +7,7 @@ Also provides history, revert, preview, and format management subcommands.
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import sys
@@ -62,6 +63,7 @@ if TYPE_CHECKING:
     from moneybin.database import Database
     from moneybin.extractors.tabular.formats import TabularFormat
     from moneybin.privacy.payloads.imports import CLIConfirmationRequiredPayload
+    from moneybin.repositories.import_log_repo import ImportOutcome
     from moneybin.repositories.pdf_formats_repo import PdfFormat
     from moneybin.services.account_resolution_types import AccountProposalDict
     from moneybin.services.import_confirmation import (
@@ -503,10 +505,6 @@ def import_files_command(
     # a synthesized one-file batch, when the file itself fails — that is what
     # gives both paths the same counts, files[] rows, status, and exit code.
     batch_result: BatchImportResult | None = None
-    # Tracked separately from `batch_result`, which the single-file *success*
-    # path deliberately never assigns (it would drag `mark_total_failure` onto a
-    # successful import). That is the same trap `transfers_retired` sidesteps by
-    # reading from `data`, and the most common invocation is the one it drops.
     refresh_steps: RefreshStepOutcome | None = None
     try:
         with handle_cli_errors(cli_actor="import_files_command"):
@@ -532,14 +530,10 @@ def import_files_command(
                     files_list, data = _batch_payload(batch_result)
                 else:
                     if missing:
-                        # A path that does not exist has no import outcome to
-                        # report, so this stays a bare error rather than a
-                        # failed row: there is nothing actionable in
-                        # `data.files[]` that the message does not already say.
-                        logger.error(
-                            format_cli_failure(f"File not found: {file_paths[0]}")
+                        batch_result = _single_file_failure(
+                            file_paths[0], _file_not_found(file_paths[0])
                         )
-                        raise typer.Exit(1)
+                        files_list, data = _batch_payload(batch_result)
 
             # Skipped when the preflight already failed: the file was never
             # opened, so there is nothing to import and no reason to take a
@@ -580,12 +574,16 @@ def import_files_command(
                         if confirm_sign:
                             import_kwargs["human_sign_confirmation"] = True
                         from moneybin.services.import_service import (
+                            ImportAttempt,
+                            ImportRefreshError,
                             PDFNeedsExtractionError,
                             PDFNoTablesError,
                             detect_import_file_type,
                             read_tabular_import_source,
                         )
 
+                        attempt = ImportAttempt(db, file_paths[0])
+                        refresh_error: str | None = None
                         try:
                             if detect_import_file_type(file_paths[0]) == "tabular":
                                 review_source = read_tabular_import_source(
@@ -597,8 +595,19 @@ def import_files_command(
                                     no_size_limit=no_size_limit,
                                 )
                                 import_kwargs["source_bytes"] = review_source
-                            result = svc.import_file(**import_kwargs)
+                            try:
+                                result = svc.import_file(**import_kwargs)
+                            except ImportRefreshError as refresh_exc:
+                                # The rows landed: report the file, then exit 1
+                                # on the refresh, as a multi-file import does.
+                                if refresh_exc.result is None:
+                                    raise
+                                result = refresh_exc.result
+                                refresh_error = result.transforms_error or str(
+                                    refresh_exc
+                                )
                         except (
+                            UserError,
                             ValueError,
                             PermissionError,
                             PDFNeedsExtractionError,
@@ -618,7 +627,9 @@ def import_files_command(
                             # `failed_count: 1` would blame a file that was never
                             # read. Those stay with handle_cli_errors, which is
                             # also where anything unclassified still surfaces.
-                            batch_result = _single_file_failure(file_paths[0], file_exc)
+                            batch_result = _single_file_failure(
+                                file_paths[0], file_exc, attempt.logged()
+                            )
                             files_list, data = _batch_payload(batch_result)
                         else:
                             if result.sign_assumed:
@@ -648,11 +659,11 @@ def import_files_command(
                             # dict: the per-file row is a public contract agents
                             # branch on, and a second copy of it is how
                             # `error`/`hint` once reached the batch path only.
-                            synthesized = _single_file_success(
-                                file_paths[0], result, refresh
+                            batch_result = _single_file_success(
+                                file_paths[0], result, refresh, refresh_error
                             )
-                            files_list, data = _batch_payload(synthesized)
-                            refresh_steps = synthesized.refresh_steps
+                            files_list, data = _batch_payload(batch_result)
+                            refresh_steps = batch_result.refresh_steps
                     else:
                         batch_result = svc.import_files(
                             [str(p) for p in file_paths],
@@ -1003,11 +1014,10 @@ def import_files_command(
         )
         or None,
     )
-    if batch_result is not None:
-        # Same gate the MCP import_files tool applies, from the same function:
-        # "every file failed" must read as a failure on both surfaces, or a
-        # script checking .status proceeds as though the data landed.
-        envelope = mark_total_failure(envelope, batch_result)
+    # Same gate the MCP import_files tool applies, from the same function:
+    # "every file failed" must read as a failure on both surfaces, or a script
+    # checking .status proceeds as though the data landed.
+    envelope = mark_total_failure(envelope, batch_result)
     if output == OutputFormat.JSON:
         render_or_json(
             envelope,
@@ -1087,6 +1097,9 @@ def _batch_payload(
             "source_type": r.source_type,
             "rows_loaded": r.rows_loaded,
             "import_id": r.import_id,
+            "outcome": r.outcome,
+            "row_count": r.row_count,
+            "row_kind": r.row_kind,
             # Always include sign_correction_suggested so JSON-output agents
             # see a structured signal that amounts may need re-import with
             # --sign — the TTY path already warns to stderr; this closes the
@@ -1135,6 +1148,7 @@ def _batch_payload(
         "failed_count": batch.failed_count,
         "confirmation_required_count": batch.confirmation_required_count,
         "total_count": batch.total_count,
+        "outcome_counts": batch.outcome_counts,
         "transforms_applied": batch.transforms_applied,
         "transforms_duration_seconds": batch.transforms_duration_seconds,
         "transfers_retired": batch.transfers_retired,
@@ -1206,6 +1220,8 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
     pending = int(data["confirmation_required_count"])
     total = int(data["total_count"])
     transforms_error = data.get("transforms_error")
+    from moneybin.services.import_service import outcome_phrase
+
     symbols = get_terminal_policy().symbols
     done = imported + repeats
     if pending and not failed and not transforms_error and not done:
@@ -1229,6 +1245,11 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
     for file_result in cast("list[dict[str, Any]]", data["files"]):
         path = str(file_result["path"])
         status = str(file_result["status"])
+        phrase = outcome_phrase(
+            file_result.get("outcome"),
+            int(file_result.get("row_count") or 0),
+            str(file_result.get("row_kind")),
+        )
         if status == "imported":
             # The id `import history` lists and `import revert` takes for this
             # same batch — omitting it left the receipt naming no way to
@@ -1256,6 +1277,7 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
             ))
             if hint := file_result.get("hint"):
                 details.append(("Recovery", str(hint)))
+        details.append(("Outcome", phrase))
 
     if repeats:
         details.append(("Load again", "Pass --force"))
@@ -1267,6 +1289,11 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
             "Core tables were not rebuilt; reports may remain stale",
         ))
         details.append(("Transform error", str(transforms_error)))
+    if counts := cast("dict[str, int]", data.get("outcome_counts") or {}):
+        details.append((
+            "Outcomes",
+            ", ".join(f"{count} {name}" for name, count in counts.items()),
+        ))
     return compose_human_result((
         build_summary(details, title=title, min_label_width=_RECEIPT_LABEL_WIDTH),
     ))
@@ -1366,10 +1393,18 @@ def echo_accounts_created(accounts: Sequence[dict[str, str]]) -> None:
     )
 
 
+def _file_not_found(path: Path) -> FileNotFoundError:
+    """The error for a path that is not there; it classifies as needs_help."""
+    return FileNotFoundError(errno.ENOENT, "File not found", str(path))
+
+
 def _single_file_success(
-    file_path: Path, result: ImportResult, refresh: bool
+    file_path: Path,
+    result: ImportResult,
+    refresh: bool,
+    transforms_error: str | None = None,
 ) -> BatchImportResult:
-    """Wrap a successful single-file import as the one-file batch it really is.
+    """Wrap a returned single-file import as the one-file batch it really is.
 
     Twin of ``_single_file_failure``, and for the same reason: both feed
     ``_batch_payload`` so `moneybin import files a.csv` and
@@ -1377,25 +1412,14 @@ def _single_file_success(
     """
     from moneybin.services.import_service import (
         BatchImportResult,
-        PerFileResult,
+        imported_file_result,
     )
 
     return BatchImportResult(
-        per_file=[
-            PerFileResult(
-                path=str(file_path),
-                status=result.file_status,
-                source_type=result.file_type,
-                rows_loaded=result.rows_loaded,
-                import_id=result.import_id,
-                sign_correction_suggested=result.sign_correction_suggested,
-                sign_assumed=result.sign_assumed,
-                sign_override_replayed=result.sign_override_replayed,
-                accounts_created=result.accounts_created,
-            )
-        ],
+        per_file=[imported_file_result(str(file_path), result)],
         transforms_applied=refresh and result.core_tables_rebuilt,
         transforms_duration_seconds=result.transforms_duration_seconds,
+        transforms_error=transforms_error,
         # The single-file refresh reaches the same reconciliation the batch one
         # does, so the count has to ride onto the batch this synthesizes —
         # everything downstream reads it from here, not from ImportResult.
@@ -1405,38 +1429,29 @@ def _single_file_success(
     )
 
 
-def _single_file_failure(file_path: Path, exc: Exception) -> BatchImportResult:
+def _single_file_failure(
+    file_path: Path,
+    exc: Exception,
+    logged: tuple[ImportOutcome, int] | None = None,
+) -> BatchImportResult:
     """Wrap a file-attributable failure as the one-file batch it really is.
 
     Mirrors the MCP ``import_files`` single-file branch, down to sharing
-    ``per_file_failure`` — the classified message, code, and hint must be
-    identical whichever surface asked. ``per_file_failure`` is also what keeps
-    raw ``str(e)`` off the wire for anything it cannot classify.
+    ``failed_file_result`` — the classified message, code, and hint must be
+    identical whichever surface asked. It is also what keeps raw ``str(e)`` off
+    the wire for anything it cannot classify. ``logged`` is the attempt's
+    ``app.import_log`` row, when it wrote one.
     """
     from moneybin.services.import_service import (
         BatchImportResult,
-        PerFileResult,
-        per_file_failure,
+        failed_file_result,
     )
 
-    error_message, error_code, error_hint, error_details = per_file_failure(exc)
     # The class name, never the message: a classified message is user-safe but
     # still names the path, and logs stay PII-free.
     logger.warning(f"Import failed for one file: {type(exc).__name__}")
     return BatchImportResult(
-        per_file=[
-            PerFileResult(
-                path=str(file_path),
-                status="failed",
-                source_type=None,
-                rows_loaded=0,
-                import_id=None,
-                error=error_message,
-                error_code=error_code,
-                hint=error_hint,
-                details=error_details,
-            )
-        ],
+        per_file=[failed_file_result(str(file_path), exc, logged)],
         transforms_applied=False,
         transforms_duration_seconds=None,
     )
@@ -1469,8 +1484,15 @@ def _confirmation_envelope_data(
         confirmation_payload_dict,
     )
 
+    # defer import to keep CLI cold-start light
+    from moneybin.services.import_service import row_kind_for, stop_outcome
+
+    stopped = stop_outcome(outcome)
     return CLIConfirmationRequiredPayload(
         status="confirmation_required",
+        outcome=stopped,
+        row_count=0,
+        row_kind=row_kind_for(stopped),
         **cast(Any, confirmation_payload_dict(outcome)),
     )
 
@@ -2332,6 +2354,16 @@ def _render_confirmation_prompt(
         unreadable_date_recovery,
     )
 
+    # defer import to keep CLI cold-start light
+    from moneybin.services.import_service import (
+        outcome_fields,
+        outcome_phrase,
+        stop_outcome,
+    )
+
+    fields = outcome_fields(stop_outcome(outcome))
+    typer.echo(f"Outcome: {outcome_phrase(**fields)}")
+
     # A card sign-convention proposal is not an unknown-layout / validation
     # encounter — it has its own honest rendering (evidence + printed-vs-recorded
     # rows + --confirm/--sign recovery), so short-circuit before the tabular
@@ -2677,7 +2709,12 @@ def import_confirm_command(
         moneybin import confirm ~/Downloads/card.csv --accept --sign negative_is_expense
         moneybin import confirm ~/Downloads/card.pdf --bridge-response response.json --confirm
     """
-    with handle_cli_errors(cli_actor="import_confirm_command"):
+    from moneybin.services.import_service import confirm_outcome_errors
+
+    with (
+        handle_cli_errors(cli_actor="import_confirm_command"),
+        confirm_outcome_errors(),
+    ):
         _complete_import_confirmation(
             cli_actor="import_confirm_command",
             file_path=file_path,
@@ -2707,6 +2744,13 @@ def import_confirm_command(
             refresh=refresh,
             force=force,
         )
+
+
+def _outcome_fact(fields: dict[str, Any]) -> tuple[str, str]:
+    """The receipt line naming a confirm's outcome."""
+    from moneybin.services.import_service import outcome_phrase
+
+    return ("Outcome", outcome_phrase(**fields))
 
 
 def _complete_import_confirmation(
@@ -2746,7 +2790,12 @@ def _complete_import_confirmation(
     from moneybin.database import get_database
     from moneybin.protocol.envelope import build_envelope
     from moneybin.services.import_confirmation import tabular_omission_fragment
-    from moneybin.services.import_service import ImportService
+    from moneybin.services.import_service import (
+        ImportService,
+        outcome_fields,
+        require_rows_imported,
+        stop_outcome,
+    )
 
     if bridge_response is not None:
         if (
@@ -2820,8 +2869,7 @@ def _complete_import_confirmation(
     # macOS TCC denial instead of returning False, so an unwrapped check
     # tracebacks rather than classifying.
     if not file_path.exists():
-        logger.error(format_cli_failure(f"File not found: {file_path}"))
-        raise typer.Exit(1)
+        raise _file_not_found(file_path)
 
     bridge_response_data: dict[str, Any] | None = None
     if bridge_response is not None:
@@ -2922,11 +2970,16 @@ def _complete_import_confirmation(
         metadata: dict[str, dict[str, str]] | None,
     ) -> tuple[ImportResult | None, BridgeApplyResult | None]:
         from moneybin.services.import_service import (
+            ImportAttempt,
             ImportRefreshError,
+            confirm_outcome_errors,
             per_file_failure,
         )
 
-        with get_database(read_only=False) as db:
+        with (
+            get_database(read_only=False) as db,
+            confirm_outcome_errors(ImportAttempt(db, file_path)),
+        ):
             if (
                 prepared_source is not None
                 and file_path.read_bytes() != prepared_source
@@ -3263,7 +3316,11 @@ def _complete_import_confirmation(
         # Interactive path: human-readable summary + exit code 1.
         _confirm_receipt(
             f"{get_terminal_policy().symbols.attention} Import needs confirmation",
-            [("File", str(file_path)), ("Reason", outcome.reason)]
+            [
+                ("File", str(file_path)),
+                ("Reason", outcome.reason),
+                _outcome_fact(outcome_fields(stop_outcome(outcome))),
+            ]
             + [("Recovery", action) for action in confirm_actions],
         )
         if outcome.reason == "sign_convention":
@@ -3393,7 +3450,9 @@ def _complete_import_confirmation(
 
     if bridge_result is not None:
         if bridge_result.outcome == "invalid":
+            unread = outcome_fields("needs_help")
             data = {
+                **unread,
                 "status": "invalid",
                 "reject_reason": bridge_result.reject_reason,
                 "expected_row_count": bridge_result.expected_row_count,
@@ -3416,6 +3475,7 @@ def _complete_import_confirmation(
                         ("Expected rows", bridge_result.expected_row_count),
                         ("Actual rows", bridge_result.actual_row_count),
                         ("Rows diverged", str(bridge_result.rows_diverged)),
+                        _outcome_fact(unread),
                     ],
                 )
             raise typer.Exit(1)
@@ -3451,6 +3511,11 @@ def _complete_import_confirmation(
             # column mapping was actually applied without re-detecting.
             "merged_mapping": dict(loaded.field_mapping or {}),
         }
+
+    # A file that landed no rows is an error here and stays in pending/.
+    require_rows_imported(loaded)
+    outcome_facts = outcome_fields(loaded.outcome or "needs_help", loaded.row_count)
+    data.update(outcome_facts)
 
     # Confirmed out of the inbox's pending/ bucket → archive to processed/ and
     # drop the .pending.yml sidecar (no-op for a path that never entered the
@@ -3532,6 +3597,7 @@ def _complete_import_confirmation(
             if loaded.already_imported
             else ("Saved", f"{rows_loaded:,} rows")
         ),
+        _outcome_fact(outcome_facts),
         ("Import", str(loaded.import_id)),
     ]
     saved = "Already imported" if loaded.already_imported else "Import saved"
@@ -3824,7 +3890,15 @@ def _preview_pdf(
         SignConventionProposal,
         confirmation_payload_dict,
     )
-    from moneybin.services.import_service import PdfPreviewResult
+    from moneybin.services.import_service import (
+        REPEAT_NOT_CHECKED,
+        SUCCESS_OUTCOMES,
+        PdfPreviewResult,
+        outcome_fields,
+        outcome_phrase,
+        stop_outcome,
+        would_import,
+    )
 
     # One read: the consented release must extract the bytes the request id names.
     source_bytes = source.read_bytes()
@@ -3879,7 +3953,7 @@ def _preview_pdf(
                 allow_ai_disclosure=allow_ai_disclosure,
             )
             if obtained is None:
-                return
+                raise typer.Exit(1) from None  # nothing was read: needs_help
             # The person's yes is audited whatever the release does (spec §9).
             settled = False
             try:
@@ -3923,6 +3997,7 @@ def _preview_pdf(
                         "sign_sample_rows": payload["sign_sample_rows"],
                         "sign_positive_row_count": payload["sign_positive_row_count"],
                         "sign_negative_row_count": payload["sign_negative_row_count"],
+                        **outcome_fields(stop_outcome(outcome)),
                     },
                     actions=_sign_recovery_commands(
                         str(source),
@@ -3939,6 +4014,7 @@ def _preview_pdf(
             # The shared renderer, never the logger: sample rows carry
             # descriptions and bare amounts.
             _render_sign_convention_prompt(proposed, str(source), channel="pdf")
+            typer.echo(would_import(stop_outcome(outcome)))
         return
 
     if allow_ai_disclosure is not None:
@@ -3958,8 +4034,8 @@ def _preview_pdf(
                 "deterministic": preview.deterministic,
                 "decision_reason": preview.decision_reason,
                 "confidence": preview.confidence,
-                "row_count": preview.row_count,
                 "fingerprint": preview.fingerprint,
+                **outcome_fields(preview.outcome, preview.row_count),
             },
         ),
         output,
@@ -3973,7 +4049,13 @@ def _preview_pdf(
         ("Extraction", f"{verdict} (reason: {preview.decision_reason})"),
         ("Parsed rows", preview.row_count),
         ("Confidence", f"{preview.confidence:.2f}"),
+        (
+            "Would import",
+            outcome_phrase(**outcome_fields(preview.outcome, preview.row_count)),
+        ),
     ]
+    if preview.outcome in SUCCESS_OUTCOMES:
+        pairs.append(("Repeat check", REPEAT_NOT_CHECKED))
     if preview.fingerprint:
         issuer = preview.fingerprint.get("issuer", "unknown")
         pairs.append(("Layout", f"issuer={issuer}"))
@@ -4058,7 +4140,9 @@ def import_preview(
     pending sign-convention confirmation. A statement that needs AI help sends
     nothing until the person consents (a terminal prompt, a remembered consent,
     or --allow-ai-disclosure); then it prints the redacted text for the AI app.
-    Nothing is imported either way. --output json applies to PDFs only.
+    Nothing is imported either way. Every preview names the outcome an import
+    would report, and exits 1 when that is needs_help or unsupported. OFX/QFX/QBO
+    files have no preview step and are refused with that prediction.
 
     Examples:
         moneybin import preview ~/Downloads/chase_activity.csv
@@ -4074,7 +4158,20 @@ def import_preview(
         normalize_excel_date_columns_for_detection,
         read_file,
     )
-    from moneybin.services.import_confirmation import validate_omitted_fields
+    from moneybin.services.import_confirmation import (
+        disputed_row_fields,
+        validate_omitted_fields,
+    )
+    from moneybin.services.import_service import (
+        REPEAT_NOT_CHECKED,
+        SUCCESS_OUTCOMES,
+        ImportService,
+        outcome_fields,
+        outcome_phrase,
+        preview_outcome_errors,
+        require_previewable,
+        would_import,
+    )
 
     source = Path(file_path)
     try:
@@ -4089,25 +4186,22 @@ def import_preview(
     # unwrapped check turns the documented `import preview ~/Documents/...`
     # scenario into a traceback instead of the Full Disk Access guidance.
     with handle_cli_errors():
-        if not source.exists():
-            logger.error(format_cli_failure(f"File not found: {source}"))
-            raise typer.Exit(1)
+        with preview_outcome_errors():
+            if not source.exists():
+                raise _file_not_found(source)
         if omissions:
             from moneybin.services.import_service import detect_import_file_type
 
             if detect_import_file_type(source) != "tabular":
                 raise typer.BadParameter("--omit-field requires a tabular file.")
+        with preview_outcome_errors():
+            require_previewable(source)
 
     if source.suffix.lower() != ".pdf":
         if allow_ai_disclosure is not None:
             raise typer.BadParameter(
                 "--allow-ai-disclosure applies only to a PDF statement.",
                 param_hint="'--allow-ai-disclosure'",
-            )
-        if output == OutputFormat.JSON:
-            raise typer.BadParameter(
-                "--output json is available for PDF previews only.",
-                param_hint="'--output'",
             )
 
     if source.suffix.lower() == ".pdf":
@@ -4150,13 +4244,13 @@ def import_preview(
         # the errno and platform. This branch used to hardcode one macOS pane
         # for every PermissionError, which named the wrong pane for a TCC block
         # and offered the macOS fix on Linux and for mode denials chmod solves.
-        with handle_cli_errors():
+        with handle_cli_errors(), preview_outcome_errors():
             _preview_pdf(source, output=output, allow_ai_disclosure=allow_ai_disclosure)
         return
 
     overrides = _parse_overrides(override)
 
-    with handle_cli_errors():
+    with handle_cli_errors(), preview_outcome_errors():
         # Load built-in + user-saved formats once, before the read: an
         # explicitly named --format's date_format must reach header
         # detection (read_file), matching how ImportService's own
@@ -4225,7 +4319,10 @@ def import_preview(
 
         if len(df) == 0:
             logger.warning(format_cli_attention(f"No data rows found in {source.name}"))
-            return
+            _emit_tabular_preview(source, df, {}, "needs_help", 0, output=output)
+            if output != OutputFormat.JSON:
+                typer.echo(would_import("needs_help"))
+            raise typer.Exit(1)
 
         # Stage 3: Column mapping — match by headers only when no --format
         # was named; needs the read's own columns, so this runs after read_file.
@@ -4373,7 +4470,8 @@ def import_preview(
                 ),
                 err=True,
             )
-        typer.echo(f"Columns ({len(df.columns)}): {', '.join(df.columns)}")
+        if output != OutputFormat.JSON:
+            typer.echo(f"Columns ({len(df.columns)}): {', '.join(df.columns)}")
 
         from moneybin.config import get_settings
         from moneybin.services.import_service import (
@@ -4545,12 +4643,62 @@ def import_preview(
                     str(number_format or mapping_result.number_format),
                 ))
 
+        # The import's own gates, run read-only, decide what it would report.
+        try:
+            with get_database(read_only=True) as preview_db:
+                predicted, importable = ImportService(
+                    preview_db
+                ).predict_tabular_outcome(
+                    source,
+                    source_bytes=source.read_bytes(),
+                    omitted_fields=omissions,
+                    format_name=format_name,
+                    overrides=overrides,
+                    sheet=sheet,
+                    delimiter=delimiter,
+                    encoding=encoding,
+                    date_format_override=date_format,
+                    number_format_override=number_format,
+                    no_row_limit=no_row_limit,
+                    no_size_limit=no_size_limit,
+                )
+        except (DatabaseNotInitializedError, DatabaseKeyError):
+            predicted = "needs_decision"  # accounts cannot be checked without one
+            importable = 0
+        failed = predicted in ("needs_help", "unsupported")
+
+        _emit_tabular_preview(
+            source,
+            df,
+            final_field_mapping,
+            predicted,
+            importable,
+            output=output,
+            ambiguous_header=read_result.header_position_ambiguous,
+            disputed_rows=disputed_row_fields(
+                read_result.header_position_ambiguous_rows,
+                read_result.header_position_ambiguous_header_cells,
+                final_field_mapping,
+            ),
+        )
+        if output == OutputFormat.JSON:
+            if failed:
+                raise typer.Exit(1)
+            return
+
         if read_result.header_position_ambiguous:
             echo_disputed_rows(
                 read_result.header_position_ambiguous_rows,
                 read_result.header_position_ambiguous_header_cells,
                 final_field_mapping,
             )
+
+        preview_metadata.append((
+            "Would import",
+            outcome_phrase(**outcome_fields(predicted, importable)),
+        ))
+        if predicted in SUCCESS_OUTCOMES:
+            preview_metadata.append(("Repeat check", REPEAT_NOT_CHECKED))
 
         # Show sample rows
         sample_n = min(5, len(df))
@@ -4579,6 +4727,43 @@ def import_preview(
             finite_read=False,
             receipt=True,
         )
+        if failed:
+            raise typer.Exit(1)
+
+
+def _emit_tabular_preview(
+    source: Path,
+    df: Any,
+    mapping: Mapping[str, str],
+    outcome: ImportOutcome,
+    row_count: int,
+    *,
+    output: OutputFormat,
+    ambiguous_header: bool = False,
+    disputed_rows: Sequence[dict[str, str]] = (),
+) -> None:
+    """Audit a tabular preview; under ``--output json``, also print it."""
+    from moneybin.cli.output import render_or_json
+    from moneybin.privacy.payloads.imports import CLITabularPreviewPayload
+    from moneybin.protocol.envelope import build_envelope
+    from moneybin.services.import_service import outcome_fields
+
+    render_or_json(
+        build_envelope(
+            data=CLITabularPreviewPayload(
+                status="preview",
+                file=source.name,
+                rows_read=len(df),
+                columns=list(df.columns),
+                mapping=dict(mapping),
+                header_position_ambiguous=ambiguous_header,
+                header_position_ambiguous_rows=list(disputed_rows),
+                **outcome_fields(outcome, row_count),
+            )
+        ),
+        output,
+        cli_actor="import_preview",
+    )
 
 
 _PDF_FORMAT_COLUMNS: tuple[tuple[str, Callable[[PdfFormat], object]], ...] = (

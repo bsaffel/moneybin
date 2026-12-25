@@ -264,7 +264,7 @@ def test_entity_id_binds_on_issuing_provider_not_merge_winner() -> None:
         ).fetchone()
         category = cat_row[0] if cat_row else "Food & Drink"
 
-        result = CategorizationService(db).categorize_items([
+        result = CategorizationService(db).orchestrator.categorize_items([
             CategorizationItem(transaction_id=gold_dedup, category=category),
             CategorizationItem(transaction_id=gold_plaid_only, category=category),
         ])

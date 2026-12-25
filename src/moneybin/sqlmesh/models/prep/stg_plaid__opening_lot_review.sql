@@ -115,11 +115,7 @@ SELECT
   f.reason
 FROM flagged AS f
 JOIN app.account_links AS al
-  ON al.status = 'accepted'
-  AND al.ref_kind = 'source_native'
-  AND al.source_type = 'plaid'
-  AND al.source_origin = f.source_origin
-  AND al.ref_value = f.source_account_key
+  ON @accepted_account_link(al, 'plaid', f.source_origin, f.source_account_key)
 LEFT JOIN app.security_links AS sl
   ON sl.status = 'accepted'
   AND sl.ref_kind = 'plaid_security_id'

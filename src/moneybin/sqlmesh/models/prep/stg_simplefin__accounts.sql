@@ -36,8 +36,4 @@ SELECT
   a.loaded_at
 FROM latest AS a
 LEFT JOIN app.account_links AS links
-  ON links.status = 'accepted'
-  AND links.ref_kind = 'source_native'
-  AND links.source_type = a.source_type
-  AND links.source_origin = a.source_origin
-  AND links.ref_value = a.source_account_key
+  ON @accepted_account_link(links, a.source_type, a.source_origin, a.source_account_key)

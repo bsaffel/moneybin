@@ -12,6 +12,8 @@ import uuid
 from collections.abc import Mapping
 from typing import Any, ClassVar
 
+import duckdb
+
 from moneybin import error_codes
 from moneybin.errors import UserError
 from moneybin.repositories.base import BaseRepo, quote_ident
@@ -49,10 +51,6 @@ class LinksRepoBase(BaseRepo):
         cls.abstract = False
         super().__init_subclass__(**kwargs)
 
-    def _fetch_row(self, link_id: str) -> dict[str, Any] | None:
-        """Read one link by its id."""
-        return self._fetch_one(self.table_ref, self.columns, "link_id", link_id)
-
     def _ref_key(self, ref_kind: str) -> tuple[str, ...]:
         """Columns that together identify one provider reference of this kind."""
         return ("source_type", "ref_kind", "ref_value")
@@ -73,6 +71,43 @@ class LinksRepoBase(BaseRepo):
         """The canonical id this reference is linked to now, or ``None``."""
         link = self._accepted_link(ref)
         return link[1] if link is not None else None
+
+    def was_undone(self, target: str, ref: Mapping[str, Any]) -> bool:
+        """Whether the user undid a link from this reference to ``target``.
+
+        Automatic linking asks here first: it would reach the same answer from
+        the same inputs and quietly reverse the user's undo.
+
+        ``system audit undo`` deletes the row, so only the audit log records it.
+        :meth:`reverse` leaves a ``reversed`` row instead. A row reversed by
+        ``auto`` is housekeeping, not the user's judgement, and doesn't count.
+        """
+        key = self._ref_key(ref["ref_kind"])
+        matches = {self.target_column: target, **{c: ref[c] for c in key}}
+        where = " AND ".join(f"{quote_ident(column)} = ?" for column in matches)
+        logged = " AND ".join(
+            f"json_extract_string(before_value, '$.{column}') = ?" for column in matches
+        )
+        try:
+            row = self._db.execute(
+                f"""
+                SELECT 1 FROM {self.table_ref.full_name}
+                WHERE status = 'reversed' AND reversed_by IS DISTINCT FROM 'auto'
+                  AND {where}
+                UNION ALL
+                SELECT 1 FROM {AUDIT_LOG.full_name}
+                WHERE is_undo AND action = ? AND {logged}
+                LIMIT 1
+                """,  # noqa: S608  # TableRef + code-supplied columns; values parameterized
+                [
+                    *matches.values(),
+                    f"{self.action_prefix}.insert.undo",
+                    *matches.values(),
+                ],
+            ).fetchone()
+        except duckdb.CatalogException:
+            return False
+        return row is not None
 
     def _guard_uniqueness(self, ref: Mapping[str, Any]) -> None:
         """Refuse a second accepted link for one provider reference.
@@ -156,27 +191,21 @@ class LinksRepoBase(BaseRepo):
         undoes_operation_id: str | None = None,
     ) -> AuditEvent:
         """Insert one link and its paired audit row from the table's own values."""
-        link_id = str(values["link_id"])
         column_sql = ", ".join(quote_ident(column) for column in values)
         placeholders = ", ".join("?" for _ in values)
         with self._transaction(in_outer_txn=in_outer_txn):
             if values["status"] == "accepted":
                 self._guard_uniqueness(values)
-            self._db.execute(
+            return self._audited_write(
                 f"INSERT INTO {self.table_ref.full_name} "  # noqa: S608  # TableRef + code-supplied quoted columns; values parameterized
                 f"({column_sql}, decided_at) "
                 f"VALUES ({placeholders}, CURRENT_TIMESTAMP)",
                 list(values.values()),
-            )
-            after = self._fetch_row(link_id)
-            return self._emit_audit(
-                action=f"{self.action_prefix}.insert",
-                target=(*self._audit_target, link_id),
+                key=str(values["link_id"]),
                 before=None,
-                after=self._serialize_for_audit(after),
+                action=f"{self.action_prefix}.insert",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
-                is_undo=undoes_operation_id is not None,
                 undoes_operation_id=undoes_operation_id,
             )
 
@@ -192,21 +221,16 @@ class LinksRepoBase(BaseRepo):
     ) -> AuditEvent:
         """Reverse one link and audit it, inside the caller's transaction."""
         link_id = str(before["link_id"])
-        self._db.execute(
+        return self._audited_write(
             f"UPDATE {self.table_ref.full_name} "  # noqa: S608  # TableRef + parameterized values
             "SET reversed_at = CURRENT_TIMESTAMP, reversed_by = ?, "
             "status = 'reversed' WHERE link_id = ?",
             [reversed_by, link_id],
-        )
-        after = self._fetch_row(link_id)
-        return self._emit_audit(
+            key=link_id,
+            before=before,
             action=f"{self.action_prefix}.{action}",
-            target=(*self._audit_target, link_id),
-            before=self._serialize_for_audit(before),
-            after=self._serialize_for_audit(after),
             actor=actor,
             parent_audit_id=parent_audit_id,
-            is_undo=undoes_operation_id is not None,
             undoes_operation_id=undoes_operation_id,
         )
 
@@ -225,7 +249,7 @@ class LinksRepoBase(BaseRepo):
         already reversed: reversing again would overwrite who reversed it and when.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(self._fetch_row(link_id), "link_id", link_id)
+            before = self._require_row(link_id)
             if before["status"] == "reversed":
                 raise ValueError(
                     f"{self.table_ref.name}: link {link_id} already reversed"
@@ -267,7 +291,7 @@ class LinksRepoBase(BaseRepo):
         ``new_target``, or is not accepted.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(self._fetch_row(link_id), "link_id", link_id)
+            before = self._require_row(link_id)
             if before[self.target_column] == new_target:
                 raise ValueError(
                     f"{self.table_ref.name} repoint: link {link_id!r} already "
