@@ -93,7 +93,6 @@ def _transport_report() -> ReportSpec:
         ),
         columns=_COLUMNS,
         semantics=_SEMANTICS,
-        classes=_CLASSES,
         examples=(),
     )
 

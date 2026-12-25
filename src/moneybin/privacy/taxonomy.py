@@ -89,14 +89,14 @@ class DataClass(StrEnum):
     # ACCOUNT_IDENTIFIER's ``"****" + value[-4:]`` would surface the last four
     # characters of a value we cannot name, and the whole point of this class
     # is that we do not know what those characters are. Never write it into
-    # ``CLASSIFICATION`` or a ``@report(classes=…)`` map — declaring a column
+    # ``CLASSIFICATION`` or a report's ``OutputColumn`` — declaring a column
     # "unresolved" defeats the completeness tests that exist to catch gaps.
     UNRESOLVED = "unresolved"
     # An undeclared raw/prep column, assigned by ``column_class``. LOW and
     # passed through: every raw/prep column that can carry an identifier is
     # declared in ``INTERNAL_CRITICAL``, and the rest exist to be read while
     # debugging an import. Never write it into ``CLASSIFICATION`` or a
-    # ``@report(classes=…)`` map.
+    # report's ``OutputColumn``.
     INTERNAL = "internal"
 
     @property
@@ -1591,7 +1591,7 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     # UNRESOLVED is the honest class — we cannot name what the bytes hold — and
     # is the only one that masks WHOLE without claiming a shape. The prohibition
     # in UNRESOLVED's own comment is scoped to CLASSIFICATION and
-    # `@report(classes=...)`, where declaring it would defeat a completeness
+    # a report's `OutputColumn`, where declaring it would defeat a completeness
     # test; this map has no completeness test to defeat.
     ("raw", "import_preview_snapshots"): {
         "source_bytes": DataClass.UNRESOLVED,

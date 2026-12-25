@@ -189,7 +189,6 @@ def _builtin_spec() -> ReportSpec:
         report_id="test:accounts",
         name="accounts",
         view=TableRef("reports", "test_summary"),
-        classes=_PARITY_CLASSES,
         parameter_classes={"bank": DataClass.INSTITUTION},
         columns=output_columns(_PARITY_CLASSES),
         semantics=TEST_SEMANTICS,

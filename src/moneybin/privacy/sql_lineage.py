@@ -10,7 +10,7 @@ against masked views (``masked_views``), so this module only answers:
   formatting a query's columns in a terminal.
 
 Classes come from the ``CLASSIFICATION`` registry for ``core`` and ``app``, each
-report's declared ``@report(classes=…)`` map for ``reports`` (SQLMesh deploys
+column's declared class on ``@report`` for ``reports`` (SQLMesh deploys
 those views as ``SELECT *`` pointers lineage cannot classify, ADR-013), and the
 short ``INTERNAL_CRITICAL`` declaration for ``raw`` and ``prep``, where every
 other column is ``DataClass.INTERNAL``: those schemas grow with each import
@@ -1605,28 +1605,19 @@ def derive_query_tier(output_classes: dict[str, DataClass]) -> Tier:
 
 @functools.cache
 def reports_class_map() -> dict[tuple[str, str], dict[str, DataClass]]:
-    """(schema, table) -> {column: DataClass}, merged from two sources.
+    """(schema, table) -> {column: DataClass}, from the in-tree reports.
 
-    Reports declare their classes on @report(classes=...) (ADR-013); lineage
-    can't derive them because SQLMesh deploys reports.* as `SELECT *` pointers.
-    A deployed reports.* view without an @report runner yet (net_worth) is
-    covered by the generated module in reports/definitions/_derived_classes.py
-    instead — see that module's docstring and
-    scripts/generate_derived_report_classes.py. Both sources are imported
-    lazily to avoid a privacy<->reports import cycle and to keep the CLI
-    cold-start path from eagerly loading report runners.
-
-    The generator excludes every runner-backed view by construction (it reads
-    ALL_REPORTS to build the exclusion set), so a key present in both sources
-    is impossible rather than merely detected — unlike the hand-written bridge
-    this module replaced, there is no duplicate-guard to maintain here.
+    Reports declare each column's class on @report (ADR-013); lineage can't
+    derive them because SQLMesh deploys reports.* as `SELECT *` pointers. The
+    runners are imported lazily to avoid a privacy<->reports import cycle and
+    to keep the CLI cold-start path from eagerly loading them.
 
     Coverage (package reports): this maps only the in-tree ``ALL_REPORTS``
-    runners plus the generated module. The framework also ships
+    runners. The framework also ships
     ``discover_reports()`` (``reports/_framework/registry.py``) for
     package-contributed ``@report`` runners, but that scanner is NOT wired
     into the live server yet, so no ``reports.*`` view outside
-    ``ALL_REPORTS``/the generated module can be deployed today. When
+    ``ALL_REPORTS`` can be deployed today. When
     package-report discovery IS wired in (M2M), it MUST feed this map too —
     otherwise a package report with an undeclared CRITICAL column resolves to
     the unmasked ``AGGREGATE`` fallback, reopening the masking hole this
@@ -1636,9 +1627,6 @@ def reports_class_map() -> dict[tuple[str, str], dict[str, DataClass]]:
     """
     from moneybin.reports._framework.registry import spec_of
     from moneybin.reports.definitions import ALL_REPORTS
-    from moneybin.reports.definitions._derived_classes import (
-        DERIVED_REPORT_CLASSES,
-    )
 
     out: dict[tuple[str, str], dict[str, DataClass]] = {}
     for runner in ALL_REPORTS:
@@ -1649,6 +1637,4 @@ def reports_class_map() -> dict[tuple[str, str], dict[str, DataClass]]:
         if spec.view is None:
             continue
         out[(spec.view.schema, spec.view.name)] = dict(spec.classes)
-    for key, cols in DERIVED_REPORT_CLASSES.items():
-        out[key] = dict(cols)
     return out

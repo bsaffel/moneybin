@@ -54,7 +54,6 @@ def _spec_with_id(report_id: str) -> ReportSpec:
         description="A saved report",
         view=USER_REPORTS,
         runner=_stub_runner,
-        classes={"n": DataClass.AGGREGATE},
         columns=(
             OutputColumn(name="n", description="n", data_class=DataClass.AGGREGATE),
         ),
