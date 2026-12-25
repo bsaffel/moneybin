@@ -32,6 +32,7 @@ class CategorySourceMapRepo(BaseRepo):
         "source_category_code",
         "source_subcategory_code",
     )
+    target_id_separator = ":"
 
     def _fetch_row(
         self,
@@ -64,15 +65,6 @@ class CategorySourceMapRepo(BaseRepo):
         return (
             f"{source_type}:{source_origin}:"
             f"{source_category_code}:{source_subcategory_code}"
-        )
-
-    def _row_target_id(self, row: dict[str, Any]) -> str:
-        """Mirror the forward mutation's composite audit target."""
-        return self.target_id(
-            str(row["source_type"]),
-            str(row["source_origin"]),
-            str(row["source_category_code"]),
-            str(row["source_subcategory_code"]),
         )
 
     def upsert(

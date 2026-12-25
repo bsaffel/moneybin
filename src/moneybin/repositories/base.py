@@ -77,6 +77,17 @@ class BaseRepo:
     #: engine builds its WHERE clause from these.
     pk_columns: ClassVar[tuple[str, ...]]
 
+    #: Column(s) whose values, joined by :attr:`target_id_separator`, are the
+    #: audit ``target_id`` of a row. Defaults to ``pk_columns``. Undo rows and the
+    #: doctor's audit-coverage check both build the id from these, so they MUST
+    #: name what the forward mutations pass as ``target_id``.
+    target_id_columns: ClassVar[tuple[str, ...]]
+    target_id_separator: ClassVar[str] = "|"
+
+    #: Timestamp column(s) the repo's writes advance; the latest one is when the
+    #: row last changed. The doctor looks for an audit row at or after it.
+    watermark_columns: ClassVar[tuple[str, ...]] = ("updated_at",)
+
     #: Abstract repository bases opt out of concrete-table metadata validation.
     abstract: ClassVar[bool] = False
 
@@ -141,6 +152,8 @@ class BaseRepo:
                 raise TypeError(
                     f"{cls.__name__} must set a class-level `{attr}` — {why}."
                 )
+        if not hasattr(cls, "target_id_columns"):
+            cls.target_id_columns = cls.pk_columns
         table_ref = cls.table_ref
         if (
             table_ref.schema != "app"
@@ -544,13 +557,16 @@ class BaseRepo:
     def _row_target_id(self, row: dict[str, Any]) -> str:
         """The audit ``target_id`` for ``row`` — the row's own identity (row-grain).
 
-        Default: the single primary-key column. Repos with a composite key
-        override to flatten it to one string. This MUST mirror the value the
-        repo's forward mutations pass as ``target_id`` so undo rows and forward
-        rows scope to the same row (e.g. tag rename undo must land on the
-        pre-rename key, not the post-rename one).
+        This MUST mirror the value the repo's forward mutations pass as
+        ``target_id`` so undo rows and forward rows scope to the same row (e.g.
+        tag rename undo must land on the pre-rename key, not the post-rename
+        one). Otherwise ``UndoService``'s "block, don't cascade" guard finds no
+        later change and restores a stale value over a newer one. A ``date`` from
+        the live row and an ISO string from an audit payload give the same id.
         """
-        return str(row[self.pk_columns[0]])
+        return self.target_id_separator.join(
+            str(row[column]) for column in self.target_id_columns
+        )
 
     def _pk_where(self, row: dict[str, Any]) -> tuple[str, list[Any]]:
         """Build a ``col = ? AND …`` clause + params from ``pk_columns``."""

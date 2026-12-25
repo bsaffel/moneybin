@@ -52,6 +52,7 @@ class AccountLinkDecisionsRepo(LinkDecisionsRepoBase):
     repository: ClassVar[str] = "account_link_decisions"
     table_ref: ClassVar[TableRef] = ACCOUNT_LINK_DECISIONS
     pk_columns: ClassVar[tuple[str, ...]] = ("decision_id",)
+    watermark_columns: ClassVar[tuple[str, ...]] = ("decided_at", "reversed_at")
     renamed_columns: ClassVar[Mapping[str, str]] = {
         "provisional_display_name": "provisional_account_name",
         "candidate_display_name": "candidate_account_name",

@@ -42,6 +42,8 @@ class TransactionSplitsRepo(BaseRepo):
 
     table_ref = TRANSACTION_SPLITS
     pk_columns = ("split_id",)
+    # Edits do not move this, so the doctor sees only an unaudited insert.
+    watermark_columns = ("created_at",)
     # #517's blank-text rule; restore-path enforcement lives in
     # BaseRepo._require_admissible (#547).
     _CATEGORY_TEXT_COLUMNS = ("category", "subcategory")

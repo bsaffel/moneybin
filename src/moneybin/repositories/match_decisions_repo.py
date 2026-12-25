@@ -86,6 +86,7 @@ class MatchDecisionsRepo(BaseRepo):
 
     table_ref = MATCH_DECISIONS
     pk_columns = ("match_id",)
+    watermark_columns = ("decided_at", "reversed_at")
 
     def _fetch_row(self, match_id: str) -> dict[str, Any] | None:
         return self._fetch_one(
