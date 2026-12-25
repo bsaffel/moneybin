@@ -73,7 +73,7 @@ def rules_list(
         with get_database(read_only=True) as db:
             rows = [
                 row
-                for row in CategorizationService(db).list_rules().rules
+                for row in CategorizationService(db).queries.list_rules().rules
                 if row.is_active
             ]
 
@@ -554,7 +554,7 @@ def rules_list_conflicts(
 
     with handle_cli_errors():
         with get_database(read_only=True) as db:
-            conflicts = CategorizationService(db).list_rule_conflicts()
+            conflicts = CategorizationService(db).conflicts.list_pending()
 
     render_or_json(
         build_envelope(
@@ -833,9 +833,7 @@ def rules_resolve(
 
     with handle_cli_errors():
         with get_database(read_only=False) as db:
-            results = CategorizationService(db).resolve_rule_conflicts(
-                decisions, actor="cli"
-            )
+            results = CategorizationService(db).conflicts.decide(decisions, actor="cli")
 
     if output == OutputFormat.JSON:
         render_or_json(

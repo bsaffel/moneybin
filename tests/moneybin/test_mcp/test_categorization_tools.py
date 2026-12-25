@@ -120,7 +120,7 @@ class TestTransactionsCategorizeRun:
         with patch(
             "moneybin.mcp.tools.transactions_categorize.CategorizationService"
         ) as service_cls:
-            service_cls.return_value.improve_ai_categories.return_value = 4
+            service_cls.return_value.orchestrator.improve_ai_categories.return_value = 4
             result = (
                 await transactions_categorize_run(operation="improve_ai")
             ).to_dict()
@@ -129,7 +129,7 @@ class TestTransactionsCategorizeRun:
             "kind": "improve_ai",
             "upgraded_count": 4,
         }
-        service_cls.return_value.improve_ai_categories.assert_called_once_with()
+        service_cls.return_value.orchestrator.improve_ai_categories.assert_called_once_with()
         service_cls.return_value.categorize_run.assert_not_called()
 
     @pytest.mark.unit

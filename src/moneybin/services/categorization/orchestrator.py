@@ -3,7 +3,7 @@
 The orchestrator owns every multi-row "drive transactions through matching
 to produce category writes" flow. It composes :class:`CategorizationMatcher`
 (read-only) and :class:`MatchApplier` (writes); the facade constructs all
-three and exposes the orchestration methods as thin delegates.
+three, and callers reach this one as ``service.orchestrator``.
 
 Flow inventory:
 

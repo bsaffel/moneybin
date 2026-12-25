@@ -812,7 +812,7 @@ class TestPromoteProposedRuleDualWrite:
     """Phase 1 dual-write: approving a proposal populates category_id on the rule."""
 
     def test_promoted_rule_carries_category_id(self, real_db: Database) -> None:
-        cat_id = CategorizationService(real_db).create_category("PromoteMe")
+        cat_id = CategorizationService(real_db).applier.create_category("PromoteMe")
         _seed_transaction(real_db, "t_promote")
         svc = AutoRuleService(real_db)
         pid = svc.record_categorization("t_promote", "PromoteMe")
@@ -835,7 +835,7 @@ class TestProposedRulesDualWrite:
 
     def test_proposed_rule_carries_category_id(self, real_db: Database) -> None:
         """Initial detection via record_categorization stores the resolved FK."""
-        cat_id = CategorizationService(real_db).create_category("Food & Drink")
+        cat_id = CategorizationService(real_db).applier.create_category("Food & Drink")
         _seed_transaction(real_db, "t1")
         svc = AutoRuleService(real_db)
         pid = svc.record_categorization("t1", "Food & Drink")
@@ -1334,7 +1334,7 @@ def test_estimated_match_count_agrees_with_what_approval_categorizes(
     silently relabel all 500 on the rule's next backfill. Under-counting is
     the one direction this guard must never move in; over-counting is safe.
     A failure here still means ``_pattern_hits`` (the estimator) has
-    diverged from ``CategorizationService.match_first_rule`` (the matcher) —
+    diverged from ``CategorizationMatcher.match_first_rule`` (the matcher) —
     investigate that divergence, don't relax the assertion to match it.
     """
     service = AutoRuleService(real_db)

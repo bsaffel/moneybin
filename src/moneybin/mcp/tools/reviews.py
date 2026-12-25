@@ -341,7 +341,7 @@ def _categorization_history_rows(
 ) -> list[CategorizationReviewRow]:
     """Project canonical categorization decisions into history rows."""
     result: list[CategorizationReviewRow] = []
-    for decision in service.list_review_decision_history():
+    for decision in service.review_decisions.history():
         transaction_id = str(decision["transaction_id"])
         category = cast(str | None, decision.get("category"))
         subcategory = cast(str | None, decision.get("subcategory"))
@@ -555,7 +555,7 @@ def _pending_rule_conflict_rows(
 ) -> list[RuleConflictReviewRow]:
     """Project rule conflicts still describing live rule state."""
     rows: list[RuleConflictReviewRow] = []
-    for row in service.list_rule_conflicts():
+    for row in service.conflicts.list_pending():
         existing = _conflict_label(
             str(row["existing_category"]), row["existing_subcategory"]
         )
@@ -598,7 +598,7 @@ def _rule_conflict_history_rows(
 ) -> list[RuleConflictReviewRow]:
     """Project settled rule conflicts."""
     rows: list[RuleConflictReviewRow] = []
-    for row in service.list_rule_conflict_history():
+    for row in service.conflicts.list_history():
         resolution = cast(
             Literal["replace", "reprioritize", "cancel"], row["resolution"]
         )
@@ -813,7 +813,7 @@ def _pending_source_category_rows(
                 suggestions=term.suggestions,
             ),
         )
-        for term in service.list_unmapped_source_terms()
+        for term in service.queries.list_unmapped_source_terms()
     ]
 
 
@@ -822,7 +822,7 @@ def _source_category_history_rows(
 ) -> list[SourceCategoryReviewRow]:
     """Project the curated imported-term mappings, mapped and ignored."""
     rows: list[SourceCategoryReviewRow] = []
-    for mapping in service.list_source_term_mappings():
+    for mapping in service.queries.list_source_term_mappings():
         label = _source_term_label(
             mapping.source_type,
             mapping.source_origin,
@@ -1414,7 +1414,7 @@ def _apply_review_decisions(
                     "atomic batches.",
                     code=error_codes.MUTATION_INVALID_INPUT,
                 )
-            resolutions = CategorizationService(db).resolve_rule_conflicts(
+            resolutions = CategorizationService(db).conflicts.decide(
                 [
                     ConflictDecision(
                         conflict_id=decision.decision_id,

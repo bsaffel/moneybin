@@ -124,7 +124,7 @@ def accounts(db: Database, tmp_path: Path) -> tuple[str, str, str]:
     service.add_tags(transaction_id, ["lunch"], actor="cli")
     for amount in ("-7.00", "-5.00"):
         service.add_split(transaction_id, Decimal(amount), actor="cli")
-    CategorizationService(db).set_category_in_active_txn(
+    CategorizationService(db).applier.set_category_in_active_txn(
         transaction_id, category="Food & Drink", subcategory=None, actor="cli"
     )
     _transform(db)

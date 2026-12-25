@@ -50,6 +50,7 @@ from moneybin.protocol.write_contracts import (
 )
 from moneybin.repositories.account_names_repo import AccountNamesRepo
 from moneybin.repositories.categorization_decisions_repo import (
+    CategorizationDecisionsRepo,
     categorization_decision_id,
 )
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
@@ -1169,7 +1170,7 @@ def _seed_ordinary_decisions() -> tuple[str, str, str, str]:
             """,  # test fixture data
             [transaction_id],
         )
-        CategorizationService(db).create_category(category, actor="test")
+        CategorizationService(db).applier.create_category(category, actor="test")
         MatchDecisionsRepo(db).insert(
             match_id=match_id,
             source_transaction_id_a="ordinary-a",
@@ -1536,7 +1537,7 @@ def _seed_real_auto_rule_decisions() -> tuple[str, str, str]:
     category = "Real Auto Rule Review"
     with get_database(read_only=False) as db:
         categorization = CategorizationService(db)
-        categorization.create_category(category, actor="test")
+        categorization.applier.create_category(category, actor="test")
         for transaction_id, description in (
             ("auto-trigger-accept", "REAL ACCEPT SHOP"),
             ("auto-trigger-reject", "REAL REJECT SHOP"),
@@ -1553,7 +1554,7 @@ def _seed_real_auto_rule_decisions() -> tuple[str, str, str]:
                 [transaction_id, description],
             )
         for transaction_id in ("auto-trigger-accept", "auto-trigger-reject"):
-            categorization.write_categorization(
+            categorization.applier.write_categorization(
                 transaction_id=transaction_id,
                 category=category,
                 subcategory=None,
@@ -2121,8 +2122,8 @@ async def test_categorization_history_uses_immutable_attempt_snapshot() -> None:
     assert accepted.error is None
     with get_database(read_only=False) as db:
         service = CategorizationService(db)
-        service.create_category("Changed Later", actor="test")
-        service.set_category_in_active_txn(
+        service.applier.create_category("Changed Later", actor="test")
+        service.applier.set_category_in_active_txn(
             transaction_id,
             category="Changed Later",
             subcategory=None,
@@ -2214,10 +2215,10 @@ async def test_categorization_pending_uses_batch_attempt_projection() -> None:
     _seed_ordinary_decisions()
 
     with patch.object(
-        CategorizationService,
-        "project_pending_review_attempts",
+        CategorizationDecisionsRepo,
+        "project_pending_attempts",
         autospec=True,
-        side_effect=CategorizationService.project_pending_review_attempts,
+        side_effect=CategorizationDecisionsRepo.project_pending_attempts,
     ) as projection:
         response = await reviews_coarse(kind="categorization", status="pending")
 

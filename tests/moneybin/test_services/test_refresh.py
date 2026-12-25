@@ -123,7 +123,9 @@ def patched_services() -> Iterator[dict[str, MagicMock]]:
         ),
         patch(
             "moneybin.services.categorization.CategorizationService",
-            return_value=MagicMock(categorize_pending=categorize_pending),
+            return_value=MagicMock(
+                orchestrator=MagicMock(categorize_pending=categorize_pending)
+            ),
         ),
         patch(
             "moneybin.services.auto_rule_service.AutoRuleService",
@@ -1364,7 +1366,7 @@ def test_refresh_keeps_a_crashed_categorizers_cause_out_of_its_error_field() -> 
     from moneybin.services import categorization
 
     with patch.object(
-        categorization.CategorizationService,
+        categorization.CategorizationOrchestrator,
         "categorize_pending",
         side_effect=RuntimeError("row 4412 amount -2412.55 failed /Users/x/db"),
     ):

@@ -166,7 +166,7 @@ The auto-rule engine hooks into the categorization service layer, which is share
 
 | Hook point | Trigger |
 |---|---|
-| `CategorizationService.categorize_items()` (in `src/moneybin/services/categorization/`) | Batch categorization via `transactions_categorize_commit` MCP tool or `moneybin transactions categorize commit` CLI |
+| `CategorizationOrchestrator.categorize_items()` (in `src/moneybin/services/categorization/`) | Batch categorization via `transactions_categorize_commit` MCP tool or `moneybin transactions categorize commit` CLI |
 
 **CLI parity:** CLI commands use the same service layer as MCP tools. Same code path, not a separate implementation.
 
@@ -311,7 +311,7 @@ Env var overrides:
 
 - Existing rule engine (`app.categorization_rules`, rule evaluation logic)
 - Existing merchant normalization (`core.dim_merchants`, canonical name resolution)
-- Existing categorization service layer (`CategorizationService.categorize_items()` in `src/moneybin/services/categorization/`, backing `transactions_categorize_commit` MCP tool — service was split into a facade + collaborators in PR #155)
+- Existing categorization service layer (`CategorizationOrchestrator.categorize_items()` in `src/moneybin/services/categorization/`, backing `transactions_categorize_commit` MCP tool — service was split into a facade + collaborators in PR #155)
 - Database migration system (`database-migration.md`) for `app.proposed_rules` table creation
 
 ## Out of Scope

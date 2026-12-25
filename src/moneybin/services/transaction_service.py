@@ -1298,7 +1298,7 @@ class TransactionService:
                     # cannot possibly be aliased yet — resolving each one in
                     # this loop would cost up to _MANUAL_BATCH_MAX individual
                     # catalog+liveness round trips for zero benefit.
-                    cat_service.set_category_in_active_txn(
+                    cat_service.applier.set_category_in_active_txn(
                         raw_result.transaction_id,
                         category=entry["category"],
                         subcategory=entry.get("subcategory"),

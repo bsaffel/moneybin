@@ -190,7 +190,7 @@ def _rule_conflict_items(db: Database) -> list[ReviewItem]:
     from moneybin.services.categorization import CategorizationService
 
     items: list[ReviewItem] = []
-    for row in CategorizationService(db).list_rule_conflicts():
+    for row in CategorizationService(db).conflicts.list_pending():
         matcher = [
             ("Pattern", str(row["proposed_merchant_pattern"])),
             ("Match type", str(row["proposed_match_type"])),
@@ -242,7 +242,7 @@ def _source_category_items(db: Database) -> list[ReviewItem]:
                 ("Similar categories", ", ".join(term.suggestions) or "-"),
             ),
         )
-        for term in CategorizationService(db).list_unmapped_source_terms()
+        for term in CategorizationService(db).queries.list_unmapped_source_terms()
     ]
 
 
@@ -684,7 +684,7 @@ def _choose_category(policy: TerminalPolicy) -> dict[str, str | bool | None]:
     from moneybin.services.categorization import CategorizationService
 
     with get_database(read_only=True) as db:
-        categories = CategorizationService(db).get_active_categories()
+        categories = CategorizationService(db).queries.get_active_categories()
     category_id = choose_required(
         None,
         choices=tuple(
@@ -792,7 +792,7 @@ def _decide_rule_conflict(
     with _open_to_decide(item) as db:
         if db is None:
             return False
-        CategorizationService(db).resolve_rule_conflicts(
+        CategorizationService(db).conflicts.decide(
             [
                 ConflictDecision(
                     conflict_id=item.item_id,
@@ -1010,7 +1010,7 @@ def apply_decision(item: ReviewItem, action: str, policy: TerminalPolicy) -> boo
                 # The review service resolves labels; they must still name the chosen ID.
                 targets = [
                     row
-                    for row in CategorizationService(db).get_active_categories()
+                    for row in CategorizationService(db).queries.get_active_categories()
                     if row["category"] == category["category"]
                     and row["subcategory"] == category["subcategory"]
                 ]

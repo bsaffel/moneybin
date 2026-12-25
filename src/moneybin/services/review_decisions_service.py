@@ -372,7 +372,7 @@ class ReviewDecisionsService:
             )
             if match_text:
                 categorization = CategorizationService(self._db)
-                merchant_id = categorization.find_review_merchant(
+                merchant_id = categorization.applier.find_merchant_by_canonical_name(
                     request.canonical_merchant_name,
                     category=cast(str, request.category),
                     subcategory=request.subcategory,
@@ -770,7 +770,7 @@ class ReviewDecisionsService:
                 committed_change="investment decision",
             )
         if touched_merchant_ids:
-            category_service.record_committed_review_merchants(
+            category_service.applier.record_committed_review_merchants(
                 created_merchant_ids=tuple(created_merchant_ids),
                 touched_merchant_ids=tuple(touched_merchant_ids),
             )

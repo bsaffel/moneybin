@@ -34,7 +34,7 @@ def test_categorize_assist_at_limit_discloses_unknown_total(
 ) -> None:
     """The LLM handoff count is bounded, so it cannot imply completeness."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
-    mock_svc_cls.return_value.categorize_assist.return_value = [_row(), _row()]
+    mock_svc_cls.return_value.assist.categorize_assist.return_value = [_row(), _row()]
 
     result = CliRunner().invoke(app, ["assist", "--limit", "2", "--no-pager"])
 
@@ -53,7 +53,7 @@ def test_categorize_export_file_keeps_a_receipt_off_the_json_artifact(
 ) -> None:
     """File export confirms its saved artifact without changing its JSON contents."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
-    mock_svc_cls.return_value.categorize_assist.return_value = [_row()]
+    mock_svc_cls.return_value.assist.categorize_assist.return_value = [_row()]
     destination = tmp_path / "uncategorized.json"
 
     result = CliRunner().invoke(
