@@ -15,16 +15,28 @@ from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 from sqlmesh import Context
+from sqlmesh.core.config.connection import BaseDuckDBConnectionConfig
 
 from moneybin.database import Database, sqlmesh_context
+from moneybin.orchestration.refresh import refresh
+from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
+from moneybin.services.investment_matching_service import InvestmentMatchingService
+from moneybin.services.rate_backfill import RateBackfillResult
 from moneybin.services.transform_service import TransformService
+from moneybin.sqlmesh_registry import relations_downstream_of
+from moneybin.tables import EXCHANGE_RATES
+from tests.moneybin.db_helpers import link_raw_accounts
 
 pytestmark = pytest.mark.integration
+
+# Every refresh step that needs no network or connected sheet.
+_LOCAL_STEPS = ["match", "transform", "categorize", "identity"]
 
 
 @pytest.mark.slow
@@ -252,6 +264,144 @@ def test_apply_reflects_second_data_load(db: Database) -> None:
         "second apply() did not surface the newly-pulled institution; "
         f"core.dim_accounts shows {institutions_after_second}"
     )
+
+
+@pytest.fixture
+def project_loads(monkeypatch: pytest.MonkeyPatch) -> list[None]:
+    """One entry per SQLMesh project load, recorded where the seconds are spent."""
+    loads: list[None] = []
+    original_load = Context.load
+
+    def record_load(self: Context, *args: Any, **kwargs: Any) -> Any:
+        loads.append(None)
+        return original_load(self, *args, **kwargs)
+
+    monkeypatch.setattr(Context, "load", record_load)
+    return loads
+
+
+@pytest.mark.slow
+def test_refresh_loads_the_sqlmesh_project_once(
+    db: Database, project_loads: list[None]
+) -> None:
+    """Investment preparation and the rebuild share one project load."""
+    _insert_plaid_account(
+        db,
+        native_key="a-native-checking",
+        canonical_id="canonA00000001",
+        institution_name="Bank A",
+        account_type="depository",
+        mask="0000",
+        source_origin="item_a",
+        extracted_at="2026-06-01 12:00:00",
+    )
+    assert refresh(db, steps=_LOCAL_STEPS).applied
+    project_loads.clear()
+
+    assert refresh(db, steps=_LOCAL_STEPS).applied
+
+    assert len(project_loads) == 1
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("failing_step", ["matching", "rebuild"])
+def test_failed_step_closes_the_shared_context_and_leaves_the_database_usable(
+    db: Database, monkeypatch: pytest.MonkeyPatch, failing_step: str
+) -> None:
+    """A failure on either side of the shared load must not strand its cursor."""
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("injected")
+
+    with monkeypatch.context() as broken:
+        if failing_step == "matching":
+            broken.setattr(InvestmentMatchingService, "run", fail)
+        else:
+            # Bootstrap runs a selection; only the rebuild runs everything.
+            original_run = Context.run
+
+            def fail_rebuild(self: Context, *args: Any, **kwargs: Any) -> Any:
+                if "select_models" not in kwargs:
+                    fail()
+                return original_run(self, *args, **kwargs)
+
+            broken.setattr(Context, "run", fail_rebuild)
+        assert not TransformService(db).apply().applied
+
+    assert BaseDuckDBConnectionConfig._data_file_to_adapter == {}  # pyright: ignore[reportPrivateUsage]  # where the context registers its adapter
+    db.execute("CREATE TABLE app.after_failure (id INTEGER)")
+    db.checkpoint("post_transform")
+    assert TransformService(db).apply().applied
+
+
+def _rate_reader_rows(db: Database) -> dict[str, list[tuple[Any, ...]]]:
+    """Every relation that reads exchange rates, minus its rebuild timestamps."""
+    contents: dict[str, list[tuple[Any, ...]]] = {}
+    for name in sorted(relations_downstream_of(EXCHANGE_RATES.full_name)):
+        schema, table = name.split(".")
+        if schema == "raw":
+            continue
+        columns = db.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = ? AND table_name = ? "
+            "AND data_type NOT LIKE 'TIMESTAMP%' ORDER BY ordinal_position",
+            [schema, table],
+        ).fetchall()
+        selected = ", ".join(f'"{column}"' for (column,) in columns)
+        contents[name] = db.execute(
+            f"SELECT {selected} FROM {name} ORDER BY ALL"  # noqa: S608  # registry names and catalog columns, test-only
+        ).fetchall()
+    return contents
+
+
+@pytest.mark.slow
+def test_new_rates_convert_the_same_as_a_full_build(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rebuilding only the rate readers leaves nothing for a full build to change."""
+    ProfileSettingsRepo(db).set_home_currency("USD", actor="test")
+    db.execute(
+        """
+        INSERT INTO raw.ofx_accounts
+            (account_id, account_type, source_file, extracted_at,
+             source_type, source_origin)
+        VALUES ('eur_account', 'CHECKING', 'eur.ofx', '2026-01-09 12:00:00',
+                'ofx', 'bank_a')
+        """
+    )
+    db.execute(
+        """
+        INSERT INTO raw.ofx_balances
+            (account_id, statement_end_date, statement_end_source_date,
+             ledger_balance, ledger_balance_date, ledger_balance_source_date,
+             source_file, extracted_at, source_type, source_origin, currency_code)
+        VALUES ('eur_account', '2026-01-09', '2026-01-09', 100.00, '2026-01-09',
+                '2026-01-09', 'eur.ofx', '2026-01-09 12:00:00', 'ofx', 'bank_a', 'EUR')
+        """
+    )
+    link_raw_accounts(db)
+
+    def write_rate(database: Database) -> tuple[RateBackfillResult, None]:
+        database.execute(
+            """
+            INSERT INTO raw.exchange_rates
+                (from_currency, to_currency, rate_date, rate, source_type)
+            VALUES ('EUR', 'USD', '2026-01-09', 1.25, 'frankfurter')
+            """
+        )
+        return RateBackfillResult(rates_written=1, pairs_failed=()), None
+
+    monkeypatch.setattr("moneybin.orchestration.refresh._run_rates_step", write_rate)
+    assert refresh(db, steps=[*_LOCAL_STEPS, "rates"]).applied
+    assert TransformService(db).freshness().pending is False
+
+    narrow = _rate_reader_rows(db)
+    assert db.execute(
+        "SELECT DISTINCT rate FROM core.fct_exchange_rates_daily "
+        "WHERE from_currency = 'EUR' AND to_currency = 'USD'"
+    ).fetchall() == [(Decimal("1.25"),)]
+    assert TransformService(db).apply().applied
+    assert _rate_reader_rows(db) == narrow
 
 
 def _write_demotion_models(root: Path, *, include_view: bool) -> None:

@@ -37,6 +37,10 @@ ageing out of the spine.
 Per-account precedence within a single date (most authoritative wins):
   user assertion > ofx/plaid/simplefin snapshot > tabular running balance
 
+A file with a running balance states one per row, so a busy day has several. The
+day's close is its first row in a newest-first file and its last in an
+oldest-first one; _close_rank_sql works out which way each file runs.
+
 This is the only Python SQLMesh model in the project. The carry-forward logic
 cannot be expressed in SQL without recursive CTEs, which SQLMesh/DuckDB support
 but which would be harder to read and test than the equivalent Python walk.
@@ -346,6 +350,81 @@ def _build_spine_rows(
     return rows
 
 
+def _close_rank_sql(tabular_table: str) -> str:
+    """Rank a day's running balances so that its closing balance sorts first.
+
+    Which way a file lists a day is judged per account and import (a file name can
+    be reused, and row numbers restart), by the first of these that decides:
+    1. On same-day neighbours, the direction in which each balance is the previous
+       one plus the amount, or minus it where the balance is an amount owed.
+       Balances come before dates because some exports list days newest first but
+       each day's rows oldest first. Rows with one missing between them don't
+       count: staging drops a row that a later file also holds.
+    2. The direction in which the dates run.
+    3. The balances again, counting only plus. Equal amounts match both ways when
+       either sign is allowed.
+    4. Newest first, as most exports are.
+
+    loaded_at stands in for import_id in the result: core.fct_balances carries it as
+    a tabular observation's updated_at, and has no import_id to join on.
+    """
+    return f"""
+        WITH numbered AS (
+            SELECT *,
+                row_number - ROW_NUMBER() OVER (
+                    PARTITION BY source_file, import_id
+                    ORDER BY row_number, transaction_id
+                ) AS rows_missing_above
+            FROM {tabular_table}
+        ), steps AS (
+            SELECT account_id, source_file, import_id, transaction_date, amount,
+                balance,
+                LAG(transaction_date) OVER file_rows AS prev_date,
+                LAG(amount) OVER file_rows AS prev_amount,
+                LAG(balance) OVER file_rows AS prev_balance,
+                rows_missing_above = LAG(rows_missing_above) OVER file_rows
+                    AND transaction_date = LAG(transaction_date) OVER file_rows
+                    AS is_day_pair
+            FROM numbered
+            WINDOW file_rows AS (
+                PARTITION BY account_id, source_file, import_id
+                ORDER BY row_number, transaction_id
+            )
+        ), votes AS (
+            SELECT account_id, source_file, import_id,
+                COUNT(*) FILTER (transaction_date > prev_date)
+                    - COUNT(*) FILTER (transaction_date < prev_date) AS dates_rising,
+                COUNT(*) FILTER (is_day_pair
+                    AND balance - prev_balance = amount) AS oldest_first,
+                COUNT(*) FILTER (is_day_pair
+                    AND prev_balance - balance = amount) AS oldest_first_owed,
+                COUNT(*) FILTER (is_day_pair
+                    AND prev_balance - balance = prev_amount) AS newest_first,
+                COUNT(*) FILTER (is_day_pair
+                    AND balance - prev_balance = prev_amount) AS newest_first_owed
+            FROM steps
+            GROUP BY account_id, source_file, import_id
+        ), directions AS (
+            SELECT account_id, source_file, import_id,
+                COALESCE(
+                    NULLIF(GREATEST(oldest_first, oldest_first_owed)
+                        - GREATEST(newest_first, newest_first_owed), 0),
+                    NULLIF(dates_rising, 0),
+                    oldest_first - newest_first
+                ) > 0 AS is_oldest_first
+            FROM votes
+        )
+        SELECT t.account_id, t.transaction_date, t.balance, t.source_file,
+            t.loaded_at,
+            MIN(CASE WHEN d.is_oldest_first THEN -t.row_number
+                ELSE t.row_number END) AS close_rank
+        FROM {tabular_table} AS t
+        JOIN directions AS d USING (account_id, source_file, import_id)
+        GROUP BY t.account_id, t.transaction_date, t.balance, t.source_file,
+            t.loaded_at
+    """  # noqa: S608  # table name from context.resolve_table(), not user input
+
+
 @model(
     "core.fct_balances_daily",
     kind="FULL",
@@ -418,7 +497,8 @@ def execute(
     # time orders evidence; core.updated_at also advances for classification edits.
     # A file can state several running balances for one day, equal on every key
     # _select_winning_observations sorts by. Its sort keeps ties in this query's
-    # order, so file row order decides; without it the winner changes per refresh.
+    # order, so close_rank puts the day's closing row first; without it the winner
+    # changes per refresh.
     obs: pd.DataFrame = context.fetchdf(
         f"""
         SELECT b.account_id, b.balance_date, b.balance::VARCHAR AS balance, b.source_type,
@@ -432,17 +512,15 @@ def execute(
             AND sf.balance_date = b.balance_date
             AND sf.source_file = b.source_ref
         LEFT JOIN (
-            SELECT account_id, transaction_date, balance, source_file,
-                MIN(row_number) AS row_number
-            FROM {tabular_table}
-            GROUP BY ALL
+            {_close_rank_sql(tabular_table)}
         ) AS tab
             ON b.source_type = 'tabular'
             AND tab.account_id = b.account_id
             AND tab.transaction_date = b.balance_date
             AND tab.balance = b.balance
             AND tab.source_file = b.source_ref
-        ORDER BY b.account_id, b.balance_date, b.source_ref, tab.row_number,
+            AND tab.loaded_at = b.updated_at
+        ORDER BY b.account_id, b.balance_date, b.source_ref, tab.close_rank,
             b.balance, b.currency_code
         """  # noqa: S608  # table name from context.resolve_table(), not user input
     )

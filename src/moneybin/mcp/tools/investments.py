@@ -1,38 +1,22 @@
 # src/moneybin/mcp/tools/investments.py
 """Investments namespace tools — functional parity with the CLI `investments` group.
 
-Sensitivity is derived per tool from its payload's classified fields (never
-declared here): ``investments``, ``investments_holdings``, ``investments_lots``,
-and ``investments_gains`` carry BALANCE/TXN_AMOUNT fields (cost basis,
-quantity, proceeds, gain/loss) and resolve to ``high``; ``investments_securities``
-carries only TXN_TYPE/CURRENCY/RECORD_ID fields and resolves to ``low``.
-
-Read tools:   investments, investments_holdings, investments_lots,
-              investments_gains, investments_securities,
-              investments_securities_links_pending,
-              investments_securities_links_history
-Write tools:  investments_record, investments_securities_set,
-              investments_lots_select, investments_securities_links_set
+Sensitivity is derived per response from its payload's classified fields (never
+declared here): the events, holdings, lots and gains views carry
+BALANCE/TXN_AMOUNT fields (cost basis, quantity, proceeds, gain/loss) and resolve
+to ``high``; the securities view carries only TXN_TYPE/CURRENCY/RECORD_ID fields
+and resolves to ``low``.
 
 All tools delegate to InvestmentService — no business logic here. Free-text
 account/security references resolve inside the service (Guard 2,
 identifiers.md); ambiguous or unresolved references raise a UserError-family
 exception that the ``@mcp_tool`` decorator converts to the standard error
-envelope. The investments_securities_links_* review tools delegate to
-SecurityLinksService instead — the agent-facing peer to the
-`investments securities links` CLI (mirrors merchants_links_* /
-accounts_links_*).
-
-The granular callbacks named in ``_LEGACY_INTERNAL_CALLBACKS`` are internal
-helpers retained for standard-boundary composition and parity. They are never
-individually registered, remain undecorated, and are pinned by the
-surface-budget tests.
+envelope. Security link decisions are read through ``reviews`` and made through
+``identity_links_decide``.
 """
 
 from __future__ import annotations
 
-import asyncio
-from dataclasses import dataclass
 from datetime import date as _date
 from decimal import Decimal
 from typing import Annotated, Any, Literal, cast
@@ -41,17 +25,10 @@ from fastmcp import FastMCP
 from pydantic import Field, StrictBool
 
 from moneybin import error_codes
-from moneybin.config import get_settings
 from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.mcp._registration import register
-from moneybin.mcp.confirmation import (
-    ConfirmationBinding,
-    ConfirmationGrant,
-    grant_confirmation_or_raise,
-)
 from moneybin.mcp.decorator import mcp_tool
-from moneybin.price_sources import FEED_KEY_REF_KINDS
 from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.investments import (
     InvestmentEventsPayload,
@@ -69,9 +46,6 @@ from moneybin.privacy.payloads.investments import (
     InvestmentsHoldingsView,
     InvestmentsLotsView,
     InvestmentsSecuritiesView,
-    SecurityLinksHistoryPayload,
-    SecurityLinksPendingPayload,
-    SecurityLinksSetPayload,
 )
 from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
@@ -91,10 +65,6 @@ from moneybin.services.investment_service import (
     SOURCE_OVERLAP_CODE,
     InvestmentService,
 )
-from moneybin.services.security_links_service import (
-    SecurityLinkAcceptImpact,
-    SecurityLinksService,
-)
 
 
 def _parse_date(value: str | None) -> _date | None:
@@ -107,209 +77,6 @@ def _parse_decimal(value: object) -> Decimal | None:
     # money parser in the codebase (accounts.py, _parse_selection below) does
     # the same. None passes through unchanged.
     return Decimal(str(value)) if value is not None else None
-
-
-# ─── Read tools ─────────────────────────────────────────────────────────────
-
-
-def investments(
-    account: str | None = None,
-    security: str | None = None,
-    type_filter: str | None = None,
-    from_date: str | None = None,
-    to_date: str | None = None,
-) -> ResponseEnvelope[InvestmentEventsPayload]:
-    """List investment ledger events (buys, sells, dividends, corporate actions, ...).
-
-    Args:
-        account: Account ID or free-text reference (resolved to an id;
-            ambiguous or unresolved references raise an error).
-        security: Ticker, CUSIP, ISIN, or catalog name (resolved to a
-            security_id the same way).
-        type_filter: Restrict to one event type (buy, sell, reinvest,
-            dividend, interest, capital_gain_distribution, transfer_in,
-            transfer_out, deposit, withdrawal, split, fee,
-            return_of_capital, other).
-        from_date: ISO date (YYYY-MM-DD), inclusive lower bound on trade_date.
-        to_date: ISO date (YYYY-MM-DD), inclusive upper bound on trade_date.
-
-    Amounts (quantity/price/amount/fees) use the per-type sign convention
-    recorded by investments_record: positive quantity = acquisition, negative
-    = disposal; amount is negative for cash out (buy/reinvest), positive for
-    cash in (sell/dividend/interest/etc). Amounts are in the currency named
-    by `summary.display_currency`.
-    """
-    with get_database(read_only=True) as db:
-        result = InvestmentService(db).list_events(
-            account_ref=account,
-            security_ref=security,
-            type_filter=type_filter,
-            date_from=_parse_date(from_date),
-            date_to=_parse_date(to_date),
-        )
-    return build_envelope(
-        data=InvestmentEventsPayload.from_result(result),
-        actions=[
-            "Use investments(view='holdings') for current positions",
-            "Use investments(view='gains') for realized gain/loss",
-        ],
-    )
-
-
-def investments_holdings(
-    account: str | None = None,
-) -> ResponseEnvelope[InvestmentHoldingsPayload]:
-    """Current positions with market value per (account, security).
-
-    Args:
-        account: Account ID or free-text reference (resolved to an id).
-
-    Each row carries quantity, cost basis, average cost, and — when a close
-    resolved — `market_value`, `unrealized_gain` (signed: negative below
-    cost), the `price_date` of the close used, and `days_since_observed`.
-    `valuation_status` is one of `valued` (close is today's),
-    `carried_forward` (the most recent close is older), `unpriced` (no close
-    resolved), or `withheld` (a known-wrong share count, or lots that
-    disagree on currency). The last two report `market_value`/`unrealized_gain`
-    as null, never zero, and `data.warnings` names how many rows those are.
-
-    `reconciliation_status` is `unreconciled` when the account's investment
-    ledger arrives from two sources at once. The row's figures still publish
-    and count toward the totals, but they double-count, so
-    `summary.degraded_reason` is set to `investment_source_overlap: ...`,
-    naming the row and account counts. The remedy is outside the pipeline:
-    choose one source with `accounts_set(investment_source_type=...)`.
-    `investments_lots` and `investments_gains` read the same ledger and carry
-    the same marker and `degraded_reason` for that account.
-
-    `data.max_days_since_observed` is the age in days of the stalest close any
-    published figure rests on — the largest `days_since_observed` across the
-    priced rows, null when no position priced. Read it before reporting a
-    portfolio value: a large number means the figures come from an old close.
-
-    Amounts are in each row's own `currency_code`, not converted to
-    `summary.display_currency`. Do not sum `market_value` across rows: read
-    `data.total_market_value`, denominated in
-    `data.total_market_value_currency`. Positions spanning several currencies
-    are priced into the profile's home currency at each position's own close
-    date; both fields are null when the home currency is unset or no stored
-    rate covers a pair. `data.market_value_by_currency` always carries the
-    per-currency split in original units, and `data.applied_rates` names every
-    rate that priced the total — pair, rate, source, and the close it was
-    published for — so a converted figure can be audited back to it.
-    """
-    with get_database(read_only=True) as db:
-        result = InvestmentService(db).holdings(account_ref=account)
-    return build_envelope(
-        data=InvestmentHoldingsPayload.from_result(result),
-        degraded=result.degraded_reason is not None,
-        degraded_reason=result.degraded_reason,
-        actions=_holdings_pointers(result.degraded_reason),
-    )
-
-
-def investments_lots(
-    account: str | None = None,
-    security: str | None = None,
-    open_only: bool = True,
-) -> ResponseEnvelope[InvestmentLotsPayload]:
-    """Tax lots with remaining quantity and basis. Open lots only by default.
-
-    Args:
-        account: Account ID or free-text reference (resolved to an id).
-        security: Ticker, CUSIP, ISIN, or catalog name (resolved to a
-            security_id).
-        open_only: Show only open lots (default) or the full open+closed
-            history when False.
-
-    A row with `basis_incomplete=true` means it opened with no supplied
-    basis (e.g. a transfer_in recorded with unknown cost basis) — its
-    cost_basis_total/remaining are 0.00, not a real zero. When any row is
-    incomplete, `data.warnings` names the count. Amounts are in the
-    currency named by `summary.display_currency`.
-
-    `summary.degraded_reason` is set to `investment_source_overlap: ...` when
-    any returned lot has `reconciliation_status='unreconciled'` (its account's
-    ledger arrives from two sources at once): those lots still publish, but
-    they double-count and their basis mixes two accountings. Same code, same
-    meaning, as the holdings read.
-    """
-    with get_database(read_only=True) as db:
-        result = InvestmentService(db).lots(
-            account_ref=account, security_ref=security, open_only=open_only
-        )
-    return build_envelope(
-        data=InvestmentLotsPayload.from_result(result),
-        degraded=result.degraded_reason is not None,
-        degraded_reason=result.degraded_reason,
-        actions=[
-            "Use investments_lots_select to override FIFO for a disposal",
-            "Use investments(view='gains') for realized gain/loss",
-        ],
-    )
-
-
-def investments_gains(
-    account: str | None = None,
-    security: str | None = None,
-    from_date: str | None = None,
-    to_date: str | None = None,
-    term: str | None = None,
-) -> ResponseEnvelope[InvestmentGainsPayload]:
-    """Realized gain/loss (the 1099-B surface) from the realized-gains fact table.
-
-    Args:
-        account: Account ID or free-text reference (resolved to an id).
-        security: Ticker, CUSIP, ISIN, or catalog name (resolved to a
-            security_id).
-        from_date: ISO date (YYYY-MM-DD), inclusive lower bound on disposal_date.
-        to_date: ISO date (YYYY-MM-DD), inclusive upper bound on disposal_date.
-        term: Restrict to one holding term: "short" or "long".
-
-    A row with `basis_incomplete=true` means the disposal exceeded tracked
-    lots (oversold) or the acquisition lot is missing — its gain/loss is
-    computed from zero cost basis and is conservative, not authoritative.
-    When any row is incomplete, `data.warnings` names the count. Amounts are
-    in the currency named by `summary.display_currency`.
-
-    `summary.degraded_reason` is set to `investment_source_overlap: ...` when
-    any returned row has `reconciliation_status='unreconciled'` — proceeds,
-    basis and gain still publish but double-count until one source is chosen
-    for the account. Same code, same meaning, as the holdings read.
-    """
-    with get_database(read_only=True) as db:
-        result = InvestmentService(db).gains(
-            account_ref=account,
-            security_ref=security,
-            date_from=_parse_date(from_date),
-            date_to=_parse_date(to_date),
-            term=term,
-        )
-    return build_envelope(
-        data=InvestmentGainsPayload.from_result(result),
-        degraded=result.degraded_reason is not None,
-        degraded_reason=result.degraded_reason,
-        actions=["Use investments(view='lots') for lot-level detail"],
-    )
-
-
-def investments_securities(
-    security_type: str | None = None,
-) -> ResponseEnvelope[InvestmentSecuritiesPayload]:
-    """List the manually-maintained securities catalog.
-
-    Args:
-        security_type: Filter by instrument type (equity, etf, mutual_fund,
-            bond, crypto, cash, other).
-
-    Reference data only — no amounts, no per-user holdings.
-    """
-    with get_database(read_only=True) as db:
-        result = InvestmentService(db).list_securities(security_type=security_type)
-    return build_envelope(
-        data=InvestmentSecuritiesPayload.from_result(result),
-        actions=["Use investments_securities_set to add or update a catalog entry"],
-    )
 
 
 # ─── Write tools ────────────────────────────────────────────────────────────
@@ -445,7 +212,7 @@ def investments_record(
     )
 
 
-@mcp_tool(read_only=False)
+@mcp_tool(read_only=False, timeout_seconds=180.0)
 def investments_securities_set(
     security_id: str | None = None,
     name: str | None = None,
@@ -539,7 +306,7 @@ def _parse_selection(entry: dict[str, Any], index: int) -> tuple[str, Decimal]:
     return str(lot_id), Decimal(str(quantity))
 
 
-@mcp_tool(read_only=False)
+@mcp_tool(read_only=False, timeout_seconds=180.0)
 def investments_lots_select(
     disposal_txn_id: str,
     selections: list[dict[str, Any]],
@@ -589,501 +356,6 @@ def investments_lots_select(
         degraded=result.degraded_reason is not None,
         degraded_reason=result.degraded_reason,
         actions=["Use investments(view='gains') to see the updated allocation"],
-    )
-
-
-# ─── Review tools (security links) ─────────────────────────────────────────
-
-
-def investments_securities_links_pending() -> ResponseEnvelope[
-    SecurityLinksPendingPayload
-]:
-    """List pending security identity and price-feed decisions, grouped by provider ref.
-
-    Two kinds share this queue. An identity decision proposes MERGING a
-    provisional security into a catalog entry — it deletes a row and re-points
-    tax lots. A price-feed decision only proposes BINDING a provider's market-data
-    symbol (`tiingo_ticker`, `coingecko_id`) to a security so its closes value the
-    position; nothing is fused, nothing is deleted, and no lot moves. A group with
-    no `provider_ticker`/`provider_name` side is a feed-key binding.
-
-    Returns the review queue of provider refs (a Plaid `plaid_security_id`
-    or `institution_security_id`) with candidate merge-survivor proposals.
-    Each group's header carries BOTH sides of the proposed merge —
-    `provider_ticker`/`provider_name` (what's being merged) alongside each
-    candidate's `candidate_ticker`/`candidate_name` (what it would merge
-    into) — this matters most for a `fuzzy_name` proposal, where name
-    similarity is the entire basis. Each candidate also carries
-    `match_reason` (`identifier_tie`, `exchange_contradiction`,
-    `fuzzy_name`, ...): the field that conveys HOW risky accepting is — an
-    `identifier_tie` is a much safer accept than an
-    `exchange_contradiction`, which signals the two instruments are
-    probably NOT the same.
-
-    Decide each group via investments_securities_links_set.
-    """
-    with get_database(read_only=True) as db:
-        svc = SecurityLinksService(db, actor="mcp")
-        groups = svc.pending()
-        n_pending = svc.count_pending()
-    payload = SecurityLinksPendingPayload.from_service(groups, n_pending)
-    return build_envelope(
-        data=payload,
-        total_count=n_pending,
-        returned_count=len(payload.groups),
-        actions=[
-            "Use identity_links_decide with kind='security_link', "
-            "decision='accept', decision_id, and target_id to apply the "
-            "decision — a merge for an identity proposal, a price-feed "
-            "binding for a feed-key one",
-            "Use identity_links_decide with kind='security_link', "
-            "decision='reject', and decision_id to keep it distinct",
-        ],
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class _MergeProposal:
-    """One pending merge decision, flattened for the confirmation prompt."""
-
-    decision_id: str
-    ref_kind: str
-    ref_value: str
-    provider_ticker: str | None
-    provider_name: str | None
-    candidate_security_id: str
-    candidate_ticker: str | None
-    candidate_name: str | None
-    match_reason: str | None
-    # None for a feed-key bind: there is no provisional security to merge away,
-    # which is exactly what distinguishes it from an identity merge.
-    provisional_security_id: str | None
-    blast_radius: dict[str, int]
-    is_feed_key: bool
-    # The exact pending decisions an accept resolves. Empty for a merge, whose
-    # binding is already pinned to the two security ids it fuses.
-    sibling_decision_ids: tuple[str, ...] = ()
-
-
-def _feed_key_bind_scope(
-    service: SecurityLinksService, decision: dict[str, Any]
-) -> tuple[tuple[str, ...], dict[str, int]]:
-    """What a feed-key bind decides: the ref's pending ids, and the row counts.
-
-    Both ends of one confirmation compute this — the proposal states it, the
-    commit recomputes it before verifying the grant — so it has to be one
-    expression over one set of inputs or a ratified bind can stop matching its
-    own prompt. Scoped to the full ``(source_type, ref_kind, ref_value)`` key
-    ``_reject_pending_siblings`` rejects on; ``pending()`` groups by
-    ``(ref_kind, ref_value)`` alone, so counting a group would overstate the
-    radius for a symbol two feeds serve.
-
-    The ids go into the binding and the count into the radius, because they
-    answer different questions: how much this touches, and exactly which rows.
-    A grant carrying only the count is satisfied by any group of the same size,
-    so a sibling rejected and replaced between prompt and submit is auto-rejected
-    by an approval that never named it.
-    """
-    ids = service.decision_ids_for_ref(
-        ref_kind=str(decision["ref_kind"]),
-        ref_value=str(decision["ref_value"]),
-        source_type=str(decision["source_type"]),
-    )
-    return ids, {"security_links": 1, "security_link_decisions": len(ids)}
-
-
-def _load_pending_proposal(decision_id: str) -> _MergeProposal:
-    """Read the decision out of the live review queue, or raise if it isn't there."""
-    with get_database(read_only=True) as db:
-        service = SecurityLinksService(db, actor="mcp")
-        groups = service.pending()
-        for group in groups:
-            for candidate in group.candidates:
-                if candidate.decision_id == decision_id:
-                    is_feed_key = group.ref_kind in FEED_KEY_REF_KINDS
-                    if is_feed_key:
-                        # accept_impact answers "what does this merge touch", and
-                        # raises when no accepted binding exists to move. A feed
-                        # key has none by construction, so the merge preview is
-                        # both unreachable and the wrong question: binding creates
-                        # one link and resolves the ref's decisions, full stop.
-                        decision = service.decision_by_id(decision_id)
-                        # pending() returned this id from this same connection.
-                        if decision is None:  # pragma: no cover
-                            break
-                        provisional = None
-                        sibling_ids, blast_radius = _feed_key_bind_scope(
-                            service, decision
-                        )
-                    else:
-                        impact = service.accept_impact(
-                            decision_id,
-                            into=candidate.candidate_security_id,
-                        )
-                        provisional = impact.provisional_security_id
-                        blast_radius = impact.blast_radius
-                        sibling_ids = ()
-                    return _MergeProposal(
-                        decision_id=decision_id,
-                        ref_kind=group.ref_kind,
-                        ref_value=group.ref_value,
-                        provider_ticker=group.provider_ticker,
-                        provider_name=group.provider_name,
-                        candidate_security_id=candidate.candidate_security_id,
-                        candidate_ticker=candidate.candidate_ticker,
-                        candidate_name=candidate.candidate_name,
-                        match_reason=candidate.match_reason,
-                        provisional_security_id=provisional,
-                        blast_radius=blast_radius,
-                        is_feed_key=is_feed_key,
-                        sibling_decision_ids=sibling_ids,
-                    )
-    raise UserError(
-        f"No pending security merge decision '{decision_id}'.",
-        code=error_codes.MUTATION_NOTHING_TO_DO,
-        hint="List open decisions with reviews(kind='security_links').",
-    )
-
-
-# The two acceptances a security-link decision can commit. They are NOT the same
-# mutation: a merge deletes a catalog row and re-points tax lots, while a bind
-# only records which provider symbol prices a security. Every agent-facing
-# description of this decision must cover both — an accept documented solely as a
-# merge overstates what a feed-key decision does and deters confirming it.
-FEED_KEY_BIND_KIND = "security_feed_key_bind"
-IDENTITY_MERGE_KIND = "security_identity_merge"
-
-
-def _security_link_binding(
-    *,
-    decision_id: str,
-    candidate_security_id: str,
-    provisional_security_id: str | None,
-    blast_radius: dict[str, int],
-    sibling_decision_ids: tuple[str, ...] = (),
-) -> ConfirmationBinding:
-    """Bind approval without exposing the raw provider reference.
-
-    ``operation_kind`` distinguishes the two acceptances, so a grant issued for a
-    feed-key bind can never be replayed against a merge: they touch different
-    rows and only one deletes a security.
-
-    A bind's siblings are named in ``resolved_ids`` rather than left to the
-    radius count, because accepting one auto-rejects all of them: bound to the
-    count alone, a group whose membership changed between prompt and submit
-    still verifies, and the accept then rejects a decision the user never saw.
-    A merge needs no such list — its binding already pins both security ids.
-    """
-    is_feed_key = provisional_security_id is None
-    return ConfirmationBinding(
-        arguments={
-            "decision_id": decision_id,
-            "action": "accept",
-            "into": candidate_security_id,
-        },
-        resolved_ids=(
-            (candidate_security_id, *sibling_decision_ids)
-            if is_feed_key
-            else (provisional_security_id, candidate_security_id)
-        ),
-        actor="mcp",
-        profile=get_settings().profile,
-        authorization_context="local-profile",
-        operation_kind=(FEED_KEY_BIND_KIND if is_feed_key else IDENTITY_MERGE_KIND),
-        blast_radius=blast_radius,
-    )
-
-
-def _feed_key_confirm_message(p: _MergeProposal) -> str:
-    """Prompt text a human reads before a market-data symbol is bound.
-
-    Deliberately NOT the merge prompt: nothing is fused, nothing is deleted, and
-    no tax lot moves. What is at stake is which company's closes will value this
-    position — so the prompt names the provider's own answer for the symbol,
-    which is the evidence the automatic derivation refused to act on.
-    """
-    return (
-        "Confirm a price-feed binding (this decides which prices value a "
-        "position).\n\n"
-        f"BIND — {p.ref_kind}={p.ref_value}\n"
-        f"  the provider calls it: {p.provider_name or '(unknown)'}\n\n"
-        f"TO — security_id {p.candidate_security_id}:\n"
-        f"  ticker {p.candidate_ticker or '(none)'} · "
-        f"name {p.candidate_name or '(none)'}\n\n"
-        f"Queued on: {p.match_reason or 'unspecified'}. MoneyBin binds a feed key "
-        "silently only when the symbol names one catalog entry AND the provider "
-        "agrees about its exchange and issuer — this one failed that test.\n\n"
-        "Accepting stores the binding and prices this security from that symbol "
-        "on every later refresh. No security is deleted and no tax lot moves. If "
-        "the symbol names a different company, the position will be valued at "
-        "that company's price. Reversible via system_audit_undo(operation_id).\n\n"
-        "Accept this binding?"
-    )
-
-
-def _confirm_message(p: _MergeProposal) -> str:
-    """Prompt text a human reads before two instruments' tax lots are fused.
-
-    Names BOTH sides — the provisional is identified by its provider ref (the
-    catalog id it will be deleted under is an implementation detail the review
-    queue does not surface) — plus the reason the resolver refused to decide.
-
-    The price-mark clause is stated either way, never appended only when the
-    count is non-zero: ``accept_merge`` re-points the user's own valuations
-    alongside the lots, and a prompt silent on them reads as "not applicable"
-    rather than "none". ``accept_impact`` already counts them for the digest;
-    this is the sentence that puts the same number in front of a human.
-    """
-    marks = p.blast_radius.get("security_price_overrides", 0)
-    mark_clause = (
-        f"Your own valuations move with them: {marks} price mark"
-        f"{'' if marks == 1 else 's'} you set by hand will price the survivor."
-        if marks
-        else "You have set no price mark on the provisional, so none move."
-    )
-    return (
-        "Confirm a security merge (this fuses two instruments' tax lots).\n\n"
-        f"MERGE AWAY — provisional, provider ref {p.ref_kind}={p.ref_value}:\n"
-        f"  ticker {p.provider_ticker or '(none)'} · "
-        f"name {p.provider_name or '(none)'}\n\n"
-        f"INTO — survivor, security_id {p.candidate_security_id}:\n"
-        f"  ticker {p.candidate_ticker or '(none)'} · "
-        f"name {p.candidate_name or '(none)'}\n\n"
-        f"Proposed on: {p.match_reason or 'unspecified'}. The resolver proposes a "
-        "merge ONLY when it cannot decide on its own — this is an ambiguous "
-        "match, not a certain one.\n\n"
-        "Accepting re-points every accepted provider ref, tax-lot selection, "
-        "and manual investment ledger row onto the survivor, then deletes the "
-        "provisional catalog row. "
-        f"{mark_clause} "
-        "If these are not the same instrument, cost basis and every later "
-        "realized gain will be wrong. Reversible via "
-        "system_audit_undo(operation_id).\n\n"
-        "Accept this merge?"
-    )
-
-
-def _apply_accept(
-    decision_id: str,
-    into: str,
-    grant: ConfirmationGrant,
-) -> None:
-    # decided_by="user" is truthful only on this path: a human just ratified the
-    # merge through the elicitation gate above.
-    def verify(impact: SecurityLinkAcceptImpact) -> None:
-        grant.verify(
-            _security_link_binding(
-                decision_id=decision_id,
-                candidate_security_id=into,
-                provisional_security_id=impact.provisional_security_id,
-                blast_radius=impact.blast_radius,
-            )
-        )
-
-    with get_database(read_only=False) as db:
-        service = SecurityLinksService(db, actor="mcp")
-        decision = service.decision_by_id(decision_id)
-        if decision is not None and str(decision["ref_kind"]) in FEED_KEY_REF_KINDS:
-            # The merge branch's verify_accept re-derives the MERGE impact; a
-            # feed-key bind has no such impact, but it still has a blast radius —
-            # the sibling candidates its accept auto-rejects — and that radius is
-            # live state, so it is recomputed INSIDE accept_feed_key's transaction
-            # rather than here. services.md forbids verifying and then opening a
-            # separate mutation transaction: a sibling queued in that gap would be
-            # rejected by a bind the user approved without it. The grant is
-            # checked against the binding the prompt was issued for, which
-            # recorded operation_kind 'security_feed_key_bind' and cannot satisfy
-            # a merge grant.
-            def verify_bind() -> None:
-                live = service.decision_by_id(decision_id)
-                if live is None:  # pragma: no cover — _require_pending ran first
-                    raise UserError(
-                        f"No pending decision found for id {decision_id!r}.",
-                        code=error_codes.MUTATION_NOT_FOUND,
-                    )
-                sibling_ids, radius = _feed_key_bind_scope(service, live)
-                grant.verify(
-                    _security_link_binding(
-                        decision_id=decision_id,
-                        candidate_security_id=into,
-                        provisional_security_id=None,
-                        blast_radius=radius,
-                        sibling_decision_ids=sibling_ids,
-                    )
-                )
-
-            service.accept_feed_key(
-                decision_id,
-                into=into,
-                decided_by="user",
-                verify_accept=verify_bind,
-            )
-            return
-        service.accept_merge(
-            decision_id,
-            into=into,
-            decided_by="user",
-            verify_accept=verify,
-        )
-
-
-def _apply_reject(decision_id: str) -> None:
-    # decided_by="auto": no human ratified this reject — the agent called it.
-    # The column's CHECK admits only 'auto' | 'user', and recording 'user' for a
-    # decision no human made is precisely the falsehood the accept gate exists to
-    # prevent. The MCP channel itself is preserved in app.audit_log (actor='mcp').
-    with get_database(read_only=False) as db:
-        SecurityLinksService(db, actor="mcp").reject_merge(
-            decision_id, decided_by="auto"
-        )
-
-
-async def investments_securities_links_set(
-    decision_id: str,
-    action: Literal["accept", "reject"],
-    into: str | None = None,
-    confirmation_token: str | None = None,
-) -> ResponseEnvelope[SecurityLinksSetPayload]:
-    """Accept (merge) or reject one pending security merge decision.
-
-    `action` is explicit — accept vs reject is never inferred from whether
-    `into` has a value:
-
-    - `action="accept"` + `into=<the decision's own candidate_security_id>`
-      MERGES. This REQUIRES explicit human confirmation: the tool prompts the
-      user through an MCP elicitation naming both securities and the reason,
-      and merges only if they agree. A client that cannot prompt receives
-      mutation_confirmation_required with a short-lived, payload-bound token
-      for an exact retry. `into` is also a confirming safety check: it must
-      equal the decision's own candidate (on a tied group the resolver files
-      one decision per candidate), so a mistyped or stale decision_id cannot
-      merge into the wrong security.
-      Mismatched, empty, or missing `into` raises mutation_invalid_input —
-      it is never treated as a reject.
-    - `action="reject"` (pass no `into`) REJECTS — keeps the provisional
-      security as its own distinct instrument. Cheap and reversible, so no
-      confirmation is required. Only THIS decision is rejected; sibling
-      candidates for the same provider ref remain pending (rejecting one
-      candidate answers only that pairing, not whether another candidate is
-      the correct match).
-
-    Accepting commits ONE of two mutations, and the confirmation prompt names
-    which. A merge fuses two instruments' tax lots: it re-points every accepted
-    provider ref and lot selection onto the survivor and DELETES the
-    provisional catalog row. If they are not the same instrument, cost basis
-    and every later realized gain are wrong. A price-feed binding is the
-    cheaper one — it records that a provider's market-data symbol
-    (`tiingo_ticker`, `coingecko_id`) prices this security, so no row is
-    deleted, no lot moves, and the worst case is a position valued from the
-    wrong company's closes until the binding is undone.
-
-    Mutation surface: writes app.security_link_decisions + app.security_links;
-    a merge also writes app.lot_selections + raw.manual_investment_transactions
-    + app.security_price_overrides (your hand-set valuations move onto the
-    survivor) + app.securities (deleting the merged-away provisional row). A
-    feed-key binding touches none of those — no catalog row, no lot, no mark.
-    Revert with
-    system_audit_undo(operation_id) — the whole cascade is one audited operation
-    and reverses atomically; find the operation_id via system_audit. Find pending
-    decisions with investments_securities_links_pending.
-
-    Args:
-        decision_id: The decision id to act on (from
-            investments_securities_links_pending).
-        action: "accept" (merge, requires `into` + human confirmation) or
-            "reject" (keep the provisional security; pass no `into`).
-        into: With action="accept", the candidate_security_id to merge into —
-            must equal the decision's own candidate_security_id. Invalid with
-            action="reject".
-        confirmation_token: Opaque payload-bound token returned to clients that
-            cannot elicit. Used only with action="accept".
-    """
-    if action not in ("accept", "reject"):
-        raise UserError(
-            f"action must be 'accept' or 'reject' (got {action!r}).",
-            code=error_codes.MUTATION_INVALID_INPUT,
-        )
-    if action == "reject":
-        if into is not None:
-            raise UserError(
-                "'into' is only valid with action='accept'. To reject, pass "
-                "action='reject' with no 'into'.",
-                code=error_codes.MUTATION_INVALID_INPUT,
-            )
-        # DB work off the event loop: this tool is a coroutine (it awaits the
-        # elicitation), so a blocking DuckDB write here would stall the server.
-        await asyncio.to_thread(_apply_reject, decision_id)
-        status = "rejected"
-    else:
-        if not into:
-            raise UserError(
-                "action='accept' requires 'into' = the target_id shown by "
-                "reviews(kind='security_links'). "
-                "An empty 'into' is not a reject — pass action='reject' for that.",
-                code=error_codes.MUTATION_INVALID_INPUT,
-            )
-        if confirmation_token is None:
-            proposal = await asyncio.to_thread(_load_pending_proposal, decision_id)
-            if into != proposal.candidate_security_id:
-                # Refuse BEFORE prompting: a doomed merge must not cost the user a
-                # confirmation. The service re-checks this; this is the boundary copy.
-                raise UserError(
-                    f"'into' does not match decision '{decision_id}' — it must be that "
-                    "decision's own candidate_security_id.",
-                    code=error_codes.MUTATION_INVALID_INPUT,
-                    hint=("Re-read the decision with reviews(kind='security_links')."),
-                )
-            binding = _security_link_binding(
-                decision_id=decision_id,
-                candidate_security_id=into,
-                provisional_security_id=proposal.provisional_security_id,
-                blast_radius=proposal.blast_radius,
-                sibling_decision_ids=proposal.sibling_decision_ids,
-            )
-            message = (
-                _feed_key_confirm_message(proposal)
-                if proposal.is_feed_key
-                else _confirm_message(proposal)
-            )
-        else:
-            binding = None
-            message = ""
-        grant = await grant_confirmation_or_raise(
-            binding=binding,
-            message=message,
-            confirmation_token=confirmation_token,
-        )
-        await asyncio.to_thread(
-            _apply_accept,
-            decision_id,
-            into,
-            grant,
-        )
-        status = "accepted"
-    return build_envelope(
-        data=SecurityLinksSetPayload(decision_id=decision_id, status=status),
-        actions=[
-            "Use reviews(kind='security_links') for remaining pending decisions",
-            "Reverse this decision with system_audit_undo(operation_id) — find "
-            "the operation_id with system_audit",
-        ],
-    )
-
-
-def investments_securities_links_history(
-    limit: int = 50,
-) -> ResponseEnvelope[SecurityLinksHistoryPayload]:
-    """Recent security-link decisions (all statuses), newest first.
-
-    Args:
-        limit: Maximum rows (default 50).
-    """
-    with get_database(read_only=True) as db:
-        rows = SecurityLinksService(db, actor="mcp").history(limit=limit)
-    payload = SecurityLinksHistoryPayload.from_rows(rows)
-    return build_envelope(
-        data=payload,
-        actions=["Use reviews(kind='security_links') for the active review queue"],
     )
 
 
@@ -1524,17 +796,6 @@ def register_investment_coarse_reads(mcp: FastMCP) -> None:
 
 
 # ─── Registration ──────────────────────────────────────────────────────────
-
-_LEGACY_INTERNAL_CALLBACKS = (
-    investments,
-    investments_holdings,
-    investments_lots,
-    investments_gains,
-    investments_securities,
-    investments_securities_links_pending,
-    investments_securities_links_set,
-    investments_securities_links_history,
-)
 
 
 def register_investments_tools(mcp: FastMCP) -> None:

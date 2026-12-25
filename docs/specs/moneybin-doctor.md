@@ -24,7 +24,9 @@ Related specs:
 
 ### Invariant execution: SQLMesh named audits + DoctorService extras
 
-Row-level invariants are defined as SQLMesh standalone named audits in `src/moneybin/sqlmesh/audits/`. Each audit is a `SELECT` query that returns violation rows — SQLMesh's convention. `DoctorService` auto-discovers all named audits via `ctx.standalone_audits`, renders each query with `audit.render_audit_query().sql(dialect="duckdb")`, and executes it against the open database connection.
+Row-level invariants are defined as SQLMesh standalone named audits in `src/moneybin/sqlmesh/audits/`. Each audit is a `SELECT` query that returns violation rows — SQLMesh's convention. `src/moneybin/audits/runner.py` reads those files itself and runs each query on the caller's connection, and `DoctorService` reports the outcomes. It does not load SQLMesh: rendering six plain `SELECT` statements that way took seconds and needed a write connection.
+
+The runner accepts one file form only: an `AUDIT (...)` header that declares exactly `name` and `standalone TRUE`, then one `SELECT` with no SQLMesh macro or Jinja template. Any other file, or a name declared twice, raises `AuditDefinitionError` and stops the doctor run, because the files ship with MoneyBin and a broken one is a broken build. An audit whose query fails against the database is reported `skipped` on its own line and does not stop the others.
 
 Two additional checks that don't fit the "return violation rows" model (percentage thresholds, cross-layer counts) live as direct SQL in `DoctorService`.
 
@@ -32,7 +34,7 @@ Adding a new invariant in the future: add a `.sql` file to `src/moneybin/sqlmesh
 
 ### Connection model
 
-`DoctorService` is read-only by design. It takes a `Database` via constructor; current call sites (`mcp/tools/system.py` and `cli/commands/system/doctor.py`) still open with `get_database()` (write mode), but [ADR-010](../decisions/010-writer-coordination.md) has shipped `get_database(read_only=True)`, so flipping the call sites is a small follow-up the design unlocks. `sqlmesh_context()` (used by `DoctorService._run_sqlmesh_audits()`) accepts an explicit `db: Database` parameter — the caller passes its connection.
+`DoctorService` is read-only. It takes a `Database` via constructor, and both call sites (`mcp/tools/system.py` and `cli/commands/system/doctor.py`) open it with `get_database(read_only=True)`, so a health check never takes the write lock and other reads can run beside it. Like any read, it still waits while another process holds the database open for writing. The gauges the checks set therefore reach `app.metrics` only from a session that also wrote business data ([`database-writer-coordination.md`](database-writer-coordination.md) Phase 4).
 
 ## Invariants
 
@@ -49,7 +51,7 @@ Adding a new invariant in the future: add a `.sql` file to `src/moneybin/sqlmesh
 
 Each audit returns the offending `transaction_id` (or `debit_transaction_id` for transfers, `investment_transaction_id` for the investment ledger) as the first column. `DoctorService` uses this column for `--verbose` affected-ID output.
 
-**Every audit file must declare `standalone TRUE`.** Without it SQLMesh loads the file as a *generic* `ModelAudit` that only executes when a model names it in an `audits (...)` property — so it silently never runs, and the suite stays green while the invariant goes unchecked. Standalone audits are also structurally non-blocking (a failure warns rather than raising), so a passing test run is never evidence that an audit holds.
+**Every audit file must declare `standalone TRUE`.** Without it SQLMesh loads the file as a *generic* `ModelAudit` that only executes when a model names it in an `audits (...)` property — so during a SQLMesh run it silently never executes. The runner refuses such a file. Standalone audits are also structurally non-blocking (a failure warns rather than raising), so a passing test run is never evidence that an audit holds.
 
 ### DoctorService extras (hardcoded)
 
@@ -66,6 +68,11 @@ direct ID targeting. A pass means no known local gap, not proof of all provider
 history or agreement with a bank statement.
 Cash-flow and spending reports point here when relevant known incompleteness
 affects their totals; the reports do not repeat these diagnostic details.
+
+**`account_ids_issued`** — Warns when a stored account id was not issued by
+MoneyBin and may be an account number, and names `db reissue-account-ids`.
+Detail holds counts only; `affected_ids` stays empty because the id is the
+sensitive value.
 
 **`sync_health`** — Reads the configured broker's connection listing using the
 existing profile identity and session. It never creates an identity, launches
@@ -387,7 +394,7 @@ The full doctor selection returns affected IDs where the doctor contract permits
 
 **Audit SQL column contract:** Each named audit's SELECT must return the violation entity's ID as the first column (e.g., `transaction_id`, `debit_transaction_id`). `DoctorService` uses `row[0]` for `affected_ids` — this is a convention, not schema-enforced. Document it in `src/moneybin/sqlmesh/audits/README.md` or a comment in `DoctorService`.
 
-**SQLMesh context in tests:** Unit tests mock `sqlmesh_context()` and inject pre-rendered SQL to avoid loading the full SQLMesh project. E2E tests use a real profile with a test database.
+**Audit queries in tests:** Unit tests replace `load_audit_queries()` with their own SQL. `test_audit_runner.py` checks that every shipped audit returns the same rows as SQLMesh's rendering of it. E2E tests use a real profile with a test database.
 
 ## Files to Create
 
@@ -415,7 +422,7 @@ The full doctor selection returns affected IDs where the doctor contract permits
 - Each invariant: one test with clean fixture data (pass), one with deliberate violation (fail)
 - `run_all()` aggregates all results correctly
 - `verbose=True` populates `affected_ids`; `verbose=False` returns empty list
-- `sqlmesh_context()` mocked; audit SQL injected directly
+- `load_audit_queries()` replaced; audit SQL injected directly
 
 **CLI** (`tests/moneybin/test_cli/test_doctor.py`):
 - Clean pipeline → exit 0, `--output json` shape valid

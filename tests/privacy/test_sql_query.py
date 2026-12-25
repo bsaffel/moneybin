@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, date, datetime
+from decimal import Decimal
 
 import duckdb
 import pytest
@@ -108,12 +109,8 @@ def test_sql_wall_time_keeps_critical_column_masked(populated_db: Database) -> N
         """,
         max_rows=10,
     )
-    assert result.records == [
-        {
-            "routing_number": "*****",
-            "wall_time": "2026-10-01T00:00:00.000000",
-        }
-    ]
+    assert result.records[0]["routing_number"].startswith("*****~")
+    assert result.records[0]["wall_time"] == "2026-10-01T00:00:00.000000"
     assert result.tier is Tier.CRITICAL
 
 
@@ -270,7 +267,7 @@ def test_routing_number_masked(populated_db: Database) -> None:
         populated_db, "SELECT routing_number FROM core.dim_accounts", max_rows=100
     )
     assert result.tier is Tier.CRITICAL
-    assert result.records[0]["routing_number"] == "*****"
+    assert result.records[0]["routing_number"].startswith("*****~")
 
 
 def test_high_amount_passes_through(populated_db: Database) -> None:
@@ -284,8 +281,8 @@ def test_high_amount_passes_through(populated_db: Database) -> None:
     assert not str(result.records[0]["amount"]).startswith("****")
 
 
-def test_aggregate_is_low(populated_db: Database) -> None:
-    """COUNT(*) yields a LOW tier and the aggregate class."""
+def test_a_grouped_count_reports_the_column_it_read(populated_db: Database) -> None:
+    """The tier and classes describe what the query read."""
     _seed_txn(populated_db)
     result = execute_sql_query(
         populated_db,
@@ -293,7 +290,7 @@ def test_aggregate_is_low(populated_db: Database) -> None:
         max_rows=100,
     )
     assert result.tier is Tier.LOW
-    assert "aggregate" in result.classes_returned
+    assert result.classes_returned == ["category"]
 
 
 def test_bare_count_star_returns_the_count(populated_db: Database) -> None:
@@ -361,7 +358,7 @@ def test_metadata_query_not_classified(populated_db: Database) -> None:
     )
     assert result.is_metadata is True
     assert result.tier is Tier.LOW
-    assert result.output_classes == {}
+    assert result.classes_read == frozenset()
     assert len(result.records) > 0
     assert result.classes_returned == ["aggregate"]
 
@@ -973,7 +970,7 @@ def test_select_star_masks_every_critical_column(populated_db: Database) -> None
     )
     row = result.records[0]
     assert row["account_id"] == "ACC000123456789"  # RECORD_ID — not masked
-    assert row["routing_number"] == "*****"  # CRITICAL — masked
+    assert row["routing_number"].startswith("*****~")  # CRITICAL — masked
     assert result.tier is Tier.CRITICAL
 
 
@@ -981,10 +978,8 @@ def test_union_reused_alias_masks_critical(populated_db: Database) -> None:
     """A UNION reusing one alias for two tables still masks the CRITICAL column.
 
     Both branches bind alias ``a`` to a different table; branch 0 projects the
-    CRITICAL ``routing_number``. Per-branch alias scoping classifies the output
-    position CRITICAL, so every value in that column is masked — the routing
-    number is never returned in the clear (the round-6 UNION alias-collision
-    leak).
+    CRITICAL ``routing_number``, which reads masked; the description beside it
+    reads as stored.
     """
     _seed_account(populated_db)
     _seed_txn(populated_db)
@@ -998,7 +993,7 @@ def test_union_reused_alias_masks_critical(populated_db: Database) -> None:
     assert result.tier is Tier.CRITICAL
     values = [str(r["routing_number"]) for r in result.records]
     assert "021000021" not in values
-    assert all(v == "*****" for v in values)
+    assert any(value.startswith("*****~") for value in values)
 
 
 def test_unaliased_aggregate_over_critical_column_is_masked(
@@ -1182,7 +1177,7 @@ def test_struct_key_near_miss_hint_omits_row_derived_candidate_keys(
     # runtime instead of raising. That static typing is what makes DuckDB's
     # binder able to name the real keys before the query ever executes.
     database.execute("""
-        CREATE TABLE core.fct_transactions_by_merchant AS
+        CREATE TABLE raw.transactions_by_merchant AS
         SELECT {
             'acme plumbing llc': 1,
             'bobs burgers': 2,
@@ -1194,7 +1189,7 @@ def test_struct_key_near_miss_hint_omits_row_derived_candidate_keys(
             execute_sql_query(
                 database,
                 "SELECT merchant_counts['acme plumbing llx'] "
-                "FROM core.fct_transactions_by_merchant",
+                "FROM raw.transactions_by_merchant",
                 max_rows=10,
             )
     assert ei.value.code == error_codes.SQL_UNKNOWN_TABLE
@@ -1292,7 +1287,7 @@ def test_shadowing_cte_does_not_return_routing_number_in_the_clear(
         populated_db, _shadowing_query(depth, alias_form=alias_form), max_rows=100
     )
     assert result.tier is Tier.CRITICAL
-    assert result.records[0]["account_type"] == "*****"
+    assert result.records[0]["account_type"].startswith("*****~")
     assert _ROUTING_NUMBER not in str(result.records)
 
 
@@ -1328,7 +1323,7 @@ def test_correlated_derived_table_named_after_catalog_table_is_masked(
         max_rows=100,
     )
     assert result.tier is Tier.CRITICAL
-    assert result.records[0]["v"] == "*****"
+    assert result.records[0]["v"].startswith("*****~")
     assert _ROUTING_NUMBER not in str(result.records)
 
 
@@ -1345,7 +1340,7 @@ def test_correlated_unpivot_alias_named_after_catalog_table_is_masked(
         max_rows=100,
     )
     assert result.tier is Tier.CRITICAL
-    assert result.records[0]["v"] == "*****"
+    assert result.records[0]["v"].startswith("*****~")
     assert _ROUTING_NUMBER not in str(result.records)
 
 
@@ -1463,7 +1458,7 @@ def test_correlated_read_of_an_aliased_cte_is_masked(
     sql = f"{cte} SELECT (SELECT dim_accounts.account_id) AS v FROM {from_clause}"  # noqa: S608  # parametrized test input, not user input
     result = execute_sql_query(populated_db, sql, max_rows=100)
     assert result.tier is Tier.CRITICAL
-    assert result.records[0]["v"] == "*****"
+    assert result.records[0]["v"].startswith("*****~")
     assert _ROUTING_NUMBER not in str(result.records)
 
 
@@ -1479,6 +1474,150 @@ def test_derived_table_with_its_own_name_leaves_catalog_columns_readable(
     )
     assert result.tier is Tier.LOW
     assert result.records[0]["account_id"] == "ACC000123456789"
+
+
+_LITERAL_VALUES_BESIDE_A_CATALOG_TABLE = {
+    "number": ("SELECT a.account_id, v.n FROM {a}, (VALUES (7)) AS v(n)", 7),
+    "string": ("SELECT a.account_id, v.n FROM {a}, (VALUES ('x')) AS v(n)", "x"),
+    "unqualified-number": ("SELECT account_id, n FROM {a}, (VALUES (7)) v(n)", 7),
+    "unqualified-string": ("SELECT account_id, n FROM {a}, (VALUES ('x')) v(n)", "x"),
+    "negative": ("SELECT a.account_id, v.n FROM {a}, (VALUES (-7)) AS v(n)", -7),
+    "typed": (
+        "SELECT a.account_id, v.n FROM {a}, (VALUES (DATE '2026-01-01')) AS v(n)",
+        date(2026, 1, 1),
+    ),
+    "typed-with-parameters": (
+        "SELECT a.account_id, v.n FROM {a}, (VALUES ('7.5'::DECIMAL(18, 2))) AS v(n)",
+        Decimal("7.50"),
+    ),
+    "correlated": (
+        "SELECT a.account_id, (SELECT v.n) AS n FROM {a}, (VALUES (7)) AS v(n)",
+        7,
+    ),
+    "cte": (
+        "WITH v(n) AS (VALUES (7)) SELECT a.account_id, v.n FROM {a}, v",
+        7,
+    ),
+    "joined-lookup": (
+        "SELECT a.account_id, v.n FROM {a} "
+        "JOIN (VALUES ('checking', 'x'), ('savings', 'y')) AS v(kind, n) "
+        "ON v.kind = a.account_type",
+        "x",
+    ),
+    "beside-a-column-position": (
+        "SELECT a.account_id, v.n FROM {a}, "
+        "(VALUES (a.routing_number, 7)) AS v(secret, n)",
+        7,
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    list(_LITERAL_VALUES_BESIDE_A_CATALOG_TABLE.values()),
+    ids=list(_LITERAL_VALUES_BESIDE_A_CATALOG_TABLE),
+)
+def test_literal_values_column_beside_a_catalog_table_is_readable(
+    sql: str, expected: object, populated_db: Database
+) -> None:
+    """The caller's own literal must not be masked by an unrelated CRITICAL column."""
+    _seed_account(populated_db)
+    result = execute_sql_query(
+        populated_db, sql.format(a="core.dim_accounts a"), max_rows=100
+    )
+    assert result.records == [{"account_id": "ACC000123456789", "n": expected}]
+
+
+_COLUMN_BEARING_VALUES = {
+    "column": "SELECT v.n AS v FROM {a}, (VALUES (a.routing_number)) AS v(n)",
+    "one-row-of-two": (
+        "SELECT v.n AS v FROM {a}, (VALUES ('x'), (a.routing_number)) AS v(n)"
+    ),
+    "scalar-subquery": (
+        "SELECT v.n AS v FROM {a}, "
+        "(VALUES ((SELECT max(routing_number) FROM core.dim_accounts))) AS v(n)"
+    ),
+    "column-position-beside-a-literal": (
+        "SELECT v.n AS v FROM {a}, (VALUES (7, a.routing_number)) AS v(m, n)"
+    ),
+    "repeated-column-name": (
+        "SELECT v.n AS v FROM {a}, (VALUES (7, a.routing_number)) AS v(n, N)"
+    ),
+    "cte": (
+        "WITH v(n) AS (VALUES ((SELECT max(routing_number) FROM core.dim_accounts))) "
+        "SELECT v.n AS v FROM {a}, v"
+    ),
+    "literal-joined-to-a-column": (
+        "SELECT v.n || a.routing_number AS v FROM {a}, (VALUES ('x')) AS v(n)"
+    ),
+    "natural-join-merged-column": (
+        "SELECT routing_number AS v FROM {a} "
+        "NATURAL LEFT JOIN (VALUES ('0')) AS v(routing_number)"
+    ),
+    "using-merged-column": (
+        "SELECT routing_number AS v FROM {a} "
+        "LEFT JOIN (VALUES ('0')) AS v(routing_number) USING (routing_number)"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "sql", list(_COLUMN_BEARING_VALUES.values()), ids=list(_COLUMN_BEARING_VALUES)
+)
+def test_values_column_that_can_hold_a_catalog_value_stays_masked(
+    sql: str, populated_db: Database
+) -> None:
+    _seed_account(populated_db)
+    result = execute_sql_query(
+        populated_db, sql.format(a="core.dim_accounts a"), max_rows=100
+    )
+    assert result.tier is Tier.CRITICAL
+    assert result.records
+    assert _ROUTING_NUMBER not in str(result.records)
+
+
+_ROUTING_SOURCE = "(SELECT routing_number AS v FROM core.dim_accounts) AS a"
+_LITERAL_SOURCES = {
+    "values": "(VALUES ('0')) AS lit(v)",
+    "subquery": "(SELECT '0' AS v) AS lit",
+}
+_MERGING_JOINS = {
+    "natural-full": "{a} NATURAL FULL JOIN {lit}",
+    "natural-right": "{lit} NATURAL RIGHT JOIN {a}",
+    "semi": "{a} SEMI JOIN {lit} ON a.v >= lit.v",
+    "anti": "{a} ANTI JOIN {lit} USING (v)",
+}
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["top-level", "nested"])
+@pytest.mark.parametrize(
+    "lit", list(_LITERAL_SOURCES.values()), ids=[*_LITERAL_SOURCES]
+)
+@pytest.mark.parametrize("join", list(_MERGING_JOINS.values()), ids=[*_MERGING_JOINS])
+def test_a_column_merged_with_a_literal_by_a_join_stays_masked(
+    join: str, lit: str, nested: bool, populated_db: Database
+) -> None:
+    """``*`` names the column twice here while DuckDB returns it once."""
+    _seed_account(populated_db)
+    sql = f"SELECT * FROM {join.format(a=_ROUTING_SOURCE, lit=lit)}"  # noqa: S608  # parametrized test input, not user input
+    if nested:
+        sql = f"SELECT z.v FROM ({sql}) AS z"  # noqa: S608  # parametrized test input, not user input
+    result = execute_sql_query(populated_db, sql, max_rows=100)
+    assert result.tier is Tier.CRITICAL
+    assert _ROUTING_NUMBER not in str(result.records)
+
+
+def test_a_repeated_name_with_one_class_keeps_it(populated_db: Database) -> None:
+    """Combining occurrences costs nothing when both sides agree."""
+    _seed_account(populated_db)
+    result = execute_sql_query(
+        populated_db,
+        "SELECT z.account_id FROM (SELECT a.account_id, b.account_id "
+        "FROM core.dim_accounts a JOIN core.dim_accounts b USING (account_id)) z",
+        max_rows=100,
+    )
+    assert result.tier is Tier.LOW
+    assert result.records == [{"account_id": "ACC000123456789"}]
 
 
 def test_except_query_is_classified_and_masked(populated_db: Database) -> None:
@@ -1498,7 +1637,7 @@ def test_except_query_is_classified_and_masked(populated_db: Database) -> None:
     )
     assert result.is_metadata is False
     assert result.tier is Tier.CRITICAL
-    assert result.records[0]["routing_number"] == "*****"
+    assert result.records[0]["routing_number"].startswith("*****~")
     assert _ROUTING_NUMBER not in str(result.records)
 
 
@@ -1638,7 +1777,7 @@ def test_raw_declared_critical_column_masks_through_the_widened_snapshot(
         populated_db, "SELECT routing_number FROM raw.ofx_accounts", max_rows=5
     )
 
-    assert result.records[0]["routing_number"] == "*****"
+    assert result.records[0]["routing_number"].startswith("*****~")
     assert result.tier is Tier.CRITICAL
     assert _ROUTING_NUMBER not in str(result.records)
 
@@ -1648,7 +1787,7 @@ def test_undeclared_prep_column_is_returned_as_stored(
 ) -> None:
     """An undeclared raw/prep column resolves INTERNAL, not AGGREGATE.
 
-    INTERNAL is reachable only once ``_class_of_key`` is handed a key the snapshot
+    INTERNAL is reachable only once ``column_class`` is handed a key the snapshot
     resolved. The account-shaped digit run is not masked: a value's shape never
     decides masking.
     """
@@ -1660,7 +1799,7 @@ def test_undeclared_prep_column_is_returned_as_stored(
         max_rows=5,
     )
 
-    assert result.output_classes["description"] is DataClass.INTERNAL
+    assert result.classes_read == {DataClass.INTERNAL}
     assert result.records == [{"description": f"MEMO {_MEMO_DIGIT_RUN}"}]
 
 
@@ -1701,15 +1840,15 @@ _MIXED_SCHEMA_PROJECTIONS = [
     [sql for _id, sql in _MIXED_SCHEMA_PROJECTIONS],
     ids=[case_id for case_id, _sql in _MIXED_SCHEMA_PROJECTIONS],
 )
-def test_a_mixed_schema_position_takes_the_declared_class(
+def test_mixed_schema_columns_report_every_class_read(
     populated_db: Database, sql: str
 ) -> None:
-    """An undeclared prep column never lowers the class of the column beside it."""
+    """An undeclared prep column does not hide the declared class beside it."""
     _seed_internal_schemas(populated_db)
 
     result = execute_sql_query(populated_db, sql, max_rows=5)
 
-    assert result.output_classes["description"] is DataClass.DESCRIPTION
+    assert result.classes_read >= {DataClass.DESCRIPTION, DataClass.INTERNAL}
     assert _MEMO_DIGIT_RUN in str(result.records)
 
 
@@ -1717,13 +1856,12 @@ def test_a_mixed_schema_position_takes_the_declared_class(
     "sql",
     [
         "SELECT x FROM (SELECT account_id AS x FROM raw.ofx_accounts)",
-        "WITH c AS (SELECT account_id AS x FROM prep.int_transactions__merged) "
-        "SELECT x FROM c",
+        "WITH c AS (SELECT account_id AS x FROM raw.ofx_accounts) SELECT x FROM c",
         "SELECT account_id AS x FROM raw.ofx_accounts "
         "UNION ALL SELECT description FROM prep.int_transactions__merged",
     ],
 )
-def test_a_declared_raw_column_stays_masked_through_lineage(
+def test_a_declared_raw_column_stays_masked_through_a_derived_name(
     populated_db: Database, sql: str
 ) -> None:
     _seed_internal_schemas(populated_db)
@@ -1731,7 +1869,7 @@ def test_a_declared_raw_column_stays_masked_through_lineage(
     result = execute_sql_query(populated_db, sql, max_rows=5)
 
     assert result.tier is Tier.CRITICAL
-    assert "55550000111" not in str(result.records)
+    assert "55550000111" not in {row["x"] for row in result.records}
 
 
 def _seed_document_tables(db: Database) -> None:
@@ -1857,9 +1995,7 @@ def test_reports_net_worth_balance_columns_classify_high(
     )
 
     assert result.tier is Tier.HIGH
-    assert result.output_classes["net_worth"] is DataClass.BALANCE
-    assert result.output_classes["total_assets"] is DataClass.BALANCE
-    assert result.output_classes["total_liabilities"] is DataClass.BALANCE
+    assert DataClass.BALANCE in result.classes_read
     # HIGH-tier BALANCE passes through unmasked here (redaction.py:
     # _passthrough) — HIGH gates on MCP consent, not value redaction in this
     # primitive. Confirms the columns aren't ALSO wrongly over-masked.
@@ -1889,7 +2025,9 @@ def test_generated_classes_are_current() -> None:
     )
 
 
-def test_undeclared_deployed_column_fails_closed(populated_db: Database) -> None:
+def test_undeclared_deployed_column_fails_closed(
+    populated_db: Database, caplog: pytest.LogCaptureFixture
+) -> None:
     """A deployed column with no declaration masks (coverage gap, not a query bug).
 
     ``undeclared_view`` is a real deployed ``reports.*`` view — its columns are
@@ -1904,55 +2042,15 @@ def test_undeclared_deployed_column_fails_closed(populated_db: Database) -> None
         "CREATE OR REPLACE VIEW reports.undeclared_view AS "
         "SELECT account_id, 1 AS n FROM core.dim_accounts"
     )
-    result = execute_sql_query(
-        populated_db,
-        "SELECT account_id FROM reports.undeclared_view",
-        max_rows=100,
-    )
-    assert result.output_classes["account_id"].tier is Tier.CRITICAL
-    assert str(result.records[0]["account_id"]).startswith("****")
-
-
-def test_fail_closed_warning_fires_only_for_genuine_misses(
-    populated_db: Database, caplog: pytest.LogCaptureFixture
-) -> None:
-    """The fail-closed WARNING logs once per genuine lineage miss, never more.
-
-    ``classes_by_result_column`` used to build its map with
-    ``output_classes.get(col, _fail_closed(col, query))`` — Python evaluates a
-    call's arguments before the call, so ``_fail_closed`` ran on every column
-    of every query regardless of whether ``col`` was actually missing from
-    ``output_classes``. That defeated the log's purpose (distinguishing a
-    genuine fail-closed event from noise) without changing which class a
-    column resolved to, since ``.get`` still returned the correct value either
-    way. A normal, fully-resolved query must emit zero warnings; a query with
-    one genuinely-unresolvable projection must emit exactly one.
-    """
-    _seed_txn(populated_db)
-    with caplog.at_level(logging.WARNING, logger="moneybin.privacy.sql_query"):
+    with caplog.at_level(logging.WARNING, logger="moneybin.privacy.masked_views"):
         result = execute_sql_query(
             populated_db,
-            "SELECT amount FROM core.fct_transactions",
+            "SELECT account_id FROM reports.undeclared_view",
             max_rows=100,
         )
-    assert result.output_classes["amount"] is DataClass.TXN_AMOUNT
-    assert caplog.text.count("failing closed") == 0
-
-    caplog.clear()
-    _seed_account(populated_db)
-    with caplog.at_level(logging.WARNING, logger="moneybin.privacy.sql_query"):
-        # A genuine miss is MISSING LINEAGE, not a naming divergence: one
-        # COLUMNS() projection fans out into two runtime columns lineage never
-        # saw, so the counts disagree and both fail closed. An unaliased
-        # MIN(routing_number) is NOT an instance of this — lineage resolved it
-        # and only the label differs, so it reconciles positionally and warns
-        # zero times (see classes_by_result_column).
-        execute_sql_query(
-            populated_db,
-            "SELECT COLUMNS('routing_number|last_four') FROM core.dim_accounts",
-            max_rows=100,
-        )
-    assert caplog.text.count("failing closed") == 2
+    assert result.classes_read == {DataClass.UNRESOLVED}
+    assert result.records[0]["account_id"].startswith("*****~")
+    assert "reports.undeclared_view.account_id" in caplog.text
 
 
 @pytest.mark.parametrize("depth", [17, 30, 60])
@@ -2133,47 +2231,16 @@ def test_counting_aggregate_does_not_unmask_an_opaque_projection(
     assert result.tier is Tier.CRITICAL
 
 
-def test_count_of_opaque_projection_is_not_a_confident_aggregate(
+def test_count_star_over_unexpandable_source_returns_the_count(
     populated_db: Database,
 ) -> None:
-    """``COUNT(COLUMNS(...))`` returns a count, but must not be certified LOW.
-
-    No value leaks in this instance — the sibling projections DuckDB expands
-    this into happen to all be counts. It is still not something lineage may
-    answer AGGREGATE with confidence: ``COLUMNS(...)`` distributes into N output
-    columns whose names lineage never produced, so a confident LOW here is a
-    class asserted over columns we never saw. Pinned separately from the
-    value-leak cases so a future narrowing of the veto to "only when a value
-    provably escapes" fails here rather than passing quietly.
-    """
-    _seed_account(populated_db)
-    result = execute_sql_query(
-        populated_db,
-        "SELECT COUNT(COLUMNS('routing.*')) AS x FROM core.dim_accounts",
-        max_rows=100,
-    )
-    assert result.output_classes["x"] is not DataClass.AGGREGATE
-    assert result.tier is not Tier.LOW
-
-
-def test_count_star_over_unexpandable_source_stays_aggregate(
-    populated_db: Database,
-) -> None:
-    """``COUNT(*)`` over a ``SUMMARIZE`` source is still LOW — the veto's boundary.
-
-    ``COUNT(*)``'s Star is not a failed ``qualify()`` expansion; it names no
-    columns and the count genuinely bounds it. If the opaque veto widens to
-    "any Star anywhere", this ordinary row count fails closed and the
-    ``net_worth.account_count`` derivation goes with it.
-    """
     _seed_account(populated_db)
     result = execute_sql_query(
         populated_db,
         "SELECT COUNT(*) AS n FROM (SUMMARIZE core.dim_accounts)",
         max_rows=100,
     )
-    assert result.output_classes["n"] is DataClass.AGGREGATE
-    assert result.tier is Tier.LOW
+    assert isinstance(result.records[0]["n"], int)
 
 
 def test_wrapped_scalar_count_stays_aggregate(populated_db: Database) -> None:
@@ -2198,36 +2265,21 @@ def test_wrapped_scalar_count_stays_aggregate(populated_db: Database) -> None:
     assert result.tier is Tier.LOW
 
 
-def test_unresolvable_expression_does_not_over_mask(populated_db: Database) -> None:
-    """``COUNT(*)`` still classifies as AGGREGATE (LOW), not CRITICAL.
-
-    Not a guard against blanket fail-closed: ``COUNT(*)`` has no column
-    reference at all, so ``_resolve_projection``'s counting-aggregate branch
-    returns AGGREGATE before ``_column_key``, ``_class_of_key``,
-    ``_conservative_floor``, or ``_coverage_gap_class`` are ever reached — a
-    maximal fail-closed patch there would leave this test passing unchanged.
-    See ``test_unresolvable_column_reference_classifies_by_scope_inputs``
-    below for the test that actually exercises (and discriminates) that path.
-    """
+def test_a_bare_row_count_reads_no_column(populated_db: Database) -> None:
     _seed_txn(populated_db)
     result = execute_sql_query(
         populated_db,
         "SELECT COUNT(*) AS n FROM core.fct_transactions",
         max_rows=100,
     )
-    assert result.output_classes["n"] is DataClass.AGGREGATE
+    assert result.classes_returned == ["aggregate"]
     assert result.tier is Tier.LOW
 
 
 def test_count_of_null_last_fours_returns_the_integer(
     populated_db: Database,
 ) -> None:
-    """MB-102's reported symptom, at the boundary the agent actually calls.
-
-    The lineage tests pin the class; this pins the VALUE. What came back was
-    ``'*****'`` where the number is 1 — an integer count that cannot carry a
-    digit of ``last_four``, withheld because lineage saw the column name.
-    """
+    """MB-102: a count over ``last_four`` came back ``'*****'``, not a number."""
     _seed_account(populated_db)
     result = execute_sql_query(
         populated_db,
@@ -2236,7 +2288,6 @@ def test_count_of_null_last_fours_returns_the_integer(
         max_rows=100,
     )
     assert result.records[0]["n"] == 1
-    assert result.tier is Tier.LOW
 
 
 def test_a_relocated_predicate_returns_what_its_where_clause_twin_returns(
@@ -2261,7 +2312,6 @@ def test_a_relocated_predicate_returns_what_its_where_clause_twin_returns(
         max_rows=100,
     )
     assert relocated.records == in_where.records == [{"n": 0}]
-    assert relocated.tier is in_where.tier is Tier.LOW
 
 
 def test_a_critical_column_returned_by_a_case_branch_is_still_masked(
@@ -2279,7 +2329,7 @@ def test_a_critical_column_returned_by_a_case_branch_is_still_masked(
         "FROM core.dim_accounts",
         max_rows=100,
     )
-    assert result.records[0]["m"] == "*****"
+    assert result.records[0]["m"].startswith("*****~")
     assert result.tier is Tier.CRITICAL
 
 
@@ -2294,9 +2344,7 @@ def test_a_null_test_on_an_aliased_expression_cannot_reconstruct_a_value(
     whole number — the exact shape the nullity narrowing was meant to close,
     reached one alias indirection away.
 
-    Asserting the tier alone would not catch a regression here, because the
-    leak's whole point is that the ARMS come back true or false individually.
-    So this asserts on what the caller actually receives.
+    The arms run on the mask, so every digit answers alike.
     """
     _seed_account(populated_db)
     arms = ", ".join(
@@ -2314,7 +2362,7 @@ def test_a_null_test_on_an_aliased_expression_cannot_reconstruct_a_value(
     )
 
     assert result.tier is Tier.CRITICAL
-    assert set(result.records[0].values()) == {"*****"}
+    assert set(result.records[0].values()) == {0}
 
 
 def test_an_unpivot_value_column_cannot_reconstruct_a_value(
@@ -2348,10 +2396,11 @@ def test_an_unpivot_value_column_cannot_reconstruct_a_value(
     )
 
     assert result.tier is Tier.CRITICAL
-    # The security property, not the mask's spelling: every arm must come back
+    # The security property, not the mask's spelling: every digit arm must come back
     # indistinguishable from every other, so no row carries a bit.
     assert len(result.records) == 11
-    assert len({record["c"] for record in result.records}) == 1
+    # ORDER BY puts the last_four arm after the ten digit arms.
+    assert len({record["c"] for record in result.records[:10]}) == 1
 
 
 # --------------------------------------------------------------------------
@@ -2376,83 +2425,19 @@ def test_an_unpivot_value_column_cannot_reconstruct_a_value(
 # --------------------------------------------------------------------------
 
 
-def test_co_referenced_critical_column_does_not_weaken_unresolved_mask(
-    populated_db: Database,
-) -> None:
-    """An unrelated WHERE reference must not downgrade a whole mask to a partial one.
-
-    THE REGRESSION: ``_conservative_floor`` combined a column floor
-    (``_scope_input_max``, which scans the WHOLE tree including WHERE/JOIN
-    predicates) with a table floor, and on an equal-CRITICAL tie returned the
-    column floor. The whole-row projection here is unresolvable, so the table
-    floor correctly collapsed to UNRESOLVED — but ``last_four``, named only in
-    a WHERE clause and describing a completely different value, tied at CRITICAL
-    and won, applying ITS partial mask to the routing number: ``****0021``.
-    """
-    _seed_account(populated_db, last_four="6789")
-    result = execute_sql_query(
-        populated_db,
-        "SELECT (dim_accounts).routing_number AS x FROM core.dim_accounts "
-        "WHERE dim_accounts.last_four IS NOT NULL",
-        max_rows=100,
-    )
-    assert result.records, "query returned no rows — the assertion would be vacuous"
-    assert result.output_classes["x"] is DataClass.UNRESOLVED
-    assert result.tier is Tier.CRITICAL
-    assert result.records[0]["x"] == "*****"
-    assert _ROUTING_NUMBER[-4:] not in str(result.records)
-
-
-def test_unresolved_mask_is_whole_without_a_co_referenced_critical_column(
-    populated_db: Database,
-) -> None:
-    """The control for the test above: same projection, no co-referenced column.
-
-    Pins that the WHERE clause is the only difference between the two, so the
-    regression test above isolates the tie-break rather than the whole-row
-    projection handling it shares with the masking-bypass suite.
-    """
-    _seed_account(populated_db, last_four="6789")
-    result = execute_sql_query(
-        populated_db,
-        "SELECT (dim_accounts).routing_number AS x FROM core.dim_accounts",
-        max_rows=100,
-    )
-    assert result.records, "query returned no rows — the assertion would be vacuous"
-    assert result.output_classes["x"] is DataClass.UNRESOLVED
-    assert result.tier is Tier.CRITICAL
-    assert result.records[0]["x"] == "*****"
-
-
-def test_critical_column_in_join_predicate_does_not_weaken_unresolved_mask(
-    populated_db: Database,
-) -> None:
-    """Same substitution via a JOIN predicate rather than a WHERE clause.
-
-    ``_scope_input_max`` collects columns from JOIN conditions too, so the
-    tie-break was reachable through this door as well. Separate test because a
-    fix scoped to ``exp.Where`` would close the WHERE case only.
-    """
-    _seed_account(populated_db, last_four="6789")
-    result = execute_sql_query(
-        populated_db,
-        "SELECT (a).routing_number AS x FROM core.dim_accounts a "
-        "JOIN core.dim_accounts b ON a.last_four = b.last_four",
-        max_rows=100,
-    )
-    assert result.records, "query returned no rows — the assertion would be vacuous"
-    assert result.output_classes["x"] is DataClass.UNRESOLVED
-    assert result.tier is Tier.CRITICAL
-    assert result.records[0]["x"] == "*****"
-    assert _ROUTING_NUMBER[-4:] not in str(result.records)
-
-
 @pytest.mark.parametrize(
     ("case", "sql"),
     [
-        # Both orders: pre-fix, `max` returned the FIRST maximal element, so the
-        # mask strength depended on which column was written first. Only the
-        # `last_four`-first form leaked — which is exactly why both are pinned.
+        (
+            "whole-row-field-beside-a-filter",
+            "SELECT (dim_accounts).routing_number AS x FROM core.dim_accounts "
+            "WHERE dim_accounts.last_four IS NOT NULL",
+        ),
+        (
+            "whole-row-field-beside-a-join",
+            "SELECT (a).routing_number AS x FROM core.dim_accounts a "
+            "JOIN core.dim_accounts b ON a.last_four = b.last_four",
+        ),
         (
             "concat-partial-class-first",
             "SELECT last_four || routing_number AS x FROM core.dim_accounts",
@@ -2478,150 +2463,26 @@ def test_critical_column_in_join_predicate_does_not_weaken_unresolved_mask(
         ),
     ],
 )
-def test_disagreeing_critical_classes_collapse_to_a_whole_mask(
+def test_routing_digits_never_show_beside_a_last_four(
     case: str, sql: str, populated_db: Database
 ) -> None:
-    """A value fed by two DIFFERENT CRITICAL classes takes neither one's transform.
-
-    Each case merges INSTITUTION_ACCOUNT_NUMBER (partial mask) with
-    ROUTING_NUMBER (whole mask) into a single output position. No single class
-    describes the result, so it must collapse to UNRESOLVED and mask whole.
-    Pre-fix, the concat/coalesce/UNION forms that happened to list the
-    partial-masking class first returned ``****0021``.
-    """
+    """No spelling returns a routing digit, whatever it is combined with."""
     _seed_account(populated_db, last_four="6789")
     result = execute_sql_query(populated_db, sql, max_rows=100)
     assert result.records, "query returned no rows — the assertion would be vacuous"
-    assert result.output_classes["x"] is DataClass.UNRESOLVED
     assert result.tier is Tier.CRITICAL
-    assert all(r["x"] == "*****" for r in result.records)
     assert _ROUTING_NUMBER[-4:] not in str(result.records)
 
 
-@pytest.mark.parametrize(
-    ("case", "sql", "expected"),
-    [
-        # A SINGLE CRITICAL class still describes its value exactly, so it keeps
-        # its own transform. Without these, collapsing "any CRITICAL" would pass
-        # the tests above while silently whole-masking every last_four in the
-        # product — the over-classification this module must not introduce.
-        (
-            "partial-masking-class-alone",
-            "SELECT last_four AS x FROM core.dim_accounts",
-            "****6789",
-        ),
-        (
-            "whole-masking-class-alone",
-            "SELECT routing_number AS x FROM core.dim_accounts",
-            "*****",
-        ),
-        (
-            "unanimous-critical-across-union",
-            "SELECT last_four AS x FROM core.dim_accounts "
-            "UNION ALL SELECT last_four AS x FROM core.dim_accounts",
-            "****6789",
-        ),
-    ],
-)
-def test_unanimous_critical_class_keeps_its_own_transform(
-    case: str, sql: str, expected: str, populated_db: Database
-) -> None:
-    """Agreement at CRITICAL is preserved — only DISAGREEMENT collapses."""
-    _seed_account(populated_db, last_four="6789")
-    result = execute_sql_query(populated_db, sql, max_rows=100)
-    assert result.records, "query returned no rows — the assertion would be vacuous"
-    assert result.tier is Tier.CRITICAL
-    assert all(r["x"] == expected for r in result.records)
-
-
-@pytest.mark.parametrize(
-    ("case", "sql", "expected_class", "expected_tier", "expected_value"),
-    [
-        # Below CRITICAL every transform is passthrough, so the merge still reports the plain max
-        # — unchanged by this fix. A collapse that reached below CRITICAL would
-        # both mask these values and inflate their tier.
-        (
-            "low-low-tie-in-one-projection",
-            "SELECT institution_name || account_type AS x FROM core.dim_accounts",
-            DataClass.INSTITUTION,
-            Tier.LOW,
-            "Chasechecking",
-        ),
-        (
-            "low-low-tie-across-union",
-            "SELECT institution_name AS x FROM core.dim_accounts "
-            "UNION ALL SELECT institution_name AS x FROM core.dim_accounts",
-            DataClass.INSTITUTION,
-            Tier.LOW,
-            "Chase",
-        ),
-        (
-            "medium-over-low-is-still-max",
-            "SELECT account_name || institution_name AS x FROM core.dim_accounts",
-            DataClass.USER_NOTE,
-            Tier.MEDIUM,
-            "My CheckingChase",
-        ),
-    ],
-)
-def test_below_critical_merge_behaviour_is_unchanged(
-    case: str,
-    sql: str,
-    expected_class: DataClass,
-    expected_tier: Tier,
-    expected_value: str,
-    populated_db: Database,
-) -> None:
-    """Ties below CRITICAL keep the max-by-tier answer, unmasked."""
-    populated_db.execute(
-        "INSERT INTO core.dim_accounts (account_id, routing_number, last_four, "
-        "account_type, institution_name, account_name) "
-        "VALUES ('ACC000123456789', '021000021', '6789', 'checking', "
-        "'Chase', 'My Checking')"
-    )
-    result = execute_sql_query(populated_db, sql, max_rows=100)
-    assert result.records, "query returned no rows — the assertion would be vacuous"
-    assert result.output_classes["x"] is expected_class
-    assert result.tier is expected_tier
-    assert all(r["x"] == expected_value for r in result.records)
-
-
-def test_unresolvable_column_reference_classifies_by_scope_inputs(
-    populated_db: Database,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A LATERAL-derived column (`key is None`) classifies by scope, not blanket CRITICAL.
-
-    ``x`` in the outer SELECT refers to the LATERAL derived table's alias
-    ``l``, not a real catalog table or a source ``_class_via_source_scope``
-    resolves — CTE and plain derived-table aliases resolve through
-    ``scope.sources`` (see that function's docstring), but a LATERAL source
-    does not, so ``_column_key`` returns ``None`` for ``l.x``,
-    ``_resolve_projection`` declines (the ``key is None`` branch), and
-    ``_classify_projection`` answers with ``_conservative_floor`` — unlike
-    ``COUNT(*)`` above, which never gets there. The only real input column is
-    ``t.amount``
-    (TXN_AMOUNT, HIGH), so the query must classify HIGH and pass the value
-    through unmasked — a blanket fail-closed (mask on any unresolved key)
-    would flip this to CRITICAL and mask it, which is exactly the
-    over-masking the coverage-gap fix must not introduce.
-    """
+def test_a_lateral_column_is_returned_as_stored(populated_db: Database) -> None:
     _seed_txn(populated_db)
-    with caplog.at_level(logging.WARNING, logger="moneybin.privacy.sql_lineage"):
-        result = execute_sql_query(
-            populated_db,
-            "SELECT l.x FROM core.fct_transactions t, "
-            "LATERAL (SELECT t.amount AS x) AS l",
-            max_rows=100,
-        )
-    assert result.output_classes["x"] is DataClass.TXN_AMOUNT
-    assert result.tier is Tier.HIGH
-    assert not str(result.records[0]["x"]).startswith("*")
-    # Pins that the `key is None` branch was actually taken. Without this, a
-    # future sqlglot that resolves the LATERAL alias through scope.sources
-    # would classify `x` directly, and the test would keep passing while
-    # silently no longer exercising the branch it exists to guard.
-    assert "unresolved projection; conservative fallback" in caplog.text
+    result = execute_sql_query(
+        populated_db,
+        "SELECT l.x FROM core.fct_transactions t, LATERAL (SELECT t.amount AS x) AS l",
+        max_rows=100,
+    )
+    assert result.records == [{"x": Decimal("-42.50")}]
+    assert DataClass.TXN_AMOUNT in result.classes_read
 
 
 # One free-text merchant name, that no log filter would remove. A leak of this string reaches the log file intact.

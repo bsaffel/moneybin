@@ -2,25 +2,62 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import typer
 
 from moneybin import error_codes
-from moneybin.cli.output import emit_human_result
+from moneybin.cli.output import emit_human_result, share_count
 from moneybin.cli.prompts import Choice, choose_required
 from moneybin.cli.render import build_summary, compose_human_result, format_money
-from moneybin.cli.utils import handle_cli_errors
+from moneybin.cli.utils import format_cli_attention, handle_cli_errors
 from moneybin.database import get_database
 from moneybin.errors import UserError
+from moneybin.limits import RULE_PRIORITY_MAX, RULE_PRIORITY_MIN
+from moneybin.services.review_queues import REVIEW_QUEUES
 
 if TYPE_CHECKING:
     from moneybin.cli.terminal import TerminalPolicy
     from moneybin.database import Database
+    from moneybin.privacy.payloads.reviews import InvestmentFieldChoice
+    from moneybin.services.account_name_reviews_service import PendingAccountName
+    from moneybin.services.categorization import UnmappedSourceTerm
 
-_QUEUES = ("matches", "categorize", "account-links", "merchant-links", "security-links")
+# The rest keep their service's order, which puts the most useful first.
+_SORTED_BY_ID = {"account-links", "merchant-links", "security-links", "account-names"}
+_CHOICES = (Choice("accept", "Accept"), Choice("reject", "Reject"))
+# What accepting and rejecting mean where the plain words would mislead.
+_QUEUE_CHOICES = {
+    "account-links": (
+        Choice("accept", "Accept"),
+        Choice("reject", "Keep standalone (reject all candidates)"),
+    ),
+    "merchant-links": (
+        Choice("accept", "Accept"),
+        Choice("reject", "New merchant (reject all candidates)"),
+    ),
+    "account-names": (
+        Choice("keep", "Keep this name"),
+        Choice("rename", "Give another name"),
+    ),
+    "rule-conflicts": (
+        Choice("replace", "Replace the active rule with the refused one"),
+        Choice("reprioritize", "Keep both, with a priority for the refused rule"),
+        Choice("cancel", "Keep the active rule and discard the refused one"),
+    ),
+    "source-categories": (
+        Choice("map", "Map to an existing category"),
+        Choice("new", "Create a new category and map to it"),
+        Choice("ignore", "Ignore this term"),
+    ),
+    "auto-rules": (
+        Choice("accept", "Create this rule"),
+        Choice("reject", "Dismiss this suggestion"),
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -41,15 +78,216 @@ class SavedDecisionError(Exception):
         self.error = error
 
 
+class LeftPendingError(Exception):
+    """The person backed out of a decision, or it was refused; nothing was saved."""
+
+
 @dataclass(frozen=True)
 class ReviewItem:
     """A displayed decision and the evidence its authorization covers."""
 
     queue: str
     item_id: str
-    evidence: tuple[tuple[str, str], ...]
+    evidence: tuple[tuple[str, str | int], ...]
     candidates: tuple[ReviewCandidate, ...] = ()
     transaction_id: str | None = None
+    account_name: str | None = None
+    field_choices: tuple[InvestmentFieldChoice, ...] = ()
+    source_term: UnmappedSourceTerm | None = field(default=None, compare=False)
+    # Shown with the evidence, but another decision in the same session can move
+    # it without changing what this one does, so it never makes the item stale.
+    context: tuple[tuple[str, str | int], ...] = field(default=(), compare=False)
+
+
+def account_name_facts(
+    account: PendingAccountName,
+) -> tuple[tuple[str, str | int], ...]:
+    """What tells its owner which account this is."""
+    return (
+        ("Current name", account.account_name),
+        ("Institution", account.institution_name or "-"),
+        ("Subtype", account.account_subtype or "-"),
+        ("Ending", account.last_four or "-"),
+        ("Dates", account.date_range or "-"),
+        ("Transactions", account.transaction_count),
+    )
+
+
+def _category_label(category: object, subcategory: object) -> str:
+    return f"{category} / {subcategory}" if subcategory else str(category)
+
+
+def _investment_items(db: Database) -> list[ReviewItem]:
+    from moneybin.adapters.investment_matching_adapters import investment_review_view
+
+    items: list[ReviewItem] = []
+    for row in investment_review_view(db, "pending").rows:
+        details = row.details
+        facts = [
+            ("Proposal", row.summary),
+            ("Confidence", details.confidence_band),
+        ]
+        for leg in details.legs:
+            source = f"{leg.leg_role} from {leg.source_type}/{leg.source_origin}"
+            facts.extend(
+                (f"{source}: {name}", str(value))
+                for name, value in (
+                    ("type", _category_label(leg.type, leg.subtype)),
+                    ("description", leg.description),
+                    ("trade date", leg.trade_date),
+                    ("settlement date", leg.settlement_date),
+                    ("quantity", share_count(leg.quantity)),
+                    ("price", leg.price),
+                    (
+                        "amount",
+                        None
+                        if leg.amount is None
+                        else format_money(leg.amount, "flow", minus="-"),
+                    ),
+                    ("fees", leg.fees),
+                    ("currency", leg.currency_code),
+                    ("account", leg.account_id),
+                    ("security", leg.security_id),
+                )
+                if value is not None
+            )
+        facts.extend(
+            (
+                f"Choice needed: {conflict.leg_role} {conflict.field}",
+                "; ".join(
+                    f"{choice.value} from {choice.source_type}/{choice.source_origin}"
+                    for choice in conflict.choices
+                ),
+            )
+            for conflict in details.field_choices
+        )
+        facts.extend(
+            ("Competing alternative", " / ".join(members))
+            for members in details.alternatives
+        )
+        facts.extend(
+            ("Replaces accepted match", prior.decision_id)
+            for prior in details.supersession
+        )
+        facts.extend(
+            (f"Effect: {name.replace('_', ' ')}", str(value))
+            for name, value in details.downstream_effects.items()
+        )
+        # Covers the leg and comparison fields that are not spelled out above.
+        facts.append(("Evidence version", details.relationship_fingerprint))
+        items.append(
+            ReviewItem(
+                "investment-matches",
+                row.decision_id,
+                tuple(facts),
+                field_choices=tuple(details.field_choices),
+            )
+        )
+    return items
+
+
+def _rule_conflict_items(db: Database) -> list[ReviewItem]:
+    from moneybin.services.categorization import CategorizationService
+
+    items: list[ReviewItem] = []
+    for row in CategorizationService(db).list_rule_conflicts():
+        matcher = [
+            ("Pattern", str(row["proposed_merchant_pattern"])),
+            ("Match type", str(row["proposed_match_type"])),
+            *(
+                (label, str(row[key]))
+                for label, key in (
+                    ("Minimum amount", "proposed_min_amount"),
+                    ("Maximum amount", "proposed_max_amount"),
+                    ("Account", "proposed_account_id"),
+                )
+                if row[key] is not None
+            ),
+        ]
+        rules = [
+            (
+                f"{title} rule",
+                f"{row[f'{side}_name']}: "
+                f"{_category_label(row[f'{side}_category'], row[f'{side}_subcategory'])}"
+                f" (priority {row[f'{side}_priority']})",
+            )
+            for title, side in (("Active", "existing"), ("Refused", "proposed"))
+        ]
+        items.append(
+            ReviewItem("rule-conflicts", str(row["conflict_id"]), (*matcher, *rules))
+        )
+    return items
+
+
+def _source_category_items(db: Database) -> list[ReviewItem]:
+    from moneybin.repositories.category_source_map_repo import CategorySourceMapRepo
+    from moneybin.services.categorization import CategorizationService
+
+    return [
+        ReviewItem(
+            "source-categories",
+            CategorySourceMapRepo.target_id(
+                term.source_type,
+                term.source_origin,
+                term.category,
+                term.subcategory or "",
+            ),
+            (
+                ("Imported term", _category_label(term.category, term.subcategory)),
+                ("Source", f"{term.source_type}/{term.source_origin or '-'}"),
+            ),
+            source_term=term,
+            context=(
+                ("Transactions to categorize", term.transaction_count),
+                ("Similar categories", ", ".join(term.suggestions) or "-"),
+            ),
+        )
+        for term in CategorizationService(db).list_unmapped_source_terms()
+    ]
+
+
+def _auto_rule_items(
+    db: Database, limit: int | None, *, estimate: bool
+) -> list[ReviewItem]:
+    """Suggested rules, with how far each reaches unless ``estimate`` is off.
+
+    Estimating reads every transaction, so a session does it once.
+    """
+    from moneybin.services.auto_rule_service import AutoRuleService
+
+    service = AutoRuleService(db)
+    proposals: list[dict[str, Any]] = (
+        service.review(
+            limit=service.count_pending_proposals() if limit is None else limit
+        ).proposals
+        if estimate
+        else service.list_pending_proposals(limit=limit)
+    )
+    return [
+        ReviewItem(
+            "auto-rules",
+            str(proposal["proposed_rule_id"]),
+            (
+                ("Pattern", str(proposal["merchant_pattern"])),
+                ("Match type", str(proposal["match_type"])),
+                (
+                    "Category",
+                    _category_label(proposal["category"], proposal["subcategory"]),
+                ),
+            ),
+            context=(
+                ("Times you chose it", int(proposal["trigger_count"])),
+                (
+                    "Transactions it matches",
+                    f"{proposal['estimated_match_count']:,}"
+                    f"{' (broad)' if proposal['is_broad'] else ''}",
+                ),
+            )
+            if estimate
+            else (),
+        )
+        for proposal in proposals
+    ]
 
 
 def load_items(
@@ -60,16 +298,20 @@ def load_items(
     match_id: str | None = None,
     decision_id: str | None = None,
     db: Database | None = None,
+    estimate: bool = True,
 ) -> list[ReviewItem]:
     """Read pending decisions without creating categorization attempts."""
     from moneybin.services.account_links_service import AccountLinksService
+    from moneybin.services.account_name_reviews_service import AccountNameReviewsService
     from moneybin.services.categorization import CategorizationService
     from moneybin.services.matching_service import MatchingService
     from moneybin.services.merchant_links_service import MerchantLinksService
     from moneybin.services.security_links_service import SecurityLinksService
 
     items: list[ReviewItem] = []
-    queues = _QUEUES if type_ == "all" else (type_,)
+    queues = (
+        tuple(queue.cli_type for queue in REVIEW_QUEUES) if type_ == "all" else (type_,)
+    )
     connection = nullcontext(db) if db is not None else get_database(read_only=True)
     with connection as db:
         for queue in queues:
@@ -85,16 +327,10 @@ def load_items(
                     evidence = [
                         (key.replace("_", " "), str(value))
                         for key, value in sorted(row.items())
+                        if key not in {"transaction_a", "transaction_b"}
                     ]
                     for side in ("a", "b"):
-                        account_id = row.get("account_id_b") if side == "b" else None
-                        observation = match_service.get_source_observation(
-                            source_type=str(row[f"source_type_{side}"]),
-                            source_transaction_id=str(
-                                row[f"source_transaction_id_{side}"]
-                            ),
-                            account_id=str(account_id or row["account_id"]),
-                        )
+                        observation = row[f"transaction_{side}"]
                         if observation is None:
                             break
                         evidence.extend(
@@ -153,7 +389,7 @@ def load_items(
                                     "Provisional account",
                                     group.provisional_account_name or "Unnamed account",
                                 ),
-                                ("Transactions affected", str(group.transactions)),
+                                ("Transactions affected", group.transactions),
                                 *(
                                     (
                                         f"Candidate [{c.decision_id}]",
@@ -208,7 +444,25 @@ def load_items(
                             ),
                         )
                     )
-            else:
+            elif queue == "account-names":
+                for account in AccountNameReviewsService(db).pending(limit=remaining):
+                    pending.append(
+                        ReviewItem(
+                            queue,
+                            account.account_id,
+                            account_name_facts(account),
+                            account_name=account.account_name,
+                        )
+                    )
+            elif queue == "investment-matches":
+                pending = _investment_items(db)
+            elif queue == "rule-conflicts":
+                pending = _rule_conflict_items(db)
+            elif queue == "source-categories":
+                pending = _source_category_items(db)
+            elif queue == "auto-rules":
+                pending = _auto_rule_items(db, remaining, estimate=estimate)
+            elif queue == "security-links":
                 from moneybin.price_sources import FEED_KEY_REF_KINDS
 
                 for security_group in SecurityLinksService(db).pending(
@@ -256,7 +510,9 @@ def load_items(
                             ),
                         )
                     )
-            if queue not in {"matches", "categorize"}:
+            else:
+                raise ValueError(f"No interactive review for {queue!r}")
+            if queue in _SORTED_BY_ID:
                 pending.sort(key=lambda item: item.item_id)
             items.extend(pending if remaining is None else pending[:remaining])
     return items
@@ -272,12 +528,16 @@ def _current_item(item: ReviewItem, *, db: Database | None = None) -> ReviewItem
         rows = load_items(
             item.queue, 1, decision_id=item.candidates[0].decision_id, db=db
         )
+    elif item.queue == "auto-rules":
+        rows = load_items(item.queue, db=db, estimate=False)
     else:
         rows = load_items(item.queue, db=db)
     return next((row for row in rows if row.item_id == item.item_id), None)
 
 
-def _show(pairs: list[tuple[str, str]], title: str, policy: TerminalPolicy) -> None:
+def _show(
+    pairs: Sequence[tuple[str, str | int]], title: str, policy: TerminalPolicy
+) -> None:
     emit_human_result(
         compose_human_result([build_summary(pairs, title=title)]),
         policy=policy,
@@ -306,16 +566,15 @@ def run_review(type_: str, limit: int, policy: TerminalPolicy) -> None:
             selection = load_items(type_, limit)[:limit]
             for item in selection:
                 shown += 1
-                _show([("Decision", item.item_id), *item.evidence], item.queue, policy)
-                reject_label = {
-                    "account-links": "Keep standalone (reject all candidates)",
-                    "merchant-links": "New merchant (reject all candidates)",
-                }.get(item.queue, "Reject")
+                _show(
+                    [("Decision", item.item_id), *item.evidence, *item.context],
+                    item.queue,
+                    policy,
+                )
                 action = choose_required(
                     None,
                     choices=(
-                        Choice("accept", "Accept"),
-                        Choice("reject", reject_label),
+                        *_QUEUE_CHOICES.get(item.queue, _CHOICES),
                         Choice("skip", "Skip"),
                         Choice("quit", "Quit"),
                     ),
@@ -345,6 +604,8 @@ def run_review(type_: str, limit: int, policy: TerminalPolicy) -> None:
                         )
                     else:
                         stale += 1
+                except LeftPendingError:
+                    skipped += 1
                 except SavedDecisionError as exc:
                     saved += 1
                     if exc.error is not None:
@@ -384,11 +645,11 @@ def run_review(type_: str, limit: int, policy: TerminalPolicy) -> None:
         _show(
             [
                 ("Session", outcome),
-                ("Items shown", str(shown)),
-                ("Decisions saved", str(saved)),
-                ("Skipped", str(skipped)),
-                ("Stale items", str(stale)),
-                *([("Unavailable matches", str(unavailable))] if unavailable else []),
+                ("Items shown", shown),
+                ("Decisions saved", saved),
+                ("Skipped", skipped),
+                ("Stale items", stale),
+                *([("Unavailable matches", unavailable)] if unavailable else []),
             ],
             "Review session",
             policy,
@@ -403,8 +664,251 @@ def run_review(type_: str, limit: int, policy: TerminalPolicy) -> None:
             )
 
 
+def _ask_name(account_id: str) -> str:
+    """Ask for an account's new name until one is free to use."""
+    from moneybin.services.account_service import AccountService
+
+    while True:
+        answer = typer.prompt("New name")
+        try:
+            with get_database(read_only=True) as db:
+                return AccountService(db).check_rename(account_id, answer)
+        except UserError as exc:
+            typer.echo(format_cli_attention(exc.message), err=True)
+            if exc.hint:
+                typer.echo(exc.hint, err=True)
+
+
+def _choose_category(policy: TerminalPolicy) -> dict[str, str | bool | None]:
+    """Ask for one active category."""
+    from moneybin.services.categorization import CategorizationService
+
+    with get_database(read_only=True) as db:
+        categories = CategorizationService(db).get_active_categories()
+    category_id = choose_required(
+        None,
+        choices=tuple(
+            Choice(
+                str(row["category_id"]),
+                f"{row['category']} / {row['subcategory'] or '-'} [{row['category_id']}]",
+            )
+            for row in categories
+        ),
+        flag="category",
+        policy=policy,
+    )
+    return next(row for row in categories if str(row["category_id"]) == category_id)
+
+
+@contextmanager
+def _open_to_decide(item: ReviewItem) -> Generator[Database | None, None, None]:
+    """Open for writing, or yield None when the item is no longer as displayed.
+
+    The check runs under the writer lock, after every prompt has been answered.
+    """
+    with get_database(read_only=False) as db:
+        if _current_item(item, db=db) == item:
+            yield db
+            return
+        typer.echo("Decision changed before writing; no decision saved.", err=True)
+        yield None
+
+
+def _decide_investment(item: ReviewItem, action: str, policy: TerminalPolicy) -> bool:
+    from moneybin.protocol.write_contracts import (
+        InvestmentFieldChoiceRequest,
+        InvestmentMatchDecisionRequest,
+    )
+    from moneybin.services.investment_matching_service import InvestmentMatchingService
+    from moneybin.services.review_decisions_service import ReviewDecisionsService
+
+    if action == "accept":
+        request = InvestmentMatchDecisionRequest(
+            kind="investment_match",
+            decision_id=item.item_id,
+            decision="accept",
+            field_choices=[
+                InvestmentFieldChoiceRequest(
+                    conflict_id=conflict.conflict_id,
+                    choice_id=choose_required(
+                        None,
+                        choices=tuple(
+                            Choice(
+                                choice.choice_id,
+                                f"{choice.value} from {choice.source_type}/"
+                                f"{choice.source_origin} [{choice.choice_id}]",
+                            )
+                            for choice in conflict.choices
+                        ),
+                        flag=f"{conflict.leg_role} {conflict.field}",
+                        policy=policy,
+                    ),
+                )
+                for conflict in item.field_choices
+            ],
+        )
+    else:
+        request = InvestmentMatchDecisionRequest(
+            kind="investment_match", decision_id=item.item_id, decision="reject"
+        )
+    with _open_to_decide(item) as db:
+        if db is None:
+            return False
+        try:
+            ReviewDecisionsService(db, actor="cli").apply_ordinary([request])
+        except UserError as exc:
+            # The decision commits before the reports that read it are rebuilt.
+            if exc.code == error_codes.REFRESH_MODEL_FAILED and all(
+                row["proposal_id"] != item.item_id
+                for row in InvestmentMatchingService(db).pending()
+            ):
+                raise SavedDecisionError(exc) from None
+            raise
+    return True
+
+
+def _decide_rule_conflict(
+    item: ReviewItem, action: str, policy: TerminalPolicy
+) -> bool:
+    from moneybin.services.categorization import (
+        CategorizationService,
+        ConflictDecision,
+    )
+
+    priority: int | None = None
+    while action == "reprioritize" and priority is None:
+        answer = typer.prompt(
+            f"Priority for the refused rule ({RULE_PRIORITY_MIN}-{RULE_PRIORITY_MAX}, "
+            "lower runs first)",
+            type=int,
+        )
+        if RULE_PRIORITY_MIN <= answer <= RULE_PRIORITY_MAX:
+            priority = answer
+        else:
+            typer.echo(
+                f"{answer} is outside {RULE_PRIORITY_MIN}-{RULE_PRIORITY_MAX}.",
+                err=True,
+            )
+    with _open_to_decide(item) as db:
+        if db is None:
+            return False
+        CategorizationService(db).resolve_rule_conflicts(
+            [
+                ConflictDecision(
+                    conflict_id=item.item_id,
+                    resolution=cast(
+                        Literal["replace", "reprioritize", "cancel"], action
+                    ),
+                    priority=priority,
+                )
+            ],
+            actor="cli",
+        )
+    return True
+
+
+def _decide_source_category(
+    item: ReviewItem, action: str, policy: TerminalPolicy
+) -> bool:
+    from moneybin.services.categorization import CategorizationService
+
+    term = item.source_term
+    if term is None:
+        raise ValueError("A source-category item carries its term")
+    category_id = (
+        str(_choose_category(policy)["category_id"]) if action == "map" else None
+    )
+    new_category = typer.prompt("New category name") if action == "new" else None
+    with _open_to_decide(item) as db:
+        if db is None:
+            return False
+        try:
+            mapping = CategorizationService(db).resolve_source_term(
+                source_type=term.source_type,
+                source_origin=term.source_origin,
+                category=term.category,
+                subcategory=term.subcategory,
+                category_id=category_id,
+                new_category=new_category,
+                ignore=action == "ignore",
+                actor="cli",
+            )
+        except UserError as exc:
+            if exc.code == error_codes.REFRESH_CATEGORIZE_FAILED:
+                raise SavedDecisionError(exc) from None
+            if exc.code == error_codes.TAXONOMY_CATEGORY_ALREADY_EXISTS:
+                typer.echo(format_cli_attention(exc.message), err=True)
+                typer.echo("The term stays pending; map it to that category.", err=True)
+                raise LeftPendingError from None
+            raise
+    if action != "ignore":
+        typer.echo(f"Transactions categorized: {mapping.categorized:,}")
+    return True
+
+
+def _decide_auto_rule(item: ReviewItem, action: str, policy: TerminalPolicy) -> bool:
+    from moneybin.services.auto_rule_service import AutoRuleService
+
+    accepted = [item.item_id] if action == "accept" else []
+    allowed: set[str] = set()
+    while True:
+        with _open_to_decide(item) as db:
+            if db is None:
+                return False
+            impact = (
+                AutoRuleService(db)
+                .decide(
+                    expected_pending_ids=[item.item_id],
+                    accept=accepted,
+                    reject=[] if accepted else [item.item_id],
+                    actor="cli",
+                    allow_broad_ids=allowed,
+                )
+                .impact
+            )
+        if not (impact.refused_broad or impact.refused_unselective):
+            break
+        # The service refuses these until someone takes the risk explicitly, so
+        # ask with the connection closed and send the answer back.
+        typer.echo(
+            format_cli_attention(
+                "This rule matches far more transactions than the evidence behind it."
+                if impact.refused_broad
+                else "This rule's pattern is too short to match one merchant."
+            ),
+            err=True,
+        )
+        if (
+            choose_required(
+                None,
+                choices=(
+                    Choice("keep", "Leave it pending"),
+                    Choice("allow", "Create it anyway"),
+                ),
+                flag="what to do",
+                policy=policy,
+            )
+            == "keep"
+        ):
+            raise LeftPendingError
+        allowed = {item.item_id}
+    if accepted:
+        typer.echo(f"Transactions categorized: {impact.newly_categorized}")
+    return True
+
+
+_DECIDERS: dict[str, Callable[[ReviewItem, str, TerminalPolicy], bool]] = {
+    "investment-matches": _decide_investment,
+    "rule-conflicts": _decide_rule_conflict,
+    "source-categories": _decide_source_category,
+    "auto-rules": _decide_auto_rule,
+}
+
+
 def apply_decision(item: ReviewItem, action: str, policy: TerminalPolicy) -> bool:
     """Use each domain's existing decision service and confirmation boundary."""
+    if item.queue in _DECIDERS:
+        return _DECIDERS[item.queue](item, action, policy)
     target: str | None = None
     category: dict[str, str | bool | None] | None = None
     decision_id = item.item_id
@@ -430,25 +934,10 @@ def apply_decision(item: ReviewItem, action: str, policy: TerminalPolicy) -> boo
         if action == "accept":
             target = candidate.target_id
     if item.queue == "categorize" and action == "accept":
-        from moneybin.services.categorization import CategorizationService
-
-        with get_database(read_only=True) as db:
-            categories = CategorizationService(db).get_active_categories()
-        category_id = choose_required(
-            None,
-            choices=tuple(
-                Choice(
-                    str(row["category_id"]),
-                    f"{row['category']} / {row['subcategory'] or '-'} [{row['category_id']}]",
-                )
-                for row in categories
-            ),
-            flag="category",
-            policy=policy,
-        )
-        category = next(
-            row for row in categories if str(row["category_id"]) == category_id
-        )
+        category = _choose_category(policy)
+    new_name = item.account_name
+    if action == "rename":
+        new_name = _ask_name(item.item_id)
     # The last prompt can span a concurrent decision/import, so re-read again.
     if _current_item(item) != item:
         typer.echo(
@@ -555,13 +1044,19 @@ def apply_decision(item: ReviewItem, action: str, policy: TerminalPolicy) -> boo
                 )
             )
             ReviewDecisionsService(db, actor="cli").apply_ordinary([request])
+        elif item.queue == "account-names":
+            from moneybin.services.account_service import AccountService
+
+            AccountService(db).settings_update(
+                item.item_id, account_name=new_name, actor="cli"
+            )
         elif item.queue == "merchant-links":
             from moneybin.services.merchant_links_service import MerchantLinksService
 
             MerchantLinksService(db, actor="cli").set(
                 decision_id, target_merchant_id=target, decided_by="user"
             )
-        else:
+        elif item.queue == "security-links":
             from moneybin.services.security_links_service import SecurityLinksService
 
             service = SecurityLinksService(db, actor="cli")
@@ -592,4 +1087,6 @@ def apply_decision(item: ReviewItem, action: str, policy: TerminalPolicy) -> boo
                 typer.echo(f"Security decision saved: {result_kind}.")
             else:
                 service.reject_merge(decision_id, decided_by="user")
+        else:
+            raise ValueError(f"No interactive decision for {item.queue!r}")
     return True

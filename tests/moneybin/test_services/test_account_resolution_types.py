@@ -24,7 +24,7 @@ def test_account_proposal_round_trips_to_dict() -> None:
         adopted_via=None,
     )
     assert proposal.requires_confirm is True
-    d = proposal.to_dict(proposal_ref="@0")
+    d = proposal.to_dict(proposal_ref="@0", suggested_name="Example Checking")
     assert d["proposed_account_id"] == "def456"
     assert isinstance(d["candidates"], list)
     assert d["candidates"][0]["signal"] == "institution_last4"

@@ -72,6 +72,7 @@ from moneybin.tables import (
     GSHEET_CONNECTIONS,
     IMPORT_PREVIEWS,
     IMPORTS,
+    INT_BALANCE_ASSERTIONS_MERGED,
     INT_TRANSACTIONS_MATCHED,
     INT_TRANSACTIONS_UNIONED,
     INVESTMENT_EVENT_LEGS,
@@ -608,6 +609,7 @@ class DoctorService:
             orphan_app_state,
             archive_intent,
             self._run_withheld_accounts(),
+            self._run_account_ids_issued(),
             self._run_sync_completeness(),
             self._run_sync_health(),
             self._run_net_worth_unanchored_accounts(),
@@ -632,6 +634,38 @@ class DoctorService:
             detail=held.summary,
             affected_ids=[],
             recovery_actions=withheld_recovery_actions(held),
+        )
+
+    def _run_account_ids_issued(self) -> InvariantResult:
+        """Warn when a stored account id could be a source's account number.
+
+        The detail holds counts only: an id here is what the check is about.
+        """
+        from moneybin.services.account_id_reissue import AccountIdReissueService
+
+        name = "account_ids_issued"
+        try:
+            plan = AccountIdReissueService(self._db).plan()
+        except duckdb.Error as exc:
+            return _query_failed(name, "stored account ids", exc)
+        details: list[str] = []
+        if plan.replaceable:
+            details.append(
+                f"{plan.replaceable} account id(s) were not issued by MoneyBin and "
+                "may be account numbers; run 'moneybin db reissue-account-ids' to "
+                "replace them"
+            )
+        if plan.held:
+            details.append(
+                f"{len(plan.held)} account id(s) may be account numbers, and "
+                "MoneyBin cannot tell which account they belong to; import those "
+                "accounts again to link them, then run "
+                "'moneybin db reissue-account-ids'"
+            )
+        if not details:
+            return _passed(name)
+        return InvariantResult(
+            name=name, status="warn", detail="; ".join(details), affected_ids=[]
         )
 
     def _run_sync_completeness(self) -> InvariantResult:
@@ -2619,14 +2653,15 @@ class DoctorService:
         """Flag ``balance_assertions.account_id`` with no ``core.dim_accounts`` row.
 
         Reports distinct violating ``account_id`` values (one account may have
-        assertions across many dates). Skipped before ``core.dim_accounts`` exists.
+        assertions across many dates). An assertion on a merged account counts
+        under the survivor. Skipped before the first transform.
         """
         name = "app_balance_assertions_account_fk"
         try:
             rows = self._db.execute(
                 f"""
                 SELECT DISTINCT b.account_id
-                FROM {BALANCE_ASSERTIONS.full_name} b
+                FROM {INT_BALANCE_ASSERTIONS_MERGED.full_name} b
                 WHERE NOT EXISTS (
                     SELECT 1 FROM {DIM_ACCOUNTS.full_name} a
                     WHERE a.account_id = b.account_id
@@ -2634,7 +2669,7 @@ class DoctorService:
                 ORDER BY b.account_id
                 """  # TableRef constants, no user input
             ).fetchall()
-        except Exception as e:  # core.dim_accounts may not exist yet
+        except Exception as e:  # the views may not exist yet
             return _query_failed(name, "FK check", e)
         if rows:
             affected = [str(r[0]) for r in rows]
@@ -2840,23 +2875,11 @@ class DoctorService:
         definition of each check; doctor renders none of it itself, so a
         scenario run and a ``moneybin system doctor`` cannot disagree about
         what an audit means.
+
+        A malformed audit file raises instead of reporting ``skipped``: the
+        files ship with MoneyBin, so one is a broken build.
         """
-        try:
-            outcomes = run_standalone_audits(self._db)
-        except Exception as e:  # SQLMesh raises broad exceptions
-            # DEPRECATED: doctor-skip-on-any-exception
-            logger.warning(
-                f"Transform audit discovery failed: {type(e).__name__} "
-                f"at {exception_origin(e.__cause__ or e)}"
-            )
-            return [
-                InvariantResult(
-                    name="transform_audits_unavailable",
-                    status="skipped",
-                    detail=f"Transform audit discovery failed: {e}",
-                    affected_ids=[],
-                )
-            ]
+        outcomes = run_standalone_audits(self._db)
         results: list[InvariantResult] = []
         for outcome in outcomes:
             if outcome.error is not None:

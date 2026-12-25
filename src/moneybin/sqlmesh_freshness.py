@@ -79,7 +79,6 @@ _T = InputFreshness.READ_THROUGH
 #: Display-only account settings: only core.dim_accounts (a view) reads them,
 #: so editing them costs no restate. Every other column restates.
 _ACCOUNT_SETTINGS_READ_THROUGH = (
-    "display_name",
     "official_name",
     "last_four",
     "holder_category",

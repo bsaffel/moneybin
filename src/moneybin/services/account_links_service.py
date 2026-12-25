@@ -124,7 +124,7 @@ _UNMOVED_SETTING_DEFAULTS: dict[str, Any] = {
 
 
 #: Moved settings whose change time a merge stamps, as a direct edit would.
-_MERGE_CHANGE_STAMPS = (
+MERGE_CHANGE_STAMPS = (
     ("investment_source_type", "investment_source_type_changed_at"),
     ("account_type", "account_type_changed_at"),
     ("account_subtype", "account_subtype_changed_at"),
@@ -768,9 +768,9 @@ class AccountLinksService:
 
         Raises ``UserError`` when both ids name one account
         (MUTATION_INVALID_INPUT), either names no account this database knows —
-        ``AccountResolver.knows_account_id``, which reads the links table as
-        well as the dim so a just-imported account is nameable before the next
-        transform (MUTATION_NOT_FOUND) — a pending or accepted decision already
+        ``AccountResolver.knows_account_id``, which reads the links table, so a
+        just-imported account is nameable before the next transform
+        (MUTATION_NOT_FOUND) — a pending or accepted decision already
         covers the pair, or neither side can be absorbed (both
         MUTATION_CONSTRAINT_VIOLATION). A *rejected* pair is re-proposable: a
         past answer is not a permanent veto, and a reject is the cheapest
@@ -788,12 +788,9 @@ class AccountLinksService:
             )
 
         pair = [account_id, candidate_account_id]
-        # Both arms, via the resolver: an account an import just minted is in
-        # app.account_links and not yet in the SQLMesh-materialized dim, and
-        # that freshly imported duplicate is the one this hatch exists to
-        # recover. knows_account_id also declines an id whose links are all
-        # reversed — already merged away — which the dim alone still answers
-        # "yes" for until the next transform.
+        # Via the resolver, not the dim: a freshly imported duplicate has a link
+        # before it reaches the dim, and a merged-away account leaves the dim
+        # only at the next transform.
         resolver = AccountResolver(self._db, actor=self._actor)
         missing = [a for a in pair if not resolver.knows_account_id(a)]
         if missing:
@@ -911,6 +908,8 @@ class AccountLinksService:
         - The decision is not in ``pending`` status (MUTATION_CONSTRAINT_VIOLATION).
         - ``target_account_id`` does not match the decision's ``candidate_account_id``
           (MUTATION_INVALID_INPUT).
+        - The candidate has no accepted link, so it is no account MoneyBin still
+          uses (MUTATION_CONSTRAINT_VIOLATION). It can still be rejected.
         """
         collapsed = 0
         if not in_outer_txn:
@@ -944,6 +943,22 @@ class AccountLinksService:
                             f"decision {decision_id!r}; pass the decision's own "
                             "candidate_account_id as a confirming safety check.",
                             code=error_codes.MUTATION_INVALID_INPUT,
+                        )
+                    # An old proposal can name an id that is no longer, or never
+                    # was, an account: a source's account number, or an account
+                    # since merged away. Merging would write a link onto it.
+                    from moneybin.services.account_resolver import AccountResolver
+
+                    if not AccountResolver(self._db).knows_account_id(
+                        target_account_id
+                    ):
+                        raise UserError(
+                            f"Cannot apply merge for decision {decision_id!r}: the "
+                            "account it would merge into is not linked to any "
+                            "imported data.",
+                            code=error_codes.MUTATION_CONSTRAINT_VIOLATION,
+                            hint="Reject this proposal. If the two are one account, "
+                            "'moneybin accounts links run' proposes the merge again.",
                         )
                     # Re-point ALL accepted links for the provisional onto the
                     # candidate — not only source_native (the staging-JOIN key) but
@@ -1165,7 +1180,7 @@ class AccountLinksService:
         # AccountService.settings_update would give it.
         now_row = self._db.execute("SELECT NOW()::TIMESTAMPTZ").fetchone()
         now = now_row[0] if now_row else None
-        for field_name, stamp in _MERGE_CHANGE_STAMPS:
+        for field_name, stamp in MERGE_CHANGE_STAMPS:
             if field_name in plan.moved:
                 row[stamp] = now
         self._settings.set(

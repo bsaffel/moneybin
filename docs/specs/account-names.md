@@ -2,12 +2,12 @@
 
 ## Status
 
-`in-progress` — built in phases:
+`implemented` — built in phases:
 
 1. **Stored names** (Requirements 1–9, 16, 18, 21–23): done.
 2. **One resolver** and the `account` parameter (Requirements 10–15): done.
-3. The surfaces that ask for a name (Requirements 17, 19, 20): next.
-4. A migration that drops `app.account_settings.display_name`.
+3. **Asking for a name** (Requirements 17, 19, 20): done.
+4. **Cleanup**, the migration that drops `app.account_settings.display_name`: done.
 
 ## Goal
 
@@ -253,7 +253,7 @@ which DuckDB cannot declare as a partial unique index.
   `READ_THROUGH` in
   [`materialization-freshness-contract.md`](materialization-freshness-contract.md).
 
-`app.account_settings.display_name` is superseded. The field is `account_name`
+`app.account_settings.display_name` is gone. The field is `account_name`
 on every account surface: the columns here and on
 `app.account_link_decisions`, the `account_name` input and output fields of the
 MCP tools, and `accounts set --account-name`. Reports already used that word.
@@ -278,9 +278,11 @@ MCP equivalent are removed.
    `app.account_names.display_name` and the two frozen names on
    `app.account_link_decisions`. Undo translates the old key in earlier audit
    images, so changes made before V085 can still be undone.
-4. **A later migration drops `app.account_settings.display_name`.** Dropping it
-   in step 1 would break the already-built `dim_accounts` view, which selects
-   it, until the next `transform apply`.
+4. **V086 drops `app.account_settings.display_name`.** Dropping it in step 1
+   would have broken the already-built `dim_accounts` view, which selected it,
+   until the next `transform apply`. A profile that skips straight from before
+   V084 to V086 needs that `transform apply` before it can read accounts; the
+   schema check already asks for it, because the old view has no `handle`.
 
 A copied override that Requirement 7 would refuse is made valid instead: a
 collision takes the next free number, in `account_id` order, and anything else

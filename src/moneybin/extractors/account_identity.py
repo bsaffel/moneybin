@@ -61,8 +61,6 @@ handle is reserved, so no account can be given this name.
 #: ``prep.stg_ofx__accounts`` and ``prep.stg_tabular__accounts`` join.
 _TYPE_MAP_RESOURCE = "sqlmesh/models/seeds/account_type_map.csv"
 
-_NON_DIGITS = re.compile(r"[^0-9]")
-
 
 @lru_cache(maxsize=1)
 def _alias_to_category() -> dict[str, str]:
@@ -101,18 +99,6 @@ def account_category(source_account_type: str | None) -> str | None:
     if stated is None:
         return None
     return _alias_to_category().get(stated.upper(), stated.lower())
-
-
-def derived_last_four(value: str | None) -> str | None:
-    """Last four *digits* of an account number or mask, or None if fewer survive.
-
-    Mirrors the ``REGEXP_REPLACE(..., '[^0-9]', '', 'g')`` guard every source arm
-    of ``dim_accounts`` applies. The four-digit floor is what keeps an
-    alphanumeric PDF identifier ("ACCT-9Z") from being reported as a last four
-    that reads like a bank's.
-    """
-    digits = _NON_DIGITS.sub("", value or "")
-    return digits[-4:] if len(digits) >= 4 else None
 
 
 MAX_ACCOUNT_NAME_LENGTH = 80
@@ -346,6 +332,17 @@ class SourceAccount:
         if self.last_four is not None:
             stripped = self.last_four.strip()
             object.__setattr__(self, "last_four", stripped or None)
+
+
+def first_name_for(src: SourceAccount) -> FirstName:
+    """The first name this source account gets if it becomes a new account."""
+    facts = src.name_facts
+    return first_account_name(
+        given_name=src.given_name,
+        source_label=src.source_label,
+        institution_name=facts.institution_name if facts else None,
+        category=facts.category if facts else None,
+    )
 
 
 @dataclass(frozen=True)

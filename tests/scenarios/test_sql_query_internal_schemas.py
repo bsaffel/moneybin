@@ -159,7 +159,7 @@ def test_seed_view_reads_through_sql_query_as_stored() -> None:
 
     # INTERNAL, not AGGREGATE: AGGREGATE would mean the lineage snapshot never saw
     # the view (see `get_current_schema_snapshot`).
-    assert set(result.output_classes.values()) == {DataClass.INTERNAL}
+    assert result.classes_read == {DataClass.INTERNAL}
 
     row_one = dict(expected["row_one"])
     row_one["date"] = date.fromisoformat(row_one["date"])

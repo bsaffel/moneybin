@@ -92,7 +92,7 @@ class DataClass(StrEnum):
     # ``CLASSIFICATION`` or a ``@report(classes=…)`` map — declaring a column
     # "unresolved" defeats the completeness tests that exist to catch gaps.
     UNRESOLVED = "unresolved"
-    # An undeclared raw/prep column, assigned by ``_class_of_key``. LOW and
+    # An undeclared raw/prep column, assigned by ``column_class``. LOW and
     # passed through: every raw/prep column that can carry an identifier is
     # declared in ``INTERNAL_CRITICAL``, and the rest exist to be read while
     # debugging an import. Never write it into ``CLASSIFICATION`` or a
@@ -223,7 +223,6 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "archived_at": DataClass.TXN_DATE,
         "credit_limit": DataClass.BALANCE,
         "currency_code": DataClass.CURRENCY,
-        "display_name": DataClass.USER_NOTE,
         "holder_category": DataClass.TXN_TYPE,
         "default_cost_basis_method": DataClass.TXN_TYPE,
         "include_in_net_worth": DataClass.TXN_TYPE,
@@ -477,6 +476,7 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         # transform_dataframe's docstring — same shape as
         # tabular_formats.institution_name.
         "source_origin": DataClass.INSTITUTION,
+        "source_sheet": DataClass.TXN_TYPE,
         "source_type": DataClass.TXN_TYPE,
         "started_at": DataClass.TIMESTAMP_OBSERVABILITY,
         "status": DataClass.TXN_TYPE,
@@ -526,8 +526,10 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "reversed_by": DataClass.TXN_TYPE,
         "source_origin_a": DataClass.TXN_TYPE,
         "source_origin_b": DataClass.TXN_TYPE,
-        "source_transaction_id_a": DataClass.RECORD_ID,
-        "source_transaction_id_b": DataClass.RECORD_ID,
+        # A tabular id packs `<source account key>:<transaction id>`, and that key
+        # can be the account number. The partial mask keeps the transaction end.
+        "source_transaction_id_a": DataClass.ACCOUNT_IDENTIFIER,
+        "source_transaction_id_b": DataClass.ACCOUNT_IDENTIFIER,
         "source_type_a": DataClass.TXN_TYPE,
         "source_type_b": DataClass.TXN_TYPE,
     },
@@ -956,10 +958,10 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "valuation_source_type": DataClass.TXN_TYPE,
         "from_source_type": DataClass.TXN_TYPE,
         "from_source_origin": DataClass.TXN_TYPE,
-        "from_source_transaction_id": DataClass.RECORD_ID,
+        "from_source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
         "to_source_type": DataClass.TXN_TYPE,
         "to_source_origin": DataClass.TXN_TYPE,
-        "to_source_transaction_id": DataClass.RECORD_ID,
+        "to_source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
         "coverage_status": DataClass.TXN_TYPE,
         "coverage_reason": DataClass.TXN_TYPE,
         "updated_at": DataClass.TIMESTAMP_OBSERVABILITY,
@@ -1061,6 +1063,18 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         # (database.md) then settles it: every "as_of" in the codebase is this
         # same concept, so it takes the same class throughout.
         "as_of": DataClass.TXN_DATE,
+    },
+    # The broker's claim per position: each column takes the class of the
+    # core.dim_holdings column it mirrors.
+    ("core", "dim_holdings_broker_positions"): {
+        "account_id": DataClass.RECORD_ID,
+        "security_id": DataClass.RECORD_ID,
+        "currency_code": DataClass.CURRENCY,
+        "provider_reported_quantity": DataClass.TXN_AMOUNT,
+        "provider_reported_value": DataClass.BALANCE,
+        "vested_quantity": DataClass.TXN_AMOUNT,
+        "vested_value": DataClass.BALANCE,
+        "provider_reported_as_of": DataClass.TIMESTAMP_OBSERVABILITY,
     },
     ("core", "dim_merchants"): {
         "canonical_name": DataClass.MERCHANT_NAME,
@@ -1385,8 +1399,9 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
 # `account_id` is NOT one class across these tables — it holds each source's
 # NATIVE key, and what that is differs per source. `core`/`app` declare
 # `account_id` RECORD_ID because there it is an opaque minted surrogate
-# (account-identity-resolution.md Decisions 1 and 6); that precedent stops at
-# the `core` boundary and must not be carried down here.
+# (account-identity-resolution.md Decisions 1 and 6). In `prep` that same id is
+# `account_id`, joined from `app.account_links`, so it is not declared here; the
+# source's own key is `source_account_key`. In `raw`, `account_id` IS that key.
 #
 # Two classes appear for account keys, following the live core/app precedent:
 # INSTITUTION_ACCOUNT_NUMBER where the value provably IS the institution's
@@ -1399,19 +1414,16 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     ("prep", "stg_simplefin__accounts"): {
         "original_record": DataClass.COMPOSITE_IDENTIFIER,
         "native_scope": DataClass.COMPOSITE_IDENTIFIER,
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
     },
     ("prep", "stg_simplefin__transactions"): {
         "original_record": DataClass.COMPOSITE_IDENTIFIER,
         "native_scope": DataClass.COMPOSITE_IDENTIFIER,
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
     },
     ("prep", "stg_simplefin__balances"): {
         "original_record": DataClass.COMPOSITE_IDENTIFIER,
         "native_scope": DataClass.COMPOSITE_IDENTIFIER,
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
     },
     ("raw", "simplefin_accounts"): {
@@ -1451,16 +1463,13 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
         "account_id": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
     ("prep", "stg_ofx__accounts"): {
-        "account_id": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         "source_account_key": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         "routing_number": DataClass.ROUTING_NUMBER,
     },
     ("prep", "stg_ofx__balances"): {
-        "account_id": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         "source_account_key": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
     ("prep", "stg_ofx__transactions"): {
-        "account_id": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         "source_account_key": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
     # --- Plaid: `account_id` is the provider's own surrogate, globally unique
@@ -1494,56 +1503,53 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     ("raw", "tabular_accounts"): {
         "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "account_name": DataClass.ACCOUNT_IDENTIFIER,
-        # `account_label` beside it is deliberately ABSENT, and that is the
-        # difference between the two columns: it is account_name after the
-        # importer stripped the last four and masked any embedded number, and it
-        # becomes core.dim_accounts.account_name (USER_NOTE). Declaring it in a
-        # registry of CRITICAL columns would claim one string is two classes
-        # depending on which layer read it.
+        # The same file value again, with only a trailing last-four token removed,
+        # so an Account column of bare numbers lands here whole. The name core
+        # stores drops such numbers (`written_label`), hence USER_NOTE there.
+        "account_label": DataClass.ACCOUNT_IDENTIFIER,
         "account_number": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         "account_number_masked": DataClass.INSTITUTION_ACCOUNT_NUMBER,
     },
     ("raw", "tabular_transactions"): {
         "account_id": DataClass.ACCOUNT_IDENTIFIER,
+        # `<account_id>:<source transaction id>` when the file has its own ids
+        # (transforms.py::_generate_transaction_ids), so it packs the key above.
+        # The file's bare id stays readable in `source_transaction_id`.
+        "transaction_id": DataClass.ACCOUNT_IDENTIFIER,
     },
     ("prep", "stg_tabular__accounts"): {
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
         "account_name": DataClass.ACCOUNT_IDENTIFIER,
+        "account_label": DataClass.ACCOUNT_IDENTIFIER,
         "account_number": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         "account_number_masked": DataClass.INSTITUTION_ACCOUNT_NUMBER,
         # `NULL::TEXT AS routing_number` placeholder, as for Plaid above.
         "routing_number": DataClass.ROUTING_NUMBER,
     },
     ("prep", "stg_tabular__transactions"): {
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+        "transaction_id": DataClass.ACCOUNT_IDENTIFIER,
     },
     # --- Cross-source int models: these UNION every source's native key into
     # one column, so the OFX branch alone makes the whole column an account
     # number for some rows. Which source a row came from is not knowable from
     # the column, hence the may-be-a-number class.
     ("prep", "int_transactions__unioned"): {
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+        # The tabular branch fills this from the packed `transaction_id`.
+        "source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
     },
     ("prep", "int_transactions__matched"): {
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
-        # `match_group_id` is `account_id || '|' || MIN(packed member)`
-        # (int_transactions__matched.sql), so it carries the account key of
-        # every row it groups — a real <ACCTID> whenever the account has no
-        # resolver link.
-        # UNRESOLVED rather than the partial mask `account_id` takes, for the
-        # same reason as the two payloads below: this is a composite, so
-        # ACCOUNT_IDENTIFIER would misname the shape AND `"****" + value[-4:]`
-        # would publish the tail of a member id. Whole-masking costs only the
-        # rendered label — masking runs on result rows, so `GROUP BY
-        # match_group_id` still aggregates correctly.
+        "source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
+        # `account_id || '|' || MIN(packed member)` (int_transactions__matched.sql),
+        # and a packed member can hold the source's account key.
+        # UNRESOLVED: a composite, so ACCOUNT_IDENTIFIER would misname the shape
+        # and publish the tail of a member id.
         "match_group_id": DataClass.UNRESOLVED,
     },
     ("prep", "int_transactions__merged"): {
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
+        "conversion_source_transaction_id": DataClass.ACCOUNT_IDENTIFIER,
     },
     # --- Every other prep model that carries `source_account_key` (the
     # source-native key re-aliased from each provider's `account_id`). The name
@@ -1585,6 +1591,7 @@ INTERNAL_CRITICAL: dict[tuple[str, str], dict[str, DataClass]] = {
     # projection and a later edit can expose it, so both are declared now.
     ("prep", "int_accounts__merged"): {
         "source_account_key": DataClass.ACCOUNT_IDENTIFIER,
+        "account_label": DataClass.ACCOUNT_IDENTIFIER,
         "routing_number": DataClass.ROUTING_NUMBER,
     },
     # --- Staged import bytes: a bank file held verbatim (an OFX export carries

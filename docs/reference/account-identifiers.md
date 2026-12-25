@@ -65,14 +65,16 @@ Notes:
 
 ## Account resolution
 
-Free-text references ("my Chase card", "savings") resolve to `account_id` through one entry point in [`AccountService.resolve()`](../../src/moneybin/services/account_service.py):
+Free-text references ("my Chase card", "savings") and account numbers resolve to `account_id` through one entry point in [`AccountService.resolve()`](../../src/moneybin/services/account_service.py):
 
 - **MCP tool:** `accounts(view="resolve", query="<query>")`.
 - **CLI:** `moneybin accounts resolve "<query>"`.
 
-The current implementation is a single-pass fuzzy match: it pulls `(account_id, account_name, account_subtype, institution_name)` from `core.dim_accounts`, scores the query against each of `account_name`, `account_subtype`, and `institution_name` using `difflib.SequenceMatcher`, takes the best ratio per account, and returns the top `limit` (default 5) sorted by confidence. There is no priority cascade (exact → last-4 → fuzzy); every candidate goes through the same ratio comparison and the highest score wins.
+**Account numbers.** A query holding four or more digits is tried as an account number first. Punctuation and leading zeros are ignored. A complete number that MoneyBin holds matches exactly (`matched_on: account_number`, confidence `1.0`). Otherwise, accounts with the same last four and no complete number on file come back as possible matches (`matched_on: last_four`, confidence `0.5`), as does every account sharing the last four when the query is only four digits (`5678`, `****5678`). A query made only of digits never falls back to names. The response names the account and never contains the number. `--account` and the other account parameters still take a name, handle or id, not a number.
 
-`confidence` is a raw `difflib` ratio in `[0.0, 1.0]`. The service returns every candidate with a score strictly greater than zero, up to `limit`. **There is no configurable confidence floor** — `resolve(query, limit=5)` is the entire service signature, and `accounts(view="resolve", query=..., limit=...)` exposes the same inputs. Callers decide their own threshold.
+**Names.** Any other query is a single-pass fuzzy match: it pulls `(account_id, account_name, account_subtype, institution_name)` from `core.dim_accounts`, scores the query against each of `account_name`, `account_subtype`, and `institution_name` using `difflib.SequenceMatcher`, takes the best ratio per account, and returns the top `limit` (default 5) sorted by confidence. Every candidate goes through the same ratio comparison and the highest score wins.
+
+For names, `confidence` is a raw `difflib` ratio in `[0.0, 1.0]`. The service returns every candidate with a score strictly greater than zero, up to `limit`. **There is no configurable confidence floor** — `resolve(query, limit=5)` is the entire service signature, and `accounts(view="resolve", query=..., limit=...)` exposes the same inputs. Callers decide their own threshold.
 
 Recommended consumer pattern for the confidence value the service returns:
 
@@ -84,7 +86,7 @@ These are recommendations for *consumers*, not enforced by the service. Agent lo
 
 Last-four-digit matching is not in the resolver today even though `last_four` exists on `dim_accounts`. Queries like `"...4521"` match only through whatever ratio they earn against `account_name`, which carries no last four.
 
-The result envelope (`AccountResolution.to_dict()`) is intentionally narrow — `account_id`, `account_name`, `account_subtype`, `institution_name`, and `confidence` rounded to three decimals. PII-adjacent fields (`last_four`, `credit_limit`, `routing_number`) are not returned here; callers that need them follow up with `accounts(view="detail", account=account_id)`.
+Each result is intentionally narrow — `account_id`, `account_name`, `account_subtype`, `institution_name`, and `confidence` rounded to three decimals. PII-adjacent fields (`last_four`, `credit_limit`, `routing_number`) are not returned here; callers that need them follow up with `accounts(view="detail", account=account_id)`.
 
 ## Cross-source representation
 
@@ -184,7 +186,7 @@ uses for superseded FITIDs, and both are their own piece of work.
 - **Do not aggregate by `(account_id, source_type)` if you want one row per real-world account.** The dedup in `core.dim_accounts` already collapses on `account_id`, but if your query targets `prep.stg_*` or unions raw layers directly you will see one row per source.
 - **Do not assume `account_id` is opaque for log or display purposes.** OFX-sourced values are often the raw bank account number. Use `account_name` in human-facing surfaces. Nothing masks a log line after it is written.
 - **Do not assume `account_id` survives a Plaid re-link.** It usually does not. If a user reports "all my Chase data disappeared after reconnecting," check `core.dim_accounts` for a second row with a different `account_id`.
-- **Do not rely on `accounts(view="resolve", ...)` for high-precision matching.** Confidence is a single `difflib` ratio against three free-text fields. Disambiguate with the user when confidence is close.
+- **Do not rely on `accounts(view="resolve", ...)` for high-precision matching.** A name match is a single `difflib` ratio against three free-text fields, and a last four can fit several accounts. Disambiguate with the user when confidence is close.
 - **Watch timezones on `extracted_at` / `loaded_at`.** Both are stored UTC. If you reconcile monthly against another system that reports in a local timezone, convert at the report boundary, not on the join.
 
 ## Reconciliation recipes

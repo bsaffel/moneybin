@@ -30,7 +30,6 @@ from moneybin.mcp.tools.transactions import register_transaction_coarse_writes
 from moneybin.mcp.tools.transactions_categorize import (
     register_categorization_coarse_writes,
 )
-from moneybin.privacy.consent import FEATURE_CATEGORIES
 from moneybin.protocol.write_contracts import (
     AccountLinkDecisionRequest,
     AnnotationRequest,
@@ -38,7 +37,6 @@ from moneybin.protocol.write_contracts import (
     CategorizationRuleMatch,
     CategorizationRuleTarget,
     CategoryStateRequest,
-    ConsentStateRequest,
     IdentityDecisionRequest,
     MatchDecisionRequest,
     MerchantLinkDecisionRequest,
@@ -49,7 +47,7 @@ from moneybin.protocol.write_contracts import (
     TaxonomyStateRequest,
 )
 from moneybin.services.categorization._shared import MatchType as ServiceMatchType
-from moneybin.vocabulary import CategorizationMatchType, ConsentFeatureCategory
+from moneybin.vocabulary import CategorizationMatchType
 
 from .schema_assertions import call_tool_raw, isolated_server, listed_tool
 
@@ -1454,60 +1452,15 @@ def test_merchant_schema_advertises_state_requirements() -> None:
     }
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"kind": "consent", "category": "unknown", "state": "granted"},
-        {
-            "kind": "consent",
-            "category": "mcp-data-sharing",
-            "state": "revoked",
-            "mode": "persistent",
-        },
-        {
-            "kind": "consent",
-            "category": "mcp-data-sharing",
-            "state": "granted",
-            "backend": " ",
-        },
-    ],
-)
-def test_consent_state_rejects_invalid_combinations(payload: dict[str, object]) -> None:
-    with pytest.raises(ValidationError):
-        ConsentStateRequest.model_validate(payload)
-
-
-def test_consent_state_keeps_omitted_grant_mode_unset() -> None:
-    request = ConsentStateRequest(
-        kind="consent",
-        category="mcp-data-sharing",
-        state="granted",
-    )
-    assert request.mode is None
-
-
-def test_consent_schema_advertises_state_requirements() -> None:
-    schema = ConsentStateRequest.model_json_schema()
-    granted = _conditional_then(schema, "state", "granted")
-    revoked = _conditional_then(schema, "state", "revoked")
-    assert granted == {}
-    assert _forbidden_fields(revoked) == {"mode"}
-
-
 def test_contract_enums_match_canonical_service_vocabularies() -> None:
-    consent_schema = ConsentStateRequest.model_json_schema()
     rule_schema = CategorizationRuleTarget.model_json_schema()
     matcher_ref = rule_schema["properties"]["matcher"]["anyOf"][0]["$ref"]
     matcher_schema = rule_schema["$defs"][matcher_ref.removeprefix("#/$defs/")]
 
-    assert set(consent_schema["properties"]["category"]["enum"]) == set(
-        FEATURE_CATEGORIES
-    )
     assert set(matcher_schema["properties"]["type"]["enum"]) == set(
         get_args(ServiceMatchType)
     )
     assert ServiceMatchType is CategorizationMatchType
-    assert FEATURE_CATEGORIES == frozenset(get_args(ConsentFeatureCategory))
 
 
 @pytest.mark.parametrize(

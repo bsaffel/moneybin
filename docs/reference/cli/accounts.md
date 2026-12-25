@@ -15,7 +15,7 @@ Usage: `moneybin accounts [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin accounts summary`](#moneybin-accounts-summary) | Summarize account counts, lifecycle state, and recent activity. |
 | [`moneybin accounts get`](#moneybin-accounts-get) | Show one account's identity and lifecycle summary. |
 | [`moneybin accounts set`](#moneybin-accounts-set) | Update account settings (structural + behavioral fields). |
-| [`moneybin accounts resolve`](#moneybin-accounts-resolve) | Search accounts by free text and rank the candidates. |
+| [`moneybin accounts resolve`](#moneybin-accounts-resolve) | Search accounts by free text or account number and rank the candidates. |
 | [`moneybin accounts balance`](#moneybin-accounts-balance) | Balance assertions, history, and reconciliation |
 | [`moneybin accounts links`](#moneybin-accounts-links) | Review and manage account-link binding decisions |
 
@@ -131,9 +131,11 @@ Usage: `moneybin accounts set [OPTIONS] {account}`
 
 ## moneybin accounts resolve
 
-Search accounts by free text and rank the candidates.
+Search accounts by free text or account number and rank the candidates.
 
 Fuzzy-matches against account_name, account_subtype, and institution_name.
+An account number matches exactly; when MoneyBin holds only an account's
+last four digits, it is listed as a possible match on those.
 Commands that take an account need its exact name, handle or id; use this
 when you only remember roughly what it is called. ``--wide`` adds the
 account_id.
@@ -144,7 +146,7 @@ Usage: `moneybin accounts resolve [OPTIONS] {query}`
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `query` | text | yes | Free-text account reference (e.g., 'my Chase account') |
+| `query` | text | yes | Part of an account's name, or its account number |
 
 **Options**
 

@@ -1,4 +1,4 @@
-"""Inbox MCP tools — drain and preview the watched import folder."""
+"""Inbox MCP tools — drain the watched import folder and read what is waiting."""
 
 from __future__ import annotations
 
@@ -132,7 +132,9 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
             "Some pending files need an account identity — run `moneybin import "
             "confirm <pending-path> --accept --account-binding "
             "@N=<account|new>` (--accept ratifies the settled mapping; @N is "
-            "the proposal_ref on each data.pending[].account_proposals[] entry)"
+            "the proposal_ref on each data.pending[].account_proposals[] entry; "
+            "to name a new account, show the person its suggested_name and add "
+            "--account-meta '@N:account_name=<name>')"
             f"{subfolder_alternative}",
         )
     # Mapping confirmations only — account_confirmation entries are handled
@@ -215,14 +217,6 @@ def import_inbox_sync(refresh: bool = True) -> ResponseEnvelope[ImportInboxSyncP
     )
 
 
-def import_inbox_pending() -> ResponseEnvelope[ImportInboxPendingPayload]:
-    """Preview pending items in the active profile's import inbox."""
-    return build_envelope(
-        data=read_import_inbox_pending(),
-        actions=["Use import_inbox_sync to drain the inbox"],
-    )
-
-
 def read_import_inbox_pending() -> ImportInboxPendingPayload:
     """Return the inbox preview payload without invoking a public tool wrapper."""
     service = InboxService.for_active_profile_no_db()
@@ -231,6 +225,3 @@ def read_import_inbox_pending() -> ImportInboxPendingPayload:
         would_process=list_result.would_process,
         ignored=list_result.ignored,
     )
-
-
-_LEGACY_INTERNAL_CALLBACKS = (import_inbox_pending,)

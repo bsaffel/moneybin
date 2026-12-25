@@ -722,6 +722,13 @@ ACCOUNT_NAME_REVIEWS_PENDING = Gauge(
     "the user.",
 )
 
+ACCOUNT_IDS_REISSUED_TOTAL = Counter(
+    "moneybin_account_ids_reissued_total",
+    "Account ids MoneyBin did not issue, by what `db reissue-account-ids` did "
+    "with them (replaced, held).",
+    ["outcome"],
+)
+
 ACCOUNT_LINK_REVIEW_PENDING = Gauge(
     "moneybin_account_link_review_pending",
     "Current count of pending account_link_decisions.",
@@ -950,6 +957,18 @@ audit_undo_rows_reversed_total = Counter(
 )
 
 # ── Sync (moneybin-sync pull/connect lifecycle) ────────────────────────────
+
+SYNC_SCHEDULE_OPERATIONS_TOTAL = Counter(
+    "moneybin_sync_schedule_operations_total",
+    "Desktop schedule operations by mechanism and bounded outcome",
+    ["operation", "mechanism", "outcome"],
+)
+
+SYNC_SCHEDULE_ATTEMPTS_TOTAL = Counter(
+    "moneybin_sync_schedule_attempts_total",
+    "Desktop scheduled attempts by mechanism and bounded outcome",
+    ["mechanism", "outcome"],
+)
 
 SYNC_PULL_DURATION_SECONDS = Histogram(
     "moneybin_sync_pull_duration_seconds",
@@ -1413,6 +1432,7 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_account_link_confidence": "Account identity resolution",
     "moneybin_account_names_written": "Account identity resolution",
     "moneybin_account_references": "Account identity resolution",
+    "moneybin_account_ids_reissued": "Account identity resolution",
     "moneybin_account_name_reviews_pending": "Account identity resolution",
     "moneybin_account_link_overlap_ratio": "Account identity resolution",
     "moneybin_account_link_overlap_probes": "Account identity resolution",
@@ -1457,6 +1477,8 @@ METRIC_DOMAINS: dict[str, str] = {
     "moneybin_sync_disconnect_outcomes": "Sync",
     "moneybin_sync_purge_rows_deleted": "Sync",
     "moneybin_sync_server_address_outcomes": "Sync",
+    "moneybin_sync_schedule_operations": "Sync",
+    "moneybin_sync_schedule_attempts": "Sync",
     # Investments sync
     "moneybin_sync_investments_records_loaded": "Investments sync",
     "moneybin_investment_amount_drift_rows": "Investments sync",

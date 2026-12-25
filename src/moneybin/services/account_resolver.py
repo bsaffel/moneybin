@@ -19,7 +19,7 @@ import duckdb
 from moneybin.database import Database
 from moneybin.extractors.account_identity import (
     SourceAccount,
-    first_account_name,
+    first_name_for,
     normalize_account_identifier,
     written_label,
 )
@@ -47,12 +47,20 @@ from moneybin.tables import (
     ACCOUNT_NAMES,
     DIM_ACCOUNTS,
     INT_ACCOUNTS_MERGED,
+    PLAID_ACCOUNTS,
     TABULAR_ACCOUNTS,
     TABULAR_TRANSACTIONS,
 )
 from moneybin.utils import slugify
 
 logger = logging.getLogger(__name__)
+
+
+def new_account_id() -> str:
+    """A random account id that cannot be mistaken for an account number."""
+    while (account_id := uuid.uuid4().hex[:12]).isdigit():
+        pass
+    return account_id
 
 
 def refresh_account_link_pending_gauge(db: Database) -> None:
@@ -102,10 +110,7 @@ def fetch_account_names(db: Database, account_ids: Iterable[str]) -> dict[str, s
     Not from ``core.dim_accounts``, which lacks an account until the refresh
     after its import. An account with no name is absent from the result.
     """
-    try:
-        return AccountNamesRepo(db).current_names(account_ids)
-    except duckdb.CatalogException:  # opened read-only before the table existed
-        return {}
+    return AccountNamesRepo(db).current_names(account_ids)
 
 
 def _institution_key(institution: str | None) -> str | None:
@@ -310,15 +315,9 @@ class AccountResolver:
 
     def _name_new_account(self, src: SourceAccount, account_id: str) -> str:
         """Store the account's first name, in the transaction that mints it."""
-        facts = src.name_facts
         name, ask = self._names.assign_first(
             account_id,
-            first_account_name(
-                given_name=src.given_name,
-                source_label=src.source_label,
-                institution_name=facts.institution_name if facts else None,
-                category=facts.category if facts else None,
-            ),
+            first_name_for(src),
             actor=self._actor,
             in_outer_txn=True,
         )
@@ -362,7 +361,7 @@ class AccountResolver:
         # skip the candidate pass (no merge proposal). Placed after the strong-ref
         # lookup so a re-import of the same source_native stays idempotent.
         if src.force_standalone:
-            account_id = uuid.uuid4().hex[:12]
+            account_id = new_account_id()
             self._write_native_mapping(src, account_id=account_id, decided_by="user")
             self._write_strong_ref(src, account_id=account_id, decided_by="user")
             return ResolvedAccount(
@@ -372,7 +371,7 @@ class AccountResolver:
                 outcome="minted_new",
             )
         # Step 2 - candidate pass. Mint first (never orphaned), then propose.
-        account_id = uuid.uuid4().hex[:12]
+        account_id = new_account_id()
         self._write_native_mapping(src, account_id=account_id, decided_by="auto")
         # Claim the mint's strong refs (persistent_token / scoped full_number) so
         # a later source carrying the same id auto-adopts (step 1) instead of
@@ -501,7 +500,7 @@ class AccountResolver:
         # fallback is caller-controlled (see docstring): the bare single-account
         # gate opts in for a decision-support pick-list; the multi-account gate
         # leaves it off so a no-match named account still mints silently.
-        preview_id = uuid.uuid4().hex[:12]
+        preview_id = new_account_id()
         raw_candidates = self._find_candidates(
             src,
             exclude_account_id=preview_id,
@@ -819,59 +818,23 @@ class AccountResolver:
         return {str(r[0]) for r in rows}
 
     def knows_account_id(self, account_id: str) -> bool:
-        """Whether this database already has an account under this canonical id.
+        """Whether this is the id of an account MoneyBin issued and still uses.
 
-        Two sources, because neither alone is complete. ``core.dim_accounts``
-        is SQLMesh-materialized, so an account minted by an earlier import is
-        absent from it until a refresh runs — and imports default to not
-        refreshing. ``app.account_links`` carries every id the resolver has
-        bound from the instant it mints one, but only those: an account that
-        predates the links table, or that arrives by another path, is in
-        dim_accounts alone. Reading both is what lets a caller answer "new" for
-        one file and bind its sibling to the id that answer just produced.
-
-        The catalog guard mirrors :func:`fetch_account_name` — ``core`` does
-        not exist before its first materialization, and its absence means no
-        account is known *there*, not that the question cannot be answered.
-
-        Only ``accepted`` links count, matching
-        :meth:`accepted_native_account_id`. ``AccountLinksRepo.repoint`` — the
-        merge primitive — reverses the old row *in place*, leaving its
-        ``account_id`` intact, so an unpredicated match would keep answering
-        "yes" for an account the user already merged away. The caller
-        (``AccountService.resolve_account``) would then let that stale id
-        through as a pin or binding target and step 0 would write a fresh accepted
-        link onto it, resurrecting the merged-away account as a second,
-        disconnected transaction stream.
-
-        **Links outrank the dim for any id they know.** Filtering the links arm
-        alone left the same resurrection open through the other one: the merge
-        path (``AccountLinksService.set``) repoints and refreshes nothing but a
-        metrics gauge, so ``dim_accounts`` still carries the merged-away row
-        until the next transform — and a "yes" from that stale materialization
-        is exactly the answer the filter was added to prevent. Rows present but
-        none accepted therefore means *merged away*, full stop; the dim does not
-        get to overrule it. The dim arm still answers for an id links have never
-        seen, which is the case it exists for — an account created by sync or
-        backfill rather than by an import.
+        An accepted ``app.account_links`` row is the only proof. The resolver
+        writes one the moment it mints an id, and staging leaves out any account
+        without one. ``core.dim_accounts`` is no evidence: until the first
+        refresh after an upgrade it can hold an id that is a source's account
+        number, and until the refresh after a merge it still holds the
+        merged-away id. Accepting either would write a new link onto it.
         """
-        row = self._db.execute(
-            f"SELECT COUNT(*) AS total, "  # TableRef + parameterized value
-            "COUNT(*) FILTER (WHERE status = 'accepted') AS accepted "
-            f"FROM {ACCOUNT_LINKS.full_name} WHERE account_id = ?",
-            [account_id],
-        ).fetchone()
-        if row is not None and row[0]:
-            return bool(row[1])
-        try:
-            row = self._db.execute(
-                f"SELECT 1 FROM {DIM_ACCOUNTS.full_name} "  # TableRef + parameterized value
-                "WHERE account_id = ? LIMIT 1",
+        return (
+            self._db.execute(
+                f"SELECT 1 FROM {ACCOUNT_LINKS.full_name} "  # TableRef + parameterized value
+                "WHERE account_id = ? AND status = 'accepted' LIMIT 1",
                 [account_id],
             ).fetchone()
-        except duckdb.CatalogException:
-            return False
-        return row is not None
+            is not None
+        )
 
     def _write_native_mapping(
         self, src: SourceAccount, *, account_id: str, decided_by: str
@@ -1221,7 +1184,10 @@ class AccountResolver:
     def _drop_concurrent_reissues(
         self, candidates: list[_Candidate], *, account_id: str
     ) -> list[_Candidate]:
-        """Refuse a reissue proposal whose two ledgers demonstrably ran side by side.
+        """Refuse a reissue proposal whose two accounts were demonstrably open at once.
+
+        One live pull that delivered both settles it without a ledger
+        (``_delivered_together``); the rest of this is about the ledgers.
 
         A reissue is sequential by definition — the old number stops, the
         replacement starts — and the signal never checked that. It fired on a
@@ -1255,6 +1221,15 @@ class AccountResolver:
         ]
         if not reissue_ids:
             return candidates
+        together = self._delivered_together(account_id)
+        candidates = [
+            c
+            for c in candidates
+            if c.signal != "institution_reissue" or c.account_id not in together
+        ]
+        reissue_ids = [i for i in reissue_ids if i not in together]
+        if not reissue_ids:
+            return candidates
         spans = fetch_ledger_spans(self._db, [account_id, *reissue_ids])
         own = spans.get(account_id)
         if own is None:
@@ -1273,6 +1248,41 @@ class AccountResolver:
                 continue
             kept.append(candidate)
         return kept
+
+    def _delivered_together(self, account_id: str) -> set[str]:
+        """Accounts one Plaid connection last delivered in the same pull as this one.
+
+        The bank lists both, so neither replaced the other. ``source_file``
+        names the last pull to deliver a row, and it is needed beside the
+        connection: raw keeps an account the bank stopped listing, so two rows
+        of one connection can still be an old card and its replacement.
+
+        Plaid only. SimpleFIN states no last four, which the reissue signal
+        needs, and one file or sheet can list an old card beside its replacement.
+
+        Reads raw by license (Layer Rule 2, account-identity resolver
+        exception): an arriving account is not in ``core`` yet.
+        """
+        rows = self._db.execute(
+            f"""
+            WITH delivered AS (
+                SELECT links.account_id, a.source_origin, a.source_file
+                FROM {PLAID_ACCOUNTS.full_name} AS a
+                JOIN {ACCOUNT_LINKS.full_name} AS links
+                  ON links.status = 'accepted'
+                 AND links.ref_kind = 'source_native'
+                 AND links.source_type = a.source_type
+                 AND links.source_origin = a.source_origin
+                 AND links.ref_value = a.account_id
+            )
+            SELECT DISTINCT other.account_id
+            FROM delivered AS own
+            JOIN delivered AS other USING (source_origin, source_file)
+            WHERE own.account_id = ? AND other.account_id != own.account_id
+            """,  # TableRef constants + parameterized value
+            [account_id],
+        ).fetchall()
+        return {str(row[0]) for row in rows}
 
     def _ledgers_contradict(self, account_id: str, other_account_id: str) -> bool:
         """Whether a period both ledgers cover holds none of the same transactions.

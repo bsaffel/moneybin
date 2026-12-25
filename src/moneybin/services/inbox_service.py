@@ -48,6 +48,7 @@ from moneybin.services.import_service import (
     ImportService,
     PDFNeedsExtractionError,
     PDFNoTablesError,
+    ResultOutcome,
     channel_honors_new_account,
     failed_outcome,
     honors_new_account,
@@ -79,7 +80,7 @@ _SIDECAR_MESSAGE_MAX = 200
 _MAX_FILENAME_COLLISIONS = 9999
 
 
-def _row_fields(outcome: ImportOutcome, row_count: int) -> dict[str, object]:
+def _row_fields(outcome: ResultOutcome, row_count: int) -> dict[str, object]:
     """The outcome fields every drain entry carries."""
     return {
         "outcome": outcome,
@@ -143,7 +144,8 @@ class InboxSyncResult:
     """Outcome of an inbox sync run, bucketed by per-file disposition.
 
     ``processed``, ``failed`` and ``pending`` entries all carry ``outcome``,
-    ``row_count`` and ``row_kind``, matching the file's ``app.import_log`` row.
+    ``row_count`` and ``row_kind``, matching the file's ``app.import_log`` row. A
+    file the log already held is ``processed`` with outcome ``already_imported``.
 
     Transform fields surface end-of-batch hook state so callers can render
     "rebuilt core tables" / "transform failed" in the same response that
@@ -185,14 +187,6 @@ class InboxService:
         self._settings = settings
 
     @classmethod
-    def for_active_profile(cls) -> InboxService:
-        """Construct an InboxService against the active profile with a live DB."""
-        from moneybin.config import get_settings
-        from moneybin.database import get_database
-
-        return cls(db=get_database(read_only=False), settings=get_settings())
-
-    @classmethod
     def for_active_profile_no_db(cls) -> InboxService:
         """Construct an InboxService for read-only filesystem operations.
 
@@ -213,16 +207,6 @@ class InboxService:
     def inbox_dir(self) -> Path:
         """Drop-zone where users place files awaiting import."""
         return self.root / "inbox"
-
-    @property
-    def processed_dir(self) -> Path:
-        """Archive root for successfully imported files."""
-        return self.root / "processed"
-
-    @property
-    def failed_dir(self) -> Path:
-        """Quarantine root for files whose import raised."""
-        return self.root / "failed"
 
     @property
     def pending_dir(self) -> Path:
@@ -615,9 +599,17 @@ class InboxService:
                 logged=attempt.logged(),
             )
             return False
-        transformable = import_result.file_type in ("ofx", "tabular")
+        if import_result.already_imported:
+            transformable = import_result.needs_refresh
+        else:
+            transformable = import_result.file_type in ("ofx", "tabular")
         # An outcome the importer did not set is never reported as success.
-        outcome: ImportOutcome = import_result.outcome or "needs_help"
+        if import_result.already_imported:
+            transformable = import_result.needs_refresh
+        else:
+            transformable = import_result.file_type in ("ofx", "tabular")
+        # An outcome the importer did not set is never reported as success.
+        outcome: ResultOutcome = import_result.outcome or "needs_help"
         if outcome not in SUCCESS_OUTCOMES:
             self._handle_no_rows(
                 src, rel_filename, import_result, outcome, year_month, result
@@ -679,7 +671,7 @@ class InboxService:
         src: Path,
         rel_filename: str,
         import_result: ImportResult,
-        outcome: ImportOutcome,
+        outcome: ResultOutcome,
         year_month: str,
         result: InboxSyncResult,
     ) -> None:
@@ -1186,8 +1178,15 @@ class InboxService:
             bindings = " ".join(
                 f"--account-binding {key}=<account|new>" for key in keys
             )
+            # Each suggested name, ready to edit; ignored for an adopted account.
+            names = "".join(
+                " --account-meta "
+                + shlex.quote(f"{p['proposal_ref']}:account_name={p['suggested_name']}")
+                for p in proposals
+                if p.get("suggested_name")
+            )
             actions.append(
-                f"moneybin import confirm {quoted_path} --accept {bindings} "
+                f"moneybin import confirm {quoted_path} --accept {bindings}{names} "
                 "(adopt existing accounts, or 'new' to mint distinct ones; "
                 "supply every proposal ref in this one command)"
             )

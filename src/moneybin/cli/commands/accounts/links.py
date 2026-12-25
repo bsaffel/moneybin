@@ -97,19 +97,19 @@ def links_pending(
 
     payload = AccountLinksPendingPayload.from_service(groups, n_pending)
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
+    from moneybin.cli.output import render_or_json
 
-        render_or_json(
-            build_envelope(data=payload),
-            output,
-            cli_actor="accounts_links_pending",
-        )
+    render_or_json(
+        build_envelope(data=payload),
+        output,
+        cli_actor="accounts_links_pending",
+    )
+    if output == OutputFormat.JSON:
         return
 
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [
-        build_summary([("Pending decisions", str(n_pending))], title="Account links")
+        build_summary([("Pending decisions", n_pending)], title="Account links")
     ]
     for group in groups:
         parts.extend([
@@ -121,7 +121,7 @@ def links_pending(
                     group.provisional_account_name or UNNAMED_ACCOUNT_LABEL,
                 ),
                 ("Transactions affected", f"{group.transactions:,} transactions move"),
-                ("Candidates", str(len(group.candidates))),
+                ("Candidates", len(group.candidates)),
             ]),
             # Never truncated. A resolved display name ends in the masked last
             # four, so clipping it to the column width would cut off the digits
@@ -687,14 +687,14 @@ def links_history(
 
     payload = AccountLinksHistoryPayload.from_rows(rows)
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
+    from moneybin.cli.output import render_or_json
 
-        render_or_json(
-            build_envelope(data=payload),
-            output,
-            cli_actor="accounts_links_history",
-        )
+    render_or_json(
+        build_envelope(data=payload),
+        output,
+        cli_actor="accounts_links_history",
+    )
+    if output == OutputFormat.JSON:
         return
 
     def _merged(d: LinkHistoryRow) -> str:
@@ -720,7 +720,7 @@ def links_history(
     # aligned only the rows that had fallen back to ids.
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [
-        build_summary([("Maximum records", str(limit))], title="Account-link history")
+        build_summary([("Maximum records", limit)], title="Account-link history")
     ]
     if rows:
         parts.append(

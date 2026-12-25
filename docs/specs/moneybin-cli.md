@@ -83,7 +83,7 @@ All commands support these flags (per `mcp-architecture.md` CLI symmetry). `--pr
 | `--output text\|json` (`-o`) | subcommand | Output format (default: `text` for humans, `json` for AI/script consumers). `db query` extends this to `text\|json\|csv\|markdown\|box`. |
 | `--quiet` / `-q` | subcommand | Suppress informational chatter on read-only commands (result data is never suppressed) |
 | `--json-fields FIELDS` | subcommand | Comma-separated field projection for `--output json` (read-only commands only). Available fields documented per-command in `--help`. |
-| `--yes` / `-y` | subcommand | Non-interactive mode — auto-accept confirmations |
+| `--yes` / `-y` | subcommand | Non-interactive mode — auto-accept confirmations. `import files` is the exception: there it only stops questions (see below) |
 
 ### `--validate` not `--dry-run`
 
@@ -127,10 +127,10 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |     [--confirm/--no-confirm] [--confirm-sign]   Accept a mapping and separately approve an inferred tabular sign inversion
 |   |     [--sheet NAME]             Excel sheet selection
 |   |     [--refresh/--no-refresh]   Run post-load pipeline (default on)
-|   |     [--yes]                    Non-interactive mode
+|   |     [--yes]                    Do not ask; accepts no mapping or account match
 |   |     [--output text|json]       JSON emits the full ResponseEnvelope (incl. confirmation_required)
 |   |   On TTY with an unknown layout: interactive confirmation prompt.
-|   |   Non-TTY / --output json: returns confirmation_required envelope + exit 1.
+|   |   Non-TTY / --yes / --output json: returns confirmation_required envelope + exit 1.
 |   +-- confirm <file>             -- Terminal step of the propose→review→confirm workflow
 |   |     --accept                   Accept the detected mapping as-is
 |   |     [--mapping field=column]   Partial-merge override (repeatable)
@@ -142,7 +142,9 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |     [--new-account NAME]       Optional; omitting all account identifiers elicits account_confirmation (resolve via --account-binding/--new-account/--account)
 |   |     [--account ACCOUNT]        Existing account: name, handle or id
 |   |     [--account-binding REF=ACCOUNT|new]  Ratify an account_confirmation (repeatable); REF is the proposal_ref (@0) or its source_account_key
-|   |     [--account-meta K:field=value]  Metadata for a 'new' account (repeatable)
+|   |     [--account-meta K:field=value]  Metadata for a 'new' account (repeatable); account_name settles its name
+|   |     [--refresh/--no-refresh]   Run the refresh `import files` runs (default on)
+|   |     [--force]                  Import a file the import log already holds
 |   |     [--output text|json]       JSON emits the standard ResponseEnvelope
 |   +-- history                    -- Show recent import batches
 |   +-- preview                    -- Inspect a file without writing: tabular -> format
@@ -171,7 +173,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- pull [--force] [--institution NAME] -- Pull data + full pipeline
 |   +-- status                     -- Connected institutions, health, errors
 |   +-- schedule
-|   |   +-- set --time HH:MM      -- Install daily sync (launchd/cron)
+|   |   +-- set --time HH:MM      -- Install daily sync (launchd/systemd)
 |   |   +-- show                   -- Current schedule details
 |   |   +-- remove                 -- Uninstall scheduled job
 |   +-- key
@@ -214,7 +216,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |         [--output json] [-q]
 |
 +-- review                         -- What needs my attention? Pending counts across all review queues.
-|     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links]   Default all
+|     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links|account-names|auto-rules|rule-conflicts|source-categories]   Default all
 |     [--status]                        Counts — the default; the flag states it explicitly
 |     [--interactive]                   Review pending items with explicit decisions, skip, or quit
 |     [--confirm <id>]                  Non-interactive: confirm one review item by ID
@@ -223,11 +225,13 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |     [--confirm-all]                   Non-interactive: confirm all items in an eligible --type scope
 |     [--limit N]                       Cap items per session (applies to --interactive)
 |     [--output text|json] [-q]
-|   Aggregates matches_pending + investment_matches_pending + categorize_pending +
-|   account_links_pending + merchant_links_pending + security_links_pending in one sweep.
-|   The shipped interactive loop covers matches, categorize, account-links,
-|   merchant-links, and security-links only. Investment-match decisions and
-|   --field-choice in this target-state tree remain planned.
+|   One count per queue declared in `services/review_queues.py`, the single definition
+|   `system_status` and MCP `reviews` also read. `total` sums the queues that need the
+|   person; `suggestions` counts optional ones (`auto_rules_pending`) and is never part
+|   of `total`.
+|   The interactive loop decides every queue. A suggested rule the broad or
+|   short-pattern guard refuses asks a second question before it is created, and an
+|   investment match asks for each field its sources disagree on.
 |   Shipped noninteractive review accepts --reject for matches or categorize;
 |   categorization assignments use transactions categorize commit. Pending
 |   categorization output includes nullable versioned decision_id for rejection.
@@ -238,6 +242,8 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   `accounts links pending`, `merchants links pending`, `investments securities links pending`,
 |   `investments matches pending`, `transactions matches pending`, or
 |   `transactions categorize pending` for queue contents.
+|   `--type account-names` lists the accounts to name; `accounts set <account>
+|   --account-name <name>` settles one without a prompt (the current name keeps it).
 |   At most one explicit primary action among `--status`, `--interactive`, `--confirm`,
 |   `--reject`, and `--confirm-all` may be supplied; passing two is a usage error (exit 2),
 |   while omitting all of them selects the default status/counts read. `--field-choice` is a
@@ -246,8 +252,8 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   error (exit 2). `--confirm-all` with `--type investment-matches` or `--type all` is also a
 |   usage error (exit 2), because silently skipping the mandatory-review queue would make a
 |   partial batch look complete.
-|   Investment rejection is available with audited undo. Investment confirmation validates
-|   the complete observed field-choice set but remains unavailable until Golden materialization.
+|   Investment rejection is available with audited undo. Investment confirmation requires
+|   the complete observed field-choice set.
 |
 +-- accounts                       -- <account> is a name, handle or account_id everywhere
 |   +-- list                       -- List accounts [--include-archived] [--type TYPE] [--wide]
@@ -389,8 +395,8 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- create                     -- Create a manual transaction
 |   +-- audit                      -- Audit one transaction's curation history (notes, tags, splits)
 |   +-- review                     -- DEPRECATED: use `moneybin review` (removed after one minor release)
-|   |                                  Unified review queue (matches + investment-matches + categorize + account-links + merchant-links + security-links)
-|   |     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links]   Default all
+|   |                                  Unified review queue (matches + investment-matches + categorize + account-links + merchant-links + security-links + account-names + auto-rules + rule-conflicts + source-categories)
+|   |     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links|account-names|auto-rules|rule-conflicts|source-categories]   Default all
 |   |     [--status]                        Counts — the default; the flag states it explicitly
 |   |     [--interactive]                   Review pending items with explicit decisions, skip, or quit
 |   |     [--confirm <id>]                  Non-interactive: confirm one review item by ID
@@ -663,8 +669,8 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |
 +-- sql                            -- Privacy-safe ad-hoc SQL (CLI↔MCP parity: sql_query)
 |   +-- query <sql>                -- Read-only SQL over core/app/reports/raw/prep;
-|         [--output text|json]        CRITICAL columns masked via sqlglot lineage
-|                                     (****<last4>); raw/prep declare few columns.
+|         [--output text|json]        account and routing numbers read as stand-ins
+|                                     (****5678~a3b54a21); raw/prep declare few columns.
 |         [--json-fields a,b]         The privacy-safe counterpart to `db query`.
 |
 +-- db
@@ -1010,7 +1016,7 @@ $ moneybin import files march-statement.csv
 Error handling: if any pipeline stage fails, prior stages' data is preserved (raw data is already loaded). The error message identifies which stage failed and how to retry just that stage.
 
 `import files`, `import preview` and `import confirm` report one of five
-outcomes with `row_count` and `row_kind`, in text and in JSON (error responses
+outcomes (or `already_imported` for a repeat file) with `row_count` and `row_kind`, in text and in JSON (error responses
 carry them in `error.details`). `needs_help` and `unsupported` exit 1, a batch
 continues past them, and it ends with a count per outcome. See
 [`smart-import-recovery.md`](smart-import-recovery.md) requirements 1-3.

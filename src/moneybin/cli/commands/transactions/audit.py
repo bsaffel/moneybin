@@ -51,13 +51,13 @@ def transactions_audit(
         data=[e.to_dict() for e in events],
         sensitivity="high",
     )
+    render_or_json(envelope, output, cli_actor="transactions_audit")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="transactions_audit")
         return
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [
         build_summary(
-            [("Transaction", transaction_id), ("Maximum events", str(limit))],
+            [("Transaction", transaction_id), ("Maximum events", limit)],
             title="Transaction audit",
         )
     ]

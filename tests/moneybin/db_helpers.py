@@ -9,6 +9,7 @@ minimal CREATE TABLE statements here.
 import uuid
 from collections.abc import Callable, Collection
 from datetime import datetime
+from typing import Any
 
 import duckdb
 import pytest
@@ -548,6 +549,22 @@ SELECT CAST(NULL AS VARCHAR) AS account_id,
 WHERE FALSE;
 """
 
+# core.dim_holdings_broker_positions — SQLMesh-managed view in production (the
+# broker's claim per position). Column shape mirrors
+# dim_holdings_broker_positions.sql's final SELECT.
+CORE_DIM_HOLDINGS_BROKER_POSITIONS_STUB_DDL = """\
+CREATE OR REPLACE VIEW core.dim_holdings_broker_positions AS
+SELECT CAST(NULL AS VARCHAR) AS account_id,
+       CAST(NULL AS VARCHAR) AS security_id,
+       CAST(NULL AS VARCHAR) AS currency_code,
+       CAST(NULL AS DECIMAL(28, 10)) AS provider_reported_quantity,
+       CAST(NULL AS DECIMAL(18, 2)) AS provider_reported_value,
+       CAST(NULL AS DECIMAL(28, 10)) AS vested_quantity,
+       CAST(NULL AS DECIMAL(18, 2)) AS vested_value,
+       CAST(NULL AS TIMESTAMPTZ) AS provider_reported_as_of
+WHERE FALSE;
+"""
+
 # core.fct_security_prices — SQLMesh SQL FULL-kind table in production.
 # Column shape mirrors fct_security_prices.sql's final SELECT.
 CORE_FCT_SECURITY_PRICES_DDL = """\
@@ -627,6 +644,7 @@ def create_core_dim_stub_views(db: Database) -> None:
     db.execute(CORE_FCT_REALIZED_FX_GAINS_DDL)
     db.execute(CORE_DIM_HOLDINGS_STUB_DDL)
     db.execute(CORE_DIM_HOLDINGS_BROKER_REPORTED_STUB_DDL)
+    db.execute(CORE_DIM_HOLDINGS_BROKER_POSITIONS_STUB_DDL)
     db.execute(CORE_FCT_SECURITY_PRICES_DDL)
     db.execute(CORE_FCT_EXCHANGE_RATES_DAILY_DDL)
     db.execute(CORE_FCT_EXCHANGE_RATES_STUB_DDL)
@@ -720,6 +738,23 @@ CORE_COLUMN_COMMENTS: dict[str, dict[str, str]] = {
 }
 
 
+def active_match_decisions(
+    db: Database, match_type: str | None = None
+) -> list[dict[str, Any]]:
+    """Every accepted, unreversed match decision, newest first."""
+    cursor = db.execute(
+        """
+        SELECT * FROM app.match_decisions
+        WHERE match_status = 'accepted' AND reversed_at IS NULL
+          AND (? IS NULL OR match_type = ?)
+        ORDER BY decided_at DESC
+        """,
+        [match_type, match_type],
+    )
+    columns = [column[0] for column in cursor.description or ()]
+    return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
+
+
 def name_account(db: Database, account_id: str, name: str) -> None:
     """Store an account's current name, numbered when another account has it."""
     from moneybin.extractors.account_identity import FirstName
@@ -728,6 +763,46 @@ def name_account(db: Database, account_id: str, name: str) -> None:
     AccountNamesRepo(db).assign_first(
         account_id, FirstName(name, "source_label", ask=False), actor="test"
     )
+
+
+def link_dim_accounts(
+    db: Database | duckdb.DuckDBPyConnection, *account_ids: str
+) -> None:
+    """Link seeded ``dim_accounts`` rows, as the import that made them would.
+
+    Links those in ``account_ids``, or every unlinked one when none is given.
+
+    An id is an account only through an accepted link, so a dim row alone is not
+    one a test can select.
+    """
+    db.execute(
+        """
+        INSERT INTO app.account_links
+            (link_id, account_id, ref_kind, ref_value, source_type, source_origin,
+             status, decided_by, decided_at)
+        SELECT 'seed_' || account_id, account_id, 'source_native', account_id,
+               'seed', 'seed', 'accepted', 'auto', CURRENT_TIMESTAMP
+        FROM core.dim_accounts AS d
+        WHERE NOT EXISTS (
+            SELECT 1 FROM app.account_links AS l WHERE l.account_id = d.account_id
+        ) AND (len($ids) = 0 OR list_contains($ids, d.account_id))
+        """,
+        {"ids": list(account_ids)},
+    )
+
+
+def add_user_categories(db: Database, *names: str | tuple[str, str]) -> None:
+    """Add user categories, each a name or a (category, subcategory) pair.
+
+    A raw insert, so tests that count audit events see only their own.
+    """
+    for name in names:
+        category, subcategory = (name, None) if isinstance(name, str) else name
+        db.execute(
+            "INSERT INTO app.user_categories (category_id, category, subcategory) "
+            "VALUES (?, ?, ?)",
+            [uuid.uuid4().hex[:12], category, subcategory],
+        )
 
 
 def seed_categories_view(db: Database) -> None:

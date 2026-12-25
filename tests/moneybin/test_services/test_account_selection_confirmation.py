@@ -14,7 +14,11 @@ from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.investments.cost_basis import compute_lot_id
 from moneybin.mcp.confirmation import ConfirmationBroker
-from moneybin.mcp.tools import accounts as mcp_accounts
+from moneybin.mcp.tools import reviews as mcp_reviews
+from moneybin.protocol.write_contracts import (
+    AccountLinkDecisionRequest,
+    IdentityDecisionRequest,
+)
 from moneybin.repositories.lot_selections_repo import LotSelectionsRepo
 from moneybin.services.account_links_service import AccountLinksService
 from tests.moneybin.test_services.test_account_identity_selections import (
@@ -51,13 +55,22 @@ def test_account_merge_confirmation_binds_exact_selections(
     )
     mocker.patch.object(AccountLinksService, "rematch_after_merge", return_value=None)
     mocker.patch.object(cli_links, "get_database", return_value=nullcontext(db))
-    mocker.patch.object(mcp_accounts, "get_database", return_value=nullcontext(db))
+    mocker.patch.object(mcp_reviews, "get_database", return_value=nullcontext(db))
     service = AccountLinksService(db)
     impact = service.accept_impact("a_b_", target_account_id="b")
     preview = cli_links._merge_preview("a_b_", "b", "survivor")  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
     assert preview is not None
-    binding = mcp_accounts._account_link_binding(  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
-        decision_id="a_b_", target_account_id="b", keep_name="survivor", impact=impact
+    decisions: list[IdentityDecisionRequest] = [
+        AccountLinkDecisionRequest(
+            kind="account_link",
+            decision_id="a_b_",
+            decision="accept",
+            target_id="b",
+        )
+    ]
+    binding = mcp_reviews._identity_binding(  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
+        decisions,
+        mcp_reviews._preview_identity_decisions(decisions).plan,  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
     )
     broker = ConfirmationBroker()
     now = datetime.now(UTC)
@@ -100,7 +113,9 @@ def test_account_merge_confirmation_binds_exact_selections(
                 verify_accept=cli_links.merge_drift_check(db, "a_b_", preview[0]),  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
             )
         else:
-            mcp_accounts._apply_account_accept("a_b_", "b", "survivor", grant)  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
+            mcp_reviews._apply_identity_decisions(  # pyright: ignore[reportPrivateUsage]  # test exercises confirmation seam
+                decisions, grant=grant, expected_binding=binding
+            )
 
     if change == "unchanged":
         apply()

@@ -51,7 +51,7 @@ def test_inbox_processes_pdf(db: Database, tmp_path: Path) -> None:
     assert entry["file_type"] == "pdf"
 
     # File landed in processed/YYYY-MM/.
-    processed_path = svc.processed_dir / year_month / source.name
+    processed_path = svc.root / "processed" / year_month / source.name
     assert processed_path.exists(), f"expected file at {processed_path}"
 
     # Verify the seed was written to raw.pdf_seeds.

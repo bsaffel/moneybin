@@ -46,35 +46,26 @@ from tests.moneybin.db_helpers import create_core_dim_stub_views
 OUTCOME_MAP_PATH = (
     Path(__file__).parents[2] / "fixtures" / "mcp_capabilities" / "outcome-map.json"
 )
+# The single enumeration of the CLI's whole-command stubs.
+# `test_message_hygiene.py` imports it rather than restating it: a stub added
+# here but not there would otherwise keep its parity mapping while escaping
+# every exit-code, message-shape, and repo-path assertion.
 UNIMPLEMENTED_CLI_INVOCATIONS = {
     "budget delete": ("Food",),
     "budget set": ("Food", "100"),
+    "db key export": (),
+    "db key import": ("envelope.bin",),
     "sync key rotate": (),
-    "sync schedule remove": (),
-    "sync schedule set": (),
-    "sync schedule show": (),
     "transactions categorize ml apply": (),
     "transactions categorize ml status": (),
     "transactions categorize ml train": (),
 }
 UNIMPLEMENTED_CLI_PATHS = set(UNIMPLEMENTED_CLI_INVOCATIONS)
-# Whole-command stubs that exit 1 rather than 0. Kept out of the map above
-# because that one drives the exit-0 / shared-message assertions; these
-# predate that policy and MB-37 preserves their exit code.
-#
-# These two maps are the single enumeration of the CLI's whole-command stubs.
-# `test_message_hygiene.py` imports them rather than restating them: a stub
-# added here but not there would otherwise keep its parity mapping while
-# escaping every exit-code, message-shape, and repo-path assertion.
-UNIMPLEMENTED_EXIT_ONE_CLI_INVOCATIONS = {
-    "db key export": (),
-    "db key import": ("envelope.bin",),
-}
-UNIMPLEMENTED_EXIT_ONE_CLI_PATHS = set(UNIMPLEMENTED_EXIT_ONE_CLI_INVOCATIONS)
 HIDDEN_COMPATIBILITY_ALIASES = {
     "sync connect": "sync link",
     "sync connect-status": "sync link-status",
 }
+INTERNAL_CLI_ENTRY_POINTS = {"sync schedule _run"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,13 +214,13 @@ def test_unimplemented_cli_exclusions_execute_as_explicit_stubs(
 ) -> None:
     result = CliRunner().invoke(app, [*path.split(), *arguments])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     assert "This command is not yet implemented." in result.stderr
     assert "moneybin --help" in result.stderr
 
 
-def test_hidden_cli_paths_are_aliases_or_unimplemented_stubs() -> None:
-    """Only two things are hidden: compatibility aliases and whole-command stubs.
+def test_hidden_cli_paths_are_aliases_stubs_or_internal_entries() -> None:
+    """Hidden executable entries are aliases, stubs, or bound native callbacks.
 
     Stubs are hidden per cli-output-coherence req 31 so ``--help`` stops
     advertising what the CLI cannot deliver. They stay registered and
@@ -242,12 +233,18 @@ def test_hidden_cli_paths_are_aliases_or_unimplemented_stubs() -> None:
     assert hidden == (
         set(HIDDEN_COMPATIBILITY_ALIASES)
         | UNIMPLEMENTED_CLI_PATHS
-        | UNIMPLEMENTED_EXIT_ONE_CLI_PATHS
+        | INTERNAL_CLI_ENTRY_POINTS
     )
     assert set(HIDDEN_COMPATIBILITY_ALIASES) <= mapped
     for alias, canonical in HIDDEN_COMPATIBILITY_ALIASES.items():
         assert commands[alias].hidden
         assert canonical in commands
+
+
+def test_internal_schedule_entry_requires_explicit_revision() -> None:
+    result = CliRunner().invoke(app, ["sync", "schedule", "_run"])
+    assert result.exit_code == 2
+    assert "--revision" in result.output
 
 
 def test_hidden_sync_aliases_execute_the_canonical_callback(
@@ -524,14 +521,14 @@ def _seed_refresh_sources(path: Path) -> None:
                 VALUES
                     ('parity_csv', 'ACC001', DATE '2026-04-10',
                      DECIMAL '-12.34', 'Parity Coffee', 'csv',
-                     'parity_csv', 'parity.csv', 'USD'),
+                     'parity_csv', 'parity.csv', 'USD', 'parity_key'),
                     ('parity_ofx', 'ACC001', DATE '2026-04-10',
                      DECIMAL '-12.34', 'Parity Coffee', 'ofx',
-                     'parity_ofx', 'parity.ofx', 'USD')
+                     'parity_ofx', 'parity.ofx', 'USD', 'parity_key')
             ) AS source(
                 source_transaction_id, account_id, transaction_date, amount,
                 description, source_type, source_origin, source_file,
-                currency_code
+                currency_code, source_account_key
             )
             """
         )

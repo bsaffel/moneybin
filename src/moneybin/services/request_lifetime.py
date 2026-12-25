@@ -29,11 +29,6 @@ class RequestLifetime:
                     "Request ended before publication completed."
                 )
 
-    def cancel_and_wait(self) -> None:
-        """Cancel future publication and wait for an entered boundary to leave."""
-        self.cancel()
-        self.wait_for_publication()
-
     def cancel(self) -> None:
         """Synchronously stop any publication section not yet entered."""
         with self._condition:

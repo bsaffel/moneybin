@@ -17,7 +17,7 @@ Schema is stable but not yet frozen — see [`docs/architecture.md`](../architec
 | `seeds` | Reference data shipped with MoneyBin — six registries: categories, provider-category map, account types, exchange MICs, institutions, price sources. | CSV-backed tables | **Refused** | SQLMesh |
 | `reports` | Curated presentation views, one per CLI/MCP report. | Views | Yes | **Blocked** |
 
-"Read?" answers for the agent-safe SQL surface — the `sql_query` MCP tool and `moneybin sql query`. Those admit `core`, `app`, `reports`, `raw`, and `prep`, and refuse `meta` and `seeds` by `DESCRIBE` as by `SELECT`. `raw` and `prep` are an inspection exception, not a widening of the analysis contract: their shapes change without notice, and they carry 71 column declarations with every other value returned as stored. `moneybin db shell` and `moneybin db query` are raw operator access with no privacy middleware; they read every schema and mask nothing.
+"Read?" answers for the agent-safe SQL surface — the `sql_query` MCP tool and `moneybin sql query`. Those admit `core`, `app`, `reports`, `raw`, and `prep`, and refuse `meta` and `seeds` by `DESCRIBE` as by `SELECT`. `raw` and `prep` are an inspection exception, not a widening of the analysis contract: their shapes change without notice, and they carry 68 column declarations with every other value returned as stored. `moneybin db shell` and `moneybin db query` are raw operator access with no privacy middleware; they read every schema and mask nothing.
 
 Mutations use service-backed MCP or CLI write paths for `app.*` and loader-only `raw.*`. The general MCP SQL surface is read-only.
 
@@ -371,6 +371,27 @@ reconciliation reference and never evidence of a position. A relinked
 account (several `source_origin`s) reduces in a fixed order: `TRUE`, then
 absent (no row at all), then `FALSE`, then `NULL` — one confirmed position
 always outranks a sibling item's silence, zero, or absence.
+
+### `core.dim_holdings_broker_positions`
+
+What the brokers' newest holdings snapshots say about each position: the
+broker's claim, not MoneyBin's ledger. It carries two facts `core.dim_holdings`
+cannot: a security the broker lists at zero shares, and how many of the reported
+shares have vested. `investments holdings` reads it for its company-stock
+warnings ([`investments-employer-equity.md`](../specs/investments-employer-equity.md)).
+`VIEW`. Grain: `(account_id, security_id)`; a security no accepted link resolves
+has no row.
+
+| Column | Type | Description |
+|---|---|---|
+| `account_id` | VARCHAR | FK → `core.dim_accounts` (grain). |
+| `security_id` | VARCHAR | FK → `core.dim_securities` (grain). |
+| `currency_code` | VARCHAR | Unit of the two value columns. NULL when the broker's rows disagree or one states none; both values are then NULL. |
+| `provider_reported_quantity` | DECIMAL(28,10) | Shares the broker reports, vested or not. NULL when any contributing row states none, so an unknown count never reads as zero. |
+| `provider_reported_value` | DECIMAL(18,2) | Value the broker reports for those shares. |
+| `vested_quantity` | DECIMAL(28,10) | Shares already vested. NULL when the broker does not state vesting for the position. |
+| `vested_value` | DECIMAL(18,2) | Value of the vested shares; same NULL rule. |
+| `provider_reported_as_of` | TIMESTAMPTZ | Oldest snapshot behind the row (MIN). |
 
 ### `core.fct_investment_transactions`
 

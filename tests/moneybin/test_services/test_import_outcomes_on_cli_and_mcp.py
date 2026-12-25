@@ -25,6 +25,7 @@ from moneybin.mcp.tools.import_tools import (
     import_files_coarse,
     import_preview_coarse,
 )
+from moneybin.orchestration.refresh import RefreshResult
 from moneybin.services.import_service import ImportResult, ImportService
 from tests.moneybin.pdf_disclosure_helpers import use_mcp_host
 from tests.moneybin.pdf_statement_fixtures import (
@@ -495,3 +496,151 @@ def test_cli_confirm_text_names_the_outcome(files: Path) -> None:
         (saved, "imported, 2 transactions"),
     ):
         assert phrase in " ".join(result.output.split())
+
+
+def _fail_the_refresh(mocker: MockerFixture) -> None:
+    mocker.patch(
+        "moneybin.services.import_service._refresh",
+        return_value=RefreshResult(
+            applied=False, duration_seconds=0.1, error="apply reported no plan"
+        ),
+    )
+
+
+def test_cli_reports_the_saved_file_when_the_refresh_after_it_fails(
+    files: Path, mocker: MockerFixture
+) -> None:
+    _fail_the_refresh(mocker)
+    source = files / "known.csv"
+
+    result = CliRunner().invoke(app, ["files", str(source), "-o", "json"])
+
+    assert result.exit_code == 1
+    data = json.loads(result.stdout)["data"]
+    [row] = data["files"]
+    assert _outcome(row) == ("imported", 2, "transactions")
+    assert row["status"] == "imported"
+    assert _log_row(source) == ("imported", 2)
+    with get_database(read_only=True) as db:
+        [(import_id,)] = db.execute("SELECT import_id FROM app.import_log").fetchall()
+    assert row["import_id"] == import_id
+    assert data["transforms_error"] == "apply reported no plan"
+    assert data["transforms_applied"] is False
+
+
+def test_cli_text_reports_the_saved_file_when_the_refresh_after_it_fails(
+    files: Path, mocker: MockerFixture
+) -> None:
+    _fail_the_refresh(mocker)
+
+    result = CliRunner().invoke(app, ["files", str(files / "known.csv")])
+
+    assert result.exit_code == 1
+    text = " ".join(result.output.split())
+    assert "imported, 2 transactions" in text
+    assert "apply reported no plan" in text
+
+
+@pytest.mark.parametrize("name", ["corrupt.pdf", "plain-text.pdf", "scanned.pdf"])
+async def test_an_unreadable_pdf_gets_a_row_when_the_client_answers_prompts(
+    files: Path, mocker: MockerFixture, name: str
+) -> None:
+    mocker.patch(
+        "moneybin.mcp.tools.import_tools.supports_direct_input", return_value=True
+    )
+    (files / "corrupt.pdf").write_text("%PDF-1.7\nnot a pdf\n")
+    source = files / name
+    expected = "needs_help" if name == "corrupt.pdf" else "unsupported"
+
+    env = await import_files_coarse(paths=[str(source)], refresh=False)
+
+    [row] = json.loads(env.to_json())["data"]["files"]
+    assert (row["status"], *_outcome(row)) == ("failed", expected, 0, "transactions")
+    assert _log_row(source) == (expected, 0)
+
+
+_MISSING = ("needs_help", 0, "transactions")
+
+
+def test_cli_files_reports_a_missing_file_as_needs_help(files: Path) -> None:
+    exit_code, body = _cli([files / "gone.csv"])
+
+    assert exit_code == 1
+    assert body["status"] == "error"
+    [row] = body["data"]["files"]
+    assert _outcome(row) == _MISSING
+    assert (row["status"], row["error_code"]) == ("failed", "infra_file_not_found")
+
+
+@pytest.mark.parametrize("command", [["confirm", "--accept"], ["preview"]])
+def test_cli_refusal_of_a_missing_file_names_needs_help(
+    files: Path, command: list[str]
+) -> None:
+    result = CliRunner().invoke(app, [*command, str(files / "gone.csv"), "-o", "json"])
+
+    assert result.exit_code == 1
+    error = json.loads(result.stdout)["error"]
+    assert error["code"] == "infra_file_not_found"
+    assert _outcome(error["details"]) == _MISSING
+
+
+_REPEAT = ("already_imported", 0, "transactions")
+
+
+@pytest.mark.parametrize("name", ["known.csv", "sample.ofx", "checking.pdf"])
+async def test_a_repeat_file_is_already_imported_and_logs_nothing(
+    files: Path, import_paths: Import, name: str
+) -> None:
+    source = files / name
+    first = (await import_paths([source]))["data"]["files"][0]
+    logged = _log_row(source)
+
+    body = await import_paths([source])
+
+    [row] = body["data"]["files"]
+    assert body["status"] == "ok"
+    assert (row["status"], *_outcome(row)) == ("already_imported", *_REPEAT)
+    assert row["import_id"] == first["import_id"]  # the row that holds the file
+    assert body["data"]["outcome_counts"] == {"already_imported": 1}
+    assert _log_row(source) == logged == ("imported", first["row_count"])
+
+
+async def test_confirming_a_repeat_file_is_already_imported(
+    files: Path, confirm: Confirm
+) -> None:
+    source = files / "new.csv"
+    await confirm(source, new_account="Test Checking")
+
+    body = await confirm(source, account="Test Checking")
+
+    assert body["status"] == "ok"
+    assert body["data"]["status"] == "already_imported"
+    assert _outcome(body["data"]) == _REPEAT
+    assert _log_row(source) == ("imported", 2)
+
+
+def test_cli_text_says_a_repeat_file_was_already_imported(files: Path) -> None:
+    source = str(files / "known.csv")
+    runner = CliRunner()
+    runner.invoke(app, ["files", source, "--no-refresh"])
+
+    result = runner.invoke(app, ["files", source, "--no-refresh"])
+
+    assert result.exit_code == 0
+    text = " ".join(result.output.split())
+    assert "Already imported, nothing to do" in text
+    assert "already_imported, 0 transactions" in text
+
+
+async def test_a_missing_pdf_gets_a_row_when_the_client_answers_prompts(
+    files: Path, mocker: MockerFixture
+) -> None:
+    mocker.patch(
+        "moneybin.mcp.tools.import_tools.supports_direct_input", return_value=True
+    )
+
+    env = await import_files_coarse(paths=[str(files / "gone.pdf")], refresh=False)
+
+    [row] = json.loads(env.to_json())["data"]["files"]
+    assert (row["status"], *_outcome(row)) == ("failed", *_MISSING)
+    assert row["error_code"] == "infra_file_not_found"

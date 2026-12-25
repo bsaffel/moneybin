@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import shlex
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Any, cast
@@ -22,6 +23,7 @@ import typer
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.import_cmd import app
+from moneybin.cli.utils import get_terminal_policy
 from moneybin.database import Database
 from moneybin.extractors.confidence import Confidence
 from moneybin.services.account_resolution_types import (
@@ -90,7 +92,7 @@ def _account_proposal_dict(
                 overlap=overlap,
             ),
         ),
-    ).to_dict(proposal_ref=ref)
+    ).to_dict(proposal_ref=ref, suggested_name="Example Checking")
 
 
 def _make_import_result(**kwargs: Any) -> ImportResult:
@@ -695,7 +697,7 @@ class TestImportFilesConfirmFlow:
         elif scenario == "unsupported":
             assert "Unsupported file type" in result.output
         elif scenario == "missing":
-            assert "File not found" in caplog.text
+            assert "File not found" in result.output
         else:
             assert "denied" in result.output or "Permission" in result.output
 
@@ -879,14 +881,16 @@ class TestImportFilesConfirmFlow:
         from contextlib import contextmanager
 
         from moneybin.extractors.tabular.formats import load_formats_from_db
+        from tests.moneybin.db_helpers import name_account
 
         if decision == "account_changed":
-            from tests.moneybin.db_helpers import create_core_tables
+            from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
 
             create_core_tables(db)
             db.conn.execute(
                 "INSERT INTO core.dim_accounts (account_id, account_name) VALUES ('existing1234', 'Existing account')"
             )
+            link_dim_accounts(db)
 
         path = tmp_path / "geography.csv"
         path.write_text(
@@ -924,7 +928,7 @@ class TestImportFilesConfirmFlow:
             assert row is not None and row[0] == 0
             flag = kwargs["flag"]
             for query in (
-                "SELECT count(*) FROM app.account_links",
+                "SELECT count(*) FROM app.account_links WHERE source_type <> 'seed'",
                 "SELECT count(*) FROM app.import_log",
             ):
                 row = db.conn.execute(query).fetchone()
@@ -950,7 +954,7 @@ class TestImportFilesConfirmFlow:
                     path.write_text(path.read_text().replace("Example", "Changed"))
                 if decision == "account_changed":
                     db.conn.execute(
-                        "DELETE FROM core.dim_accounts WHERE account_id = 'existing1234'"
+                        "DELETE FROM app.account_links WHERE account_id = 'existing1234'"
                     )
                 answer = "cancel" if decision == "cancel_final" else "confirm"
             assert answer in [choice.value for choice in kwargs["choices"]]
@@ -959,7 +963,10 @@ class TestImportFilesConfirmFlow:
         mocker.patch(
             "moneybin.cli.commands.import_cmd.choose_required", side_effect=choose
         )
-        result = runner.invoke(app, ["files", str(path), "--no-refresh"])
+        name_account(db, "taken1234567", "Existing")
+        result = runner.invoke(
+            app, ["files", str(path), "--no-refresh"], input="Existing\nRoad Trips\n"
+        )
         required_stage = {
             "cancel_sign": "sign convention",
             "cancel_account": "--account-binding",
@@ -980,6 +987,14 @@ class TestImportFilesConfirmFlow:
         if decision == "confirm":
             assert rows == [(None,)]
             assert "status" not in next(iter(formats.values())).field_mapping
+            # The taken name was asked about again; the second answer is settled.
+            assert "already an account" in result.output
+            assert db.conn.execute(
+                "SELECT account_name FROM app.account_names WHERE is_current ORDER BY 1"
+            ).fetchall() == [("Existing",), ("Road Trips",)]
+            assert db.conn.execute(
+                "SELECT COUNT(*) FROM app.account_name_reviews"
+            ).fetchone() == (0,)
             assert next(iter(formats.values())).sign_convention == "negative_is_income"
             assert observed[-3:] == [
                 "sign convention",
@@ -2042,7 +2057,9 @@ class TestImportFilesConfirmFlow:
         failure = ImportRefreshError(
             "SQLMesh transforms failed",
             transfers_retired=0,
-            result=_make_import_result(transactions=3),
+            result=_make_import_result(
+                transactions=3, transforms_error="SQLMesh transforms failed"
+            ),
         )
         mock_import_file.side_effect = [
             _make_confirmation_error(
@@ -2085,7 +2102,6 @@ class TestImportFilesConfirmFlow:
         [
             ([], True, False),
             (["--no-refresh", "--force"], False, True),
-            (["--yes"], True, False),
         ],
     )
     def test_interactive_mapping_preserves_execution_options(
@@ -2130,8 +2146,46 @@ class TestImportFilesConfirmFlow:
         assert result.exit_code == 0, result.output
         assert mock_import_file.call_args.kwargs["refresh"] is refresh
         assert mock_import_file.call_args.kwargs["force"] is force
-        if "--yes" in flags:
-            assert mock_import_file.call_args.kwargs["auto_accept"] is True
+
+    def test_yes_skips_the_interactive_mapping_review(
+        self,
+        mock_db: MagicMock,
+        mock_import_file: MagicMock,
+        mocker: Any,
+        tmp_path: Path,
+    ) -> None:
+        """``--yes`` means "do not ask", so the proposal is printed, not reviewed."""
+        csv_file = tmp_path / "test.csv"
+        csv_file.write_text("Date,Amount,Memo\n2025-01-01,-50,Coffee\n")
+        mock_import_file.side_effect = _make_confirmation_error(
+            field_mapping={
+                "transaction_date": "Date",
+                "amount": "Amount",
+                "description": "Memo",
+            }
+        )
+        mocker.patch(
+            "moneybin.cli.commands.import_cmd.get_terminal_policy",
+            return_value=MagicMock(
+                interactive=True,
+                width=80,
+                height=24,
+                output="text",
+                page=False,
+                style=False,
+                color=False,
+            ),
+        )
+        ask = mocker.patch(
+            "moneybin.cli.commands.import_cmd.choose_required",
+            side_effect=AssertionError("asked despite --yes"),
+        )
+
+        result = runner.invoke(app, ["files", str(csv_file), "--yes"])
+
+        assert result.exit_code == 1, result.output
+        ask.assert_not_called()
+        mock_import_file.assert_called_once()
 
     @pytest.mark.parametrize(
         "answers", [["edit", "description", "Notes", "confirm"], ["accept"]]
@@ -4897,6 +4951,9 @@ class TestImportConfirmCommand:
                 expected_row_count=2,
                 actual_row_count=2,
                 rows_diverged=False,
+                import_result=_make_import_result(
+                    import_id="bridge123", transactions=2, core_tables_rebuilt=True
+                ),
             ),
         )
         mocker.patch(
@@ -4943,7 +5000,7 @@ class TestImportConfirmCommand:
             app, ["confirm", str(csv_file), "--accept", "--output", "text"]
         )
         assert result.exit_code == 1
-        assert "Import needs confirmation" in result.stdout
+        assert "! Import needs confirmation" in result.stdout
         assert not result.stdout.lstrip().startswith("{")
         assert "Re-run" in result.stdout
         choose.assert_not_called()
@@ -4959,7 +5016,137 @@ class TestImportConfirmCommand:
         result = runner.invoke(app, ["confirm", str(csv_file), "--accept", "--quiet"])
         assert result.exit_code == 0
         assert "quiet123" in result.stdout and "7 rows" in result.stdout
-        assert "transform apply" in result.stdout
+        assert "moneybin refresh" in result.stdout
+
+    @pytest.mark.parametrize(
+        ("flags", "refresh", "force"),
+        [([], True, False), (["--no-refresh", "--force"], False, True)],
+    )
+    def test_confirm_refreshes_unless_told_not_to(
+        self,
+        mock_db: MagicMock,
+        mock_import_file: MagicMock,
+        tmp_path: Path,
+        flags: list[str],
+        refresh: bool,
+        force: bool,
+    ) -> None:
+        csv_file = tmp_path / "statement.csv"
+        csv_file.write_text("Date,Amount,Memo\n")
+        result = runner.invoke(app, ["confirm", str(csv_file), "--accept", *flags])
+        assert result.exit_code == 0, result.output
+        assert mock_import_file.call_args.kwargs["refresh"] is refresh
+        assert mock_import_file.call_args.kwargs["force"] is force
+
+    def test_confirm_json_reports_the_refresh_it_ran(
+        self, mock_db: MagicMock, mock_import_file: MagicMock, tmp_path: Path
+    ) -> None:
+        csv_file = tmp_path / "statement.csv"
+        csv_file.write_text("Date,Amount,Memo\n")
+        mock_import_file.return_value = _make_import_result(
+            core_tables_rebuilt=True, transforms_duration_seconds=2.5
+        )
+        result = runner.invoke(
+            app, ["confirm", str(csv_file), "--accept", "--output", "json"]
+        )
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert payload["data"]["transforms_applied"] is True
+        assert payload["data"]["transforms_duration_seconds"] == 2.5
+        assert not any("moneybin refresh" in action for action in payload["actions"])
+
+    def test_confirm_json_keeps_the_import_when_its_refresh_fails(
+        self, mock_db: MagicMock, mock_import_file: MagicMock, tmp_path: Path
+    ) -> None:
+        """The rows are saved, so the envelope names them and the retry."""
+        from moneybin.services.import_service import ImportRefreshError
+
+        csv_file = tmp_path / "statement.csv"
+        csv_file.write_text("Date,Amount,Memo\n")
+        mock_import_file.side_effect = ImportRefreshError(
+            "SQLMesh transforms failed",
+            transfers_retired=0,
+            result=_make_import_result(
+                import_id="saved123", transforms_error="SQLMesh transforms failed"
+            ),
+        )
+        result = runner.invoke(
+            app, ["confirm", str(csv_file), "--accept", "--output", "json"]
+        )
+        assert result.exit_code == 1
+        payload = json.loads(result.stdout)
+        assert payload["data"]["import_id"] == "saved123"
+        assert payload["data"]["transforms_applied"] is False
+        assert payload["data"]["transforms_error"] == "SQLMesh transforms failed"
+        assert any("do not repeat the import" in a for a in payload["actions"])
+
+    def test_preview_hint_drops_the_force_flag_preview_lacks(
+        self,
+        mock_db: MagicMock,
+        mock_import_file: MagicMock,
+        tmp_path: Path,
+    ) -> None:
+        mock_import_file.side_effect = _make_confirmation_error()
+        csv_file = tmp_path / "statement.csv"
+        csv_file.write_text("Date,Amount,Memo\n")
+        result = runner.invoke(
+            app,
+            ["confirm", str(csv_file), "--accept", "--force", "--output", "json"],
+        )
+        actions = json.loads(result.stdout)["actions"]
+        previews = [a for a in actions if "import preview" in a]
+        confirms = [a for a in actions if "import confirm" in a]
+        assert previews and confirms
+        assert not any("--force" in a for a in previews)
+        assert all("--force" in a for a in confirms)
+
+    def test_confirm_bridge_keeps_the_import_when_its_refresh_crashes(
+        self, mock_db: MagicMock, mocker: Any, tmp_path: Path
+    ) -> None:
+        pdf_file = tmp_path / "statement.pdf"
+        pdf_file.write_bytes(b"%PDF")
+        response_file = tmp_path / "response.json"
+        response_file.write_text('{"recipe": {}, "rows": []}')
+        service = "moneybin.services.import_service.ImportService"
+        mocker.patch(
+            f"{service}.apply_pdf_bridge_response",
+            return_value=BridgeApplyResult(
+                outcome="applied",
+                import_id="bridge123",
+                rows_loaded=2,
+                format_name=None,
+                expected_row_count=2,
+                actual_row_count=2,
+                rows_diverged=False,
+                import_result=_make_import_result(
+                    import_id="bridge123",
+                    file_type="pdf",
+                    transactions=2,
+                    details={"transactions_extracted": 2},
+                ),
+            ),
+        )
+        mocker.patch(f"{service}.refresh_import", side_effect=RuntimeError("boom"))
+        mocker.patch(
+            "moneybin.services.inbox_service.InboxService.for_active_profile_no_db"
+        )
+        result = runner.invoke(
+            app,
+            [
+                "confirm",
+                str(pdf_file),
+                "--bridge-response",
+                str(response_file),
+                "--confirm",
+                "--output",
+                "json",
+            ],
+        )
+        assert result.exit_code == 1
+        data = json.loads(result.stdout)["data"]
+        assert data["import_id"] == "bridge123"
+        assert data["transforms_applied"] is False
+        assert data["transforms_error"]
 
     def test_confirm_bridge_applied_text_quiet_keeps_receipt(
         self, mock_db: MagicMock, mocker: Any, tmp_path: Path
@@ -4978,6 +5165,9 @@ class TestImportConfirmCommand:
                 expected_row_count=2,
                 actual_row_count=2,
                 rows_diverged=False,
+                import_result=_make_import_result(
+                    import_id="bridge123", transactions=2, core_tables_rebuilt=True
+                ),
             ),
         )
         mocker.patch(
@@ -4998,7 +5188,7 @@ class TestImportConfirmCommand:
         assert (
             "bridge123" in result.stdout
             and "2 rows" in result.stdout
-            and "transform apply" in result.stdout
+            and "Refreshed" in result.stdout
         )
 
     def test_confirm_bridge_invalid_text_keeps_reconciliation_facts(
@@ -5066,6 +5256,9 @@ class TestImportConfirmCommand:
                 expected_row_count=2,
                 actual_row_count=2,
                 rows_diverged=False,
+                import_result=_make_import_result(
+                    import_id="bridge123", transactions=2, core_tables_rebuilt=True
+                ),
             ),
         )
         mocker.patch(
@@ -5197,7 +5390,7 @@ class TestImportConfirmCommand:
         # caller's read options, and --sheet/--format are arbitrary user text
         # the log allowlist does not admit.
         recovery = next(
-            line for line in result.output.splitlines() if "--account-binding" in line
+            line for line in result.stderr.splitlines() if "--account-binding" in line
         )
         assert "--bridge-response" in recovery
         assert response_file.name in recovery
@@ -5205,37 +5398,133 @@ class TestImportConfirmCommand:
         assert "--accept" not in recovery
         assert "--account-binding" not in caplog.text, caplog.text
 
+    def test_confirming_a_statement_asks_what_to_call_the_new_account(
+        self, mock_db: MagicMock, mocker: Any, tmp_path: Path
+    ) -> None:
+        """Enter takes the suggestion, and it goes back as a given name."""
+        ofx_file = tmp_path / "statement.ofx"
+        ofx_file.write_text("synthetic")
+        outcome = ConfirmationRequired(
+            channel="ofx",
+            confidence=Confidence(
+                score=1.0, tier="high", flagged=(), missing_required=()
+            ),
+            proposed=ProposedMapping(
+                field_mapping={}, sample_values={}, unmapped_columns=()
+            ),
+            reason="account_confirmation",
+            account_proposals=[_account_proposal_dict("example-key")],
+        )
+        service = mocker.patch(
+            "moneybin.services.import_service.ImportService.import_file",
+            side_effect=[
+                ImportConfirmationRequiredError(outcome),
+                ImportConfirmationRequiredError(outcome),
+            ],
+        )
+        module = "moneybin.cli.commands.import_cmd"
+        mocker.patch(
+            f"{module}.get_terminal_policy",
+            return_value=replace(get_terminal_policy(), interactive=True),
+        )
+        mocker.patch(f"{module}._choose_account_bindings", return_value={"@0": "new"})
+        mocker.patch(
+            "moneybin.services.account_service.AccountService.check_new_account_name",
+            side_effect=lambda name, **_: name.strip(),  # pyright: ignore[reportUnknownLambdaType, reportUnknownMemberType]
+        )
+
+        result = runner.invoke(app, ["confirm", str(ofx_file), "--accept"], input="\n")
+
+        assert "Name for the new account [Example Checking]" in result.output
+        retried = service.call_args_list[1].kwargs
+        assert retried["account_bindings"] == {"@0": "new"}
+        assert retried["account_metadata"] == {
+            "@0": {"account_name": "Example Checking"}
+        }
+
+    def test_a_name_given_twice_in_one_file_is_asked_again(
+        self, mock_db: MagicMock, mocker: Any, tmp_path: Path
+    ) -> None:
+        """A duplicate is caught at the prompt, not after the import restarts."""
+        ofx_file = tmp_path / "statement.ofx"
+        ofx_file.write_text("synthetic")
+        outcome = ConfirmationRequired(
+            channel="ofx",
+            confidence=Confidence(
+                score=1.0, tier="high", flagged=(), missing_required=()
+            ),
+            proposed=ProposedMapping(
+                field_mapping={}, sample_values={}, unmapped_columns=()
+            ),
+            reason="account_confirmation",
+            account_proposals=[
+                _account_proposal_dict("example-one", "@0"),
+                _account_proposal_dict("example-two", "@1"),
+            ],
+        )
+        service = mocker.patch(
+            "moneybin.services.import_service.ImportService.import_file",
+            side_effect=[
+                ImportConfirmationRequiredError(outcome),
+                ImportConfirmationRequiredError(outcome),
+            ],
+        )
+        module = "moneybin.cli.commands.import_cmd"
+        mocker.patch(
+            f"{module}.get_terminal_policy",
+            return_value=replace(get_terminal_policy(), interactive=True),
+        )
+        mocker.patch(
+            f"{module}._choose_account_bindings",
+            return_value={"@0": "new", "@1": "new"},
+        )
+        # The stored-name lookups find nothing, so only the sibling check refuses.
+        mocker.patch(
+            "moneybin.services.account_resolver.AccountResolver.knows_account_id",
+            return_value=False,
+        )
+        mocker.patch(
+            "moneybin.repositories.account_names_repo.AccountNamesRepo.find",
+            return_value=None,
+        )
+
+        result = runner.invoke(
+            app,
+            ["confirm", str(ofx_file), "--accept"],
+            input="\n\nExample Savings\n",
+        )
+
+        assert "Another account in this file was given that name" in result.output
+        assert service.call_args_list[1].kwargs["account_metadata"] == {
+            "@0": {"account_name": "Example Checking"},
+            "@1": {"account_name": "Example Savings"},
+        }
+
     def test_bridge_response_still_refuses_the_tabular_account_flags(
         self, tmp_path: Path
     ) -> None:
-        """--new-account and --account-meta stay refused; only bindings opened.
-
-        A PDF's account identity comes from the statement, not from a column,
-        and neither flag reaches the bridge service. Refusing them is the
-        contract; refusing --account-binding alongside them was the bug.
-        """
+        """--new-account stays refused: it never reaches the bridge service."""
         pdf_file = tmp_path / "statement.pdf"
         pdf_file.write_bytes(b"%PDF-1.4\n")
         response_file = tmp_path / "response.json"
         response_file.write_text('{"recipe": {}, "rows": []}')
 
-        for flag, value in (("--new-account", "Chase"), ("--account-meta", "k:a=b")):
-            result = runner.invoke(
-                app,
-                [
-                    "confirm",
-                    str(pdf_file),
-                    "--bridge-response",
-                    str(response_file),
-                    "--confirm",
-                    flag,
-                    value,
-                ],
-            )
-            assert result.exit_code != 0, flag
-            # …and the refusal advertises the one account flag that IS accepted,
-            # so a caller who reached for the wrong one is pointed at it.
-            assert "--account-binding only" in result.output, flag
+        result = runner.invoke(
+            app,
+            [
+                "confirm",
+                str(pdf_file),
+                "--bridge-response",
+                str(response_file),
+                "--confirm",
+                "--new-account",
+                "Chase",
+            ],
+        )
+        assert result.exit_code != 0
+        # …and the refusal advertises the account flags that ARE accepted, so a
+        # caller who reached for the wrong one is pointed at them.
+        assert "--account-binding and --account-meta" in result.output
 
     def test_institution_override_reaches_the_service(
         self, mock_db: MagicMock, mocker: Any, tmp_path: Path
@@ -5297,7 +5586,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code != 0
-        assert "--new-account, --account-meta, or --institution" in result.output
+        assert "do not use --new-account or --institution" in result.output
 
     def test_requires_accept_or_mapping(
         self,
@@ -5661,10 +5950,7 @@ class TestImportConfirmCommand:
             "@1=new",
             "@2=<account|new>",
         }
-        # --account-meta stays source-keyed: account_metadata accepts source
-        # keys only (the gate refuses a "@0" as an unknown key), so re-keying it
-        # would print a command that fails. Teaching it the @N vocabulary is the
-        # separate change that closes this last raw key.
+        # --account-meta keeps the keys the caller sent.
         assert {
             tokens[i + 1] for i, arg in enumerate(tokens) if arg == "--account-meta"
         } == {

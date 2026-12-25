@@ -33,7 +33,7 @@ Usage: `moneybin transactions review [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--type` | text |  | all \| matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links |
+| `--type` | text |  | all \| matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links \| account-names \| rule-conflicts \| source-categories \| auto-rules |
 | `--status` | flag |  | Show queue counts (the default) |
 | `--interactive` | flag |  | Review pending items with explicit decisions, skip, or quit |
 | `--confirm` | text, repeatable |  | Confirm exactly one item by ID; repeats are invalid |
@@ -64,8 +64,8 @@ Usage: `moneybin transactions create [OPTIONS] {amount} {description}`
 |---|---|---|---|
 | `--account` | text |  | Required. Account name, handle or id |
 | `--date` | text |  | Transaction date YYYY-MM-DD (defaults to today) |
-| `--category` | text |  | Category name |
-| `--subcategory` | text |  | Subcategory |
+| `--category` | text |  | Existing category name (see categories list) |
+| `--subcategory` | text |  | Existing subcategory of --category |
 | `--merchant` | text |  | Merchant name |
 | `--memo` | text |  | Memo text |
 | `--note` | text |  | Free-form note (created as a separate note row) |
@@ -108,8 +108,8 @@ Usage: `moneybin transactions list [OPTIONS]`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--account` | text, repeatable |  | Account name, handle or id (repeatable). |
-| `--from` | text |  | Start date ISO 8601, inclusive. |
-| `--to` | text |  | End date ISO 8601, inclusive. |
+| `--from` | text |  | Start date YYYY-MM-DD, inclusive. |
+| `--to` | text |  | End date YYYY-MM-DD, inclusive. |
 | `--category` | text, repeatable |  | Category filter (repeatable). |
 | `--amount-min` | text |  | Minimum amount as decimal string (e.g. '-50.00'). |
 | `--amount-max` | text |  | Maximum amount as decimal string. |
@@ -150,8 +150,10 @@ Export uncategorized transactions as PII-scrubbed JSON for LLM review.
 Output is a JSON array of objects with the full ``RedactedTransaction``
 shape — ``transaction_id``, ``description_scrubbed``, ``memo_scrubbed``,
 ``source_type``, plus structural signals (``transaction_type``,
-``check_number``, ``is_transfer``, ``transfer_pair_id``,
-``payment_channel``, ``amount_sign``). Merchant text is sent in full —
+``check_number``, ``is_transfer``, ``possible_transfer``,
+``transfer_pair_id``, ``payment_channel``, ``amount_sign``).
+``possible_transfer`` marks a row its source typed as a transfer with no
+confirmed other leg. Merchant text is sent in full —
 only embedded PII (e.g. account numbers) is masked. No amounts, dates, or
 account identifiers. Feed the output to an LLM, fill in
 category/subcategory, then pipe back through
@@ -345,7 +347,7 @@ Usage: `moneybin transactions categorize assist [OPTIONS]`
 |---|---|---|---|
 | `--limit` | int | `100` | Maximum number of records to return (default 100). |
 | `--account` | text, repeatable |  | Account name, handle or id (repeatable). |
-| `--date-range` | text |  | Date range as START,END (ISO dates, inclusive). |
+| `--date-range` | text |  | Date range as START,END (YYYY-MM-DD, inclusive). |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 
@@ -427,8 +429,8 @@ Usage: `moneybin transactions categorize rules create [OPTIONS] [name]`
 | `--subcategory` | text |  | Optional target subcategory |
 | `--match-type` | one of `exact`, `contains`, `regex` |  | Pattern match strategy (default: contains) |
 | `--priority` | int |  | Lower runs first (default: 100) |
-| `--min-amount` | float |  |  |
-| `--max-amount` | float |  |  |
+| `--min-amount` | text |  | Match only amounts at or above this decimal |
+| `--max-amount` | text |  | Match only amounts at or below this decimal |
 | `--account` | text |  | Restrict to one account: name, handle or id |
 | `--from-file` | path |  | JSON file with a list of rule dicts |
 | `--reapply` | flag |  | Apply newly-created rules to uncategorized rows after insert |
@@ -592,7 +594,7 @@ Usage: `moneybin transactions matches [OPTIONS] COMMAND [ARGS]...`
 
 | Command | Purpose |
 |---|---|
-| [`moneybin transactions matches pending`](#moneybin-transactions-matches-pending) | List pending matches, grouped by component (copies of the same transaction cluster together). |
+| [`moneybin transactions matches pending`](#moneybin-transactions-matches-pending) | List pending matches with both transactions of each, one above the other. |
 | [`moneybin transactions matches run`](#moneybin-transactions-matches-run) | Run matcher against existing transactions. |
 | [`moneybin transactions matches history`](#moneybin-transactions-matches-history) | Show recent match decisions. |
 | [`moneybin transactions matches undo`](#moneybin-transactions-matches-undo) | Reverse a match decision. |
@@ -601,7 +603,7 @@ Usage: `moneybin transactions matches [OPTIONS] COMMAND [ARGS]...`
 
 ## moneybin transactions matches pending
 
-List pending matches, grouped by component (copies of the same transaction cluster together).
+List pending matches with both transactions of each, one above the other.
 
 Usage: `moneybin transactions matches pending [OPTIONS]`
 
@@ -909,8 +911,8 @@ Usage: `moneybin transactions splits add [OPTIONS] {transaction_id} {amount}`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--category` | text |  | Category |
-| `--subcategory` | text |  | Subcategory |
+| `--category` | text |  | Existing category name (see categories list) |
+| `--subcategory` | text |  | Existing subcategory of --category |
 | `--note` | text |  | Optional split note |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 

@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 from moneybin.cli.commands.transactions.categorize import app
 from moneybin.database import Database
 from tests.integration.conftest import make_secret_store as _make_secret_store
+from tests.moneybin.db_helpers import link_dim_accounts
 
 pytestmark = pytest.mark.integration
 
@@ -73,6 +74,7 @@ def _make_db_with_uncategorized(tmp_path: Path) -> tuple[Database, MagicMock]:
         SELECT * FROM (VALUES ('acct_a'), ('acct_b')) AS t(account_id)
         """
     )
+    link_dim_accounts(db)
     return db, store
 
 

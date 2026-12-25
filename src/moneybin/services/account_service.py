@@ -12,20 +12,21 @@ import dataclasses
 import io
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from difflib import SequenceMatcher, get_close_matches
 from functools import lru_cache
 from importlib import resources
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from moneybin import error_codes
 from moneybin.database import Database, has_column
 from moneybin.errors import UserError
 from moneybin.extractors.account_identity import (
     account_handle,
+    normalize_account_identifier,
 )
 from moneybin.investments.source_overlap import (
     INVESTMENT_SOURCE_TYPES,
@@ -51,9 +52,11 @@ from moneybin.services.mutation_context import current_surface
 from moneybin.services.profile_settings_service import ProfileSettingsService
 from moneybin.sqlmesh_freshness import restating_columns
 from moneybin.tables import (
+    ACCOUNT_LINKS,
     ACCOUNT_SETTINGS,
     DIM_ACCOUNTS,
     FCT_TRANSACTIONS,
+    TABULAR_ACCOUNTS,
 )
 
 if TYPE_CHECKING:
@@ -64,6 +67,11 @@ logger = logging.getLogger(__name__)
 # Sentinel for explicit field-clearing in settings_update.
 # Distinct from None ("no change") and from a real value ("write this value").
 CLEAR: object = object()
+
+# "5678", "****5678", "x5678", "...5678": a query that gives only a last four.
+_LAST_FOUR_QUERY = re.compile(r"[\s*•xX.…-]*(\d{4})")
+# Below the shared match threshold: a last four alone needs confirming.
+_LAST_FOUR_CONFIDENCE = 0.5
 
 
 # Plaid's documented account subtype list (https://plaid.com/docs/api/accounts/).
@@ -383,30 +391,6 @@ class AccountNotFoundError(UserError):
         )
 
 
-@dataclass(frozen=True, slots=True)
-class AccountResolution:
-    """A single fuzzy-match candidate from AccountService.resolve().
-
-    See docs/specs/moneybin-mcp.md §accounts_resolve.
-    """
-
-    account_id: str
-    account_name: str
-    account_subtype: str | None
-    institution_name: str | None
-    confidence: float
-
-    def to_dict(self) -> dict[str, Any]:
-        """Serialize to plain dict for JSON / envelope transport."""
-        return {
-            "account_id": self.account_id,
-            "account_name": self.account_name,
-            "account_subtype": self.account_subtype,
-            "institution_name": self.institution_name,
-            "confidence": round(self.confidence, 3),
-        }
-
-
 def assert_account_exists(db: Database, account_id: str) -> None:
     """Raise UserError if account_id is not in core.dim_accounts.
 
@@ -463,35 +447,7 @@ class AccountService:
         assert_account_exists(self._db, account_id)
 
     def _load_settings(self, account_id: str) -> AccountSettings | None:
-        """Load settings for an account; ``None`` if no row exists (read, free).
-
-        ``archived_at`` is projected only when the live ``app.account_settings``
-        catalog has it -- see the matching comment in ``list_accounts``. A
-        profile opened with ``no_auto_upgrade=True`` (config.py's documented
-        operator mode) skips V063 -- the migration that added this column --
-        forever, not just until the next migration run: ``Database.__init__``
-        calls ``init_schemas()`` (``CREATE TABLE IF NOT EXISTS``, a no-op on an
-        existing table) unconditionally, before the ``no_auto_upgrade`` branch
-        decides whether to run pending migrations at all. An unconditional
-        ``SELECT archived_at`` would raise a raw ``duckdb.BinderException``
-        the moment any settings write (``accounts set``) reaches this read.
-        """
-        has_archived_at = has_column(self._db, ACCOUNT_SETTINGS, "archived_at")
-        has_account_type = has_column(self._db, ACCOUNT_SETTINGS, "account_type")
-        # Later fields can be absent on a no_auto_upgrade profile.
-        later_fields = [
-            c
-            for c in (
-                "investment_source_type",
-                "investment_source_type_changed_at",
-                "archived_changed_at",
-                "account_type_changed_at",
-                "account_subtype_changed_at",
-                "currency_code_changed_at",
-                "default_cost_basis_method_changed_at",
-            )
-            if has_column(self._db, ACCOUNT_SETTINGS, c)
-        ]
+        """Load settings for an account; ``None`` if no row exists (read, free)."""
         fields = [
             "account_id",
             "official_name",
@@ -501,11 +457,17 @@ class AccountService:
             "currency_code",
             "credit_limit",
             "archived",
-            *(["archived_at"] if has_archived_at else []),
+            "archived_at",
             "include_in_net_worth",
             "default_cost_basis_method",
-            *(["account_type"] if has_account_type else []),
-            *later_fields,
+            "account_type",
+            "investment_source_type",
+            "investment_source_type_changed_at",
+            "archived_changed_at",
+            "account_type_changed_at",
+            "account_subtype_changed_at",
+            "currency_code_changed_at",
+            "default_cost_basis_method_changed_at",
         ]
         field_list = ", ".join(fields)
         row = self._db.execute(
@@ -529,30 +491,23 @@ class AccountService:
             currency_code=r["currency_code"],  # type: ignore[arg-type]
             credit_limit=r["credit_limit"],  # type: ignore[arg-type]
             archived=r["archived"],  # type: ignore[arg-type]
-            archived_at=r.get("archived_at"),  # type: ignore[arg-type]
+            archived_at=r["archived_at"],  # type: ignore[arg-type]
             include_in_net_worth=r["include_in_net_worth"],  # type: ignore[arg-type]
             default_cost_basis_method=r["default_cost_basis_method"],  # type: ignore[arg-type]
-            account_type=r.get("account_type"),  # type: ignore[arg-type]
-            investment_source_type=r.get("investment_source_type"),  # type: ignore[arg-type]
-            investment_source_type_changed_at=r.get(
-                "investment_source_type_changed_at"
-            ),  # type: ignore[arg-type]
-            archived_changed_at=r.get("archived_changed_at"),  # type: ignore[arg-type]
-            account_type_changed_at=r.get("account_type_changed_at"),
-            account_subtype_changed_at=r.get("account_subtype_changed_at"),
-            currency_code_changed_at=r.get("currency_code_changed_at"),  # type: ignore[arg-type]
-            default_cost_basis_method_changed_at=r.get(
+            account_type=r["account_type"],  # type: ignore[arg-type]
+            investment_source_type=r["investment_source_type"],  # type: ignore[arg-type]
+            investment_source_type_changed_at=r["investment_source_type_changed_at"],  # type: ignore[arg-type]
+            archived_changed_at=r["archived_changed_at"],  # type: ignore[arg-type]
+            account_type_changed_at=r["account_type_changed_at"],  # type: ignore[arg-type]
+            account_subtype_changed_at=r["account_subtype_changed_at"],  # type: ignore[arg-type]
+            currency_code_changed_at=r["currency_code_changed_at"],  # type: ignore[arg-type]
+            default_cost_basis_method_changed_at=r[
                 "default_cost_basis_method_changed_at"
-            ),  # type: ignore[arg-type]
+            ],  # type: ignore[arg-type]
         )
 
     def investment_source_type(self, account_id: str) -> str | None:
-        """The account's chosen investment source; ``None`` when none is set.
-
-        Also ``None`` on a catalog that predates V069 (no column to read).
-        """
-        if not has_column(self._db, ACCOUNT_SETTINGS, "investment_source_type"):
-            return None
+        """The account's chosen investment source; ``None`` when none is set."""
         row = self._db.execute(
             f"SELECT investment_source_type FROM {ACCOUNT_SETTINGS.full_name} "  # TableRef constant
             "WHERE account_id = ?",
@@ -804,51 +759,6 @@ class AccountService:
             account_id=account_id, account_name=self._names.current_name(account_id)
         )
 
-    def rename(
-        self, account_id: str, account_name: str, *, actor: str = "system"
-    ) -> AccountSettings:
-        """Give the account a new current name.
-
-        Deprecated: prefer ``settings_update(account_name=...)``. Kept as a
-        thin delegate for internal callers that haven't migrated; ``actor``
-        defaults to ``"system"`` (the programmatic-caller convention from
-        ``MatchApplier.add_merchant``) since no surface drives this path.
-        """
-        settings, _ = self.settings_update(
-            account_id, account_name=account_name, actor=actor
-        )
-        return settings
-
-    def set_include_in_net_worth(
-        self, account_id: str, include: bool, *, actor: str = "system"
-    ) -> AccountSettings:
-        """Toggle include_in_net_worth flag. Idempotent.
-
-        Deprecated: prefer ``settings_update(include_in_net_worth=...)``.
-        """
-        settings, _ = self.settings_update(
-            account_id, include_in_net_worth=include, actor=actor
-        )
-        return settings
-
-    def archive(self, account_id: str, *, actor: str = "system") -> AccountSettings:
-        """Set archived=TRUE and stamp archived_at with today's date.
-
-        include_in_net_worth is untouched -- archiving no longer cascades to
-        it. Deprecated: prefer ``settings_update(archived=True)``.
-        """
-        settings, _ = self.settings_update(account_id, archived=True, actor=actor)
-        return settings
-
-    def unarchive(self, account_id: str, *, actor: str = "system") -> AccountSettings:
-        """Set archived=FALSE and clear archived_at back to NULL.
-
-        include_in_net_worth is untouched -- it was never changed by
-        archiving. Deprecated: prefer ``settings_update(archived=False)``.
-        """
-        settings, _ = self.settings_update(account_id, archived=False, actor=actor)
-        return settings
-
     def settings_update(
         self,
         account_id: str,
@@ -900,19 +810,9 @@ class AccountService:
         source again). A real change stamps
         ``investment_source_type_changed_at`` and restates from
         ``core.dim_accounts`` before returning; repeating the current value is a
-        no-op for this field. A catalog that predates V069 refuses the field
-        (``infra_database_upgrade_required``) while every other setting keeps
-        working. See docs/specs/investment-source-choice.md.
+        no-op for this field. See docs/specs/investment-source-choice.md.
         """
         self._assert_account_exists(account_id)
-        if account_type is not None and not has_column(
-            self._db, ACCOUNT_SETTINGS, "account_type"
-        ):
-            raise UserError(
-                "Account type overrides require a database upgrade.",
-                code=error_codes.INFRA_DATABASE_UPGRADE_REQUIRED,
-                hint="Run 'moneybin db migrate apply' before setting or clearing account type.",
-            )
         current = self._load_or_default(account_id)
         diff: dict[str, object] = {}
         warnings: list[dict[str, str]] = []
@@ -1009,16 +909,8 @@ class AccountService:
                 hint=f"Valid methods: {valid}.",
             )
 
-        # Same hard validation for the investment source, plus a guard for a
-        # catalog that predates V069: the repo would silently drop the value
-        # there, and a source choice that is not persisted must not look saved.
+        # Same hard validation for the investment source.
         if "investment_source_type" in diff:
-            if not has_column(self._db, ACCOUNT_SETTINGS, "investment_source_type"):
-                raise UserError(
-                    "This database predates the investment source setting.",
-                    code=error_codes.INFRA_DATABASE_UPGRADE_REQUIRED,
-                    hint="Run 'moneybin db migrate apply' and try again.",
-                )
             source = diff["investment_source_type"]
             if source is not None and source not in INVESTMENT_SOURCE_TYPES:
                 valid = ", ".join(sorted(INVESTMENT_SOURCE_TYPES))
@@ -1145,25 +1037,18 @@ class AccountService:
             restate_after_write(
                 self._db, [ACCOUNT_SETTINGS], committed_change="setting"
             )
-        # Re-read rather than return `target`: on a pre-V063 catalog opened
-        # with no_auto_upgrade=True, AccountSettingsRepo.set() silently drops
-        # archived_at from the write (its own docstring says so), so `target`
-        # -- built before the write ran -- would claim a date the row never
-        # received. `_load_or_default` is the same catalog-guarded read
-        # `_load_settings` uses elsewhere, so the value this method returns
-        # always matches what the repo actually persisted, never what the
-        # write path silently dropped.
         return self._load_or_default(account_id), warnings
 
     def resolve(self, query: str, limit: int | None = 5) -> AccountResolvePayload:
-        """Fuzzy-match a free-text query against core.dim_accounts.
+        """Find accounts by a free-text name or by an account number.
 
-        Scores each account against account_name, account_subtype, and
-        institution_name using difflib.SequenceMatcher. Returns the top-`limit`
-        matches sorted by confidence descending, then stable account ID.
+        A query holding four or more digits is tried as an account number first
+        (see :meth:`_match_number`); one made only of digits is never compared
+        with names. Otherwise scores each account against account_name,
+        account_subtype, and institution_name using difflib.SequenceMatcher.
+        Returns the top-`limit` matches sorted by confidence descending, then
+        stable account ID.
         ``limit=None`` returns every match; ``limit < 1`` returns an empty payload.
-
-        See docs/specs/moneybin-mcp.md §accounts_resolve.
         """
         query_clean = query.lower().strip()
         if not query_clean or (limit is not None and limit < 1):
@@ -1175,6 +1060,33 @@ class AccountService:
             FROM {DIM_ACCOUNTS.full_name}
             """
         ).fetchall()
+
+        by_number = self._match_number(query_clean)
+        if by_number is not None:
+            matched_on, account_ids = by_number
+            found = [
+                AccountResolutionItem(
+                    account_id=account_id,
+                    account_name=account_name,
+                    account_subtype=account_subtype,
+                    institution_name=institution_name,
+                    confidence=1.0
+                    if matched_on == "account_number"
+                    else _LAST_FOUR_CONFIDENCE,
+                    handle=account_handle(account_name)
+                    if is_a_name(account_name)
+                    else None,
+                    matched_on=matched_on,
+                )
+                for account_id, account_name, account_subtype, institution_name in sorted(
+                    rows
+                )
+                if account_id in account_ids
+            ]
+            logger.info(f"Resolved number query: {len(found)} accounts")
+            return AccountResolvePayload(
+                matches=found if limit is None else found[:limit]
+            )
 
         scored: list[AccountResolutionItem] = []
         for account_id, account_name, account_subtype, institution_name in rows:
@@ -1217,6 +1129,67 @@ class AccountService:
         )
         return AccountResolvePayload(matches=top)
 
+    def _match_number(
+        self, query: str
+    ) -> tuple[Literal["account_number", "last_four"], set[str]] | None:
+        """Accounts a number query names, or None when it isn't one.
+
+        A complete number matches exactly, ignoring punctuation and leading
+        zeros. Failing that, accounts whose last four agree are possible
+        matches, but only those with no complete number on file: one that has
+        a different number is not the account.
+        """
+        wanted = normalize_account_identifier(query)
+        if sum(character.isdigit() for character in wanted) < 4:
+            return None
+        last_four = _LAST_FOUR_QUERY.fullmatch(query)
+
+        numbers: dict[str, set[str]] = {}
+        complete: set[str] = set()
+        if last_four is None:
+            significant = wanted.lstrip("0")
+            for account_id, value, is_a_number in self._db.execute(
+                f"""
+                SELECT account_id, ref_value, ref_kind = 'full_number'
+                FROM {ACCOUNT_LINKS.full_name}
+                WHERE status = 'accepted'
+                  AND ref_kind IN ('source_native', 'full_number')
+                UNION
+                SELECT links.account_id, a.account_number, TRUE
+                FROM {TABULAR_ACCOUNTS.full_name} AS a
+                JOIN {ACCOUNT_LINKS.full_name} AS links
+                  ON links.status = 'accepted'
+                  AND links.ref_kind = 'source_native'
+                  AND links.source_type = a.source_type
+                  AND links.source_origin = a.source_origin
+                  AND links.ref_value = a.account_id
+                WHERE a.account_number IS NOT NULL
+                """  # TableRef constants only
+            ).fetchall():
+                # A scoped reference is "<routing or institution>:<number>".
+                number = normalize_account_identifier(value.rpartition(":")[2])
+                numbers.setdefault(account_id, set()).add(number.lstrip("0"))
+                # A source's own reference may be an opaque id, so only one made
+                # of digits counts as a number. Leading X's are a mask.
+                if (is_a_number or number.isdigit()) and len(number.lstrip("X")) > 4:
+                    complete.add(account_id)
+            exact = {
+                account_id
+                for account_id, held in numbers.items()
+                if significant and significant in held
+            }
+            if exact:
+                return "account_number", exact
+            if not wanted.isdigit():
+                return None
+
+        tail = last_four.group(1) if last_four else wanted[-4:]
+        rows = self._db.execute(
+            f"SELECT account_id FROM {DIM_ACCOUNTS.full_name} WHERE last_four = ?",  # TableRef constant
+            [tail],
+        ).fetchall()
+        return "last_four", {row[0] for row in rows} - complete
+
     def resolve_account(self, reference: str, *, allow_archived: bool = True) -> str:
         """The ``account_id`` a person or an agent means by ``reference``.
 
@@ -1253,16 +1226,27 @@ class AccountService:
             )
         return account_id
 
-    def check_new_account_name(self, name: str) -> str:
+    def check_rename(self, account_id: str, name: str) -> str:
+        """Return a new name for this account, trimmed, or refuse it."""
+        return self._names.validate(name, account_id=account_id)
+
+    def check_new_account_name(self, name: str, *, siblings: Iterable[str] = ()) -> str:
         """Return a name for an account that does not exist yet, trimmed.
 
         Refuses one that already means an account, so a caller never makes a
-        second account by naming the first as new.
+        second account by naming the first as new. ``siblings`` are the names
+        already given to other accounts in the same file.
         """
         from moneybin.repositories.account_names_repo import check_account_name
         from moneybin.services.account_resolver import AccountResolver
 
         name = check_account_name(name)
+        if account_handle(name) in {account_handle(sibling) for sibling in siblings}:
+            raise UserError(
+                "Another account in this file was given that name.",
+                code=error_codes.MUTATION_INVALID_INPUT,
+                hint="Give each account its own name.",
+            )
         if AccountResolver(self._db).knows_account_id(name) or self._names.find(
             account_handle(name)
         ):

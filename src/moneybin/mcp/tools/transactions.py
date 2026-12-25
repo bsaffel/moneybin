@@ -1,20 +1,5 @@
 # src/moneybin/mcp/tools/transactions.py
-"""Transactions namespace tools.
-
-Tools:
-    - review — Pending counts across all review queues (low); top-level orientation
-    - transactions_get — Fetch transactions with filters (medium sensitivity)
-    - transactions_review — DEPRECATED alias for `review`; removed after one minor release
-    - transactions_matches_pending — List pending match decisions (low)
-    - transactions_matches_set — Accept or reject one pending match (low)
-    - transactions_matches_history — Recent match decisions, newest first (low)
-    - transactions_matches_run — Run the matcher over existing transactions (low)
-
-The granular callbacks named in ``_LEGACY_INTERNAL_CALLBACKS`` are internal
-helpers retained for standard-boundary composition and parity. They are never
-individually registered, remain undecorated, and are pinned by the
-surface-budget tests.
-"""
+"""Transactions namespace tools."""
 
 from __future__ import annotations
 
@@ -23,19 +8,15 @@ import logging
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
-from typing import Annotated, Literal, cast
+from typing import Annotated, cast
 
 from fastmcp import FastMCP
 from pydantic import BeforeValidator, Field, JsonValue
 
 from moneybin import error_codes
-from moneybin.adapters.matching_adapters import (
-    matches_history_envelope,
-    matches_pending_envelope,
-)
 from moneybin.config import get_settings
 from moneybin.database import get_database
-from moneybin.errors import RecoveryAction, UserError, exception_origin
+from moneybin.errors import UserError
 from moneybin.mcp._registration import register
 from moneybin.mcp.confirmation import (
     ConfirmationBinding,
@@ -45,11 +26,6 @@ from moneybin.mcp.confirmation import (
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.privacy.payloads.transactions import (
-    MatchesHistoryPayload,
-    MatchesPendingPayload,
-    MatchRunPayload,
-    MatchSetPayload,
-    ReviewStatusPayload,
     TransactionAnnotationBatchPayload,
     TransactionAnnotationOutcome,
     TransactionGetPayload,
@@ -70,7 +46,6 @@ from moneybin.services.entity_reference import (
     MissingEntity,
     resolve_entity_reference,
 )
-from moneybin.services.matching_service import MatchingService
 from moneybin.services.mutation_context import current_operation_id
 from moneybin.services.transaction_service import (
     AnnotationBatchResult,
@@ -132,67 +107,6 @@ def _transaction_payload(
             for t in result.transactions
         ],
         next_cursor=next_cursor,
-    )
-
-
-def transactions_get(
-    accounts: list[str] | None = None,
-    date_from: str | None = None,
-    date_to: str | None = None,
-    categories: list[str] | None = None,
-    amount_min: str | None = None,
-    amount_max: str | None = None,
-    description: str | None = None,
-    uncategorized_only: bool = False,
-    limit: int = 50,
-    cursor: str | None = None,
-) -> ResponseEnvelope[TransactionGetPayload]:
-    """Fetch transactions with optional filtering and cursor-based pagination.
-
-    Returns full transaction records including curation metadata (notes, tags,
-    splits) from core.fct_transactions. All filters are combinable.
-
-    Args:
-        accounts: Account IDs or display names to filter by. Accepts exact
-            account_id values or fuzzy display names — use accounts to
-            discover IDs. Multiple values are OR-combined.
-        date_from: ISO 8601 start date, inclusive (e.g. '2026-01-01').
-        date_to: ISO 8601 end date, inclusive.
-        categories: Category names to filter by. Multiple values are OR-combined.
-        amount_min: Minimum amount as a decimal string (e.g. '-50.00'). Negative
-            = expense, positive = income.
-        amount_max: Maximum amount as a decimal string.
-        description: Case-insensitive pattern matched against description and memo.
-        uncategorized_only: Only return transactions that still need a
-            category: the rows reviews(kind='categorization') offers, so
-            transfer legs and archived accounts are excluded.
-        limit: Maximum rows to return (default 50).
-        cursor: Opaque pagination token from a previous response's next_cursor.
-    """
-    with get_database(read_only=True) as db:
-        result = TransactionService(db).get(
-            accounts=accounts,
-            date_from=date_from,
-            date_to=date_to,
-            categories=categories,
-            amount_min=Decimal(amount_min) if amount_min is not None else None,
-            amount_max=Decimal(amount_max) if amount_max is not None else None,
-            description=description,
-            uncategorized_only=uncategorized_only,
-            limit=limit,
-            cursor=cursor,
-        )
-    payload = _transaction_payload(result, next_cursor=result.next_cursor)
-    return build_envelope(
-        data=payload,
-        total_count=result.total_count,
-        returned_count=len(result.transactions),
-        next_cursor=result.next_cursor,
-        actions=[
-            "Use transactions with the next_cursor value to fetch the next page",
-            "Use reports(report_id='core:spending_trend') for category breakdowns",
-            "Use transactions_categorize_commit to categorize uncategorized transactions",
-        ],
     )
 
 
@@ -569,316 +483,6 @@ def register_transaction_coarse_writes(mcp: FastMCP) -> None:
         "system_audit_undo recovery.",
         privacy_actor="transactions_annotate",
     )
-
-
-def _build_review_envelope() -> ResponseEnvelope[ReviewStatusPayload]:
-    """Shared impl for the `review` tool and the deprecated `transactions_review` alias.
-
-    Opens a short-lived read-only DB connection, calls ReviewService.status()
-    (which queries all four review queues), and returns the envelope.
-    """
-    from moneybin.services.account_links_service import AccountLinksService
-    from moneybin.services.categorization import CategorizationService
-    from moneybin.services.investment_matching_service import InvestmentMatchingService
-    from moneybin.services.merchant_links_service import MerchantLinksService
-    from moneybin.services.review_service import ReviewService
-    from moneybin.services.security_links_service import SecurityLinksService
-
-    with get_database(read_only=True) as db:
-        status = ReviewService(
-            match_service=MatchingService(db=db),
-            categorize_service=CategorizationService(db=db),
-            account_links_service=AccountLinksService(db=db),
-            merchant_links_service=MerchantLinksService(db=db),
-            security_links_service=SecurityLinksService(db=db),
-            investment_matching_service=InvestmentMatchingService(db=db),
-        ).status()
-
-    return build_envelope(
-        data=ReviewStatusPayload(
-            matches_pending=status.matches_pending,
-            categorize_pending=status.categorize_pending,
-            account_links_pending=status.account_links_pending,
-            merchant_links_pending=status.merchant_links_pending,
-            security_links_pending=status.security_links_pending,
-            total=status.total,
-            investment_matches_pending=status.investment_matches_pending,
-        ),
-        actions=[
-            "Use reviews(kind='categorization') for the categorization queue",
-            "Use reviews(kind='matches') for the matches queue",
-            "Use reviews(kind='account_links') for the account-link queue",
-            "Use reviews(kind='merchant_links') for the merchant-link queue",
-            "Use reviews(kind='security_links') for the security-link queue",
-        ],
-    )
-
-
-def review() -> ResponseEnvelope[ReviewStatusPayload]:
-    """Return counts of pending reviews across all five queues.
-
-    Orientation tool: call this to answer "what needs my attention?" in one call.
-    Surfaces matches_pending, categorize_pending, account_links_pending,
-    merchant_links_pending, and security_links_pending so the agent can decide
-    which queue to drain first.
-    For categorize, fetch items via ``transactions_categorize_pending``.
-    For matches, fetch the queue via ``transactions_matches_pending`` and
-    decide each pair with ``transactions_matches_set``.
-    For account links, fetch the queue via ``accounts_links_pending`` and
-    decide each group with ``accounts_links_set``.
-    For merchant links, fetch the queue via ``merchants_links_pending`` and
-    decide each group with ``merchants_links_set``.
-    For security links, fetch the queue via
-    ``investments_securities_links_pending`` and decide each group with
-    ``investments_securities_links_set``.
-    """
-    return _build_review_envelope()
-
-
-def transactions_review() -> ResponseEnvelope[ReviewStatusPayload]:
-    """DEPRECATED: use `review` — removed after one minor release.
-
-    Return counts of pending reviews across all four queues.
-    Orientation tool: call this to decide which queue to drain first.
-    Prefer the top-level ``review`` tool going forward.
-    """
-    return _build_review_envelope()
-
-
-def transactions_matches_set(
-    match_id: str,
-    status: Literal["accepted", "rejected"],
-) -> ResponseEnvelope[MatchSetPayload]:
-    """Accept or reject one pending transaction match by id.
-
-    Mutates app.match_decisions (sets match_status). Only a *pending* decision
-    can be set. Re-asserting a decision's current status is an idempotent no-op;
-    any cross-status transition on an already-decided match errors with
-    recovery_actions (e.g. rejecting an already-accepted match). Reverse an
-    accepted match via `moneybin transactions matches undo` (no MCP undo tool
-    yet). Find ids with transactions_matches_pending.
-
-    `transfers_retired` counts transfers the user had already accepted that this
-    acceptance reversed: once one dedup component holds both of their legs they
-    name the same physical transaction, which would double-count it in
-    core.bridge_transfers. The pass walks every accepted transfer, so a count can
-    include one an earlier decision had already invalidated and this call merely
-    found — it reports what was reversed, not what this accept broke. Always 0 on
-    a rejection. A non-zero count undoes a decision the user made — report it and
-    point at `system_audit_undo` rather than treating the accept as clean.
-
-    Read `match_status` rather than assuming `status` held: that same pass walks
-    every accepted transfer including this row, so an accept that loses the
-    earliest-decided-first tiebreak comes back `reversed`. The request was
-    refused; the standing transfer keeps the component.
-
-    Args:
-        match_id: The match decision id (from transactions_matches_pending).
-        status: 'accepted' folds the pair via dedup; 'rejected' keeps both and
-            prevents re-proposal.
-    """
-    with get_database(read_only=False) as db:
-        outcome = MatchingService(db).set_status(match_id, status=status, actor="mcp")
-    actions = ["Use reviews(kind='matches') to review remaining pending matches"]
-    if outcome.match_status == "reversed":
-        # Keyed on the committed status, not the requested one: `undo` calls
-        # MatchDecisionsRepo.reverse(), which refuses anything but an
-        # accepted/rejected row. Offering it here would point the agent at the
-        # one command certain to raise in precisely this outcome.
-        actions.append(
-            f"This decision committed as 'reversed', not '{status}' — there is "
-            "nothing to undo; see what stands with system_audit() and re-read "
-            "the queue with reviews(kind='matches')"
-        )
-    else:
-        actions.append(
-            "Run `moneybin transactions matches undo <match_id>` (CLI) to "
-            "reverse an accepted match — there is no MCP undo tool yet"
-        )
-    if outcome.transfers_retired:
-        # Most urgent first, and ahead of the undo above because that one
-        # reverses this row only: it cannot restore the *other* transfer this
-        # call retired, which is the one the user is about to find missing.
-        actions.insert(
-            0,
-            f"This accept retired {outcome.transfers_retired} previously "
-            "accepted transfer(s) — inspect with system_audit(), "
-            "restore with system_audit_undo() if that was wrong, then "
-            "refresh_run(steps=['match']) to re-propose over the legs the "
-            "reversal freed",
-        )
-    return build_envelope(
-        data=MatchSetPayload(
-            match_id=match_id,
-            match_status=outcome.match_status,
-            transfers_retired=outcome.transfers_retired,
-        ),
-        actions=actions,
-    )
-
-
-def transactions_matches_pending(
-    match_type: Literal["dedup", "transfer"] | None = None,
-    limit: int = 50,
-) -> ResponseEnvelope[MatchesPendingPayload]:
-    """List pending transaction matches awaiting accept/reject.
-
-    Returns pair decisions (match_id, type, confidence, the two source ids).
-    app.match_decisions carries no descriptions/amounts; the confidence score
-    and match type are the decision signal. Use transactions_matches_set to
-    accept or reject one. ``summary.has_more`` indicates whether more pending
-    matches exist beyond ``limit``.
-
-    Args:
-        match_type: Filter to 'dedup' or 'transfer'. Default None returns both.
-        limit: Maximum rows (default 50).
-    """
-    with get_database(read_only=True) as db:
-        svc = MatchingService(db)
-        rows = svc.get_pending(match_type=match_type, limit=limit)
-        total = svc.count_pending(match_type=match_type)
-        # Count groups over the FULL pending queue (not just this page) so the
-        # agent sees the true N-way cluster total even when has_more is true.
-        # Pass the caller's filter through so the count matches the returned rows
-        # (a transfer-scoped call reports 0 dedup groups, not the whole queue).
-        n_dedup_groups = svc.count_pending_dedup_groups(match_type=match_type)
-
-    return matches_pending_envelope(
-        rows,
-        total_count=total,
-        n_dedup_groups=n_dedup_groups,
-        actions=[
-            "Use reviews_decide with kind='match' to accept or reject a match",
-            "Group rows by component_key to review all edges of one N-way dedup "
-            "cluster together",
-            "For a terminal view of this same queue, the CLI equivalent is "
-            "`moneybin transactions matches pending`",
-        ],
-    )
-
-
-def transactions_matches_history(
-    limit: int = 20,
-    match_type: Literal["dedup", "transfer"] | None = None,
-) -> ResponseEnvelope[MatchesHistoryPayload]:
-    """Recent match decisions (accepted/rejected/reversed), newest first.
-
-    Args:
-        limit: Maximum rows (default 20).
-        match_type: Filter to 'dedup' or 'transfer'. Default None returns both.
-    """
-    with get_database(read_only=True) as db:
-        rows = MatchingService(db).get_log(limit=limit, match_type=match_type)
-    return matches_history_envelope(
-        rows,
-        actions=["Use reviews(kind='matches') for the active queue"],
-    )
-
-
-def transactions_matches_run() -> ResponseEnvelope[MatchRunPayload]:
-    """Run the matcher (dedup + transfer detection) over existing transactions.
-
-    Operator-territory: a granular alternative to refresh_run. Writes new pending
-    rows to app.match_decisions; review them with transactions_matches_pending and
-    finalize each with transactions_matches_set. Does not auto-accept. Reverse an
-    accepted match via `moneybin transactions matches undo` (no MCP undo tool yet).
-
-    `transfers_retired` counts transfers the user had already accepted that this
-    run reversed, because one dedup component now holds both of their legs and
-    they name the same physical transaction. It is independent of the three
-    match counts — a run that finds nothing can still retire transfers — so do
-    not read `auto_merged=0` as "nothing changed". A non-zero count undoes a
-    decision the user made: report it and point at `system_audit_undo`.
-    """
-    from moneybin.matching.engine import MatchRunError
-
-    with get_database(read_only=False) as db:
-        try:
-            result = MatchingService(db).run(actor="mcp")
-        except MatchRunError as exc:
-            if not exc.partial.has_durable_writes:
-                raise
-            # The tiers persist as they go and the reconciliation commits before
-            # the tiers that can fail, so this exception is the only thing that
-            # still knows what landed — merges that suppress a duplicate side,
-            # and reversals that undo a decision the user made. Letting it
-            # through as a bare crash loses both, and an agent cannot see either
-            # any other way.
-            committed: list[str] = []
-            if exc.partial.has_matches:
-                committed.append(f"committing {exc.partial.summary().lower()}")
-            if exc.partial.transfers_retired:
-                committed.append(
-                    f"reversing {exc.partial.transfers_retired} previously "
-                    "accepted transfer(s)"
-                )
-            # The cause stays local. Everything downstream of the tiers is
-            # DuckDB and repository work, so it carries binder text, file
-            # paths, and column or row values verbatim — the wrong side of an
-            # MCP boundary (`.claude/rules/security.md`). The counts are counts,
-            # so they cross.
-            # Frames, not the message: a traceback's last line is
-            # `<Type>: <str(exc)>`, so `exc_info` puts the same binder text and
-            # row values the envelope withholds into the log — which AGENTS.md
-            # covers with no local carve-out. Every other failure log in the
-            # matcher path reads this way.
-            logger.error(
-                f"Matching failed during matches_run at "
-                f"{exception_origin(exc.__cause__ or exc)}"
-            )
-            raise UserError(
-                f"Matching failed after {' and '.join(committed)}; "
-                "see the local logs for the cause",
-                code=error_codes.REFRESH_MATCH_FAILED,
-                recovery_actions=[
-                    RecoveryAction(
-                        tool="system_audit",
-                        arguments={},
-                        rationale=(
-                            "The run committed decisions before it failed; list "
-                            "the operation to see what landed"
-                            + (
-                                " and restore it with system_audit_undo."
-                                if exc.partial.transfers_retired
-                                # Undo refuses an outcome nothing reversed, so
-                                # naming it here would send the agent at a route
-                                # that cannot apply.
-                                else "."
-                            )
-                        ),
-                        confidence="suggested",
-                        idempotent=True,
-                    )
-                ],
-            ) from exc
-    actions = ["Use reviews(kind='matches') to review proposed matches"]
-    if result.transfers_retired:
-        # Ahead of the review hint: that one is routine housekeeping, this one
-        # says a decision the user already made was undone.
-        actions.insert(
-            0,
-            f"This run retired {result.transfers_retired} previously accepted "
-            "transfer(s) — inspect with system_audit(), restore with "
-            "system_audit_undo() if that was wrong",
-        )
-    return build_envelope(
-        data=MatchRunPayload(
-            auto_merged=result.auto_merged,
-            pending_review=result.pending_review,
-            pending_transfers=result.pending_transfers,
-            transfers_retired=result.transfers_retired,
-        ),
-        actions=actions,
-    )
-
-
-_LEGACY_INTERNAL_CALLBACKS = (
-    transactions_get,
-    review,
-    transactions_matches_set,
-    transactions_matches_pending,
-    transactions_matches_history,
-)
 
 
 def register_transactions_tools(mcp: FastMCP) -> None:

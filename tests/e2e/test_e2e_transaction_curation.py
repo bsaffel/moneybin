@@ -144,7 +144,7 @@ class TestNotesTagsSplitsGoldenPath:
             "splits",
             "add",
             "--category",
-            "Meals",
+            "Food & Drink",
             "--",
             txn_id,
             "-40.00",
@@ -411,7 +411,7 @@ class TestCategoryEditAudit:
         )
         result.assert_success()
 
-        # Re-categorize to a different value; the second set_category emits a before/after audit.
+        # Re-categorize to a different value; the second write emits a before/after audit.
         bulk2 = [{"transaction_id": txn_id, "category": "Food & Drink"}]
         bulk_path.write_text(json.dumps(bulk2))
         run_cli(

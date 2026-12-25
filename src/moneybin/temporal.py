@@ -1,6 +1,6 @@
 """Strict UTC instants and explicit migration of legacy local times."""
 
-from datetime import UTC, date, datetime, time
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 
@@ -44,15 +44,3 @@ def interpret_legacy_time(
     if fold is not None:
         return candidates[fold]
     return next(iter(candidates.values()))
-
-
-def calendar_bounds(
-    start: date, end: date, zone: ZoneInfo
-) -> tuple[datetime, datetime]:
-    """Convert [start, end) to UTC; reject missing or ambiguous local midnight."""
-    if end < start:
-        raise ValueError("Calendar interval end must not precede start")
-    return (
-        interpret_legacy_time(datetime.combine(start, time.min), zone),
-        interpret_legacy_time(datetime.combine(end, time.min), zone),
-    )

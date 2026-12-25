@@ -103,22 +103,25 @@ class TestTabularFormatModel:
         file_headers = ["TRANSACTION DATE", "AMOUNT", "DESC"]
         assert fmt.matches_headers(file_headers)
 
-    def test_to_yaml_roundtrip(self, tmp_path: Path) -> None:
-        fmt = TabularFormat(
-            name="roundtrip_test",
-            institution_name="Test",
-            header_signature=["Date", "Amount"],
-            field_mapping={"transaction_date": "Date", "amount": "Amount"},
-            sign_convention="negative_is_expense",
-            date_format="%Y-%m-%d",
-            number_format="european",
-            skip_trailing_patterns=["^Total"],
+    def test_from_yaml_keeps_number_format_and_skip_patterns(
+        self, tmp_path: Path
+    ) -> None:
+        yaml_path = tmp_path / "european.yaml"
+        yaml_path.write_text(
+            """
+            name: european
+            institution_name: Test
+            header_signature: [Date, Amount]
+            field_mapping: {transaction_date: Date, amount: Amount}
+            sign_convention: negative_is_expense
+            date_format: "%Y-%m-%d"
+            number_format: european
+            skip_trailing_patterns: ["^Total"]
+            """
         )
-        yaml_path = tmp_path / "roundtrip_test.yaml"
-        fmt.to_yaml(yaml_path)
 
         loaded = TabularFormat.from_yaml(yaml_path)
-        assert loaded.name == fmt.name
+        assert loaded.name == "european"
         assert loaded.number_format == "european"
         assert loaded.skip_trailing_patterns == ["^Total"]
 
@@ -181,28 +184,6 @@ class TestFormatDBOperations:
         assert "SYNTHETIC CAFE" not in caplog.text
         assert "Traceback" not in caplog.text
         assert "ValidationError" in caplog.text
-
-    def test_delete_format_from_db(self, db: Database) -> None:
-        from moneybin.extractors.tabular.formats import (
-            delete_format_from_db,
-            save_format_to_db,
-        )
-
-        fmt = TabularFormat(
-            name="test_bank",
-            institution_name="Test Bank",
-            header_signature=["Date", "Amount"],
-            field_mapping={"transaction_date": "Date", "amount": "Amount"},
-            sign_convention="negative_is_expense",
-            date_format="%m/%d/%Y",
-        )
-        save_format_to_db(db, fmt, actor="cli")
-        assert delete_format_from_db(db, "test_bank", actor="cli") is True
-
-    def test_delete_nonexistent_format(self, db: Database) -> None:
-        from moneybin.extractors.tabular.formats import delete_format_from_db
-
-        assert delete_format_from_db(db, "nonexistent", actor="cli") is False
 
     def test_user_format_overrides_builtin(self) -> None:
         from moneybin.extractors.tabular.formats import (

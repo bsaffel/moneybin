@@ -75,10 +75,11 @@ What is missing:
 3. **Counts agree.** The surface result and `app.import_log` report the same row
    count and say whether the rows are transactions or table rows.
    `needs_help` writes no raw rows and never records `complete`.
-   Two cases are `needs_help` yet record `complete`, and the inbox files both
-   under `failed/`: an OFX file with accounts or balances but no transactions,
-   which loads them; and a PDF statement whose transactions were all imported
-   before.
+   One case is `needs_help` yet records `complete`, and the inbox files it under
+   `failed/`: an OFX file with accounts or balances but no transactions, which
+   loads them. A PDF statement whose transactions were all imported before is
+   `imported` with 0 rows. A file the log already holds loads nothing, writes no
+   log row and is reported as `already_imported`, a success on every surface.
 
 ### Local reading
 

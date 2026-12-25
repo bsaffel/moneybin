@@ -42,7 +42,7 @@ from moneybin.services.import_service import (
     PDFNoTablesError,
 )
 from tests.import_helpers import import_answering_gate
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
 from tests.moneybin.pdf_statement_fixtures import (
     write_card_statement_pdf,
     write_checking_statement_pdf,
@@ -215,6 +215,7 @@ def _seed_chase_twin(db: Database, account_id: str = "acct_existing01") -> None:
         "VALUES (?, ?, ?, ?)",
         [account_id, "Chase Card", "chase", "1234"],
     )
+    link_dim_accounts(db)
 
 
 def _count(db: Database, query: str) -> int:
@@ -714,7 +715,7 @@ def test_pdf_revert_clears_tabular_transactions(db: Database, tmp_path: Path) ->
 
 @pytest.mark.integration
 def test_pdf_reimport_count_matches_conflict_key(db: Database, tmp_path: Path) -> None:
-    """Re-importing same content from a NEW path inserts and counts the rows.
+    """Force-importing same content from a NEW path inserts and counts the rows.
 
     Different source_file ⇒ different PK row in tabular_transactions, so
     the INSERT genuinely lands and rows_inserted reports the true count.
@@ -741,7 +742,7 @@ def test_pdf_reimport_count_matches_conflict_key(db: Database, tmp_path: Path) -
         "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
         return_value=doc,
     ):
-        second = import_answering_gate(svc, fake_pdf_2, refresh=False)
+        second = import_answering_gate(svc, fake_pdf_2, refresh=False, force=True)
 
     # Second import from a different path: rows DO land (PK includes
     # source_file). The honest count is 2 inserted, 2 extracted.
@@ -761,7 +762,7 @@ def test_pdf_reimport_count_matches_conflict_key(db: Database, tmp_path: Path) -
 def test_pdf_reimport_retries_refresh_after_prior_refresh_failure(
     db: Database, tmp_path: Path
 ) -> None:
-    """An idempotent raw reload must still retry a failed transform."""
+    """A forced, idempotent raw reload must still retry a failed transform."""
     doc = _standard_doc()
     svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
     # The real dataclass, not a SimpleNamespace: the import path reads fields
@@ -795,7 +796,7 @@ def test_pdf_reimport_retries_refresh_after_prior_refresh_failure(
             return_value=successful_refresh,
         ) as refresh_mock,
     ):
-        repeated = svc.import_file(fake_pdf, refresh=True)
+        repeated = svc.import_file(fake_pdf, refresh=True, force=True)
 
     refresh_mock.assert_called_once_with(db)
     assert repeated.transactions == 0
@@ -834,7 +835,7 @@ def test_pdf_duplicate_format_name_is_swallowed(db: Database, tmp_path: Path) ->
         return_value=doc,
     ):
         # Should not raise — ConstraintException on save_new is logged and skipped.
-        result = import_answering_gate(svc, fake_pdf_2, refresh=False)
+        result = import_answering_gate(svc, fake_pdf_2, refresh=False, force=True)
 
     assert result.file_type == "pdf"
     # Still exactly one format row (no duplicate save).
@@ -1133,12 +1134,13 @@ def test_consecutive_statements_of_one_card_share_one_account(
 
     for stem in ("chase_january_2024", "chase_february_2024"):
         pdf = tmp_path / f"{stem}.pdf"
+        # Same bytes, so the same document key: only the filename varies.
         pdf.write_bytes(b"%PDF-1.4 fake")
         with patch(
             "moneybin.extractors.pdf.extractor.PDFExtractor.extract",
             return_value=doc,
         ):
-            import_answering_gate(svc, pdf, refresh=False)
+            import_answering_gate(svc, pdf, refresh=False, force=True)
 
     accounts = db.execute(
         "SELECT DISTINCT account_id FROM app.account_links "
@@ -1276,6 +1278,7 @@ def test_reimport_retires_pre_document_identity_pdf_transaction_hashes(
         "(account_id, account_name, institution_slug, last_four) "
         "VALUES ('acct_legacy_pdf', 'Chase account', 'chase', '1234')"
     )
+    link_dim_accounts(db)
     AccountLinksRepo(db).insert(
         link_id="legacy_pdf_link",
         account_id="acct_legacy_pdf",
@@ -1348,6 +1351,7 @@ def test_reimport_keeps_new_rows_beside_superseded_legacy_pdf_rows(
         "(account_id, account_name, institution_slug, last_four) "
         "VALUES ('acct_legacy_pdf', 'Chase account', 'chase', '1234')"
     )
+    link_dim_accounts(db)
     AccountLinksRepo(db).insert(
         link_id="legacy_pdf_partial_link",
         account_id="acct_legacy_pdf",
@@ -1414,6 +1418,7 @@ def test_filename_alias_collision_cannot_retire_account_identifier_rows(
         "(account_id, account_name, institution_slug, last_four) "
         "VALUES ('acct_existing', 'Chase account', 'chase', '2024')"
     )
+    link_dim_accounts(db)
     AccountLinksRepo(db).insert(
         link_id="filename_alias_collision",
         account_id="acct_existing",
@@ -1506,6 +1511,62 @@ def test_reimport_after_account_merge_keeps_existing_pdf_transaction_ids(
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("merged", [False, True])
+def test_reimport_after_the_account_id_is_replaced_adds_nothing(
+    db: Database, tmp_path: Path, merged: bool
+) -> None:
+    from moneybin.repositories.account_links_repo import AccountLinksRepo
+    from moneybin.services.account_id_reissue import AccountIdReissueService
+    from moneybin.services.account_resolver import AccountResolver
+
+    number = "400012345678"
+    doc = _make_doc(
+        text_lines=[
+            line.replace("Account Number: 1234", "Account Number: 001234567890")
+            for line in _standard_text_lines()
+        ]
+        + ["Routing Number: 021000021"],
+        tables=[_standard_table()],
+    )
+    svc, pdf = _service_with_fake_pdf(db, doc, tmp_path)
+    with (
+        patch(
+            "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
+        ),
+        patch("moneybin.services.account_resolver.new_account_id", return_value=number),
+    ):
+        svc.import_file(pdf, refresh=False)
+    links = db.execute(
+        "SELECT link_id FROM app.account_links WHERE account_id = ?", [number]
+    ).fetchall()
+    assert links
+    if merged:
+        for (link_id,) in links:
+            AccountLinksRepo(db).repoint(
+                link_id=str(link_id),
+                new_account_id="0a1b2c3d4e5f",
+                decided_by="user",
+                actor="system",
+            )
+
+    reissue = AccountIdReissueService(db, actor="cli")
+    assert reissue.apply().replaced == 1
+    assert not AccountResolver(db, actor="system").knows_account_id(number)
+
+    copy = tmp_path / "copy.pdf"
+    copy.write_bytes(b"%PDF-1.4 regenerated rendering")
+    with patch(
+        "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
+    ):
+        assert svc.import_file(pdf, refresh=False, force=True).transactions == 0
+        assert svc.import_file(copy, refresh=False).transactions == 0
+
+    assert db.execute(
+        "SELECT COUNT(*) FROM raw.tabular_transactions WHERE source_type = 'pdf'"
+    ).fetchone() == (2,)
+
+
+@pytest.mark.integration
 def test_distinct_full_pdf_account_numbers_with_same_last_four_do_not_collide(
     db: Database, tmp_path: Path
 ) -> None:
@@ -1542,6 +1603,7 @@ def test_distinct_full_pdf_account_numbers_with_same_last_four_do_not_collide(
         "VALUES (?, ?, ?, ?)",
         [first_link[0], "First Chase account", "chase", "7890"],
     )
+    link_dim_accounts(db)
 
     second_doc = _make_doc(
         text_lines=[
@@ -1768,7 +1830,7 @@ def test_pdf_replay_invalid_recipe_auto_bumps_format(
     with patch(
         "moneybin.extractors.pdf.extractor.PDFExtractor.extract", return_value=doc
     ):
-        result = import_answering_gate(svc, fake_pdf, refresh=False)
+        result = import_answering_gate(svc, fake_pdf, refresh=False, force=True)
     assert result.file_type == "pdf"  # import did not dead-end
 
     row = db.execute(
@@ -2214,7 +2276,7 @@ def test_a_corrected_sign_override_on_a_replay_persists_and_sticks(
     third_dir = tmp_path / "later"
     third_dir.mkdir()
     third = import_answering_gate(
-        svc, write_card_statement_pdf(third_dir), refresh=False
+        svc, write_card_statement_pdf(third_dir), refresh=False, force=True
     )
 
     assert third.transactions == 2
@@ -2460,7 +2522,9 @@ def test_transaction_ids_are_stable_across_sign_conventions(
     }
     db.execute("DELETE FROM raw.tabular_transactions")
 
-    import_answering_gate(svc, pdf, refresh=False, confirm=True, save_format=False)
+    import_answering_gate(
+        svc, pdf, refresh=False, confirm=True, save_format=False, force=True
+    )
     as_income = {
         r[0]
         for r in db.execute(
@@ -2701,7 +2765,10 @@ def test_pdf_import_gates_account_identity_before_begin_import(
     # Nothing loaded, no batch opened, no link written, no recipe saved.
     assert _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions") == 0
     assert _count(db, "SELECT COUNT(*) FROM app.import_log") == 0
-    assert _count(db, "SELECT COUNT(*) FROM app.account_links") == 0
+    assert (
+        _count(db, "SELECT COUNT(*) FROM app.account_links WHERE source_type <> 'seed'")
+        == 0
+    )
     assert _count(db, "SELECT COUNT(*) FROM app.pdf_formats") == 0
 
 
@@ -2973,6 +3040,7 @@ def test_pinning_an_anchorless_pdf_teaches_exact_document_identity(
     taught = db.execute(
         "SELECT ref_value FROM app.account_links "
         "WHERE ref_kind = 'source_native' AND status = 'accepted' "
+        "AND source_type <> 'seed' "
         "ORDER BY ref_value"
     ).fetchall()
     # One link only: the document's own key. The pin no longer also writes a
@@ -2989,6 +3057,7 @@ def test_pinning_an_anchorless_pdf_teaches_exact_document_identity(
         repeated = svc.import_file(
             fake_pdf,
             refresh=False,
+            force=True,
             confirm=True,
             actor_kind="human",
         )
@@ -3111,6 +3180,7 @@ def test_account_id_pin_keeps_the_statements_own_key(
         "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
+    link_dim_accounts(db)
     doc = _standard_doc()
     svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
     with patch(
@@ -3128,7 +3198,8 @@ def test_account_id_pin_keeps_the_statements_own_key(
     linked = dict(
         db.execute(
             "SELECT ref_value, account_id FROM app.account_links "
-            "WHERE ref_kind='source_native' AND status='accepted'"
+            "WHERE ref_kind='source_native' AND status='accepted' "
+            "AND source_type <> 'seed'"
         ).fetchall()
     )
     assert list(linked) == [key for key in linked if key.startswith("pdf_doc_")], (
@@ -3171,6 +3242,7 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
             "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
             [account_id, name],
         )
+        link_dim_accounts(db)
     doc = _standard_doc()
     svc, fake_pdf = _service_with_fake_pdf(db, doc, tmp_path)
 
@@ -3200,6 +3272,7 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
         svc.import_file(
             other_pdf,
             refresh=False,
+            force=True,
             confirm=True,
             actor_kind="human",
             account="acct_pinned01",
@@ -3223,7 +3296,8 @@ def test_account_id_pin_refuses_a_document_already_bound_elsewhere(
     linked = dict(
         db.execute(
             "SELECT ref_value, account_id FROM app.account_links "
-            "WHERE ref_kind='source_native' AND status='accepted'"
+            "WHERE ref_kind='source_native' AND status='accepted' "
+            "AND source_type <> 'seed'"
         ).fetchall()
     )
     assert "acct_pinned01" not in linked, linked
@@ -3250,6 +3324,7 @@ def test_a_regenerated_pinned_statement_does_not_double_count(
         "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
+    link_dim_accounts(db)
     doc = _standard_doc()
     svc = ImportService(db)
 
@@ -3326,6 +3401,7 @@ def test_a_regenerated_pinned_statement_dedups_when_the_account_holds_many_keys(
         "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
+    link_dim_accounts(db)
     for link_id, key in (
         ("lnk_prior_a", f"pdf_doc_{'a' * 16}"),
         ("lnk_prior_b", f"pdf_doc_{'b' * 16}"),
@@ -3385,6 +3461,7 @@ def test_account_id_pin_refuses_a_bound_document_even_when_the_target_has_a_key(
             "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
             [account_id, name],
         )
+        link_dim_accounts(db)
     # The pin target already answers to a document key, so reuse is live.
     _accept_pdf_link(
         db,
@@ -3419,6 +3496,7 @@ def test_account_id_pin_refuses_a_bound_document_even_when_the_target_has_a_key(
         svc.import_file(
             other_pdf,
             refresh=False,
+            force=True,
             confirm=True,
             actor_kind="human",
             account="acct_pinned01",
@@ -3458,6 +3536,7 @@ def test_the_pinned_key_pick_does_not_move_when_a_newer_key_is_added(
         "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
+    link_dim_accounts(db)
     # Sort order and decision order disagree, so only one of the two rules can
     # produce `pdf_doc_zzz…` — which is the key the account has held longest.
     _accept_pdf_link(
@@ -3519,6 +3598,7 @@ def test_a_pinned_import_still_records_the_documents_own_digest(
         "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
+    link_dim_accounts(db)
     _accept_pdf_link(
         db, link_id="lnk_held", account_id="acct_pinned01", key=f"pdf_doc_{'z' * 16}"
     )
@@ -3579,6 +3659,7 @@ def test_a_borrowed_pin_key_survives_reimporting_the_same_regenerated_statement(
         "INSERT INTO core.dim_accounts (account_id, account_name) VALUES (?, ?)",  # test fixture
         ["acct_pinned01", "Chase Card"],
     )
+    link_dim_accounts(db)
     doc = _standard_doc()
     svc = ImportService(db)
 
@@ -3598,6 +3679,7 @@ def test_a_borrowed_pin_key_survives_reimporting_the_same_regenerated_statement(
                 svc,
                 pdf,
                 refresh=False,
+                force=True,
                 confirm=True,
                 actor_kind="human",
                 account="acct_pinned01",

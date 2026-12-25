@@ -9,7 +9,7 @@ error (per spec — splits are warn-not-block).
 from __future__ import annotations
 
 import logging
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 import typer
 
@@ -29,7 +29,12 @@ from moneybin.cli.render import (
     build_summary,
     compose_human_result,
 )
-from moneybin.cli.utils import abort_cli_error, get_terminal_policy, handle_cli_errors
+from moneybin.cli.utils import (
+    abort_cli_error,
+    get_terminal_policy,
+    handle_cli_errors,
+    parse_cli_decimal,
+)
 from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.privacy.payloads.transactions import (
@@ -67,24 +72,19 @@ def _split_row(s: Split) -> SplitRow:
 def transactions_splits_add(
     transaction_id: str = typer.Argument(..., help="Parent transaction ID"),
     amount: str = typer.Argument(..., help="Signed decimal amount"),
-    category: str | None = typer.Option(None, "--category", help="Category"),
-    subcategory: str | None = typer.Option(None, "--subcategory", help="Subcategory"),
+    category: str | None = typer.Option(
+        None, "--category", help="Existing category name (see categories list)"
+    ),
+    subcategory: str | None = typer.Option(
+        None, "--subcategory", help="Existing subcategory of --category"
+    ),
     note: str | None = typer.Option(None, "--note", help="Optional split note"),
     output: OutputFormat = output_option,
 ) -> None:
     """Append a split to a transaction."""
     from moneybin.services.transaction_service import TransactionService
 
-    try:
-        amount_dec = Decimal(amount)
-    except InvalidOperation as e:
-        abort_cli_error(
-            e,
-            output=output,
-            exit_code=2,
-            cli_actor="transactions_splits_add",
-            message=f"Invalid amount {amount!r}",
-        )
+    amount_dec = parse_cli_decimal(amount, "AMOUNT")
 
     try:
         with handle_cli_errors():
@@ -132,14 +132,14 @@ def transactions_splits_list(
         with get_database(read_only=True) as db:
             splits = TransactionService(db).list_splits(transaction_id)
 
+    render_or_json(
+        build_envelope(
+            data=SplitsPayload(splits=[_split_row(s) for s in splits]),
+        ),
+        output,
+        cli_actor="transactions_splits_list",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data=SplitsPayload(splits=[_split_row(s) for s in splits]),
-            ),
-            output,
-            cli_actor="transactions_splits_list",
-        )
         return
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [
@@ -287,7 +287,7 @@ def transactions_splits_clear(
             build_summary(
                 [
                     ("Transaction", cleared.transaction_id),
-                    ("Splits cleared", str(cleared.cleared_count)),
+                    ("Splits cleared", cleared.cleared_count),
                 ],
                 title="Splits cleared",
             )

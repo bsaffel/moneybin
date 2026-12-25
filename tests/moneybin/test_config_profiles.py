@@ -21,7 +21,6 @@ from moneybin.config import (
     get_base_dir,
     get_current_profile,
     get_settings,
-    get_settings_for_profile,
     reload_settings,
     set_current_profile,
 )
@@ -61,56 +60,6 @@ class TestProfileConfiguration:
         with temp_profile("bad profile"):
             set_current_profile("bad profile")
             assert get_current_profile() == "bad-profile"
-
-    def test_get_settings_for_profile_dev(self, mocker: MockerFixture) -> None:
-        """Test getting settings for dev profile explicitly."""
-        with temp_profile("dev"):
-            # Mock environment variables
-            mocker.patch.dict(
-                os.environ,
-                {
-                    "PLAID_CLIENT_ID": "test_dev_client_id",
-                    "PLAID_SECRET": "test_dev_secret",
-                    "PLAID_ENV": "sandbox",
-                },
-            )
-
-            # Mock file existence to avoid actual file reads
-            mocker.patch.object(Path, "exists", return_value=False)
-
-            settings = get_settings_for_profile("dev")
-            assert settings.profile == "dev"
-            # Plaid credentials are now validated server-side through sync connector
-            assert settings.sync is not None
-
-    def test_get_settings_for_profile_prod(self, mocker: MockerFixture) -> None:
-        """Test getting settings for prod profile explicitly."""
-        with temp_profile("prod"):
-            # Mock environment variables
-            mocker.patch.dict(
-                os.environ,
-                {},
-            )
-
-            # Mock file existence to avoid actual file reads
-            mocker.patch.object(Path, "exists", return_value=False)
-
-            settings = get_settings_for_profile("prod")
-            assert settings.profile == "prod"
-            # Plaid credentials are now validated server-side through sync connector
-            assert settings.sync is not None
-
-    def test_get_settings_for_profile_with_special_chars(
-        self, mocker: MockerFixture
-    ) -> None:
-        """Test that getting settings for profile with special chars normalizes them."""
-        with temp_profile("test/profile"):
-            mocker.patch.dict(os.environ, {})
-            mocker.patch.object(Path, "exists", return_value=False)
-
-            # Profile with slash gets normalized
-            settings = get_settings_for_profile("test/profile")
-            assert settings.profile == "testprofile"
 
     def test_valid_profile_names_work_and_normalize(self) -> None:
         """Test that various valid profile names are accepted and normalized."""
@@ -181,7 +130,8 @@ class TestProfileConfiguration:
             mocker.patch.object(Path, "exists", return_value=False)
 
             # Get initial settings
-            settings_1 = get_settings_for_profile("dev")
+            set_current_profile("dev")
+            settings_1 = get_settings()
 
             # Reload settings
             settings_2 = reload_settings("dev")

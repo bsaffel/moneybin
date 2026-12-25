@@ -575,8 +575,8 @@ number, an SSN):
   `surface-design.md` (no new MCP tool: consent rides the existing
   `import_preview` / `import_files` arguments).
 - The CLI flag name. Proposed: `--allow-ai-disclosure <request_id>`. It must
-  stay distinct from `import files --yes`, which already auto-accepts fuzzy
-  account matches.
+  stay distinct from `import files --yes`, which only stops the command from
+  asking questions and accepts nothing.
 - The CLI exit code for "consent needed".
 - The host-name and environment-marker table contents, verified against each
   host's docs.

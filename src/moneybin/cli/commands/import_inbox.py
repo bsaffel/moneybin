@@ -126,14 +126,16 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
     skipped = result.skipped
 
     busy = any(item.get("reason") == "inbox_busy" for item in skipped)
+    repeats = [i for i in processed if i.get("outcome") == "already_imported"]
     parts: list[object] = [
         build_summary(
             [
-                ("Imported", str(len(processed))),
-                ("Failed", str(len(failed))),
-                ("Pending confirmation", str(len(pending))),
-                ("Skipped", str(len(skipped))),
-                ("Ignored", str(len(result.ignored))),
+                ("Imported", len(processed) - len(repeats)),
+                *([("Already imported", len(repeats))] if repeats else []),
+                ("Failed", len(failed)),
+                ("Pending confirmation", len(pending)),
+                ("Skipped", len(skipped)),
+                ("Ignored", len(result.ignored)),
             ],
             title="Inbox drain needs attention"
             if _drain_needs_attention(result)
@@ -161,6 +163,17 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
     )
 
     for item in processed:
+        if item in repeats:
+            parts.append(
+                build_summary(
+                    [
+                        ("File", str(item["filename"])),
+                        ("Outcome", "Already imported, nothing to do"),
+                    ],
+                    title="Repeated file",
+                )
+            )
+            continue
         count = item.get("row_count", item.get("transactions", 0))
         parts.append(
             build_summary(
@@ -212,7 +225,9 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
                         (
                             "Binding",
                             "@N is the proposal ref below; =<account> adopts an "
-                            f"existing account, =new mints one{subfolder_hint}.",
+                            f"existing account, =new mints one{subfolder_hint}. "
+                            "To name a new one, add --account-meta "
+                            "'@N:account_name=<name>'.",
                         ),
                     ],
                     title="Account identity needed",
@@ -234,6 +249,10 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
                             (
                                 "Account key",
                                 str(proposal.get("source_account_key", "<account>")),
+                            ),
+                            (
+                                "Suggested name",
+                                str(proposal.get("suggested_name", "")),
                             ),
                         ],
                         title="Account proposal",
@@ -485,23 +504,23 @@ def inbox_list(
     with handle_cli_errors(cli_actor="inbox_list"):
         result = InboxService.for_active_profile_no_db().enumerate()
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
-        from moneybin.protocol.envelope import build_envelope
+    from moneybin.cli.output import render_or_json
+    from moneybin.protocol.envelope import build_envelope
 
-        render_or_json(
-            build_envelope(data=dataclasses.asdict(result), sensitivity="low"),
-            output,
-            cli_actor="inbox_list",
-        )
+    render_or_json(
+        build_envelope(data=dataclasses.asdict(result), sensitivity="low"),
+        output,
+        cli_actor="inbox_list",
+    )
+    if output == OutputFormat.JSON:
         return
     from moneybin.cli.utils import get_terminal_policy
 
     parts: list[object] = [
         build_summary(
             [
-                ("Would process", str(len(result.would_process))),
-                ("Ignored", str(len(result.ignored))),
+                ("Would process", len(result.would_process)),
+                ("Ignored", len(result.ignored)),
             ],
             title="Inbox preview",
         )
@@ -555,17 +574,17 @@ def inbox_path(
         # `$(moneybin import inbox path)/inbox/...` on a fresh profile.
         service.ensure_layout()
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
-        from moneybin.protocol.envelope import build_envelope
+    from moneybin.cli.output import render_or_json
+    from moneybin.protocol.envelope import build_envelope
 
-        render_or_json(
-            build_envelope(
-                data={"path": str(service.root), "inbox": str(service.inbox_dir)},
-                sensitivity="low",
-            ),
-            output,
-            cli_actor="inbox_path",
-        )
+    render_or_json(
+        build_envelope(
+            data={"path": str(service.root), "inbox": str(service.inbox_dir)},
+            sensitivity="low",
+        ),
+        output,
+        cli_actor="inbox_path",
+    )
+    if output == OutputFormat.JSON:
         return
     typer.echo(str(service.root))

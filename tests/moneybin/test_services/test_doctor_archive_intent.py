@@ -96,7 +96,7 @@ def test_backfilled_cascade_account_warns(intent_db: Database) -> None:
 @pytest.mark.unit
 def test_still_warns_after_unarchive(intent_db: Database) -> None:
     _cascade_archive(intent_db, "acct_a")
-    AccountService(intent_db).unarchive("acct_a", actor="cli")
+    AccountService(intent_db).settings_update("acct_a", actor="cli", archived=False)
     result = _result(intent_db)
     assert result.status == "warn"
     assert result.account_ids == ["acct_a"]
@@ -261,7 +261,7 @@ def test_post_v063_archive_of_legacy_exclusion_never_warns(
     # An exclusion that predates the audit log, archived today: the retired
     # cascade cannot have written it, so the post-V063 image is no evidence.
     _legacy_settings_row(intent_db, "acct_a", archived=False)
-    AccountService(intent_db).archive("acct_a", actor="cli")
+    AccountService(intent_db).settings_update("acct_a", actor="cli", archived=True)
     assert _result(intent_db).status == "pass"
 
 

@@ -3,26 +3,11 @@
 
 Sensitivity is derived per tool from its payload's classified fields, not
 declared here — tools returning ``account_id`` (ACCOUNT_IDENTIFIER) or
-``routing_number`` (ROUTING_NUMBER) are CRITICAL; ``accounts_summary``
-(counts only) is LOW.
-
-Read tools (entity):       accounts, accounts_get, accounts_summary
-Write tools (entity):      accounts_set
-Read tools (balance):      accounts_balances, accounts_balance_history,
-                           accounts_balance_reconcile, accounts_balance_assertions
-Write tools (balance):     accounts_balance_assert, accounts_balance_assertion_delete
-Read tools (links):        accounts_links_pending, accounts_links_history
-Write tools (links):       accounts_links_set, accounts_links_run
+``routing_number`` (ROUTING_NUMBER) are CRITICAL.
 
 All tools delegate to AccountService / BalanceService / AccountLinksService — no
-business logic here. Of the link tools only accounts_links_run is registered;
-the read pair is served through ``reviews``, and accounts links undo is
-deliberately NOT YET registered: deferred to the M1L audit-undo consumer.
-
-The granular callbacks named in ``_LEGACY_INTERNAL_CALLBACKS`` are internal
-helpers retained for standard-boundary composition and parity. They are never
-individually registered and remain undecorated; ``test_tool_surface_budget``
-guards against accidental publication.
+business logic here. Account link decisions are read through ``reviews`` and made
+through ``identity_links_decide``.
 """
 
 from __future__ import annotations
@@ -30,20 +15,14 @@ from __future__ import annotations
 import asyncio
 import inspect
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import date as _date
 from decimal import Decimal
 from typing import Annotated, Any, Literal, cast
 
 from fastmcp import FastMCP
-from pydantic import Field, StrictBool
+from pydantic import Field, JsonValue, StrictBool
 
 from moneybin import error_codes
-from moneybin.adapters.rematch_report import (
-    rematch_actions,
-    rematch_count,
-    rematch_recovery_actions,
-)
 from moneybin.config import get_settings
 from moneybin.database import get_database
 from moneybin.errors import RecoveryAction, UserError
@@ -56,14 +35,10 @@ from moneybin.mcp.confirmation import (
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.orchestration.account_mutations import update_account_settings
-from moneybin.orchestration.refresh import RefreshResult
 from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.accounts import (
     AccountDetail,
-    AccountLinksHistoryPayload,
-    AccountLinksPendingPayload,
     AccountLinksRunPayload,
-    AccountLinksSetPayload,
     AccountListPayload,
     AccountResolvePayload,
     AccountsBalancesAssertionsView,
@@ -81,9 +56,7 @@ from moneybin.privacy.payloads.accounts import (
     BalanceAssertionStatePayload,
 )
 from moneybin.privacy.payloads.balances import (
-    BalanceAssertionDeletePayload,
     BalanceAssertionListPayload,
-    BalanceAssertionPayload,
     BalanceObservationListPayload,
 )
 from moneybin.privacy.sensitivity import Sensitivity
@@ -106,7 +79,6 @@ from moneybin.protocol.pagination import (
 )
 from moneybin.protocol.write_contracts import FiniteDecimal
 from moneybin.services.account_links_service import (
-    AccountLinkAcceptImpact,
     AccountLinksService,
 )
 from moneybin.services.account_service import CLEAR, AccountService
@@ -114,10 +86,6 @@ from moneybin.services.balance_service import (
     BalanceAssertionSnapshot,
     BalanceService,
     balances_display_currency,
-)
-from moneybin.services.identity_confirmation import (
-    AccountMergeFacts,
-    identity_confirm_message,
 )
 from moneybin.services.mutation_context import current_operation_id
 from moneybin.services.withheld_accounts import withheld_accounts_or_none
@@ -500,90 +468,24 @@ def accounts_balance_assertions(
     return build_envelope(data=result)
 
 
-# ─── Write tools (balance) ──────────────────────────────────────────────────
-
-
-def accounts_balance_assert(
-    account_id: str, assertion_date: str, balance: float, notes: str | None = None
-) -> ResponseEnvelope[BalanceAssertionPayload]:
-    """Insert or update a manual balance assertion.
-
-    Args:
-        account_id: The account ID
-        assertion_date: ISO date (YYYY-MM-DD)
-        balance: Balance amount as decimal value
-        notes: Optional free-text notes
-    """
-    parsed_date = _date.fromisoformat(assertion_date)
-    parsed_balance = Decimal(str(balance))
-    with get_database(read_only=False) as db:
-        result = BalanceService(db).assert_balance(
-            account_id=account_id,
-            assertion_date=parsed_date,
-            balance=parsed_balance,
-            notes=notes,
-            actor="mcp",
-        )
-    return build_envelope(data=result)
-
-
-def accounts_balance_assertion_delete(
-    account_id: str, assertion_date: str
-) -> ResponseEnvelope[BalanceAssertionDeletePayload]:
-    """Delete a manual balance assertion. Silent no-op if no row exists.
-
-    Args:
-        account_id: The account ID
-        assertion_date: ISO date (YYYY-MM-DD)
-    """
-    parsed_date = _date.fromisoformat(assertion_date)
-    with get_database(read_only=False) as db:
-        BalanceService(db).delete_assertion(account_id, parsed_date, actor="mcp")
-    return build_envelope(
-        data=BalanceAssertionDeletePayload(
-            account_id=account_id, assertion_date=parsed_date, deleted=True
-        )
-    )
-
-
 # ─── Resolution (free-text → account_id) ───────────────────────────────────
 
 
-def accounts_resolve(
-    query: str, limit: int = 5
-) -> ResponseEnvelope[AccountResolvePayload]:
-    """Resolve a free-text account reference to an account_id.
-
-    Fuzzy-matches against account_name, account_subtype, and institution_name
-    from core.dim_accounts. Use this to convert natural-language references
-    ("my Chase account", "checking", "Schwab brokerage") into an account_id
-    before calling tools that require one.
-
-    Args:
-        query: Free-text account reference.
-        limit: Maximum number of candidates to return (default 5).
-
-    Returns ranked candidates with confidence scores in [0, 1]. Empty result
-    or a top-match confidence below
-    ``TabularProviderConfig.account_match_threshold`` (the shared fuzzy-match
-    cutoff used by the tabular importer) emits an action hint suggesting the
-    agent verify with the user.
-    """
-    return _resolve_accounts(query=query, limit=limit)
-
-
-def _resolve_accounts(
-    query: str,
-    limit: int | None,
-) -> ResponseEnvelope[AccountResolvePayload]:
-    """Resolve account candidates for both legacy and coarse read surfaces."""
+def _resolve_accounts(query: str) -> ResponseEnvelope[AccountResolvePayload]:
+    """Rank every account candidate for a free-text reference."""
     with get_database(read_only=True) as db:
-        payload = AccountService(db).resolve(query=query, limit=limit)
+        payload = AccountService(db).resolve(query=query, limit=None)
     threshold = get_settings().providers.tabular.account_match_threshold
     actions: list[str] = []
     if not payload.matches:
         actions.append(
-            "No accounts matched the query. Try a broader query or call the `accounts` tool."
+            "No accounts matched the query. Check the name or number, or call "
+            "accounts(view='list')."
+        )
+    elif payload.matches[0].matched_on == "last_four":
+        actions.append(
+            "Matched on the last four digits only, which several accounts can "
+            "share; confirm with the user."
         )
     elif payload.matches[0].confidence < threshold:
         actions.append(
@@ -593,430 +495,6 @@ def _resolve_accounts(
 
 
 # ─── Review tools (links) ──────────────────────────────────────────────────
-
-
-def accounts_links_pending() -> ResponseEnvelope[AccountLinksPendingPayload]:
-    """List pending account-link decisions, grouped by provisional account.
-
-    Returns the review queue of provisional accounts with candidate merge
-    proposals. Each group represents one provisional account (recently
-    imported but not yet confirmed as a canonical entity) and its candidate
-    existing accounts that may represent the same real-world account.
-
-    For each candidate: decision_id, candidate_account_id, display name, the
-    matching signal that fired, and measured ledger evidence —
-    overlap_matched of overlap_comparable transactions already held by both
-    accounts over the period they share. A match is equal amount and currency
-    within overlap_window_days of posting lag, NOT an exact date; read the ratio
-    against that width. overlap_comparable of 0 means the two ledgers share no
-    comparable period, not that they disagree. Each group also carries how many
-    transactions the merge would move. ref_value (the raw native reference,
-    which can be a full account number) is never included.
-
-    Signals: institution_last4 (same bank, same last four), last_four (same last
-    four, at least one side naming no bank), name (fuzzy display-name match),
-    institution_reissue (same bank, last four changed, ledgers sequential), and
-    manual (a caller asserted this pair; no signal fired).
-
-    Decide each group via accounts_links_set. Propose a pair no signal found
-    with accounts_links_run(account=..., candidate_account=...).
-    accounts links undo is not yet registered — deferred to M1L.
-    """
-    with get_database(read_only=True) as db:
-        svc = AccountLinksService(db, actor="mcp")
-        groups = svc.pending()
-        n_pending = svc.count_pending()
-    payload = AccountLinksPendingPayload.from_service(groups, n_pending)
-    return build_envelope(
-        data=payload,
-        total_count=n_pending,
-        returned_count=len(payload.groups),
-        actions=[
-            "Use identity_links_decide with kind='account_link', decision='accept', "
-            "decision_id, and target_id to merge after confirmation",
-            "Use identity_links_decide with kind='account_link', decision='reject', "
-            "and decision_id to keep the provisional account standalone",
-        ],
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class _AccountMergeProposal:
-    """One pending account-merge decision, flattened for the confirmation prompt.
-
-    No display names: the shared renderer names each side by what *differs*
-    between the two ledgers, precisely because a split account renders the same
-    label on both sides. Carrying them here as well would offer a second, worse
-    way to describe the same account.
-    """
-
-    decision_id: str
-    provisional_account_id: str
-    candidate_account_id: str
-    signal: str | None
-    #: The whole impact, not a flattened blast radius: the grant issued here has
-    #: to digest the same row identities the commit-time verify recomputes, so
-    #: dropping them at this boundary would make every account grant unverifiable.
-    impact: AccountLinkAcceptImpact
-    #: Both ledgers and the overlap between them — what the prompt describes.
-    #: Read on the same connection as the impact so the sentence and the grant
-    #: describe one state rather than two reads with a gap between them.
-    facts: AccountMergeFacts
-
-
-def _load_pending_account_proposal(
-    decision_id: str, keep_name: Literal["survivor", "absorbed"]
-) -> _AccountMergeProposal:
-    """Read the decision out of the live review queue, or raise if it isn't there."""
-    with get_database(read_only=True) as db:
-        service = AccountLinksService(db, actor="mcp")
-        groups = service.pending()
-        for group in groups:
-            for candidate in group.candidates:
-                if candidate.decision_id == decision_id:
-                    impact = service.accept_impact(
-                        decision_id,
-                        target_account_id=candidate.candidate_account_id,
-                    )
-                    return _AccountMergeProposal(
-                        decision_id=decision_id,
-                        provisional_account_id=group.provisional_account_id,
-                        candidate_account_id=candidate.candidate_account_id,
-                        signal=candidate.signal,
-                        impact=impact,
-                        facts=service.merge_facts(
-                            absorbed_account_id=group.provisional_account_id,
-                            survivor_account_id=candidate.candidate_account_id,
-                            keep_name=keep_name,
-                        ),
-                    )
-    raise UserError(
-        f"No pending account-link decision '{decision_id}'.",
-        code=error_codes.MUTATION_NOTHING_TO_DO,
-        hint="List open decisions with reviews(kind='account_links').",
-    )
-
-
-def _account_link_binding(
-    *,
-    decision_id: str,
-    target_account_id: str,
-    keep_name: Literal["survivor", "absorbed"],
-    impact: AccountLinkAcceptImpact,
-) -> ConfirmationBinding:
-    """Bind approval to one exact live account merge.
-
-    ``resolved_ids`` carries the link and decision rows, not only the two
-    accounts, because ``blast_radius`` is counts: a pending sibling resolved
-    elsewhere while another arrives leaves every count intact and still changes
-    which decision the commit auto-rejects. Naming the rows makes that swap
-    fail the digest instead of passing it.
-
-    **Known accepted gap**, shared with the CLI's ``_ApprovedMerge``: the
-    ledger facts the prompt renders are not bound here, so three things can
-    change between the grant and the commit without anything refusing the
-    write. A survivor emptied by another accept loses its check-the-direction
-    warning; and the overlap ratio can worsen on its own, because the probe's
-    window is bounded by the *survivor's* dates and one row arriving outside it
-    admits absorbed rows that match nothing.
-
-    The third is worse in kind than those two, and is called out separately
-    because they are display drift and it is not. ``resolved_ids`` names the
-    account-link decisions and links; it does not name **match** decisions. But
-    ``set`` repoints those onto the survivor, and a repoint can reverse a
-    transfer the user had accepted (``repoint_account`` →
-    ``accepted_transfers_retired``). So a match decision that is added, or
-    changes, while this grant is open alters what the commit actually writes
-    while the digest still verifies — an accepted transfer can be retired
-    outside the approved blast radius. Bounded, not silent: the reversal is
-    disclosed with its ``system audit undo`` route the way every other
-    retirement on this path is, and it needs the decision to move inside the
-    preview→confirm window. Closing it means carrying the affected
-    match-decision ids and state through ``accept_impact`` and both live-state
-    recomputations (here and the batch's ``_prepare_account``); deferred
-    deliberately rather than overlooked.
-
-    A digest is symmetric and would also refuse the harmless directions — a
-    survivor that gained its first transactions, an import that strengthened
-    the evidence — so closing this needs an asymmetric check beside the digest
-    rather than another field inside it. This binding is frozen and hashed over
-    every field, so carrying the approved baseline across the opaque-token
-    round trip means a transported-but-undigested field on
-    ``ConfirmationBinding`` itself, which every destructive tool shares.
-    """
-    return ConfirmationBinding(
-        arguments={
-            "decision_id": decision_id,
-            "action": "accept",
-            "target_account_id": target_account_id,
-            "lot_selections_before": [
-                list(row) for row in impact.lot_selections_before
-            ],
-            "lot_selections_after": [list(row) for row in impact.lot_selections_after],
-            "manual_identity": [list(row) for row in impact.manual_identity],
-            "settings_moved": list(impact.settings_moved),
-            "settings_kept": list(impact.settings_kept),
-            "settings_revision": [list(row) for row in impact.settings_revision],
-            "keep_name": keep_name,
-            "names": list(impact.names),
-        },
-        resolved_ids=(
-            impact.provisional_account_id,
-            target_account_id,
-            *impact.link_ids,
-            *impact.decision_ids,
-        ),
-        actor="mcp",
-        profile=get_settings().profile,
-        authorization_context="local-profile",
-        operation_kind="account_identity_merge",
-        blast_radius=impact.blast_radius,
-    )
-
-
-def _account_confirm_message(p: _AccountMergeProposal) -> str:
-    """Prompt text a human reads before two accounts' histories are fused.
-
-    Delegates the merge itself to the shared renderer so this tool, the identity
-    batch, and the CLI describe one decision in one wording. The three used to
-    diverge, and this one was the worst of them: it named both accounts by
-    display label — identical on a split account — and quoted a "confidence"
-    that was a per-signal constant.
-
-    What stays local is what only this tool knows: which weak signal proposed
-    the pair, and that its own reject path is the alternative.
-    """
-    merge = identity_confirm_message(
-        {"accounts": 2, "transactions": p.facts.absorbed.transactions},
-        surface="mcp",
-        merges=[p.facts],
-        kinds=["account_link"],
-    )
-    return (
-        f"{merge}\n\n"
-        f"Proposed on the {p.signal or 'unspecified'} signal. The resolver "
-        "proposes a merge ONLY when it cannot bind on its own — this is an "
-        "ambiguous match, not a certain one. If these are not the same "
-        "real-world account, the merged history and net worth will be wrong; "
-        "action='reject' keeps them separate.\n\n"
-        "Accept this merge?"
-    )
-
-
-def _apply_account_accept(
-    decision_id: str,
-    target_account_id: str,
-    keep_name: Literal["survivor", "absorbed"],
-    grant: ConfirmationGrant,
-) -> RefreshResult | None:
-    # decided_by="user" is truthful only on this path: a human just ratified the
-    # merge through the elicitation gate above.
-    def verify(impact: AccountLinkAcceptImpact) -> None:
-        grant.verify(
-            _account_link_binding(
-                decision_id=decision_id,
-                target_account_id=target_account_id,
-                keep_name=keep_name,
-                impact=impact,
-            )
-        )
-
-    with get_database(read_only=False) as db:
-        return AccountLinksService(db, actor="mcp").set(
-            decision_id,
-            target_account_id=target_account_id,
-            decided_by="user",
-            keep_name=keep_name,
-            verify_accept=verify,
-        )
-
-
-def _apply_account_reject(decision_id: str) -> None:
-    # decided_by="auto": no human ratified this reject — the agent called it.
-    # The column's CHECK admits only 'auto' | 'user', and recording 'user' for a
-    # decision no human made is precisely the falsehood the accept gate exists to
-    # prevent. The MCP channel itself is preserved in app.audit_log (actor='mcp').
-    with get_database(read_only=False) as db:
-        AccountLinksService(db, actor="mcp").set(
-            decision_id, target_account_id=None, decided_by="auto"
-        )
-
-
-async def accounts_links_set(
-    decision_id: str,
-    action: Literal["accept", "reject"],
-    target_account_id: str | None = None,
-    keep_name: Literal["survivor", "absorbed"] = "survivor",
-    confirmation_token: str | None = None,
-) -> ResponseEnvelope[AccountLinksSetPayload]:
-    """Accept (merge) or standalone-reject one pending account-link decision.
-
-    `action` is explicit — accept vs reject is never inferred from whether
-    `target_account_id` has a value:
-
-    - `action="accept"` + `target_account_id=<the decision's own
-      candidate_account_id>` MERGES. This REQUIRES explicit human confirmation:
-      the tool prompts the user through an MCP elicitation naming both accounts
-      and the matching signal, and merges only if they agree. That prompt is
-      the ONLY route: unlike other destructive tools this one has no fallback
-      token, `confirmation_token` is refused with mutation_invalid_input, and a
-      client that cannot prompt is refused with mutation_confirmation_required
-      naming the CLI instead. A token is returned to the caller, so honoring
-      one would let the caller confirm its own merge. `target_account_id` is also a
-      confirming safety check: it must equal the decision's own candidate, so a
-      mistyped or stale decision_id cannot merge into the wrong account.
-      Mismatched, empty, or missing `target_account_id` raises
-      mutation_invalid_input — it is never treated as a reject.
-    - `action="reject"` (pass no `target_account_id`) STANDALONE-REJECTS — the
-      provisional stays its own canonical account. Cheap and reversible, so no
-      confirmation is required. Rejects every pending decision for the
-      provisional account.
-
-    A merge fuses two accounts: it re-points every accepted source reference
-    from the provisional onto the survivor, so their transactions and balances
-    become one account. If they are not the same real-world account, the merged
-    history and net worth are wrong.
-
-    Accepting also re-runs matching, because the merge is what makes the two
-    sources' rows comparable at all — the matcher only pairs rows within one
-    account. That pass auto-merges duplicates it is confident about and queues
-    the rest for review; `rematch_auto_merged`, `rematch_pending_review` and
-    `rematch_pending_transfers` report all three, and are null on a reject (no
-    pass ran). `rematch_transfers_retired` counts transfers you had already
-    accepted that the merge reversed — their two sides turned out to be one
-    transaction, or their two accounts one account — check it before reporting
-    the merge as clean.
-
-    Mutation surface: writes app.account_link_decisions + app.account_links, and
-    on an accept also app.match_decisions (the re-match pass, including
-    reversing any transfer it invalidates) plus a rebuild of core.* via SQLMesh.
-    Reverse with system_audit_undo(operation_id) — find the operation_id via
-    system_audit. Find pending decisions with accounts_links_pending.
-
-    Args:
-        decision_id: The decision id to act on (from accounts_links_pending).
-        action: "accept" (merge, requires `target_account_id` + human
-            confirmation) or "reject" (keep the provisional account standalone;
-            pass no `target_account_id`).
-        target_account_id: With action="accept", the candidate account_id to
-            merge into — must equal the decision's own candidate_account_id.
-            Invalid with action="reject".
-        keep_name: Whose current name the merged account goes by: "survivor"
-            (the target, default) or "absorbed". Every other name of either
-            account still finds the merged one. Ignored on a reject.
-        confirmation_token: Not accepted here. A merge is confirmed only by a
-            prompt a person answers, so passing this is refused rather than
-            honored; it stays on the signature to make that refusal explicit.
-    """
-    if action not in ("accept", "reject"):
-        raise UserError(
-            f"action must be 'accept' or 'reject' (got {action!r}).",
-            code=error_codes.MUTATION_INVALID_INPUT,
-        )
-    if action == "reject":
-        if target_account_id is not None:
-            raise UserError(
-                "'target_account_id' is only valid with action='accept'. To "
-                "reject, pass action='reject' with no 'target_account_id'.",
-                code=error_codes.MUTATION_INVALID_INPUT,
-            )
-        # DB work off the event loop: this tool is a coroutine (it awaits the
-        # elicitation), so a blocking DuckDB write here would stall the server.
-        await asyncio.to_thread(_apply_account_reject, decision_id)
-        status = "rejected"
-        rematch = None
-    else:
-        if not target_account_id:
-            raise UserError(
-                "action='accept' requires 'target_account_id' = the target_id "
-                "shown by reviews(kind='account_links'). An empty "
-                "'target_account_id' is not a reject — pass action='reject' for "
-                "that.",
-                code=error_codes.MUTATION_INVALID_INPUT,
-            )
-        if confirmation_token is not None:
-            # A merge takes the prompt or nothing. The opaque-token fallback
-            # returns the confirmation to the *calling agent*, which can redeem
-            # it on its next call with no person ever seeing this merge — and a
-            # merge moves a whole ledger history onto another account. Refused
-            # ahead of the proposal load: a merge that cannot proceed should not
-            # first cost a database read.
-            raise UserError(
-                "confirmation_token is not accepted for an account merge: it "
-                "must be confirmed through a prompt answered by a person.",
-                code=error_codes.MUTATION_INVALID_INPUT,
-                hint="Retry without confirmation_token, or run `moneybin "
-                "accounts links set`, which prompts on the terminal.",
-            )
-        proposal = await asyncio.to_thread(
-            _load_pending_account_proposal, decision_id, keep_name
-        )
-        if target_account_id != proposal.candidate_account_id:
-            # Refuse BEFORE prompting: a doomed merge must not cost the user a
-            # confirmation. The service re-checks this; this is the boundary copy.
-            raise UserError(
-                f"'target_account_id' does not match decision '{decision_id}' — "
-                "it must be the target_id shown by reviews(kind='account_links').",
-                code=error_codes.MUTATION_INVALID_INPUT,
-                hint="Re-read the decision with reviews(kind='account_links').",
-            )
-        grant = await grant_confirmation_or_raise(
-            binding=_account_link_binding(
-                decision_id=decision_id,
-                target_account_id=target_account_id,
-                keep_name=keep_name,
-                impact=proposal.impact,
-            ),
-            message=_account_confirm_message(proposal),
-            confirmation_token=None,
-            elicitation_only=True,
-            cli_equivalent="moneybin accounts links set",
-        )
-        rematch = await asyncio.to_thread(
-            _apply_account_accept,
-            decision_id,
-            target_account_id,
-            keep_name,
-            grant,
-        )
-        status = "accepted"
-    actions = [
-        *rematch_actions(rematch),
-        "Use reviews(kind='account_links') for remaining pending decisions",
-        "Reverse this decision with system_audit_undo(operation_id) — find "
-        "the operation_id with system_audit",
-    ]
-    return build_envelope(
-        data=AccountLinksSetPayload(
-            decision_id=decision_id,
-            status=status,
-            rematch_auto_merged=rematch_count(rematch, "auto_merged"),
-            rematch_pending_review=rematch_count(rematch, "pending_review"),
-            rematch_pending_transfers=rematch_count(rematch, "pending_transfers"),
-            rematch_transfers_retired=(
-                None if rematch is None else rematch.transfers_retired
-            ),
-        ),
-        actions=actions,
-        recovery_actions=rematch_recovery_actions(rematch) or None,
-    )
-
-
-def accounts_links_history(
-    limit: int = 50,
-) -> ResponseEnvelope[AccountLinksHistoryPayload]:
-    """Recent account-link decisions (all statuses), newest first.
-
-    Args:
-        limit: Maximum rows (default 50).
-    """
-    with get_database(read_only=True) as db:
-        rows = AccountLinksService(db, actor="mcp").history(limit=limit)
-    payload = AccountLinksHistoryPayload.from_rows(rows)
-    return build_envelope(
-        data=payload,
-        actions=["Use reviews(kind='account_links') for the active review queue"],
-    )
 
 
 @mcp_tool(read_only=False, idempotent=False)
@@ -1209,7 +687,7 @@ def _account_actions(
     next_cursor: str | None,
     include_closed: bool = False,
 ) -> list[str]:
-    """Preserve legacy hints and add an account-list continuation."""
+    """Add an account-list continuation to the read's own hints."""
     selected = list(actions)
     if next_cursor is not None:
         selected.append(
@@ -1348,7 +826,6 @@ async def accounts_coarse(
     response = await _run_account_read(
         _resolve_accounts,
         query=cast(str, query),
-        limit=None,
     )
     total_count = len(response.data.matches)
     page = response.data.matches[:limit]
@@ -1573,8 +1050,9 @@ def register_accounts_coarse_reads(mcp: FastMCP) -> None:
         mcp,
         accounts_coarse,
         "accounts",
-        "List accounts, inspect one account (name, handle or id), summarize the "
-        "portfolio, or return resolution candidates. Amounts are in "
+        "List accounts, inspect one (name, handle or id), summarize the "
+        "portfolio, or resolve a name or account number. A number is matched "
+        "but never returned. Amounts are in "
         "the currency named by summary.display_currency.",
         privacy_actor="accounts",
     )
@@ -1618,25 +1096,31 @@ def _load_balance_assertion_snapshot(
 def _balance_assertion_remove_binding(
     snapshot: BalanceAssertionSnapshot,
 ) -> ConfirmationBinding:
-    """Bind approval to the exact live assertion about to be removed."""
+    """Bind approval to every stored assertion about to be removed."""
+
+    def state(row: BalanceAssertionSnapshot) -> dict[str, JsonValue]:
+        return {
+            "stored_account_id": row.stored_account_id,
+            "amount": str(row.balance),
+            "notes": row.notes,
+            "created_at": row.created_at,
+            "updated_at": row.updated_at,
+        }
+
     return ConfirmationBinding(
         arguments={
             "account_id": snapshot.account_id,
             "as_of": snapshot.assertion_date.isoformat(),
             "state": "absent",
-            "assertion": {
-                "amount": str(snapshot.balance),
-                "notes": snapshot.notes,
-                "created_at": snapshot.created_at,
-                "updated_at": snapshot.updated_at,
-            },
+            "assertion": state(snapshot),
+            "superseded": [state(row) for row in snapshot.superseded],
         },
         resolved_ids=(snapshot.account_id, snapshot.assertion_date.isoformat()),
         actor="mcp",
         profile=get_settings().profile,
         authorization_context="local-profile",
         operation_kind="balance_assertion_remove",
-        blast_radius={"assertions": 1},
+        blast_radius={"assertions": 1 + len(snapshot.superseded)},
     )
 
 
@@ -1688,7 +1172,7 @@ def _remove_balance_assertion(
         )
 
 
-@mcp_tool(read_only=False, destructive=True, idempotent=True)
+@mcp_tool(read_only=False, destructive=True, idempotent=True, timeout_seconds=180.0)
 async def accounts_balance_assert_coarse(
     account: str,
     as_of: _date,
@@ -1734,10 +1218,16 @@ async def accounts_balance_assert_coarse(
                     code=error_codes.MUTATION_NOTHING_TO_DO,
                 )
             binding = _balance_assertion_remove_binding(snapshot)
+            merged = (
+                f" and {len(snapshot.superseded)} more for that date from "
+                "accounts merged into it"
+                if snapshot.superseded
+                else ""
+            )
             message = (
                 "Remove the manual balance assertion for account "
-                f"{account_id} on {as_of.isoformat()}? This hard-deletes the "
-                "assertion; recover it with system_audit_undo(operation_id)."
+                f"{account_id} on {as_of.isoformat()}{merged}? This hard-deletes "
+                "the assertion; recover it with system_audit_undo(operation_id)."
             )
         else:
             binding = None
@@ -1823,22 +1313,6 @@ def register_accounts_coarse_writes(mcp: FastMCP) -> None:
 
 
 # ─── Registration ──────────────────────────────────────────────────────────
-
-_LEGACY_INTERNAL_CALLBACKS = (
-    accounts,
-    accounts_get,
-    accounts_summary,
-    accounts_balances,
-    accounts_balance_history,
-    accounts_balance_reconcile,
-    accounts_balance_assertions,
-    accounts_balance_assert,
-    accounts_balance_assertion_delete,
-    accounts_resolve,
-    accounts_links_pending,
-    accounts_links_set,
-    accounts_links_history,
-)
 
 
 def register_accounts_tools(mcp: FastMCP) -> None:

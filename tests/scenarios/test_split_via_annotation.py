@@ -76,13 +76,13 @@ def test_split_via_annotation() -> None:
         svc.add_split(
             transaction_id,
             Decimal("-60.00"),
-            category="Groceries",
+            category="Food & Drink",
             actor="cli",
         )
         svc.add_split(
             transaction_id,
             Decimal("-25.00"),
-            category="Household",
+            category="Home Improvement",
             actor="cli",
         )
         svc.add_split(
@@ -139,6 +139,6 @@ def test_split_via_annotation() -> None:
         # COALESCE(s.category, t.category) on the view would surface
         # here as None or a parent-derived value.
         line_cats = sorted(str(r[2]) for r in line_rows)
-        assert line_cats == ["Groceries", "Household", "Personal Care"], (
+        assert line_cats == ["Food & Drink", "Home Improvement", "Personal Care"], (
             f"split categories did not propagate to line_category: {line_cats}"
         )

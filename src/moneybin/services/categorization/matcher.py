@@ -99,7 +99,7 @@ def _match_text(
 ) -> dict[str, str | None] | None:
     r"""Match a pre-fetched merchant list against the per-field candidate texts.
 
-    ``match_text`` is ``description + "\n" + memo`` (per ``build_match_text``);
+    ``match_text`` is ``description + "\n" + memo`` (per ``build_match_inputs``);
     ``normalized_description`` and ``normalized_memo`` are the individual
     normalized fields. Patterns are tried against each non-empty candidate so
     ``exact`` and anchored-``regex`` shapes (which can't span the concatenation
@@ -293,31 +293,6 @@ class CategorizationMatcher:
             return None
         return [Merchant.from_row(r) for r in rows]
 
-    def match_merchant(
-        self, description: str, memo: str | None = None
-    ) -> dict[str, str | None] | None:
-        """Look up a merchant by raw description (and optional memo).
-
-        Two-stage lookup: oneOf exemplar membership first (most-specific shape),
-        then pattern-based exact/contains/regex (per
-        categorization-matching-mechanics.md §Matcher algorithm).
-
-        For OFX-sourced and aggregator-style transactions, memo carries the
-        wrapped merchant identity and is essential for accurate matching.
-        """
-        merchants = self.fetch_merchants()
-        if merchants is None:
-            return None
-        match_text, norm_desc, norm_memo = build_match_inputs(description, memo)
-        return match_merchants(
-            match_text,
-            merchants,
-            normalized_description=norm_desc,
-            normalized_memo=norm_memo,
-            description_present=bool(description and description.strip()),
-            memo_present=bool(memo and memo.strip()),
-        )
-
     def fetch_uncategorized_rows(self) -> list[UncategorizedRow] | None:
         """Return rows for uncategorized transactions with a non-empty description, memo, or entity id.
 
@@ -478,7 +453,7 @@ class CategorizationMatcher:
         """Return ``(rule_id, category, subcategory, created_by)`` for the first rule that matches.
 
         Evaluates each pattern against the canonical ``match_text``
-        (``build_match_text(description, memo)``) plus the individual normalized
+        (description, newline, memo) plus the individual normalized
         fields, so ``contains`` / unanchored ``regex`` patterns can hit
         cross-boundary substrings while ``exact`` and anchored-``regex``
         patterns still match the original field they were authored against.

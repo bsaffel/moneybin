@@ -199,6 +199,8 @@ class ImportConfirmationAccountProposal(TypedDict, total=False):
     adopted_via: Annotated[str | None, DataClass.TXN_TYPE]
     requires_confirm: Annotated[bool, DataClass.TXN_TYPE]
     candidates: list[ImportConfirmationAccountCandidate]
+    # What the account is called if it is created and nobody names it.
+    suggested_name: Annotated[str, DataClass.USER_NOTE]
 
 
 class ImportConfirmationPayload(TypedDict, total=False):
@@ -379,6 +381,8 @@ class ImportFilesPayload:
     transforms_duration_seconds: Annotated[float | None, DataClass.AGGREGATE]
     transforms_error: Annotated[str | None, DataClass.DESCRIPTION]
     files: list[ImportPerFileRow]
+    # Files the import log already held: a success that loaded nothing.
+    already_imported_count: Annotated[int, DataClass.AGGREGATE] = 0
     # Accepted transfers this import's refresh reversed (AGGREGATE, Tier.LOW).
     transfers_retired: Annotated[int, DataClass.AGGREGATE] = 0
     # This import's own refresh, step by step. Named exactly as
@@ -1044,8 +1048,33 @@ class ImportLabelsSetPayload:
     labels: Annotated[list[str], DataClass.USER_NOTE]
 
 
+@row_set(NO_ROW_SET)
+class _ImportConfirmRefreshFields(_ResultOutcome):
+    """The confirmed import's own refresh, named as ``ImportFilesPayload`` names it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    transforms_applied: Annotated[bool, DataClass.TXN_TYPE] = False
+    transforms_duration_seconds: Annotated[float | None, DataClass.AGGREGATE] = None
+    transforms_error: Annotated[str | None, DataClass.DESCRIPTION] = None
+    transfers_retired: Annotated[int, DataClass.AGGREGATE] = 0
+    stages: list[RefreshStageRow] = Field(default_factory=list)
+    identity_errors: Annotated[list[str], DataClass.TXN_TYPE] = Field(
+        default_factory=list
+    )
+    rate_pairs_failed: Annotated[list[str], DataClass.CURRENCY] = Field(
+        default_factory=list
+    )
+    rate_pairs_unsupported: Annotated[list[str], DataClass.CURRENCY] = Field(
+        default_factory=list
+    )
+    rate_pairs_discarded: Annotated[list[str], DataClass.CURRENCY] = Field(
+        default_factory=list
+    )
+
+
 @row_set("accounts_created")
-class ImportTabularConfirmCoarsePayload(_ResultOutcome):
+class ImportTabularConfirmCoarsePayload(_ImportConfirmRefreshFields):
     """Successful tabular preview confirmation."""
 
     model_config = ConfigDict(frozen=True)
@@ -1064,7 +1093,7 @@ class ImportTabularConfirmCoarsePayload(_ResultOutcome):
 
 
 @row_set("accounts_created")
-class ImportPdfBridgeAppliedPayload(_ResultOutcome):
+class ImportPdfBridgeAppliedPayload(_ImportConfirmRefreshFields):
     """Successful PDF bridge confirmation."""
 
     model_config = ConfigDict(frozen=True)
@@ -1083,7 +1112,7 @@ class ImportPdfBridgeAppliedPayload(_ResultOutcome):
 
 
 @row_set("accounts_created")
-class ImportPdfSignAppliedPayload(_ResultOutcome):
+class ImportPdfSignAppliedPayload(_ImportConfirmRefreshFields):
     """Successful human-confirmed PDF sign inversion."""
 
     model_config = ConfigDict(frozen=True)
@@ -1098,6 +1127,23 @@ class ImportPdfSignAppliedPayload(_ResultOutcome):
     format_name: Annotated[str | None, DataClass.RECORD_ID]
     accounts_created: list[ImportCreatedAccount] = Field(default_factory=list)
     """Accounts this confirmed import minted; empty when it adopted existing ones."""
+
+
+@row_set(NO_ROW_SET)
+class ImportAlreadyImportedPayload(_ImportConfirmRefreshFields):
+    """A confirmation of a file the import log already held: nothing loaded."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Annotated[Literal["already_imported"], DataClass.TXN_TYPE] = (
+        "already_imported"
+    )
+    preview_id: Annotated[str, DataClass.RECORD_ID]
+    import_id: Annotated[str, DataClass.RECORD_ID]
+    """The earlier import that holds the file."""
+    status: Annotated[Literal["already_imported"], DataClass.TXN_TYPE] = (
+        "already_imported"
+    )
 
 
 class ImportPdfBridgeInvalidPayload(_ResultOutcome):
@@ -1181,6 +1227,7 @@ ImportConfirmCoarsePayload = Annotated[
     ImportTabularConfirmCoarsePayload
     | ImportPdfBridgeAppliedPayload
     | ImportPdfSignAppliedPayload
+    | ImportAlreadyImportedPayload
     | ImportPdfBridgeInvalidPayload
     | ImportConfirmRequiredPayload,
     Field(discriminator="kind"),

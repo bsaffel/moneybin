@@ -37,8 +37,10 @@ def categorize_export_uncategorized(
     Output is a JSON array of objects with the full ``RedactedTransaction``
     shape — ``transaction_id``, ``description_scrubbed``, ``memo_scrubbed``,
     ``source_type``, plus structural signals (``transaction_type``,
-    ``check_number``, ``is_transfer``, ``transfer_pair_id``,
-    ``payment_channel``, ``amount_sign``). Merchant text is sent in full —
+    ``check_number``, ``is_transfer``, ``possible_transfer``,
+    ``transfer_pair_id``, ``payment_channel``, ``amount_sign``).
+    ``possible_transfer`` marks a row its source typed as a transfer with no
+    confirmed other leg. Merchant text is sent in full —
     only embedded PII (e.g. account numbers) is masked. No amounts, dates, or
     account identifiers. Feed the output to an LLM, fill in
     category/subcategory, then pipe back through
@@ -93,7 +95,7 @@ def categorize_export_uncategorized(
         emit_human_result(
             compose_human_result([
                 build_summary(
-                    [("Transactions", str(len(payload))), ("File", str(output))],
+                    [("Transactions", len(payload)), ("File", str(output))],
                     title="Uncategorized transactions exported",
                     terminal=get_terminal_policy(),
                 )

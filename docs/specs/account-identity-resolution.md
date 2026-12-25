@@ -366,6 +366,16 @@ are absent from `prep` and `core`.
 - **Manual transactions** store the canonical id directly and carry no link of
   their own. Staging accepts one when that id appears in `app.account_links`,
   under any status.
+  A merge has no link to move for them, so staging follows the
+  accepted merge decisions from the stored id to the surviving account. The raw
+  row and its `source_account_key` stay as they are: the `transaction_id` holds,
+  and undoing the merge puts the row back.
+- **User-entered balances** (`app.balance_assertions`) store the canonical id too
+  and follow a merge the same way, through `prep.int_accounts__survivors`. When
+  both accounts have a balance for one date, the survivor's own is used, then the
+  nearest merge, then the latest edit. The others stay stored, so undoing the
+  merge restores every one. Deleting a date's balance deletes the ones behind it
+  too, after the confirmation says how many; one undo restores them all.
 - **Plaid investment events** stay in `prep.stg_plaid__investment_revisions` with
   a NULL `account_id`, because matching needs that evidence to retire an event
   whose link was reversed. Such an event is unresolved and never reaches `core`.
@@ -462,13 +472,22 @@ signal reliability:
    differing last four is, in an established book, every pair of cards at one
    bank; without a sequence check the signal proposed pairs that ran
    concurrently for months, each carrying its own refutation in zero matched
-   transactions over a shared period. A proposal is dropped only when **both**
-   halves of that refutation hold: the ledgers overlap by more than
+   transactions over a shared period. The ledgers drop a proposal only when
+   **both** halves of that refutation hold: the ledgers overlap by more than
    `_REISSUE_MAX_CONCURRENT_DAYS` (30, roughly one statement cycle), *and*
    `probe_ledger_overlap` finds zero matched transactions across a period both
    ledgers populated. Only *positive* concurrency drops it — an account with
    no published ledger keeps its proposal, which is the import-time state the
    signal was written for.
+
+   One other fact drops a proposal without reading a ledger: a single Plaid
+   connection delivered both accounts in its latest pull (same `source_origin`
+   and `source_file` in `raw.plaid_accounts`). The bank lists both, so neither
+   replaced the other. A shared connection alone is not enough, because raw
+   keeps an account the bank stopped listing, which is what a replaced card
+   leaves behind. The rule covers Plaid only: SimpleFIN states no last four, so
+   it never raises this signal, and one file or sheet can list an old card
+   beside its replacement.
 
    The transaction half is not redundant with the date half, and dropping on
    the dates alone inverts the signal on the case that matters most. A true
@@ -766,10 +785,9 @@ Guard-2 free-text resolution):
   **Both accept surfaces disclose, not only the direct one.** The batched path
   returns just its `IdentityDecisionPlan`, so that plan carries the
   `RefreshResult` out — `apply_identity` attaches it after its commit — and
-  `IdentityLinksDecidePayload` exposes the same two fields as
-  `AccountLinksSetPayload`. Without that, the identical merge driven through
-  `identity_links_decide` returns an apparently clean result over a silent
-  auto-merge: the same invisibility, on the other seam.
+  `IdentityLinksDecidePayload` exposes both fields. Without that, the identical
+  merge driven through `identity_links_decide` returns an apparently clean
+  result over a silent auto-merge: the same invisibility, on the other seam.
 
   **The pass retires transfers it invalidates.** Dedup blocking requires
   `a.account_id = b.account_id`, so two rows each already claimed as a transfer
@@ -800,7 +818,7 @@ Guard-2 free-text resolution):
   | Matcher pass (auto-merge, post-merge re-match, any `refresh`) | `TransactionMatcher.run` | Between the dedup tiers and Tier 4 |
   | Single accept (`transactions_matches_set`, `review --confirm`) | `MatchingService.set_status` | Inside the accept's own transaction |
   | Batch review accept (`reviews_decide`) | `ReviewDecisionsService.apply_ordinary` | Once after the batch's writes, inside its transaction |
-  | Bulk accept (`review --confirm-all`) | `MatchingService.accept_all_pending` | Inside the batch transaction |
+  | Bulk accept (`review --confirm-all`) | `MatchingService.accept_previewed` | Inside the batch transaction |
 
   The batch row is the one that reads as a duplicate of the single accept and
   is not: `reviews_decide` never reaches `set_status`. It writes match rows
@@ -859,9 +877,9 @@ Guard-2 free-text resolution):
   The bulk path owes the same correction and cannot get it from one row.
   `review --confirm-all` folds every queued edge at once, so a batch holding a
   dedup edge *and* a transfer that edge invalidates reverses one of its own rows
-  inside its own transaction. `accept_all_pending` therefore returns
+  inside its own transaction. `accept_previewed` therefore returns
   `BulkAcceptOutcome` (`accepted`, `reversed_by_reconciliation`,
-  `transfers_retired`): `accept_pending` hands back the ids it flipped, and the
+  `transfers_retired`): `accept_ids` hands back the ids it flipped, and the
   accepted count is re-read over exactly those after the reconciliation.
   `transfers_retired` cannot stand in for the subtraction — it also counts
   transfers accepted in earlier sessions, so netting it against the batch would
@@ -1494,6 +1512,58 @@ accounts and two savings):
 - **Correction** — `accounts links undo` reverses a decision (audited);
   re-resolution re-proposes.
 
+### Replacing ids MoneyBin did not issue
+
+A profile from before opaque ids (Decision 1) can still hold a source's account
+number as an `account_id`, which every surface shows unmasked. Two rules keep
+one from being created, and one command replaces those already stored.
+
+- **An id is an account only through an accepted link.**
+  `AccountResolver.knows_account_id` reads `app.account_links` and nothing else,
+  so an import pin, a binding or a Sheets connection to any other id is refused,
+  before the first refresh as well as after. `core.dim_accounts` can lag the
+  links, so it proves nothing. An account whose rows reached the models without
+  the resolver reads as unknown until it has a link. Accepting a merge checks
+  its target the same way; such a proposal can only be rejected.
+- **What counts as unissued.** Any id that is not 12 lowercase hex characters
+  with at least one letter. New ids always have a letter, so a 12-digit number
+  is never mistaken for one. Demo ids (`SYN` and 8 digits) are left alone.
+- **`moneybin db reissue-account-ids`** shows counts, asks, makes a backup,
+  replaces the ids in one transaction and rebuilds the models. `system doctor`
+  (`account_ids_issued`) points to it.
+
+| The old id | What happens |
+|---|---|
+| Has an accepted link, or was merged into another account | It gets a new random id. A merged-away id keeps its merge. |
+| Has no link of its own, and one account is linked to a source key spelled the same | A later import gave that account a new id and left the curation behind. The rows join that account, which keeps its own name and settings and takes only the settings it lacks. |
+| Belongs to two possible accounts, to raw rows not linked yet, or to a bound sheet MoneyBin cannot identify | It stays and is counted, because choosing would be a guess. |
+
+Four properties keep the user's work attached:
+
+- **Transaction ids do not change.** Most fold the source key, not the account
+  id. Hand-entered rows store the account id *as* that key, so their raw rows are
+  left alone and a `manual` link translates the old value. The link is accepted,
+  or reversed when the account was merged away before the repair: that account
+  must not count as live again, and undoing the merge brings its rows back.
+  `raw.*.account_id` is a masked column. A bound sheet likewise keeps stamping
+  the key its link records.
+- **A PDF statement loaded before the repair is not counted twice.** A PDF
+  transaction id does hash the account id of its day. The old id stays as the key
+  of a reversed `pdf` link, where a re-import looks for rows it already loaded.
+- **Investment match decisions hold.** Accepted ones stay accepted. A rejection
+  keeps suppressing its match, and can still be undone: its fingerprint covers
+  the account id, so the stored row and its audit images get the new one. Ids inside match evidence and
+  audit history change together, so identity generations still agree. The
+  translating link's audit action, `account_link.alias`, is not an identity
+  change, and `prep.int_manual__investment_identity` skips it.
+- **Chosen lots follow.** A lot id hashes the account id, so each saved selection
+  is recomputed from the built lots table. An account with a selection that table
+  does not explain is held.
+
+The operation writes one audit row with counts only, and `system audit undo`
+refuses it. Before-images would write the number back into `app.audit_log`. The
+backup is the way back, and it still holds the old ids.
+
 ## Migration (re-import to adopt)
 
 Pre-launch, with only the maintainer's dogfooding data and no external users,
@@ -1535,6 +1605,8 @@ Per [`observability.md`](observability.md), mirror the `DEDUP_*` family
 - `ACCOUNT_LINK_OUTCOMES_TOTAL` — Counter, labels
   `result ∈ {adopted_strong, minted_new, pending_review, merged, rejected}`.
 - `ACCOUNT_LINK_REVIEW_PENDING` — Gauge, current pending-decision count.
+- `ACCOUNT_IDS_REISSUED_TOTAL` — Counter, label `outcome ∈ {replaced, held}`,
+  from `db reissue-account-ids`.
 - `ACCOUNT_LINK_CONFIDENCE` — Histogram of resolution confidence. Records the
   score written with a proposal, which is where that number is still meaningful;
   it is deliberately not the review surfaces' evidence (Decision 5). Because the
@@ -1603,9 +1675,7 @@ classification walks only the payload, so the tool declares the difference with
 `discloses=Tier.MEDIUM` and the decorator folds it in as a floor. Without it the
 privacy audit event would record `low` for a call that showed the caller
 medium-tier data, and a future consent gate would admit the call on the wrong
-tier. `accounts_links_set` renders the same evidence and needs no declaration:
-it is an unregistered internal callback with no caller, so its prompt reaches
-nobody. Registering it means declaring the tier in the same change.
+tier.
 
 ## Testing
 
@@ -1641,7 +1711,7 @@ nobody. Registering it means declaring the tier in the same change.
   fire and the name is deliberately unlike, leaving the reissue signal as the
   only guard that can catch it. `test_ofx_reimport_identity.py` proves document
   identity follows content in **both** directions: identical bytes at a new path
-  (`statement (1).qfx`) are refused as already-imported, and different bytes at a
+  (`statement (1).qfx`) load nothing as already imported, and different bytes at a
   reused path import as new. Both were validated by restoring the defect —
   `reissue=False` empties the proposal list, and the unscoped path predicate
   refuses the third import — because a scenario that has never failed is an

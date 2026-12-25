@@ -66,7 +66,7 @@ safety family without duplicating FastMCP's drifting JSON schema.
 
 | Tool | Selector or discriminator | Intent | Safety family |
 |---|---|---|---|
-| `system_status` | `detail`, `sections` | Orientation and pending-work inventory | Read / dynamic / up to critical / status-derived |
+| `system_status` | `detail`, `sections` | Orientation and pending-work inventory; `reviews` carries `pending_review`, `suggestions`, and `queues`, one count per `reviews` kind | Read / dynamic / up to critical / status-derived |
 | `system_audit` | `audit_id`, `cursor`, `limit`, `operation_id`, `view` | Audited mutation history | Read / dynamic / up to high / audit-derived |
 | `system_audit_undo` | `operation_id` | Reverse one undoable operation | Audited recovery / at least low |
 | `profile` |  | Active profile metadata and managed settings | Read / at least low |
@@ -89,14 +89,14 @@ safety family without duplicating FastMCP's drifting JSON schema.
 | `transactions_categorize_run` | `methods`, `operation` | Run categorization engines | Audited workflow / at least low |
 | `transactions_categorize_rules` | `view` | Current categorization rules | Read / at least high |
 | `transactions_categorize_rules_set` | `confirmation_token`, `rules` | Rule target state; fails the whole batch with `taxonomy_rule_conflict` when a target claims an active rule's matcher under a different category | Confirmed write / at least low |
-| `reviews` | `cursor`, `kind`, `limit`, `status` | Pending/history queues, including current blast-radius evidence for pending `kind='auto_rules'` rows, both sides of each `kind='rule_conflicts'` row, and `kind='source_categories'` (unmapped imported category terms pending; mapped and ignored terms in history) | Read / dynamic / up to critical / queue-derived |
-| `reviews_decide` | `decisions` | Resolve ordinary, investment-match, auto-rule, or rule-conflict review items; investment rejections require human Elicitation and accepts remain unavailable; `kind='auto_rule'` carries proposal-scoped `allow_broad` (an accept refused by the broad or short-pattern guard stays `pending`, `changed: false`, with a result `reason` naming the guard; a batch that applied nothing returns `status: "error"` with code `mutation_constraint_violation` and `details.refused_broad` / `refused_unselective`, still carrying `data.results[]`, while a partial batch stays `ok`), `kind='rule_conflict'` takes `replace` / `reprioritize` / `cancel` | Confirmed write / at least high |
+| `reviews` | `cursor`, `kind`, `limit`, `status` | Pending/history queues; `kind='summary'` reports `pending_review` (items that need the person) apart from `suggestions` (optional ones), beside per-queue counts. Includes both transactions of each pending `kind='matches'` row, current blast-radius evidence for pending `kind='auto_rules'` rows, both sides of each `kind='rule_conflicts'` row, and `kind='source_categories'` (unmapped imported category terms pending; mapped and ignored terms in history), and `kind='account_names'` (accounts whose name MoneyBin wrote, held back while a merge is undecided; `accounts_set` with a new or the current `account_name` settles one) | Read / dynamic / up to critical / queue-derived |
+| `reviews_decide` | `decisions` | Resolve ordinary, investment-match, auto-rule, or rule-conflict review items; investment decisions require human Elicitation, and an accept must answer every observed field conflict; `kind='auto_rule'` carries proposal-scoped `allow_broad` (an accept refused by the broad or short-pattern guard stays `pending`, `changed: false`, with a result `reason` naming the guard; a batch that applied nothing returns `status: "error"` with code `mutation_constraint_violation` and `details.refused_broad` / `refused_unselective`, still carrying `data.results[]`, while a partial batch stays `ok`), `kind='rule_conflict'` takes `replace` / `reprioritize` / `cancel` | Confirmed write / at least high |
 | `identity_links_decide` | `confirmation_token`, `decisions` | Resolve identity links | Confirmed write / at least medium (prompt-disclosed) |
 | `taxonomy` | `cursor`, `include_inactive`, `limit`, `query`, `view` | Read taxonomy projections | Read / dynamic / up to medium / view-derived |
 | `taxonomy_set` | `confirmation_token`, `items` | Taxonomy target state: `category`, `merchant`, and `source_category` items; a `source_category` item maps an imported term to a category (by id, or by name including one the same batch creates), ignores it, or removes its mapping, and its result reports `categorized` / `recategorized` | Audited write / at least low |
-| `import_files` | `account_bindings`, `confirmation_token`, `force`, `paths`, `refresh` | Import files | Audited workflow / at least critical / file-derived |
+| `import_files` | `account_bindings`, `account_metadata`, `confirmation_token`, `force`, `paths`, `refresh` | Import files | Audited workflow / at least critical / file-derived |
 | `import_preview` | `confirmation_token`, `file_path`, `mapping`, `omit_fields` | Stage and inspect an import proposal | Staged write (`readOnlyHint=false`, `idempotentHint=false`) / dynamic / up to critical / file-derived |
-| `import_confirm` | `account`, `account_bindings`, `account_metadata`, `approved_sign_convention`, `bridge_response`, `confirmation_token`, `new_account`, `preview_id`, `save_format` | Ratify an import proposal | Confirmed write / dynamic / up to critical / preview-derived |
+| `import_confirm` | `account`, `account_bindings`, `account_metadata`, `approved_sign_convention`, `bridge_response`, `confirmation_token`, `force`, `new_account`, `preview_id`, `refresh`, `save_format` | Ratify an import proposal, then refresh | Confirmed write / dynamic / up to critical / preview-derived |
 | `import_status` | `cursor`, `import_id`, `limit`, `sections` | Import lifecycle status | Read / dynamic / up to medium / import-derived |
 | `import_revert` | `confirmation_token`, `format_name`, `import_id`, `operation` | Revert an import batch or delete a saved format | Confirmed destructive / at least low — rollback is permanent with no undo; format deletion is audited and `system_audit_undo`-recoverable |
 | `import_inbox_sync` | `refresh` | Drain the import inbox | Audited workflow / at least critical |
@@ -139,7 +139,9 @@ variants remain individually idempotent.
 
 ### Ranked account resolution
 
-`accounts(view="resolve", query=..., limit=...)` is a bounded ranked search.
+`accounts(view="resolve", query=..., limit=...)` is a bounded ranked search over
+account names and account numbers; `matched_on` says which matched, and the number
+is never returned.
 It returns candidates in confidence-descending, stable-account-ID order and
 reports an exact total plus `has_more` when `limit` truncates the result. It
 does not issue or accept a cursor for this view: confidence is derived from
@@ -264,6 +266,10 @@ recovery, and confirmation contracts.
   and a merge re-keys a whole account's transaction history, the case
   `design-principles.md` places at the top of the confirmation bar. Merchant-
   and security-link accepts keep the token path: neither re-keys a transaction.
+- An account confirmation carries a `suggested_name` for each account the file
+  could create. `account_metadata={"@0": {"account_name": ...}}` with the binding
+  `new` settles the name; without it the account is named as usual, and joins
+  `reviews(kind='account_names')` when MoneyBin had to make the name up.
 - `import_confirm` requires human approval for a proposed sign change on
   tabular files, deterministic PDFs and PDF bridge responses. When the request
   supports a native form, MoneyBin uses either server-to-client elicitation
@@ -364,12 +370,12 @@ recovery, and confirmation contracts.
   interface schema. They do not replace domain validation for writes.
 - Every `import_files`, `import_preview` and `import_confirm` result carries
   `outcome` (`imported`, `needs_decision`, `needs_help`, `kept_as_tables`,
-  `unsupported`), `row_count` and `row_kind` (`transactions` or `table_rows`),
-  as defined in [`smart-import-recovery.md`](smart-import-recovery.md)
+  `unsupported`, or `already_imported` for a repeat file), `row_count` and
+  `row_kind` (`transactions` or `table_rows`), as defined in [`smart-import-recovery.md`](smart-import-recovery.md)
   requirements 1-3. `import_files` puts them on each `files[]` entry and counts
   them in `outcome_counts`; a preview predicts them and writes no import log
   row. A refused preview or confirm carries them in `error.details`, with
-  `error.code` `duplicate_file` or `unsupported_file_type` for those two cases.
+  `error.code` `unsupported_file_type` for an unknown file type.
   A confirm that lands no rows is an error
   (`import_no_transactions_imported`, finer cause in `error.details.reason`),
   never `complete`.

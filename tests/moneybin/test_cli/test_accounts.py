@@ -1272,7 +1272,7 @@ def test_type_override_normalizes_and_clears_through_cli(
     from moneybin.orchestration.refresh import RefreshResult
     from moneybin.services.account_service import AccountService
     from moneybin.services.refresh_outcome import StageOutcome
-    from tests.moneybin.db_helpers import create_core_tables
+    from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
 
     assert isinstance(db, Database)
     create_core_tables(db)
@@ -1280,6 +1280,7 @@ def test_type_override_normalizes_and_clears_through_cli(
         "INSERT INTO core.dim_accounts (account_id, source_type) "
         "VALUES ('task8_cli', 'ofx')"
     )
+    link_dim_accounts(db)
 
     def database_context(*, read_only: bool = False) -> nullcontext[Database]:
         return nullcontext(db)
@@ -1299,9 +1300,7 @@ def test_type_override_normalizes_and_clears_through_cli(
     monkeypatch.setattr("moneybin.orchestration.account_mutations.refresh", refresh)
     result = runner.invoke(app, ["accounts", "set", "task8_cli", "--type", " CREDIT "])
     assert result.exit_code == 0, result.output
-    refresh.assert_called_once_with(
-        db, steps=["match", "transform", "categorize"], actor="cli"
-    )
+    refresh.assert_called_once_with(db, steps=["match", "categorize"], actor="cli")
     refresh.reset_mock()
     settings = AccountService(db)._load_settings("task8_cli")  # pyright: ignore[reportPrivateUsage]
     assert settings is not None and settings.to_dict()["account_type"] == "credit"
@@ -1309,9 +1308,7 @@ def test_type_override_normalizes_and_clears_through_cli(
         app, ["accounts", "set", "task8_cli", "--type", "loan", "--clear-type"]
     )
     assert cleared.exit_code == 0, cleared.output
-    refresh.assert_called_once_with(
-        db, steps=["match", "transform", "categorize"], actor="cli"
-    )
+    refresh.assert_called_once_with(db, steps=["match", "categorize"], actor="cli")
     settings = AccountService(db)._load_settings("task8_cli")  # pyright: ignore[reportPrivateUsage]
     assert settings is not None and settings.to_dict()["account_type"] is None
     invalid = runner.invoke(app, ["accounts", "set", "task8_cli", "--type", "checking"])

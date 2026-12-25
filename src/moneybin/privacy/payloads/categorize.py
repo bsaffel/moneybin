@@ -14,7 +14,6 @@ Tier derivation summary:
   - ``CategorizeRulesPayload``     → Tier.HIGH (via RuleRow)
   - ``RulesCreatePayload``         → Tier.MEDIUM (USER_NOTE via
                                     RuleConflictDetail.name)
-  - ``RulesDeletePayload``         → Tier.LOW  (RECORD_ID — rule_id only)
   - ``PendingTxnRow``              → Tier.HIGH (TXN_AMOUNT via amount;
                                     account_id = RECORD_ID per spec D6)
   - ``CatPendingPayload``          → Tier.HIGH (via PendingTxnRow)
@@ -301,14 +300,6 @@ class RulesCreatePayload:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class RulesDeletePayload:
-    """Payload for transactions_categorize_rules_delete."""
-
-    rule_id: Annotated[str, DataClass.RECORD_ID]
-    action: Annotated[str, DataClass.TXN_TYPE]
-
-
 # ---------------------------------------------------------------------------
 # transactions_categorize_auto_review
 # ---------------------------------------------------------------------------
@@ -453,6 +444,7 @@ class AssistRow:
     transaction_type: Annotated[str | None, DataClass.TXN_TYPE]
     check_number: Annotated[str | None, DataClass.DESCRIPTION]
     is_transfer: Annotated[bool, DataClass.TXN_TYPE]
+    possible_transfer: Annotated[bool, DataClass.TXN_TYPE]
     transfer_pair_id: Annotated[str | None, DataClass.RECORD_ID]
     payment_channel: Annotated[str | None, DataClass.TXN_TYPE]
     # Sign only — deliberately not TXN_AMOUNT; amount itself is never sent.
