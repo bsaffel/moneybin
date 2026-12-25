@@ -109,6 +109,30 @@ def test_naming_the_database_is_refused(links_db: Database, sql: str) -> None:
     assert refused.value.code == error_codes.SQL_SCHEMA_NOT_ALLOWED
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM query('SELECT * FROM {catalog}.app.account_links')",
+        "SELECT * FROM query_table('{catalog}.app.account_links')",
+        "SELECT * FROM query_table(['{catalog}.app.account_links'])",
+        "SELECT * FROM pragma_storage_info('{catalog}.app.account_links')",
+        "SELECT l.link_id FROM app.account_links l "
+        "WHERE EXISTS (SELECT 1 FROM query_table('{catalog}.app.account_links'))",
+        "WITH x AS (SELECT * FROM query('FROM {catalog}.app.account_links')) "
+        "SELECT * FROM x",
+    ],
+)
+def test_naming_the_database_inside_a_string_is_refused(
+    links_db: Database, sql: str
+) -> None:
+    """A table function reads a string the table-name check never sees."""
+    row = links_db.execute("SELECT current_database()").fetchone()
+    assert row is not None
+    with pytest.raises(UserError) as refused:
+        _run(links_db, sql.format(catalog=row[0]))
+    assert refused.value.code == error_codes.SQL_SCHEMA_NOT_ALLOWED
+
+
 def test_the_salt_cannot_be_read(
     links_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1168,9 +1168,9 @@ class AccountService:
 
         A query holding four or more digits is tried as an account number first
         (see :meth:`_match_number`); one made only of digits is never compared
-        with names. Otherwise scores each account against account_name, account_subtype, and
-        institution_name using difflib.SequenceMatcher. Returns the top-`limit`
-        matches sorted by confidence descending, then stable account ID.
+        with names. Otherwise scores each account against account_name,
+        account_subtype, and institution_name using difflib.SequenceMatcher.
+        Returns the top-`limit` matches sorted by confidence descending, then stable account ID.
         ``limit=None`` returns every match; ``limit < 1`` returns an empty payload.
 
         See docs/specs/moneybin-mcp.md §accounts_resolve.
