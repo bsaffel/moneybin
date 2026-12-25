@@ -1,8 +1,9 @@
 """The lifecycle capability behind ``moneybin reports create / set / delete``.
 
 R5 of ``docs/specs/reports-dynamic.md``: one service owns save, update, rename,
-archive, and delete, and both surfaces reach the same outcomes through it. Reading a saved report is *not* here — that is the shipped
-``reports`` catalog/runner, which spans all three tiers.
+archive, and delete, and both surfaces reach the same outcomes through it.
+Reading a saved report is *not* here — that is the shipped ``reports``
+catalog/runner, which spans all three tiers.
 
 Every mutation goes through :class:`UserReportsRepo` per Invariant 10; this
 service composes the repo and never issues DML of its own.
