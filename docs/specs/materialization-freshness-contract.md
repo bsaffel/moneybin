@@ -255,7 +255,9 @@ A refresh that runs both the transform and rates steps stores new exchange
 rates after its apply. It then restates `raw.exchange_rates` and
 `raw.exchange_rate_coverage`, which rebuilds only the models downstream of
 them, instead of applying everything again. If that fails, the refresh reports
-`applied=false` and the error on its transform step.
+`applied=false` and the error on its transform step. The `transforms.pending`
+flag therefore compares those two tables' landings with the models that read
+them, and every other raw landing with the whole warehouse.
 
 Writes that touch only pending decisions — the account-link backfill, a
 proposed pair, a standalone reject — restate nothing, because no model reads a

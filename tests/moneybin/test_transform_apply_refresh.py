@@ -393,6 +393,7 @@ def test_new_rates_convert_the_same_as_a_full_build(
 
     monkeypatch.setattr("moneybin.orchestration.refresh._run_rates_step", write_rate)
     assert refresh(db, steps=[*_LOCAL_STEPS, "rates"]).applied
+    assert TransformService(db).freshness().pending is False
 
     narrow = _rate_reader_rows(db)
     assert db.execute(
