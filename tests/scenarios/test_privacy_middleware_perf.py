@@ -53,6 +53,7 @@ import duckdb
 import pytest
 
 from moneybin.database import Database, DatabaseNotInitializedError, get_database
+from moneybin.investments.freshness import require_current_query
 from moneybin.mcp import decorator as mcp_decorator
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.tools.accounts import accounts_coarse
@@ -499,10 +500,15 @@ _SQL_PERF_QUERY = "SELECT account_id, last_four, currency_code FROM core.dim_acc
 
 @pytest.mark.perf
 def test_sql_query_masking_overhead_within_budget() -> None:
-    """What ``sql_query`` adds to running the same SQL directly stays under budget."""
+    """What hiding account numbers adds to a query stays under budget.
+
+    The freshness check runs on both sides: it is most of what ``sql_query``
+    costs, and has nothing to do with privacy.
+    """
 
     def _raw() -> object:
         with get_database(read_only=True) as db:
+            require_current_query(db, _SQL_PERF_QUERY)
             return db.execute(_SQL_PERF_QUERY).fetchall()
 
     def _masked() -> object:
