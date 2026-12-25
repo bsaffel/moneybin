@@ -3,7 +3,7 @@
 Mirrors :mod:`moneybin.services.account_links_service`: a thin service that composes
 two Invariant-10 repos (``MerchantLinksRepo`` and ``MerchantLinkDecisionsRepo``)
 and coordinates multi-write atomic operations using the same
-``db.begin() / db.commit() / db.rollback()`` pattern.
+``Database.transaction()`` pattern.
 
 ``actor`` is the audit surface (``cli``/``mcp``); ``decided_by`` is the domain
 column (``user``/``system``/``auto``). The caller supplies both.
@@ -83,8 +83,8 @@ class MerchantLinksService:
 
     Composes ``MerchantLinkDecisionsRepo`` and ``MerchantLinksRepo`` for all
     mutations (Invariant 10). Multi-step atomic operations use
-    ``db.begin()`` / ``db.commit()`` / ``db.rollback()`` with each repo method
-    called via ``in_outer_txn=True`` — the same pattern as
+    ``Database.transaction()`` with each repo method called via
+    ``in_outer_txn=True`` — the same pattern as
     :class:`~moneybin.services.account_links_service.AccountLinksService.set`.
     """
 
@@ -365,7 +365,7 @@ class MerchantLinksService:
           into an empty value, silently discard the pairing instead — a
           reject is a decision the user has to actually make.
 
-        All writes run inside one ``db.begin()`` / ``db.commit()`` transaction.
+        All writes run inside one ``Database.transaction()``.
         Each repo method is called with ``in_outer_txn=True`` so it joins the
         enclosing transaction instead of opening a nested one.
 
@@ -380,9 +380,7 @@ class MerchantLinksService:
           (MUTATION_CONSTRAINT_VIOLATION).
         """
         outcome = "accepted" if target_merchant_id is not None else "rejected"
-        if not in_outer_txn:
-            self._db.begin()
-        try:
+        with self._db.transaction(join=in_outer_txn):
             decision = self._fetch_decision(decision_id)
             if decision is None:
                 raise UserError(
@@ -476,12 +474,6 @@ class MerchantLinksService:
                     decided_by=decided_by,
                 )
 
-            if not in_outer_txn:
-                self._db.commit()
-        except BaseException:
-            if not in_outer_txn:
-                self._db.rollback()
-            raise
         if in_outer_txn:
             return
 

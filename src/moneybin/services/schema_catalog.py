@@ -834,13 +834,8 @@ def _read_snapshot() -> Generator[Database]:
     listed as uncurated while its curated entry is already there.
     """
     with get_database(read_only=True) as db:
-        db.begin()
-        try:
+        with db.transaction():
             yield db
-            db.commit()
-        except BaseException:
-            db.rollback()
-            raise
 
 
 def build_schema_doc(

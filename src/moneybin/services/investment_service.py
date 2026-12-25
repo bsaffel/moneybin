@@ -1439,24 +1439,22 @@ class InvestmentService:
         )
 
         written: list[str] = []
-        self._db.begin()
         try:
-            for row in rows:
-                written.append(
-                    self._insert_event_row(
-                        import_id=import_id, account_id=account_id, row=row
+            with self._db.transaction():
+                for row in rows:
+                    written.append(
+                        self._insert_event_row(
+                            import_id=import_id, account_id=account_id, row=row
+                        )
                     )
+                self._audit.record_audit_event(
+                    action="investment.record",
+                    target=(*_AUDIT_TARGET, import_id),
+                    before=None,
+                    after={"row_count": len(written), "type": type_},
+                    actor=actor,
                 )
-            self._audit.record_audit_event(
-                action="investment.record",
-                target=(*_AUDIT_TARGET, import_id),
-                before=None,
-                after={"row_count": len(written), "type": type_},
-                actor=actor,
-            )
-            self._db.commit()
         except BaseException:
-            self._db.rollback()
             self._import_log.finalize_import(
                 import_id,
                 status="failed",
@@ -1513,25 +1511,23 @@ class InvestmentService:
         )
 
         written: list[str] = []
-        self._db.begin()
         try:
-            for account_id, rows in groups:
-                for row in rows:
-                    written.append(
-                        self._insert_event_row(
-                            import_id=import_id, account_id=account_id, row=row
+            with self._db.transaction():
+                for account_id, rows in groups:
+                    for row in rows:
+                        written.append(
+                            self._insert_event_row(
+                                import_id=import_id, account_id=account_id, row=row
+                            )
                         )
-                    )
-            self._audit.record_audit_event(
-                action="investment.record",
-                target=(*_AUDIT_TARGET, import_id),
-                before=None,
-                after={"row_count": len(written), "event_count": len(groups)},
-                actor=actor,
-            )
-            self._db.commit()
+                self._audit.record_audit_event(
+                    action="investment.record",
+                    target=(*_AUDIT_TARGET, import_id),
+                    before=None,
+                    after={"row_count": len(written), "event_count": len(groups)},
+                    actor=actor,
+                )
         except BaseException:
-            self._db.rollback()
             self._import_log.finalize_import(
                 import_id,
                 status="failed",

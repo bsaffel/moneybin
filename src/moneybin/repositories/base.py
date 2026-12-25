@@ -168,24 +168,18 @@ class BaseRepo:
     def _transaction(self, *, in_outer_txn: bool = False) -> Generator[None]:
         """Run the block in a transaction, or as a no-op inside a caller's txn.
 
-        ``in_outer_txn=True`` skips ``begin``/``commit``/``rollback`` so a service
-        (or another repo) that already opened a transaction can compose this
-        mutation into it — DuckDB does not support nested transactions.
+        ``in_outer_txn=True`` lets a service (or another repo) that already opened
+        a transaction compose this mutation into it. On top of
+        :meth:`Database.transaction` this publishes investment dependency
+        changes, which a service opening its own transaction does not do.
         """
         from moneybin.investments.dependency_publication import dependency_publication
 
-        if in_outer_txn:
-            with dependency_publication(self._db):
-                yield
-            return
-        self._db.begin()
-        try:
-            with dependency_publication(self._db):
-                yield
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
+        with (
+            self._db.transaction(join=in_outer_txn),
+            dependency_publication(self._db),
+        ):
+            yield
 
     def _emit_audit(
         self,

@@ -841,9 +841,7 @@ class PlaidExtractor:
             "extracted_at",
             "loaded_at",
         ).with_columns(pl.Series("observation_version", versions))
-        if not in_outer_txn:
-            self.db.begin()
-        try:
+        with self.db.transaction(join=in_outer_txn):
             # Before the receipts land: a revert to an earlier version writes no
             # new revision but still changes which version is current.
             changed = self._count_changed_from_latest_receipt(receipts)
@@ -857,12 +855,6 @@ class PlaidExtractor:
                 receipts,
                 on_conflict="ignore",
             )
-            if not in_outer_txn:
-                self.db.commit()
-        except BaseException:
-            if not in_outer_txn:
-                self.db.rollback()
-            raise
         record_counter(
             SYNC_INVESTMENTS_RECORDS_LOADED,
             labels={"table": "plaid_investment_transactions"},
