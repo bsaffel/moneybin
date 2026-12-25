@@ -1170,7 +1170,8 @@ class AccountService:
         (see :meth:`_match_number`); one made only of digits is never compared
         with names. Otherwise scores each account against account_name,
         account_subtype, and institution_name using difflib.SequenceMatcher.
-        Returns the top-`limit` matches sorted by confidence descending, then stable account ID.
+        Returns the top-`limit` matches sorted by confidence descending, then
+        stable account ID.
         ``limit=None`` returns every match; ``limit < 1`` returns an empty payload.
 
         See docs/specs/moneybin-mcp.md §accounts_resolve.
@@ -1270,16 +1271,17 @@ class AccountService:
         last_four = _LAST_FOUR_QUERY.fullmatch(query)
 
         numbers: dict[str, set[str]] = {}
+        complete: set[str] = set()
         if last_four is None:
             significant = wanted.lstrip("0")
-            for account_id, value in self._db.execute(
+            for account_id, value, is_a_number in self._db.execute(
                 f"""
-                SELECT account_id, ref_value
+                SELECT account_id, ref_value, ref_kind = 'full_number'
                 FROM {ACCOUNT_LINKS.full_name}
                 WHERE status = 'accepted'
                   AND ref_kind IN ('source_native', 'full_number')
                 UNION
-                SELECT links.account_id, a.account_number
+                SELECT links.account_id, a.account_number, TRUE
                 FROM {TABULAR_ACCOUNTS.full_name} AS a
                 JOIN {ACCOUNT_LINKS.full_name} AS links
                   ON links.status = 'accepted'
@@ -1293,6 +1295,10 @@ class AccountService:
                 # A scoped reference is "<routing or institution>:<number>".
                 number = normalize_account_identifier(value.rpartition(":")[2])
                 numbers.setdefault(account_id, set()).add(number.lstrip("0"))
+                # A source's own reference may be an opaque id, so only one made
+                # of digits counts as a number. Leading X's are a mask.
+                if (is_a_number or number.isdigit()) and len(number.lstrip("X")) > 4:
+                    complete.add(account_id)
             exact = {
                 account_id
                 for account_id, held in numbers.items()
@@ -1304,11 +1310,6 @@ class AccountService:
                 return None
 
         tail = last_four.group(1) if last_four else wanted[-4:]
-        complete = {
-            account_id
-            for account_id, held in numbers.items()
-            if any(number.isdigit() and len(number) > 4 for number in held)
-        }
         rows = self._db.execute(
             f"SELECT account_id FROM {DIM_ACCOUNTS.full_name} WHERE last_four = ?",  # TableRef constant
             [tail],

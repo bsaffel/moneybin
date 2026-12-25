@@ -1780,6 +1780,31 @@ class TestResolveByNumber:
         assert self._found(numbered_db, "00000123") == [("tail_only", "last_four", 0.5)]
 
     @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("ref_kind", "held", "offered"),
+        [
+            ("source_native", "00000123", False),
+            ("full_number", "bank:GB00TEST0123", False),
+            ("full_number", "bank:XXXX0123", True),
+            ("source_native", "opaque-id-0123", True),
+        ],
+    )
+    def test_a_different_complete_number_rules_an_account_out(
+        self, numbered_db: Database, ref_kind: str, held: str, offered: bool
+    ) -> None:
+        numbered_db.execute(
+            "UPDATE core.dim_accounts SET last_four = '0123' "
+            "WHERE account_id = 'native'"
+        )
+        numbered_db.execute(
+            "UPDATE app.account_links SET ref_kind = ?, ref_value = ? "
+            "WHERE account_id = 'native'",
+            [ref_kind, held],
+        )
+        expected = [("native", "last_four", 0.5)] if offered else []
+        assert self._found(numbered_db, "99990123") == expected
+
+    @pytest.mark.unit
     @pytest.mark.parametrize("query", ["5678", "****5678", "x5678", "…5678"])
     def test_a_last_four_returns_every_account_that_has_it(
         self, numbered_db: Database, query: str
