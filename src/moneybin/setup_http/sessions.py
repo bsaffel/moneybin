@@ -193,8 +193,9 @@ class Sessions:
             return error("unavailable")
         if launch.outcome is not None:
             return error("expired")
-        if checked.phase == "blocked" and session.phase != "blocked":
-            SETUP_SESSIONS_TOTAL.labels(outcome="blocked").inc()
-        self._observe()
+        if checked.phase != session.phase:
+            self._observe()
+            if checked.phase == "blocked":
+                SETUP_SESSIONS_TOTAL.labels(outcome="blocked").inc()
         self.session = checked
         return _status(checked)

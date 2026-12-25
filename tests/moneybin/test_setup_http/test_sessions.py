@@ -210,6 +210,32 @@ async def test_atomic_post_replay_and_revision_conflicts(tab: Browser) -> None:
     assert (await tab.client.get(location)).json()["revision"] == 3
 
 
+async def test_rechecking_same_phase_keeps_one_duration_until_close(
+    tab: Browser,
+) -> None:
+    def observations(phase: str) -> float:
+        return (
+            REGISTRY.get_sample_value(
+                "moneybin_setup_phase_seconds_count", {"phase": phase}
+            )
+            or 0
+        )
+
+    pending, ready = observations("pending"), observations("ready")
+    location = (await tab.create()).headers["location"]
+    for revision in (1, 2):
+        checked = await tab.client.post(
+            location + "/checks",
+            headers={"Idempotency-Key": str(revision), "If-Match": f'"{revision}"'},
+        )
+        assert checked.status_code == 200 and checked.json()["phase"] == "ready"
+        assert observations("pending") == pending + 1
+        assert observations("ready") == ready
+    cancelled = await tab.client.delete(location, headers={"If-Match": '"3"'})
+    assert cancelled.status_code == 204
+    assert observations("ready") == ready + 1
+
+
 async def test_reads_and_replays_leave_idle_and_metrics_unchanged(tab: Browser) -> None:
     def count(outcome: str) -> float:
         return (
