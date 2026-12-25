@@ -137,4 +137,7 @@ config = Config(
     # end-of-file-fixer hook (sqlmesh strips it, the hook re-adds it). append_newline
     # makes the formatter emit it itself, so formatted SQL is already EOF-clean.
     format=FormatConfig(append_newline=True),
+    # The `sqlmesh` command loads SQLMesh before MoneyBin, too late for the
+    # environment switch in moneybin/__init__.py.
+    disable_anonymized_analytics=True,
 )

@@ -2,6 +2,7 @@
 
 import json
 from datetime import date
+from typing import get_args
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -9,6 +10,8 @@ from typer.testing import CliRunner
 
 from moneybin.cli.main import app
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
+from moneybin.privacy.payloads.reviews import ReviewQueueKind
+from moneybin.services.review_service import ReviewStatus
 from moneybin.services.system_service import SystemStatus
 
 runner = CliRunner()
@@ -36,6 +39,7 @@ def test_system_status_text_output(mock_get_db: MagicMock) -> None:
     assert "transactions" in out
     assert "matches pending" in out
     assert "uncategorized" in out
+    assert "reviews pending" in out
     assert "local:exports" in out
     assert "ready" in out
 
@@ -46,10 +50,18 @@ def _fixed_status() -> SystemStatus:
         transactions_count=5,
         transactions_date_range=(date(2025, 1, 1), date(2025, 3, 31)),
         last_import_at=None,
-        matches_pending=1,
-        account_links_pending=0,
-        merchant_links_pending=0,
-        security_links_pending=0,
+        review=ReviewStatus(
+            matches_pending=1,
+            categorize_pending=2,
+            account_links_pending=3,
+            merchant_links_pending=4,
+            security_links_pending=5,
+            investment_matches_pending=6,
+            account_names_pending=7,
+            auto_rules_pending=8,
+            rule_conflicts_pending=9,
+            source_categories_pending=10,
+        ),
         categorize_pending=3,
         transforms_pending=False,
         transforms_last_apply_at=None,
@@ -97,7 +109,10 @@ def test_system_status_json_output_is_the_mcp_sectioned_shape() -> None:
         "2025-03-31",
     ]
     assert overview["overview"]["matches"] == {"pending_review": 1}
-    assert overview["overview"]["categorization"] == {"uncategorized": 3}
+    assert overview["overview"]["categorization"] == {
+        "uncategorized": 3,
+        "pending_review": 2,
+    }
     assert exports == {
         "kind": "exports",
         "destinations": [
@@ -110,6 +125,31 @@ def test_system_status_json_output_is_the_mcp_sectioned_shape() -> None:
             }
         ],
     }
+
+
+@pytest.mark.usefixtures("_status_reads")
+def test_system_status_json_counts_every_review_queue() -> None:
+    """Each `reviews` kind has its own block, and `reviews` holds the total."""
+    result = runner.invoke(app, ["system", "status", "--output", "json"])
+    assert result.exit_code == 0, result.output
+    overview = json.loads(result.stdout)["data"]["sections"][0]["overview"]
+
+    counts = {
+        kind: overview[kind]["pending_review"] for kind in get_args(ReviewQueueKind)
+    }
+    assert counts == {
+        "matches": 1,
+        "categorization": 2,
+        "account_links": 3,
+        "merchant_links": 4,
+        "security_links": 5,
+        "investment_matches": 6,
+        "account_names": 7,
+        "auto_rules": 8,
+        "rule_conflicts": 9,
+        "source_categories": 10,
+    }
+    assert overview["reviews"] == {"pending_review": 55}
 
 
 def test_system_status_json_reports_a_held_lock_as_an_error_envelope(

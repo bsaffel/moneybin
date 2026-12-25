@@ -33,7 +33,7 @@ Usage: `moneybin transactions review [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--type` | text |  | all \| matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links \| account-names |
+| `--type` | text |  | all \| matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links \| account-names \| auto-rules \| rule-conflicts \| source-categories |
 | `--status` | flag |  | Show queue counts (the default) |
 | `--interactive` | flag |  | Review pending items with explicit decisions, skip, or quit |
 | `--confirm` | text, repeatable |  | Confirm exactly one item by ID; repeats are invalid |

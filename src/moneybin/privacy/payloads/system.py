@@ -158,29 +158,8 @@ class SystemStatusTransactionsInfo:
 
 
 @dataclass(frozen=True, slots=True)
-class SystemStatusMatchesInfo:
-    """Match queue sub-object inside SystemStatusPayload."""
-
-    pending_review: Annotated[int, DataClass.AGGREGATE]
-
-
-@dataclass(frozen=True, slots=True)
-class SystemStatusAccountLinksInfo:
-    """Account-link review queue sub-object inside SystemStatusPayload."""
-
-    pending_review: Annotated[int, DataClass.AGGREGATE]
-
-
-@dataclass(frozen=True, slots=True)
-class SystemStatusMerchantLinksInfo:
-    """Merchant-link review queue sub-object inside SystemStatusPayload."""
-
-    pending_review: Annotated[int, DataClass.AGGREGATE]
-
-
-@dataclass(frozen=True, slots=True)
-class SystemStatusSecurityLinksInfo:
-    """Security-link review queue sub-object inside SystemStatusPayload."""
+class SystemStatusReviewQueueInfo:
+    """Review queue sub-object inside SystemStatusPayload."""
 
     pending_review: Annotated[int, DataClass.AGGREGATE]
 
@@ -189,7 +168,10 @@ class SystemStatusSecurityLinksInfo:
 class SystemStatusCategorizationInfo:
     """Categorization queue sub-object inside SystemStatusPayload."""
 
+    # Every transaction with no category. ``pending_review`` is smaller: it
+    # leaves out the ones whose last proposal was rejected.
     uncategorized: Annotated[int, DataClass.AGGREGATE]
+    pending_review: Annotated[int, DataClass.AGGREGATE]
 
 
 @row_set(NO_ROW_SET)
@@ -323,11 +305,19 @@ class SystemStatusPayload:
 
     accounts: SystemStatusAccountsInfo
     transactions: SystemStatusTransactionsInfo
-    matches: SystemStatusMatchesInfo
-    account_links: SystemStatusAccountLinksInfo
-    merchant_links: SystemStatusMerchantLinksInfo
-    security_links: SystemStatusSecurityLinksInfo
+    # One block per `reviews` kind, under the same name; ``reviews`` is their
+    # total, with ``categorization`` counted by its ``pending_review``.
+    matches: SystemStatusReviewQueueInfo
+    account_links: SystemStatusReviewQueueInfo
+    merchant_links: SystemStatusReviewQueueInfo
+    security_links: SystemStatusReviewQueueInfo
+    investment_matches: SystemStatusReviewQueueInfo
+    account_names: SystemStatusReviewQueueInfo
+    auto_rules: SystemStatusReviewQueueInfo
+    rule_conflicts: SystemStatusReviewQueueInfo
+    source_categories: SystemStatusReviewQueueInfo
     categorization: SystemStatusCategorizationInfo
+    reviews: SystemStatusReviewQueueInfo
     transforms: SystemStatusTransformsInfo
     schema_drift: SystemStatusSchemaDrift | None
     gsheet: SystemStatusGsheetInfo

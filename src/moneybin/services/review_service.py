@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
+from typing import Self
 
+from moneybin.database import Database
 from moneybin.services.account_links_service import AccountLinksService
 from moneybin.services.account_name_reviews_service import AccountNameReviewsService
+from moneybin.services.auto_rule_service import AutoRuleService
 from moneybin.services.categorization import CategorizationService
 from moneybin.services.investment_matching_service import InvestmentMatchingService
 from moneybin.services.matching_service import MatchingService
@@ -15,28 +18,26 @@ from moneybin.services.security_links_service import SecurityLinksService
 
 @dataclass(frozen=True)
 class ReviewStatus:
-    """Counts for seven review queues at a point in time."""
+    """Pending counts for every review queue at a point in time.
+
+    One field per ``ReviewQueueKind``; a test holds the two lists together.
+    """
 
     matches_pending: int
     categorize_pending: int
     account_links_pending: int
     merchant_links_pending: int
     security_links_pending: int
-    investment_matches_pending: int = 0
-    account_names_pending: int = 0
+    investment_matches_pending: int
+    account_names_pending: int
+    auto_rules_pending: int
+    rule_conflicts_pending: int
+    source_categories_pending: int
 
     @property
     def total(self) -> int:
         """Sum of all review queues."""
-        return (
-            self.matches_pending
-            + self.categorize_pending
-            + self.account_links_pending
-            + self.merchant_links_pending
-            + self.security_links_pending
-            + self.investment_matches_pending
-            + self.account_names_pending
-        )
+        return sum(astuple(self))
 
 
 class ReviewService:
@@ -51,6 +52,7 @@ class ReviewService:
         security_links_service: SecurityLinksService,
         investment_matching_service: InvestmentMatchingService,
         account_name_reviews_service: AccountNameReviewsService,
+        auto_rule_service: AutoRuleService,
     ) -> None:
         """Bind to existing services."""
         self._match_service = match_service
@@ -60,6 +62,21 @@ class ReviewService:
         self._security_links_service = security_links_service
         self._investment_matching_service = investment_matching_service
         self._account_name_reviews_service = account_name_reviews_service
+        self._auto_rule_service = auto_rule_service
+
+    @classmethod
+    def for_database(cls, db: Database) -> Self:
+        """Bind to the default services over one connection."""
+        return cls(
+            match_service=MatchingService(db),
+            categorize_service=CategorizationService(db),
+            account_links_service=AccountLinksService(db),
+            merchant_links_service=MerchantLinksService(db),
+            security_links_service=SecurityLinksService(db),
+            investment_matching_service=InvestmentMatchingService(db),
+            account_name_reviews_service=AccountNameReviewsService(db),
+            auto_rule_service=AutoRuleService(db),
+        )
 
     def status(self) -> ReviewStatus:
         """Return current queue counts for all review domains."""
@@ -71,4 +88,9 @@ class ReviewService:
             security_links_pending=self._security_links_service.count_pending(),
             investment_matches_pending=self._investment_matching_service.count_pending(),
             account_names_pending=self._account_name_reviews_service.count_pending(),
+            auto_rules_pending=self._auto_rule_service.count_pending_proposals(),
+            rule_conflicts_pending=self._categorize_service.count_rule_conflicts(),
+            source_categories_pending=len(
+                self._categorize_service.list_unmapped_source_terms()
+            ),
         )

@@ -548,6 +548,22 @@ SELECT CAST(NULL AS VARCHAR) AS account_id,
 WHERE FALSE;
 """
 
+# core.dim_holdings_broker_positions — SQLMesh-managed view in production (the
+# broker's claim per position). Column shape mirrors
+# dim_holdings_broker_positions.sql's final SELECT.
+CORE_DIM_HOLDINGS_BROKER_POSITIONS_STUB_DDL = """\
+CREATE OR REPLACE VIEW core.dim_holdings_broker_positions AS
+SELECT CAST(NULL AS VARCHAR) AS account_id,
+       CAST(NULL AS VARCHAR) AS security_id,
+       CAST(NULL AS VARCHAR) AS currency_code,
+       CAST(NULL AS DECIMAL(28, 10)) AS provider_reported_quantity,
+       CAST(NULL AS DECIMAL(18, 2)) AS provider_reported_value,
+       CAST(NULL AS DECIMAL(28, 10)) AS vested_quantity,
+       CAST(NULL AS DECIMAL(18, 2)) AS vested_value,
+       CAST(NULL AS TIMESTAMPTZ) AS provider_reported_as_of
+WHERE FALSE;
+"""
+
 # core.fct_security_prices — SQLMesh SQL FULL-kind table in production.
 # Column shape mirrors fct_security_prices.sql's final SELECT.
 CORE_FCT_SECURITY_PRICES_DDL = """\
@@ -627,6 +643,7 @@ def create_core_dim_stub_views(db: Database) -> None:
     db.execute(CORE_FCT_REALIZED_FX_GAINS_DDL)
     db.execute(CORE_DIM_HOLDINGS_STUB_DDL)
     db.execute(CORE_DIM_HOLDINGS_BROKER_REPORTED_STUB_DDL)
+    db.execute(CORE_DIM_HOLDINGS_BROKER_POSITIONS_STUB_DDL)
     db.execute(CORE_FCT_SECURITY_PRICES_DDL)
     db.execute(CORE_FCT_EXCHANGE_RATES_DAILY_DDL)
     db.execute(CORE_FCT_EXCHANGE_RATES_STUB_DDL)

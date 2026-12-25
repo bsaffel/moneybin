@@ -11,6 +11,7 @@ then delegates to ``review_impl``.
 from __future__ import annotations
 
 import logging
+from dataclasses import asdict
 
 import typer
 
@@ -30,15 +31,28 @@ from moneybin.protocol.envelope import build_envelope
 
 logger = logging.getLogger(__name__)
 
-_VALID_TYPES = {
-    "all",
-    "matches",
-    "investment-matches",
-    "categorize",
-    "account-links",
-    "merchant-links",
-    "security-links",
-    "account-names",
+# Each --type value, the ReviewStatus field it counts, and its label.
+_QUEUES = {
+    "matches": ("matches_pending", "Matches pending"),
+    "investment-matches": ("investment_matches_pending", "Investment matches pending"),
+    "categorize": ("categorize_pending", "Categorization decisions pending"),
+    "account-links": ("account_links_pending", "Account-link decisions pending"),
+    "merchant-links": ("merchant_links_pending", "Merchant-link decisions pending"),
+    "security-links": ("security_links_pending", "Security-link decisions pending"),
+    "account-names": ("account_names_pending", "Account names to confirm"),
+    "auto-rules": ("auto_rules_pending", "Suggested automatic rules pending"),
+    "rule-conflicts": ("rule_conflicts_pending", "Rule conflicts pending"),
+    "source-categories": (
+        "source_categories_pending",
+        "Imported category terms to map",
+    ),
+}
+_VALID_TYPES = {"all", *_QUEUES}
+# Queues this command counts but cannot decide, and the command that lists each.
+_OWN_COMMAND = {
+    "auto-rules": "moneybin transactions categorize auto review",
+    "rule-conflicts": "moneybin transactions categorize rules list-conflicts",
+    "source-categories": "moneybin categories mappings pending",
 }
 
 
@@ -147,6 +161,11 @@ def review_impl(
                 "'moneybin review --type investment-matches --reject <proposal-id>'. "
                 "Accept with --confirm <proposal-id> and any required --field-choice values."
             )
+        if type_ in _OWN_COMMAND:
+            raise typer.BadParameter(
+                f"--interactive does not cover {type_}. "
+                f"Use '{_OWN_COMMAND[type_]}' to list them and see how to decide each."
+            )
         if limit < 1:
             raise typer.BadParameter("--limit must be at least 1", param_hint="--limit")
         policy = get_terminal_policy(no_pager=True)
@@ -164,6 +183,12 @@ def review_impl(
                 "Accept with --confirm <proposal-id> and any required --field-choice values.",
                 err=True,
             )
+            typer.echo(
+                "Suggested automatic rules, rule conflicts, and imported category "
+                "terms have their own commands. Run 'moneybin review' to see "
+                "whether any are waiting.",
+                err=True,
+            )
         run_review(type_, limit, policy)
         return
 
@@ -176,7 +201,7 @@ def transactions_review(
     type_: str | None = typer.Option(
         None,
         "--type",
-        help="all | matches | investment-matches | categorize | account-links | merchant-links | security-links | account-names",
+        help="all | matches | investment-matches | categorize | account-links | merchant-links | security-links | account-names | auto-rules | rule-conflicts | source-categories",
     ),
     status: bool = typer.Option(
         False, "--status", help="Show queue counts (the default)"
@@ -621,28 +646,12 @@ def _review_matches_noninteractive(
 
 def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
     from moneybin.cli.utils import handle_cli_errors
-    from moneybin.config import get_settings
-    from moneybin.services.account_links_service import AccountLinksService
     from moneybin.services.account_name_reviews_service import AccountNameReviewsService
-    from moneybin.services.categorization import CategorizationService
-    from moneybin.services.investment_matching_service import InvestmentMatchingService
-    from moneybin.services.matching_service import MatchingService
-    from moneybin.services.merchant_links_service import MerchantLinksService
     from moneybin.services.review_service import ReviewService
-    from moneybin.services.security_links_service import SecurityLinksService
 
     with handle_cli_errors(cli_actor="review"):
         with get_database(read_only=True) as db:
-            review_svc = ReviewService(
-                match_service=MatchingService(db, get_settings().matching),
-                categorize_service=CategorizationService(db),
-                account_links_service=AccountLinksService(db),
-                merchant_links_service=MerchantLinksService(db),
-                security_links_service=SecurityLinksService(db),
-                investment_matching_service=InvestmentMatchingService(db),
-                account_name_reviews_service=AccountNameReviewsService(db),
-            )
-            s = review_svc.status()
+            s = ReviewService.for_database(db).status()
             to_name = (
                 AccountNameReviewsService(db).pending()
                 if type_ == "account-names"
@@ -654,26 +663,7 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
     # Subset the typed payload per --type filter so the JSON shape
     # matches the documented per-type contract.
     if type_ == "all":
-        data: object = ReviewStatusPayload(
-            matches_pending=s.matches_pending,
-            categorize_pending=s.categorize_pending,
-            account_links_pending=s.account_links_pending,
-            merchant_links_pending=s.merchant_links_pending,
-            security_links_pending=s.security_links_pending,
-            total=s.total,
-            investment_matches_pending=s.investment_matches_pending,
-            account_names_pending=s.account_names_pending,
-        )
-    elif type_ == "matches":
-        data = {"matches_pending": s.matches_pending}
-    elif type_ == "investment-matches":
-        data = {"investment_matches_pending": s.investment_matches_pending}
-    elif type_ == "categorize":
-        data = {"categorize_pending": s.categorize_pending}
-    elif type_ == "account-links":
-        data = {"account_links_pending": s.account_links_pending}
-    elif type_ == "merchant-links":
-        data = {"merchant_links_pending": s.merchant_links_pending}
+        data: object = ReviewStatusPayload(**asdict(s), total=s.total)
     elif type_ == "account-names":
         from moneybin.privacy.payloads.reviews import (
             AccountNamePendingDetails,
@@ -684,8 +674,8 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
             account_names_pending=s.account_names_pending,
             accounts=[AccountNamePendingDetails.from_domain(a) for a in to_name],
         )
-    else:  # type_ == "security-links"
-        data = {"security_links_pending": s.security_links_pending}
+    else:
+        data = {_QUEUES[type_][0]: getattr(s, _QUEUES[type_][0])}
     render_or_json(
         build_envelope(data=data)
         if type_ == "account-names"
@@ -696,20 +686,10 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
     if output == OutputFormat.JSON:
         return
 
-    labels = {
-        "matches": ("Matches pending", s.matches_pending),
-        "investment-matches": (
-            "Investment matches pending",
-            s.investment_matches_pending,
-        ),
-        "categorize": ("Categorization decisions pending", s.categorize_pending),
-        "account-links": ("Account-link decisions pending", s.account_links_pending),
-        "merchant-links": ("Merchant-link decisions pending", s.merchant_links_pending),
-        "security-links": ("Security-link decisions pending", s.security_links_pending),
-        "account-names": ("Account names to confirm", s.account_names_pending),
-    }
-    selected = labels.items() if type_ == "all" else ((type_, labels[type_]),)
-    pairs = [(label, str(count)) for _, (label, count) in selected]
+    selected = _QUEUES if type_ == "all" else (type_,)
+    pairs = [
+        (_QUEUES[queue][1], str(getattr(s, _QUEUES[queue][0]))) for queue in selected
+    ]
     if type_ == "all":
         pairs.append(("Total", str(s.total)))
     if type_ == "matches" and s.matches_pending == 0:
@@ -724,6 +704,11 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
         )
     else:
         action = "Use 'moneybin review --status' to refresh these counts."
+    own_commands = [
+        f"{_QUEUES[queue][1]}: run '{command}'."
+        for queue, command in _OWN_COMMAND.items()
+        if queue in selected and getattr(s, _QUEUES[queue][0])
+    ]
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [build_summary(pairs, title="Review queue")]
     if to_name:
@@ -737,7 +722,7 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
             for account in to_name
         )
     emit_human_result(
-        compose_human_result(parts, disclosures=[action]),
+        compose_human_result(parts, disclosures=[*own_commands, action]),
         policy=policy,
         finite_read=True,
         no_pager=no_pager,
