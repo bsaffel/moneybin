@@ -1271,7 +1271,7 @@ class AccountService:
 
         numbers: dict[str, set[str]] = {}
         if last_four is None:
-            wanted = wanted.lstrip("0")
+            significant = wanted.lstrip("0")
             for account_id, value in self._db.execute(
                 f"""
                 SELECT account_id, ref_value
@@ -1294,7 +1294,9 @@ class AccountService:
                 number = normalize_account_identifier(value.rpartition(":")[2])
                 numbers.setdefault(account_id, set()).add(number.lstrip("0"))
             exact = {
-                account_id for account_id, held in numbers.items() if wanted in held
+                account_id
+                for account_id, held in numbers.items()
+                if significant and significant in held
             }
             if exact:
                 return "account_number", exact

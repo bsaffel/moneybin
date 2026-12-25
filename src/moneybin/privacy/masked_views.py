@@ -74,7 +74,8 @@ def _masked_expression(column: str, data_class: DataClass) -> str | None:
         # Bounded here, not trusted: a longer value still shows only its tail.
         return f"right({text}, 4)"
     # The suffix keeps different values apart in a GROUP BY or JOIN; one shared
-    # mask would merge them and answer wrongly without an error.
+    # mask would merge them and answer wrongly without an error. Eight hex digits
+    # are plenty: a profile holds far too few identifiers to collide.
     suffix = f"'~' || left(sha256({_SALT_QUERY} || {text}), 8)"
     if strength is MaskStrength.WHOLE:
         return f"'*****' || {suffix}"

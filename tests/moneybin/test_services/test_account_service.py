@@ -1770,6 +1770,16 @@ class TestResolveByNumber:
         assert self._found(numbered_db, "777700000") == []
 
     @pytest.mark.unit
+    def test_a_last_four_that_starts_with_zero_is_still_offered(
+        self, numbered_db: Database
+    ) -> None:
+        numbered_db.execute(
+            "UPDATE core.dim_accounts SET last_four = '0123' "
+            "WHERE account_id = 'tail_only'"
+        )
+        assert self._found(numbered_db, "00000123") == [("tail_only", "last_four", 0.5)]
+
+    @pytest.mark.unit
     @pytest.mark.parametrize("query", ["5678", "****5678", "x5678", "…5678"])
     def test_a_last_four_returns_every_account_that_has_it(
         self, numbered_db: Database, query: str
