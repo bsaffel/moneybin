@@ -41,6 +41,7 @@ from moneybin.services.import_confirmation import (
     ImportConfirmationRequiredError,
     SignConventionProposal,
 )
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     ImportService,
     PDFNeedsExtractionError,
@@ -738,7 +739,7 @@ def test_recipe_from_redacted_text_replays_against_original(
     result = ImportService(db).apply_pdf_bridge_response(
         canary_pdf,
         {"recipe": recipe, "rows": rows},
-        account_bindings={"@0": "new"},
+        ImportRequest(account_bindings={"@0": "new"}),
     )
 
     assert result.outcome == "applied", result.reject_reason

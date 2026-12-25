@@ -17,6 +17,7 @@ transactions, each present in both sources), not observed from the pipeline.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,11 @@ from moneybin.database import Database
 from moneybin.orchestration.refresh import refresh
 from moneybin.services.account_links_service import AccountLinksService
 from moneybin.services.account_resolution_types import AccountProposalDict
-from moneybin.services.import_confirmation import ImportConfirmationRequiredError
+from moneybin.services.import_confirmation import (
+    ActorKind,
+    ImportConfirmationRequiredError,
+)
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from tests.import_helpers import import_answering_gate
 from tests.moneybin.db_helpers import link_raw_accounts
@@ -39,7 +44,12 @@ _FIXTURES = (
 
 
 def _gated_proposal(
-    svc: ImportService, path: Path, /, **kwargs: object
+    svc: ImportService,
+    path: Path,
+    request: ImportRequest,
+    /,
+    *,
+    actor_kind: ActorKind = "human",
 ) -> AccountProposalDict:
     """Import ``path`` expecting the account gate; return its lone proposal.
 
@@ -50,7 +60,7 @@ def _gated_proposal(
     scenario that wants to see what the matcher found reads it here.
     """
     with pytest.raises(ImportConfirmationRequiredError) as raised:
-        svc.import_file(path, **kwargs)  # pyright: ignore[reportArgumentType]
+        svc.import_file(path, request, refresh=False, actor_kind=actor_kind)
     outcome = raised.value.outcome
     assert outcome.reason == "account_confirmation", outcome.reason
     assert len(outcome.account_proposals) == 1, outcome.account_proposals
@@ -117,17 +127,21 @@ def test_cross_source_twins_collapse_to_canonical_accounts() -> None:
         # binding adopts above detection, so both sources share one canonical id.
         svc.import_file(
             _FIXTURES / "wf_checking.csv",
-            new_account="WF Checking",
-            account_bindings={"wf-checking": checking_id},
-            confirm=True,
+            ImportRequest(
+                new_account="WF Checking",
+                account_bindings={"wf-checking": checking_id},
+                confirm=True,
+            ),
             actor_kind="human",
             refresh=False,
         )
         svc.import_file(
             _FIXTURES / "wf_savings.csv",
-            new_account="WF Savings",
-            account_bindings={"wf-savings": savings_id},
-            confirm=True,
+            ImportRequest(
+                new_account="WF Savings",
+                account_bindings={"wf-savings": savings_id},
+                confirm=True,
+            ),
             actor_kind="human",
             refresh=False,
         )
@@ -161,7 +175,9 @@ def test_cross_source_twins_collapse_to_canonical_accounts() -> None:
 @pytest.mark.scenarios
 @pytest.mark.slow
 @pytest.mark.parametrize("actor_kind", ["human", "agent"])
-def test_csv_twin_gates_on_the_last4_bridge_for_every_actor(actor_kind: str) -> None:
+def test_csv_twin_gates_on_the_last4_bridge_for_every_actor(
+    actor_kind: ActorKind,
+) -> None:
     """Importing the Wells-Fargo csv twin (no binding) is GATED for BOTH actors.
 
     The derived last4 ('1111') + filename-resolved institution ('wells_fargo')
@@ -192,10 +208,8 @@ def test_csv_twin_gates_on_the_last4_bridge_for_every_actor(actor_kind: str) -> 
         proposal = _gated_proposal(
             svc,
             _FIXTURES / "wells_fargo_checking.csv",
-            new_account="WF Checking (...1111)",
-            confirm=True,
+            ImportRequest(new_account="WF Checking (...1111)", confirm=True),
             actor_kind=actor_kind,
-            refresh=False,
         )
 
         # The bridge fired, and named the ofx account it wants to merge onto.
@@ -236,10 +250,8 @@ def test_shared_last4_collision_surfaces_both_candidates_never_merges() -> None:
         proposal = _gated_proposal(
             svc,
             _FIXTURES / "wells_fargo_checking.csv",
-            new_account="WF (...1212)",
-            confirm=True,
+            ImportRequest(new_account="WF (...1212)", confirm=True),
             actor_kind="agent",
-            refresh=False,
         )
 
         cand_ids = {c["account_id"] for c in proposal["candidates"]}
@@ -283,14 +295,12 @@ def test_csv_twin_matches_accepts_and_collapses_end_to_end() -> None:
         run_step("transform", scenario.setup, db, env=env)  # dim gets derived last4
         # 2) CSV twin, NO account_bindings -> the bridge fires and the import
         #    stops, naming the ofx account as its institution_last4 candidate.
-        csv_kwargs = {
-            "new_account": "WF Checking (...1111)",
-            "confirm": True,
-            "actor_kind": "agent",
-            "refresh": False,
-        }
+        csv_request = ImportRequest(
+            new_account="WF Checking (...1111)",
+            confirm=True,
+        )
         proposal = _gated_proposal(
-            svc, _FIXTURES / "wells_fargo_checking.csv", **csv_kwargs
+            svc, _FIXTURES / "wells_fargo_checking.csv", csv_request, actor_kind="agent"
         )
         assert [c["signal"] for c in proposal["candidates"]] == ["institution_last4"], (
             "matcher produced no institution_last4 candidate"
@@ -301,8 +311,12 @@ def test_csv_twin_matches_accepts_and_collapses_end_to_end() -> None:
         #    source_native link on the ofx account instead of minting its own.
         svc.import_file(
             _FIXTURES / "wells_fargo_checking.csv",
-            account_bindings={proposal["source_account_key"]: checking_id},
-            **csv_kwargs,  # pyright: ignore[reportArgumentType]
+            replace(
+                csv_request,
+                account_bindings={proposal["source_account_key"]: checking_id},
+            ),
+            refresh=False,
+            actor_kind="agent",
         )
         # 4) Re-materialize -> dedup -> re-materialize: the csv re-keys onto the ofx
         #    account and the twin transactions collapse.
@@ -352,8 +366,7 @@ def test_csv_first_then_ofx_matches_accepts_and_collapses_end_to_end() -> None:
         import_answering_gate(
             svc,
             _FIXTURES / "wells_fargo_checking.csv",
-            new_account="WF Checking (...1111)",
-            confirm=True,
+            ImportRequest(new_account="WF Checking (...1111)", confirm=True),
             actor_kind="agent",
             refresh=False,
         )
@@ -361,7 +374,7 @@ def test_csv_first_then_ofx_matches_accepts_and_collapses_end_to_end() -> None:
         run_step("transform", scenario.setup, db, env=env)  # dim gets institution+last4
         # 2) OFX statement second -> the bridge fires and the import stops,
         #    naming the CSV-minted account as its institution_last4 candidate.
-        proposal = _gated_proposal(svc, _FIXTURES / "wf_checking.qfx", refresh=False)
+        proposal = _gated_proposal(svc, _FIXTURES / "wf_checking.qfx", ImportRequest())
         assert [c["signal"] for c in proposal["candidates"]] == ["institution_last4"], (
             "matcher produced no institution_last4 candidate"
         )
@@ -370,8 +383,10 @@ def test_csv_first_then_ofx_matches_accepts_and_collapses_end_to_end() -> None:
         #    source_native link lands on the csv-minted account.
         svc.import_file(
             _FIXTURES / "wf_checking.qfx",
+            ImportRequest(
+                account_bindings={proposal["source_account_key"]: csv_account_id}
+            ),
             refresh=False,
-            account_bindings={proposal["source_account_key"]: csv_account_id},
         )
         # 4) Re-materialize -> dedup -> re-materialize: the ofx re-keys onto the csv
         #    account and the twin transactions collapse.
@@ -432,10 +447,8 @@ def test_reissued_card_surfaces_a_reissue_candidate_through_real_import() -> Non
         proposal = _gated_proposal(
             svc,
             _FIXTURES / "wells_fargo_checking.csv",
-            new_account="Replacement Card (...9876)",
-            confirm=True,
+            ImportRequest(new_account="Replacement Card (...9876)", confirm=True),
             actor_kind="agent",
-            refresh=False,
         )
 
         assert [c["signal"] for c in proposal["candidates"]] == ["institution_reissue"]
@@ -587,14 +600,12 @@ def test_accepting_a_link_rematches_without_a_second_manual_step() -> None:
 
         # 2) The CSV twin arrives. The gate fires and names the ofx account —
         #    asserted so that answering it below is an answer, not a shortcut.
-        csv_kwargs = {
-            "new_account": "WF Checking (...1111)",
-            "confirm": True,
-            "actor_kind": "agent",
-            "refresh": False,
-        }
+        csv_request = ImportRequest(
+            new_account="WF Checking (...1111)",
+            confirm=True,
+        )
         proposal = _gated_proposal(
-            svc, _FIXTURES / "wells_fargo_checking.csv", **csv_kwargs
+            svc, _FIXTURES / "wells_fargo_checking.csv", csv_request, actor_kind="agent"
         )
         assert [c["signal"] for c in proposal["candidates"]] == ["institution_last4"]
         assert proposal["candidates"][0]["account_id"] == checking_id
@@ -606,8 +617,11 @@ def test_accepting_a_link_rematches_without_a_second_manual_step() -> None:
         #    unable to see across them.
         svc.import_file(
             _FIXTURES / "wells_fargo_checking.csv",
-            account_bindings={proposal["source_account_key"]: "new"},
-            **csv_kwargs,  # pyright: ignore[reportArgumentType]
+            replace(
+                csv_request, account_bindings={proposal["source_account_key"]: "new"}
+            ),
+            refresh=False,
+            actor_kind="agent",
         )
         refresh(db, steps=["transform", "match"])
 

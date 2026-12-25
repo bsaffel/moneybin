@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from moneybin.services.import_confirmation import ImportConfirmationRequiredError
+from moneybin.services.import_request import ImportRequest
 
 if TYPE_CHECKING:
     from moneybin.services.import_service import (
@@ -37,7 +39,11 @@ def _first_contact_bindings(exc: ImportConfirmationRequiredError) -> dict[str, s
 
 
 def import_answering_gate(
-    service: ImportService, file_path: Path, /, **kwargs: Any
+    service: ImportService,
+    file_path: Path,
+    request: ImportRequest | None = None,
+    /,
+    **kwargs: Any,
 ) -> ImportResult:
     """Import ``file_path``, answering a first-contact account gate with "new".
 
@@ -58,11 +64,14 @@ def import_answering_gate(
     any batch opens or any row lands; a residue-leaving gate would break every
     caller of this helper at once.
     """
+    request = request or ImportRequest()
     try:
-        return service.import_file(file_path, **kwargs)
+        return service.import_file(file_path, request, **kwargs)
     except ImportConfirmationRequiredError as exc:
         return service.import_file(
-            file_path, account_bindings=_first_contact_bindings(exc), **kwargs
+            file_path,
+            replace(request, account_bindings=_first_contact_bindings(exc)),
+            **kwargs,
         )
 
 
@@ -70,6 +79,7 @@ def apply_bridge_answering_gate(
     service: ImportService,
     file_path: Path,
     bridge_response: dict[str, Any],
+    request: ImportRequest | None = None,
     /,
     **kwargs: Any,
 ) -> BridgeApplyResult:
@@ -79,12 +89,24 @@ def apply_bridge_answering_gate(
     about bridge round-tripping needs the same way past an account it never
     cared about.
     """
+    request = request or ImportRequest()
     try:
-        return service.apply_pdf_bridge_response(file_path, bridge_response, **kwargs)
+        return service.apply_pdf_bridge_response(
+            file_path, bridge_response, request, **kwargs
+        )
     except ImportConfirmationRequiredError as exc:
         return service.apply_pdf_bridge_response(
             file_path,
             bridge_response,
-            account_bindings=_first_contact_bindings(exc),
+            replace(request, account_bindings=_first_contact_bindings(exc)),
             **kwargs,
         )
+
+
+def sent_options(call: Any) -> dict[str, Any]:
+    """Flatten one recorded import call: its request's fields plus its keywords."""
+    keywords = dict(call.kwargs)
+    request = keywords.pop("request", None) or next(
+        arg for arg in call.args if isinstance(arg, ImportRequest)
+    )
+    return {f.name: getattr(request, f.name) for f in fields(request)} | keywords

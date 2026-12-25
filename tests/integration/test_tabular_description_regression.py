@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from moneybin.database import Database
+from moneybin.services.import_request import ImportRequest
 
 FIXTURES_DIR = Path(__file__).parent.parent / "fixtures" / "tabular"
 
@@ -45,7 +46,7 @@ def test_tabular_import_preserves_description(
     assert fixture.exists(), f"missing fixture: {fixture}"
 
     result = ImportService(db).import_file(
-        fixture, new_account="checking", confirm=True
+        fixture, ImportRequest(new_account="checking", confirm=True)
     )
     assert result.transactions > 0, "fixture should yield transactions"
     assert result.core_tables_rebuilt, "transforms should have run"

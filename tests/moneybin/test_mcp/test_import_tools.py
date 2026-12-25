@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -47,11 +48,13 @@ from moneybin.services.import_confirmation import (
     ImportConfirmationRequiredError,
     ProposedMapping,
 )
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     BridgeApplyResult,
     ImportResult,
     ReviewedTabularPlan,
 )
+from tests.import_helpers import sent_options
 from tests.moneybin.pdf_statement_fixtures import write_card_statement_pdf
 from tests.moneybin.test_mcp.schema_assertions import isolated_server, listed_tool
 
@@ -1546,15 +1549,14 @@ async def test_import_preview_coarse_post_date_matches_what_import_stores(
             ImportConfirmationRequiredError,
         )
 
-        import_kwargs: dict[str, Any] = {
-            "new_account": "post_date_preview_test",
-            "refresh": False,
-            "confirm": True,
-            "overrides": {"transaction_date": "Date", "post_date": "Posted"},
-            "save_format": False,
-        }
+        request = ImportRequest(
+            new_account="post_date_preview_test",
+            confirm=True,
+            overrides={"transaction_date": "Date", "post_date": "Posted"},
+            save_format=False,
+        )
         try:
-            result = ImportService(db).import_file(xlsx, **import_kwargs)
+            result = ImportService(db).import_file(xlsx, request, refresh=False)
         except ImportConfirmationRequiredError as exc:
             # Incidental to this test: the account resolver's fallback rung
             # always offers mcp_db's seeded accounts as weak candidates for a
@@ -1567,7 +1569,7 @@ async def test_import_preview_coarse_post_date_matches_what_import_stores(
                 for proposal in exc.outcome.account_proposals
             }
             result = ImportService(db).import_file(
-                xlsx, account_bindings=bindings, **import_kwargs
+                xlsx, replace(request, account_bindings=bindings), refresh=False
             )
         assert result.rows_loaded == 2
         stored_post_dates = [
@@ -1627,15 +1629,14 @@ async def test_import_preview_post_date_only_override_matches_what_import_stores
             ImportConfirmationRequiredError,
         )
 
-        import_kwargs: dict[str, Any] = {
-            "new_account": "post_date_only_preview_test",
-            "refresh": False,
-            "confirm": True,
-            "overrides": {"post_date": "Posted"},
-            "save_format": False,
-        }
+        request = ImportRequest(
+            new_account="post_date_only_preview_test",
+            confirm=True,
+            overrides={"post_date": "Posted"},
+            save_format=False,
+        )
         try:
-            result = ImportService(db).import_file(xlsx, **import_kwargs)
+            result = ImportService(db).import_file(xlsx, request, refresh=False)
         except ImportConfirmationRequiredError as exc:
             assert exc.outcome.reason == "account_confirmation"
             bindings = {
@@ -1643,7 +1644,7 @@ async def test_import_preview_post_date_only_override_matches_what_import_stores
                 for proposal in exc.outcome.account_proposals
             }
             result = ImportService(db).import_file(
-                xlsx, account_bindings=bindings, **import_kwargs
+                xlsx, replace(request, account_bindings=bindings), refresh=False
             )
         assert result.rows_loaded == 2
         stored_post_dates = [
@@ -1703,15 +1704,14 @@ async def test_import_preview_post_date_only_override_with_native_transaction_da
             ImportConfirmationRequiredError,
         )
 
-        import_kwargs: dict[str, Any] = {
-            "new_account": "e1_native_preview_test",
-            "refresh": False,
-            "confirm": True,
-            "overrides": {"post_date": "Posted"},
-            "save_format": False,
-        }
+        request = ImportRequest(
+            new_account="e1_native_preview_test",
+            confirm=True,
+            overrides={"post_date": "Posted"},
+            save_format=False,
+        )
         try:
-            result = ImportService(db).import_file(xlsx, **import_kwargs)
+            result = ImportService(db).import_file(xlsx, request, refresh=False)
         except ImportConfirmationRequiredError as exc:
             assert exc.outcome.reason == "account_confirmation"
             bindings = {
@@ -1719,7 +1719,7 @@ async def test_import_preview_post_date_only_override_with_native_transaction_da
                 for proposal in exc.outcome.account_proposals
             }
             result = ImportService(db).import_file(
-                xlsx, account_bindings=bindings, **import_kwargs
+                xlsx, replace(request, account_bindings=bindings), refresh=False
             )
         assert result.rows_loaded == 2
         stored = db.execute(
@@ -1908,7 +1908,9 @@ async def test_import_confirm_loads_stored_bytes_after_post_hash_swap(
 
     from moneybin.services.import_service import ImportResult
 
-    def capture_import(_service: object, path: Path, **kwargs: object) -> ImportResult:
+    def capture_import(
+        _service: object, path: Path, _request: ImportRequest, **kwargs: object
+    ) -> ImportResult:
         captured["live_bytes"] = path.read_bytes()
         captured.update(kwargs)
         return ImportResult(
@@ -2385,9 +2387,9 @@ async def test_import_confirm_coarse_elicits_pdf_sign_then_imports_snapshot(
     assert response.data.import_id == "imp_pdf_sign"
     confirm.assert_awaited_once()
     assert apply.call_count == 3
-    assert apply.call_args_list[0].kwargs["confirm"] is False
-    assert apply.call_args_list[1].kwargs["confirm"] is False
-    assert apply.call_args_list[2].kwargs["confirm"] is True
+    assert sent_options(apply.call_args_list[0])["confirm"] is False
+    assert sent_options(apply.call_args_list[1])["confirm"] is False
+    assert sent_options(apply.call_args_list[2])["confirm"] is True
     assert apply.call_args_list[2].kwargs["source_bytes"] == source_bytes
     assert [name for name in threaded if name.startswith("_")] == [
         "_load_import_confirm_preview",
@@ -2434,7 +2436,10 @@ async def test_import_confirm_coarse_refuses_changed_pdf_sign_proposal(
     assert response.error is not None
     assert response.error.code == "import_sign_proposal_changed"
     confirm.assert_awaited_once()
-    assert [call.kwargs["confirm"] for call in apply.call_args_list] == [False, False]
+    assert [sent_options(call)["confirm"] for call in apply.call_args_list] == [
+        False,
+        False,
+    ]
     from moneybin.database import get_database
     from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
 
@@ -2486,7 +2491,10 @@ async def test_import_confirm_coarse_refuses_disappeared_pdf_sign_proposal(
 
     assert response.error is not None
     assert response.error.code == "import_sign_proposal_changed"
-    assert [call.kwargs["confirm"] for call in apply.call_args_list] == [False, False]
+    assert [sent_options(call)["confirm"] for call in apply.call_args_list] == [
+        False,
+        False,
+    ]
     from moneybin.database import get_database
     from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
 
@@ -2692,7 +2700,7 @@ async def test_import_confirm_coarse_revalidates_tabular_sign_inside_write_attem
 
     assert response.error is None
     assert [
-        call.kwargs["human_sign_confirmation"] for call in apply.call_args_list
+        sent_options(call)["human_sign_confirmation"] for call in apply.call_args_list
     ] == [False, False, True]
 
 
@@ -2791,7 +2799,7 @@ async def test_import_confirm_coarse_revalidates_bridge_sign_inside_write_attemp
     assert response.error is None
     assert (response.data.outcome, response.data.row_count) == ("imported", 1)
     assert response.data.row_kind == "transactions"
-    assert [call.kwargs["confirm"] for call in apply.call_args_list] == [
+    assert [sent_options(call)["confirm"] for call in apply.call_args_list] == [
         False,
         False,
         True,
@@ -3146,7 +3154,7 @@ async def test_import_confirm_bridge_sign_degraded_client_retries_with_opaque_to
 
     assert confirmed.error is None
     assert confirmed.data.import_id == "imp_bridge_token"
-    assert [call.kwargs["confirm"] for call in apply.call_args_list] == [
+    assert [sent_options(call)["confirm"] for call in apply.call_args_list] == [
         False,
         False,
         False,
@@ -3274,7 +3282,10 @@ async def test_import_confirm_bridge_token_without_reconstructed_proposal_is_mis
 
     assert retried.error is not None
     assert retried.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
-    assert [call.kwargs["confirm"] for call in apply.call_args_list] == [False, False]
+    assert [sent_options(call)["confirm"] for call in apply.call_args_list] == [
+        False,
+        False,
+    ]
 
 
 async def test_import_confirm_bridge_token_is_bound_to_exact_response(
@@ -3328,7 +3339,7 @@ async def test_import_confirm_bridge_token_is_bound_to_exact_response(
 
     assert changed.error is not None
     assert changed.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
-    assert all(call.kwargs["confirm"] is False for call in apply.call_args_list)
+    assert all(sent_options(call)["confirm"] is False for call in apply.call_args_list)
     from moneybin.database import get_database
 
     with get_database(read_only=True) as db:
@@ -3512,6 +3523,7 @@ async def test_import_confirm_invalid_bridge_flushes_observation_once_after_roll
         _service: object,
         _path: Path,
         _response: dict[str, object],
+        _request: ImportRequest,
         **kwargs: object,
     ) -> object:
         observations = kwargs["observations"]
@@ -3564,6 +3576,7 @@ async def test_import_confirm_late_failure_discards_success_observations(
     def observed_import(
         _service: object,
         path: Path,
+        _request: ImportRequest,
         **kwargs: object,
     ) -> ImportResult:
         observations = kwargs["observations"]
@@ -3620,6 +3633,7 @@ async def test_import_confirm_success_flushes_observations_exactly_once(
     def observed_import(
         _service: object,
         path: Path,
+        _request: ImportRequest,
         **kwargs: object,
     ) -> ImportResult:
         observations = kwargs["observations"]
@@ -4012,8 +4026,8 @@ async def test_import_confirm_coarse_forwards_bindings_to_the_bridge_apply(
     )
 
     assert confirmed.error is None, confirmed.error
-    assert apply.call_args.kwargs["account_bindings"] == {"chase_1234": "new"}
-    assert apply.call_args.kwargs["account_metadata"] == {
+    assert sent_options(apply.call_args)["account_bindings"] == {"chase_1234": "new"}
+    assert sent_options(apply.call_args)["account_metadata"] == {
         "@0": {"account_name": "Road Trips"}
     }
 
@@ -5381,7 +5395,7 @@ class TestImportFilesConfirmationRequired:
                 refresh=False,
                 account_bindings={"1111": "new"},
             )
-        assert mock_service.import_file.call_args.kwargs["account_bindings"] == {
+        assert sent_options(mock_service.import_file.call_args)["account_bindings"] == {
             "1111": "new"
         }
 
@@ -5477,10 +5491,10 @@ class TestImportFilesConfirmationRequired:
                 account_metadata={"checking": {"account_name": "Road Trips"}},
             )
 
-        assert mock_service.import_file.call_args.kwargs["account_bindings"] == {
+        assert sent_options(mock_service.import_file.call_args)["account_bindings"] == {
             "checking": "new"
         }
-        assert mock_service.import_file.call_args.kwargs["account_metadata"] == {
+        assert sent_options(mock_service.import_file.call_args)["account_metadata"] == {
             "checking": {"account_name": "Road Trips"}
         }
 
@@ -6444,7 +6458,7 @@ class TestImportFilesFailureDetail:
             "moneybin.mcp.tools.import_tools.get_database", _fake_database
         )
 
-        def _one(path: Path, **_kw: object) -> ImportResult:
+        def _one(path: Path, _request: ImportRequest, **_kw: object) -> ImportResult:
             # The locked file raises the real OS error the batch loop sees;
             # only the *successful* half is stubbed, so the failure path
             # under test stays genuine.
