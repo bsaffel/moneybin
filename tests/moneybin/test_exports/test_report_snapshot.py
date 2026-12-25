@@ -18,7 +18,7 @@ from moneybin.errors import UserError
 from moneybin.exports.renderers import render_parquet
 from moneybin.exports.service import ExportService
 from moneybin.exports.snapshot import PreparedExport
-from moneybin.privacy.taxonomy import CLASSIFICATION, DataClass
+from moneybin.privacy.taxonomy import DataClass
 from moneybin.reports._framework.catalog import (
     ReportCatalog,
     ReportStatus,
@@ -33,7 +33,7 @@ from moneybin.reports._framework.contract import (
 )
 from moneybin.reports._framework.dynamic import (
     DEGRADED_PENDING_DEDUP,
-    DEGRADED_STALE_CLASSIFICATION,
+    DEGRADED_UNREADABLE_ROW,
 )
 from moneybin.reports._framework.introspect import build_spec
 from moneybin.services.user_reports_service import UserReportsService
@@ -81,7 +81,6 @@ def _spec() -> ReportSpec:
         report_id="test:export",
         name="test_export",
         view=_VIEW,
-        classes=classes,
         parameter_classes={
             "top": DataClass.AGGREGATE,
             "account_number": DataClass.ACCOUNT_IDENTIFIER,
@@ -182,8 +181,6 @@ def test_prepare_report_executes_once_and_preserves_the_report_receipt(
         },
         "freshness": None,
         "graduation_eligibility": None,
-        # A report the catalog holds no drift verdict for — every packaged report,
-        # and a saved one whose stored class map still matches its SQL.
         "degraded": False,
         "degraded_reason": None,
         "semantics": {
@@ -242,23 +239,11 @@ def test_a_report_with_no_graph_backed_view_records_a_null_manifest_source(
     json.dumps(snapshot.manifest)
 
 
-def test_prepare_report_carries_a_degraded_reports_drift_into_the_receipt(
+def test_prepare_report_carries_a_degraded_reason_into_the_receipt(
     db: Database,
 ) -> None:
-    """A drifting saved report still exports, and the artifact says it drifted.
-
-    R4 serves a stale class map fail-closed: every column whose upstream class
-    moved is masked to ``UNRESOLVED``. The rows written to the file are therefore
-    not the rows the report's own ``output_classes`` describe, and an artifact
-    outlives the session that produced it — a reader months later has no other
-    way to learn that the columns were masked by drift rather than empty at
-    source.
-
-    It does not *refuse*: masking more than declared is not an availability
-    failure, and refusing would turn one upstream reclassification into an export
-    outage for every saved report that reads the affected column.
-    """
-    reason = "stale_classification: upstream classification changed for amount"
+    """An artifact outlives the session, so it must carry the reason itself."""
+    reason = f"{DEGRADED_UNREADABLE_ROW}: ValueError; the stored report cannot be read"
     saved = replace(_spec(), report_id="user:rab12cd34ef56", name="my_export")
     service = _service(
         db,
@@ -376,7 +361,6 @@ def test_a_redacted_builtin_report_export_keeps_its_reviewed_sql(
         report_id="test:saved",
         name="saved_export",
         view=_VIEW,
-        classes=classes,
         parameter_classes={},
         columns=output_columns(classes),
         semantics=TEST_SEMANTICS,
@@ -465,7 +449,7 @@ def test_a_redacted_user_report_export_withholds_a_sensitive_column_alias(
     ``routing_number AS "021000021"`` copies a critical literal into the workbook
     header, the data-dictionary entry, and the receipt's ``output_classes`` key.
     ``apply_export_redaction`` transforms row values only, so all three survive
-    beside a cell masked to ``*****`` — in the same artifact that already
+    beside a hidden cell — in the same artifact that already
     withholds the SQL for exactly this threat.
 
     Every authored name goes, not only the masked column's — ``my_account`` is
@@ -504,7 +488,9 @@ def test_a_redacted_user_report_export_withholds_a_sensitive_column_alias(
         "redacted_column_1",
         "redacted_column_2",
     ]
-    assert table.rows == (("*****", "acct_11112222"),)
+    [(number, account)] = table.rows
+    assert str(number).startswith("*****~")
+    assert account == "acct_11112222"
     assert "021000021" not in json.dumps(redacted.manifest)
     assert "021000021" not in json.dumps(redacted.data_dictionary)
     assert redacted.provenance is not None
@@ -523,6 +509,7 @@ def test_a_redacted_user_report_export_withholds_a_sensitive_column_alias(
 
     # The alias is the author's own label for their own data: an unredacted
     # export publishes the value itself, so withholding the name buys nothing.
+    assert unredacted.tables[0].rows == (("021000021", "acct_11112222"),)
     assert [column.name for column in unredacted.tables[0].columns] == [
         "021000021",
         "my_account",
@@ -537,8 +524,8 @@ def test_a_redacted_user_report_export_withholds_a_sensitive_parameter_name(
     The receipt keys both ``parameters`` and ``parameter_classes`` by declared
     name and the subject repeats them, so
     ``WHERE routing_number = $acct_021000021`` publishes the literal three more
-    times beside a value masked to ``*****``. ``only_account`` goes with it: a
-    declared name is authored text whatever its value's class turns out to be.
+    times. Its values go too: they are the author's own text, so no class says
+    which of them would be safe to publish.
 
     The ``builtin``-tier half of this is
     ``test_prepare_report_applies_redaction_after_raw_execution``, which pins that
@@ -591,15 +578,15 @@ def test_a_redacted_user_report_export_withholds_a_sensitive_parameter_name(
 
     expected = {
         "redacted_parameter_1": "*****",
-        "redacted_parameter_2": "acct_11112222",
+        "redacted_parameter_2": "*****",
     }
     assert redacted.subject.as_manifest()["parameters"] == expected
     assert redacted.provenance is not None
     assert redacted.provenance.receipt is not None
     assert redacted.provenance.receipt["parameters"] == expected
     assert redacted.provenance.receipt["parameter_classes"] == {
-        "redacted_parameter_1": DataClass.ROUTING_NUMBER.value,
-        "redacted_parameter_2": DataClass.RECORD_ID.value,
+        "redacted_parameter_1": DataClass.AGGREGATE.value,
+        "redacted_parameter_2": DataClass.AGGREGATE.value,
     }
     assert "021000021" not in json.dumps(redacted.manifest)
 
@@ -708,7 +695,7 @@ def test_a_redacted_user_report_export_keeps_its_column_names_distinct(
         "redacted_column_1",
         "redacted_column_2",
     ]
-    assert table.rows == (("*****", "acct_11112222"),)
+    assert table.rows[0][1] == "acct_11112222"
 
 
 def test_a_redacted_builtin_report_export_keeps_its_declared_column_names(
@@ -733,72 +720,6 @@ def test_a_redacted_builtin_report_export_keeps_its_declared_column_names(
     ]
 
 
-def test_a_redacted_user_report_export_withholds_a_drifted_column_alias(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The drift sentence names the same columns the header rename withholds.
-
-    ``spec_from_row`` writes every moved column into ``degraded_reason`` so a
-    reader learns which ones went stale — the author's own labels, which is the
-    right answer on their own terminal. Copied verbatim into a redacted artifact
-    it republishes exactly the text the rename, the class-map key, and the
-    withheld SQL all withhold, one field over.
-
-    A redacted receipt publishes the reason *code* instead: still enough to tell
-    a stale class map from an unreadable row months later, without the names.
-    """
-    create_core_tables_raw(db.conn)
-    db.execute(
-        "INSERT INTO core.dim_accounts (account_id) VALUES (?)", ["acct_11112222"]
-    )
-    report_id = (
-        UserReportsService(db)
-        .create(
-            name="drifting_alias",
-            query_sql='SELECT account_id AS "021000021" FROM core.dim_accounts',
-            actor="cli",
-        )
-        .report_id
-    )
-    # The saved map says RECORD_ID; this is the upward move R4 serves fail-closed.
-    reclassified = dict(CLASSIFICATION)
-    reclassified[("core", "dim_accounts")] = {
-        **CLASSIFICATION[("core", "dim_accounts")],
-        "account_id": DataClass.ROUTING_NUMBER,
-    }
-    monkeypatch.setattr("moneybin.privacy.sql_lineage.CLASSIFICATION", reclassified)
-
-    redacted = ExportService(db).prepare_report(
-        profile="test",
-        report_id=report_id,
-        report_parameters={},
-    )
-
-    assert redacted.provenance is not None
-    assert redacted.provenance.receipt is not None
-    assert redacted.provenance.receipt["degraded"] is True
-    assert (
-        redacted.provenance.receipt["degraded_reason"] == DEGRADED_STALE_CLASSIFICATION
-    )
-    assert "021000021" not in json.dumps(redacted.manifest)
-
-    unredacted = ExportService(db).prepare_report(
-        profile="test",
-        report_id=report_id,
-        report_parameters={},
-        redaction_mode="unredacted",
-    )
-
-    # Same rule as the header: an unredacted export publishes the value itself,
-    # so naming the column that carries it costs nothing.
-    assert unredacted.provenance is not None
-    assert unredacted.provenance.receipt is not None
-    reason = unredacted.provenance.receipt["degraded_reason"]
-    assert isinstance(reason, str)
-    assert reason.startswith(DEGRADED_STALE_CLASSIFICATION)
-    assert "021000021" in reason
-
-
 def test_prepare_report_exports_every_row_without_the_mcp_response_cap(
     db: Database,
 ) -> None:
@@ -817,7 +738,6 @@ def test_prepare_report_exports_every_row_without_the_mcp_response_cap(
         runner=runner,
         columns=(OutputColumn("value", "Value.", DataClass.AGGREGATE),),
         semantics=TEST_SEMANTICS,
-        classes={"value": DataClass.AGGREGATE},
         examples=(),
     )
 
@@ -908,7 +828,6 @@ def test_prepare_report_uses_one_raw_execution_for_each_output_policy(
             ),
         ),
         semantics=TEST_SEMANTICS,
-        classes={"account_number": DataClass.ACCOUNT_IDENTIFIER},
         examples=(),
     )
     service = ExportService(db, report_catalog=ReportCatalog((spec,)))
@@ -940,29 +859,23 @@ def test_prepare_report_uses_one_raw_execution_for_each_output_policy(
     assert calls == 2
 
 
-def test_a_saved_report_masking_a_numeric_column_still_exports_to_parquet(
+def test_a_saved_report_computing_over_a_hidden_column_exports_its_real_answer(
     db: Database,
     tmp_path: Path,
 ) -> None:
-    """The whole chain a saved report walks to a typed artifact, driven end to end.
-
-    Lineage hands ``INSTITUTION_ACCOUNT_NUMBER`` down through ``length()`` without
-    the column's type, so a saved report is the only way to reach a masked value
-    whose declared type is not text: no built-in report declares a masking class
-    on any output column, and both masked bundle columns are already ``VARCHAR``.
-    That makes this reachable only through the feature this branch adds, which is
-    why the coverage is here and not at the renderer alone.
-    """
+    """A redacted export must not mask a count because of what it counted."""
     create_core_tables_raw(db.conn)
     db.execute(
-        "INSERT INTO core.dim_accounts (account_id, last_four) VALUES (?, ?)",
-        ["acct_11112222", "4021"],
+        "INSERT INTO core.dim_accounts (account_id, routing_number) "
+        "VALUES ('acct_1', '021000021'), ('acct_2', '026009593')"
     )
     report_id = (
         UserReportsService(db)
         .create(
-            name="masked_length",
-            query_sql="SELECT length(last_four) AS n FROM core.dim_accounts",
+            name="routing_count",
+            query_sql=(
+                "SELECT COUNT(DISTINCT routing_number) AS n FROM core.dim_accounts"
+            ),
             actor="cli",
         )
         .report_id
@@ -974,14 +887,8 @@ def test_a_saved_report_masking_a_numeric_column_still_exports_to_parquet(
         report_parameters={},
     )
 
-    table = snapshot.tables[0]
-    assert [(column.duckdb_type, column.data_class) for column in table.columns] == [
-        ("VARCHAR", DataClass.INSTITUTION_ACCOUNT_NUMBER)
-    ]
-    assert table.rows == (("*****",),)
-
+    assert snapshot.redaction_mode == "redacted"
     rendered = render_parquet(snapshot, tmp_path / "bundle")
-
     assert duckdb.read_parquet(str(rendered.table_files[report_id])).fetchall() == [
-        ("*****",)
+        (2,)
     ]

@@ -990,7 +990,7 @@ def import_files_command(
     classes_returned: list[str] | None = None
     if any(_gates_an_account(f) for f in files_list):
         # defer import to keep CLI cold-start light
-        from moneybin.privacy.classified_envelope import (
+        from moneybin.privacy.classification import (
             classify,
         )
 

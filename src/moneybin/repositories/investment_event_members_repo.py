@@ -42,6 +42,7 @@ class InvestmentEventMembersRepo(BaseRepo):
     repository = "investment_event_members"
     table_ref = INVESTMENT_EVENT_MEMBERS
     pk_columns = ("membership_id",)
+    watermark_columns = ("projection_changed_at",)
 
     def _fetch_row(self, membership_id: str) -> dict[str, Any] | None:
         return self._fetch_one(self.table_ref, _COLUMNS, "membership_id", membership_id)

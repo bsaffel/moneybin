@@ -12,23 +12,20 @@ the `reports` MCP tool, the CLI, `export report`, `reports explain` — reads th
 spec and nothing else. What varies between report *kinds* is only where the spec
 comes from.
 
-Three kinds are supported; two have instances today. Pick the row you are
-writing, then read its section.
+Two kinds are supported. Pick the row you are writing, then read its section.
 
 | Kind | Where the spec comes from | Who declares the classes |
 |---|---|---|
 | **Materialized** SQL-backed | An `@report` runner in the repo | The author, verified against derivation in CI |
-| **Runner-less view** — supported, none shipped | The generated `_derived_classes.py` | Derivation, checked in |
 | **User-created** (dynamic) | A row in `app.user_reports`, via `spec_from_row` | Derivation, at save time — the user never declares one |
 
-All ten built-in reports are `@report` runners, so `DERIVED_REPORT_CLASSES` is
-currently empty. The runner-less path still works; nothing uses it.
+A `reports.*` view with no `@report` runner is not a third kind: it has no
+declared classes, and CI fails on it.
 
 ## A new report is SQL-backed — anything else needs explicit approval first
 
-Every kind above answers with a query the caller can read and rerun. Write one
-of the two repo-authored forms: an `@report` runner returning a `ReportQuery`,
-or a runner-less `reports.*` view. **Before inventing any kind whose rows come
+Both kinds above answer with a query the caller can read and rerun. Write an
+`@report` runner returning a `ReportQuery`. **Before inventing any kind whose rows come
 out of Python instead of SQL, stop and get Brandon's explicit yes. Do not start
 the code and ask afterward.** With no user reachable (subagent, autonomous run),
 take the SQL path and say so.
@@ -59,30 +56,27 @@ them and still runs:
    and docstring into a `ReportSpec` and generates the CLI command and `TableRef`
    wiring from that one definition — see
    `docs/specs/extension-contracts.md` §"Report contract".
-3. A declared `classes={...}` map on `@report` naming every output column's
-   `DataClass`, plus a `class_downgrades={...}` entry (with a real reason) for
-   any column whose declared class sits below its derived floor.
-
-A SQL view with no runner instead gets its classes from the generated module —
-see "Runner-less views" below.
+3. A `columns=(OutputColumn(...), ...)` tuple on `@report` declaring every
+   output column once — name, description, `DataClass` — plus a
+   `class_downgrades={...}` entry (with a real reason) for any column whose
+   declared class sits below its derived floor.
 
 ## User-created reports declare nothing, and that is the point
 
-A user-created report is a row: name, SQL, declared parameters. Its privacy
-contract is **derived from the SQL at save time** and stored
-(`reports/_framework/derive.py`), and `spec_from_row` rebuilds a `ReportSpec`
-from that row on every read. Nothing about authoring one belongs in this file —
-there is no file to author. What a contributor touching that path must know:
+A user-created report is a row: name, SQL, declared parameters. `spec_from_row`
+rebuilds a `ReportSpec` from it on every read, and its SQL runs against the same
+masked views as `sql_query`. Nothing about privacy is declared or stored, and
+nothing about authoring one belongs in this file — there is no file to author.
+What a contributor touching that path must know:
 
-- **Never let a user-supplied class into the map.** A parameter's class comes
-  from the column it is compared against; an output column's from lineage. A
-  declared class would be a user widening their own masking floor.
-- **The stored map is authoritative at run time, and drift-checked.** A
-  `class_fingerprint` over derivation's inputs decides whether the stored map is
-  still current; a mismatch re-derives and fails closed on any column that moved
-  upward (`docs/specs/reports-dynamic.md` R4).
-- **`reports reclassify` is the only path that lowers a stored floor**, it
-  requires a human confirmation, and it is audited. Do not add a second one.
+- **Plan the views on every run.** `plan_saved_query`
+  (`reports/_framework/derive.py`) repeats every refusal and picks the views from
+  the live schema. A stored copy of either would go stale.
+- **Never store a privacy decision on the row.** A class map, a drift key and a
+  command to lower a floor existed and were removed
+  (`docs/specs/reports-dynamic.md` R4).
+- **A class shown for a saved report's column is a label**, for reading and money
+  formatting. `unresolved` there means untraced, not hidden.
 - **Not every saved report can graduate** into the materialized form above:
   `report_materialization.py::materialization_blockers` answers why not, and
   `reports explain` reports it.
@@ -91,10 +85,9 @@ Full contract: [`reports-dynamic.md`](../../docs/specs/reports-dynamic.md).
 
 ## Classes are declared, then mechanically verified — never hand-waved
 
-Everything in this section is about the one kind where a human writes the class
-map — materialized, SQL-backed. The user tier inverts it — derivation *is* the
-author there, so there is no declaration to verify against, and the equivalent
-guard is the drift fingerprint.
+Everything in this section is about the one kind where a human declares the
+classes — materialized, SQL-backed. The user tier declares none: its account numbers are
+hidden before its SQL runs.
 
 The declaration is the **runtime authority** (ADR-013:
 [`013-report-classification-declared.md`](../../docs/decisions/013-report-classification-declared.md)
@@ -155,21 +148,6 @@ complete, and fails the build if the two disagree.
   all, the exact shape of gap that let a coverage hole through undetected
   before this branch.
 
-**Runner-less views (no `@report`).** None ship today —
-`DERIVED_REPORT_CLASSES` is `{}` — but the path is live. Their classes would
-live in the generated, checked-in
-`src/moneybin/reports/definitions/_derived_classes.py` — never edit it by hand.
-Regenerate after adding or changing a runner-less model, and after deleting the
-last one, with:
-
-```bash
-make generate-report-classes
-```
-
-then commit the resulting `_derived_classes.py`.
-`tests/privacy/test_sql_query.py::test_generated_classes_are_current` fails CI
-if the checked-in file has drifted from what derivation produces now.
-
 ## `reports.*` membership means user-facing — nothing else
 
 Per the reports-overview umbrella's D3: **being in `reports.*` *is* the
@@ -224,7 +202,7 @@ checks the opaque-ID naming invariant across every registered report.
 
 R1-R4 of `docs/specs/reports-foundation.md` ship the mechanical checks this
 file describes: `report_class_derivation.py`'s asserts, the two scenario tests
-above, and `build_spec`'s validation of `classes`/`class_downgrades`
+above, and `build_spec`'s validation of `columns`/`class_downgrades`
 (`src/moneybin/reports/_framework/introspect.py`) all run whether or not this
 rule was read. **This file is the map, not the fence** — skipping it costs you
 a slower first attempt at a new report, not a silent privacy hole.

@@ -29,7 +29,6 @@ from moneybin.mcp.confirmation import (
 )
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.sharing_consent import refuse_grant_from_network_caller
-from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.consent import ConsentMode
 from moneybin.privacy.log import (
     MAX_LOG_ROWS,
@@ -97,25 +96,6 @@ def _privacy_position(cursor: str | None) -> KeysetPosition | None:
         ) from exc
 
 
-def _privacy_coarse_envelope(
-    data: PrivacyStatusView | PrivacyLogView,
-    *,
-    total_count: int,
-    returned_count: int,
-    next_cursor: str | None = None,
-    actions: list[str] | None = None,
-) -> ResponseEnvelope[PrivacyCoarsePayload]:
-    """Build and redact one dynamically classified privacy view."""
-    return build_classified_envelope(
-        data,
-        total_count=total_count,
-        returned_count=returned_count,
-        next_cursor=next_cursor,
-        actions=actions,
-        has_more=next_cursor is not None,
-    )
-
-
 @mcp_tool(
     domain="privacy",
     dynamic_classification=True,
@@ -151,8 +131,8 @@ def privacy_coarse(
                 for grant in status.active_grants
             ],
         )
-        return _privacy_coarse_envelope(
-            data,
+        return build_envelope(
+            data=data,
             total_count=len(data.active_grants),
             returned_count=len(data.active_grants),
             actions=["Use privacy_consent_set(state='granted') to add consent"],
@@ -199,11 +179,12 @@ def privacy_coarse(
         if next_cursor is not None
         else []
     )
-    return _privacy_coarse_envelope(
-        PrivacyLogView(events=rows),
+    return build_envelope(
+        data=PrivacyLogView(events=rows),
         total_count=page.total_count,
         returned_count=len(rows),
         next_cursor=next_cursor,
+        has_more=next_cursor is not None,
         actions=actions,
     )
 

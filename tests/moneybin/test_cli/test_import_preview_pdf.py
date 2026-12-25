@@ -882,7 +882,7 @@ def test_released_json_privacy_log_records_bridge_classes(
     """I1: the CLI egress row names the same classes MCP records for a release."""
     import json
 
-    from moneybin.privacy.classified_envelope import classify
+    from moneybin.privacy.classification import classify
     from moneybin.privacy.payloads.imports import ImportPdfBridgePreviewPayload
 
     monkeypatch.delenv("CLAUDECODE", raising=False)

@@ -153,7 +153,6 @@ _HELP_COMMANDS: list[list[str]] = [
     ["reports", "create"],
     ["reports", "set"],
     ["reports", "delete"],
-    ["reports", "reclassify"],
     ["reports", "net-worth"],
     ["reports", "net-worth-currencies"],
     ["reports", "net-worth-accounts"],

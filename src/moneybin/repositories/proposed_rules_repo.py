@@ -65,6 +65,7 @@ class ProposedRulesRepo(BaseRepo):
 
     table_ref = PROPOSED_RULES
     pk_columns = ("proposed_rule_id",)
+    watermark_columns = ("proposed_at",)
     # #517's blank-text rule; restore-path enforcement lives in
     # BaseRepo._require_admissible (#547).
     _CATEGORY_TEXT_COLUMNS = ("category", "subcategory")

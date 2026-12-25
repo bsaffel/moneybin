@@ -33,6 +33,7 @@ class TransactionIdAliasesRepo(BaseRepo):
 
     table_ref = TRANSACTION_ID_ALIASES
     pk_columns = ("old_transaction_id",)
+    watermark_columns = ("created_at",)
 
     def undo_event(
         self,

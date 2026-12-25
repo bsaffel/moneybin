@@ -342,7 +342,6 @@ Description: Monthly spending trend with MoM, YoY, and 3-month-trailing deltas.
 Reads:       reports.spending_trend
 Graduation:  already_materialized
 Updated:     -
-Fingerprint: -
 ┏━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━┓
 ┃ column           ┃ class      ┃ origin   ┃ upstream ┃
 ┡━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━┩
@@ -361,7 +360,7 @@ Fingerprint: -
 └──────────────────┴────────────┴──────────┴──────────┘
 ```
 
-The `SQL:` and `Template:` blocks that follow the table, the closing `Withheld from the rendered SQL (classed above the lowest tier): ?1, ?2` line, and the blank line plus the description's second paragraph, which wraps at this width, are trimmed here. `Updated` and `Fingerprint` print `-` because a built-in has neither. The SQL reads the `reports.spending_trend` view, which the [data model](../reference/data-model.md) documents column by column, and you can run it yourself with `moneybin sql query` once you replace each `?` with a literal: the date bounds stay withheld as `?` because their values carry a privacy class, and `sql query` binds nothing. The `class` column is what decides masking when the report leaves the machine through MCP or an export. `Graduation` says whether the report could be materialized as a view of its own; `Fingerprint`, on a saved report, is a hash over the SQL text, the classes of every column it reads, and the current masking policy for each of those classes; a run whose recomputed hash differs — the SQL was rewritten, even to the same shape, or a policy moved — re-derives the classes before serving anything.
+The `SQL:` and `Template:` blocks that follow the table, the closing `Withheld from the rendered SQL (classed above the lowest tier): ?1, ?2` line, and the blank line plus the description's second paragraph, which wraps at this width, are trimmed here. `Updated` prints `-` because a built-in has no edit date. The SQL reads the `reports.spending_trend` view, which the [data model](../reference/data-model.md) documents column by column, and you can run it yourself with `moneybin sql query` once you replace each `?` with a literal: the date bounds stay withheld as `?` because their values carry a privacy class, and `sql query` binds nothing. The `class` column is what decides masking when the report leaves the machine through MCP or an export. `Graduation` says whether the report could be materialized as a view of its own.
 
 ## JSON
 
@@ -427,7 +426,7 @@ Report:    coffee
 Report ID: user:r4e8db8ea2568
 ```
 
-`currency_code` sits in the grouping key and the rank is taken within it, so a profile holding two currencies gets a top five per currency rather than one sum across both. Saving a report derives its privacy classes and checks nothing about its arithmetic, so keeping currencies apart in your own SQL is on you; the built-ins do it this same way. `--sql-file` takes the query from a file instead. Run it by name:
+`currency_code` sits in the grouping key and the rank is taken within it, so a profile holding two currencies gets a top five per currency rather than one sum across both. Saving a report checks that the query runs and nothing about its arithmetic, so keeping currencies apart in your own SQL is on you; the built-ins do it this same way. `--sql-file` takes the query from a file instead. Run it by name:
 
 ```console
 $ uv run moneybin reports run coffee --param "category=Food & Drink"
@@ -442,7 +441,7 @@ $ uv run moneybin reports run coffee --param "category=Food & Drink"
 └───────────────┴───────────────┴───────────┘
 ```
 
-You never declare privacy classes. MoneyBin derives them from the SQL at save time — a column read from `core.fct_transactions.merchant_name` is a `merchant_name`, a sum over `amount` is a `txn_amount` — and stores them, so on `run`, `explain`, and the MCP tool a saved report masks exactly as a built-in does. A redacted export goes further, because a saved report's column names, parameter names, and SQL are your own text; the [Export](#export) section says what it withholds:
+You never declare anything about privacy. A saved report runs against views that already hide account and routing numbers, the way [`moneybin sql query`](sql-access.md) does: a full number reads as a stand-in such as `****5678~a3b54a21`, and every count, sum and score is the real answer. `reports create` names the hidden columns your query reads. Two things follow. A filter on a full number finds nothing, so use `moneybin accounts resolve` to find an account by its number and filter on its account ID. And the part after `~` changes from one run to the next, so don't store it. A redacted export goes further, because a saved report's column names, parameter names, and SQL are your own text; the [Export](#export) section says what it withholds:
 
 ```console
 $ uv run moneybin reports explain coffee --param "category=Food & Drink"
@@ -453,7 +452,6 @@ Description: Top merchants in one category
 Reads:       core.fct_transactions
 Graduation:  eligible
 Updated:     2026-09-27 12:01:40.543148
-Fingerprint: a5ff30ae3f62c0dd6368d61fbc135744746672b11e247952a2d8abfba8b35a71
 ┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 ┃ column        ┃ class         ┃ origin   ┃ upstream                            ┃
 ┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
@@ -465,7 +463,7 @@ Fingerprint: a5ff30ae3f62c0dd6368d61fbc135744746672b11e247952a2d8abfba8b35a71
 
 The `SQL:` and `Template:` lines under that table are trimmed above; they print the saved query in bound and template form, each on one line that is never wrapped or cropped however long the query is.
 
-A report may read `raw.*` or `prep.*` too, but those schemas declare few columns, so everything else is returned as stored, and an AI app needs your remembered PDF consent to run a report over `raw.pdf_*`. Keep saved reports on `core.*` and `reports.*` unless you have read [what the AI provider sees](what-the-ai-sees.md). When a derived class is stricter than the column deserves, `reports reclassify` lowers it for one column, with a `--reason`, and the change is audited.
+A report may read `raw.*` or `prep.*` too, but those schemas declare few columns, so everything else is returned as stored, and an AI app needs your remembered PDF consent to run a report over `raw.pdf_*`. Keep saved reports on `core.*` and `reports.*` unless you have read [what the AI provider sees](what-the-ai-sees.md).
 
 The rest of the lifecycle:
 
@@ -492,7 +490,7 @@ Report:    coffee
 Report ID: user:r4e8db8ea2568
 ```
 
-`reports set` also renames (`--name`), re-describes, and replaces the SQL or the parameters, re-deriving the privacy classes when it does. `--restore` unarchives. A delete is audited; `system audit undo` brings the report back.
+`reports set` also renames (`--name`), re-describes, and replaces the SQL or the parameters, checking the query again when it does. `--restore` unarchives. A delete is audited; `system audit undo` brings the report back.
 
 ## One display currency
 

@@ -414,8 +414,8 @@ and returns them as stored with it. A saved report over them always masks them.
 That sentence joined the consent text with redaction policy version 3.
 
 A saved report's stored definition is the person's own text and is not gated:
-its SQL and column map in `app.user_reports`, and their copies in the audit log,
-can name a PDF column.
+its SQL in `app.user_reports`, and its copies in the audit log, can name a PDF
+column.
 
 ### 6. Vendor terms summary
 

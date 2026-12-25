@@ -1,7 +1,7 @@
-"""Per-report column classification from the report's declared ``classes`` map.
+"""Per-report column classification from the report's declared ``columns``.
 
-A report declares its output-column→DataClass map on ``@report`` (the privacy
-contract); this module maps a query's actual result columns onto it. We declare
+A report declares each output column's DataClass on ``@report`` (the privacy
+contract); this module maps a query's actual result columns onto them. We declare
 rather than derive because SQLMesh deploys each ``reports.*`` view as a
 ``SELECT * FROM <internal physical table>`` pointer — lineage on the view body
 classifies the pointer, not the logic, and falls through to passthrough (a PII
@@ -31,27 +31,23 @@ _FAIL_CLOSED = FAIL_CLOSED_CLASS
 
 
 def classify_columns(spec: ReportSpec, columns: list[str]) -> dict[str, DataClass]:
-    """Class for each result column from the report's declared ``classes`` map.
+    """Class for each result column from the report's declared ``columns``.
 
     A column the report did not declare fails closed to ``_FAIL_CLOSED`` so an
     undeclared column can never leak in the clear. The completeness test asserts
     every real view column is declared, so this fallback should never fire for a
     correctly-declared report — it is defense in depth.
     """
+    classes = spec.classes
     classified: dict[str, DataClass] = {}
     undeclared = 0
     for col in columns:
-        declared = spec.classes.get(col)
+        declared = classes.get(col)
         if declared is None:
             undeclared += 1
             declared = _FAIL_CLOSED
         classified[col] = declared
     if undeclared:
-        # Neither the report name nor the alias. A packaged report's undeclared
-        # column is a build-time bug CI catches, so the tier that reaches this at
-        # runtime is the user tier — where both are text the user typed, and
-        # `amazon_spend` is as plausible a merchant name as a column one. The
-        # report_id identifies the event; the response names the masked columns.
         logger.warning(
             f"report {spec.report_id} has {undeclared} undeclared column(s); "
             "failing closed (masked)."

@@ -30,6 +30,7 @@ class InvestmentMatchFieldResolutionsRepo(BaseRepo):
     repository = "investment_match_field_resolutions"
     table_ref = INVESTMENT_MATCH_FIELD_RESOLUTIONS
     pk_columns = ("resolution_id",)
+    watermark_columns = ("created_at", "retired_at")
 
     def _fetch_row(self, resolution_id: str) -> dict[str, Any] | None:
         return self._fetch_one(self.table_ref, _COLUMNS, "resolution_id", resolution_id)
