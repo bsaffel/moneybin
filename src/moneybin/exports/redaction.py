@@ -23,10 +23,9 @@ _MASKED_DUCKDB_TYPE = "VARCHAR"
 def _redacted_column(column: PreparedColumn) -> PreparedColumn:
     """Declare the type the mask produced, not the one it replaced.
 
-    A column's DuckDB type is captured from the *unredacted* cursor, and a saved
-    report's lineage hands a class down through an expression without its type —
-    ``SELECT length(last_four) AS n`` keeps ``INSTITUTION_ACCOUNT_NUMBER`` on a
-    ``BIGINT``. Masking then makes the value text, and a declaration left behind
+    A column's DuckDB type is captured from the *unredacted* cursor, and an
+    extension report may declare a masking class on a ``BIGINT``. Masking then
+    makes the value text, and a declaration left behind
     describes an export nobody asked for: ``parquet_schema_for`` believes it and
     fails the whole artifact with ``ArrowInvalid``, while CSV writes happily
     beneath a manifest that promises a number.

@@ -9,8 +9,7 @@ column was affected.
 
 This guard exists because the same defect was found and fixed six times across
 three review rounds, in six different functions — the collision warning, the
-reclassify log, the two save notes, the undeclared-column warning, and the
-parameter-reclassification warning. Fixing each as it was reported never
+two save notes, the undeclared-column warning, and others since removed. Fixing each as it was reported never
 generalized, because nothing enumerated the shape. This does.
 
 Paired with behavioural tests rather than standing alone (a source scan cannot

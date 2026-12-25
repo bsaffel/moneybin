@@ -598,7 +598,6 @@ Description: Monthly spending trend with MoM, YoY, and 3-month-trailing deltas.
 Reads:       reports.spending_trend
 Graduation:  already_materialized
 Updated:     -
-Fingerprint: -
 ┏━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━┓
 ┃ column           ┃ class      ┃ origin   ┃ upstream ┃
 ┡━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━┩
@@ -627,7 +626,7 @@ What to notice:
 
 - **`class`** decides masking when the report leaves the machine through MCP or an export.
 - **`Graduation`** says whether the report could be materialized as a view of its own.
-- **`Updated` and `Fingerprint`** print `-` because a built-in has neither.
+- **`Updated`** prints `-` because a built-in has no edit date.
 
 To run the SQL yourself with `moneybin sql query`, first replace each `?` with a literal, because `sql query` binds nothing. The date bounds stay withheld as `?` because their values carry a privacy class. This query reads the `reports.spending_trend` view, which the [data model](../reference/data-model.md) documents column by column.
 
@@ -665,7 +664,7 @@ A saved report is a read-only `SELECT` stored in the profile, with typed paramet
     └───────────────┴───────────────┴───────────┘
     ```
 
-3. Check the privacy classes MoneyBin derived for each column:
+3. Check each column's privacy class and where it comes from:
 
     ```bash
     uv run moneybin reports explain coffee --param "category=Food & Drink"
@@ -679,7 +678,6 @@ A saved report is a read-only `SELECT` stored in the profile, with typed paramet
     Reads:       core.fct_transactions
     Graduation:  eligible
     Updated:     2026-09-27 12:01:40.543148
-    Fingerprint: a5ff30ae3f62c0dd6368d61fbc135744746672b11e247952a2d8abfba8b35a71
     ┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
     ┃ column        ┃ class         ┃ origin   ┃ upstream                            ┃
     ┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
@@ -699,21 +697,20 @@ The `SQL:` and `Template:` lines under the last table are trimmed. They print th
 
 ### Keep currencies apart
 
-Saving a report derives its privacy classes and checks nothing about its arithmetic, so keeping currencies apart in your own SQL is on you.
+Saving a report checks that the query runs and nothing about its arithmetic, so keeping currencies apart in your own SQL is on you.
 
 The query above shows how. `currency_code` sits in the grouping key and the rank is taken within it. A profile holding two currencies gets a top five per currency rather than one sum across both. The built-ins do it this same way.
 
 ### What a saved report masks
 
-You never declare privacy classes. MoneyBin derives them from the SQL at save time and stores them. A column read from `core.fct_transactions.merchant_name` is a `merchant_name`; a sum over `amount` is a `txn_amount`. On `run`, `explain`, and the MCP tool, a saved report masks exactly as a built-in does.
+You never declare anything about privacy. A saved report runs against views that already hide account and routing numbers, the way [`moneybin sql query`](sql-access.md) does. A full number reads as a stand-in such as `****5678~a3b54a21`, and every count, sum and score is the real answer. `reports create` names the hidden columns your query reads.
 
+- **A filter on a full number finds nothing.** Use `moneybin accounts resolve` to find an account by its number, then filter on its account ID.
+- **The part after `~` changes from one run to the next,** so don't store it.
 - **Redacted exports go further,** because a saved report's column names, parameter names, and SQL are your own text. [Export a report](#export-a-report) says what is withheld.
 - **`raw.*` and `prep.*`** declare few columns, so everything else a report reads there is returned as stored. An AI app needs your remembered PDF consent to run a report over `raw.pdf_*`.
-- **A class stricter than the column deserves** can be lowered for one column with `reports reclassify` and a `--reason`. The change is audited.
 
 Keep saved reports on `core.*` and `reports.*` unless you have read [what the AI provider sees](what-the-ai-sees.md).
-
-`Fingerprint` is a hash over the SQL text, the classes of every column it reads, and the current masking policy for each of those classes. The hash changes when the SQL is rewritten, even to the same shape, or a policy moves. A run whose recomputed hash differs re-derives the classes before serving anything.
 
 ### List, archive, and delete
 
@@ -769,7 +766,7 @@ Report:    coffee
 Report ID: user:r4e8db8ea2568
 ```
 
-`reports set` also renames (`--name`), re-describes, and replaces the SQL or the parameters, re-deriving the privacy classes when it does.
+`reports set` also renames (`--name`), re-describes, and replaces the SQL or the parameters, checking the query again when it does.
 
 ## Export a report
 

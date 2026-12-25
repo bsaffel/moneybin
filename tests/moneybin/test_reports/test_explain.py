@@ -2,10 +2,9 @@
 
 ``docs/specs/reports-dynamic.md`` R6 (the verify surface) and R9 (provenance
 renders identically across tiers). The rendering rule these tests pin down is
-the one that keeps the provenance surface inside the same classification
-pipeline as the data surface: a parameter classed above LOW keeps its
-placeholder, because rendering is not execution and never passes through
-``redact_records``.
+that a packaged report's parameter classed above LOW keeps its placeholder,
+because rendering is not execution and never passes through ``redact_records``.
+A saved report's parameters are the user's own text and are always rendered.
 """
 
 from __future__ import annotations
@@ -16,13 +15,12 @@ import pytest
 
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.privacy.taxonomy import CLASSIFICATION, DataClass
-from moneybin.reports._framework.catalog import get_report_catalog
+from moneybin.privacy.taxonomy import DataClass
+from moneybin.reports._framework.catalog import catalog_to_payload, get_report_catalog
 from moneybin.reports._framework.contract import (
     Binding,
     ParamSpec,
     ReportQuery,
-    ReportSpec,
 )
 from moneybin.reports._framework.explain import explain_report, explain_spec
 from moneybin.reports._framework.introspect import build_spec
@@ -105,14 +103,10 @@ def _explain_saved(
 # ---------------------------------------------------------------------------
 
 
-def test_a_low_classed_parameter_renders_as_a_literal_in_the_executed_form(
+def test_a_saved_reports_parameter_renders_as_a_literal_in_the_executed_form(
     saved_db: Database, service: UserReportsService
 ) -> None:
-    """The benign twin of the withholding rule: a LOW binding IS rendered.
-
-    ``account_id`` is a minted opaque surrogate (RECORD_ID, LOW), so there is
-    nothing to withhold and the executed form must be pasteable as-is.
-    """
+    """The caller typed the value, so the form that ran is shown pasteable."""
     explanation = _explain_saved(
         saved_db,
         service,
@@ -129,47 +123,25 @@ def test_a_low_classed_parameter_renders_as_a_literal_in_the_executed_form(
 
 
 def test_an_above_low_parameter_keeps_its_placeholder_in_the_executed_form(
-    saved_db: Database, service: UserReportsService
+    saved_db: Database,
 ) -> None:
     """R9: rendering is not execution, so it never passes through redaction.
 
-    A routing number bound as a filter would be returned verbatim by report
-    inspection while the same value is masked in every row of the result it
-    explains. The placeholder is retained instead — honest about what was
-    withheld, and still pasteable into the SQL console.
+    The placeholder is retained rather than masked: ``'****0021'`` is not a
+    routing number, and printing it would claim that string is what ran.
     """
-    explanation = _explain_saved(
-        saved_db,
-        service,
-        sql=("SELECT account_id FROM core.dim_accounts WHERE routing_number = $rn"),
-        params=[_declare("rn")],
-        parameters={"rn": "021000021"},
+    forms = render_sql_forms(
+        ReportQuery(
+            "SELECT account_id FROM core.dim_accounts WHERE routing_number = $rn",
+            {"rn": Binding("021000021", DataClass.ROUTING_NUMBER)},
+        )
     )
 
-    assert explanation.sql is not None
-    assert "021000021" not in explanation.sql
-    assert "$rn" in explanation.sql
-    assert explanation.withheld_parameters == ("rn",)
-
-
-def test_a_withheld_parameter_is_never_masked_into_the_rendered_sql(
-    saved_db: Database, service: UserReportsService
-) -> None:
-    """Masking the value would be invalid SQL for the column it filters.
-
-    ``'****0021'`` is not a routing number, and printing it invites the reader
-    to believe the string is the query that ran.
-    """
-    explanation = _explain_saved(
-        saved_db,
-        service,
-        sql=("SELECT account_id FROM core.dim_accounts WHERE routing_number = $rn"),
-        params=[_declare("rn")],
-        parameters={"rn": "021000021"},
-    )
-
-    assert explanation.sql is not None
-    assert "****" not in explanation.sql
+    assert forms.sql is not None
+    assert "021000021" not in forms.sql
+    assert "****" not in forms.sql
+    assert "$rn" in forms.sql
+    assert forms.withheld_parameters == ("rn",)
 
 
 def test_a_missing_required_parameter_suppresses_the_executed_form(
@@ -385,18 +357,22 @@ def test_a_computed_column_is_reported_as_computed(
     assert by_column["total"].upstream is None
 
 
-def test_an_unclassifiable_column_is_reported_as_unresolved(
+def test_a_column_of_an_undeclared_view_still_names_its_source(
     saved_db: Database, service: UserReportsService
 ) -> None:
-    """The masked column self-explains: R3's whole reason for this surface."""
+    """The kind of data is unknown there; where the value comes from is not."""
     explanation = _explain_saved(
         saved_db,
         service,
         sql="SELECT account_id, amount FROM reports.test_summary",
     )
 
-    origins = {column.column: column.origin for column in explanation.columns}
-    assert origins["amount"] == "unresolved"
+    amount = next(c for c in explanation.columns if c.column == "amount")
+    assert amount.data_class is DataClass.UNRESOLVED
+    assert (amount.origin, amount.upstream) == (
+        "upstream",
+        "reports.test_summary.amount",
+    )
 
 
 def test_a_union_naming_two_different_upstreams_names_neither(
@@ -429,7 +405,7 @@ def test_a_union_naming_two_different_upstreams_names_neither(
 # ---------------------------------------------------------------------------
 
 
-def test_freshness_reports_the_stored_fingerprint_with_no_drift(
+def test_freshness_reports_the_update_time_in_utc(
     saved_db: Database, service: UserReportsService
 ) -> None:
     explanation = _explain_saved(
@@ -438,11 +414,7 @@ def test_freshness_reports_the_stored_fingerprint_with_no_drift(
         sql="SELECT account_id FROM core.dim_accounts",
     )
 
-    row = UserReportsRepo(saved_db).get(explanation.report_id)
-    assert row is not None
-    assert explanation.class_fingerprint == row["class_fingerprint"]
-    assert explanation.drift_detected is False
-    assert explanation.drift_reason is None
+    assert explanation.degraded_reason is None
     assert explanation.updated_at is not None
     saved_db.execute(
         "UPDATE app.user_reports SET updated_at = "
@@ -453,27 +425,22 @@ def test_freshness_reports_the_stored_fingerprint_with_no_drift(
     assert refreshed.updated_at == "2025-11-02T05:30:00.123456Z"
 
 
-def test_freshness_reports_drift_when_an_upstream_column_is_reclassified(
-    saved_db: Database,
-    service: UserReportsService,
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_report_whose_table_is_gone_can_still_be_explained(
+    saved_db: Database, service: UserReportsService
 ) -> None:
-    """R4's stale-map state has to be visible on the verify surface, not only felt."""
+    """The verify surface is where its owner finds out what broke."""
     report_id = service.create(
-        name="drifting",
+        name="orphaned",
         query_sql="SELECT account_id FROM core.dim_accounts",
         actor="test",
     ).report_id
-
-    reclassified = dict(CLASSIFICATION[("core", "dim_accounts")])
-    reclassified["account_id"] = DataClass.INSTITUTION_ACCOUNT_NUMBER
-    monkeypatch.setitem(CLASSIFICATION, ("core", "dim_accounts"), reclassified)
+    saved_db.execute("DROP TABLE core.dim_accounts")
 
     explanation = explain_report(saved_db, handle=report_id, parameters={})
 
-    assert explanation.drift_detected is True
-    assert explanation.drift_reason is not None
-    assert "account_id" in explanation.drift_reason
+    assert explanation.columns == ()
+    assert explanation.degraded_reason is not None
+    assert explanation.lineage == ("core.dim_accounts",)
 
 
 # ---------------------------------------------------------------------------
@@ -693,9 +660,7 @@ def test_a_contested_name_stays_inspectable_by_report_id(
     event = UserReportsRepo(saved_db).create(
         name="spending_trend",
         query_sql="SELECT account_id FROM core.dim_accounts",
-        classes={"account_id": DataClass.RECORD_ID.value},
         semantics={"kind": "unknown"},
-        class_fingerprint="stale",
         actor="test",
     )
     report_id = event.target_id
@@ -722,32 +687,34 @@ def test_the_explanation_reports_the_tier_the_report_came_from(
     assert built_in.tier == "builtin"
 
 
-def test_a_built_in_report_carries_no_fingerprint_or_update_time(
+def test_a_built_in_report_carries_no_stored_row_state(
     saved_db: Database,
 ) -> None:
     """Freshness is a property of a stored row; a repo file has neither field."""
     explanation = explain_report(saved_db, handle="core:spending_trend", parameters={})
 
-    assert explanation.class_fingerprint is None
     assert explanation.updated_at is None
-    assert explanation.drift_detected is False
+    assert explanation.degraded_reason is None
 
 
-def test_the_catalog_and_the_explanation_agree_on_the_class_map(
+def test_the_catalog_and_the_explanation_agree_on_the_columns(
     saved_db: Database, service: UserReportsService
 ) -> None:
-    """One class map, two projections of it — never two derivations."""
     explanation = _explain_saved(
         saved_db,
         service,
         sql="SELECT account_id, routing_number FROM core.dim_accounts",
     )
-    spec = get_report_catalog(saved_db).resolve(explanation.report_id)
-    assert isinstance(spec, ReportSpec)
-
-    assert {column.column: column.data_class for column in explanation.columns} == dict(
-        spec.classes
+    catalog = get_report_catalog(saved_db)
+    entry = next(
+        entry
+        for entry in catalog_to_payload(catalog, saved_db).reports
+        if entry.report_id == explanation.report_id
     )
+
+    assert [column.column for column in explanation.columns] == [
+        column.name for column in entry.columns
+    ]
 
 
 def test_an_internal_binding_is_rendered_in_the_sql(saved_db: Database) -> None:

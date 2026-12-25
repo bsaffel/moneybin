@@ -248,12 +248,10 @@ Reports accept filters for date range, `--account`, and `--category` where they 
 
 `moneybin reports create <name> --sql "SELECT ..."` saves a query as a durable report alongside the ten above. It appears in `reports list`, runs through `reports run`, and exports through `moneybin export report`. -> [Save your own report](guides/reports.md#save-your-own-report)
 
-- **Same masking as a built-in** — You never declare privacy classes. MoneyBin derives them from the SQL at save time and stores them.
-    - A routing number in a column MoneyBin classifies is masked exactly as in a built-in.
-    - If an upstream column is later reclassified as more sensitive, the saved report masks that column.
-    - `reports set` re-derives the classes on any SQL or parameter change.
-- **Weaker masking over `raw.*` and `prep.*`** — Those schemas declare few columns, and every other value is returned as stored. An AI app needs your remembered PDF consent to run a report over `raw.pdf_*`.
-- **Lowering a mask** — `reports reclassify` lowers one column's masking floor on an explicit human confirmation. It is audited, and the only path that does so.
+- **Account numbers stay hidden** — You never declare privacy classes. The SQL runs against views that already hide account and routing numbers, the way `sql_query` does.
+    - A full number reads as a stand-in such as `****5678~a3b54a21`. Counts, sums and scores are the real answers.
+    - `reports create` names the hidden columns your query reads.
+    - A filter on a full number finds nothing. `moneybin accounts resolve` finds an account by its number.
 - **What a query may read** — Row-returning, read-only SELECTs over `core.*`, `app.*`, `reports.*`, `raw.*`, and `prep.*`. Parameters are declared and bound by name.
     - A report reading `raw.*` or `prep.*` can never be promoted to a materialized `reports.*` view.
 - **Undoable delete** — `reports delete` is undoable via `system audit undo`.

@@ -149,7 +149,7 @@ def test_a_query_that_cannot_be_traced_still_prints(
         raise error("shape")
 
     monkeypatch.setattr(sql_query, "resolve_output_classes", untraceable)
-    assert display_classes(links_db, sql, result) == {}
+    assert display_classes(links_db, sql, result.columns) == {}
 
 
 def test_the_salt_cannot_be_read(
