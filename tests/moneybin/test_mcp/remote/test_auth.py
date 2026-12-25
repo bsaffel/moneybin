@@ -42,6 +42,7 @@ from tests.moneybin.test_mcp.remote.test_state import MemorySecrets, make_deploy
 FIXTURE_RECORD_ID = "11111111-1111-4111-8111-111111111111"
 
 CALLBACK = "https://client.example.test/callback"
+CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
 
 
 @pytest.fixture
@@ -106,7 +107,7 @@ async def harness(tmp_path: Path) -> AsyncGenerator[tuple[Any, ...]]:
         secret_store,
         state,
         authority,
-        approved_redirect_uris=(CALLBACK,),
+        approved_redirect_uris=(CALLBACK, CLAUDE_CALLBACK),
         metadata_client=http,
     )
     client = OAuthClientInformationFull(
@@ -120,7 +121,7 @@ async def harness(tmp_path: Path) -> AsyncGenerator[tuple[Any, ...]]:
     )
     await proxy.register_client(client)
     upstream_calls: list[bool] = []
-    owner = {"subject": deployment.owner_subject}
+    owner = {"subject": deployment.owner_subject, "host": "claude-ai"}
 
     def upstream_tokens() -> dict[str, Any]:
         now = int(time.time())
@@ -129,6 +130,7 @@ async def harness(tmp_path: Path) -> AsyncGenerator[tuple[Any, ...]]:
             {
                 "iss": issuer,
                 "sub": owner["subject"],
+                "moneybin_verified_host": owner["host"],
                 "aud": "upstream-app",
                 "iat": now,
                 "exp": now + 3600,
@@ -153,7 +155,12 @@ async def harness(tmp_path: Path) -> AsyncGenerator[tuple[Any, ...]]:
     async def upstream_client() -> AsyncGenerator[Upstream]:
         yield Upstream()
 
-    async def issue(client_info: OAuthClientInformationFull | None = None):
+    async def issue(
+        client_info: OAuthClientInformationFull | None = None,
+        *,
+        redirect: str = CALLBACK,
+        mismatched_client: bool = False,
+    ):
         issued_client = client_info or client
         now = time.time()
         code = random_secrets.token_urlsafe(32)
@@ -162,7 +169,7 @@ async def harness(tmp_path: Path) -> AsyncGenerator[tuple[Any, ...]]:
             value=ClientCode(
                 code=code,
                 client_id=issued_client.client_id,
-                redirect_uri=CALLBACK,
+                redirect_uri=redirect,
                 code_challenge="A" * 43,
                 code_challenge_method="S256",
                 scopes=["openid"],
@@ -174,6 +181,10 @@ async def harness(tmp_path: Path) -> AsyncGenerator[tuple[Any, ...]]:
         )
         authorization = await proxy.load_authorization_code(issued_client, code)
         assert authorization is not None
+        if mismatched_client:
+            authorization = authorization.model_copy(
+                update={"client_id": "other-client"}
+            )
         return await proxy.exchange_authorization_code(issued_client, authorization)
 
     with patch.object(proxy, "_upstream_oauth_client", upstream_client):
@@ -261,6 +272,79 @@ async def test_app_binding_requires_exact_deployment_config_and_authority(
         deployment, config.model_copy(update={"metadata_timeout_seconds": 1}), authority
     )
     assert not proxy.bound_to(deployment, config, RemoteAuthority(state, config))
+
+
+@pytest.mark.parametrize(
+    ("callbacks", "redirect", "mismatch", "expected"),
+    [
+        ((CLAUDE_CALLBACK,), CLAUDE_CALLBACK, False, "claude-ai"),
+        ((CALLBACK,), CALLBACK, False, None),
+        ((CLAUDE_CALLBACK, CALLBACK), CLAUDE_CALLBACK, False, None),
+        ((CLAUDE_CALLBACK,), CALLBACK, False, None),
+        ((CLAUDE_CALLBACK,), CLAUDE_CALLBACK, True, None),
+    ],
+)
+async def test_verified_host_comes_only_from_exchange_and_survives_refresh(
+    harness: tuple[Any, ...],
+    callbacks: tuple[str, ...],
+    redirect: str,
+    mismatch: bool,
+    expected: str | None,
+) -> None:
+    proxy, client, issue, _, _, authority, owner, *_ = harness
+    if expected:
+        owner["host"] = "spoofed"
+    registered = client.model_copy(
+        update={
+            "client_id": "app-client",
+            "client_name": "Claude",
+            "redirect_uris": [AnyUrl(uri) for uri in callbacks],
+        }
+    )
+    await proxy.register_client(registered)
+    first = await issue(registered, redirect=redirect, mismatched_client=mismatch)
+    identity = await proxy.load_access_token(first.access_token)
+    assert identity is not None
+    assert identity.claims["moneybin_verified_host"] == expected
+    assert (await proxy.connections()).items[0].verified_host == expected
+
+    await approve(proxy, first.access_token, authority)
+    refresh_client = registered.model_copy(
+        update={"redirect_uris": [AnyUrl(CALLBACK if expected else CLAUDE_CALLBACK)]}
+    )
+    refresh = await proxy.load_refresh_token(refresh_client, first.refresh_token)
+    assert refresh is not None
+    second = await proxy.exchange_refresh_token(refresh_client, refresh, ["openid"])
+    renewed = await proxy.load_access_token(second.access_token)
+    assert renewed is not None
+    assert renewed.claims["moneybin_verified_host"] == expected
+
+
+async def test_claimed_callback_cannot_replace_the_stored_registration(
+    harness: tuple[Any, ...],
+) -> None:
+    proxy, client, issue, *_ = harness
+    claimed = client.model_copy(update={"redirect_uris": [AnyUrl(CLAUDE_CALLBACK)]})
+    tokens = await issue(claimed, redirect=CLAUDE_CALLBACK)
+    identity = await proxy.load_access_token(tokens.access_token)
+    assert identity is not None
+    assert identity.claims["moneybin_verified_host"] is None
+
+
+async def test_existing_binding_without_host_proof_stays_unknown(
+    harness: tuple[Any, ...],
+) -> None:
+    proxy, _, issue, _, state, *_ = harness
+    tokens = await issue()
+    identity = await proxy.load_access_token(tokens.access_token)
+    connection_id = identity.claims["connection_id"]
+    store = state.oauth_storage()
+    record = await store.get(connection_id, collection="moneybin-remote-connections")
+    record.pop("verified_host", None)
+    await store.put(connection_id, record, collection="moneybin-remote-connections")
+    restored = await proxy.load_access_token(tokens.access_token)
+    assert restored is not None
+    assert restored.claims["moneybin_verified_host"] is None
 
 
 async def test_refresh_requires_current_grant_before_upstream_and_preserves_connection(

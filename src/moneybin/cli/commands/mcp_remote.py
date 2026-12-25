@@ -226,7 +226,7 @@ def remote_connections(
 ) -> None:
     """Read one page of complete recipient terms. Quiet preserves all results.
 
-    Available fields: connection, approval, grant_id, revoked, expired.
+    Available fields: connection, verified_host, approval, grant_id, revoked, expired.
     """
     if cursor is not None and (
         not cursor.strip() or len(cursor) > 256 or not cursor.isprintable()

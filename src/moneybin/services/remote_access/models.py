@@ -4,6 +4,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from pydantic import (
     AwareDatetime,
@@ -129,6 +130,7 @@ class ConnectionSummary(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
     connection: VerifiedConnection
+    verified_host: Literal["claude-ai"] | None = None
     approval: GrantApproval | None = None
     grant_id: str | None = Field(default=None, min_length=1, max_length=256)
     revoked: bool = False

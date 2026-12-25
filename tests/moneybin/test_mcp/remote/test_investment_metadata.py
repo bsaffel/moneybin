@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from moneybin.database import get_database
 from moneybin.mcp.remote.authority import RemoteAuthority, RemoteRequest
 from moneybin.mcp.remote.context import remote_request_scope
 from moneybin.mcp.remote.egress import authorize_envelope
@@ -15,8 +16,8 @@ from moneybin.mcp.tools.investments import investments_coarse
 from moneybin.privacy.authorization import DisclosureDeniedError
 from moneybin.privacy.metadata import ClassifiedValue
 from moneybin.privacy.taxonomy import DataClass
-from moneybin.services.entity_reference import EntityCandidate
 from moneybin.services.investment_service import InvestmentService
+from tests.moneybin.db_helpers import name_account
 from tests.moneybin.test_mcp.remote.test_context import (
     active_request as _request_fixture,
 )
@@ -59,7 +60,9 @@ async def test_all_paginated_read_views_keep_wire_and_authorize_complete_metadat
     assert envelope.error is None
     assert envelope.next_cursor is not None
     original_wire = envelope.to_json()
-    with remote_request_scope(authority, request, profile_id="alpha"):
+    with remote_request_scope(
+        authority, request, profile_id="alpha", verified_host="claude-ai"
+    ):
         authorized = authorize_envelope(envelope, static_classes=None)
     assert authorized.to_json() == original_wire
     assert "metadata_disclosures" not in original_wire
@@ -85,7 +88,9 @@ async def test_overlap_reason_uses_existing_typed_warning_source(
     with patch.object(InvestmentService, _investment_method(view), return_value=result):
         envelope = await investments_coarse(view=view)
     original_wire = envelope.to_json()
-    with remote_request_scope(authority, request, profile_id="alpha"):
+    with remote_request_scope(
+        authority, request, profile_id="alpha", verified_host="claude-ai"
+    ):
         assert (
             authorize_envelope(envelope, static_classes=None).to_json() == original_wire
         )
@@ -107,14 +112,8 @@ async def test_cursor_and_continuation_filters_are_not_public_echoes(
         authority, original, frozenset(DataClass) - {DataClass.USER_NOTE}
     )
     reference = "Private 'ACCOUNT-SENTINEL' savings"
-    monkeypatch.setattr(
-        "moneybin.mcp.tools.investments._coarse_account_candidates",
-        Mock(
-            return_value=[
-                EntityCandidate(entity_id="ACC001", display_name=reference, aliases=())
-            ]
-        ),
-    )
+    with get_database(read_only=False) as db:
+        name_account(db, "ACC001", reference)
     with patch.object(
         InvestmentService,
         "list_events",
@@ -129,12 +128,16 @@ async def test_cursor_and_continuation_filters_are_not_public_echoes(
         )
     assert envelope.error is None
     assert reference in envelope.actions[-1] or repr(reference) in envelope.actions[-1]
-    with remote_request_scope(authority, request, profile_id="alpha"):
+    with remote_request_scope(
+        authority, request, profile_id="alpha", verified_host="claude-ai"
+    ):
         with pytest.raises(DisclosureDeniedError):
             authorize_envelope(envelope, static_classes=None)
     allowed = await approve_classes(authority, request, frozenset(DataClass))
     original_wire = envelope.to_json()
-    with remote_request_scope(authority, allowed, profile_id="alpha"):
+    with remote_request_scope(
+        authority, allowed, profile_id="alpha", verified_host="claude-ai"
+    ):
         assert (
             authorize_envelope(envelope, static_classes=None).to_json() == original_wire
         )
@@ -160,7 +163,9 @@ async def test_catalog_pagination_without_selectors_needs_no_financial_class_gra
         return_value=_investment_result("securities", ["item-b", "item-c"]),
     ):
         envelope = await investments_coarse(view="securities", limit=1)
-    with remote_request_scope(authority, request, profile_id="alpha"):
+    with remote_request_scope(
+        authority, request, profile_id="alpha", verified_host="claude-ai"
+    ):
         assert authorize_envelope(envelope, static_classes=None) is envelope
     assert envelope.metadata_disclosures is not None
     cursor = envelope.metadata_disclosures["next_cursor"]
@@ -192,7 +197,9 @@ async def test_future_unproven_reason_preserves_local_wire_and_refuses_remotely(
     assert envelope.error is None
     assert envelope.summary.degraded_reason == "FUTURE-PRIVATE-SENTINEL"
     original_wire = envelope.to_json()
-    with remote_request_scope(authority, request, profile_id="alpha"):
+    with remote_request_scope(
+        authority, request, profile_id="alpha", verified_host="claude-ai"
+    ):
         with pytest.raises(RemoteEgressDeniedError):
             authorize_envelope(envelope, static_classes=None)
     assert envelope.to_json() == original_wire
@@ -223,7 +230,9 @@ async def test_period_proves_the_complete_selected_date_window(
         return_value=_investment_result("events", ["item-b"]),
     ):
         envelope = await investments_coarse(view="events", start=start, end=end)
-    with remote_request_scope(authority, request, profile_id="alpha"):
+    with remote_request_scope(
+        authority, request, profile_id="alpha", verified_host="claude-ai"
+    ):
         assert authorize_envelope(envelope, static_classes=None) is envelope
     assert envelope.summary.period == period
     assert envelope.metadata_disclosures is not None
@@ -278,7 +287,9 @@ async def test_unsigned_cursor_snapshot_requires_filtered_source_membership(
         == snapshot
     )
     original_wire = envelope.to_json()
-    with remote_request_scope(authority, request, profile_id="alpha"):
+    with remote_request_scope(
+        authority, request, profile_id="alpha", verified_host="claude-ai"
+    ):
         with pytest.raises(RemoteEgressDeniedError):
             authorize_envelope(envelope, static_classes=None)
     assert envelope.to_json() == original_wire
@@ -304,7 +315,9 @@ async def test_legitimate_second_page_continuation_has_live_source_key_evidence(
     assert second.error is None
     assert second.next_cursor is not None
     original_wire = second.to_json()
-    with remote_request_scope(authority, request, profile_id="alpha"):
+    with remote_request_scope(
+        authority, request, profile_id="alpha", verified_host="claude-ai"
+    ):
         assert (
             authorize_envelope(second, static_classes=None).to_json() == original_wire
         )
@@ -340,7 +353,9 @@ async def test_deleted_snapshot_preserves_local_continuation_but_refuses_remote_
     assert second.next_cursor is not None
     assert second.data.rows[0].investment_transaction_id == "item-c"
     original_wire = second.to_json()
-    with remote_request_scope(authority, request, profile_id="alpha"):
+    with remote_request_scope(
+        authority, request, profile_id="alpha", verified_host="claude-ai"
+    ):
         with pytest.raises(RemoteEgressDeniedError):
             authorize_envelope(second, static_classes=None)
     assert second.to_json() == original_wire

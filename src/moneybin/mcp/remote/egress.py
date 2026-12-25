@@ -15,11 +15,14 @@ from starlette.types import Message, Send
 from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.authority import RemoteAuthority, RemoteRequest
 from moneybin.mcp.remote.context import current_remote_context
+from moneybin.mcp.sharing_consent import SharingGate
 from moneybin.privacy.authorization import authorize_disclosure
 from moneybin.privacy.classified_envelope import classify
+from moneybin.privacy.disclosure import AIHost
 from moneybin.privacy.metadata import ClassifiedValue
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ErrorDetail, ResponseEnvelope, SummaryMeta
+from moneybin.services.request_lifetime import publication_authority_scope
 
 
 class RemoteEgressDeniedError(RuntimeError):
@@ -215,6 +218,25 @@ class RequestHolder:
     public_result: dict[str, Any] | None = None
     metadata_facts: dict[str, ClassifiedValue] | None = None
     release_limit: Callable[[], None] | None = None
+    sharing_grant: tuple[AIHost, str] | None = None
+
+
+def pin_sharing_grant(gate: SharingGate) -> None:
+    """Carry the exact ledger decision across the end of the tool context."""
+    context = current_remote_context()
+    if context is None or gate.decision != "allowed":
+        return
+    holder = _http_holder()
+    if holder is None:
+        return  # Direct in-process invocation has no HTTP send.
+    if (
+        holder.request is not context.request
+        or gate.host is None
+        or gate.host.name != context.verified_host
+        or not gate.grant_id
+    ):
+        raise RemoteEgressDeniedError("Sharing decision does not match this request.")
+    holder.sharing_grant = (gate.host, gate.grant_id)
 
 
 class GuardedSend:
@@ -290,11 +312,11 @@ class GuardedSend:
                 await self._bounded_send({"type": "http.response.body", "body": body})
             else:
                 async with self._authority.send_publication(request):
-                    self._check_disclosure(request)
+                    await self._check_disclosure(request)
                     response_started = True
                     await self._bounded_send(start)
                 async with self._authority.send_publication(request):
-                    self._check_disclosure(request)
+                    await self._check_disclosure(request)
                     await self._bounded_send({
                         "type": "http.response.body",
                         "body": body,
@@ -310,8 +332,24 @@ class GuardedSend:
                     "body": safe_body,
                 })
 
-    def _check_disclosure(self, request: RemoteRequest) -> None:
+    async def _check_disclosure(self, request: RemoteRequest) -> None:
         """Re-evaluate the shared current policy inside every publication barrier."""
+        if self._holder.sharing_grant is not None:
+            host, grant_id = self._holder.sharing_grant
+            gate = SharingGate(host)
+            # Network publication runs after middleware has left the remote
+            # scope. Keep ledger reads under remote database restrictions.
+            with publication_authority_scope(
+                lambda: self._authority.publication(request)
+            ):
+                if (
+                    not await asyncio.to_thread(gate.granted)
+                    or gate.grant_id != grant_id
+                ):
+                    raise RemoteEgressDeniedError(
+                        "Sharing consent is no longer current."
+                    )
+            self._authority.check(request)
         classes = self._holder.disclosure_classes
         if classes is not None:
             approval = request.grant.approval

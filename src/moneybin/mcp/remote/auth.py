@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
 from importlib.metadata import version as package_version
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 from weakref import WeakValueDictionary
 
@@ -63,6 +63,7 @@ from moneybin.services.remote_access.state import RemoteStateError, RemoteStateS
 _TOKEN_BINDINGS = "moneybin-remote-token-bindings"  # noqa: S105  # collection name only
 _CONNECTIONS = "moneybin-remote-connections"
 _ADMITTED_FASTMCP_VERSION = "4.1.6"
+_CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
 
 
 def _fingerprint(token: str) -> str:
@@ -79,6 +80,7 @@ class _Binding(BaseModel):
     connection: VerifiedConnection
     access_hash: str
     refresh_hash: str | None
+    verified_host: Literal["claude-ai"] | None = None
     revoked: bool = False
 
 
@@ -360,6 +362,7 @@ class RemoteOIDCProxy(OIDCProxy):
                     raise ValueError
                 grant = await self._state.get_grant_record(connection)
                 row = ConnectionSummary(
+                    verified_host=binding.verified_host,
                     connection=connection,
                     approval=None if grant is None else grant.approval,
                     grant_id=None if grant is None else grant.id,
@@ -434,10 +437,33 @@ class RemoteOIDCProxy(OIDCProxy):
             collection=_CONNECTIONS,
         )
 
+    async def _verified_host(
+        self, client: OAuthClientInformationFull, code: AuthorizationCode
+    ) -> Literal["claude-ai"] | None:
+        # A DCR name is self-reported. Only a completed exchange through the
+        # app's exclusive callback proves receipt, even for an approved client.
+        if (
+            not client.client_id
+            or code.client_id != client.client_id
+            or str(code.redirect_uri) != _CLAUDE_CALLBACK
+            or tuple(map(str, client.redirect_uris or ())) != (_CLAUDE_CALLBACK,)
+        ):
+            return None
+        registered = await self.get_client(client.client_id)
+        if (
+            registered is None
+            or registered.client_id != client.client_id
+            or registered.redirect_uris != client.redirect_uris
+        ):
+            return None
+        return "claude-ai"
+
     async def _associate(
         self,
         client: OAuthClientInformationFull,
         tokens: OAuthToken,
+        *,
+        verified_host: Literal["claude-ai"] | None = None,
         previous: _Binding | None = None,
     ) -> _Binding:
         self._downstream_claims(tokens.access_token, client.client_id)
@@ -464,6 +490,7 @@ class RemoteOIDCProxy(OIDCProxy):
             raise _unavailable()
         binding = _Binding(
             connection=connection,
+            verified_host=previous.verified_host if previous else verified_host,
             access_hash=_fingerprint(tokens.access_token),
             refresh_hash=_fingerprint(tokens.refresh_token)
             if tokens.refresh_token
@@ -486,7 +513,11 @@ class RemoteOIDCProxy(OIDCProxy):
                 tokens = await super().exchange_authorization_code(
                     client, authorization_code
                 )
-                await self._associate(client, tokens)
+                await self._associate(
+                    client,
+                    tokens,
+                    verified_host=await self._verified_host(client, authorization_code),
+                )
                 return tokens
         except (Exception, asyncio.CancelledError) as error:
             # The maintained proxy/storage stack can raise provider-specific errors.
@@ -514,6 +545,7 @@ class RemoteOIDCProxy(OIDCProxy):
                     "expires_at": claims["exp"],
                     "claims": {
                         **(verified.claims or {}),
+                        "moneybin_verified_host": binding.verified_host,
                         "connection_id": binding.connection.connection_id,
                         "resource": binding.connection.resource,
                     },

@@ -24,6 +24,7 @@ class RemoteRequestContext:
     authority: RemoteAuthority
     request: RemoteRequest
     profile_id: str
+    verified_host: str | None = None
 
     def authorize_disclosure(self, classes: frozenset[DataClass]) -> None:
         """Recheck live authority before evaluating the shared current terms."""
@@ -50,11 +51,15 @@ def current_remote_context() -> RemoteRequestContext | None:
 
 @contextmanager
 def remote_request_scope(
-    authority: RemoteAuthority, request: RemoteRequest, *, profile_id: str
+    authority: RemoteAuthority,
+    request: RemoteRequest,
+    *,
+    profile_id: str,
+    verified_host: str | None = None,
 ) -> Generator[RemoteRequestContext]:
     """Bind one request to disclosure, publication and confirmation boundaries."""
     authority.check(request)
-    context = RemoteRequestContext(authority, request, profile_id)
+    context = RemoteRequestContext(authority, request, profile_id, verified_host)
     token = _current.set(context)
     try:
         with (

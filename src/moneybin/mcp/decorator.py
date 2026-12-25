@@ -647,6 +647,10 @@ def mcp_tool(
             env = _stamp_sensitivity(env)
             if gate is not None:
                 env = _stamp_sensitivity(await asyncio.to_thread(gate.release, env))
+                if gate.decision == "allowed":
+                    from moneybin.mcp.remote.egress import pin_sharing_grant
+
+                    pin_sharing_grant(gate)
                 gate.count()
             await _emit_privacy_event(env, gate)
             return env

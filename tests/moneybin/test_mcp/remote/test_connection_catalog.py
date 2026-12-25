@@ -99,6 +99,7 @@ async def test_catalog_pages_preserve_every_verified_row_and_only_safe_fields(
         for row in page.items:
             assert set(row.model_dump()) == {
                 "connection",
+                "verified_host",
                 "approval",
                 "grant_id",
                 "revoked",

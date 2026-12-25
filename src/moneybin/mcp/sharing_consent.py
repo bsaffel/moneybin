@@ -19,6 +19,7 @@ from fastmcp.server.dependencies import get_context
 from moneybin import error_codes
 from moneybin.database import Database, get_database
 from moneybin.errors import RecoveryAction, UserError
+from moneybin.mcp.remote.context import current_remote_context
 from moneybin.metrics.registry import MCP_SHARING_CONSENT_TOTAL
 from moneybin.privacy.disclosure import AIHost, remote_host_for_recipient_name
 from moneybin.privacy.sensitivity import Sensitivity, sensitivity_to_tier
@@ -53,15 +54,13 @@ class VerifiedCaller:
     app: str
 
 
-def _verified_caller(ctx: Context) -> VerifiedCaller | None:
-    """The authenticated caller; always None until authenticated transport ships.
-
-    An implementation returns a caller only when the signed-in person owns the
-    active profile, and names the app from the verified sign-in. The name in
-    ``clientInfo`` is self-reported and never belongs here.
-    """
+def _verified_caller(ctx: Context | None) -> VerifiedCaller | None:
+    """Only the authenticated callback binding identifies an app, never clientInfo."""
     del ctx
-    return None
+    remote = current_remote_context()
+    if remote is None or remote.verified_host is None:
+        return None
+    return VerifiedCaller(remote.verified_host)
 
 
 def _request_context() -> Context | None:
@@ -222,11 +221,11 @@ _active_gate: ContextVar[SharingGate | None] = ContextVar(
 def open_sharing_gate() -> SharingGate | None:
     """The gate for the current request, or None when it needs none.
 
-    No request context means an in-process call, not a client. Every transport
-    except ``stdio`` is gated, an unknown one included.
+    A remote scope follows worker threads even when FastMCP has no context.
+    Local in-process and stdio calls remain exempt.
     """
     ctx = _request_context()
-    if ctx is None or _transport(ctx) == "stdio":
+    if current_remote_context() is None and (ctx is None or _transport(ctx) == "stdio"):
         return None
     caller = _verified_caller(ctx)
     host = remote_host_for_recipient_name(caller.app) if caller is not None else None

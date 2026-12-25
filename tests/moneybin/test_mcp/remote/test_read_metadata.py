@@ -24,11 +24,13 @@ from moneybin.privacy.authorization import (
     DISCLOSURE_POLICY_VERSION,
     DisclosureDeniedError,
 )
+from moneybin.privacy.disclosure import remote_host_for_recipient_name
 from moneybin.privacy.metadata import ClassifiedValue
 from moneybin.privacy.payloads.categories import CategoryRow
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ResponseEnvelope
 from moneybin.services.categorization import CategorizationService
+from moneybin.services.consent_service import SHARING_CATEGORY, ConsentService
 from moneybin.services.remote_access.state import RemoteStateStore
 from tests.moneybin.db_helpers import create_core_tables
 from tests.moneybin.test_mcp.remote.test_state import (
@@ -80,6 +82,14 @@ def _seed(db: Database) -> None:
         )
 
 
+def _grant_sharing(db: Database) -> None:
+    host = remote_host_for_recipient_name("claude-ai")
+    assert host is not None
+    ConsentService(db).grant_host_consent(
+        host=host, approved_via="cli_prompt", actor="test", category=SHARING_CATEGORY
+    )
+
+
 @pytest.mark.parametrize("view", ["categories", "merchants"])
 @pytest.mark.parametrize("paged", [False, True])
 async def test_actual_taxonomy_read_metadata_keeps_wire_and_full_cursor_scope(
@@ -89,6 +99,7 @@ async def test_actual_taxonomy_read_metadata_keeps_wire_and_full_cursor_scope(
     paged: bool,
 ) -> None:
     _seed(db)
+    _grant_sharing(db)
     store, authority = reader
     connection = make_connection(store.deployment)
     if view == "merchants":
@@ -108,7 +119,12 @@ async def test_actual_taxonomy_read_metadata_keeps_wire_and_full_cursor_scope(
         return nullcontext(db)
 
     with (
-        remote_request_scope(authority, request, profile_id="alpha"),
+        remote_request_scope(
+            authority, request, profile_id="alpha", verified_host="claude-ai"
+        ),
+        patch(
+            "moneybin.mcp.sharing_consent.get_database", side_effect=preopened_database
+        ),
         patch(
             "moneybin.mcp.tools.taxonomy.get_database", side_effect=preopened_database
         ),
@@ -377,6 +393,7 @@ async def test_current_merchant_source_ids_allow_middle_page_continuation(
     reader: tuple[RemoteStateStore, RemoteAuthority],
 ) -> None:
     _seed(db)
+    _grant_sharing(db)
     CategorizationService(db).create_merchant(
         "SYNTHETIC GAMMA",
         "Synthetic Gamma",
@@ -401,7 +418,12 @@ async def test_current_merchant_source_ids_allow_middle_page_continuation(
         return nullcontext(db)
 
     with (
-        remote_request_scope(authority, request, profile_id="alpha"),
+        remote_request_scope(
+            authority, request, profile_id="alpha", verified_host="claude-ai"
+        ),
+        patch(
+            "moneybin.mcp.sharing_consent.get_database", side_effect=preopened_database
+        ),
         patch(
             "moneybin.mcp.tools.taxonomy.get_database", side_effect=preopened_database
         ),

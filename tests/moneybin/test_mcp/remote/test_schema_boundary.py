@@ -8,6 +8,7 @@ from unittest.mock import patch
 import httpx2
 import pytest
 
+from moneybin.mcp.pdf_disclosure import has_pdf_row_consent
 from moneybin.mcp.remote.app import create_remote_app
 from moneybin.mcp.remote.context import remote_request_scope
 from moneybin.mcp.remote.egress import RemoteEgressDeniedError, authorize_known_floor
@@ -57,7 +58,8 @@ def schema_calls(
 ) -> list[None]:
     calls: list[None] = []
 
-    def schema_builder() -> dict[str, Any]:
+    def schema_builder(*, pdf_columns_allowed: object) -> dict[str, Any]:
+        assert pdf_columns_allowed is has_pdf_row_consent
         calls.append(None)
         return deepcopy(schema_doc)
 

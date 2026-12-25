@@ -371,27 +371,67 @@ class CriticalPayload:
     account: Annotated[str, DataClass.ACCOUNT_IDENTIFIER]
 
 
+@pytest.fixture
+def approved_sharing(mcp_db: object) -> None:
+    from moneybin.database import get_database
+    from moneybin.privacy.disclosure import remote_host_for_recipient_name
+    from moneybin.services.consent_service import SHARING_CATEGORY, ConsentService
+
+    host = remote_host_for_recipient_name("claude-ai")
+    assert host is not None
+    with get_database(read_only=False) as db:
+        ConsentService(db).grant_host_consent(
+            host=host,
+            approved_via="cli_prompt",
+            actor="test",
+            category=SHARING_CATEGORY,
+        )
+
+
+@pytest.mark.usefixtures("approved_sharing")
 async def test_static_critical_mask_is_preserved_on_both_remote_content_surfaces(
     authorized_request: tuple[RemoteAuthority, RemoteRequest],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from moneybin.database import get_database
     from moneybin.mcp.decorator import mcp_tool
+    from moneybin.mcp.remote.app import HOLDER_SCOPE_KEY
+    from moneybin.mcp.remote.egress import RequestHolder
 
     authority, request = authorized_request
     monkeypatch.setattr("moneybin.mcp.decorator.write_privacy_event", Mock())
+
+    holder = RequestHolder(request)
+    monkeypatch.setattr(
+        "fastmcp.server.dependencies.get_http_request",
+        lambda: SimpleNamespace(scope={HOLDER_SCOPE_KEY: holder}),
+    )
 
     @mcp_tool()
     async def critical_tool() -> ResponseEnvelope[CriticalPayload]:
         return build_envelope(data=CriticalPayload("123456789012"))
 
-    with remote_request_scope(authority, request, profile_id="alpha"):
-        result = await _wire_result_adapter(critical_tool)()
+    with get_database(read_only=True) as db:
+        monkeypatch.setattr(
+            "moneybin.mcp.sharing_consent.get_database",
+            Mock(return_value=nullcontext(db)),
+        )
+        with remote_request_scope(
+            authority, request, profile_id="alpha", verified_host="claude-ai"
+        ):
+            result = await _wire_result_adapter(critical_tool)()
+    assert holder.sharing_grant is not None
+    assert holder.sharing_grant[0].name == "claude-ai"
     assert result.structured_content is not None
     assert result.structured_content["data"] == {"account": "****9012"}
     assert "123456789012" not in str(result)
     assert json.loads(result.content[0].text) == result.structured_content
 
 
+@pytest.mark.usefixtures("approved_sharing")
 async def test_actual_dynamic_sql_retains_lineage_mask_before_remote_serialization(
     authorized_request: tuple[RemoteAuthority, RemoteRequest],
     mcp_db: object,
@@ -419,7 +459,12 @@ async def test_actual_dynamic_sql_retains_lineage_mask_before_remote_serializati
         monkeypatch.setattr(
             "moneybin.mcp.tools.sql.get_database", prepared_fixture_database
         )
-        with remote_request_scope(authority, request, profile_id="alpha"):
+        monkeypatch.setattr(
+            "moneybin.mcp.sharing_consent.get_database", prepared_fixture_database
+        )
+        with remote_request_scope(
+            authority, request, profile_id="alpha", verified_host="claude-ai"
+        ):
             result = await _wire_result_adapter(sql_query)(
                 query="SELECT routing_number FROM core.dim_accounts LIMIT 1"
             )
@@ -854,3 +899,55 @@ async def test_unresolved_class_blocks_the_whole_remote_result(
             else:
                 authorize_envelope(envelope, static_classes=None)
     assert holder.authorized_json is None
+
+
+@pytest.mark.parametrize("change", ["revoked", "replaced", "unchanged"])
+async def test_sharing_grant_is_rechecked_between_headers_and_body(
+    authorized_request: tuple[RemoteAuthority, RemoteRequest],
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    from types import SimpleNamespace
+
+    from moneybin.config import RemoteMCPConfig
+    from moneybin.mcp.remote import egress
+    from moneybin.mcp.remote.app import HOLDER_SCOPE_KEY
+    from moneybin.mcp.sharing_consent import SharingGate
+    from moneybin.privacy.disclosure import remote_host_for_recipient_name
+    from moneybin.services.request_lifetime import has_publication_authority
+
+    authority, request = authorized_request
+    holder = egress.RequestHolder(request)
+    monkeypatch.setattr(
+        "fastmcp.server.dependencies.get_http_request",
+        lambda: SimpleNamespace(scope={HOLDER_SCOPE_KEY: holder}),
+    )
+    emitted: list[Any] = []
+    host = remote_host_for_recipient_name("claude-ai")
+    assert host is not None
+
+    def granted(gate: SharingGate) -> bool:
+        assert has_publication_authority()
+        assert gate.host == host
+        gate.grant_id = "second" if emitted and change == "replaced" else "first"
+        return not emitted or change != "revoked"
+
+    monkeypatch.setattr(SharingGate, "granted", granted)
+    with remote_request_scope(
+        authority, request, profile_id="alpha", verified_host="claude-ai"
+    ):
+        egress.pin_sharing_grant(
+            SharingGate(host, grant_id="first", decision="allowed")
+        )
+
+    async def send(message: Any) -> None:
+        emitted.append(message)
+
+    guarded = egress.GuardedSend(
+        send, authority=authority, holder=holder, config=RemoteMCPConfig()
+    )
+    start, body = publication_messages(holder)
+    await guarded(start)
+    await guarded(body)
+    assert emitted[0]["status"] == 200
+    assert ("SENTINEL" in str(emitted)) == (change == "unchanged")

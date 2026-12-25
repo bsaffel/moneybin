@@ -22,9 +22,9 @@ values stay masked with or without it.
   response or a query gets its tier.
 
 The consent ledger, classification and Critical masking came first; this gate is
-what makes an `mcp-data-sharing` grant decide a response. Authenticated remote
-transport is separate work. Until it supplies a verified caller, every network
-call is ungranted and gets Low data only.
+what makes an `mcp-data-sharing` grant decide a response. The remote transport
+identifies the app independently of the profile owner. An unverified app can
+receive Low data only.
 
 ## Requirements
 
@@ -142,9 +142,19 @@ passes through, so a new tool is covered without opting in. Resources and prompt
 do not pass through it and hold no rows. A test enumerates the registry and fails
 if a tool or resource bypasses it.
 
-**The caller seam.** The gate asks `_verified_caller` for the app. Until
-authenticated transport supplies one, the answer is always "none" and
-Requirement 3 applies.
+**Verifying the app.** After successful code exchange, MoneyBin recognizes
+Claude only when the exchanged code and the stored client registration agree
+on the client ID and the sole registered callback is
+[Claude’s documented HTTPS callback](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp),
+`https://claude.ai/api/mcp/auth_callback`. The code must use that same URL.
+The encrypted connection record preserves this decision through refresh.
+An unknown, shared, loopback or mixed callback set needs independent client
+verification. Without that proof, Requirement 3 applies. App names and upstream
+identity claims cannot select a sharing grant.
+
+**Sending the result.** MoneyBin rechecks the same grant before sending headers
+and again before the response body. If it was withdrawn, replaced or cannot be
+read, the protected body stays local.
 
 **The ledger.** `mcp-data-sharing` rows use the existing `ai_host` recipient kind
 with a `remote:` key. The PDF gate and this one share a lookup that takes the

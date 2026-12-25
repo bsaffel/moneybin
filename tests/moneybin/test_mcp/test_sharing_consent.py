@@ -208,7 +208,7 @@ def test_an_unverified_caller_is_refused_even_when_an_app_has_consent(
     assert "recovery_actions" not in body
 
 
-def test_no_caller_is_verified_before_authenticated_transport_ships(
+def test_self_reported_client_info_does_not_verify_a_caller(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.undo()

@@ -181,7 +181,14 @@ class RemoteAdmission(Middleware):
                 "Remote operation is not permitted."
             ) from None
         with remote_request_scope(
-            self._authority, request, profile_id=self._deployment.profile_id
+            self._authority,
+            request,
+            profile_id=self._deployment.profile_id,
+            verified_host=(
+                "claude-ai"
+                if claims.get("moneybin_verified_host") == "claude-ai"
+                else None
+            ),
         ):
             return await call_next(context)
 

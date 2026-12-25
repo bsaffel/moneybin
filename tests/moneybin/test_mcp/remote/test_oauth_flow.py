@@ -35,12 +35,14 @@ from moneybin.mcp.remote.metadata import BoundedMetadataClient
 from moneybin.mcp.remote.protocol_guard import ExactResourceGuard
 from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.privacy.taxonomy import DataClass
+from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.services.remote_access.credentials import (
     RemoteOIDCCredential,
     save_remote_oidc_credential,
 )
 from moneybin.services.remote_access.models import GrantApproval, ProfileDeployment
 from moneybin.services.remote_access.state import RemoteStateStore
+from tests.moneybin.test_mcp.remote.test_egress import SensitivePayload
 from tests.moneybin.test_mcp.remote.test_state import MemorySecrets, make_deployment
 
 FIXTURE_RECORD_ID = "11111111-1111-4111-8111-111111111111"
@@ -580,3 +582,135 @@ async def test_browser_callback_expires_at_the_original_transaction_deadline(
             )
         assert callback.status_code == 400
         assert flow.token_forms == []
+
+
+async def test_verified_callback_requires_current_sharing_grant_on_real_transport(
+    flow: _Flow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Drive real SDK exchange and the guarded ASGI app without a network listener."""
+    from unittest.mock import Mock
+
+    from moneybin import database
+    from moneybin.mcp._registration import register
+    from moneybin.mcp.decorator import mcp_tool
+    from moneybin.mcp.remote.app import create_remote_app
+    from moneybin.privacy.authorization import DISCLOSURE_POLICY_VERSION
+    from moneybin.privacy.disclosure import remote_host_for_recipient_name
+    from moneybin.repositories.consent_repo import ConsentRepo
+    from moneybin.services.consent_service import SHARING_CATEGORY, ConsentService
+
+    monkeypatch.setitem(
+        globals(), "_CALLBACK", "https://claude.ai/api/mcp/auth_callback"
+    )
+    monkeypatch.setattr(
+        "moneybin.mcp.remote.app.get_current_profile",
+        Mock(return_value=flow.deployment.profile_id),
+    )
+    monkeypatch.setattr("moneybin.mcp.decorator.write_privacy_event", Mock())
+    monkeypatch.setattr("moneybin.services.consent_service.write_privacy_event", Mock())
+    # This in-memory flow has no macOS observer. Freeze both lease clocks together.
+    now = datetime.now(UTC)
+    flow.authority = RemoteAuthority(
+        flow.state, flow.config, now=lambda: now, monotonic=lambda: 1.0
+    )
+    path = tmp_path / "sharing.duckdb"
+    store = Mock()
+    store.get_key.return_value = "synthetic-sharing-key"
+    with database.Database(
+        path, read_only=False, secret_store=store, no_auto_upgrade=False
+    ):
+        pass
+    settings = Mock()
+    settings.database.path = path
+    settings.database.no_auto_upgrade = False
+    monkeypatch.setattr(database, "get_settings", lambda: settings)
+    monkeypatch.setattr(database, "SecretStore", lambda: store)
+    monkeypatch.setattr(database, "_cached_encryption_key", None)
+    monkeypatch.setattr(database, "_migration_check_done", set[Path]())
+    host = remote_host_for_recipient_name("claude-ai")
+    assert host is not None and host.recipient_key
+    calls: list[str] = []
+
+    @mcp_tool()
+    async def synthetic_report() -> ResponseEnvelope[SensitivePayload]:
+        calls.append("read")
+        return build_envelope(data=SensitivePayload("SYNTHETIC-AMOUNT"))
+
+    async with flow.browser() as (proxy, browser):
+        client_id = await _register(browser)
+        code = await _callback(flow, browser, client_id)
+        token = (await _exchange(flow, browser, client_id, code)).json()
+        connection = await _connection(proxy, token["access_token"])
+        assert (await proxy.connections()).items[0].verified_host == "claude-ai"
+        await flow.authority.approve(
+            GrantApproval(
+                connection=connection,
+                operations=frozenset({"reports.read"}),
+                classes=frozenset({DataClass.TXN_AMOUNT, DataClass.AGGREGATE}),
+                purpose="Synthetic sharing check",
+                expires_at=datetime.now(UTC) + timedelta(hours=1),
+                policy_version=DISCLOSURE_POLICY_VERSION,
+            )
+        )
+        flow.authority.heartbeat()
+        flow.authority.unlock(timedelta(minutes=5))
+        app = create_remote_app(flow.deployment, flow.config, flow.authority, proxy)
+        register(app.server, synthetic_report, "reports", "Synthetic classified read")
+        async with (
+            app.http_app.router.lifespan_context(app.http_app),
+            httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                base_url=flow.deployment.resource_url.removesuffix("/mcp"),
+                trust_env=False,
+            ) as client,
+        ):
+
+            async def read(access: str) -> httpx2.Response:
+                flow.authority.heartbeat()
+                return await client.post(
+                    "/mcp",
+                    headers={
+                        "accept": "application/json, text/event-stream",
+                        "authorization": f"Bearer {access}",
+                    },
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": "reports", "arguments": {}},
+                    },
+                )
+
+            denied = await read(token["access_token"])
+            assert "SYNTHETIC-AMOUNT" not in denied.text
+            assert not calls
+            with database.Database(
+                path, read_only=False, secret_store=store, assume_initialized=True
+            ) as db:
+                ConsentService(db).grant_host_consent(
+                    host=host,
+                    approved_via="cli_prompt",
+                    actor="test",
+                    category=SHARING_CATEGORY,
+                )
+            refreshed = (
+                await _refresh(flow, browser, client_id, token["refresh_token"])
+            ).json()
+            allowed = await read(refreshed["access_token"])
+            assert "SYNTHETIC-AMOUNT" in allowed.text, allowed.text
+            # Change only the ledger so connection revocation cannot mask a missing gate.
+            with database.Database(
+                path, read_only=False, secret_store=store, assume_initialized=True
+            ) as db:
+                assert (
+                    ConsentRepo(db).revoke(
+                        feature_category=SHARING_CATEGORY,
+                        backend=host.recipient_key,
+                        actor="test",
+                        recipient_kind="ai_host",
+                    )
+                    == 1
+                )
+            revoked = await read(refreshed["access_token"])
+            assert "SYNTHETIC-AMOUNT" not in revoked.text
+            assert calls == ["read"]
