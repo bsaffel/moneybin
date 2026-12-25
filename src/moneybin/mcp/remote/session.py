@@ -49,6 +49,7 @@ class ChildPlan:
     cwd: Path | None = None
     environment: Mapping[str, str] = field(default_factory=dict, repr=False)
     pass_fds: tuple[int, ...] = ()
+    before_start: Callable[[], None] | None = None
 
     def __post_init__(self) -> None:
         """Retain a private immutable snapshot until the native child starts."""
@@ -160,6 +161,8 @@ class SessionGuardian:
             self._spec.config,
             self._spec.database_path,
         )
+        if plan.before_start is not None:
+            plan.before_start()
         child = OwnedProcess.launch(
             self._owner,
             plan.executable,

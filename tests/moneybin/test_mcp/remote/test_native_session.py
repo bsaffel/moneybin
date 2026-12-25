@@ -1,0 +1,187 @@
+"""Synthetic admission through heartbeat transfer, worker readiness and ingress."""
+
+import os
+import socket
+import time
+from contextlib import ExitStack, nullcontext
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, Mock, patch
+
+import pytest
+import yaml
+from pydantic import SecretStr
+
+from moneybin.mcp.remote.guardian_job import GuardianRequest, send_request
+from moneybin.mcp.remote.node_state import SavedNodeStateError
+from moneybin.mcp.remote.processes import OwnedProcess
+from moneybin.mcp.remote.session import ChildPlan, SessionGuardianError
+from moneybin.mcp.remote.worker import WorkerSpec
+from moneybin.services.remote_access.models import ProfileDeployment
+from moneybin.services.remote_access.supervisor import (
+    ProfileOwnership,
+    ProfileOwnershipError,
+)
+from tests.moneybin.test_mcp.remote.test_identity import _recipe  # pyright: ignore[reportPrivateUsage]
+from tests.moneybin.test_mcp.remote.test_node_state import (
+    _metadata,  # pyright: ignore[reportPrivateUsage]
+    _wire,  # pyright: ignore[reportPrivateUsage]
+    _write_state,  # pyright: ignore[reportPrivateUsage]
+)
+from tests.moneybin.test_services.test_remote_launch_gate import saved_profile
+
+
+@pytest.mark.parametrize(
+    "case", ["ok", "foreign", "wrong-node", "drift", "readback", "occupied"]
+)
+async def test_native_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from moneybin.mcp.remote.native_session import NativeRuntime, native_session
+
+    home = tmp_path.resolve() / "home"
+    monkeypatch.setenv("MONEYBIN_HOME", str(home))
+    recipe = _recipe(home)
+    deployment = recipe.ingress.deployment
+    assert isinstance(deployment, ProfileDeployment)
+    profile, _, config, database = saved_profile(home, deployment.state_dir)
+    deployment = deployment.model_copy(update={"profile_id": profile})
+    config = config.model_copy(
+        update={
+            "resource_url": deployment.resource_url,
+            "identity_issuer": deployment.identity_issuer,
+        }
+    )
+    (home / "profiles" / profile / "config.yaml").write_text(
+        yaml.safe_dump({
+            "mcp": {"remote": config.model_dump(mode="json")},
+            "database": {"path": str(database)},
+        })
+    )
+    request = GuardianRequest(
+        home=home,
+        spec=WorkerSpec(
+            deployment=deployment,
+            config=config,
+            database_path=database,
+            approved_redirect_uris=("https://client.example.test/callback",),
+        ),
+    )
+    events: list[str] = []
+    status: dict[str, Any] = {}
+
+    def resolve(owner: ProfileOwnership, spec: WorkerSpec) -> NativeRuntime:
+        assert spec == request.spec
+        ingress = replace(
+            recipe.ingress,
+            deployment=deployment,
+            generation=owner.generation if case != "foreign" else "0" * 32,
+        )
+        _write_state(owner, _wire(_metadata(config=ingress.expected_serve_config())))
+        status.update(
+            generation=owner.generation,
+            profile=profile,
+            deployment_digest=spec.deployment.identity_digest,
+            locked=True,
+            available=True,
+            ready=True,
+        )
+        if case == "occupied":
+            ingress.local_api_socket.write_text("foreign")
+        return NativeRuntime(
+            recipe=replace(recipe, ingress=ingress),
+            node_id="other" if case == "wrong-node" else "node-a",
+            encryption_key=SecretStr("synthetic-only-key"),
+        )
+
+    with ExitStack() as stack:
+
+        def child(
+            owner: ProfileOwnership,
+            executable: Path,
+            arguments: tuple[str, ...],
+            *,
+            pass_fds: tuple[int, ...],
+            **kwargs: Any,
+        ) -> OwnedProcess:
+            if pass_fds:
+                for fd in (pass_fds[0], pass_fds[2]):
+                    stack.callback(os.close, os.dup(fd))
+                events.append("worker")
+                if case == "drift":
+                    _write_state(owner, _wire())
+            else:
+                events.append(executable.name)
+                if executable.name == "tailscaled":
+                    assert (
+                        arguments[-1]
+                        == f"--socket=runtime-{owner.generation}/tailscale.sock"
+                    )
+            return Mock(spec=OwnedProcess)
+
+        async def probe(*args: Any, **kwargs: Any) -> None:
+            events.append("readback")
+            assert kwargs["expected_node_id"] == "node-a"
+            if case == "readback":
+                raise ValueError
+
+        stack.enter_context(patch.object(OwnedProcess, "launch", side_effect=child))
+        record = stack.enter_context(patch.object(ProfileOwnership, "record_socket"))
+        plans = tuple(
+            ChildPlan(
+                executable=Path("/synthetic") / name, arguments=(), healthy=AsyncMock()
+            )
+            for name in ("pocket", "caddy")
+        )
+        stack.enter_context(
+            patch(
+                "moneybin.mcp.remote.native_session.identity_plans",
+                return_value=nullcontext(plans),
+            )
+        )
+        stack.enter_context(
+            patch(
+                "moneybin.mcp.remote.native_session.verify_ingress_status",
+                side_effect=probe,
+            )
+        )
+        stack.enter_context(
+            patch(
+                "moneybin.services.remote_access.control_client.RemoteOperatorClient.status",
+                return_value=status,
+            )
+        )
+        lock = stack.enter_context(
+            patch(
+                "moneybin.services.remote_access.control_client.RemoteOperatorClient.lock",
+                return_value={"locked": True},
+            )
+        )
+        reader, writer = os.pipe()
+        stack.callback(os.close, writer)
+        stack.callback(os.close, reader)
+        left, right = socket.socketpair()
+        send_request(left, request, reader)
+        os.write(writer, f"heartbeat {time.monotonic()}\n".encode())
+        expected_error = {
+            "wrong-node": SavedNodeStateError,
+            "occupied": ProfileOwnershipError,
+        }.get(case, SessionGuardianError)
+        with nullcontext() if case == "ok" else pytest.raises(expected_error):
+            async with native_session(
+                right, request.binding(), resolve, startup_timeout=3
+            ) as guardian:
+                assert guardian.running
+        if case in {"foreign", "wrong-node", "occupied"}:
+            assert not events
+        else:
+            expected = ["pocket", "caddy", "worker"]
+            if case != "drift":
+                expected.extend(["tailscaled", "readback"])
+                assert {"control.sock", "mcp.sock", "tailscale.sock"} <= {
+                    call.args[0].name for call in record.call_args_list
+                }
+            assert events == expected
+            lock.assert_awaited_once()
+        assert not database.exists()
