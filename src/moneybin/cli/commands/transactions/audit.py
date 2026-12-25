@@ -57,7 +57,7 @@ def transactions_audit(
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [
         build_summary(
-            [("Transaction", transaction_id), ("Maximum events", str(limit))],
+            [("Transaction", transaction_id), ("Maximum events", limit)],
             title="Transaction audit",
         )
     ]

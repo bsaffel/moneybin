@@ -456,6 +456,7 @@ def render_report_result(
     quiet: bool = False,
     columns: Sequence[str] | None = None,
     implied_currency: str | None = None,
+    framing: Sequence[str] = (),
     placeholder: Placeholder | None = None,
     fit: bool = False,
     optional: Sequence[str] | None = None,
@@ -481,6 +482,9 @@ def render_report_result(
 
     ``implied_currency`` is :class:`ColumnView`'s: the currency every row is in
     after its column left the table, named once on the framing line instead.
+
+    ``framing`` adds the caller's own clauses to that line, such as the one
+    ``infer_columns`` returns for a saved report whose SQL selects no currency.
 
     ``placeholder`` is :class:`ColumnView`'s too: a column declaring
     ``uncategorized`` prints a NULL as ``Uncategorized``, the word
@@ -544,7 +548,10 @@ def render_report_result(
             percent=percent,
             total_columns=len(result.columns),
             placeholder=placeholder,
-            framing=((f"amounts in {implied_currency}",) if implied_currency else ()),
+            framing=(
+                *((f"amounts in {implied_currency}",) if implied_currency else ()),
+                *framing,
+            ),
             fit=fit,
             optional=optional,
             terminal=policy,

@@ -266,7 +266,7 @@ def system_audit_undo(
                             ("Undoable", "yes"),
                             (
                                 "Selected source events",
-                                str(detail.reversible_source_event_count),
+                                detail.reversible_source_event_count,
                             ),
                             (
                                 "Source tables",

@@ -98,10 +98,12 @@ class InvestmentMatchingService:
         self._db = db
         self._repo = InvestmentMatchDecisionsRepo(db)
 
-    def _facts(
-        self, table: TableRef, locked_components: Sequence[Mapping[str, Any]] = ()
-    ) -> list[dict[str, Any]]:
-        """Candidate-scoped planner facts, minus accounts with a source chosen.
+    def _plan(
+        self,
+        existing: Sequence[Mapping[str, Any]],
+        locked_components: Sequence[Mapping[str, Any]],
+    ) -> PlanningResult:
+        """Plan candidate events, minus accounts with a source chosen.
 
         A chosen account's ledger has one source, so a proposal there is noise;
         existing pending proposals go stale under the existing rules. Reserved
@@ -109,14 +111,7 @@ class InvestmentMatchingService:
         The saved setting is read, not the built dim, because matching runs
         before the transform.
         """
-        evidence = INVESTMENT_EVENT_EVIDENCE.full_name
         legs = INVESTMENT_EVENT_LEGS.full_name
-        parameters: list[Any] = []
-        reserved = ""
-        for component in locked_components:
-            for row in component["reserved_rows"]:
-                reserved += " OR (source_type = ? AND source_origin = ? AND native_reference = ?)"
-                parameters.extend(row)
         candidate = "is_candidate"
         if has_column(self._db, ACCOUNT_SETTINGS, "investment_source_type"):
             chosen = f"""
@@ -130,19 +125,45 @@ class InvestmentMatchingService:
                 f" AND left_source_event_key NOT IN ({chosen})"
                 f" AND right_source_event_key NOT IN ({chosen})"
             )
-        candidate_events = f"""
-            SELECT left_source_event_key AS source_event_key FROM {evidence} WHERE {candidate}
-            UNION SELECT right_source_event_key FROM {evidence} WHERE {candidate}
-            UNION SELECT source_event_key FROM {legs} WHERE FALSE {reserved}
-        """  # fixed TableRefs and parameterized reserved-row identities
-        predicate = (
-            candidate
-            if table == INVESTMENT_EVENT_EVIDENCE
-            else f"source_event_key IN ({candidate_events})"
+        # The evidence view compares every pair of legs, so it is read once and
+        # its event keys select the headers and legs.
+        evidence = self._rows(INVESTMENT_EVENT_EVIDENCE, candidate)
+        event_keys = {
+            row[side]
+            for row in evidence
+            for side in ("left_source_event_key", "right_source_event_key")
+        }
+        reserved = [
+            row for component in locked_components for row in component["reserved_rows"]
+        ]
+        if reserved:
+            identity = (
+                "(source_type = ? AND source_origin = ? AND native_reference = ?)"
+            )
+            event_keys.update(
+                row["source_event_key"]
+                for row in self._rows(
+                    INVESTMENT_EVENT_LEGS,
+                    " OR ".join([identity] * len(reserved)),
+                    [value for row in reserved for value in row],
+                )
+            )
+        in_scope = "source_event_key IN (SELECT unnest(?::VARCHAR[]))"
+        scope = [sorted(event_keys)]
+        return evaluate_plan(
+            self._rows(INVESTMENT_EVENT_HEADERS, in_scope, scope) if event_keys else [],
+            self._rows(INVESTMENT_EVENT_LEGS, in_scope, scope) if event_keys else [],
+            evidence,
+            decisions=existing,
+            locked_components=locked_components,
         )
+
+    def _rows(
+        self, table: TableRef, predicate: str, parameters: Sequence[Any] = ()
+    ) -> list[dict[str, Any]]:
         cursor = self._db.execute(
             f"SELECT * FROM {table.full_name} WHERE {predicate}",  # fixed private TableRefs and predicates
-            [] if table == INVESTMENT_EVENT_EVIDENCE else parameters,
+            list(parameters),
         )
         columns = [column[0] for column in cursor.description]
         return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
@@ -192,13 +213,7 @@ class InvestmentMatchingService:
                         "Supplied investment membership is incomplete.",
                         code=error_codes.MUTATION_INVALID_INPUT,
                     )
-            plan = evaluate_plan(
-                self._facts(INVESTMENT_EVENT_HEADERS, authoritative_components),
-                self._facts(INVESTMENT_EVENT_LEGS, authoritative_components),
-                self._facts(INVESTMENT_EVENT_EVIDENCE),
-                decisions=existing,
-                locked_components=authoritative_components,
-            )
+            plan = self._plan(existing, authoritative_components)
             dispositions.extend((band, "suppressed") for band in plan.suppressed_bands)
             proposals = plan.proposals
             desired = {
@@ -275,13 +290,7 @@ class InvestmentMatchingService:
         )
 
         locked = InvestmentMembershipService(self._db).locked_components(existing)
-        return evaluate_plan(
-            self._facts(INVESTMENT_EVENT_HEADERS, locked),
-            self._facts(INVESTMENT_EVENT_LEGS, locked),
-            self._facts(INVESTMENT_EVENT_EVIDENCE),
-            decisions=existing,
-            locked_components=locked,
-        )
+        return self._plan(existing, locked)
 
     def prepare_decision(
         self,
@@ -567,6 +576,8 @@ class InvestmentMatchingService:
     ) -> None:
         """Stale changed assignment space in the caller's decision transaction."""
         existing = self._repo.all_rows()
+        if not any(row["status"] == "pending" for row in existing):
+            return
         desired = {
             (p.relationship_fingerprint, p.candidate_graph_fingerprint)
             for p in self._decision_plan(existing).proposals
@@ -611,7 +622,11 @@ class InvestmentMatchingService:
                 and row["proposal_id"] in proposal.supersedes_decision_ids
             ]
             event = self.apply_in_active_txn(
-                decision_id, decision=decision, actor=actor, field_choices=field_choices
+                decision_id,
+                decision=decision,
+                actor=actor,
+                field_choices=field_choices,
+                prepared=proposal,
             )
             self.invalidate_pending(actor=actor, parent_audit_id=event.audit_id)
             self._db.commit()

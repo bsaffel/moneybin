@@ -50,16 +50,19 @@ def _choosing(*answers: str):  # a patch object
 def _conflict(db: Database) -> ReviewItem:
     service = CategorizationService(db)
     for category in ("Food & Drink", "Travel"):
-        service.create_rules([
-            CategorizationRuleInput(
-                name=category,
-                merchant_pattern="COFFEE",
-                category=category,
-                subcategory=None,
-                match_type="contains",
-                priority=100,
-            )
-        ])
+        service.create_rules(
+            [
+                CategorizationRuleInput(
+                    name=category,
+                    merchant_pattern="COFFEE",
+                    category=category,
+                    subcategory=None,
+                    match_type="contains",
+                    priority=100,
+                )
+            ],
+            created_by="user",
+        )
     (item,) = load_items("rule-conflicts")
     return item
 

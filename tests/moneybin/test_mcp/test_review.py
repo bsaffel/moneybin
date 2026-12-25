@@ -3898,20 +3898,26 @@ def _seed_rule_conflict() -> tuple[str, str]:
 
     with get_database(read_only=False) as db:
         service = CategorizationService(db)
-        created = service.create_rules([
-            CategorizationRuleInput(
-                name="Coffee",
-                merchant_pattern="STARBUCKS",
-                category="Food & Drink",
-            )
-        ])
-        refused = service.create_rules([
-            CategorizationRuleInput(
-                name="Coffee travel",
-                merchant_pattern="STARBUCKS",
-                category="Travel",
-            )
-        ])
+        created = service.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="Coffee",
+                    merchant_pattern="STARBUCKS",
+                    category="Food & Drink",
+                )
+            ],
+            created_by="user",
+        )
+        refused = service.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="Coffee travel",
+                    merchant_pattern="STARBUCKS",
+                    category="Travel",
+                )
+            ],
+            created_by="user",
+        )
     return created.rule_ids[0], refused.conflict_ids[0]
 
 

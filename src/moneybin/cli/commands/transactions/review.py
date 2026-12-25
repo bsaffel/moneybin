@@ -376,7 +376,7 @@ def _review_matches_noninteractive(
 
                     render_summary(
                         [
-                            ("Scope", f"{len(selection.ids)} pending match(es)"),
+                            ("Scope", f"{len(selection.ids):,} pending match(es)"),
                             ("Effect", "Accept the exact matches below"),
                             *[
                                 (
@@ -437,8 +437,8 @@ def _review_matches_noninteractive(
                             [
                                 build_summary(
                                     [
-                                        ("Requested", str(len(selection.ids))),
-                                        ("Accepted", str(bulk.accepted)),
+                                        ("Requested", len(selection.ids)),
+                                        ("Accepted", bulk.accepted),
                                         (
                                             "Review scope",
                                             f"First {selection.limit} in review order",
@@ -643,13 +643,13 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
         return
 
     selected = [queue for queue in REVIEW_QUEUES if type_ in ("all", queue.cli_type)]
-    pairs = [
-        (queue.label, str(s.counts[queue.kind]))
+    pairs: list[tuple[str, str | int]] = [
+        (queue.label, s.counts[queue.kind])
         for queue in selected
         if type_ != "all" or not queue.is_suggestion
     ]
     if type_ == "all":
-        pairs.append(("Total", str(s.total)))
+        pairs.append(("Total", s.total))
     if not any(s.counts[queue.kind] for queue in selected):
         if type_ == "matches":
             action = "Run 'moneybin transactions matches run' to find new matches."
@@ -678,7 +678,7 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
         parts.append(
             build_summary(
                 [
-                    (queue.label, str(s.counts[queue.kind]))
+                    (queue.label, s.counts[queue.kind])
                     for queue in selected
                     if queue.is_suggestion
                 ],

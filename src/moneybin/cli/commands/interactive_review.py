@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -88,7 +88,7 @@ class ReviewItem:
 
     queue: str
     item_id: str
-    evidence: tuple[tuple[str, str], ...]
+    evidence: tuple[tuple[str, str | int], ...]
     candidates: tuple[ReviewCandidate, ...] = ()
     transaction_id: str | None = None
     account_name: str | None = None
@@ -96,10 +96,12 @@ class ReviewItem:
     source_term: UnmappedSourceTerm | None = field(default=None, compare=False)
     # Shown with the evidence, but another decision in the same session can move
     # it without changing what this one does, so it never makes the item stale.
-    context: tuple[tuple[str, str], ...] = field(default=(), compare=False)
+    context: tuple[tuple[str, str | int], ...] = field(default=(), compare=False)
 
 
-def account_name_facts(account: PendingAccountName) -> tuple[tuple[str, str], ...]:
+def account_name_facts(
+    account: PendingAccountName,
+) -> tuple[tuple[str, str | int], ...]:
     """What tells its owner which account this is."""
     return (
         ("Current name", account.account_name),
@@ -107,7 +109,7 @@ def account_name_facts(account: PendingAccountName) -> tuple[tuple[str, str], ..
         ("Subtype", account.account_subtype or "-"),
         ("Ending", account.last_four or "-"),
         ("Dates", account.date_range or "-"),
-        ("Transactions", str(account.transaction_count)),
+        ("Transactions", account.transaction_count),
     )
 
 
@@ -236,7 +238,7 @@ def _source_category_items(db: Database) -> list[ReviewItem]:
             ),
             source_term=term,
             context=(
-                ("Transactions to categorize", str(term.transaction_count)),
+                ("Transactions to categorize", term.transaction_count),
                 ("Similar categories", ", ".join(term.suggestions) or "-"),
             ),
         )
@@ -274,10 +276,10 @@ def _auto_rule_items(
                 ),
             ),
             context=(
-                ("Times you chose it", str(proposal["trigger_count"])),
+                ("Times you chose it", int(proposal["trigger_count"])),
                 (
                     "Transactions it matches",
-                    f"{proposal['estimated_match_count']}"
+                    f"{proposal['estimated_match_count']:,}"
                     f"{' (broad)' if proposal['is_broad'] else ''}",
                 ),
             )
@@ -387,7 +389,7 @@ def load_items(
                                     "Provisional account",
                                     group.provisional_account_name or "Unnamed account",
                                 ),
-                                ("Transactions affected", str(group.transactions)),
+                                ("Transactions affected", group.transactions),
                                 *(
                                     (
                                         f"Candidate [{c.decision_id}]",
@@ -533,7 +535,9 @@ def _current_item(item: ReviewItem, *, db: Database | None = None) -> ReviewItem
     return next((row for row in rows if row.item_id == item.item_id), None)
 
 
-def _show(pairs: list[tuple[str, str]], title: str, policy: TerminalPolicy) -> None:
+def _show(
+    pairs: Sequence[tuple[str, str | int]], title: str, policy: TerminalPolicy
+) -> None:
     emit_human_result(
         compose_human_result([build_summary(pairs, title=title)]),
         policy=policy,
@@ -641,11 +645,11 @@ def run_review(type_: str, limit: int, policy: TerminalPolicy) -> None:
         _show(
             [
                 ("Session", outcome),
-                ("Items shown", str(shown)),
-                ("Decisions saved", str(saved)),
-                ("Skipped", str(skipped)),
-                ("Stale items", str(stale)),
-                *([("Unavailable matches", str(unavailable))] if unavailable else []),
+                ("Items shown", shown),
+                ("Decisions saved", saved),
+                ("Skipped", skipped),
+                ("Stale items", stale),
+                *([("Unavailable matches", unavailable)] if unavailable else []),
             ],
             "Review session",
             policy,
@@ -780,6 +784,11 @@ def _decide_rule_conflict(
         )
         if RULE_PRIORITY_MIN <= answer <= RULE_PRIORITY_MAX:
             priority = answer
+        else:
+            typer.echo(
+                f"{answer} is outside {RULE_PRIORITY_MIN}-{RULE_PRIORITY_MAX}.",
+                err=True,
+            )
     with _open_to_decide(item) as db:
         if db is None:
             return False
@@ -833,7 +842,7 @@ def _decide_source_category(
                 raise LeftPendingError from None
             raise
     if action != "ignore":
-        typer.echo(f"Transactions categorized: {mapping.categorized}")
+        typer.echo(f"Transactions categorized: {mapping.categorized:,}")
     return True
 
 

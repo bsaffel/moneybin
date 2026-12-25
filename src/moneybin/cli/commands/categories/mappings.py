@@ -84,7 +84,7 @@ def mappings_pending(
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [
         build_summary(
-            [("Unmapped terms", str(len(payload.terms)))],
+            [("Unmapped terms", len(payload.terms))],
             title="Imported category terms",
         )
     ]
