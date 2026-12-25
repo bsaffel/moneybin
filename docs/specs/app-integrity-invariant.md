@@ -146,7 +146,7 @@ Source: 2026-05-16 CTO architecture review §2.2 + §3 leverage point #3, re-ver
        def delete(self, key: ..., *, actor: str, parent_audit_id: str | None = None) -> AuditEvent: ...
    ```
 
-   `actor` is required; `parent_audit_id` is optional and threaded by callers that originate cascades. Repository methods own their own `db.begin() / commit() / rollback()` only when called outside an existing transaction; when called within a service-managed transaction, they participate in the caller's transaction. The returned `AuditEvent` lets callers thread its `audit_id` as `parent_audit_id` on subsequent mutations in the same user action.
+   `actor` is required; `parent_audit_id` is optional and threaded by callers that originate cascades. Repository methods open their own transaction only when called outside an existing transaction; when called within a service-managed transaction, they participate in the caller's transaction. The returned `AuditEvent` lets callers thread its `audit_id` as `parent_audit_id` on subsequent mutations in the same user action.
 
 4. **Reversibility contract.** Every repository mutation MUST capture the complete pre-mutation row in `before_value` (full row state, not a diff or changed-columns subset). For INSERT, `before_value=None`; for UPDATE, the full prior row read in the same transaction immediately before the write; for DELETE, the full prior row read in the same transaction immediately before the write. `after_value` is the resulting row state for INSERT/UPDATE and `None` for DELETE. This is non-negotiable and not subject to "optimize to diffs" feedback in review — it is the data foundation for Phase 2 undo.
 

@@ -8,8 +8,10 @@ minimal CREATE TABLE statements here.
 
 import uuid
 from collections.abc import Callable, Collection
+from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import Any
+from unittest.mock import MagicMock
 
 import duckdb
 import pytest
@@ -18,6 +20,18 @@ from sqlglot import exp
 
 from moneybin.database import SQLMESH_ROOT, Database
 from moneybin.tables import TableRef
+
+
+def mock_database() -> MagicMock:
+    """A mock ``Database`` whose ``transaction()`` calls its mocked begin/commit/rollback."""
+    db = MagicMock()
+
+    def transaction(*, join: bool = False) -> AbstractContextManager[None]:
+        return Database.transaction(db, join=join)
+
+    db.transaction = transaction
+    return db
+
 
 _MODEL_FRESHNESS_DDL = (
     "meta.model_freshness (model_name VARCHAR, last_changed_at TIMESTAMPTZ, "

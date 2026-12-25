@@ -4,8 +4,7 @@ Mirrors :mod:`moneybin.services.merchant_links_service`: a thin service that
 composes audited repos (``SecuritiesRepo``, ``SecurityLinksRepo``,
 ``SecurityLinkDecisionsRepo``, ``LotSelectionsRepo``,
 ``ManualInvestmentTransactionsRepo``) and coordinates their writes inside one
-``db.begin()`` / ``db.commit()`` / ``db.rollback()`` transaction, each repo
-called with ``in_outer_txn=True``.
+``Database.transaction()``, each repo called with ``in_outer_txn=True``.
 
 ``accept_merge`` is the app-state cascade for a provisional-security merge.
 Within ONE transaction it re-points ``app.lot_selections`` at the survivor
@@ -498,9 +497,7 @@ class SecurityLinksService:
         same confirming safety check the merge path applies), or when that
         security no longer exists.
         """
-        if not in_outer_txn:
-            self._db.begin()
-        try:
+        with self._db.transaction(join=in_outer_txn):
             decision = self._require_pending(decision_id)
             self._require_bindable(decision, decision_id=decision_id, into=into)
             if verify_accept is not None:
@@ -528,12 +525,6 @@ class SecurityLinksService:
                 decided_by=decided_by,
                 parent_audit_id=event.audit_id,
             )
-            if not in_outer_txn:
-                self._db.commit()
-        except BaseException:
-            if not in_outer_txn:
-                self._db.rollback()
-            raise
         if in_outer_txn:
             return
 
@@ -572,9 +563,7 @@ class SecurityLinksService:
 
         Raises ``UserError`` when the decision is unknown or not pending.
         """
-        if not in_outer_txn:
-            self._db.begin()
-        try:
+        with self._db.transaction(join=in_outer_txn):
             self._require_pending(decision_id)
             self._decisions.update_status(
                 decision_id,
@@ -583,12 +572,6 @@ class SecurityLinksService:
                 actor=self._actor,
                 in_outer_txn=True,
             )
-            if not in_outer_txn:
-                self._db.commit()
-        except BaseException:
-            if not in_outer_txn:
-                self._db.rollback()
-            raise
         if in_outer_txn:
             return
         SECURITY_LINK_DECISION_OUTCOMES_TOTAL.labels(outcome="rejected").inc()
@@ -676,9 +659,7 @@ class SecurityLinksService:
         - A lot selection cannot be remapped, or ``core`` is not materialized and
           selections exist (MUTATION_CONSTRAINT_VIOLATION).
         """
-        if not in_outer_txn:
-            self._db.begin()
-        try:
+        with self._db.transaction(join=in_outer_txn):
             from moneybin.investments.dependency_publication import (
                 dependency_publication,
                 record_equivalence,
@@ -792,12 +773,6 @@ class SecurityLinksService:
                     parent_audit_id=parent_audit_id,
                     in_outer_txn=True,
                 )
-            if not in_outer_txn:
-                self._db.commit()
-        except BaseException:
-            if not in_outer_txn:
-                self._db.rollback()
-            raise
         if in_outer_txn:
             return
 

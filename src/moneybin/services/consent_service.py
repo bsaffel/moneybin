@@ -438,8 +438,7 @@ class ConsentService:
         """Revalidate and commit a consent set in one operation and transaction."""
         changed: list[str] = []
         with operation(operation_id):
-            self._db.begin()
-            try:
+            with self._db.transaction():
                 live = self.plan_targets(
                     plan.categories,
                     state=plan.state,
@@ -472,10 +471,6 @@ class ConsentService:
                             in_outer_txn=True,
                         )
                     changed.append(category)
-                self._db.commit()
-            except BaseException:
-                self._db.rollback()
-                raise
 
         for category in changed:
             write_privacy_event(
