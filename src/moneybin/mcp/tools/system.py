@@ -20,7 +20,7 @@ from moneybin.errors import (
 )
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
-from moneybin.privacy.classified_envelope import build_classified_envelope
+from moneybin.privacy.classification import classify
 from moneybin.privacy.payloads.system import (
     AuditDetail,
     AuditEvents,
@@ -396,30 +396,6 @@ def system_audit_get(operation_id: str) -> ResponseEnvelope[SystemAuditGetPayloa
     )
 
 
-def _dynamic_coarse_envelope[T](
-    data: T,
-    *,
-    contract_types: list[type[Any]],
-    total_count: int,
-    returned_count: int,
-    next_cursor: str | None = None,
-    actions: list[str] | None = None,
-    degraded: bool = False,
-    degraded_reason: str | None = None,
-) -> ResponseEnvelope[T]:
-    """Build a runtime-classified coarse envelope from its selected variants."""
-    return build_classified_envelope(
-        data,
-        contract_type=contract_types,
-        total_count=total_count,
-        returned_count=returned_count,
-        next_cursor=next_cursor,
-        actions=actions,
-        degraded=degraded,
-        degraded_reason=degraded_reason,
-    )
-
-
 async def _run_tool_body[T](
     callback: Callable[..., T],
     /,
@@ -636,9 +612,12 @@ async def system_status_coarse(
                 degraded_reasons.append(reason)
 
     payload = SystemStatusCoarsePayload(sections=selected)
-    return _dynamic_coarse_envelope(
-        payload,
-        contract_types=[type(section) for section in selected],
+    # The payload's type spans every section; declare only the requested ones.
+    classification = classify(*(type(section) for section in selected))
+    return build_envelope(
+        data=payload,
+        sensitivity=classification.sensitivity,
+        classes_returned=classification.classes_returned,
         total_count=len(selected),
         returned_count=len(selected),
         actions=list(dict.fromkeys(actions)),
@@ -709,9 +688,8 @@ async def system_audit_coarse(
         else:
             next_cursor = None
         payload = AuditEvents(events=page)
-        return _dynamic_coarse_envelope(
-            payload,
-            contract_types=[AuditEvents],
+        return build_envelope(
+            data=payload,
             total_count=total_count,
             returned_count=len(page),
             next_cursor=next_cursor,
@@ -760,9 +738,8 @@ async def system_audit_coarse(
         else:
             next_cursor = None
         payload = AuditHistory(operations=page)
-        return _dynamic_coarse_envelope(
-            payload,
-            contract_types=[AuditHistory],
+        return build_envelope(
+            data=payload,
             total_count=total_count,
             returned_count=len(page),
             next_cursor=next_cursor,
@@ -784,9 +761,8 @@ async def system_audit_coarse(
             can_undo=response.data.can_undo,
             undo_blocked_by=response.data.undo_blocked_by,
         )
-        return _dynamic_coarse_envelope(
-            payload,
-            contract_types=[AuditDetail],
+        return build_envelope(
+            data=payload,
             total_count=len(payload.events),
             returned_count=len(payload.events),
             actions=response.actions,
@@ -810,9 +786,8 @@ async def system_audit_coarse(
         can_undo=None,
         undo_blocked_by=None,
     )
-    return _dynamic_coarse_envelope(
-        payload,
-        contract_types=[AuditDetail],
+    return build_envelope(
+        data=payload,
         total_count=len(payload.events),
         returned_count=len(payload.events),
         actions=[

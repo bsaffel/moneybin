@@ -322,6 +322,7 @@ def build_envelope(
     applied_rates: list[dict[str, Any]] | None = None,
     home_currency: str | None = None,
     sync_completeness: SyncCompleteness | None = None,
+    has_more: bool | None = None,
 ) -> ResponseEnvelope[Any]:
     """Build a ResponseEnvelope with computed metadata.
 
@@ -376,9 +377,13 @@ def build_envelope(
         sync_completeness: Local source coverage for the resolved report scope.
             Omitted when the report has no applicable sync evidence.
         classes_returned: Internal observability only — DataClass value strings
-            for dynamic-SQL tools that self-classify per call (``dynamic_classification``
-            mode). Read by the ``@mcp_tool`` decorator for privacy audit logging.
-            NOT serialized to the wire: ``to_dict()`` never emits this field.
+            from a ``dynamic_classification`` tool whose payload type cannot say
+            what this call returned (SQL rows, report rows, selected sections).
+            Omit it and the ``@mcp_tool`` decorator classifies the payload's own
+            type. NOT serialized to the wire: ``to_dict()`` never emits it.
+        has_more: Overrides the count-derived ``summary.has_more``. Paginated
+            surfaces pass ``next_cursor is not None`` to say "this is the last
+            page" even where ``total_count`` exceeds what was returned.
 
     Returns:
         A fully populated ResponseEnvelope.
@@ -400,7 +405,8 @@ def build_envelope(
             returned = _count_declared_row_set(data_any)
 
         actual_total = total_count if total_count is not None else returned
-    has_more = next_cursor is not None or actual_total > returned
+    if has_more is None:
+        has_more = next_cursor is not None or actual_total > returned
 
     resolved_currency = (
         _derive_display_currency(data_any)

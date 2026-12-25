@@ -48,7 +48,6 @@ from moneybin.mcp.confirmation import (
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import pending_input_since, require_no_pending_input
 from moneybin.metrics.registry import SYNC_SERVER_ADDRESS_OUTCOMES
-from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.sync import (
     SyncDisconnectCoarsePayload,
     SyncGlobalStatusView,
@@ -330,7 +329,7 @@ def sync_status_coarse(
             expiration=response.data.expiration,
         )
         actions = list(response.actions)
-    return build_classified_envelope(data, actions=actions)
+    return build_envelope(data=data, actions=actions)
 
 
 def _server_address_binding(plan: AddressPlan) -> ConfirmationBinding:

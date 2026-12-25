@@ -118,7 +118,7 @@ async def test_mcp_tool_returns_response_envelope_directly() -> None:
 
     @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
     def ok_tool() -> ResponseEnvelope[Any]:
-        return build_envelope(data=[{"x": 1}])
+        return build_envelope(data=[{"x": 1}], classes_returned=["aggregate"])
 
     result = await ok_tool()
     assert isinstance(result, ResponseEnvelope)  # NOT a str
