@@ -633,10 +633,13 @@ def _coarse_position(
         cursor,
         namespace=tool,
         scope={"filters": filters, "view": view},
-        code=(
-            error_codes.ACCOUNT_CURSOR_INVALID
-            if tool == "accounts"
-            else error_codes.ACCOUNT_BALANCE_CURSOR_INVALID
+        invalid=UserError(
+            "Invalid pagination cursor.",
+            code=(
+                error_codes.ACCOUNT_CURSOR_INVALID
+                if tool == "accounts"
+                else error_codes.ACCOUNT_BALANCE_CURSOR_INVALID
+            ),
         ),
         check=check,
     )

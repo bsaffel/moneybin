@@ -90,8 +90,10 @@ def _privacy_position(cursor: str | None) -> KeysetPosition | None:
         cursor,
         namespace="privacy.log",
         scope={"filters": {}, "view": "log"},
-        code=error_codes.PRIVACY_CURSOR_INVALID,
-        message="Invalid privacy pagination cursor.",
+        invalid=UserError(
+            "Invalid privacy pagination cursor.",
+            code=error_codes.PRIVACY_CURSOR_INVALID,
+        ),
         check=_check_privacy_position,
     )
 

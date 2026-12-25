@@ -128,11 +128,10 @@ def read_cursor(
     *,
     namespace: str,
     scope: Mapping[str, object],
-    code: str,
-    message: str = "Invalid pagination cursor.",
+    invalid: UserError,
     check: Callable[[KeysetPosition], KeysetPosition] | None = None,
 ) -> KeysetPosition | None:
-    """Decode a caller's cursor, or raise the tool's own ``UserError`` for a bad one.
+    """Decode a caller's cursor, or raise ``invalid``, the tool's own refusal.
 
     ``check`` validates the decoded keys and returns the position to page from,
     raising ``ValueError`` for a key no page of that tool could have minted.
@@ -143,7 +142,7 @@ def read_cursor(
         position = decode_keyset_cursor(cursor, namespace=namespace, scope=scope)
         return check(position) if check is not None else position
     except ValueError as exc:
-        raise UserError(message, code=code) from exc
+        raise invalid from exc
 
 
 def build_keyset_page[T](

@@ -154,7 +154,9 @@ def _transaction_position(
         cursor,
         namespace="transactions",
         scope=filters,
-        code=error_codes.TRANSACTION_CURSOR_INVALID,
+        invalid=UserError(
+            "Invalid pagination cursor.", code=error_codes.TRANSACTION_CURSOR_INVALID
+        ),
     )
 
 

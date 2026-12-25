@@ -8,6 +8,7 @@ from datetime import date
 
 import pytest
 
+from moneybin import error_codes
 from moneybin.errors import UserError
 from moneybin.protocol.envelope import render_period
 from moneybin.protocol.pagination import (
@@ -646,7 +647,8 @@ def test_tail_position_rejects_keys_no_page_minted(
 
 
 def test_read_cursor_reports_a_bad_cursor_with_the_tools_own_code() -> None:
-    assert read_cursor(None, namespace="n", scope={}, code="tool_code") is None
+    invalid = UserError("Bad cursor.", code=error_codes.INFRA_INVALID_INPUT)
+    assert read_cursor(None, namespace="n", scope={}, invalid=invalid) is None
 
     cursor = encode_keyset_cursor(
         namespace="n", scope={}, snapshot=("a",), after=("a",), total=1
@@ -661,11 +663,10 @@ def test_read_cursor_reports_a_bad_cursor_with_the_tools_own_code() -> None:
                 value,
                 namespace="n",
                 scope={},
-                code="tool_code",
-                message="Bad cursor.",
+                invalid=invalid,
                 check=check,
             )
-        assert (raised.value.code, raised.value.message) == ("tool_code", "Bad cursor.")
+        assert raised.value is invalid
 
 
 @pytest.mark.parametrize(

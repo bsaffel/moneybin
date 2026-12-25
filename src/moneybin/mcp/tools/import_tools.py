@@ -1728,8 +1728,10 @@ def _import_status_position(
         cursor,
         namespace="import_status.imports",
         scope={"import_id": None, "sections": sections, "temporal_contract": 2},
-        code=error_codes.IMPORT_CURSOR_INVALID,
-        message="Invalid import pagination cursor. Restart pagination without a cursor.",
+        invalid=UserError(
+            "Invalid import pagination cursor. Restart pagination without a cursor.",
+            code=error_codes.IMPORT_CURSOR_INVALID,
+        ),
         check=_check_import_status_position,
     )
 

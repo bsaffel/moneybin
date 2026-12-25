@@ -484,8 +484,7 @@ def _audit_position(
         cursor,
         namespace="system_audit",
         scope={"view": view, "temporal_contract": 2},
-        code=error_codes.INFRA_INVALID_INPUT,
-        message=_AUDIT_CURSOR_INVALID,
+        invalid=UserError(_AUDIT_CURSOR_INVALID, code=error_codes.INFRA_INVALID_INPUT),
     )
 
 

@@ -76,8 +76,10 @@ def _taxonomy_position(
         cursor,
         namespace=_TAXONOMY_TOOL,
         scope=_taxonomy_scope(view, filters),
-        code=error_codes.TAXONOMY_CURSOR_INVALID,
-        message="Invalid taxonomy pagination cursor.",
+        invalid=UserError(
+            "Invalid taxonomy pagination cursor.",
+            code=error_codes.TAXONOMY_CURSOR_INVALID,
+        ),
         check=lambda position: validate_tail_position(position, key_length=1),
     )
 

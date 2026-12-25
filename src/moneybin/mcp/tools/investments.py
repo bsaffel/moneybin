@@ -429,7 +429,9 @@ def _investment_position(
         cursor,
         namespace="investments",
         scope=_investment_scope(view, filters),
-        code=error_codes.INVESTMENT_CURSOR_INVALID,
+        invalid=UserError(
+            "Invalid pagination cursor.", code=error_codes.INVESTMENT_CURSOR_INVALID
+        ),
         check=lambda position: validate_tail_position(
             position, key_length=2 if view == "holdings" else 1
         ),

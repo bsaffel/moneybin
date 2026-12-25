@@ -201,8 +201,10 @@ def _review_position(
         cursor,
         namespace="reviews",
         scope=_review_scope(kind, status),
-        code=error_codes.REVIEW_CURSOR_INVALID,
-        message="Invalid review pagination cursor. Restart pagination without a cursor.",
+        invalid=UserError(
+            "Invalid review pagination cursor. Restart pagination without a cursor.",
+            code=error_codes.REVIEW_CURSOR_INVALID,
+        ),
         check=check,
     )
 
