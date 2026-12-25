@@ -12,6 +12,7 @@ import pytest
 
 import moneybin.database as db_module
 from moneybin.database import Database
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from tests.moneybin.migration_helpers import column_exists, run_migration
 from tests.moneybin.test_alpha_baseline import (
@@ -157,7 +158,7 @@ def test_reimport_after_upgrade_adds_no_transactions(
         ).fetchall()
 
     ImportService(db).import_file(
-        path, new_account="checking", confirm=True, refresh=False
+        path, ImportRequest(new_account="checking", confirm=True), refresh=False
     )
     before = ids()
     assert len(before) == 3
@@ -166,6 +167,8 @@ def test_reimport_after_upgrade_adds_no_transactions(
     run_migration(db, _V089.migrate)
     ((account_id,),) = db.execute("SELECT account_id FROM app.account_links").fetchall()
     ImportService(db).import_file(
-        path, account=account_id, confirm=True, refresh=False, force=True
+        path,
+        ImportRequest(account=account_id, confirm=True, force=True),
+        refresh=False,
     )
     assert ids() == before

@@ -16,6 +16,7 @@ from moneybin.extractors.ofx.extractor import (
 )
 from moneybin.extractors.pdf.identity import derive_pdf_account_identity
 from moneybin.repositories.import_log_repo import ImportLogRepo
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from tests.import_helpers import import_answering_gate
 
@@ -225,7 +226,7 @@ class TestImportOFXBatchLifecycle:
 
         service = ImportService(db)
         import_answering_gate(service, fixture, refresh=False)
-        service.import_file(fixture, refresh=False, force=True)
+        service.import_file(fixture, ImportRequest(force=True), refresh=False)
 
         canonical = str(fixture.resolve())
         history = ImportLogRepo(db).get_import_history(limit=10)
@@ -556,7 +557,7 @@ class TestExtractionParsesTheHashedBytes:
         # which is the very swap this test exists to keep out of the rows.
         # "1111" is sample_minimal.ofx's <ACCTID>; the replacement's is 4242.
         ImportService(db).import_file(
-            target, refresh=False, account_bindings={"1111": "new"}
+            target, ImportRequest(account_bindings={"1111": "new"}), refresh=False
         )
 
         loaded = {

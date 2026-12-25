@@ -139,6 +139,7 @@ from moneybin.services.import_confirmation import (
     SignConventionType,
     sign_convention_effect,
 )
+from moneybin.services.import_request import ImportRequest, ProposalBindings
 from moneybin.services.refresh_outcome import RefreshStepOutcome
 from moneybin.temporal import format_utc
 from moneybin.utils.file import file_sha256
@@ -496,7 +497,6 @@ def import_files(
         BatchImportResult,
         ImportAttempt,
         ImportService,
-        ProposalBindings,
         confirmation_file_result,
         failed_file_result,
         imported_file_result,
@@ -523,6 +523,11 @@ def import_files(
         _route_account_bindings(paths, validated, account_bindings_by_path)
         if account_bindings_by_path is not None
         else {}
+    )
+    request = ImportRequest(
+        force=force,
+        account_bindings=account_bindings,
+        account_metadata=account_metadata,
     )
 
     pdf_bytes = None
@@ -577,16 +582,15 @@ def import_files(
                 try:
                     one = ImportService(db).import_file(
                         validated[0],
+                        replace(
+                            request,
+                            account_bindings=ProposalBindings(routed[validated[0]]),
+                        )
+                        if routed
+                        else request,
                         source_bytes=pdf_bytes,
                         refresh=False,
-                        force=force,
                         actor_kind="agent",
-                        account_bindings=(
-                            ProposalBindings(routed[validated[0]])
-                            if routed
-                            else account_bindings
-                        ),
-                        account_metadata=account_metadata,
                     )
                 except Exception:
                     logged = attempt.logged()  # read while the database is open
@@ -671,8 +675,8 @@ def import_files(
         with get_database(read_only=False) as db:
             batch = ImportService(db).import_files(
                 [str(p) for p in validated],
+                request,
                 refresh=refresh,
-                force=force,
                 actor_kind="agent",
                 account_bindings_by_path=routed,
             )
@@ -965,9 +969,11 @@ def _import_preview_tabular(
             with get_database(read_only=True) as db:
                 outcome, importable = ImportService(db).predict_tabular_outcome(
                     path,
+                    ImportRequest(
+                        overrides=mapping,
+                        omitted_fields=frozenset(omit_fields or ()),
+                    ),
                     source_bytes=source_bytes,
-                    overrides=mapping,
-                    omitted_fields=frozenset(omit_fields or ()),
                     actor_kind="agent",  # as import_files runs it
                 )
         except (DatabaseNotInitializedError, DatabaseKeyError):
@@ -2050,12 +2056,7 @@ def _import_sign_confirmation_binding(
     channel: str,
     proposal: dict[str, object],
     bridge_response: dict[str, Any] | None,
-    save_format: bool,
-    account: str | None,
-    new_account: str | None,
-    account_bindings: dict[str, str] | None,
-    account_metadata: dict[str, dict[str, str]] | None,
-    force: bool,
+    request: ImportRequest,
 ) -> ConfirmationBinding:
     """Bind one sign approval to the exact preview, proposal, and request."""
     source_sha256 = hashlib.sha256(source_bytes).hexdigest()
@@ -2071,12 +2072,12 @@ def _import_sign_confirmation_binding(
             if bridge_response is not None
             else None
         ),
-        "save_format": save_format,
-        "account": account,
-        "new_account": new_account,
-        "account_bindings": account_bindings,
-        "account_metadata": account_metadata,
-        "force": force,
+        "save_format": request.save_format,
+        "account": request.account,
+        "new_account": request.new_account,
+        "account_bindings": request.account_bindings,
+        "account_metadata": request.account_metadata,
+        "force": request.force,
     })
     return ConfirmationBinding(
         arguments=arguments,
@@ -2097,12 +2098,7 @@ def _run_import_confirm_attempt(
     channel: str,
     pdf_sign: bool,
     bridge_response: dict[str, Any] | None,
-    save_format: bool,
-    account: str | None,
-    new_account: str | None,
-    account_bindings: dict[str, str] | None,
-    account_metadata: dict[str, dict[str, str]] | None,
-    force: bool,
+    request: ImportRequest,
     refresh: bool,
     approved_sign_proposal: dict[str, object] | None,
     confirmation_grant: ConfirmationGrant | None,
@@ -2167,14 +2163,9 @@ def _run_import_confirm_attempt(
                 if channel == "pdf" and pdf_sign:
                     channel_result = service.import_file(
                         path,
+                        replace(request, confirm=confirm_sign),
                         source_bytes=source_bytes,
-                        save_format=save_format,
-                        account=account,
-                        account_bindings=account_bindings,
-                        account_metadata=account_metadata,
                         actor_kind="agent",
-                        confirm=confirm_sign,
-                        force=force,
                         refresh=False,
                         in_outer_txn=True,
                         emit_metrics=False,
@@ -2185,16 +2176,11 @@ def _run_import_confirm_attempt(
                     channel_bridge_result = service.apply_pdf_bridge_response(
                         path,
                         cast(dict[str, Any], bridge_response),
-                        save_format=save_format,
-                        account=account,
-                        account_bindings=account_bindings,
-                        account_metadata=account_metadata,
+                        replace(request, confirm=confirm_sign),
                         source_bytes=source_bytes,
                         in_outer_txn=True,
                         emit_metrics=False,
                         observations=channel_observations,
-                        confirm=confirm_sign,
-                        force=force,
                     )
                     return (
                         channel_bridge_result,
@@ -2203,16 +2189,10 @@ def _run_import_confirm_attempt(
                     )
                 channel_result = service.import_file(
                     path,
+                    replace(request, human_sign_confirmation=confirm_sign),
                     source_bytes=source_bytes,
                     reviewed_plan=reviewed_plan,
-                    save_format=save_format,
-                    account=account,
-                    new_account=new_account,
-                    account_bindings=account_bindings,
-                    account_metadata=account_metadata,
                     actor_kind="agent",
-                    human_sign_confirmation=confirm_sign,
-                    force=force,
                     refresh=False,
                     in_outer_txn=True,
                     emit_metrics=False,
@@ -2255,12 +2235,7 @@ def _run_import_confirm_attempt(
                         channel=channel,
                         proposal=approved_sign_proposal,
                         bridge_response=bridge_response,
-                        save_format=save_format,
-                        account=account,
-                        new_account=new_account,
-                        account_bindings=account_bindings,
-                        account_metadata=account_metadata,
-                        force=force,
+                        request=request,
                     )
                 )
 
@@ -2527,6 +2502,14 @@ async def import_confirm_coarse(
             code=error_codes.MUTATION_INVALID_INPUT,
             hint="Omit both to request a new decision. Never infer approval.",
         )
+    request = ImportRequest(
+        save_format=save_format,
+        account=account,
+        new_account=new_account,
+        account_bindings=account_bindings,
+        account_metadata=account_metadata,
+        force=force,
+    )
     confirmation_grant: ConfirmationGrant | None = None
     if confirmation_token is not None:
         confirmation_grant = await grant_confirmation_or_raise(
@@ -2592,12 +2575,7 @@ async def import_confirm_coarse(
                 channel=channel,
                 pdf_sign=pdf_sign,
                 bridge_response=bridge_response,
-                save_format=save_format,
-                account=account,
-                new_account=new_account,
-                account_bindings=account_bindings,
-                account_metadata=account_metadata,
-                force=force,
+                request=request,
                 refresh=refresh,
                 approved_sign_proposal=approved_sign_proposal,
                 confirmation_grant=confirmation_grant,
@@ -2675,12 +2653,7 @@ async def import_confirm_coarse(
             channel=channel,
             proposal=approved_sign_proposal,
             bridge_response=bridge_response,
-            save_format=save_format,
-            account=account,
-            new_account=new_account,
-            account_bindings=account_bindings,
-            account_metadata=account_metadata,
-            force=force,
+            request=request,
         )
         if confirmation_grant is None:
             try:

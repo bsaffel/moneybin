@@ -17,11 +17,13 @@ import pytest
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.import_cmd import app
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     BatchImportResult,
     ImportResult,
     PerFileResult,
 )
+from tests.import_helpers import sent_options
 
 
 def _make_batch_result(
@@ -106,7 +108,7 @@ class TestImportFilesCommand:
         result = runner.invoke(app, ["files", str(test_file)])
         assert result.exit_code == 0, result.output
         mock_import_file.assert_called_once()
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["refresh"] is True
         assert call_kwargs["force"] is False
         assert call_kwargs["confirm"] is False
@@ -125,7 +127,7 @@ class TestImportFilesCommand:
 
         result = runner.invoke(app, ["files", str(test_file), "--no-refresh"])
         assert result.exit_code == 0, result.output
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["refresh"] is False
 
     def test_import_files_with_institution(
@@ -144,27 +146,12 @@ class TestImportFilesCommand:
         )
         assert result.exit_code == 0, result.output
         mock_import_file.assert_called_once_with(
-            file_path=test_file,
+            test_file,
+            ImportRequest(institution="Wells Fargo"),
+            source_bytes=None,
             refresh=True,
-            institution="Wells Fargo",
-            force=False,
             interactive=False,
-            account=None,
-            new_account=None,
-            format_name=None,
-            overrides=None,
-            sign=None,
-            date_format=None,
-            number_format=None,
-            save_format=True,
-            sheet=None,
-            delimiter=None,
-            encoding=None,
-            no_row_limit=False,
-            no_size_limit=False,
-            confirm=False,
             actor_kind="human",
-            account_bindings=None,
         )
 
     def test_import_files_force_flag(
@@ -180,7 +167,7 @@ class TestImportFilesCommand:
 
         result = runner.invoke(app, ["files", str(test_file), "--force"])
         assert result.exit_code == 0, result.output
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["force"] is True
 
     @pytest.mark.parametrize("command", [["files"], ["confirm", "--accept"]])
@@ -345,10 +332,9 @@ class TestImportFilesCommand:
         assert result.exit_code == 1, result.output
         mock_import_files.assert_called_once_with(
             [str(good), str(missing)],
+            ImportRequest(),
             refresh=True,
-            force=False,
             interactive=False,
-            confirm=False,
             actor_kind="human",
         )
 
@@ -389,10 +375,9 @@ class TestImportFilesCommand:
         assert result.exit_code == 0, result.output
         mock_import_files.assert_called_once_with(
             [str(a), str(b)],
+            ImportRequest(),
             refresh=True,
-            force=False,
             interactive=False,
-            confirm=False,
             actor_kind="human",
         )
 
