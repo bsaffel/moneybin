@@ -43,6 +43,9 @@ FAMILY_CONSTRUCTORS: dict[str, Callable[[], BaseException]] = {
     "MigrationError": lambda: migrations.MigrationError(
         "engine text", migration="V001__a.sql"
     ),
+    "MigrationRestartRequiredError": lambda: migrations.MigrationRestartRequiredError(
+        "V001__a.sql"
+    ),
     "UnsupportedDatabaseError": lambda: migrations.UnsupportedDatabaseError("too old"),
     "SecretNotFoundError": lambda: secrets.SecretNotFoundError("no such secret"),
     "SecretStorageUnavailableError": lambda: secrets.SecretStorageUnavailableError(

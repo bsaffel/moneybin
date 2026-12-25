@@ -41,6 +41,19 @@ _BASELINE_MANIFEST = _MIGRATIONS_DIR / "alpha_baseline.json"
 # V<3+ digits>__<snake_case>.<sql|py>
 _MIGRATION_PATTERN = re.compile(r"^V(\d{3,})__(\w+)\.(sql|py)$")
 
+
+def snapshot_checksums(directory: Path) -> dict[str, str]:
+    """Map each migration filename in *directory* to its SHA-256."""
+    return {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in directory.glob("V*")
+        if _MIGRATION_PATTERN.match(path.name)
+    }
+
+
+# The migrations this process's code was written against, read once at import.
+_startup_checksums = snapshot_checksums(_MIGRATIONS_DIR)
+
 # Truncated SHA-256 length used for content_hash. 16 hex chars (64 bits) per
 # .claude/rules/identifiers.md "Content Hashes" — readable in logs, ample
 # collision margin across the small migration ladder.
@@ -162,6 +175,19 @@ class MigrationError(Exception):
         super().__init__(message)
         self.migration = migration
         self.retryable = retryable
+
+
+class MigrationRestartRequiredError(Exception):
+    """The database needs a migration that arrived after this process started."""
+
+    def __init__(self, migration: str) -> None:
+        """Store the filename of the migration this process must not run."""
+        super().__init__(
+            f"MoneyBin was updated while this process was running, so it cannot "
+            f"apply the new database update {migration}. Nothing was changed. "
+            "Restart the app or server that is running MoneyBin, then try again."
+        )
+        self.migration = migration
 
 
 BaselineOrigin = Literal["fresh-baseline", "absorbed-ladder"]
@@ -500,6 +526,31 @@ class MigrationRunner:
             )
         return None
 
+    def check_restart_required(self, *, fresh: bool = False) -> None:
+        """Refuse needed migrations this process's code was not started with.
+
+        Reads only. ``pending()`` can't stand in: it hides a failed row whose
+        file is unchanged. ``fresh`` means the database has no history yet, so
+        only the baseline it is about to be stamped with counts as applied.
+
+        Raises:
+            MigrationRestartRequiredError: A migration without a success row was
+                added or changed after startup.
+        """
+        if fresh:
+            applied = {load_alpha_baseline().version}
+        else:
+            rows = self._db.execute(
+                f"SELECT version FROM {SCHEMA_MIGRATIONS.full_name} WHERE success"  # noqa: S608  # TableRef constant
+            ).fetchall()
+            applied = {version for (version,) in rows}
+        for migration in self._migrations:
+            if (
+                migration.version not in applied
+                and _startup_checksums.get(migration.filename) != migration.checksum
+            ):
+                raise MigrationRestartRequiredError(migration.filename)
+
     def check_stuck(self) -> None:
         """Raise for stuck rows the runner can't self-heal.
 
@@ -769,10 +820,15 @@ class MigrationRunner:
         spec = importlib.util.spec_from_file_location(
             f"migration_v{migration.version}", migration.path
         )
-        if spec is None or spec.loader is None:
+        if spec is None:
             raise MigrationError(f"Cannot load Python migration {migration.filename}")
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)  # type: ignore[union-attr]  # loader existence checked above
+        # Run the bytes check_restart_required() compared; the file may have
+        # changed since.
+        code = compile(
+            migration.content, str(migration.path), "exec", dont_inherit=True
+        )
+        exec(code, module.__dict__)  # noqa: S102  # shipped migration file, not user input
 
         migrate_fn = getattr(module, "migrate", None)
         if migrate_fn is None:
