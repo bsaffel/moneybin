@@ -10,12 +10,14 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from moneybin.mcp.remote.processes import OwnedProcess
-from moneybin.mcp.remote.session import ChildPlan
+from moneybin.mcp.remote.session import ChildPlan, SessionGuardian
 from moneybin.mcp.remote.worker import (
     WORKER_SPEC_MAX_BYTES,
     WorkerSpec,
     _WorkerLaunch,  # pyright: ignore[reportPrivateUsage]  # private descriptor transport shared only with worker launch
 )
+from moneybin.services.remote_access.control import LocalControlError
+from moneybin.services.remote_access.control_client import RemoteOperatorClient
 from moneybin.services.remote_access.launch_gate import ProfileLaunch
 from moneybin.services.remote_access.supervisor import ProfileOwnership
 
@@ -25,6 +27,7 @@ class WorkerLaunchError(RuntimeError):
 
 
 _ERROR = "Remote worker handoff is unavailable."
+_STATUS_RETRY_SECONDS = 0.05
 
 
 async def _feed_spec(descriptor: int, payload: bytes) -> None:
@@ -158,3 +161,58 @@ def prepare_worker_backend(
     finally:
         for name in tuple(descriptors):
             close(name)
+
+
+def worker_guardian_factory(
+    *,
+    companions: tuple[ChildPlan, ...],
+    ingress: ChildPlan,
+    ingress_probe: Callable[[], Awaitable[None]],
+    invalidate: Callable[[], Awaitable[None]],
+) -> Callable[[ProfileLaunch, WorkerSpec, int], SessionGuardian]:
+    """Bind a guardian job to its admitted deployment and owned child plans."""
+
+    def build(
+        launch: ProfileLaunch, spec: WorkerSpec, owner_fd: int
+    ) -> SessionGuardian:
+        owner = launch.owner
+        deployment = spec.deployment
+        launch.require(owner, deployment, spec.config, spec.database_path)
+        client = RemoteOperatorClient(deployment)
+
+        async def healthy(child: OwnedProcess) -> None:
+            # SessionGuardian bounds the entire probe, including IPC and retries.
+            while True:
+                child.check_running()
+                try:
+                    status = await client.status()
+                except LocalControlError:
+                    pass  # The private socket may not be listening yet.
+                else:
+                    if (
+                        status.get("generation") != owner.generation
+                        or status.get("profile") != deployment.profile_id
+                        or status.get("deployment_digest") != deployment.identity_digest
+                        or status.get("locked") is not True
+                        or type(status.get("ready")) is not bool
+                    ):
+                        raise WorkerLaunchError(_ERROR)
+                    if status["ready"] is True:
+                        if status.get("available") is not True:
+                            raise WorkerLaunchError(_ERROR)
+                        return
+                await asyncio.sleep(_STATUS_RETRY_SECONDS)
+
+        return SessionGuardian(
+            owner=owner,
+            spec=spec,
+            owner_fd=owner_fd,
+            companions=companions,
+            worker_health=healthy,
+            ingress=ingress,
+            ingress_probe=ingress_probe,
+            invalidate=invalidate,
+            stop_timeout=spec.config.stop_grace_seconds,
+        )
+
+    return build

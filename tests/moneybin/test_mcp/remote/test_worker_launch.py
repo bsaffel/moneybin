@@ -585,3 +585,118 @@ async def test_guardian_prepares_isolated_worker_and_closes_pipe_before_invalida
         finally:
             heartbeat.close()
             await guardian.close()
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {},
+        {"generation": "foreign"},
+        {"profile": "foreign"},
+        {"deployment_digest": "foreign"},
+        {"ready": 1},
+        {"locked": False},
+        {"locked": 1},
+        {"available": False},
+    ],
+)
+async def test_worker_guardian_requires_matching_locked_readiness_before_ingress(
+    tmp_path: Path, override: dict[str, object]
+) -> None:
+    from contextlib import ExitStack
+    from unittest.mock import Mock, patch
+
+    from moneybin.mcp.remote.owner_liveness import OwnerHeartbeatWriter
+    from moneybin.mcp.remote.worker_launch import worker_guardian_factory
+    from moneybin.services.remote_access.control import LocalControlError
+
+    with launch_owner(tmp_path / "remote") as owner, ExitStack() as stack:
+        spec = spec_for(owner)
+        events: list[str] = []
+        status = {
+            "generation": owner.generation,
+            "profile": spec.deployment.profile_id,
+            "deployment_digest": spec.deployment.identity_digest,
+            "locked": True,
+            "available": True,
+            "ready": True,
+        }
+        replies = iter([
+            LocalControlError("Not listening"),
+            {**status, "ready": False},
+            {**status, **override},
+        ])
+
+        async def probe_status() -> object:
+            events.append("status")
+            reply = next(replies)
+            if isinstance(reply, LocalControlError):
+                raise reply
+            return reply
+
+        def child(
+            owner: ProfileOwnership,
+            executable: Path,
+            arguments: tuple[str, ...],
+            *,
+            pass_fds: tuple[int, ...],
+            **kwargs: Any,
+        ) -> OwnedProcess:
+            if pass_fds:
+                assert arguments[:3] == ("-I", "-m", "moneybin.mcp.remote.worker")
+                # Hold the worker's private pipe readers through the real handoff.
+                for fd in (pass_fds[0], pass_fds[2]):
+                    stack.callback(os.close, os.dup(fd))
+                events.append("worker")
+            else:
+                events.append(arguments[0])
+            return Mock(spec=OwnedProcess)
+
+        def plan(name: str) -> ChildPlan:
+            return ChildPlan(
+                executable=Path(sys.executable), arguments=(name,), healthy=healthy_noop
+            )
+
+        async def probe() -> None:
+            events.append("ingress-probe")
+
+        async def invalidate() -> None:
+            events.append("invalidate")
+
+        stack.enter_context(patch.object(OwnedProcess, "launch", side_effect=child))
+        client = stack.enter_context(
+            patch(
+                "moneybin.mcp.remote.worker_launch.RemoteOperatorClient", autospec=True
+            )
+        )
+        client.return_value.status.side_effect = probe_status
+        build = worker_guardian_factory(
+            companions=(plan("identity"),),
+            ingress=plan("ingress"),
+            ingress_probe=probe,
+            invalidate=invalidate,
+        )
+        reader, writer = os.pipe()
+        heartbeat = OwnerHeartbeatWriter(writer)
+        stack.callback(heartbeat.close)
+        heartbeat.write()
+        launch = permit_for(owner)
+        guardian = build(launch, spec, reader)
+        try:
+            if override:
+                with pytest.raises(SessionGuardianError):
+                    await guardian.start(launch)
+            else:
+                await guardian.start(launch)
+                assert guardian.running
+        finally:
+            await guardian.close()
+
+        client.assert_called_once_with(spec.deployment)
+        client.return_value.unlock.assert_not_called()
+        client.return_value.stop.assert_not_called()
+        expected = ["identity", "worker", "status", "status", "status"]
+        if not override:
+            expected.extend(["ingress", "ingress-probe"])
+        assert events == [*expected, "invalidate"]
+        assert_closed((reader,))
