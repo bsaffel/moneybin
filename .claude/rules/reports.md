@@ -145,8 +145,7 @@ complete, and fails the build if the two disagree.
   enumerates every **deployed** `reports.*` view from the live DuckDB catalog
   (not the declared registry) and fails if any real column is undeclared —
   this is what makes the guard capable of catching a view nobody declared at
-  all, the exact shape of gap that let a coverage hole through undetected
-  before this branch.
+  all, a gap that once let a coverage hole through undetected.
 
 ## `reports.*` membership means user-facing — nothing else
 
