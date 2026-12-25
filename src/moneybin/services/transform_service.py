@@ -768,7 +768,7 @@ class TransformService:
         """Current SQLMesh environment state plus freshness signal.
 
         Reads SQLMesh env via Context (multi-second on first init; acceptable
-        for the explicit transform_status tool but not for system_status).
+        for an explicit transform status but not for system_status).
         """
         freshness = self.freshness()
         initialized = False

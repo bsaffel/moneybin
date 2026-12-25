@@ -108,7 +108,6 @@ from moneybin.privacy.payloads.imports import (
     ImportStatusFormatsSection,
     ImportStatusImportsSection,
     ImportStatusInboxSection,
-    ImportStatusPayload,
     ImportTabularConfirmCoarsePayload,
     ImportTabularPreviewCoarsePayload,
 )
@@ -890,53 +889,6 @@ def _import_preview_pdf(
     )
 
 
-def import_preview(file_path: str) -> ResponseEnvelope[ImportPreviewPayload]:
-    """Preview a file's structure without importing.
-
-    Tabular files: runs the first 3 stages of the tabular pipeline (detect,
-    read, map) and returns format info, column mapping, sample values, and
-    confidence. ``has_header``/``skip_rows``/``rows_in_file`` let you
-    reconcile row accounting (``rows_in_file == skip_rows + (1 if has_header
-    else 0) + rows_read + rows_skipped_trailing``); ``header_row_looks_like_data``
-    flags a row consumed as the header that also parses as a transaction — a
-    likely misdetection. Any structural red flag forces ``confidence`` to
-    ``low`` regardless of column-name/content score, so a suspicious layout
-    routes to the confirm gate instead of being self-accepted.
-
-    PDF files: runs the deterministic extraction rung. A clean native-text
-    statement returns its routing outcome (row count, confidence,
-    fingerprint). A bridge-eligible layout returns a content-free
-    ``ai_assistance_required`` result: this legacy entry cannot obtain
-    disclosure consent, so the registered ``import_preview`` tool owns that.
-
-    Args:
-        file_path: Absolute path to the file to preview.
-    """
-    validated = _validate_file_path(file_path)
-
-    if validated.suffix.lower() == ".pdf":
-        try:
-            pdf_response = _import_preview_pdf(validated)
-        except _PdfAIAssistancePendingError as pending:
-            pdf_response = build_envelope(
-                sensitivity="low",
-                data={
-                    "status": "ai_assistance_required",
-                    "channel": "pdf",
-                    "file": validated.name,
-                    "decision_reason": pending.proposal.decision_reason,
-                    "request_kind": pending.proposal.request_kind,
-                },
-                actions=[
-                    "Use the import_preview tool to request the person's "
-                    "consent before MoneyBin sends this PDF to you."
-                ],
-            )
-        return cast(ResponseEnvelope[ImportPreviewPayload], pdf_response)
-
-    return _import_preview_tabular(validated)
-
-
 def _import_preview_tabular(
     path: Path,
     *,
@@ -1444,32 +1396,6 @@ def _stage_preview_coarse(
     return cast(
         ResponseEnvelope[ImportPreviewCoarsePayload],
         build_classified_envelope(final_payload, actions=actions),
-    )
-
-
-def import_status(
-    limit: int = 20, import_id: str | None = None
-) -> ResponseEnvelope[ImportStatusPayload]:
-    """List past import batches with status and row counts.
-
-    Returns import ID, source file, status, row counts, and detection
-    confidence for each completed import batch.
-
-    Args:
-        limit: Maximum number of records to return (default 20).
-        import_id: Filter to a specific import ID for full details.
-    """
-    from moneybin.services.import_service import ImportService
-
-    with get_database(read_only=True) as db:
-        records = ImportService(db).get_import_history(
-            limit=min(limit, 200), import_id=import_id
-        )
-    return build_envelope(
-        data=ImportStatusPayload(records=records),
-        actions=[
-            "Use import_files to import a new file",
-        ],
     )
 
 
@@ -2811,19 +2737,6 @@ async def import_confirm_coarse(
     )
 
 
-def register_import_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard import status read."""
-    register(
-        mcp,
-        import_status_coarse,
-        "import_status",
-        "Read selected import history, available format, and pending inbox "
-        "sections. Import history has exact cursor pagination; import_id is "
-        "valid only when imports is the sole section.",
-        privacy_actor="import_status",
-    )
-
-
 def _ai_assistance_pending(
     rows: Sequence[ImportPerFileRow], caller_paths: dict[str, str]
 ) -> list[AIAssistanceRequired]:
@@ -3222,9 +3135,3 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
 def register_import_tools(mcp: FastMCP) -> None:
     """Register the standard staged-import workflow."""
     register_import_workflow_tools(mcp)
-
-
-_LEGACY_INTERNAL_CALLBACKS = (
-    import_status,
-    import_formats,
-)

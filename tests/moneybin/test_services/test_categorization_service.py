@@ -271,7 +271,7 @@ def test_amount_sign_label_zero_and_null_collapse_to_zero() -> None:
 
 
 class TestMatchesPattern:
-    """Tests for _matches_pattern() via match_merchant."""
+    """Match types and patterns, through the `match_merchant` helper above."""
 
     @pytest.mark.unit
     def test_exact_match(self, db: Database) -> None:

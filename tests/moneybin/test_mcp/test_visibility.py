@@ -121,22 +121,18 @@ async def test_identity_decide_description_covers_both_security_acceptances() ->
     """`identity_links_decide` must not describe every accept as a merge.
 
     A security-link decision commits one of two materially different mutations,
-    and the accept path picks between them by ``operation_kind``. A merge deletes
+    and the ref kind picks between them. A merge deletes
     a catalog row and re-points tax lots; a feed-key bind only records which
     provider symbol prices a security — nothing is fused and nothing is deleted.
     Documenting the tool solely as a merge overstates the feed-key case, which
     deters an agent from confirming a decision that is in fact cheap and
     reversible.
-
-    Derived from the two operation kinds rather than a prose literal, so adding a
-    third acceptance fails here instead of shipping undocumented.
     """
     from moneybin.mcp.server import mcp
-    from moneybin.mcp.tools.investments import FEED_KEY_BIND_KIND, IDENTITY_MERGE_KIND
 
     kind_terms = {
-        FEED_KEY_BIND_KIND: ("bind", "binding"),
-        IDENTITY_MERGE_KIND: ("merge", "merges", "merging"),
+        "feed-key bind": ("bind", "binding"),
+        "identity merge": ("merge", "merges", "merging"),
     }
 
     tool = next(

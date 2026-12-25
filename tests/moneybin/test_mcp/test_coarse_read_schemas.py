@@ -15,8 +15,8 @@ from moneybin.database import get_database
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.tools.accounts import register_accounts_coarse_reads
-from moneybin.mcp.tools.gsheet import register_gsheet_coarse_reads
-from moneybin.mcp.tools.import_tools import register_import_coarse_reads
+from moneybin.mcp.tools.gsheet import register_gsheet_tools
+from moneybin.mcp.tools.import_tools import register_import_tools
 from moneybin.mcp.tools.investments import register_investment_coarse_reads
 from moneybin.mcp.tools.privacy import register_privacy_coarse_reads
 from moneybin.mcp.tools.system import register_system_coarse_reads
@@ -1011,8 +1011,8 @@ async def test_investment_and_transaction_coarse_reject_invalid_raw_arguments(
 
 
 async def test_import_gsheet_privacy_coarse_render_schema_contract() -> None:
-    import_mcp = isolated_server(register_import_coarse_reads)
-    gsheet_mcp = isolated_server(register_gsheet_coarse_reads)
+    import_mcp = isolated_server(register_import_tools)
+    gsheet_mcp = isolated_server(register_gsheet_tools)
     privacy_mcp = isolated_server(register_privacy_coarse_reads)
 
     import_tool = await listed_tool(import_mcp, "import_status")
@@ -1043,7 +1043,7 @@ async def test_import_gsheet_privacy_coarse_render_schema_contract() -> None:
 
 
 async def test_import_coarse_transport_variants(mcp_db: object) -> None:
-    mcp = isolated_server(register_import_coarse_reads)
+    mcp = isolated_server(register_import_tools)
 
     for sections, expected in (
         (["imports"], ["imports"]),
@@ -1085,7 +1085,7 @@ async def test_gsheet_coarse_transport_variants() -> None:
     service = MagicMock()
     service.list_connections.return_value = [connection]
     service.get.return_value = connection
-    mcp = isolated_server(register_gsheet_coarse_reads)
+    mcp = isolated_server(register_gsheet_tools)
 
     with patch("moneybin.mcp.tools.gsheet._build_connection_service") as build_service:
         build_service.return_value.__enter__.return_value = service
@@ -1119,11 +1119,11 @@ async def test_privacy_coarse_transport_variants(mcp_db: object) -> None:
 @pytest.mark.parametrize(
     ("name", "registrar", "arguments"),
     [
-        ("import_status", register_import_coarse_reads, {"sections": "imports"}),
-        ("import_status", register_import_coarse_reads, {"limit": "50"}),
-        ("import_status", register_import_coarse_reads, {"unknown": "value"}),
-        ("gsheet", register_gsheet_coarse_reads, {"view": "list"}),
-        ("gsheet", register_gsheet_coarse_reads, {"connection_id": 123}),
+        ("import_status", register_import_tools, {"sections": "imports"}),
+        ("import_status", register_import_tools, {"limit": "50"}),
+        ("import_status", register_import_tools, {"unknown": "value"}),
+        ("gsheet", register_gsheet_tools, {"view": "list"}),
+        ("gsheet", register_gsheet_tools, {"connection_id": 123}),
         ("privacy", register_privacy_coarse_reads, {"view": "events"}),
         ("privacy", register_privacy_coarse_reads, {"limit": "50"}),
         ("privacy", register_privacy_coarse_reads, {"unknown": "value"}),
@@ -1146,14 +1146,14 @@ async def test_import_gsheet_privacy_coarse_reject_invalid_raw_arguments(
     [
         (
             "import_status",
-            register_import_coarse_reads,
+            register_import_tools,
             {"sections": ["imports"]},
             "low",
             {"aggregate", "txn_type"},
         ),
         (
             "import_status",
-            register_import_coarse_reads,
+            register_import_tools,
             {"sections": ["formats"]},
             "medium",
             {
@@ -1167,7 +1167,7 @@ async def test_import_gsheet_privacy_coarse_reject_invalid_raw_arguments(
         ),
         (
             "gsheet",
-            register_gsheet_coarse_reads,
+            register_gsheet_tools,
             {},
             "medium",
             {
@@ -1236,8 +1236,8 @@ async def test_import_gsheet_privacy_coarse_emit_one_public_privacy_event(
 async def test_import_gsheet_privacy_incompatible_errors_are_canonical(
     mcp_db: object,
 ) -> None:
-    import_mcp = isolated_server(register_import_coarse_reads)
-    gsheet_mcp = isolated_server(register_gsheet_coarse_reads)
+    import_mcp = isolated_server(register_import_tools)
+    gsheet_mcp = isolated_server(register_gsheet_tools)
     privacy_mcp = isolated_server(register_privacy_coarse_reads)
 
     import_error = await _assert_canonical_error(

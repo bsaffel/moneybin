@@ -34,11 +34,8 @@ from moneybin.mcp.tools.import_tools import (
     import_confirm_coarse,
     import_files,
     import_files_coarse,
-    import_formats,
-    import_preview,
     import_preview_coarse,
     import_revert_coarse,
-    import_status,
     import_status_coarse,
 )
 from moneybin.metrics.observations import MetricObservations
@@ -2053,6 +2050,10 @@ async def test_import_preview_pdf_sign_mode_routes_to_human_confirm(
         response = await import_preview_coarse(file_path=str(pdf))
 
     assert response.data.kind == "pdf_sign"
+    assert response.data.sign_convention == "negative_is_income"
+    assert response.data.sign_evidence == ["minimum payment", "credit limit"]
+    assert response.data.sign_sample_rows[0].as_printed == "150.00"
+    assert response.data.sign_sample_rows[0].as_recorded == "-150.00"
     assert any(
         f"import_confirm(preview_id='{response.data.preview_id}')" in action
         for action in response.actions
@@ -4434,24 +4435,6 @@ async def test_import_status_coarse_normalizes_selected_section_order(
     ]
 
 
-async def test_import_status_coarse_preserves_legacy_section_data(
-    mcp_db: object,
-) -> None:
-    legacy_imports = import_status(limit=100)
-    legacy_formats = import_formats()
-    from moneybin.mcp.tools.import_inbox import import_inbox_pending
-
-    legacy_inbox = import_inbox_pending()
-
-    response = await import_status_coarse()
-    imports, formats, inbox = response.data.sections
-
-    assert imports.records == legacy_imports.data.records
-    assert formats.formats == legacy_formats.data.formats
-    assert inbox.would_process == legacy_inbox.data.would_process
-    assert inbox.ignored == legacy_inbox.data.ignored
-
-
 @pytest.mark.parametrize(
     ("sections", "import_id", "limit", "cursor", "code"),
     [
@@ -5953,186 +5936,55 @@ class TestImportFilesPdfSign:
         assert "Validation failed" not in actions
 
 
-class TestImportPreviewTabular:
-    """import_preview surfaces header/reconciliation transparency for tabular files.
-
-    Regression coverage for the silent-header-eating AX gap: the preview
-    envelope gave no signal that a row had been consumed as a header, or that
-    row counts didn't reconcile.
-    """
-
-    async def test_preview_surfaces_header_and_reconciliation_fields(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        csv_file = tmp_path / "statements" / "basic.csv"
-        csv_file.parent.mkdir(parents=True)
-        csv_file.write_text("Date,Amount,Description\n2026-01-01,42.50,Coffee\n")
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-
-        result = import_preview(file_path=str(csv_file))
-
-        from moneybin.privacy.payloads.imports import ImportPreviewPayload
-
-        data = result.data
-        assert isinstance(data, ImportPreviewPayload)
-        assert data.has_header is True
-        assert data.skip_rows == 0
-        assert data.rows_in_file == 2  # 1 header + 1 data row
-        assert data.header_row_looks_like_data is False
-
-    async def test_preview_flags_headerless_csv(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        csv_file = tmp_path / "statements" / "wf.csv"
-        csv_file.parent.mkdir(parents=True)
-        csv_file.write_text(
+@pytest.mark.parametrize(
+    ("content", "has_header"),
+    [
+        ("Date,Amount,Description\n2026-01-01,42.50,Coffee\n", True),
+        (
             '"04/16/2026","150.00","*","","RECURRING TRANSFER FROM ACME"\n'
-            '"04/15/2026","-150.00","*","","RECURRING TRANSFER TO ACME"\n'
-        )
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+            '"04/15/2026","-150.00","*","","RECURRING TRANSFER TO ACME"\n',
+            False,
+        ),
+    ],
+)
+async def test_preview_says_whether_a_row_was_consumed_as_the_header(
+    mcp_db: object,
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    content: str,
+    has_header: bool,
+) -> None:
+    """Without this a first transaction read as a header disappears unnoticed."""
+    from moneybin.privacy.payloads.imports import ImportTabularPreviewCoarsePayload
 
-        result = import_preview(file_path=str(csv_file))
+    csv_file = tmp_path / "basic.csv"
+    csv_file.write_text(content)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-        from moneybin.privacy.payloads.imports import ImportPreviewPayload
+    data = (await import_preview_coarse(file_path=str(csv_file))).data
 
-        data = result.data
-        assert isinstance(data, ImportPreviewPayload)
-        assert data.has_header is False
-        assert data.skip_rows == 0
-        assert data.rows_in_file == 2
+    assert isinstance(data, ImportTabularPreviewCoarsePayload)
+    assert data.has_header is has_header
+    assert data.skip_rows == 0
+    assert data.rows_in_file == 2
+    assert data.header_row_looks_like_data is False
 
 
-class TestImportPreviewPdf:
-    """import_preview dispatches .pdf to the deterministic rung / bridge."""
+async def test_pdf_text_released_without_consent_fails_closed(
+    mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """A BridgePayload raised without consent is never forwarded."""
+    pdf = tmp_path / "statement.pdf"
+    pdf.write_bytes(b"%PDF bridge fixture")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    service = MagicMock()
+    service.pdf_preview.side_effect = _bridge_error()
 
-    async def test_pdf_deterministic_preview(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        from moneybin.services.import_service import PdfPreviewResult
+    with patch("moneybin.services.import_service.ImportService", return_value=service):
+        response = await import_preview_coarse(file_path=str(pdf))
 
-        pdf = tmp_path / "statements" / "chase.pdf"
-        pdf.parent.mkdir(parents=True)
-        pdf.touch()
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        monkeypatch.setattr(
-            "moneybin.mcp.tools.import_tools.get_database", _fake_database
-        )
-
-        mock_service = MagicMock()
-        mock_service.pdf_preview.return_value = PdfPreviewResult(
-            file_path=str(pdf),
-            deterministic=True,
-            decision_reason="passed",
-            confidence=0.95,
-            row_count=12,
-            fingerprint={"issuer": "chase"},
-        )
-        with patch(
-            "moneybin.services.import_service.ImportService",
-            return_value=mock_service,
-        ):
-            result = import_preview(file_path=str(pdf))
-
-        data = result.data
-        assert isinstance(data, dict)
-        assert data["status"] == "preview"
-        assert data["deterministic"] is True
-        assert data["row_count"] == 12
-        assert result.summary.sensitivity == "medium"
-
-    async def test_pdf_bridge_escalation_is_content_free(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        """The legacy entry cannot obtain consent, so it never carries content."""
-        pdf = tmp_path / "statements" / "chase.pdf"
-        pdf.parent.mkdir(parents=True)
-        pdf.touch()
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        monkeypatch.setattr(
-            "moneybin.mcp.tools.import_tools.get_database", _fake_database
-        )
-
-        mock_service = MagicMock()
-        mock_service.pdf_preview.side_effect = _consent_gated_bridge(pdf)
-        with patch(
-            "moneybin.services.import_service.ImportService",
-            return_value=mock_service,
-        ):
-            result = import_preview(file_path=str(pdf))
-
-        data = result.data
-        assert isinstance(data, dict)
-        assert data["status"] == "ai_assistance_required"
-        assert data["channel"] == "pdf"
-        assert "bridge_payload" not in data
-        assert "COFFEE" not in result.to_json()
-
-    async def test_pdf_bridge_without_consent_fails_closed(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        """A BridgePayload raised without consent is never forwarded."""
-        pdf = tmp_path / "statements" / "chase.pdf"
-        pdf.parent.mkdir(parents=True)
-        pdf.touch()
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        monkeypatch.setattr(
-            "moneybin.mcp.tools.import_tools.get_database", _fake_database
-        )
-
-        mock_service = MagicMock()
-        mock_service.pdf_preview.side_effect = _bridge_error()
-        with patch(
-            "moneybin.services.import_service.ImportService",
-            return_value=mock_service,
-        ):
-            with pytest.raises(RuntimeError):
-                import_preview(file_path=str(pdf))
-
-    async def test_pdf_sign_confirmation_returns_proposal(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        """A card statement surfaces the inversion, not a RuntimeError.
-
-        The handler used to reject any non-BridgePayload proposal outright, so the
-        moment pdf_preview could raise a sign confirmation, every credit-card
-        statement previewed as a server error instead of the confirm.
-        """
-        pdf = tmp_path / "statements" / "chase_card.pdf"
-        pdf.parent.mkdir(parents=True)
-        pdf.touch()
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        monkeypatch.setattr(
-            "moneybin.mcp.tools.import_tools.get_database", _fake_database
-        )
-
-        mock_service = MagicMock()
-        mock_service.pdf_preview.side_effect = _sign_error()
-        with patch(
-            "moneybin.services.import_service.ImportService",
-            return_value=mock_service,
-        ):
-            result = import_preview(file_path=str(pdf))
-
-        data = result.data
-        assert isinstance(data, dict)
-        assert data["status"] == "confirmation_required"
-        assert data["channel"] == "pdf"
-        assert data["reason"] == "sign_convention"
-        assert data["sign_convention"] == "negative_is_income"
-        assert data["sign_evidence"] == ["minimum payment", "credit limit"]
-        assert data["sign_sample_rows"][0]["as_printed"] == "150.00"
-        assert data["sign_sample_rows"][0]["as_recorded"] == "-150.00"
-
-        # The agent is told both branches, and pointed at the in-MCP human gate
-        # first — with the terminal as the fallback.
-        actions = " ".join(result.actions)
-        assert "import_confirm(preview_id=...)" in actions
-        assert "moneybin import files" in actions
-        assert "--confirm" in actions
-        assert "--sign negative_is_expense" in actions
-        # Still a dead end: import_confirm has no sign= or file_path= parameter.
-        assert "sign='negative_is_expense'" not in actions
-        assert "import_confirm(file_path=" not in actions
+    assert response.error is not None
+    assert "COFFEE" not in response.to_json()
 
 
 def test_pdf_sign_actions_lead_with_the_mcp_confirm_path() -> None:
