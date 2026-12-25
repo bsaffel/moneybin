@@ -29,6 +29,7 @@ from moneybin.services.account_resolver import AccountResolver
 from moneybin.services.account_service import AccountService
 from moneybin.services.balance_service import BalanceService
 from moneybin.services.doctor_service import DoctorService
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from moneybin.services.investment_service import InvestmentService
 from moneybin.services.mutation_context import operation
@@ -198,7 +199,10 @@ def _import(db: Database, tmp_path: Path, number: str, name: str) -> str:
     path = tmp_path / f"{name}.ofx"
     path.write_text(_FIXTURE.read_text().replace("1111", number))
     ImportService(db).import_file(
-        path, refresh=False, account_bindings={"@0": "new"}, interactive=False
+        path,
+        ImportRequest(account_bindings={"@0": "new"}),
+        refresh=False,
+        interactive=False,
     )
     return str(
         _scalar(

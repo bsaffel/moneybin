@@ -19,6 +19,7 @@ from moneybin.orchestration.refresh import refresh
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.services.doctor_service import DoctorService
 from moneybin.services.import_confirmation import ImportConfirmationRequiredError
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from moneybin.services.transaction_service import TransactionService
 from tests.moneybin.pdf_statement_fixtures import write_checking_statement_pdf
@@ -58,16 +59,17 @@ def _import(db: Database, path: Path, *, bind_to: str) -> str:
     """Import without a pin, answering the account prompt with ``bind_to``."""
     service = ImportService(db)
     with pytest.raises(ImportConfirmationRequiredError) as gate:
-        service.import_file(path, refresh=False, confirm=True, actor_kind="human")
+        service.import_file(
+            path, ImportRequest(confirm=True), refresh=False, actor_kind="human"
+        )
     bindings = {
         p["source_account_key"]: bind_to for p in gate.value.outcome.account_proposals
     }
     result = service.import_file(
         path,
+        ImportRequest(confirm=True, account_bindings=bindings),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings=bindings,
     )
     assert result.import_id is not None
     return result.import_id
@@ -76,7 +78,7 @@ def _import(db: Database, path: Path, *, bind_to: str) -> str:
 def _import_first(db: Database, path: Path) -> tuple[str, str]:
     """Import a first-contact statement; return its import and account ids."""
     result = ImportService(db).import_file(
-        path, refresh=False, confirm=True, actor_kind="human"
+        path, ImportRequest(confirm=True), refresh=False, actor_kind="human"
     )
     assert result.import_id is not None
     row = db.execute(
@@ -172,10 +174,9 @@ def test_a_pin_that_borrows_an_older_key_counts_once(
 
     ImportService(db).import_file(
         download(2),
+        ImportRequest(confirm=True, account=account_id),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account=account_id,
     )
     keys = db.execute(
         "SELECT COUNT(DISTINCT account_id) FROM raw.tabular_transactions"

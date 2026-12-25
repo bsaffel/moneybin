@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from moneybin.repositories.account_links_repo import AccountLinksRepo
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from tests.import_helpers import import_answering_gate
 from tests.scenarios._runner.loader import Scenario, SetupSpec
@@ -39,8 +40,7 @@ def _import_csv_with_label(svc: ImportService) -> None:
     import_answering_gate(
         svc,
         _CAPTURE / "transactions.csv",
-        new_account="Everyday Spending (...7777)",
-        confirm=True,
+        ImportRequest(new_account="Everyday Spending (...7777)", confirm=True),
         actor_kind="human",
         refresh=False,
     )
@@ -51,8 +51,7 @@ def _import_bare_csv(svc: ImportService) -> None:
     import_answering_gate(
         svc,
         _CAPTURE / "transactions.csv",
-        new_account="Plain Savings",
-        confirm=True,
+        ImportRequest(new_account="Plain Savings", confirm=True),
         actor_kind="human",
         refresh=False,
     )
@@ -67,7 +66,7 @@ def _import_csv_number_col(svc: ImportService) -> None:
     import_answering_gate(
         svc,
         _CAPTURE / "transactions_multi_acct_number.csv",
-        confirm=True,
+        ImportRequest(confirm=True),
         actor_kind="human",
         refresh=False,
     )
@@ -93,8 +92,7 @@ def _import_explicit_id_digits(svc: ImportService) -> None:
     )
     svc.import_file(
         _CAPTURE / "transactions.csv",
-        account="acct-1234",
-        confirm=True,
+        ImportRequest(account="acct-1234", confirm=True),
         actor_kind="human",
         refresh=False,
     )

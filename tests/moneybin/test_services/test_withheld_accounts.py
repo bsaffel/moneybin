@@ -23,6 +23,7 @@ from moneybin.privacy.sql_query import execute_sql_query
 from moneybin.services.account_resolver import AccountResolver
 from moneybin.services.doctor_service import DoctorService
 from moneybin.services.import_confirmation import ImportConfirmationRequiredError
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from moneybin.services.system_service import SystemService
 from moneybin.services.withheld_accounts import (
@@ -49,7 +50,9 @@ def _transform(db: Database) -> None:
 
 
 def _import(db: Database, path: Path, *, force: bool = False) -> None:
-    ImportService(db).import_file(path, refresh=False, force=force, interactive=False)
+    ImportService(db).import_file(
+        path, ImportRequest(force=force), refresh=False, interactive=False
+    )
 
 
 @pytest.fixture()
@@ -164,11 +167,10 @@ def _import_csv(db: Database, path: Path, name: str | None = None) -> None:
     def run(bindings: dict[str, str] | None = None) -> None:
         ImportService(db).import_file(
             path,
+            ImportRequest(
+                force=True, confirm=True, new_account=name, account_bindings=bindings
+            ),
             refresh=False,
-            force=True,
-            confirm=True,
-            new_account=name,
-            account_bindings=bindings,
         )
 
     try:
