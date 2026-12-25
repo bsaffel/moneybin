@@ -453,6 +453,7 @@ def test_import_completion_keeps_the_calling_commands_audit_actor(
             file_type="tabular",
             transactions=1,
             import_id="example",
+            outcome="imported",
         )
     )
     outcomes: list[Exception | ImportResult] = [completion]

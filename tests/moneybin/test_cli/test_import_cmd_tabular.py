@@ -34,6 +34,7 @@ def _make_import_result(**kwargs: Any) -> ImportResult:
         "file_type": "csv",
         "accounts": 1,
         "transactions": 5,
+        "outcome": "imported",
     }
     defaults.update(kwargs)
     return ImportResult(**defaults)
@@ -1715,7 +1716,8 @@ class TestDeclaredDateFormatConfirmConverges:
         preview = runner.invoke(
             app, ["preview", str(csv_file), "--date-format", "%d/%m/%Y"]
         )
-        assert preview.exit_code == 0, preview.output
+        # The import would refuse this format, so the preview says needs_help.
+        assert preview.exit_code == 1, preview.output
         line = next(
             ln for ln in preview.output.splitlines() if ln.startswith("Date format:")
         )
@@ -1745,7 +1747,8 @@ class TestDeclaredDateFormatConfirmConverges:
             ],
         )
         assert imported.exit_code == 1, imported.output
-        assert "could not read" in imported.output, imported.output
+        text = " ".join(imported.output.split())  # the receipt wraps long lines
+        assert "could not read" in text, imported.output
 
     @pytest.mark.parametrize("width", [40, 80])
     def test_preview_keeps_date_refusal_facts_at_narrow_widths(

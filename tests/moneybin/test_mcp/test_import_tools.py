@@ -1915,6 +1915,7 @@ async def test_import_confirm_loads_stored_bytes_after_post_hash_swap(
             file_path=str(path),
             file_type="tabular",
             transactions=1,
+            outcome="imported",
             import_id="imp_snapshot",
             field_mapping={
                 "transaction_date": "Date",
@@ -2348,6 +2349,7 @@ async def test_import_confirm_coarse_elicits_pdf_sign_then_imports_snapshot(
                 file_path=str(pdf),
                 file_type="pdf",
                 transactions=2,
+                outcome="imported",
                 import_id="imp_pdf_sign",
             ),
         ]
@@ -2463,6 +2465,7 @@ async def test_import_confirm_coarse_refuses_disappeared_pdf_sign_proposal(
         side_effect=[
             _coarse_sign_error("pdf"),
             ImportResult(
+                outcome="imported",
                 file_path=str(pdf),
                 file_type="pdf",
                 transactions=1,
@@ -2583,6 +2586,7 @@ async def test_import_confirm_sign_revalidation_rolls_back_all_raw_rows(
                 reject_reason=None,
             )
         return ImportResult(
+            outcome="imported",
             file_path=str(source),
             file_type="pdf" if channel == "pdf" else "tabular",
             transactions=1,
@@ -2664,6 +2668,7 @@ async def test_import_confirm_coarse_revalidates_tabular_sign_inside_write_attem
             proposal,
             proposal,
             ImportResult(
+                outcome="imported",
                 file_path=str(csv),
                 file_type="tabular",
                 transactions=1,
@@ -2711,6 +2716,7 @@ async def test_import_confirm_coarse_names_the_account_it_created(
         "moneybin.services.import_service.ImportService.import_file",
         MagicMock(
             return_value=ImportResult(
+                outcome="imported",
                 file_path=str(csv),
                 file_type="tabular",
                 transactions=1,
@@ -2783,6 +2789,8 @@ async def test_import_confirm_coarse_revalidates_bridge_sign_inside_write_attemp
     )
 
     assert response.error is None
+    assert (response.data.outcome, response.data.row_count) == ("imported", 1)
+    assert response.data.row_kind == "transactions"
     assert [call.kwargs["confirm"] for call in apply.call_args_list] == [
         False,
         False,
@@ -2818,6 +2826,7 @@ async def test_import_confirm_duration_excludes_human_confirmation_wait(
         return (
             None,
             ImportResult(
+                outcome="imported",
                 file_path=str(pdf),
                 file_type="pdf",
                 transactions=1,
@@ -3124,6 +3133,7 @@ async def test_import_confirm_bridge_sign_degraded_client_retries_with_opaque_to
 
     assert required.error is not None
     assert required.error.details is not None
+    assert required.error.details["outcome"] == "needs_decision"
     token = str(required.error.details["confirmation_token"])
     assert "bridge_response" not in required.error.details
     assert "COFFEE SHOP" not in required.to_json()
@@ -3341,6 +3351,7 @@ async def test_import_confirm_coarse_preserves_sign_warning(
         "moneybin.services.import_service.ImportService.import_file",
         MagicMock(
             return_value=ImportResult(
+                outcome="imported",
                 file_path=str(csv),
                 file_type="tabular",
                 transactions=1,
@@ -3469,6 +3480,7 @@ async def test_import_confirm_coarse_keeps_pdf_preview_live_when_bridge_is_inval
     )
 
     assert response.data.status == "invalid"
+    assert (response.data.outcome, response.data.row_count) == ("needs_help", 0)
     from moneybin.database import get_database
     from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
 
@@ -3531,6 +3543,7 @@ async def test_import_confirm_invalid_bridge_flushes_observation_once_after_roll
     )
 
     assert response.data.status == "invalid"
+    assert (response.data.outcome, response.data.row_count) == ("needs_help", 0)
     metric.labels.assert_called_once_with(outcome="invalid")
     metric.labels.return_value.inc.assert_called_once_with()
 
@@ -3557,6 +3570,7 @@ async def test_import_confirm_late_failure_discards_success_observations(
         assert isinstance(observations, MetricObservations)
         observations.counter(metric, labels={"outcome": "accepted"})
         return ImportResult(
+            outcome="imported",
             file_path=str(path),
             file_type="tabular",
             transactions=1,
@@ -3613,6 +3627,7 @@ async def test_import_confirm_success_flushes_observations_exactly_once(
         observations.counter(counter, labels={"outcome": "accepted"})
         observations.observe(histogram, 0.25, labels={"source_type": "tabular"})
         return ImportResult(
+            outcome="imported",
             file_path=str(path),
             file_type="tabular",
             transactions=1,
@@ -6435,7 +6450,9 @@ class TestImportFilesFailureDetail:
             # under test stays genuine.
             if Path(path) == bad:
                 raise PermissionError(13, "Permission denied", str(bad))
-            return ImportResult(file_path=str(path), file_type="tabular")
+            return ImportResult(
+                file_path=str(path), file_type="tabular", outcome="imported"
+            )
 
         try:
             with patch(
@@ -6847,6 +6864,7 @@ async def test_import_confirm_coarse_surfaces_the_assumed_sign(
                 file_path=str(csv),
                 file_type="tabular",
                 transactions=1,
+                outcome="imported",
                 import_id="imp_assumed",
                 sign_assumed="negative_is_expense",
             )

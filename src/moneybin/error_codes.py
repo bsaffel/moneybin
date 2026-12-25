@@ -45,6 +45,7 @@ IMPORT_INVALID_DATE_FORMAT = "import_invalid_date_format"
 IMPORT_INVALID_FILE_PATH = "import_invalid_file_path"
 IMPORT_INVALID_NUMBER_FORMAT = "import_invalid_number_format"
 IMPORT_INVALID_SIGN_CONVENTION = "import_invalid_sign_convention"
+IMPORT_NO_TRANSACTIONS_IMPORTED = "import_no_transactions_imported"
 IMPORT_PAGINATION_NOT_ALLOWED = "import_pagination_not_allowed"
 IMPORT_PARSE_ERROR = "import_parse_error"
 # A scanned / image-only PDF with no selectable text layer: the deterministic

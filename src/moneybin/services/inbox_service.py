@@ -38,16 +38,23 @@ from moneybin.metrics.registry import (
     INBOX_SYNC_TOTAL,
 )
 from moneybin.repositories.account_names_repo import AccountNamesRepo
-from moneybin.repositories.import_log_repo import ImportLogRepo, ImportOutcome
+from moneybin.repositories.import_log_repo import ImportOutcome
 from moneybin.services.account_resolution_types import AccountProposalDict
 from moneybin.services.import_service import (
+    SUCCESS_OUTCOMES,
+    VALUE_ERROR_CODES,
+    ImportAttempt,
     ImportResult,
     ImportService,
     PDFNeedsExtractionError,
     PDFNoTablesError,
+    ResultOutcome,
     channel_honors_new_account,
+    failed_outcome,
     honors_new_account,
+    no_rows_reason,
     rekey_bare_proposals_for_path,
+    row_kind_for,
 )
 from moneybin.services.refresh_outcome import RefreshStepOutcome
 
@@ -72,38 +79,13 @@ _SIDECAR_MESSAGE_MAX = 200
 # imports never reach this; the bound just makes the loop terminate.
 _MAX_FILENAME_COLLISIONS = 9999
 
-# Substring → (error_code, stage) for ValueError messages from ImportService.
-# Notes on retired patterns:
-#   "low_confidence_mapping" — removed in the smart-import-confirm spec;
-#     _import_tabular now raises ImportConfirmationRequiredError, intercepted
-#     by _sync_one before _handle_failure ever runs.
-#   "Single-account files require" (account-name error code) — removed; bare
-#     single-account imports now raise ImportConfirmationRequiredError with
-#     reason="account_confirmation" and are routed to pending/, not failed/.
-_VALUE_ERROR_PATTERNS: tuple[tuple[str, str, str], ...] = (
-    ("Unsupported file type", "unsupported_file_type", "detect_file_type"),
-    ("No data rows found", "empty_file", "read_file"),
-    ("Transform failed", "transform_error", "transform"),
-)
 
-# Failure codes that mean unsupported when the attempt wrote no log row.
-_UNSUPPORTED_CODES = frozenset({
-    "unsupported_file_type",
-    error_codes.IMPORT_PDF_NO_TEXT_LAYER,
-    error_codes.IMPORT_PDF_NO_TABLES,
-})
-# Outcomes that file under processed/.
-_SUCCESS_OUTCOMES: frozenset[ImportOutcome] = frozenset({"imported", "kept_as_tables"})
-
-
-def _row_fields(
-    outcome: ImportOutcome | Literal["already_imported"], row_count: int
-) -> dict[str, object]:
+def _row_fields(outcome: ResultOutcome, row_count: int) -> dict[str, object]:
     """The outcome fields every drain entry carries."""
     return {
         "outcome": outcome,
         "row_count": row_count,
-        "row_kind": "table_rows" if outcome == "kept_as_tables" else "transactions",
+        "row_kind": row_kind_for(outcome),
     }
 
 
@@ -574,8 +556,8 @@ class InboxService:
         # The sidecar recommends this very layout as a recovery, so it has to
         # work on every channel.
         hint = account_hint if isinstance(account_hint, str) else None
-        source_files = (str(src), str(src.resolve()))
-        logged_before = self._source_outcomes(source_files)
+        assert self._db is not None  # noqa: S101  # sync() refuses a db-less service
+        attempt = ImportAttempt(self._db, src)
         try:
             # Inside the guard, not before it: honors_new_account routes
             # through _detect_file_type, whose OFX sniff re-raises a read error
@@ -614,7 +596,7 @@ class InboxService:
                 e,
                 year_month,
                 result,
-                logged=self._logged_attempt(source_files, logged_before),
+                logged=attempt.logged(),
             )
             return False
         if import_result.already_imported:
@@ -622,12 +604,8 @@ class InboxService:
         else:
             transformable = import_result.file_type in ("ofx", "tabular")
         # An outcome the importer did not set is never reported as success.
-        outcome: ImportOutcome | Literal["already_imported"] = (
-            "already_imported"
-            if import_result.already_imported
-            else import_result.outcome or "needs_help"
-        )
-        if outcome != "already_imported" and outcome not in _SUCCESS_OUTCOMES:
+        outcome: ResultOutcome = import_result.outcome or "needs_help"
+        if outcome not in SUCCESS_OUTCOMES:
             self._handle_no_rows(
                 src, rel_filename, import_result, outcome, year_month, result
             )
@@ -683,57 +661,17 @@ class InboxService:
         INBOX_SYNC_TOTAL.labels(outcome="processed").inc()
         return transformable
 
-    def _source_outcomes(
-        self, source_files: tuple[str, str]
-    ) -> dict[str, tuple[ImportOutcome | None, int]] | None:
-        """This file's import_log rows, or None when the log cannot be read."""
-        assert self._db is not None  # noqa: S101  # sync() refuses a db-less service
-        try:
-            return ImportLogRepo(self._db).get_source_outcomes(source_files)
-        except duckdb.Error as e:
-            logger.warning(f"Could not read import log: {type(e).__name__}")
-            return None
-
-    def _logged_attempt(
-        self,
-        source_files: tuple[str, str],
-        before: dict[str, tuple[ImportOutcome | None, int]] | None,
-    ) -> tuple[ImportOutcome, int] | None:
-        """(outcome, rows) of the row the last attempt on this file logged."""
-        after = self._source_outcomes(source_files)
-        if before is None or after is None:
-            return None
-        for import_id, (outcome, rows) in after.items():
-            if import_id not in before and outcome is not None:
-                return outcome, rows
-        return None
-
     def _handle_no_rows(
         self,
         src: Path,
         rel_filename: str,
         import_result: ImportResult,
-        outcome: ImportOutcome,
+        outcome: ResultOutcome,
         year_month: str,
         result: InboxSyncResult,
     ) -> None:
         """File an import that returned normally but imported no transactions."""
-        if import_result.file_type == "ofx" and (
-            import_result.accounts or import_result.balances
-        ):
-            error_code = "no_transactions_balances_loaded"
-            message = (
-                "The accounts and balances in this file were loaded, "
-                "but it contains no transactions."
-            )
-            suggestion = (
-                "No action needed for the balances. If you expected "
-                "transactions, export a period that has some."
-            )
-        else:
-            error_code = "no_transactions_imported"
-            message = "No transactions were imported from this file."
-            suggestion = "Check the file and 'moneybin import history'."
+        error_code, message, suggestion = no_rows_reason(import_result)
         self._file_failure(
             src,
             rel_filename,
@@ -762,12 +700,7 @@ class InboxService:
     ) -> None:
         """File an import that raised; ``logged`` is its import_log row, if any."""
         error_code, stage = self._classify_error(error)
-        outcome: ImportOutcome = (
-            "unsupported" if error_code in _UNSUPPORTED_CODES else "needs_help"
-        )
-        row_count = 0
-        if logged is not None:
-            outcome, row_count = logged
+        outcome, row_count = logged or (failed_outcome(error_code), 0)
         self._file_failure(
             src,
             rel_filename,
@@ -1031,7 +964,7 @@ class InboxService:
             return ("permission_error", "open_file")
         if isinstance(error, ValueError):
             msg = str(error)
-            for needle, code, stage in _VALUE_ERROR_PATTERNS:
+            for needle, code, stage in VALUE_ERROR_CODES:
                 if needle in msg:
                     return (code, stage)
             return ("value_error", "import")

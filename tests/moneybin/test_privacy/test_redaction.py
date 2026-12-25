@@ -618,6 +618,9 @@ def test_account_proposal_ref_survives_the_mask_that_hides_its_key() -> None:
 
     payload = ImportConfirmRequiredPayload(
         preview_id="prev_1",
+        outcome="needs_decision",
+        row_count=0,
+        row_kind="transactions",
         channel="ofx",
         tier="high",
         score=0.9,

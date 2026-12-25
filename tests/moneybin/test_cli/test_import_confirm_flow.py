@@ -102,6 +102,7 @@ def _make_import_result(**kwargs: Any) -> ImportResult:
         "file_type": "csv",
         "accounts": 1,
         "transactions": 5,
+        "outcome": "imported",
         "import_id": "abc123",
     }
     defaults.update(kwargs)
@@ -696,7 +697,7 @@ class TestImportFilesConfirmFlow:
         elif scenario == "unsupported":
             assert "Unsupported file type" in result.output
         elif scenario == "missing":
-            assert "File not found" in caplog.text
+            assert "File not found" in result.output
         else:
             assert "denied" in result.output or "Permission" in result.output
 
@@ -5227,6 +5228,7 @@ class TestImportConfirmCommand:
             and "2" in result.stdout
             and "True" in result.stdout
         )
+        assert "needs_help, 0 transactions" in result.stdout
         apply.assert_called_once()
 
     def test_bridge_response_can_answer_the_account_gate_it_raises(

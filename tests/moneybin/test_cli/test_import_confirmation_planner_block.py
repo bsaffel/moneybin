@@ -52,6 +52,7 @@ def _committed_result(path: Path, *, bounded: bool) -> ImportResult:
         file_type="csv",
         transactions=3,
         import_id="saved-import",
+        outcome="imported",
         refresh_steps=RefreshStepOutcome(
             requested_steps=("investment_match", "transform"),
             stages=(
