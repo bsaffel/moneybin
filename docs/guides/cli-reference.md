@@ -30,7 +30,7 @@ These flags appear on commands across every group. They are not repeated in the 
 
 ### Date and duration formats
 
-- **Date arguments** (`--from`, `--to`, `--as-of`, `--date`) are ISO 8601 `YYYY-MM-DD`. Month-grain commands like `reports cash-flow` use `--from-month`/`--to-month` and document `YYYY-MM-01` in their `--help`.
+- **Date arguments** (`--from`, `--to`, `--as-of`, `--date`) are ISO 8601 `YYYY-MM-DD`. A mistyped date or amount names the option and the expected form and exits 2; with `--output json` the error is a JSON envelope on stdout. Month-grain commands like `reports cash-flow` use `--from-month`/`--to-month` and document `YYYY-MM-01` in their `--help`.
 - **Duration shortcuts** (`7d`, `24h`, `5m`) are accepted on `logs` (`--since`, `--until`) and `stats` (`--since`). They are **not** accepted on report or sync date filters — use absolute dates there.
 - Timestamps in JSON output are ISO 8601; dates are `YYYY-MM-DD` strings (not epoch seconds).
 

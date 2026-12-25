@@ -76,6 +76,10 @@ still surfaces as a failure. `typer.Exit` passes through untouched.
   families off their modules and fails when one drifts out of coverage.
 - Use `raise typer.Exit(code) from e` for early exits the classifier should not
   see (mutually exclusive flags, a declined prompt).
+- **Read a date or number argument with `parse_cli_date`, `parse_cli_timestamp`
+  or `parse_cli_decimal`**, before opening the database. Each names the argument,
+  exits 2 and honors `--output json`.
+  `test_date_and_amount_arguments.py` lists every such argument.
 - Exit codes: 0 = success, 1 = general error, 2+ = command-specific.
 
 ## Secrets in Error Output

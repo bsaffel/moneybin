@@ -108,8 +108,8 @@ Usage: `moneybin transactions list [OPTIONS]`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--account` | text, repeatable |  | Account name, handle or id (repeatable). |
-| `--from` | text |  | Start date ISO 8601, inclusive. |
-| `--to` | text |  | End date ISO 8601, inclusive. |
+| `--from` | text |  | Start date YYYY-MM-DD, inclusive. |
+| `--to` | text |  | End date YYYY-MM-DD, inclusive. |
 | `--category` | text, repeatable |  | Category filter (repeatable). |
 | `--amount-min` | text |  | Minimum amount as decimal string (e.g. '-50.00'). |
 | `--amount-max` | text |  | Maximum amount as decimal string. |
@@ -347,7 +347,7 @@ Usage: `moneybin transactions categorize assist [OPTIONS]`
 |---|---|---|---|
 | `--limit` | int | `100` | Maximum number of records to return (default 100). |
 | `--account` | text, repeatable |  | Account name, handle or id (repeatable). |
-| `--date-range` | text |  | Date range as START,END (ISO dates, inclusive). |
+| `--date-range` | text |  | Date range as START,END (YYYY-MM-DD, inclusive). |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 
@@ -429,8 +429,8 @@ Usage: `moneybin transactions categorize rules create [OPTIONS] [name]`
 | `--subcategory` | text |  | Optional target subcategory |
 | `--match-type` | one of `exact`, `contains`, `regex` |  | Pattern match strategy (default: contains) |
 | `--priority` | int |  | Lower runs first (default: 100) |
-| `--min-amount` | float |  |  |
-| `--max-amount` | float |  |  |
+| `--min-amount` | text |  | Match only amounts at or above this decimal |
+| `--max-amount` | text |  | Match only amounts at or below this decimal |
 | `--account` | text |  | Restrict to one account: name, handle or id |
 | `--from-file` | path |  | JSON file with a list of rule dicts |
 | `--reapply` | flag |  | Apply newly-created rules to uncategorized rows after insert |

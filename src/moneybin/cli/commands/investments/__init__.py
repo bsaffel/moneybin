@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import date as date_cls
+from datetime import date
 from decimal import Decimal
 
 import typer
@@ -48,7 +48,12 @@ from moneybin.cli.render import (
     compose_human_result,
     format_money,
 )
-from moneybin.cli.utils import get_terminal_policy, handle_cli_errors
+from moneybin.cli.utils import (
+    get_terminal_policy,
+    handle_cli_errors,
+    parse_cli_date,
+    parse_cli_decimal,
+)
 from moneybin.database import get_database
 from moneybin.privacy.payloads.investments import (
     InvestmentEventsPayload,
@@ -76,12 +81,12 @@ app = typer.Typer(
 )
 
 
-def _parse_date(value: str | None) -> date_cls | None:
-    return date_cls.fromisoformat(value) if value is not None else None
+def _optional_date(value: str | None, flag: str) -> date | None:
+    return parse_cli_date(value, flag) if value is not None else None
 
 
-def _parse_decimal(value: str | None) -> Decimal | None:
-    return Decimal(value) if value is not None else None
+def _optional_decimal(value: str | None, flag: str) -> Decimal | None:
+    return parse_cli_decimal(value, flag) if value is not None else None
 
 
 # ---------------------------------------------------------------------------
@@ -147,19 +152,26 @@ def investments_add(
     with handle_cli_errors(
         cli_actor="investments_add", payload_type=InvestmentRecordPayload
     ):
+        trade_date = parse_cli_date(date_str, "--date")
+        parsed_quantity = _optional_decimal(quantity, "--quantity")
+        parsed_price = _optional_decimal(price, "--price")
+        parsed_amount = _optional_decimal(amount, "--amount")
+        parsed_fees = _optional_decimal(fees, "--fees")
+        parsed_acquired = _optional_date(acquired, "--acquired")
+        parsed_basis = _optional_decimal(basis, "--basis")
         with get_database(read_only=False) as db:
             ids = InvestmentService(db).record_event(
                 account_ref=account,
                 security_ref=security,
                 type_=type_,
                 subtype=subtype,
-                trade_date=date_cls.fromisoformat(date_str),
-                quantity=_parse_decimal(quantity),
-                price=_parse_decimal(price),
-                amount=_parse_decimal(amount),
-                fees=_parse_decimal(fees),
-                acquired=_parse_date(acquired),
-                basis=_parse_decimal(basis),
+                trade_date=trade_date,
+                quantity=parsed_quantity,
+                price=parsed_price,
+                amount=parsed_amount,
+                fees=parsed_fees,
+                acquired=parsed_acquired,
+                basis=parsed_basis,
                 currency_code=currency,
                 description=description,
                 actor="cli",
@@ -250,13 +262,15 @@ def investments_list(
     with handle_cli_errors(
         cli_actor="investments_list", payload_type=InvestmentEventsPayload
     ):
+        date_from = _optional_date(from_, "--from")
+        date_to = _optional_date(to, "--to")
         with get_database(read_only=True) as db:
             result = InvestmentService(db).list_events(
                 account_ref=account,
                 security_ref=security,
                 type_filter=type_,
-                date_from=_parse_date(from_),
-                date_to=_parse_date(to),
+                date_from=date_from,
+                date_to=date_to,
             )
     # No explicit sensitivity: InvestmentEventsPayload carries TXN_AMOUNT
     # (HIGH) fields; render_or_json derives the tier from the typed
@@ -638,12 +652,14 @@ def investments_gains(
     with handle_cli_errors(
         cli_actor="investments_gains", payload_type=InvestmentGainsPayload
     ):
+        date_from = _optional_date(from_, "--from")
+        date_to = _optional_date(to, "--to")
         with get_database(read_only=True) as db:
             result = InvestmentService(db).gains(
                 account_ref=account,
                 security_ref=security,
-                date_from=_parse_date(from_),
-                date_to=_parse_date(to),
+                date_from=date_from,
+                date_to=date_to,
                 term=term,
             )
     # No explicit sensitivity: InvestmentGainsPayload carries BALANCE

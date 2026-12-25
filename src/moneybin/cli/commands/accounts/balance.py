@@ -35,6 +35,8 @@ from moneybin.cli.render import (
 from moneybin.cli.utils import (
     get_terminal_policy,
     handle_cli_errors,
+    parse_cli_date,
+    parse_cli_decimal,
 )
 from moneybin.database import Database, get_database
 from moneybin.errors import UserError, error_codes
@@ -208,8 +210,8 @@ def accounts_balance_show(
     with handle_cli_errors(
         cli_actor="accounts_balance_show", payload_type=BalanceObservationListPayload
     ):
+        as_of_date = parse_cli_date(as_of, "--as-of") if as_of else None
         with get_database(read_only=True) as db:
-            as_of_date = _date.fromisoformat(as_of) if as_of else None
             account_id = _account_id(db, account)
             result = BalanceService(db).current_balances(
                 account_ids=[account_id] if account_id else None,
@@ -249,9 +251,9 @@ def accounts_balance_history(
         cli_actor="accounts_balance_history",
         payload_type=BalanceObservationListPayload,
     ):
+        from_d = parse_cli_date(from_date, "--from") if from_date else None
+        to_d = parse_cli_date(to_date, "--to") if to_date else None
         with get_database(read_only=True) as db:
-            from_d = _date.fromisoformat(from_date) if from_date else None
-            to_d = _date.fromisoformat(to_date) if to_date else None
             result = BalanceService(db).history(
                 AccountService(db).resolve_account(account),
                 from_date=from_d,
@@ -290,8 +292,8 @@ def accounts_balance_assert(
     """Assert a balance for an account on a specific date."""
     parsed_date: _date
     with handle_cli_errors():
-        parsed_date = _date.fromisoformat(assertion_date)
-        parsed_amount = Decimal(amount)
+        parsed_date = parse_cli_date(assertion_date, "ASSERTION_DATE")
+        parsed_amount = parse_cli_decimal(amount, "AMOUNT")
         verify = None
         with get_database(read_only=True) as db:
             account_id = AccountService(db).resolve_account(account)
@@ -415,7 +417,7 @@ def accounts_balance_assertion_delete(
     """Delete a balance assertion. Silent no-op if no row exists."""
     parsed_date: _date
     with handle_cli_errors():
-        parsed_date = _date.fromisoformat(assertion_date)
+        parsed_date = parse_cli_date(assertion_date, "ASSERTION_DATE")
         verify = None
         with get_database(read_only=True) as db:
             account_id = AccountService(db).resolve_account(account)
@@ -471,8 +473,8 @@ def accounts_balance_reconcile(
         cli_actor="accounts_balance_reconcile",
         payload_type=BalanceObservationListPayload,
     ):
+        parsed_threshold = parse_cli_decimal(threshold, "--threshold")
         with get_database(read_only=True) as db:
-            parsed_threshold = Decimal(threshold)
             account_id = _account_id(db, account)
             result = BalanceService(db).reconcile(
                 account_ids=[account_id] if account_id else None,

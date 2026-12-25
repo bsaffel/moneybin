@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from decimal import Decimal
 from typing import cast
 
 import typer
@@ -27,7 +26,12 @@ from moneybin.cli.render import (
     Placeholder,
     build_rows,
 )
-from moneybin.cli.utils import generated_cli_command, get_terminal_policy
+from moneybin.cli.utils import (
+    generated_cli_command,
+    get_terminal_policy,
+    parse_cli_date,
+    parse_cli_decimal,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -101,10 +105,10 @@ def transactions_list(
         [], "--account", help="Account name, handle or id (repeatable)."
     ),
     date_from: str | None = typer.Option(
-        None, "--from", help="Start date ISO 8601, inclusive."
+        None, "--from", help="Start date YYYY-MM-DD, inclusive."
     ),
     date_to: str | None = typer.Option(
-        None, "--to", help="End date ISO 8601, inclusive."
+        None, "--to", help="End date YYYY-MM-DD, inclusive."
     ),
     categories: list[str] = typer.Option(
         [], "--category", help="Category filter (repeatable)."
@@ -143,14 +147,30 @@ def transactions_list(
     from moneybin.services.transaction_service import TransactionService
 
     with handle_cli_errors():
+        # The service takes ISO strings and compares them inside DuckDB, so a
+        # mistyped date has to be refused here.
+        if date_from is not None:
+            date_from = parse_cli_date(date_from, "--from").isoformat()
+        if date_to is not None:
+            date_to = parse_cli_date(date_to, "--to").isoformat()
+        parsed_min = (
+            parse_cli_decimal(amount_min, "--amount-min")
+            if amount_min is not None
+            else None
+        )
+        parsed_max = (
+            parse_cli_decimal(amount_max, "--amount-max")
+            if amount_max is not None
+            else None
+        )
         with get_database(read_only=True) as db:
             result = TransactionService(db).get(
                 accounts=accounts or None,
                 date_from=date_from,
                 date_to=date_to,
                 categories=categories or None,
-                amount_min=Decimal(amount_min) if amount_min is not None else None,
-                amount_max=Decimal(amount_max) if amount_max is not None else None,
+                amount_min=parsed_min,
+                amount_max=parsed_max,
                 description=description,
                 uncategorized_only=uncategorized,
                 limit=limit,
