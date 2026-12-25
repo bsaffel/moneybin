@@ -291,7 +291,7 @@ def _pin_cursor_to_moneybin(cur: Any) -> None:
     cur.execute(f"USE {_DATABASE_ALIAS}")
 
 
-def _release_sqlmesh_cursor(adapter: Any) -> None:
+def release_sqlmesh_cursor(adapter: Any) -> None:
     """Close SQLMesh's duplicate cursor without closing MoneyBin's connection.
 
     The cursor is a ``conn.cursor()`` duplicate, and a result SQLMesh left
@@ -1110,7 +1110,7 @@ class Database:
             logger.warning("⚠️  Transform state migration failed — see logs for details")
             return False
         finally:
-            _release_sqlmesh_cursor(adapter)
+            release_sqlmesh_cursor(adapter)
             BaseDuckDBConnectionConfig._data_file_to_adapter.pop(adapter_key, None)  # type: ignore[reportPrivateUsage]  # cleanup matches injection above
 
     def repair_sqlmesh_state(self) -> bool:
@@ -2061,7 +2061,7 @@ def sqlmesh_context(
         )
         yield ctx
         # SQLMesh is done; close its cursor before the comment sync writes.
-        _release_sqlmesh_cursor(adapter)
+        release_sqlmesh_cursor(adapter)
         # After the caller's SQLMesh plan/run has written
         # register_comments output to core.*, append the privacy
         # classification sigils. Idempotent — short-circuits when the
@@ -2080,7 +2080,7 @@ def sqlmesh_context(
                     exc_info=True,
                 )
     finally:
-        _release_sqlmesh_cursor(adapter)
+        release_sqlmesh_cursor(adapter)
         BaseDuckDBConnectionConfig._data_file_to_adapter.pop(cache_key, None)  # type: ignore[reportPrivateUsage]  # cleanup matches injection above
 
 

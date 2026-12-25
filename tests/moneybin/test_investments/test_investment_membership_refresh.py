@@ -44,7 +44,7 @@ def test_fresh_bootstrap_builds_inputs_without_golden_execution_or_membership(
 def _pipeline_spies(
     monkeypatch: pytest.MonkeyPatch, events: list[str], failure: str | None = None
 ) -> None:
-    def bootstrap(_self: object) -> None:
+    def bootstrap(_self: object, _session: object = None) -> None:
         events.append("bootstrap")
         if failure == "bootstrap":
             raise RuntimeError("injected bootstrap failure")
@@ -63,7 +63,7 @@ def _pipeline_spies(
             raise RuntimeError("injected membership failure")
         return MembershipReconciliationResult()
 
-    def apply(_self: object) -> ApplyResult:
+    def apply(_self: object, _session: object = None) -> ApplyResult:
         events.append("apply")
         return ApplyResult(applied=True, duration_seconds=0.1)
 
