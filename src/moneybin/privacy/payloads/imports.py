@@ -31,7 +31,7 @@ Tier derivation summary:
                                      and vendor-terms metadata)
   - ``ImportConfirmCoarsePayload`` → Tier.MEDIUM (union max; reject_reason on
                                      ImportPdfBridgeInvalidPayload = DESCRIPTION
-                                     and accounts_created[].display_name =
+                                     and accounts_created[].account_name =
                                      USER_NOTE; every other member field is LOW);
                                      confirmation_required re-surfaces build a
                                      raw dict envelope instead (see
@@ -150,7 +150,7 @@ class ImportConfirmationAccountCandidate(TypedDict, total=False):
     """
 
     account_id: Annotated[str, DataClass.RECORD_ID]
-    display_name: Annotated[str, DataClass.USER_NOTE]
+    account_name: Annotated[str, DataClass.USER_NOTE]
     signal: Annotated[str, DataClass.TXN_TYPE]
     overlap_matched: Annotated[int, DataClass.AGGREGATE]
     overlap_comparable: Annotated[int, DataClass.AGGREGATE]
@@ -166,14 +166,14 @@ class ImportCreatedAccount(TypedDict, total=False):
 
     Same two fields, and the same classes, as an existing-account candidate: a
     minted account is the account a candidate would have been, and USER_NOTE is
-    what ``core.dim_accounts.display_name`` carries everywhere else — because
-    ``display_name`` here IS that label, derived at mint time from the same seed
+    what ``core.dim_accounts.account_name`` carries everywhere else — because
+    ``account_name`` here IS that label, derived at mint time from the same seed
     registries the model joins, so this row and ``accounts`` name the account
     identically.
 
     There is no ``source_account_key`` field, because an OFX ``<ACCTID>`` can be
     an account number and the opaque ``account_id`` already names the row.
-    ``display_name`` may still be built from a file's own account column — it is
+    ``account_name`` may still be built from a file's own account column — it is
     the model's top derived rung — but only in the display-safe form the
     importer writes to ``raw.tabular_accounts.account_label``, with embedded
     account numbers masked and a label carrying no letter rejected outright as
@@ -181,7 +181,7 @@ class ImportCreatedAccount(TypedDict, total=False):
     """
 
     account_id: Annotated[str, DataClass.RECORD_ID]
-    display_name: Annotated[str, DataClass.USER_NOTE]
+    account_name: Annotated[str, DataClass.USER_NOTE]
 
 
 class ImportConfirmationAccountProposal(TypedDict, total=False):
@@ -199,6 +199,8 @@ class ImportConfirmationAccountProposal(TypedDict, total=False):
     adopted_via: Annotated[str | None, DataClass.TXN_TYPE]
     requires_confirm: Annotated[bool, DataClass.TXN_TYPE]
     candidates: list[ImportConfirmationAccountCandidate]
+    # What the account is called if it is created and nobody names it.
+    suggested_name: Annotated[str, DataClass.USER_NOTE]
 
 
 class ImportConfirmationPayload(TypedDict, total=False):
@@ -355,6 +357,8 @@ class ImportFilesPayload:
     transforms_duration_seconds: Annotated[float | None, DataClass.AGGREGATE]
     transforms_error: Annotated[str | None, DataClass.DESCRIPTION]
     files: list[ImportPerFileRow]
+    # Files the import log already held: a success that loaded nothing.
+    already_imported_count: Annotated[int, DataClass.AGGREGATE] = 0
     # Accepted transfers this import's refresh reversed (AGGREGATE, Tier.LOW).
     transfers_retired: Annotated[int, DataClass.AGGREGATE] = 0
     # This import's own refresh, step by step. Named exactly as
@@ -791,7 +795,7 @@ class ImportInboxProcessedEntry(TypedDict, total=False):
     """One file the inbox drain imported successfully.
 
     Declared rather than opaque for the same reason as
-    ``ImportInboxPendingEntry``: ``accounts_created[].display_name`` is the
+    ``ImportInboxPendingEntry``: ``accounts_created[].account_name`` is the
     resolved label ``core.dim_accounts`` stores for an account it just minted
     (USER_NOTE → MEDIUM), and an opaque ``dict[str, object]`` would have handed
     the whole row one class.
@@ -1003,8 +1007,33 @@ class ImportLabelsSetPayload:
     labels: Annotated[list[str], DataClass.USER_NOTE]
 
 
+@row_set(NO_ROW_SET)
+class _ImportConfirmRefreshFields(BaseModel):
+    """The confirmed import's own refresh, named as ``ImportFilesPayload`` names it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    transforms_applied: Annotated[bool, DataClass.TXN_TYPE] = False
+    transforms_duration_seconds: Annotated[float | None, DataClass.AGGREGATE] = None
+    transforms_error: Annotated[str | None, DataClass.DESCRIPTION] = None
+    transfers_retired: Annotated[int, DataClass.AGGREGATE] = 0
+    stages: list[RefreshStageRow] = Field(default_factory=list)
+    identity_errors: Annotated[list[str], DataClass.TXN_TYPE] = Field(
+        default_factory=list
+    )
+    rate_pairs_failed: Annotated[list[str], DataClass.CURRENCY] = Field(
+        default_factory=list
+    )
+    rate_pairs_unsupported: Annotated[list[str], DataClass.CURRENCY] = Field(
+        default_factory=list
+    )
+    rate_pairs_discarded: Annotated[list[str], DataClass.CURRENCY] = Field(
+        default_factory=list
+    )
+
+
 @row_set("accounts_created")
-class ImportTabularConfirmCoarsePayload(BaseModel):
+class ImportTabularConfirmCoarsePayload(_ImportConfirmRefreshFields):
     """Successful tabular preview confirmation."""
 
     model_config = ConfigDict(frozen=True)
@@ -1023,7 +1052,7 @@ class ImportTabularConfirmCoarsePayload(BaseModel):
 
 
 @row_set("accounts_created")
-class ImportPdfBridgeAppliedPayload(BaseModel):
+class ImportPdfBridgeAppliedPayload(_ImportConfirmRefreshFields):
     """Successful PDF bridge confirmation."""
 
     model_config = ConfigDict(frozen=True)
@@ -1042,7 +1071,7 @@ class ImportPdfBridgeAppliedPayload(BaseModel):
 
 
 @row_set("accounts_created")
-class ImportPdfSignAppliedPayload(BaseModel):
+class ImportPdfSignAppliedPayload(_ImportConfirmRefreshFields):
     """Successful human-confirmed PDF sign inversion."""
 
     model_config = ConfigDict(frozen=True)
@@ -1057,6 +1086,23 @@ class ImportPdfSignAppliedPayload(BaseModel):
     format_name: Annotated[str | None, DataClass.RECORD_ID]
     accounts_created: list[ImportCreatedAccount] = Field(default_factory=list)
     """Accounts this confirmed import minted; empty when it adopted existing ones."""
+
+
+@row_set(NO_ROW_SET)
+class ImportAlreadyImportedPayload(_ImportConfirmRefreshFields):
+    """A confirmation of a file the import log already held: nothing loaded."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Annotated[Literal["already_imported"], DataClass.TXN_TYPE] = (
+        "already_imported"
+    )
+    preview_id: Annotated[str, DataClass.RECORD_ID]
+    import_id: Annotated[str, DataClass.RECORD_ID]
+    """The earlier import that holds the file."""
+    status: Annotated[Literal["already_imported"], DataClass.TXN_TYPE] = (
+        "already_imported"
+    )
 
 
 class ImportPdfBridgeInvalidPayload(BaseModel):
@@ -1140,6 +1186,7 @@ ImportConfirmCoarsePayload = Annotated[
     ImportTabularConfirmCoarsePayload
     | ImportPdfBridgeAppliedPayload
     | ImportPdfSignAppliedPayload
+    | ImportAlreadyImportedPayload
     | ImportPdfBridgeInvalidPayload
     | ImportConfirmRequiredPayload,
     Field(discriminator="kind"),

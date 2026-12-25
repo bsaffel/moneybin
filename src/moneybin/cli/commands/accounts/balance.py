@@ -21,27 +21,35 @@ from moneybin.cli.output import (
     output_option,
     quiet_option,
     render_or_json,
+    wide_option,
 )
 from moneybin.cli.render import (
     Money,
     MoneyWithCurrency,
     build_rows,
     build_summary,
+    column_view,
     compose_human_result,
     format_money,
 )
 from moneybin.cli.utils import (
     get_terminal_policy,
     handle_cli_errors,
+    parse_cli_date,
+    parse_cli_decimal,
 )
-from moneybin.database import get_database
+from moneybin.database import Database, get_database
 from moneybin.errors import UserError, error_codes
 from moneybin.privacy.payloads.balances import (
     BalanceAssertionListPayload,
+    BalanceAssertionRow,
     BalanceObservationListPayload,
     BalanceObservationRow,
 )
 from moneybin.protocol.envelope import build_envelope
+from moneybin.services.account_resolution_types import UNNAMED_ACCOUNT_LABEL
+from moneybin.services.account_resolver import fetch_account_name, fetch_account_names
+from moneybin.services.account_service import AccountService
 from moneybin.services.balance_service import (
     BalanceAssertionSnapshot,
     BalanceService,
@@ -75,6 +83,7 @@ def _assertion_drift_check(
 def _confirm_assertion_change(
     before: BalanceAssertionSnapshot,
     *,
+    name: str,
     balance: Decimal | None,
     notes: str | None,
     currency_code: str | None,
@@ -90,7 +99,7 @@ def _confirm_assertion_change(
         raise typer.Exit(1)
     currency = currency_label(currency_code)
     pairs = [
-        ("Account", before.account_id),
+        ("Account", name),
         ("Date", str(before.assertion_date)),
         (
             "Before balance",
@@ -105,6 +114,11 @@ def _confirm_assertion_change(
         ),
         ("After notes", "absent" if balance is None else repr(notes)),
     ]
+    if balance is None and before.superseded:
+        pairs.append((
+            "Also deleted",
+            f"{len(before.superseded)} for this date from merged accounts",
+        ))
     emit_human_result(
         build_summary(pairs, title="Balance assertion change", terminal=policy),
         policy=policy,
@@ -120,42 +134,63 @@ def _confirm_assertion_change(
         raise typer.Exit(0)
 
 
+def _account_id(db: Database, account: str | None) -> str | None:
+    """The id an optional ``--account`` means."""
+    return AccountService(db).resolve_account(account) if account else None
+
+
+def _observation_columns(
+    names: dict[str, str],
+) -> list[tuple[str, Callable[[BalanceObservationRow], object]]]:
+    return [
+        ("account", lambda o: names.get(o.account_id, UNNAMED_ACCOUNT_LABEL)),
+        ("date", lambda o: o.balance_date),
+        # format_money passes a non-empty string through, so the absence reads
+        # as a statement rather than the "-" a merely missing amount gets.
+        (
+            "balance",
+            lambda o: (
+                "no balance recorded"
+                if o.balance is None
+                else MoneyWithCurrency(o.balance, currency_label(o.currency_code))
+            ),
+        ),
+        ("observed", lambda o: o.is_observed),
+        ("source", lambda o: o.observation_source),
+        ("delta", lambda o: o.reconciliation_delta),
+        ("account_id", lambda o: o.account_id),
+    ]
+
+
+_OBSERVATION_DEFAULT = ("date", "balance", "observed", "source", "delta")
+
+
 def _emit_observations(
-    observations: list[BalanceObservationRow], *, no_pager: bool, include_account: bool
+    observations: list[BalanceObservationRow],
+    *,
+    names: dict[str, str],
+    no_pager: bool,
+    wide: bool,
+    include_account: bool,
 ) -> None:
     """Render balance observations as one pageable result with atomic amounts."""
     policy = get_terminal_policy(no_pager=no_pager)
-    columns = (
-        ["account_id", "date", "balance", "observed", "source", "delta"]
-        if include_account
-        else ["date", "balance", "observed", "source", "delta"]
+    view = column_view(
+        _observation_columns(names),
+        observations,
+        default=(("account",) if include_account else ()) + _OBSERVATION_DEFAULT,
+        wide=wide,
     )
-    rows: list[tuple[object, ...]] = []
-    for obs in observations:
-        # format_money passes a non-empty string through, so the absence reads
-        # as a statement rather than the "-" a merely missing amount gets.
-        balance_cell: object = (
-            "no balance recorded"
-            if obs.balance is None
-            else MoneyWithCurrency(obs.balance, currency_label(obs.currency_code))
-        )
-        row = [
-            obs.account_id,
-            obs.balance_date,
-            balance_cell,
-            obs.is_observed,
-            obs.observation_source,
-            obs.reconciliation_delta,
-        ]
-        rows.append(tuple(row if include_account else row[1:]))
     human = build_rows(
-        columns,
-        rows,
+        view.names,
+        view.rows,
         money={"balance": Money("balance"), "delta": Money("delta", polarity="income")},
-        total_columns=len(columns),
+        total_columns=view.total,
         terminal=policy,
     )
-    emit_human_result(human, policy=policy, finite_read=True, no_pager=no_pager)
+    emit_human_result(
+        human, policy=policy, finite_read=True, no_pager=no_pager, wide=wide
+    )
 
 
 @app.command("show")
@@ -163,42 +198,52 @@ def accounts_balance_show(
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,  # show has no informational chatter
     account: str | None = typer.Option(
-        None, "--account", help="Filter to a single account_id"
+        None, "--account", help="Filter to one account: name, handle or id"
     ),
     as_of: str | None = typer.Option(
         None, "--as-of", help="ISO date (YYYY-MM-DD); shows balance on or before"
     ),
+    wide: bool = wide_option,
     no_pager: bool = no_pager_option,
 ) -> None:
     """Show current or as-of balances per account."""
-    account_ids = [account] if account else None
     with handle_cli_errors(
         cli_actor="accounts_balance_show", payload_type=BalanceObservationListPayload
     ):
+        as_of_date = parse_cli_date(as_of, "--as-of") if as_of else None
         with get_database(read_only=True) as db:
-            as_of_date = _date.fromisoformat(as_of) if as_of else None
+            account_id = _account_id(db, account)
             result = BalanceService(db).current_balances(
-                account_ids=account_ids, as_of_date=as_of_date
+                account_ids=[account_id] if account_id else None,
+                as_of_date=as_of_date,
             )
+            names = fetch_account_names(db, (o.account_id for o in result.observations))
 
     envelope = build_envelope(
         data=result, display_currency=balances_display_currency(result)
     )
+    render_or_json(envelope, output, cli_actor="accounts_balance_show")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="accounts_balance_show")
         return
     _emit_observations(
-        list(result.observations), no_pager=no_pager, include_account=True
+        list(result.observations),
+        names=names,
+        no_pager=no_pager,
+        wide=wide,
+        include_account=True,
     )
 
 
 @app.command("history")
 def accounts_balance_history(
-    account: str = typer.Option(..., "--account", help="Account ID (required)"),
+    account: str = typer.Option(
+        ..., "--account", help="Account name, handle or id (required)"
+    ),
     from_date: str | None = typer.Option(None, "--from"),
     to_date: str | None = typer.Option(None, "--to"),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,  # history has no informational chatter
+    wide: bool = wide_option,
     no_pager: bool = no_pager_option,
 ) -> None:
     """Per-account balance history (daily series)."""
@@ -206,25 +251,34 @@ def accounts_balance_history(
         cli_actor="accounts_balance_history",
         payload_type=BalanceObservationListPayload,
     ):
+        from_d = parse_cli_date(from_date, "--from") if from_date else None
+        to_d = parse_cli_date(to_date, "--to") if to_date else None
         with get_database(read_only=True) as db:
-            from_d = _date.fromisoformat(from_date) if from_date else None
-            to_d = _date.fromisoformat(to_date) if to_date else None
-            result = BalanceService(db).history(account, from_date=from_d, to_date=to_d)
+            result = BalanceService(db).history(
+                AccountService(db).resolve_account(account),
+                from_date=from_d,
+                to_date=to_d,
+            )
+            names = fetch_account_names(db, (o.account_id for o in result.observations))
 
     envelope = build_envelope(
         data=result, display_currency=balances_display_currency(result)
     )
+    render_or_json(envelope, output, cli_actor="accounts_balance_history")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="accounts_balance_history")
         return
     _emit_observations(
-        list(result.observations), no_pager=no_pager, include_account=False
+        list(result.observations),
+        names=names,
+        no_pager=no_pager,
+        wide=wide,
+        include_account=False,
     )
 
 
 @app.command("assert")
 def accounts_balance_assert(
-    account_id: str = typer.Argument(...),
+    account: str = typer.Argument(..., help="Account name, handle or id"),
     assertion_date: str = typer.Argument(..., help="ISO date (YYYY-MM-DD)"),
     amount: str = typer.Argument(..., help="Balance amount as decimal"),
     notes: str | None = typer.Option(None, "--notes"),
@@ -238,9 +292,12 @@ def accounts_balance_assert(
     """Assert a balance for an account on a specific date."""
     parsed_date: _date
     with handle_cli_errors():
-        parsed_date = _date.fromisoformat(assertion_date)
-        parsed_amount = Decimal(amount)
+        parsed_date = parse_cli_date(assertion_date, "ASSERTION_DATE")
+        parsed_amount = parse_cli_decimal(amount, "AMOUNT")
         verify = None
+        with get_database(read_only=True) as db:
+            account_id = AccountService(db).resolve_account(account)
+            name = fetch_account_name(db, account_id) or UNNAMED_ACCOUNT_LABEL
         if not yes:
             with get_database(read_only=True) as db:
                 service = BalanceService(db)
@@ -252,6 +309,7 @@ def accounts_balance_assert(
             ):
                 _confirm_assertion_change(
                     before,
+                    name=name,
                     balance=parsed_amount,
                     notes=notes,
                     currency_code=row.currency_code if row is not None else None,
@@ -271,7 +329,7 @@ def accounts_balance_assert(
         compose_human_result([
             build_summary(
                 [
-                    ("Account", account_id),
+                    ("Account", name),
                     ("Date", str(parsed_date)),
                     (
                         "Balance",
@@ -291,9 +349,12 @@ def accounts_balance_assert(
 
 @app.command("list")
 def accounts_balance_list(
-    account: str | None = typer.Option(None, "--account"),
+    account: str | None = typer.Option(
+        None, "--account", help="Filter to one account: name, handle or id"
+    ),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,  # list has no informational chatter
+    wide: bool = wide_option,
     no_pager: bool = no_pager_option,
 ) -> None:
     """List balance assertions, optionally filtered by account."""
@@ -301,42 +362,50 @@ def accounts_balance_list(
         cli_actor="accounts_balance_list", payload_type=BalanceAssertionListPayload
     ):
         with get_database(read_only=True) as db:
-            result = BalanceService(db).list_assertions(account)
+            result = BalanceService(db).list_assertions(_account_id(db, account))
+            names = fetch_account_names(db, (a.account_id for a in result.assertions))
+    render_or_json(
+        build_envelope(data=result),
+        output,
+        cli_actor="accounts_balance_list",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(data=result),
-            output,
-            cli_actor="accounts_balance_list",
-        )
         return
     policy = get_terminal_policy(no_pager=no_pager)
-    rows: list[tuple[object, ...]] = [
+    columns: list[tuple[str, Callable[[BalanceAssertionRow], object]]] = [
+        ("account", lambda a: names.get(a.account_id, UNNAMED_ACCOUNT_LABEL)),
+        ("date", lambda a: a.assertion_date),
         (
-            assertion.account_id,
-            assertion.assertion_date,
-            MoneyWithCurrency(
-                assertion.balance, currency_label(assertion.currency_code)
-            ),
-            assertion.notes,
-        )
-        for assertion in result.assertions
+            "balance",
+            lambda a: MoneyWithCurrency(a.balance, currency_label(a.currency_code)),
+        ),
+        ("notes", lambda a: a.notes),
+        ("account_id", lambda a: a.account_id),
     ]
+    view = column_view(
+        columns,
+        result.assertions,
+        default=("account", "date", "balance", "notes"),
+        wide=wide,
+    )
     emit_human_result(
         build_rows(
-            ["account_id", "date", "balance", "notes"],
-            rows,
+            view.names,
+            view.rows,
             money={"balance": Money("balance")},
+            total_columns=view.total,
             terminal=policy,
         ),
         policy=policy,
         finite_read=True,
         no_pager=no_pager,
+        wide=wide,
     )
 
 
 @app.command("assertion-delete")
 def accounts_balance_assertion_delete(
-    account_id: str = typer.Argument(...),
+    account: str = typer.Argument(..., help="Account name, handle or id"),
     assertion_date: str = typer.Argument(..., help="ISO date (YYYY-MM-DD)"),
     yes: bool = typer.Option(
         False,
@@ -348,8 +417,11 @@ def accounts_balance_assertion_delete(
     """Delete a balance assertion. Silent no-op if no row exists."""
     parsed_date: _date
     with handle_cli_errors():
-        parsed_date = _date.fromisoformat(assertion_date)
+        parsed_date = parse_cli_date(assertion_date, "ASSERTION_DATE")
         verify = None
+        with get_database(read_only=True) as db:
+            account_id = AccountService(db).resolve_account(account)
+            name = fetch_account_name(db, account_id) or UNNAMED_ACCOUNT_LABEL
         if not yes:
             with get_database(read_only=True) as db:
                 service = BalanceService(db)
@@ -358,6 +430,7 @@ def accounts_balance_assertion_delete(
             if before is not None:
                 _confirm_assertion_change(
                     before,
+                    name=name,
                     balance=None,
                     notes=None,
                     currency_code=row.currency_code if row is not None else None,
@@ -370,7 +443,7 @@ def accounts_balance_assertion_delete(
     emit_human_result(
         compose_human_result([
             build_summary(
-                [("Account", account_id), ("Date", str(parsed_date))],
+                [("Account", name), ("Date", str(parsed_date))],
                 title=(
                     "Balance assertion deleted"
                     if deleted
@@ -386,32 +459,39 @@ def accounts_balance_assertion_delete(
 
 @app.command("reconcile")
 def accounts_balance_reconcile(
-    account: str | None = typer.Option(None, "--account"),
+    account: str | None = typer.Option(
+        None, "--account", help="Filter to one account: name, handle or id"
+    ),
     threshold: str = typer.Option("0.01", "--threshold"),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,  # reconcile has no informational chatter
+    wide: bool = wide_option,
     no_pager: bool = no_pager_option,
 ) -> None:
     """Show observed balance days with non-zero reconciliation delta."""
-    account_ids = [account] if account else None
     with handle_cli_errors(
         cli_actor="accounts_balance_reconcile",
         payload_type=BalanceObservationListPayload,
     ):
+        parsed_threshold = parse_cli_decimal(threshold, "--threshold")
         with get_database(read_only=True) as db:
-            parsed_threshold = Decimal(threshold)
+            account_id = _account_id(db, account)
             result = BalanceService(db).reconcile(
-                account_ids=account_ids, threshold=parsed_threshold
+                account_ids=[account_id] if account_id else None,
+                threshold=parsed_threshold,
             )
+            names = fetch_account_names(db, (o.account_id for o in result.observations))
+    render_or_json(
+        build_envelope(data=result, display_currency=balances_display_currency(result)),
+        output,
+        cli_actor="accounts_balance_reconcile",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data=result, display_currency=balances_display_currency(result)
-            ),
-            output,
-            cli_actor="accounts_balance_reconcile",
-        )
         return
     _emit_observations(
-        list(result.observations), no_pager=no_pager, include_account=True
+        list(result.observations),
+        names=names,
+        no_pager=no_pager,
+        wide=wide,
+        include_account=True,
     )

@@ -83,10 +83,10 @@ values for review.
     user-saved DB formats. User formats always override built-ins of the same name.
 13. Handle multi-account files (Tiller, Mint, Monarch) by detecting account-identifying
     columns and matching/creating accounts per row.
-14. Handle single-account files by requiring `--account-name` and generating a
+14. Handle single-account files by requiring `--account` or `--new-account` and generating a
     deterministic `account_id`. <!-- NOTE: account_id should be the source system's identifier, not a slug of account_name. To be resolved during implementation. See testing-synthetic-data.md "Schema design choices" for the corrected semantics. -->
 15. Match accounts across source types using account number (strongest), account name
-    with fuzzy matching ("did you mean?"), or explicit `--account-id` bypass.
+    with fuzzy matching ("did you mean?"), or explicit `--account` bypass.
 16. Preserve `source_transaction_id` when the source provides an institution-assigned
     unique transaction identifier; use it as the primary `transaction_id` in raw.
 17. Generate deterministic hash-based `transaction_id` as fallback:
@@ -501,6 +501,16 @@ unmapped required fields. Rank candidates by:
 3. Average string length (descriptions are longer than reference codes)
 4. Column position (earlier columns preferred as tiebreaker)
 
+`amount` has two exclusions, because a wrong guess loads balances as transactions:
+
+- When a debit or credit column is already mapped, no `amount` is guessed. If only
+  one half matched, the other half is reported as the missing field.
+- A column is never a candidate when its header names a balance (`bal`, `balance`,
+  `running`), or when at least 80% of its row-to-row steps (three or more, of at
+  least two sizes) equal another column's value on the same row.
+
+Every field mapped by content alone is listed in `flagged`.
+
 #### Step 5 — Sign convention inference
 
 - If single amount column with negatives present → `negative_is_expense`
@@ -521,12 +531,15 @@ If the mapping engine matched any account-identifying fields (`account_name`,
 switches to per-row account extraction:
 
 - Extract unique accounts from the data.
+- Refuse the file (`import_account_names_collide`) when two different account names
+  derive one key, such as `Savings!` and `Savings?`. Names that differ only in case or
+  spacing are one account.
 - For each unique account, match against the full account registry (all existing
   accounts, regardless of source type) by account number first, then by name.
 - Present the match results for confirmation: matched accounts, new accounts to create.
 - Non-interactive: `--yes` auto-creates new accounts.
 
-When no account-identifying columns are detected, `--account-name` is required.
+When no account-identifying columns are detected, `--new-account` (or `--account`, for one that exists) is required.
 
 #### Step 7 — Conflict resolution & confidence tier
 
@@ -608,8 +621,8 @@ Applies the confirmed mapping to produce the canonical raw schema shape.
   (`complete` or `partial` if some rows were rejected), and any diagnostic flags
   (balance validation result, rows rejected, trailing rows skipped).
 - Auto-save detected format if `save_format=True` (default). The format `name` is
-  derived from the `--account-name` slug (single-account files) or the detected
-  institution slug (multi-account files). Example: `--account-name "First National
+  derived from the `--new-account` slug (single-account files) or the detected
+  institution slug (multi-account files). Example: `--new-account "First National
   Checking"` → format name `first_national`. If a format with that name already
   exists, prompt to update it (or auto-update with `--yes`).
 - Trigger the end-of-batch refresh pipeline (matching + SQLMesh apply + deterministic
@@ -671,12 +684,12 @@ CREATE TABLE raw.tabular_transactions (
 
 CREATE TABLE raw.tabular_accounts (
     /* Accounts discovered during tabular file imports. For single-account files, one
-       record is created from the --account-name flag. For multi-account files (Tiller,
+       record is created from the --new-account flag. For multi-account files (Tiller,
        Mint), one record per unique account found in the data. Account numbers are stored
        here (not per-transaction) and masked at the application layer for display. */
     account_id VARCHAR NOT NULL,                -- Source-system account identifier; not derived from account_name <!-- NOTE: should not be a slug. See testing-synthetic-data.md for corrected semantics. -->
     account_name VARCHAR NOT NULL,              -- Human-readable account label provided by user or extracted from multi-account file
-    account_label VARCHAR,                      -- Display-safe form of account_name for core.dim_accounts.display_name: trailing last-four token dropped, embedded account numbers masked. NULL when no human authored a name and the importer synthesized one from the filename
+    account_label VARCHAR,                      -- Display-safe form of account_name for core.dim_accounts.account_name: trailing last-four token dropped, embedded account numbers masked. NULL when no human authored a name and the importer synthesized one from the filename
     account_number VARCHAR,                     -- Full account number if available in source; stored encrypted at rest, masked at application layer for all output
     account_number_masked VARCHAR,              -- Last 4 digits for display (e.g. "...4521"); derived from account_number or extracted directly if source only provides masked
     account_type VARCHAR,                       -- Account type if known (e.g. checking, savings, credit, brokerage, investment)
@@ -720,7 +733,8 @@ CREATE TABLE app.import_log (
     started_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- When the import batch began
     completed_at TIMESTAMPTZ,                     -- When the import batch finished (NULL if still running or failed)
     reverted_at TIMESTAMPTZ,                      -- When the import was reverted (NULL if not reverted)
-    outcome VARCHAR                               -- Added in V083, see smart-import-recovery.md: imported, needs_decision, needs_help, kept_as_tables, unsupported
+    outcome VARCHAR,                              -- Added in V083, see smart-import-recovery.md: imported, needs_decision, needs_help, kept_as_tables, unsupported
+    source_sheet VARCHAR                          -- Added in V087: the worksheet an Excel import read, so another sheet of the same workbook is not a repeat
 );
 ```
 
@@ -839,7 +853,7 @@ Plaid Item `item_abc123`).
 | Source | `source_origin` value |
 |---|---|
 | Tabular import with format | Format name (e.g., `chase_credit`, `tiller`, `mint`) |
-| Tabular import without format | Derived from `--account-name` slug (e.g., `first-national`) |
+| Tabular import without format | Derived from `--new-account` slug (e.g., `first-national`) |
 | OFX import | Institution identifier from OFX file data |
 | Plaid sync | Plaid `item_id` |
 
@@ -895,7 +909,7 @@ links automatically when the account number matches.
 ```mermaid
 flowchart TD
     A["Source provides account number?"] -->|Yes| B["Look up by account_number\nacross ALL accounts"]
-    A -->|No| C["User provided --account-name?"]
+    A -->|No| C["User provided --new-account?"]
     B -->|Found| D["Use existing account_id"]
     B -->|Not found| E["Create new account"]
     C -->|Yes| F["Exact slug match?"]
@@ -913,14 +927,14 @@ flowchart TD
 
 | Interactive prompt | Flag equivalent |
 |---|---|
-| "Did you mean [1] Chase Checking [2] Chase Credit [3] New?" | `--account-id acct-abc123` (bypass matching) |
+| "Did you mean [1] Chase Checking [2] Chase Credit [3] New?" | `--account chase-checking` (bypass matching) |
 | Multi-account confirmation table | `--yes` (auto-create new accounts) |
 
 ### Cross-source linking
 
 | Source | Identifier provided | Matching signal |
 |---|---|---|
-| Tabular (single-account) | `--account-name` | Slug match → fuzzy match → create |
+| Tabular (single-account) | `--new-account` | Slug match → fuzzy match → create |
 | Tabular (multi-account) | Account column + optional account number | Account number (strongest) → name match → create |
 | OFX | Bank-assigned account ID + account number | Account number match |
 | Plaid (future) | Plaid account ID + masked account number | Account number masked match |
@@ -937,37 +951,37 @@ contract is described in `smart-import-transform.md`.
 
 ```bash
 # Happy path — format matches or detection succeeds
-moneybin import files statement.csv --account-name "Chase Checking"
+moneybin import files statement.csv --new-account "Chase Checking"
 
 # Explicit format
-moneybin import files statement.csv --account-name "Chase Checking" --format chase_credit
+moneybin import files statement.csv --new-account "Chase Checking" --format chase_credit
 
-# Multi-account file (no --account-name needed)
+# Multi-account file (no --new-account needed)
 moneybin import files tiller-export.csv
 
 # Batch — multiple files in one call
-moneybin import files chase-march.csv chase-april.csv --account-name "Chase Checking"
+moneybin import files chase-march.csv chase-april.csv --account "Chase Checking"
 
 # Non-interactive with overrides (AI agents and scripts)
-moneybin import files statement.csv --account-name "Chase Checking" \
+moneybin import files statement.csv --new-account "Chase Checking" \
   --override date="Post Date" \
   --override amount="Debit" \
   --yes --save-format
 
 # Skip confirmation, don't save format
-moneybin import files statement.csv --account-name "Chase Checking" --yes --no-save-format
+moneybin import files statement.csv --new-account "Chase Checking" --yes --no-save-format
 
 # Format/delimiter override for edge cases
-moneybin import files data.txt --account-name "Acme Checking" --delimiter="|" --encoding=latin-1
+moneybin import files data.txt --new-account "Acme Checking" --delimiter="|" --encoding=latin-1
 
 # Excel with sheet selection
-moneybin import files workbook.xlsx --account-name "Savings" --sheet="Transactions"
+moneybin import files workbook.xlsx --new-account "Savings" --sheet="Transactions"
 
 # Direct account ID of an existing account (bypass name matching)
-moneybin import files statement.csv --account-id 3f9a1c7b2e4d
+moneybin import files statement.csv --account chase-checking
 
 # Skip the default gsheet → match → transform → categorize → identity refresh
-moneybin import files statement.csv --account-name "Checking" --no-refresh
+moneybin import files statement.csv --new-account "Checking" --no-refresh
 ```
 
 ### Interactive flow examples
@@ -975,7 +989,7 @@ moneybin import files statement.csv --account-name "Checking" --no-refresh
 **High confidence detection:**
 
 ```
-$ moneybin import files first-national-march-2026.csv --account-name "FN Checking"
+$ moneybin import files first-national-march-2026.csv --new-account "FN Checking"
 
 ⚙️  No matching format found. Analyzing columns...
 
@@ -1026,7 +1040,7 @@ Accept this mapping? [Y/edit/skip]
    No column parsed as dates (tried 8 formats on 6 columns).
 
 💡 Try specifying columns manually:
-   moneybin import files pivot-report.csv --account-name "Checking" \
+   moneybin import files pivot-report.csv --new-account "Checking" \
      --override date="Column Name" --override amount="Column Name" \
      --override description="Column Name"
 
@@ -1060,7 +1074,7 @@ Create 2 new accounts and import 582 transactions? [Y/edit/skip]
 **Account fuzzy matching:**
 
 ```
-$ moneybin import files statement.csv --account-name "Chase Check"
+$ moneybin import files statement.csv --new-account "Chase Check"
 
 ⚠️  No exact account match for "Chase Check". Did you mean:
   [1] Chase Checking (last import: 2026-04-01, 1,247 transactions)
@@ -1129,7 +1143,7 @@ moneybin import formats diff chase_credit
 | "Accept this mapping? [Y/edit/skip]" | `--yes` (accept), `--skip` (decline) |
 | "edit → Which field?" | `--override date="Col Name"` (per-field) |
 | "Save as format?" | `--save-format` / `--no-save-format` |
-| "Did you mean [1]...[2]...[3] new?" | `--account-id acct-id` (bypass) |
+| "Did you mean [1]...[2]...[3] new?" | `--account chase-checking` (bypass) |
 | "Create N new accounts?" | `--yes` (auto-create) |
 | Sheet selection | `--sheet="Sheet Name"` |
 | Sign convention confirmation | `--sign=negative-is-expense` |
@@ -1179,7 +1193,11 @@ entries. A staged preview is completed through `import_confirm(preview_id=...)`.
 and imports its file. Optional `account_bindings`, `account_id`,
 `account_metadata`, `account_name`, and `bridge_response` complete the reviewed
 proposal. A sign inversion remains human-owned through elicitation; the agent
-does not receive a public sign parameter.
+does not receive a public sign parameter. After the import commits it runs the
+refresh `import_files` runs, unless `refresh=False`; a refresh failure is
+reported in the payload beside the `import_id`, never raised over it.
+Confirming a file the import log already holds loads nothing and returns
+`kind="already_imported"`; `force=True` loads it again.
 
 ### `import_preview` — preview file structure
 
@@ -1440,7 +1458,7 @@ storage. The format-agnostic boundary is a Polars DataFrame.
 - Exact name match across all source types
 - Fuzzy "did you mean?" candidates
 - Account number match across source types (tabular ↔ OFX ↔ future Plaid)
-- `--account-id` bypass
+- `--account` bypass
 - Multi-account file: match some, create some
 - Idempotent account creation (same name → same slug)
 

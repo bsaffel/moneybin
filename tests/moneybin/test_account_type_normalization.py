@@ -6,7 +6,7 @@ importer wrote ``credit``, and a CSV column mapping wrote whatever the file said
 Nothing normalized anywhere, so ``core.dim_accounts.account_type`` carried four
 vocabularies at once. That broke ``accounts --type credit`` (exact-match, so it
 silently omitted OFX cards), split the by-type histogram into synonym buckets,
-and let ``display_name`` flip spelling on every re-sync because the merge picks
+and let ``account_name`` flip spelling on every re-sync because the merge picks
 by recency across sources.
 
 The canonical set is the Plaid-style one — it is what the only value-branching
@@ -378,7 +378,7 @@ def test_typeless_accounts_at_one_institution_get_different_names(
 ) -> None:
     """With no type to add, both names start from the institution alone."""
     rows = account_type_cases.execute(
-        "SELECT account_id, display_name FROM core.dim_accounts "
+        "SELECT account_id, account_name FROM core.dim_accounts "
         "WHERE account_id IN (?, ?) "
         "ORDER BY account_id",
         [_case_id("typeless_a"), _case_id("typeless_b")],
@@ -386,7 +386,7 @@ def test_typeless_accounts_at_one_institution_get_different_names(
     names = [r[1] for r in rows]
 
     assert len(set(names)) == 2, (
-        f"typeless accounts collided on display_name: {names!r}"
+        f"typeless accounts collided on account_name: {names!r}"
     )
     assert "4242" not in names[0], names[0]
     assert "7080" not in names[1], names[1]
@@ -405,7 +405,7 @@ def test_opaque_ofx_org_code_resolves_to_a_readable_institution_name(
     documented as the human-readable institution name.
     """
     row = account_type_cases.execute(
-        "SELECT institution_name, display_name FROM core.dim_accounts WHERE account_id = ?",
+        "SELECT institution_name, account_name FROM core.dim_accounts WHERE account_id = ?",
         [_case_id("opaque_org")],
     ).fetchone()
     assert row is not None
@@ -475,7 +475,7 @@ def test_mapped_alias_without_a_finer_subtype_stays_null(
     m.account_subtype is NULL and a bare COALESCE falls through to the raw text
     — producing account_subtype='credit'. Because the dim merges account_subtype
     by recency alone, a later generic import would then silently downgrade an
-    existing 'credit card' to 'credit' and regress display_name.
+    existing 'credit card' to 'credit' and regress account_name.
     """
     assert _dim_type(account_type_cases, _case_id("tabular_generic_credit")) == (
         "credit",
@@ -489,13 +489,13 @@ def test_a_suggested_name_honors_a_user_subtype_override(
 ) -> None:
     """The suggestion uses the subtype the user set, not the source's."""
     row = account_type_cases.execute(
-        "SELECT account_subtype, display_name FROM core.dim_accounts WHERE account_id = ?",
+        "SELECT account_subtype, account_name FROM core.dim_accounts WHERE account_id = ?",
         [_case_id("subtype_override")],
     ).fetchone()
     assert row is not None
     assert row[0] == "money market"
     assert "Money Market" in row[1], (
-        f"display_name {row[1]!r} ignores the user's subtype override"
+        f"account_name {row[1]!r} ignores the user's subtype override"
     )
 
 
@@ -547,12 +547,12 @@ def test_blank_plaid_text_fields_normalize_to_null(
 
     `COALESCE` only replaces NULL, so a '' subtype short-circuits the registry
     fallback; a '' institution_name passes the merge's NOT-NULL filter and lands
-    in display_name's concat, yielding a malformed leading-space label. Same
+    in account_name's concat, yielding a malformed leading-space label. Same
     empty-string-vs-NULL class this PR fixes for OFX, on the Plaid side.
     """
     name = "plaid_blank_empty" if blank == "" else "plaid_blank_spaces"
     row = account_type_cases.execute(
-        "SELECT account_subtype, institution_name, official_name, display_name "
+        "SELECT account_subtype, institution_name, official_name, account_name "
         "FROM core.dim_accounts WHERE account_id = ?",
         [_case_id(name)],
     ).fetchone()
@@ -561,7 +561,7 @@ def test_blank_plaid_text_fields_normalize_to_null(
     assert row[1] is None, f"blank institution_name survived as {row[1]!r}"
     assert row[2] is None, f"blank official_name survived as {row[2]!r}"
     assert "  " not in row[3] and not row[3].startswith(" "), (
-        f"display_name is malformed: {row[3]!r}"
+        f"account_name is malformed: {row[3]!r}"
     )
 
 

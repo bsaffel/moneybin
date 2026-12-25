@@ -10,10 +10,8 @@ from moneybin import error_codes
 from moneybin.errors import UserError
 from moneybin.mcp.decorator import internal_envelope_adapter, mcp_tool
 from moneybin.privacy.introspection import PrivacyContractError
-from moneybin.privacy.payloads.accounts import (
-    AccountLinksSetPayload,
-    AccountListPayload,
-)
+from moneybin.privacy.payloads.accounts import AccountListPayload
+from moneybin.privacy.payloads.categories import CategoryDeletePayload
 from moneybin.privacy.sensitivity import Sensitivity, log_tool_call
 from moneybin.privacy.taxonomy import Tier
 from moneybin.protocol.envelope import ResponseEnvelope, SummaryMeta
@@ -88,11 +86,11 @@ class TestMCPToolDecorator:
         """
 
         @mcp_tool(read_only=False, destructive=True, discloses=Tier.MEDIUM)
-        def prompting_tool() -> ResponseEnvelope[AccountLinksSetPayload]:  # type: ignore[return]
+        def prompting_tool() -> ResponseEnvelope[CategoryDeletePayload]:  # type: ignore[return]
             ...
 
         @mcp_tool(read_only=False, destructive=True)
-        def silent_tool() -> ResponseEnvelope[AccountLinksSetPayload]:  # type: ignore[return]
+        def silent_tool() -> ResponseEnvelope[CategoryDeletePayload]:  # type: ignore[return]
             ...
 
         assert silent_tool._mcp_sensitivity == Sensitivity.LOW  # type: ignore[attr-defined]

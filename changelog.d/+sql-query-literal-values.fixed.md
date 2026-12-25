@@ -1,0 +1,1 @@
+`sql_query` and `moneybin sql query` no longer mask a literal `VALUES` list read beside a MoneyBin table, or raise the whole query to the critical tier because of it. A `VALUES` row that reads a table column is still masked.

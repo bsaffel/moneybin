@@ -1535,8 +1535,8 @@ def test_cli_mcp_examples_use_coarse_operations_with_selectors() -> None:
     text = CLI_SPEC.read_text()
 
     for mapping in (
-        '`accounts get <id>` | `accounts(view="detail", reference=<id>)`',
-        '`accounts balance history` | `accounts_balances(view="history", reference=...)`',
+        '`accounts get <account>` | `accounts(view="detail", account=...)`',
+        '`accounts balance history` | `accounts_balances(view="history", account=...)`',
         '`reports net-worth` | `reports(report_id="core:net_worth")`',
         '`transactions matches pending` | `reviews(kind="matches", status="pending")`',
         '`transactions matches run` | `refresh_run(steps=["match"])`',

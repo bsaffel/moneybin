@@ -5,13 +5,15 @@ breaking a script that already calls the path. Stubs are hidden from ``--help``
 (cli-output-coherence req 31) so the CLI never advertises what it cannot do.
 """
 
+from typing import Never
+
 import typer
 
 __all__ = ["_not_implemented"]
 
 
-def _not_implemented(feature: str, *, whole_command: bool = True) -> None:
-    """Print a not-implemented message and return cleanly.
+def _not_implemented(feature: str, *, whole_command: bool = True) -> Never:
+    """Print a not-implemented message and exit 1.
 
     Args:
         feature: The capability in user vocabulary, as a lowercase noun phrase
@@ -22,24 +24,20 @@ def _not_implemented(feature: str, *, whole_command: bool = True) -> None:
             same message but is not the demand signal the counter below
             measures — see its comment.
 
-    Exit code policy: stubs return 0, not 1. Per `.claude/rules/cli.md`,
-    exit code 1 means "runtime error" (operation ran and failed) — using
-    it for "intentional no-op pending implementation" would collide with
-    that meaning and force scripts to distinguish stubs from real
-    failures via stderr text. The "ran but unimplemented" signal is
-    delivered by the message below rather than the exit code.
+    Raises:
+        typer.Exit: Always, with code 1. The caller asked for work that was not
+            done, and a script reads only the exit code: 0 told it that a
+            budget was set or a key rotated.
 
     Written with `typer.echo(err=True)`, not `logger.warning`, so the message is
     level-independent. `ERROR` and `CRITICAL` are supported `LoggingConfig.level`
-    values that drop a WARNING record entirely, which would leave the `db key`
-    trio — the stubs that exit 1 — reporting a bare failure code with no reason,
-    the exact gap req 32 exists to close. Those three reached the user through an
-    unconditional `typer.echo` before this spec, so routing them onto a logger
-    would have been a regression for a level range they were immune to.
+    values that drop a WARNING record entirely, which would leave a stub
+    reporting a bare failure code with no reason, the exact gap req 32 exists
+    to close.
 
     The cost is that stub invocations no longer reach the log file. That is the
     tradeoff `.claude/rules/cli.md` already accepts for a line a `typer.echo`
-    carries, and it applies to every stub rather than special-casing `db key`.
+    carries.
     """
     # Which hidden stubs users still reach is the demand signal for building
     # one — requirement 31 keeps them invocable while hiding them from `--help`,
@@ -69,3 +67,4 @@ def _not_implemented(feature: str, *, whole_command: bool = True) -> None:
         ),
         err=True,
     )
+    raise typer.Exit(1)

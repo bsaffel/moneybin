@@ -21,12 +21,12 @@ from moneybin.privacy.sql_lineage import (
     FAIL_CLOSED_CLASS,
     ProjectionSource,
     SqlParseError,
-    _class_of_key,  # pyright: ignore[reportPrivateUsage]
     _combined_class,  # pyright: ignore[reportPrivateUsage]
     _conservative_floor,  # pyright: ignore[reportPrivateUsage]
     _scope_input_max,  # pyright: ignore[reportPrivateUsage]
     _scope_source_names,  # pyright: ignore[reportPrivateUsage]
     _table_scope_max,  # pyright: ignore[reportPrivateUsage]
+    column_class,
     derive_query_tier,
     expand_star,
     get_current_schema_snapshot,
@@ -155,14 +155,14 @@ def test_the_snapshot_covers_exactly_the_schemas_the_gate_admits(
 def test_every_admitted_schema_has_a_declaration_source() -> None:
     """The gate's schema list partitions into the three ways a class is resolved.
 
-    ``_class_of_key`` answers from exactly three sources — ``CLASSIFICATION``
+    ``column_class`` answers from exactly three sources — ``CLASSIFICATION``
     (core/app), each report's declared ``@report`` map (reports), and
     ``INTERNAL_CRITICAL`` over the ``_INTERNAL_SCHEMAS`` default (raw/prep).
     ``_INTERNAL_SCHEMAS`` is a fourth hand-maintained copy of part of the same
     list, and this is what couples it.
 
     Omitting a newly-admitted schema from all three is fail-closed, not a leak:
-    ``_class_of_key`` returns None, ``_coverage_gap_class`` answers
+    ``column_class`` returns None, ``_coverage_gap_class`` answers
     ``FAIL_CLOSED_CLASS``, and every value whole-masks. The failure it prevents
     is the usability one — a schema opened at the gate that returns nothing but
     ``*****`` — plus the reverse, a ``_INTERNAL_SCHEMAS`` entry that outlives its
@@ -1945,7 +1945,7 @@ def test_reports_class_map_skips_a_spec_with_no_graph_backed_view(
 
 
 # ---------------------------------------------------------------------------
-# Task 2: Resolve reports.* columns in _class_of_key
+# Task 2: Resolve reports.* columns in column_class
 # ---------------------------------------------------------------------------
 
 
@@ -1953,7 +1953,7 @@ def test_class_of_key_resolves_reports_via_declared_map() -> None:
     # Pick a real declared (schema, table, column) and assert it resolves.
     (schema, table), cols = next(iter(reports_class_map().items()))
     col, expected = next(iter(cols.items()))
-    assert _class_of_key((schema, table, col)) is expected
+    assert column_class((schema, table, col)) is expected
 
 
 def test_class_of_key_unknown_reports_column_is_none() -> None:
@@ -1961,7 +1961,7 @@ def test_class_of_key_unknown_reports_column_is_none() -> None:
     # (Completeness guarantees real columns ARE declared; this probes the
     # known-table / unknown-column path specifically.)
     (schema, table), _cols = next(iter(reports_class_map().items()))
-    assert _class_of_key((schema, table, "no_such_column_xyz")) is None
+    assert column_class((schema, table, "no_such_column_xyz")) is None
 
 
 # ---------------------------------------------------------------------------
@@ -1970,13 +1970,13 @@ def test_class_of_key_unknown_reports_column_is_none() -> None:
 
 
 def test_declared_raw_critical_column_resolves_critical() -> None:
-    assert _class_of_key(("raw", "ofx_accounts", "routing_number")) is (
+    assert column_class(("raw", "ofx_accounts", "routing_number")) is (
         DataClass.ROUTING_NUMBER
     )
 
 
 def test_undeclared_raw_column_is_internal() -> None:
-    assert _class_of_key(("raw", "ofx_transactions", "memo")) is DataClass.INTERNAL
+    assert column_class(("raw", "ofx_transactions", "memo")) is DataClass.INTERNAL
 
 
 def test_plaid_persistent_account_id_is_readable() -> None:
@@ -2006,18 +2006,18 @@ def test_plaid_persistent_account_id_is_readable() -> None:
 
     assert "persistent_account_id" in _ACCOUNTS_SCHEMA
     assert (
-        _class_of_key(("raw", "plaid_accounts", "persistent_account_id"))
+        column_class(("raw", "plaid_accounts", "persistent_account_id"))
         is DataClass.INTERNAL
     )
     assert "mask" in _ACCOUNTS_SCHEMA
-    assert _class_of_key(("raw", "plaid_accounts", "mask")) is (
+    assert column_class(("raw", "plaid_accounts", "mask")) is (
         DataClass.INSTITUTION_ACCOUNT_NUMBER
     )
 
 
 def test_undeclared_core_column_stays_unresolved() -> None:
     """core/app keep their fail-closed default — the INTERNAL default is raw/prep only."""
-    assert _class_of_key(("core", "fct_transactions", "no_such_column")) is None
+    assert column_class(("core", "fct_transactions", "no_such_column")) is None
 
 
 def test_account_id_is_classified_per_source_not_uniformly() -> None:
@@ -2030,14 +2030,14 @@ def test_account_id_is_classified_per_source_not_uniformly() -> None:
     readable. Collapsing these to one declaration either masks two readable
     debugging keys or publishes an account number.
     """
-    assert _class_of_key(("raw", "ofx_accounts", "account_id")) is (
+    assert column_class(("raw", "ofx_accounts", "account_id")) is (
         DataClass.INSTITUTION_ACCOUNT_NUMBER
     )
-    assert _class_of_key(("raw", "plaid_accounts", "account_id")) is DataClass.INTERNAL
-    assert _class_of_key(("raw", "plaid_accounts", "mask")) is (
+    assert column_class(("raw", "plaid_accounts", "account_id")) is DataClass.INTERNAL
+    assert column_class(("raw", "plaid_accounts", "mask")) is (
         DataClass.INSTITUTION_ACCOUNT_NUMBER
     )
-    assert _class_of_key(("raw", "manual_transactions", "account_id")) is (
+    assert column_class(("raw", "manual_transactions", "account_id")) is (
         DataClass.INTERNAL
     )
 
@@ -2049,7 +2049,7 @@ def test_staging_source_account_key_carries_the_native_account_number() -> None:
     name, so an enumeration that greps for account-shaped column NAMES misses
     it entirely while it holds exactly the same value.
     """
-    assert _class_of_key(("prep", "stg_ofx__accounts", "source_account_key")) is (
+    assert column_class(("prep", "stg_ofx__accounts", "source_account_key")) is (
         DataClass.INSTITUTION_ACCOUNT_NUMBER
     )
 
@@ -2060,7 +2060,7 @@ def test_staged_source_bytes_are_declared() -> None:
     ``raw.import_preview_snapshots.source_bytes`` holds a bank file verbatim
     (OFX carries ``<ACCTID>`` and ``<BANKID>`` in the clear).
     """
-    assert _class_of_key(("raw", "import_preview_snapshots", "source_bytes")) is (
+    assert column_class(("raw", "import_preview_snapshots", "source_bytes")) is (
         FAIL_CLOSED_CLASS
     )
 
@@ -2077,7 +2077,7 @@ def test_tabular_account_name_is_declared_like_its_slug() -> None:
         ("raw", "tabular_accounts"),
         ("prep", "stg_tabular__accounts"),
     ):
-        assert _class_of_key((schema, table, "account_name")) is (
+        assert column_class((schema, table, "account_name")) is (
             DataClass.ACCOUNT_IDENTIFIER
         ), f"{schema}.{table}.account_name must match its account_id twin"
 
@@ -2095,7 +2095,7 @@ def test_import_log_account_names_masks_whole_not_partial() -> None:
     ``CLASSIFICATION``.
     """
     assert (
-        _class_of_key(("app", "import_log", "account_names"))
+        column_class(("app", "import_log", "account_names"))
         is DataClass.COMPOSITE_IDENTIFIER
     )
     assert mask_strength(DataClass.COMPOSITE_IDENTIFIER) is MaskStrength.WHOLE
@@ -2390,7 +2390,7 @@ def test_union_projection_sources_merge_by_position_not_by_alias(
     snapshot = get_current_schema_snapshot(populated_db)
     tree = parse_cached(
         "SELECT account_id AS a FROM core.dim_accounts "
-        "UNION ALL SELECT display_name AS b FROM core.dim_accounts"
+        "UNION ALL SELECT account_name AS b FROM core.dim_accounts"
     )
 
     sources = resolve_projection_sources(tree, snapshot)

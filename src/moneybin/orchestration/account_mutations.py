@@ -42,14 +42,12 @@ def _finish_classification(
         )
         if not changed or sqlmesh_registry.model_presence(db).never_built:
             return
-        # The service has already restated dim_accounts, so matching now sees
-        # the changed eligibility. Keep this cascade local to the warehouse.
-        result = refresh(db, steps=["match", "transform", "categorize"], actor=actor)
-        stages = [
-            result.stage(step)
-            for step in ("match", "investment_match", "transform", "categorize")
-        ]
-        if result.applied and all(
+        # The service has already rebuilt every model that reads the setting, so
+        # matching sees the changed eligibility. Without `transform`, the match
+        # step rebuilds what its decisions feed, and only when one changed.
+        result = refresh(db, steps=["match", "categorize"], actor=actor)
+        stages = [result.stage(step) for step in ("match", "categorize")]
+        if all(
             stage is not None and stage.ran and stage.error is None for stage in stages
         ):
             return
@@ -79,7 +77,7 @@ def update_account_settings(
     holder_category: str | None | object = None,
     currency_code: str | None | object = None,
     credit_limit: Decimal | None | object = None,
-    display_name: str | None = None,
+    account_name: str | None = None,
     default_cost_basis_method: str | None | object = None,
     investment_source_type: str | None | object = None,
     verify_source_choice: Callable[[SourceChoicePreview], None] | None = None,
@@ -102,7 +100,7 @@ def update_account_settings(
             holder_category=holder_category,
             currency_code=currency_code,
             credit_limit=credit_limit,
-            display_name=display_name,
+            account_name=account_name,
             default_cost_basis_method=default_cost_basis_method,
             investment_source_type=investment_source_type,
             verify_source_choice=verify_source_choice,

@@ -218,18 +218,17 @@ def gsheet_connect(
         help="Short identifier for seed adapter — becomes raw.gsheet_<alias>. "
         "Required when --adapter=seed.",
     ),
-    account_name: str | None = typer.Option(
+    account: str | None = typer.Option(
         None,
-        "--account-name",
-        help="Account name to attribute every imported transaction to. "
+        "--account",
+        help="Existing account every row belongs to: name, handle or id. "
         "Omit for a sheet with its own account column — each row is then "
         "attributed to the account it names.",
     ),
-    account_id: str | None = typer.Option(
+    new_account: str | None = typer.Option(
         None,
-        "--account-id",
-        help="Canonical account_id to attribute every imported transaction "
-        "to. Omit for a sheet with its own account column.",
+        "--new-account",
+        help="Name for a new account every row belongs to.",
     ),
     column_mapping: str | None = typer.Option(
         None,
@@ -284,8 +283,8 @@ def gsheet_connect(
                 url=url,
                 adapter=adapter,
                 alias=alias,
-                account_name=account_name,
-                account_id=account_id,
+                account=account,
+                new_account=new_account,
                 column_mapping=parsed_mapping,
                 sign=sign,
                 yes=yes,
@@ -317,9 +316,9 @@ def gsheet_connect(
     if result.initial_pull is not None:
         p = result.initial_pull
         receipt_lines.append(
-            f"   Pulled {p.rows_inserted + p.rows_upserted} rows "
-            f"({p.rows_inserted} new, {p.rows_upserted} updated, "
-            f"{p.rows_soft_deleted} soft-deleted)"
+            f"   Pulled {p.rows_inserted + p.rows_upserted:,} rows "
+            f"({p.rows_inserted:,} new, {p.rows_upserted:,} updated, "
+            f"{p.rows_soft_deleted:,} soft-deleted)"
         )
     elif result.initial_pull_status not in (None, "complete"):
         receipt_lines.append(
@@ -463,9 +462,9 @@ def gsheet_pull(
                                     "Saved pulls",
                                     "; ".join(
                                         f"{row['connection_id']}: "
-                                        f"{row['rows_inserted']} new, "
-                                        f"{row['rows_upserted']} updated, "
-                                        f"{row['rows_soft_deleted']} soft-deleted"
+                                        f"{row['rows_inserted']:,} new, "
+                                        f"{row['rows_upserted']:,} updated, "
+                                        f"{row['rows_soft_deleted']:,} soft-deleted"
                                         for row in known_pulls
                                     ),
                                 ),
@@ -527,8 +526,8 @@ def gsheet_pull(
             lr = r.load_result
             typer.echo(
                 f"{terminal.symbols.success} {r.connection_id}: "
-                f"{lr.rows_inserted} new, {lr.rows_upserted} updated, "
-                f"{lr.rows_soft_deleted} soft-deleted"
+                f"{lr.rows_inserted:,} new, {lr.rows_upserted:,} updated, "
+                f"{lr.rows_soft_deleted:,} soft-deleted"
             )
         elif r.status == "drift_detected":
             typer.echo(
@@ -565,12 +564,12 @@ def gsheet_list(
         with _build_connection_service() as service:
             connections = service.list_connections()
 
+    render_or_json(
+        _connections_envelope(connections),
+        output,
+        cli_actor="gsheet_list",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            _connections_envelope(connections),
-            output,
-            cli_actor="gsheet_list",
-        )
         return
 
     if not connections:
@@ -637,12 +636,12 @@ def gsheet_status(
                     )
                 connections = [conn]
 
+    render_or_json(
+        _connections_envelope(connections),
+        output,
+        cli_actor="gsheet_status",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            _connections_envelope(connections),
-            output,
-            cli_actor="gsheet_status",
-        )
         return
 
     if not connections:
@@ -732,9 +731,9 @@ def gsheet_reconnect(
     if result.initial_pull is not None:
         p = result.initial_pull
         receipt_lines.append(
-            f"   Pulled {p.rows_inserted + p.rows_upserted} rows "
-            f"({p.rows_inserted} new, {p.rows_upserted} updated, "
-            f"{p.rows_soft_deleted} soft-deleted)"
+            f"   Pulled {p.rows_inserted + p.rows_upserted:,} rows "
+            f"({p.rows_inserted:,} new, {p.rows_upserted:,} updated, "
+            f"{p.rows_soft_deleted:,} soft-deleted)"
         )
     _emit_receipt(receipt_lines)
 
@@ -765,8 +764,8 @@ def gsheet_disconnect(
             else:
                 planned = service.plan_purge(connection_id)
                 typer.echo(
-                    f"Purge {planned.connection_id}: {planned.rows_to_delete} raw row(s), "
-                    f"{planned.blast_radius['views']} view(s), and the saved connection.",
+                    f"Purge {planned.connection_id}: {planned.rows_to_delete:,} raw row(s), "
+                    f"{planned.blast_radius['views']:,} view(s), and the saved connection.",
                     err=True,
                 )
                 if not yes:

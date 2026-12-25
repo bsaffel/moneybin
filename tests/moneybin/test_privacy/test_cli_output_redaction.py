@@ -3,7 +3,7 @@
 Three tests covering:
 1. CRITICAL fields are masked in --output json, non-CRITICAL pass through.
 2. A privacy.log.jsonl event is written with cli.* actor when cli_actor= is set.
-3. TEXT output bypasses redaction and writes no log event.
+3. TEXT output reaches the caller's renderer and writes the same log event.
 """
 
 from __future__ import annotations
@@ -75,12 +75,12 @@ def test_render_or_json_writes_privacy_log(
     assert event["action"] == "tool_call"
 
 
-def test_text_output_does_not_redact_or_log(
+def test_text_output_logs_the_same_event_as_json(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """TEXT output path bypasses redaction and writes no privacy.log event."""
+    """An AI host reads text as easily as JSON, so both leave the same trace."""
     log_dir = tmp_path / "profile"
     log_dir.mkdir(mode=0o700)
     monkeypatch.setattr(
@@ -102,8 +102,15 @@ def test_text_output_does_not_redact_or_log(
 
     # TEXT path calls render_fn, not typer.echo — verify render_fn was called
     assert rendered == ["rendered"]
-    # No log event written
-    log_path = log_dir / "privacy.log.jsonl"
-    assert not log_path.exists(), (
-        "privacy.log.jsonl should not be written for TEXT output"
+    assert capsys.readouterr().out == ""
+
+    render_or_json(envelope, OutputFormat.JSON, cli_actor="transactions_list")
+    text_event, json_event = (
+        json.loads(line)
+        for line in (log_dir / "privacy.log.jsonl").read_text().splitlines()
     )
+    varying = {"ts", "event_id"}
+    assert text_event["actor"] == "cli.transactions_list"
+    assert {k: v for k, v in text_event.items() if k not in varying} == {
+        k: v for k, v in json_event.items() if k not in varying
+    }

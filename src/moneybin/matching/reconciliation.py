@@ -83,7 +83,7 @@ def retire_transfers_invalidated_by_dedup(
     threshold, an account merge makes two accounts' rows dedup candidates for
     the first time, and the review queue folds an edge the matcher proposed
     earlier. Only the first re-derives anything afterwards — ``set_status`` and
-    ``accept_pending`` write the decision and return. That is not a deferral:
+    ``accept_ids`` write the decision and return. That is not a deferral:
     ``prep.int_transactions__matched``, ``core.fct_transactions`` and
     ``core.bridge_transfers`` are all ``kind VIEW``, so the corrupt bridge is
     live on the next read whether or not a refresh ever follows.

@@ -510,7 +510,7 @@ def test_last_four_derived_for_ofx_without_account_settings(
     canonical_id = _case_id("ofx_last_four")
 
     row = db.execute(
-        "SELECT last_four, display_name FROM core.dim_accounts WHERE account_id = ?",
+        "SELECT last_four, account_name FROM core.dim_accounts WHERE account_id = ?",
         [canonical_id],
     ).fetchone()
     assert row is not None, "derived-last4 canonical row missing from core.dim_accounts"
@@ -520,7 +520,7 @@ def test_last_four_derived_for_ofx_without_account_settings(
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    ("case", "display_name", "handle", "asks"),
+    ("case", "account_name", "handle", "asks"),
     [
         ("label_no_number_native", "Vacation Fund", "vacation-fund", False),
         # A letter in any script counts, and so does a digit.
@@ -534,16 +534,16 @@ def test_last_four_derived_for_ofx_without_account_settings(
 def test_the_naming_step_names_accounts_the_import_did_not(
     dim_accounts_cases: Database,
     case: str,
-    display_name: str,
+    account_name: str,
     handle: str,
     asks: bool,
 ) -> None:
     """The stored name reaches core, and a suggested one is queued for review."""
     account_id = _case_id(case)
     assert dim_accounts_cases.execute(
-        "SELECT display_name, handle FROM core.dim_accounts WHERE account_id = ?",
+        "SELECT account_name, handle FROM core.dim_accounts WHERE account_id = ?",
         [account_id],
-    ).fetchone() == (display_name, handle)
+    ).fetchone() == (account_name, handle)
     status = dim_accounts_cases.execute(
         "SELECT status FROM app.account_name_reviews WHERE account_id = ?",
         [account_id],
@@ -559,8 +559,8 @@ def test_accounts_a_source_calls_the_same_thing_get_numbers(
     names = [
         str(row[0])
         for row in dim_accounts_cases.execute(
-            "SELECT display_name FROM core.dim_accounts "
-            "WHERE account_id IN (?, ?) ORDER BY display_name",
+            "SELECT account_name FROM core.dim_accounts "
+            "WHERE account_id IN (?, ?) ORDER BY account_name",
             [_case_id("shared_label_a_native"), _case_id("shared_label_b_native")],
         ).fetchall()
     ]
@@ -568,7 +568,7 @@ def test_accounts_a_source_calls_the_same_thing_get_numbers(
     bare = {
         str(row[0])
         for row in dim_accounts_cases.execute(
-            "SELECT display_name FROM core.dim_accounts WHERE account_id IN (?, ?)",
+            "SELECT account_name FROM core.dim_accounts WHERE account_id IN (?, ?)",
             [_case_id("nameless"), _case_id("last_four_only_native")],
         ).fetchall()
     }
@@ -585,7 +585,7 @@ def test_the_naming_step_leaves_named_accounts_alone(
     account_id = _case_id("label_no_number_native")
     db.execute("DELETE FROM app.account_names WHERE account_id = ?", [account_id])
     assert db.execute(
-        "SELECT display_name, handle FROM core.dim_accounts WHERE account_id = ?",
+        "SELECT account_name, handle FROM core.dim_accounts WHERE account_id = ?",
         [account_id],
     ).fetchone() == (UNNAMED_ACCOUNT_LABEL, None)
     with operation() as setting_change:

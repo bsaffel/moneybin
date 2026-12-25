@@ -35,14 +35,7 @@ def unconfigured_sync(monkeypatch: pytest.MonkeyPatch) -> None:
 def _check(db: Database, monkeypatch: pytest.MonkeyPatch, name: str) -> Any:
     db.execute("SET TimeZone = 'UTC'")
     create_core_tables(db)
-    context = MagicMock()
-    context.snapshots = {}
-
-    @contextmanager
-    def sqlmesh_context(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield context
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", sqlmesh_context)
+    monkeypatch.setattr("moneybin.audits.runner.load_audit_queries", dict)
     report = DoctorService(db).run_all()
     result = next((result for result in report.invariants if result.name == name), None)
     assert result is not None, f"Doctor must report {name}"
@@ -261,7 +254,7 @@ def test_unresolved_stale_source_id_is_never_published_as_canonical(
     create_core_tables(db)
     db.execute(
         """INSERT INTO core.dim_accounts
-        (account_id, display_name, account_type, account_subtype, currency_code,
+        (account_id, account_name, account_type, account_subtype, currency_code,
          source_type, include_in_net_worth, archived)
         VALUES (?, 'Synthetic unresolved', 'depository', 'checking', 'USD',
             'ofx', TRUE, FALSE)""",

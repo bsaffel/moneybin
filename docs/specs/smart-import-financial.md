@@ -41,7 +41,7 @@ OFX files carry four entity types in one document (institutions, accounts, balan
 4. In non-interactive mode, fail fast with an actionable error when institution cannot be derived; surface `--institution <name>` as the override flag.
 5. Resolve accounts via `account_matching.py` against `core.dim_accounts`. New accounts are auto-created only when matching fails *and* file confidence is high (file has both `<FI><FID>` and account number).
 6. Every import creates a `app.import_log` row with a UUID `import_id` and lifecycle status (`pending` → `committed` | `reverted` | `failed`).
-7. Re-importing an already-committed file is rejected with an actionable error unless `--force` is passed. Today's silent overwrite behavior is replaced with explicit duplicate detection.
+7. Re-importing an already-committed file is a successful no-op that names the earlier import, unless `--force` is passed. An earlier import that never finished is an error instead.
 8. `import revert <id>` deletes all rows from `raw.ofx_*` tables tagged with the given `import_id` and updates the log row's status.
 9. All raw writes go through `Database.ingest_dataframe()` — the encrypted single write path. The bespoke `OFXLoader.load_data()` is removed.
 10. The `--institution` parameter follows override-when-missing semantics: consulted only when steps 1–3 of the resolution chain yield nothing. If the file provides institution metadata, the file wins and the flag is logged as ignored.
@@ -135,7 +135,6 @@ Legacy rows imported before this change have `import_id = NULL`. They appear in 
 - `src/moneybin/sql/schema/raw_ofx_*.sql` — add new columns to DDL.
 - `src/moneybin/extractors/ofx_extractor.py` — populate new columns in extracted DataFrames; remove `institution_name` parameter (replaced by resolution chain).
 - `src/moneybin/services/import_service.py` — `_import_ofx` orchestrates resolve → batch → write → finalize; `_detect_file_type` adds `.qbo` and magic-byte sniffing.
-- `src/moneybin/utils/file.py` — `copy_to_raw()` accepts `qbo` (lands in `data/raw/ofx/`).
 - `src/moneybin/loaders/tabular_loader.py` — call sites for batch lifecycle migrate to `import_log` module; tabular-specific code stays.
 - `src/moneybin/cli/commands/import_cmd.py` — `--institution` flag changes contract (override-when-missing); `import revert` learns OFX dispatch.
 - `src/moneybin/mcp/tools/import_tools.py` — `import_files` uses automatic institution resolution without adding an MCP override property.
@@ -249,7 +248,7 @@ Routes any file (regardless of extension) to the OFX pipeline if the signature m
 - **Module-level functions, not a service class, for import-log primitives.** `begin_import`, `finalize_import`, `get_import_history`, and `find_existing_import` are single-table CRUD over `app.import_log` — a primitive, not a domain. Matches `account_matching.py` organization. **Revert is the exception:** it cascades deletes across multiple raw tables and updates the log row's status under a transaction, so it lives on `ImportService.plan_revert` (read-only) and `ImportService.revert_confirmed` (the confirmed write) per the service-layer convention (every multi-table mutation flows through the service that owns the domain). The loader module stays the source of truth for the `REVERT_TABLES` allowlist that the service consults.
 - **Hard-coded `source_type → tables` mapping in `REVERT_TABLES`.** Allowlist over runtime catalog query: simpler, explicit, and adding new formats is rare and deliberate.
 - **No automatic backfill of `import_id` for legacy rows.** Synthesizing batch IDs for un-tracked imports would obscure history; leave them as `NULL` and surface as pre-batch-tracking entries.
-- **Re-import behavior change is a breaking change worth flagging.** Today's silent overwrite becomes explicit duplicate rejection (with `--force` opt-out). Documented in CHANGELOG and release notes.
+- **Re-import behavior change is a breaking change worth flagging.** Today's silent overwrite becomes explicit duplicate detection (with `--force` opt-out). Documented in CHANGELOG and release notes.
 - **`--institution` semantics flip from default-provider to override-when-missing.** Aligns with `data-extraction.md` "don't expose options for extractor-derivable fields" while preserving a non-interactive escape hatch.
 
 ---
@@ -268,9 +267,9 @@ moneybin import files ~/Downloads/intuit_export.qbo
 # Override only when the file lacks <FI><ORG> and FID lookup fails
 moneybin import files ~/Downloads/anonymous.ofx --institution "Local Credit Union"
 
-# Re-importing the same file is rejected
+# Re-importing the same file loads nothing and succeeds
 moneybin import files ~/Downloads/wells_fargo_2025.qfx
-# → Error: file already imported (import_id abc12345...). Use --force to re-import.
+# → Already imported, nothing to do
 
 # Force re-import (creates a new batch; previous batch stays unless reverted)
 moneybin import files ~/Downloads/wells_fargo_2025.qfx --force
@@ -316,7 +315,7 @@ No new tools.
 - `ofx_multi_account_statement` — checking + savings + credit in one file.
 - `ofx_qbo_intuit_export` — `.qbo` from QuickBooks export.
 - `ofx_qbo_bank_export` — `.qbo` from a bank's "Quicken Web Connect" download.
-- `ofx_reimport_idempotent` — same file twice; second import refused without `--force`.
+- `ofx_reimport_idempotent` — same file twice; second import loads nothing without `--force`.
 - `ofx_missing_institution_metadata` — file with no `<FI><ORG>`; non-interactive run fails with actionable error; `--institution` override succeeds.
 - `ofx_cross_source_dedup` — OFX + tabular variants of the same transactions; matching engine merges them.
 
@@ -365,7 +364,7 @@ Two PRs, sequential, both off branch `feat/smart-import-financial`:
 ### PR 2 — "Format coverage + ship"
 
 **Scope:**
-- `.qbo` extension routing in `_detect_file_type` and `copy_to_raw()`.
+- `.qbo` extension routing in `_detect_file_type`.
 - QBO fixtures from 2+ institutions in `tests/fixtures/ofx/`.
 - Seven new OFX/QBO scenario tests in `tests/scenarios/`.
 - Synthetic data generator emits QBO variants.

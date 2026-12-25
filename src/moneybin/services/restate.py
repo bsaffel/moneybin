@@ -91,7 +91,7 @@ def restate_after_write(
     except UserError as exc:
         _record(roots, "failed")
         raise _committed_refresh_error(committed_change) from exc
-    if presence.never_built or not _has_prod_environment(db):
+    if presence.never_built or not has_prod_environment(db):
         _record(roots, "unbuilt")
         return
 
@@ -111,7 +111,7 @@ def _is_external_model(table: TableRef) -> bool:
     return table.full_name in sqlmesh_registry.external_model_names()
 
 
-def _has_prod_environment(db: Database) -> bool:
+def has_prod_environment(db: Database) -> bool:
     """Whether SQLMesh has ever promoted a build; without one there is no model to restate.
 
     The catalog alone cannot say: relations created outside SQLMesh (a profile

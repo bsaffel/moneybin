@@ -66,6 +66,7 @@ from moneybin.tables import (
 from tests.moneybin.db_helpers import (
     create_core_dim_stub_views,
     create_core_tables,
+    install_prep_view,
     name_account,
 )
 
@@ -715,7 +716,7 @@ def test_audit_coverage_passes_for_repo_mutated_account_settings(db: Database) -
 
 def test_audit_coverage_flags_bypass_account_settings(db: Database) -> None:
     db.execute(
-        "INSERT INTO app.account_settings (account_id, display_name) "  # test input, not executing user SQL
+        "INSERT INTO app.account_settings (account_id, official_name) "  # test input, not executing user SQL
         "VALUES ('bypassA', 'Sneaky')"
     )
     result = DoctorService(db)._run_app_audit_coverage(ACCOUNT_SETTINGS, "account_id")
@@ -841,6 +842,8 @@ def test_dim_accounts_current_name_flags_an_account_without_one(db: Database) ->
 
 def test_balance_assertions_account_fk_flags_orphan(db: Database) -> None:
     create_core_tables(db)  # dim_accounts exists but empty
+    install_prep_view(db, "int_accounts__survivors")
+    install_prep_view(db, "int_balance_assertions__merged")
     BalanceAssertionsRepo(db).set(
         "ghost_acct", date(2026, 5, 1), balance=Decimal("9.00"), notes=None, actor="cli"
     )

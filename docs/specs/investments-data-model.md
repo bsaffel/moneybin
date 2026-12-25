@@ -1076,7 +1076,7 @@ output schema, so this spec does not freeze a JSON response object.
 - **Plaid / OFX import** — separate children; each adds its own provider-shaped
   Raw table and staging model as comparison and membership-registration input
   (Requirement 7), not a direct post-M1J.7 Core union.
-- **Options, margin, short positions, derivatives** — future.
+- **Options, margin, short positions, derivatives** — future. Employer stock options, RSUs, and ESPP shares are decided in [`investments-employer-equity.md`](investments-employer-equity.md).
 - **Wash sales, Schedule D, qualified-dividend logic** — the `us_tax` package.
 - **IRS election-policy enforcement** — v1 mirrors the broker.
 - **Multi-currency FX conversion** — M1K (the `currency` column lands now; conversion does not).

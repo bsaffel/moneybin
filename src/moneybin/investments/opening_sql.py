@@ -4,11 +4,12 @@ from importlib import resources
 from typing import cast
 
 from sqlglot import exp, parse_one
-from sqlmesh.core.dialect import parse
 
 
 def model_query(name: str) -> exp.Query:
     """Parse a fixed repository model without creating a SQLMesh Context."""
+    from sqlmesh.core.dialect import parse  # sqlmesh is not cold-start cheap
+
     text = (
         resources
         .files("moneybin")

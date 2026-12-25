@@ -116,14 +116,6 @@ class MerchantLinksPendingPayload:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class MerchantLinksSetPayload:
-    """Payload for merchants_links_set — confirmation of the decision applied."""
-
-    decision_id: Annotated[str, DataClass.RECORD_ID]
-    status: Annotated[str, DataClass.TXN_TYPE]  # "accepted" or "rejected"
-
-
 # ---------------------------------------------------------------------------
 # merchants_links_history
 # ---------------------------------------------------------------------------

@@ -19,6 +19,7 @@ def _row() -> RedactedTransaction:
         transaction_type=None,
         check_number=None,
         is_transfer=False,
+        possible_transfer=False,
         transfer_pair_id=None,
         payment_channel=None,
         amount_sign="-",

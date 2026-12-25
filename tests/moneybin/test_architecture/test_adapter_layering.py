@@ -96,11 +96,6 @@ ADAPTER_LAYERING_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset({
     # count exists nowhere else. Catching what the service throws is not
     # matching work crossing the layer; it is the service's own contract.
     (
-        "mcp/tools/transactions.py",
-        "moneybin.matching.engine",
-        "MatchRunError",
-    ),
-    (
         "cli/commands/transactions/matches.py",
         "moneybin.matching.engine",
         "MatchRunError",

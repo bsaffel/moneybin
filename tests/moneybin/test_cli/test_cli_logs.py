@@ -5,6 +5,8 @@ These tests cover the leaf logs command. The previous group structure
 """
 
 import json
+import logging
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -746,6 +748,32 @@ class TestParseLogLines:
         assert entries[0].level == "INFO"
         assert entries[1].level == "ERROR"
         assert entries[1].extra_lines == ["Traceback line 1", "Traceback line 2"]
+
+    def test_parse_json_format_records(self) -> None:
+        """MONEYBIN_LOGGING__FORMAT=json files filter like human-format ones."""
+        from moneybin.cli.commands.logs import (
+            _parse_log_lines,  # pyright: ignore[reportPrivateUsage]
+        )
+        from moneybin.logging.formatters import JSONFormatter
+
+        try:
+            raise ValueError("boom")
+        except ValueError:
+            record = logging.LogRecord(
+                "moneybin.probe", logging.ERROR, "", 0, "it broke", (), sys.exc_info()
+            )
+        entries = _parse_log_lines([JSONFormatter().format(record), "{not json"])
+
+        assert len(entries) == 1
+        entry = entries[0]
+        assert (entry.logger_name, entry.level, entry.message) == (
+            "moneybin.probe",
+            "ERROR",
+            "it broke",
+        )
+        # Human-format lines are local time, so JSON's UTC stamp must convert.
+        assert abs(entry.timestamp().timestamp() - record.created) < 0.01
+        assert "ValueError: boom" in entry.extra_lines
 
     def test_parse_empty_lines(self) -> None:
         """Returns empty list for no lines."""

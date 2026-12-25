@@ -1583,7 +1583,7 @@ def test_simplefin_classification_advances_explicit_currency_transfer_freshness(
             [stamp],
         )
         assert loaded_stamp() == stamp
-    db.execute("""UPDATE app.account_settings SET display_name = 'Renamed',
+    db.execute("""UPDATE app.account_settings SET official_name = 'Renamed',
         updated_at = TIMESTAMPTZ '2026-04-01 09:00:00+00' WHERE account_id = 'acct-a'
     """)
     assert loaded_stamp() == datetime(2026, 3, 21, 9, tzinfo=UTC)

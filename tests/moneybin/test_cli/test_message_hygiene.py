@@ -12,6 +12,7 @@ import ast
 from pathlib import Path
 
 import pytest
+import typer
 from typer._click import Command
 from typer.core import TyperGroup
 from typer.main import get_command
@@ -23,8 +24,7 @@ from moneybin.cli.commands.stubs import (
 )
 from moneybin.cli.main import app
 from tests.moneybin.test_mcp.test_capability_parity import (
-    UNIMPLEMENTED_CLI_INVOCATIONS,
-    UNIMPLEMENTED_EXIT_ONE_CLI_INVOCATIONS,
+    UNIMPLEMENTED_CLI_INVOCATIONS as STUB_INVOCATIONS,
 )
 
 runner = CliRunner()
@@ -33,13 +33,7 @@ runner = CliRunner()
 # rather than restated — `test_capability_parity` owns the one enumeration,
 # and it is the file a contributor adding a stub must already edit, so a stub
 # cannot reach that list while escaping the assertions below.
-STUB_COMMANDS = tuple(sorted(UNIMPLEMENTED_CLI_INVOCATIONS))
-
-# Whole-command stubs that predate the shared helper and exit 1 rather than 0.
-# MB-37 preserves exit codes, so the divergence is recorded, not unified.
-EXIT_ONE_STUB_COMMANDS = tuple(sorted(UNIMPLEMENTED_EXIT_ONE_CLI_INVOCATIONS))
-
-ALL_STUB_COMMANDS = STUB_COMMANDS + EXIT_ONE_STUB_COMMANDS
+ALL_STUB_COMMANDS = tuple(sorted(STUB_INVOCATIONS))
 
 # Groups whose every command is a stub. An empty group still promises a
 # capability the CLI does not have, which is the trust problem req 31 exists
@@ -47,7 +41,6 @@ ALL_STUB_COMMANDS = STUB_COMMANDS + EXIT_ONE_STUB_COMMANDS
 STUB_GROUPS = (
     "budget",
     "sync key",
-    "sync schedule",
     "transactions categorize ml",
 )
 
@@ -137,6 +130,18 @@ def test_group_with_a_working_command_stays_visible(path: str) -> None:
     )
 
 
+def test_implemented_schedule_help_advertises_controls_and_hides_runner() -> None:
+    """Working schedule controls replace the old stub-only group contract."""
+    parent = runner.invoke(app, ["sync", "--help"])
+    assert parent.exit_code == 0, parent.output
+    assert "schedule" in parent.stdout
+    result = runner.invoke(app, ["sync", "schedule", "--help"])
+    assert result.exit_code == 0, result.output
+    for command in ("set", "show", "remove"):
+        assert command in result.stdout
+    assert "_run" not in result.stdout
+
+
 @pytest.mark.parametrize("path", PARTIALLY_IMPLEMENTED_COMMANDS)
 def test_partially_implemented_command_stays_visible(path: str) -> None:
     """Hiding a command with any working path would remove real behaviour."""
@@ -156,12 +161,6 @@ def test_stub_name_absent_from_parent_help(path: str) -> None:
 
 
 # Arguments needed to reach each stub's body, from the same two maps.
-STUB_INVOCATIONS = {
-    **UNIMPLEMENTED_CLI_INVOCATIONS,
-    **UNIMPLEMENTED_EXIT_ONE_CLI_INVOCATIONS,
-}
-
-
 @pytest.mark.parametrize("path", ALL_STUB_COMMANDS)
 def test_stub_message_names_no_repo_path(path: str) -> None:
     """An installed user has no checkout, so a repo path is not a next action."""
@@ -194,22 +193,9 @@ def test_partial_command_not_implemented_branch_names_no_repo_path() -> None:
     assert ".md" not in combined
 
 
-@pytest.mark.parametrize("path", STUB_COMMANDS)
-def test_stub_exits_zero(path: str) -> None:
-    """A stub is an intentional no-op, not a runtime error (req 33)."""
-    result = runner.invoke(app, [*path.split(), *STUB_INVOCATIONS[path]])
-
-    assert result.exit_code == 0, result.output
-
-
-@pytest.mark.parametrize("path", EXIT_ONE_STUB_COMMANDS)
-def test_exit_one_stub_keeps_its_exit_code(path: str) -> None:
-    """The `db key` stubs shipped exiting 1; MB-37 preserves exit codes.
-
-    Unifying them on the 0 policy would be a public-contract change to a
-    published command, which this pull request is not making. The split is
-    pinned here so it stays a recorded decision rather than an accident.
-    """
+@pytest.mark.parametrize("path", ALL_STUB_COMMANDS)
+def test_stub_exits_one(path: str) -> None:
+    """The requested work was not done, and a script reads only the code (req 33)."""
     result = runner.invoke(app, [*path.split(), *STUB_INVOCATIONS[path]])
 
     assert result.exit_code == 1, result.output
@@ -242,7 +228,8 @@ def test_stub_message_survives_every_supported_log_level(
     one owns the channel the helper emits on.
     """
     with caplog.at_level(level, logger="moneybin.cli.commands.stubs"):
-        _not_implemented("scheduled sync")
+        with pytest.raises(typer.Exit):
+            _not_implemented("scheduled sync")
 
     err = capsys.readouterr().err
     assert "not yet implemented" in err.lower(), (
