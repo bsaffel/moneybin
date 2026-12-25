@@ -49,10 +49,6 @@ class LinksRepoBase(BaseRepo):
         cls.abstract = False
         super().__init_subclass__(**kwargs)
 
-    def _fetch_row(self, link_id: str) -> dict[str, Any] | None:
-        """Read one link by its id."""
-        return self._fetch_one(self.table_ref, self.columns, "link_id", link_id)
-
     def _ref_key(self, ref_kind: str) -> tuple[str, ...]:
         """Columns that together identify one provider reference of this kind."""
         return ("source_type", "ref_kind", "ref_value")
@@ -156,27 +152,21 @@ class LinksRepoBase(BaseRepo):
         undoes_operation_id: str | None = None,
     ) -> AuditEvent:
         """Insert one link and its paired audit row from the table's own values."""
-        link_id = str(values["link_id"])
         column_sql = ", ".join(quote_ident(column) for column in values)
         placeholders = ", ".join("?" for _ in values)
         with self._transaction(in_outer_txn=in_outer_txn):
             if values["status"] == "accepted":
                 self._guard_uniqueness(values)
-            self._db.execute(
+            return self._audited_write(
                 f"INSERT INTO {self.table_ref.full_name} "  # noqa: S608  # TableRef + code-supplied quoted columns; values parameterized
                 f"({column_sql}, decided_at) "
                 f"VALUES ({placeholders}, CURRENT_TIMESTAMP)",
                 list(values.values()),
-            )
-            after = self._fetch_row(link_id)
-            return self._emit_audit(
-                action=f"{self.action_prefix}.insert",
-                target=(*self._audit_target, link_id),
+                key=str(values["link_id"]),
                 before=None,
-                after=self._serialize_for_audit(after),
+                action=f"{self.action_prefix}.insert",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
-                is_undo=undoes_operation_id is not None,
                 undoes_operation_id=undoes_operation_id,
             )
 
@@ -192,21 +182,16 @@ class LinksRepoBase(BaseRepo):
     ) -> AuditEvent:
         """Reverse one link and audit it, inside the caller's transaction."""
         link_id = str(before["link_id"])
-        self._db.execute(
+        return self._audited_write(
             f"UPDATE {self.table_ref.full_name} "  # noqa: S608  # TableRef + parameterized values
             "SET reversed_at = CURRENT_TIMESTAMP, reversed_by = ?, "
             "status = 'reversed' WHERE link_id = ?",
             [reversed_by, link_id],
-        )
-        after = self._fetch_row(link_id)
-        return self._emit_audit(
+            key=link_id,
+            before=before,
             action=f"{self.action_prefix}.{action}",
-            target=(*self._audit_target, link_id),
-            before=self._serialize_for_audit(before),
-            after=self._serialize_for_audit(after),
             actor=actor,
             parent_audit_id=parent_audit_id,
-            is_undo=undoes_operation_id is not None,
             undoes_operation_id=undoes_operation_id,
         )
 
@@ -225,7 +210,7 @@ class LinksRepoBase(BaseRepo):
         already reversed: reversing again would overwrite who reversed it and when.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(self._fetch_row(link_id), "link_id", link_id)
+            before = self._require_row(link_id)
             if before["status"] == "reversed":
                 raise ValueError(
                     f"{self.table_ref.name}: link {link_id} already reversed"
@@ -267,7 +252,7 @@ class LinksRepoBase(BaseRepo):
         ``new_target``, or is not accepted.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(self._fetch_row(link_id), "link_id", link_id)
+            before = self._require_row(link_id)
             if before[self.target_column] == new_target:
                 raise ValueError(
                     f"{self.table_ref.name} repoint: link {link_id!r} already "

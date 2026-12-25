@@ -26,19 +26,6 @@ from moneybin.repositories.base import BaseRepo, quote_ident
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import TRANSACTION_CATEGORIES
 
-_TRANSACTION_CATEGORIES_COLUMNS = (
-    "transaction_id",
-    "category",
-    "subcategory",
-    "category_id",
-    "categorized_at",
-    "categorized_by",
-    "merchant_id",
-    "confidence",
-    "rule_id",
-    "source_type",
-)
-
 
 class TransactionCategoriesRepo(BaseRepo):
     """Audited CRUD over ``app.transaction_categories``."""
@@ -47,18 +34,22 @@ class TransactionCategoriesRepo(BaseRepo):
 
     table_ref = TRANSACTION_CATEGORIES
     pk_columns = ("transaction_id",)
+    columns = (
+        "transaction_id",
+        "category",
+        "subcategory",
+        "category_id",
+        "categorized_at",
+        "categorized_by",
+        "merchant_id",
+        "confidence",
+        "rule_id",
+        "source_type",
+    )
     watermark_columns = ("categorized_at",)
     # #517's blank-text rule; restore-path enforcement lives in
     # BaseRepo._require_admissible (#547).
     _CATEGORY_TEXT_COLUMNS = ("category", "subcategory")
-
-    def _fetch_row(self, transaction_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            TRANSACTION_CATEGORIES,
-            _TRANSACTION_CATEGORIES_COLUMNS,
-            "transaction_id",
-            transaction_id,
-        )
 
     def set(
         self,
@@ -84,8 +75,7 @@ class TransactionCategoriesRepo(BaseRepo):
         counting the now-user-authored row as provider-native.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(transaction_id)
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {TRANSACTION_CATEGORIES.full_name}
                     (transaction_id, category, subcategory, category_id,
@@ -100,13 +90,9 @@ class TransactionCategoriesRepo(BaseRepo):
                     source_type = EXCLUDED.source_type
                 """,  # noqa: S608  # TableRef + parameterized values
                 [transaction_id, category, subcategory, category_id, categorized_by],
-            )
-            after = self._fetch_row(transaction_id)
-            return self._emit_audit(
+                key=transaction_id,
+                before=self._read_row(transaction_id),
                 action="category.set",
-                target=(*self._audit_target, transaction_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -148,7 +134,7 @@ class TransactionCategoriesRepo(BaseRepo):
             f"{TRANSACTION_CATEGORIES.full_name}.categorized_by"
         )
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(transaction_id)
+            before = self._read_row(transaction_id)
             wrote = self._db.execute(
                 f"""
                 INSERT INTO {TRANSACTION_CATEGORIES.full_name}
@@ -188,7 +174,7 @@ class TransactionCategoriesRepo(BaseRepo):
             # here in case it ever diverges.)
             if wrote is None:
                 return None  # precedence-skipped: no mutation, no audit
-            after = self._fetch_row(transaction_id)
+            after = self._read_row(transaction_id)
             return self._emit_audit(
                 action="category.set",
                 target=(*self._audit_target, transaction_id),
@@ -218,7 +204,7 @@ class TransactionCategoriesRepo(BaseRepo):
         if len(set(transaction_ids)) != len(transaction_ids):
             raise ValueError("batch categorization requires unique transaction_ids")
         placeholders = ", ".join("?" for _ in transaction_ids)
-        columns = ", ".join(quote_ident(c) for c in _TRANSACTION_CATEGORIES_COLUMNS)
+        columns = ", ".join(quote_ident(c) for c in self.columns)
         values = ", ".join(
             "(?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?)" for _ in categorizations
         )
@@ -246,9 +232,7 @@ class TransactionCategoriesRepo(BaseRepo):
                 transaction_ids,
             ).fetchall()
             before_by_id: dict[str, dict[str, Any]] = {
-                str(row[0]): dict(
-                    zip(_TRANSACTION_CATEGORIES_COLUMNS, row, strict=True)
-                )
+                str(row[0]): dict(zip(self.columns, row, strict=True))
                 for row in before_rows
             }
             wrote = self._db.execute(
@@ -283,9 +267,7 @@ class TransactionCategoriesRepo(BaseRepo):
                 sorted(written_ids),
             ).fetchall()
             after_by_id: dict[str, dict[str, Any]] = {
-                str(row[0]): dict(
-                    zip(_TRANSACTION_CATEGORIES_COLUMNS, row, strict=True)
-                )
+                str(row[0]): dict(zip(self.columns, row, strict=True))
                 for row in after_rows
             }
             self._emit_audits(
@@ -313,19 +295,12 @@ class TransactionCategoriesRepo(BaseRepo):
     ) -> AuditEvent | None:
         """Delete one transaction's category; ``None`` when there's nothing to clear."""
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(transaction_id)
+            before = self._read_row(transaction_id)
             if before is None:
                 return None
-            self._db.execute(
-                f"DELETE FROM {TRANSACTION_CATEGORIES.full_name} "  # noqa: S608  # TableRef + parameterized value
-                f"WHERE transaction_id = ?",
-                [transaction_id],
-            )
-            return self._emit_audit(
+            return self._audited_delete(
+                before,
                 action="category.clear",
-                target=(*self._audit_target, transaction_id),
-                before=self._serialize_for_audit(before),
-                after=None,
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -344,7 +319,7 @@ class TransactionCategoriesRepo(BaseRepo):
         full prior state (Req 4). Higher-priority sources (user/migration/ml/
         provider_native) referencing this ``rule_id`` are left intact.
         """
-        cols = ", ".join(quote_ident(c) for c in _TRANSACTION_CATEGORIES_COLUMNS)
+        cols = ", ".join(quote_ident(c) for c in self.columns)
         with self._transaction(in_outer_txn=in_outer_txn):
             rows = self._db.execute(
                 f"SELECT {cols} FROM {TRANSACTION_CATEGORIES.full_name} "  # noqa: S608  # TableRef + code-constant columns + parameterized value
@@ -360,9 +335,7 @@ class TransactionCategoriesRepo(BaseRepo):
             )
             events: list[AuditEvent] = []
             for row in rows:
-                before: dict[str, Any] = dict(
-                    zip(_TRANSACTION_CATEGORIES_COLUMNS, row, strict=True)
-                )
+                before: dict[str, Any] = dict(zip(self.columns, row, strict=True))
                 events.append(
                     self._emit_audit(
                         action="category.clear",
@@ -390,7 +363,7 @@ class TransactionCategoriesRepo(BaseRepo):
         """
         if not transaction_ids:
             return []
-        cols = ", ".join(quote_ident(c) for c in _TRANSACTION_CATEGORIES_COLUMNS)
+        cols = ", ".join(quote_ident(c) for c in self.columns)
         placeholders = ", ".join("?" for _ in transaction_ids)
         where = (
             f"transaction_id IN ({placeholders}) AND categorized_by = 'provider_native'"
@@ -409,9 +382,7 @@ class TransactionCategoriesRepo(BaseRepo):
             )
             events: list[AuditEvent] = []
             for row in rows:
-                before: dict[str, Any] = dict(
-                    zip(_TRANSACTION_CATEGORIES_COLUMNS, row, strict=True)
-                )
+                before: dict[str, Any] = dict(zip(self.columns, row, strict=True))
                 events.append(
                     self._emit_audit(
                         action="category.clear",
@@ -500,41 +471,27 @@ class TransactionCategoriesRepo(BaseRepo):
             )
 
         with self._transaction(in_outer_txn=in_outer_txn):
-            before_old = self._fetch_row(old_transaction_id)
+            before_old = self._read_row(old_transaction_id)
             if before_old is None:
                 return ()
             events: list[AuditEvent] = []
-            before_new = self._fetch_row(new_transaction_id)
+            before_new = self._read_row(new_transaction_id)
             if before_new is not None:
                 if rank(before_new) < rank(before_old):
                     # The surviving id already holds the more authoritative row;
                     # the superseded one is dropped rather than moved.
-                    self._db.execute(
-                        f"DELETE FROM {TRANSACTION_CATEGORIES.full_name} "  # noqa: S608  # TableRef + parameterized value
-                        f"WHERE transaction_id = ?",
-                        [old_transaction_id],
-                    )
                     return (
-                        self._emit_audit(
+                        self._audited_delete(
+                            before_old,
                             action="category.repoint_transaction",
-                            target=(*self._audit_target, old_transaction_id),
-                            before=self._serialize_for_audit(before_old),
-                            after=None,
                             actor=actor,
                             parent_audit_id=parent_audit_id,
                         ),
                     )
-                self._db.execute(
-                    f"DELETE FROM {TRANSACTION_CATEGORIES.full_name} "  # noqa: S608  # TableRef + parameterized value
-                    f"WHERE transaction_id = ?",
-                    [new_transaction_id],
-                )
                 events.append(
-                    self._emit_audit(
+                    self._audited_delete(
+                        before_new,
                         action="category.repoint_transaction",
-                        target=(*self._audit_target, new_transaction_id),
-                        before=self._serialize_for_audit(before_new),
-                        after=None,
                         actor=actor,
                         parent_audit_id=parent_audit_id,
                     )
@@ -567,9 +524,7 @@ class TransactionCategoriesRepo(BaseRepo):
                     action="category.repoint_transaction",
                     target=(*self._audit_target, new_transaction_id),
                     before=None,
-                    after=self._serialize_for_audit(
-                        self._fetch_row(new_transaction_id)
-                    ),
+                    after=self._serialize_for_audit(self._read_row(new_transaction_id)),
                     actor=actor,
                     parent_audit_id=parent_audit_id,
                 )

@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from moneybin.database import Database
+from moneybin.repositories.balance_assertions_repo import BalanceAssertionsRepo
 from moneybin.repositories.base import BaseRepo
 from moneybin.repositories.budgets_repo import BudgetsRepo
 from moneybin.repositories.categorization_rules_repo import CategorizationRulesRepo
@@ -27,8 +28,10 @@ from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.repositories.pdf_formats_repo import PdfFormatsRepo
 from moneybin.repositories.proposed_rules_repo import ProposedRulesRepo
 from moneybin.repositories.rule_conflicts_repo import RuleConflictsRepo
+from moneybin.repositories.securities_repo import SecuritiesRepo
 from moneybin.repositories.security_price_repo import SecurityPriceRepo
 from moneybin.repositories.tabular_formats_repo import TabularFormatsRepo
+from moneybin.repositories.transaction_categories_repo import TransactionCategoriesRepo
 from moneybin.repositories.transaction_notes_repo import TransactionNotesRepo
 from moneybin.repositories.transaction_splits_repo import TransactionSplitsRepo
 from moneybin.repositories.transaction_tags_repo import TransactionTagsRepo
@@ -141,6 +144,26 @@ def _match(repo: MatchDecisionsRepo, _: str) -> AuditEvent:
 
 
 SCENARIOS: dict[str, tuple[type[BaseRepo], list[Step]]] = {
+    "balance_assertions": (
+        BalanceAssertionsRepo,
+        [
+            lambda r, _: r.set(
+                "acct_a",
+                date(2026, 5, 1),
+                balance=Decimal("100.00"),
+                notes=None,
+                actor="cli",
+            ),
+            lambda r, _: r.set(
+                "acct_a",
+                date(2026, 5, 1),
+                balance=Decimal("90.00"),
+                notes="checked",
+                actor="cli",
+            ),
+            lambda r, _: r.delete("acct_a", date(2026, 5, 1), actor="cli"),
+        ],
+    ),
     "budgets": (
         BudgetsRepo,
         [
@@ -287,6 +310,26 @@ SCENARIOS: dict[str, tuple[type[BaseRepo], list[Step]]] = {
             )[0],
         ],
     ),
+    "securities": (
+        SecuritiesRepo,
+        [
+            lambda r, _: r.upsert(
+                security_id="sec_1",
+                name="Example",
+                security_type="equity",
+                created_by="plaid",
+                actor="system",
+            ),
+            lambda r, id_: r.upsert(
+                security_id=id_,
+                name="Example Inc",
+                security_type="equity",
+                created_by="plaid",
+                actor="cli",
+            ),
+            lambda r, id_: r.delete(id_, actor="system"),
+        ],
+    ),
     "security_price_overrides": (
         SecurityPriceRepo,
         [
@@ -313,6 +356,20 @@ SCENARIOS: dict[str, tuple[type[BaseRepo], list[Step]]] = {
             lambda r, _: r.set(**_TABULAR_FORMAT),
             lambda r, _: r.set(**_TABULAR_FORMAT | {"skip_trailing_patterns": ["T"]}),
             lambda r, id_: r.delete(id_, actor="cli"),
+        ],
+    ),
+    "transaction_categories": (
+        TransactionCategoriesRepo,
+        [
+            lambda r, _: r.set(
+                "txn_1",
+                category="Food & Drink",
+                subcategory=None,
+                category_id=None,
+                categorized_by="user",
+                actor="cli",
+            ),
+            lambda r, id_: r.clear(id_, actor="cli"),
         ],
     ),
     "transaction_notes": (

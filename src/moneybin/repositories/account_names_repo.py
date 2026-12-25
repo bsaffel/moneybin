@@ -30,16 +30,6 @@ if TYPE_CHECKING:
     from moneybin.database import Database
     from moneybin.services.audit_service import AuditService
 
-_COLUMNS = (
-    "handle",
-    "account_id",
-    "account_name",
-    "is_current",
-    "created_at",
-    "replaced_at",
-    "updated_at",
-)
-
 
 def check_account_name(name: str) -> str:
     """Return a name trimmed, or refuse one no account could have."""
@@ -70,6 +60,15 @@ class AccountNamesRepo(BaseRepo):
     repository: ClassVar[str] = "account_names"
     table_ref: ClassVar[TableRef] = ACCOUNT_NAMES
     pk_columns: ClassVar[tuple[str, ...]] = ("handle",)
+    columns = (
+        "handle",
+        "account_id",
+        "account_name",
+        "is_current",
+        "created_at",
+        "replaced_at",
+        "updated_at",
+    )
     renamed_columns: ClassVar[Mapping[str, str]] = {"display_name": "account_name"}
 
     def __init__(
@@ -105,9 +104,6 @@ class AccountNamesRepo(BaseRepo):
         super()._insert_row(row)
 
     # ------------------------------------------------------------------ reads
-
-    def _fetch_row(self, handle: str) -> dict[str, Any] | None:
-        return self._fetch_one(ACCOUNT_NAMES, _COLUMNS, "handle", handle)
 
     def current_names(self, account_ids: Iterable[str] | None = None) -> dict[str, str]:
         """Current name by account id, for the given accounts or for all of them."""
@@ -147,13 +143,13 @@ class AccountNamesRepo(BaseRepo):
         return self.current_names([account_id]).get(account_id)
 
     def _rows_for(self, account_id: str) -> list[dict[str, Any]]:
-        columns = ", ".join(quote_ident(column) for column in _COLUMNS)
+        columns = ", ".join(quote_ident(column) for column in self.columns)
         rows = self._db.execute(
             f"SELECT {columns} FROM {ACCOUNT_NAMES.full_name} "  # noqa: S608  # TableRef + quoted literal columns
             "WHERE account_id = ? ORDER BY handle",
             [account_id],
         ).fetchall()
-        return [dict(zip(_COLUMNS, row, strict=True)) for row in rows]
+        return [dict(zip(self.columns, row, strict=True)) for row in rows]
 
     def _taken(self, handle: str, account_id: str) -> bool:
         """Whether another account has, or had, this handle or uses it as its id."""
@@ -315,7 +311,7 @@ class AccountNamesRepo(BaseRepo):
                 actor=actor,
             )
             return True
-        self._db.execute(
+        self._audited_write(
             f"""
             INSERT INTO {ACCOUNT_NAMES.full_name}
                 (handle, account_id, account_name, is_current,
@@ -323,12 +319,9 @@ class AccountNamesRepo(BaseRepo):
             VALUES (?, ?, ?, TRUE, ?, NULL, ?)
             """,  # noqa: S608  # TableRef; values parameterized
             [handle, account_id, name, now, now],
-        )
-        self._emit_audit(
-            action="account_name.set",
-            target=(*self._audit_target, handle),
+            key=handle,
             before=None,
-            after=self._serialize_for_audit(self._fetch_row(handle)),
+            action="account_name.set",
             actor=actor,
         )
         return True
@@ -336,18 +329,15 @@ class AccountNamesRepo(BaseRepo):
     def _update(
         self, handle: str, values: Mapping[str, Any], *, action: str, actor: str
     ) -> None:
-        before = self._require(self._fetch_row(handle), "handle", handle)
+        before = self._require_row(handle)
         assignments = {**values, "updated_at": self._now()}
         set_sql = ", ".join(f"{quote_ident(column)} = ?" for column in assignments)
-        self._db.execute(
+        self._audited_write(
             f"UPDATE {ACCOUNT_NAMES.full_name} SET {set_sql} WHERE handle = ?",  # noqa: S608  # TableRef + quoted code-supplied columns
             [*assignments.values(), handle],
-        )
-        self._emit_audit(
+            key=handle,
+            before=before,
             action=action,
-            target=(*self._audit_target, handle),
-            before=self._serialize_for_audit(before),
-            after=self._serialize_for_audit(self._fetch_row(handle)),
             actor=actor,
         )
 

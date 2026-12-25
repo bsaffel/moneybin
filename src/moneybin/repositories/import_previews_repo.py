@@ -13,28 +13,6 @@ from moneybin.repositories.base import BaseRepo
 from moneybin.tables import IMPORT_PREVIEW_SNAPSHOTS, IMPORT_PREVIEWS
 from moneybin.temporal import as_utc
 
-_COLUMNS = (
-    "preview_id",
-    "file_path",
-    "file_sha256",
-    "file_size_bytes",
-    "channel",
-    "snapshot_json",
-    "issued_at",
-    "expires_at",
-    "consumed_at",
-    "import_id",
-    "updated_at",
-)
-
-
-def _decode(row: tuple[Any, ...]) -> dict[str, Any]:
-    values: dict[str, Any] = dict(zip(_COLUMNS, row, strict=True))
-    snapshot = values["snapshot_json"]
-    if isinstance(snapshot, str):
-        values["snapshot_json"] = json.loads(snapshot)
-    return values
-
 
 class ImportPreviewsRepo(BaseRepo):
     """Issue and consume one exact import preview with paired audit rows."""
@@ -42,19 +20,24 @@ class ImportPreviewsRepo(BaseRepo):
     repository = "import_previews"
     table_ref = IMPORT_PREVIEWS
     pk_columns = ("preview_id",)
-
-    def _fetch_row(self, preview_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            IMPORT_PREVIEWS,
-            _COLUMNS,
-            "preview_id",
-            preview_id,
-            decode=_decode,
-        )
+    columns = (
+        "preview_id",
+        "file_path",
+        "file_sha256",
+        "file_size_bytes",
+        "channel",
+        "snapshot_json",
+        "issued_at",
+        "expires_at",
+        "consumed_at",
+        "import_id",
+        "updated_at",
+    )
+    json_columns = frozenset({"snapshot_json"})
 
     def get(self, preview_id: str) -> dict[str, Any] | None:
         """Return one preview trust-state row."""
-        return self._fetch_row(preview_id)
+        return self._read_row(preview_id)
 
     def issue(
         self,
@@ -73,7 +56,7 @@ class ImportPreviewsRepo(BaseRepo):
         """Persist a new opaque preview and its complete canonical snapshot."""
         preview_id = uuid.uuid4().hex[:12]
         with self._transaction(in_outer_txn=in_outer_txn):
-            self._db.execute(
+            self._audited_write(
                 f"""
                 INSERT INTO {IMPORT_PREVIEWS.full_name} (
                     preview_id, file_path, file_sha256, file_size_bytes,
@@ -90,6 +73,10 @@ class ImportPreviewsRepo(BaseRepo):
                     as_utc(issued_at),
                     as_utc(expires_at),
                 ],
+                key=preview_id,
+                before=None,
+                action="import_preview.issue",
+                actor=actor,
             )
             self._db.execute(
                 f"""
@@ -98,14 +85,6 @@ class ImportPreviewsRepo(BaseRepo):
                 ) VALUES (?, ?, ?)
                 """,  # noqa: S608  # TableRef + parameterized values
                 [preview_id, source_bytes, as_utc(issued_at)],
-            )
-            after = self._fetch_row(preview_id)
-            self._emit_audit(
-                action="import_preview.issue",
-                target=(*self._audit_target, preview_id),
-                before=None,
-                after=self._serialize_for_audit(after),
-                actor=actor,
             )
         return preview_id
 
@@ -133,7 +112,7 @@ class ImportPreviewsRepo(BaseRepo):
     ) -> dict[str, Any]:
         """Consume an unchanged, live preview inside the caller's transaction."""
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(preview_id)
+            before = self._read_row(preview_id)
             # Each refusal names its way forward. Without a hint every one of
             # these is a dead end: the agent holds a preview_id the server has
             # rejected and nothing tells it that a fresh preview is the fix.
@@ -180,13 +159,17 @@ class ImportPreviewsRepo(BaseRepo):
                         "again to review the current contents."
                     ),
                 )
-            self._db.execute(
+            self._audited_write(
                 f"""
                 UPDATE {IMPORT_PREVIEWS.full_name}
                 SET consumed_at = ?, updated_at = ?
                 WHERE preview_id = ?
                 """,  # noqa: S608  # TableRef + parameterized values
                 [as_utc(now), as_utc(now), preview_id],
+                key=preview_id,
+                before=before,
+                action="import_preview.consume",
+                actor=actor,
             )
             self._db.execute(
                 f"""
@@ -195,15 +178,7 @@ class ImportPreviewsRepo(BaseRepo):
                 """,  # noqa: S608  # TableRef + parameterized value
                 [preview_id],
             )
-            after = self._fetch_row(preview_id)
-            self._emit_audit(
-                action="import_preview.consume",
-                target=(*self._audit_target, preview_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
-                actor=actor,
-            )
-            return self._require(after, "preview_id", preview_id)
+            return self._require_row(preview_id)
 
     def has_expired_or_orphaned(self, *, now: datetime) -> bool:
         """Return whether preview retention maintenance needs a writer."""
@@ -282,11 +257,7 @@ class ImportPreviewsRepo(BaseRepo):
             ).fetchall()
             preview_ids = [str(row[0]) for row in rows]
             for preview_id in preview_ids:
-                before = self._require(
-                    self._fetch_row(preview_id),
-                    "preview_id",
-                    preview_id,
-                )
+                before = self._require_row(preview_id)
                 self._db.execute(
                     f"""
                     DELETE FROM {IMPORT_PREVIEW_SNAPSHOTS.full_name}
@@ -294,18 +265,9 @@ class ImportPreviewsRepo(BaseRepo):
                     """,  # noqa: S608  # TableRef + parameterized value
                     [preview_id],
                 )
-                self._db.execute(
-                    f"""
-                    DELETE FROM {IMPORT_PREVIEWS.full_name}
-                    WHERE preview_id = ?
-                    """,  # noqa: S608  # TableRef + parameterized value
-                    [preview_id],
-                )
-                self._emit_audit(
+                self._audited_delete(
+                    before,
                     action="import_preview.expire",
-                    target=(*self._audit_target, preview_id),
-                    before=self._serialize_for_audit(before),
-                    after=None,
                     actor=actor,
                 )
             self._db.execute(
@@ -328,26 +290,18 @@ class ImportPreviewsRepo(BaseRepo):
     ) -> None:
         """Attach the completed import ID before the caller commits."""
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(
-                self._fetch_row(preview_id),
-                "preview_id",
-                preview_id,
-            )
+            before = self._require_row(preview_id)
             if before["consumed_at"] is None:
                 raise ValueError("cannot record a result for an unconsumed preview")
-            self._db.execute(
+            self._audited_write(
                 f"""
                 UPDATE {IMPORT_PREVIEWS.full_name}
                 SET import_id = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE preview_id = ?
                 """,  # noqa: S608  # TableRef + parameterized values
                 [import_id, preview_id],
-            )
-            after = self._fetch_row(preview_id)
-            self._emit_audit(
+                key=preview_id,
+                before=before,
                 action="import_preview.complete",
-                target=(*self._audit_target, preview_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
             )
