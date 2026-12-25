@@ -91,11 +91,17 @@ def _mask_account_identifier(value: Any, _consent: ConsentSet | None) -> Any:
     ``mask_strength`` probes with strings, so this class still measures PARTIAL —
     the branch cannot quietly promote it past a genuinely whole-masked class at
     the same tier.
+
+    Masking a masked value changes nothing: a stored preview or a composed
+    section is masked again on its way out. An all-``*`` value is the one shape
+    the partial would otherwise lengthen.
     """
     if value is None:
         return None
     if not isinstance(value, str):
         return _mask_unresolved(value, _consent)
+    if value and not value.strip("*"):
+        return value
     return "****" + value[-4:] if len(value) >= 4 else "****"
 
 

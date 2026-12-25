@@ -41,7 +41,6 @@ from moneybin.mcp.confirmation import (
 )
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
-from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.accounts import LinkHistoryRow, LinkPendingGroup
 from moneybin.privacy.payloads.categorize import (
     AutoAcceptPayload,
@@ -108,9 +107,10 @@ from moneybin.privacy.payloads.reviews import (
     SourceCategoryPendingDetails,
     SourceCategoryReviewRow,
 )
+from moneybin.privacy.redaction import redact_typed
 from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.privacy.taxonomy import Tier
-from moneybin.protocol.envelope import UNSET, ResponseEnvelope, Unset, build_envelope
+from moneybin.protocol.envelope import UNSET, ResponseEnvelope, build_envelope
 from moneybin.protocol.pagination import (
     InvalidKeysetCursorError,
     KeysetPosition,
@@ -232,33 +232,6 @@ def _canonical_review_position(
         return value if value == "" else canonicalize(value)
 
     return canonicalize_keyset_element(position, index=0, canonicalize=normalize)
-
-
-def _review_envelope[T](
-    data: T,
-    *,
-    contract_type: type[Any],
-    total_count: int,
-    returned_count: int,
-    next_cursor: str | None = None,
-    actions: list[str] | None = None,
-    degraded: bool = False,
-    degraded_reason: str | None = None,
-    display_currency: str | None | Unset = UNSET,
-) -> ResponseEnvelope[T]:
-    """Build and redact a dynamically classified review envelope."""
-    return build_classified_envelope(
-        data,
-        contract_type=contract_type,
-        total_count=total_count,
-        returned_count=returned_count,
-        next_cursor=next_cursor,
-        actions=actions,
-        degraded=degraded,
-        degraded_reason=degraded_reason,
-        display_currency=display_currency,
-        has_more=next_cursor is not None,
-    )
 
 
 def _unavailable_queue(kind: ReviewQueueKind, exc: Exception) -> QueueUnavailable:
@@ -1301,9 +1274,8 @@ def reviews_coarse(
         degraded_reason = (
             " ".join(f"{entry.kind}: {entry.reason}" for entry in unavailable) or None
         )
-        return _review_envelope(
-            payload,
-            contract_type=ReviewsSummaryView,
+        return build_envelope(
+            data=payload,
             total_count=len(payload.counts),
             returned_count=len(payload.counts),
             actions=_summary_actions(),
@@ -1324,12 +1296,12 @@ def reviews_coarse(
         position=position,
     )
     payload = complete.model_copy(update={"rows": page})
-    return _review_envelope(
-        payload,
-        contract_type=type(complete),
+    return build_envelope(
+        data=payload,
         total_count=position.total if position is not None else len(rows),
         returned_count=len(page),
         next_cursor=next_cursor,
+        has_more=next_cursor is not None,
         actions=_review_actions(
             kind=queue_kind,
             status=status,
@@ -1610,7 +1582,7 @@ def _investment_batch_message(plan: tuple[OrdinaryDecisionPlanItem, ...]) -> str
     for item in plan:
         if isinstance(item.request, InvestmentMatchDecisionRequest):
             details = InvestmentMatchDetails.model_validate(item.before_state)
-            masked = build_classified_envelope(details).data
+            masked = redact_typed(details, None)
             evidence.append({
                 "decision_id": item.request.decision_id,
                 "evidence": masked.model_dump(mode="json"),
