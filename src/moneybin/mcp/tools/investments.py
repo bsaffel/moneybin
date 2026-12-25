@@ -29,7 +29,6 @@ from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
-from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.payloads.investments import (
     InvestmentEventsPayload,
     InvestmentGainsPayload,
@@ -520,29 +519,6 @@ def _investment_actions(
     return actions
 
 
-def _investment_coarse_envelope(
-    data: InvestmentsCoarsePayload,
-    *,
-    total_count: int,
-    next_cursor: str | None,
-    period: str | None,
-    actions: list[str],
-    degraded_reason: str | None = None,
-) -> ResponseEnvelope[InvestmentsCoarsePayload]:
-    """Build a runtime-classified investment envelope."""
-    return build_classified_envelope(
-        data,
-        total_count=total_count,
-        returned_count=len(data.rows),
-        next_cursor=next_cursor,
-        period=period,
-        actions=actions,
-        degraded=degraded_reason is not None,
-        degraded_reason=degraded_reason,
-        has_more=next_cursor is not None,
-    )
-
-
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
 def investments_coarse(
     view: Literal["events", "holdings", "lots", "gains", "securities"] = "holdings",
@@ -685,11 +661,14 @@ def investments_coarse(
                 warnings=all_rows.warnings,
             )
 
-    return _investment_coarse_envelope(
-        data,
+    return build_envelope(
+        data=data,
         total_count=total_count,
+        returned_count=len(data.rows),
         next_cursor=next_cursor,
+        has_more=next_cursor is not None,
         period=render_period(start, end),
+        degraded=degraded_reason is not None,
         degraded_reason=degraded_reason,
         actions=_investment_actions(
             view,

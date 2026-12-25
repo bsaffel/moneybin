@@ -189,6 +189,7 @@ class TestMCPToolDecorator:
             return ResponseEnvelope(
                 summary=SummaryMeta(total_count=1, returned_count=1),
                 data=[{"value": 42}],
+                classes_returned=["aggregate"],
             )
 
         result = await my_tool()
@@ -381,7 +382,9 @@ async def test_max_items_under_cap_passes() -> None:
         max_items=10,
     )
     def fn(items: list[str]) -> ResponseEnvelope[Any]:
-        return build_envelope(data={"count": len(items)})
+        return build_envelope(
+            data={"count": len(items)}, classes_returned=["aggregate"]
+        )
 
     result = await fn(items=["a", "b", "c"])
     assert result.error is None
@@ -400,7 +403,9 @@ async def test_max_items_over_cap_returns_error() -> None:
         max_items=2,
     )
     def fn(items: list[str]) -> ResponseEnvelope[Any]:
-        return build_envelope(data={"count": len(items)})
+        return build_envelope(
+            data={"count": len(items)}, classes_returned=["aggregate"]
+        )
 
     result = await fn(items=["a", "b", "c"])
     assert result.error is not None
@@ -423,7 +428,9 @@ async def test_max_items_empty_list_passes() -> None:
         max_items=2,
     )
     def fn(items: list[str]) -> ResponseEnvelope[Any]:
-        return build_envelope(data={"count": len(items)})
+        return build_envelope(
+            data={"count": len(items)}, classes_returned=["aggregate"]
+        )
 
     result = await fn(items=[])
     assert result.error is None
@@ -441,7 +448,9 @@ async def test_max_items_disabled_with_none() -> None:
         max_items=None,
     )
     def fn(items: list[str]) -> ResponseEnvelope[Any]:
-        return build_envelope(data={"count": len(items)})
+        return build_envelope(
+            data={"count": len(items)}, classes_returned=["aggregate"]
+        )
 
     result = await fn(items=["a"] * 10000)
     assert result.error is None
@@ -458,7 +467,9 @@ async def test_max_items_default_inherits_settings(
 
     @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
     def fn(items: list[str]) -> ResponseEnvelope[Any]:
-        return build_envelope(data={"count": len(items)})
+        return build_envelope(
+            data={"count": len(items)}, classes_returned=["aggregate"]
+        )
 
     # Patch the cap getter rather than mutating the frozen settings object.
     monkeypatch.setattr("moneybin.mcp.decorator._get_max_items", lambda: 3)
@@ -658,6 +669,7 @@ async def test_registered_result_uses_one_canonical_wire_value() -> None:
         return ResponseEnvelope(
             summary=SummaryMeta(total_count=1, returned_count=1),
             data=[{"amount": Decimal("12.34")}],
+            classes_returned=["aggregate"],
             recovery_actions=[
                 RecoveryAction(
                     tool="sql_query",
