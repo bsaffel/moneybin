@@ -24,20 +24,6 @@ from moneybin.repositories.base import BaseRepo, quote_ident
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import AI_CONSENT_GRANTS
 
-_COLUMNS = (
-    "grant_id",
-    "feature_category",
-    "backend",
-    "consent_mode",
-    "granted_at",
-    "revoked_at",
-    "grant_prompt",
-    "recipient_kind",
-    "terms_version",
-    "approved_via",
-    "redaction_policy_version",
-)
-
 _RECIPIENT_KINDS = frozenset({"ai_backend", "ai_host"})  # no CHECK: DuckDB ADD COLUMN
 
 
@@ -63,6 +49,19 @@ class ConsentRepo(BaseRepo):
 
     table_ref = AI_CONSENT_GRANTS
     pk_columns = ("grant_id",)
+    columns = (
+        "grant_id",
+        "feature_category",
+        "backend",
+        "consent_mode",
+        "granted_at",
+        "revoked_at",
+        "grant_prompt",
+        "recipient_kind",
+        "terms_version",
+        "approved_via",
+        "redaction_policy_version",
+    )
     watermark_columns = ("granted_at", "revoked_at")
 
     def _require_admissible(self, row: dict[str, Any], event: AuditEvent) -> None:
@@ -76,23 +75,20 @@ class ConsentRepo(BaseRepo):
                 "<category> --recipient <app>` in their own terminal.",
             )
 
-    def _fetch_row(self, grant_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(AI_CONSENT_GRANTS, _COLUMNS, "grant_id", grant_id)
-
     def _active_for(
         self,
         feature_category: str,
         backend: str,
         recipient_kind: str = "ai_backend",
     ) -> dict[str, Any] | None:
-        cols = ", ".join(quote_ident(c) for c in _COLUMNS)
+        cols = ", ".join(quote_ident(c) for c in self.columns)
         row = self._db.execute(
             f"SELECT {cols} FROM {AI_CONSENT_GRANTS.full_name} "  # noqa: S608  # TableRef + sqlglot-quoted cols
             "WHERE feature_category = ? AND backend = ? AND recipient_kind = ? "
             "AND revoked_at IS NULL",
             [feature_category, backend, recipient_kind],
         ).fetchone()
-        return dict(zip(_COLUMNS, row, strict=True)) if row is not None else None
+        return dict(zip(self.columns, row, strict=True)) if row is not None else None
 
     def grant(
         self,
@@ -125,7 +121,7 @@ class ConsentRepo(BaseRepo):
             if existing is not None:
                 return _row_to_grant(existing), False
             grant_id = uuid.uuid4().hex[:12]
-            self._db.execute(
+            self._audited_write(
                 f"""
                 INSERT INTO {AI_CONSENT_GRANTS.full_name}
                     (grant_id, feature_category, backend, consent_mode,
@@ -145,21 +141,13 @@ class ConsentRepo(BaseRepo):
                     approved_via,
                     redaction_policy_version,
                 ],
-            )
-            after = self._fetch_row(grant_id)
-            if after is None:  # pragma: no cover — just inserted, must exist
-                raise RuntimeError(f"grant_id={grant_id!r} not found after insert")
-            # Guard precedes _emit_audit so the impossible path never records an
-            # after=null audit row or bumps the audit metric before rollback.
-            self._emit_audit(
-                action="consent.grant",
-                target=(*self._audit_target, grant_id),
+                key=grant_id,
                 before=None,
-                after=self._serialize_for_audit(after),
+                action="consent.grant",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
-            return _row_to_grant(after), True
+            return _row_to_grant(self._require_row(grant_id)), True
 
     def revoke(
         self,
@@ -177,19 +165,13 @@ class ConsentRepo(BaseRepo):
             if existing is None:
                 return 0
             grant_id = existing["grant_id"]
-            self._db.execute(
+            self._audited_write(
                 f"UPDATE {AI_CONSENT_GRANTS.full_name} "  # noqa: S608  # TableRef constant
                 "SET revoked_at = CURRENT_TIMESTAMP WHERE grant_id = ?",
                 [grant_id],
-            )
-            after = self._fetch_row(grant_id)
-            if after is None:  # pragma: no cover — just updated, must exist
-                raise RuntimeError(f"grant_id={grant_id!r} not found after revoke")
-            self._emit_audit(
+                key=grant_id,
+                before=existing,
                 action="consent.revoke",
-                target=(*self._audit_target, grant_id),
-                before=self._serialize_for_audit(existing),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -220,22 +202,14 @@ class ConsentRepo(BaseRepo):
                     hint="Run 'moneybin privacy status' to review the current grants, then retry.",
                 )
             for grant in active:
-                before = self._fetch_row(grant.grant_id)  # before-image, pre-UPDATE
-                self._db.execute(
+                before = self._read_row(grant.grant_id)
+                self._audited_write(
                     f"UPDATE {AI_CONSENT_GRANTS.full_name} "  # noqa: S608  # TableRef constant
                     "SET revoked_at = CURRENT_TIMESTAMP WHERE grant_id = ?",
                     [grant.grant_id],
-                )
-                after = self._fetch_row(grant.grant_id)
-                if after is None:  # pragma: no cover — just updated, must exist
-                    raise RuntimeError(
-                        f"grant_id={grant.grant_id!r} not found after revoke"
-                    )
-                self._emit_audit(
+                    key=grant.grant_id,
+                    before=before,
                     action="consent.revoke",
-                    target=(*self._audit_target, grant.grant_id),
-                    before=self._serialize_for_audit(before),
-                    after=self._serialize_for_audit(after),
                     actor=actor,
                     parent_audit_id=parent_audit_id,
                 )
@@ -243,18 +217,18 @@ class ConsentRepo(BaseRepo):
 
     def list_active(self) -> list[GrantInfo]:
         """Return all active (non-revoked) grants, newest first."""
-        cols = ", ".join(quote_ident(c) for c in _COLUMNS)
+        cols = ", ".join(quote_ident(c) for c in self.columns)
         rows = self._db.execute(
             f"SELECT {cols} FROM {AI_CONSENT_GRANTS.full_name} "  # noqa: S608  # TableRef + sqlglot-quoted cols
             "WHERE revoked_at IS NULL ORDER BY granted_at DESC"
         ).fetchall()
-        return [_row_to_grant(dict(zip(_COLUMNS, r, strict=True))) for r in rows]
+        return [_row_to_grant(dict(zip(self.columns, r, strict=True))) for r in rows]
 
     def list_all(self) -> list[GrantInfo]:
         """Return all grants including revoked, newest first (audit history)."""
-        cols = ", ".join(quote_ident(c) for c in _COLUMNS)
+        cols = ", ".join(quote_ident(c) for c in self.columns)
         rows = self._db.execute(
             f"SELECT {cols} FROM {AI_CONSENT_GRANTS.full_name} "  # noqa: S608  # TableRef + sqlglot-quoted cols
             "ORDER BY granted_at DESC"
         ).fetchall()
-        return [_row_to_grant(dict(zip(_COLUMNS, r, strict=True))) for r in rows]
+        return [_row_to_grant(dict(zip(self.columns, r, strict=True))) for r in rows]

@@ -226,13 +226,15 @@ class BaseRepo:
         actor: str,
         parent_audit_id: str | None = None,
         context: dict[str, Any] | None = None,
+        undoes_operation_id: str | None = None,
     ) -> AuditEvent:
         """Run one single-row ``INSERT``/``UPDATE`` and record its audit row.
 
         Call inside :meth:`_transaction`. ``before`` has no default so that each
         caller says what was there: :meth:`_require_row` for a row that must
         exist, :meth:`_read_row` for an upsert, ``None`` for a new row. ``key``
-        locates the row *after* the write.
+        locates the row *after* the write. ``undoes_operation_id`` marks the write
+        as undoing that operation.
         """
         self._db.execute(sql, params)
         after = self._require_row(key)
@@ -244,6 +246,8 @@ class BaseRepo:
             actor=actor,
             parent_audit_id=parent_audit_id,
             context=context,
+            is_undo=undoes_operation_id is not None,
+            undoes_operation_id=undoes_operation_id,
         )
 
     def _audited_delete(
@@ -418,20 +422,6 @@ class BaseRepo:
         if decode is not None:
             return decode(row)
         return dict(zip(columns, row, strict=True))
-
-    @staticmethod
-    def _require(
-        row: dict[str, Any] | None, pk_col: str, pk_value: object
-    ) -> dict[str, Any]:
-        """Return ``row``, or raise ``ValueError`` when the keyed row is absent.
-
-        The shared "read the before-image, fail if it's already gone" guard every
-        UPDATE/DELETE uses before mutating — so a mutation on a missing key raises
-        instead of emitting a phantom ``before=None``/``after=None`` audit row.
-        """
-        if row is None:
-            raise ValueError(f"{pk_col}={pk_value!r} not found")
-        return row
 
     @staticmethod
     def _serialize_for_audit(
@@ -767,20 +757,10 @@ class LinkDecisionsRepoBase(BaseRepo):
         """Quoted projection for this queue's full-row reads."""
         return ", ".join(quote_ident(column) for column in self.columns)
 
-    def _fetch_row(self, decision_id: str) -> dict[str, Any] | None:
-        """Read one decoded decision row by its stable queue key."""
-        return self._fetch_one(
-            self.table_ref,
-            self.columns,
-            "decision_id",
-            decision_id,
-            decode=self._decode_row,
-        )
-
     def fetch_by_id(self, decision_id: str) -> dict[str, Any] | None:
         """Read one decision row, treating an uninitialized queue as empty."""
         try:
-            return self._fetch_row(decision_id)
+            return self._read_row(decision_id)
         except duckdb.CatalogException:
             return None
 
@@ -804,17 +784,13 @@ class LinkDecisionsRepoBase(BaseRepo):
             for column, value in values.items()
         ]
         with self._transaction(in_outer_txn=in_outer_txn):
-            self._db.execute(
+            return self._audited_write(
                 f"INSERT INTO {self.table_ref.full_name} ({column_sql}) "  # noqa: S608  # TableRef + code-supplied quoted columns; values parameterized
                 f"VALUES ({placeholders}, CURRENT_TIMESTAMP)",
                 encoded_values,
-            )
-            after = self._fetch_row(decision_id)
-            return self._emit_audit(
-                action=f"{self.action_prefix}.insert",
-                target=(*self._audit_target, decision_id),
+                key=decision_id,
                 before=None,
-                after=self._serialize_for_audit(after),
+                action=f"{self.action_prefix}.insert",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -838,21 +814,15 @@ class LinkDecisionsRepoBase(BaseRepo):
         }
         set_sql = ", ".join(f"{quote_ident(column)} = ?" for column in assignments)
         with self._transaction(in_outer_txn=in_outer_txn):
-            resolved_before = self._require(
-                self._fetch_row(decision_id), "decision_id", decision_id
-            )
-            self._validate_status_transition(decision_id, resolved_before, status)
-            self._db.execute(
+            before = self._require_row(decision_id)
+            self._validate_status_transition(decision_id, before, status)
+            return self._audited_write(
                 f"UPDATE {self.table_ref.full_name} SET {set_sql}, "  # noqa: S608  # TableRef + code-supplied quoted columns; values parameterized
                 "decided_at = CURRENT_TIMESTAMP WHERE decision_id = ?",
                 [*assignments.values(), decision_id],
-            )
-            after = self._fetch_row(decision_id)
-            return self._emit_audit(
+                key=decision_id,
+                before=before,
                 action=f"{self.action_prefix}.update_status",
-                target=(*self._audit_target, decision_id),
-                before=self._serialize_for_audit(resolved_before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -873,27 +843,21 @@ class LinkDecisionsRepoBase(BaseRepo):
     ) -> AuditEvent:
         """Reverse an accepted or rejected decision with a paired audit row."""
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(
-                self._fetch_row(decision_id), "decision_id", decision_id
-            )
+            before = self._require_row(decision_id)
             if before["status"] not in ("accepted", "rejected"):
                 raise ValueError(
                     f"{self.table_ref.name}.reverse: cannot reverse decision "
                     f"{decision_id} with status {before['status']!r}; only "
                     "accepted/rejected decisions can be reversed"
                 )
-            self._db.execute(
+            return self._audited_write(
                 f"UPDATE {self.table_ref.full_name} "  # noqa: S608  # TableRef + parameterized values
                 "SET reversed_at = CURRENT_TIMESTAMP, reversed_by = ?, "
                 "status = 'reversed' WHERE decision_id = ?",
                 [reversed_by, decision_id],
-            )
-            after = self._fetch_row(decision_id)
-            return self._emit_audit(
+                key=decision_id,
+                before=before,
                 action=f"{self.action_prefix}.reverse",
-                target=(*self._audit_target, decision_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )

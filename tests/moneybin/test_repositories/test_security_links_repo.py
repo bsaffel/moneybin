@@ -368,7 +368,7 @@ def test_update_status_validates_pending_decision_inside_transaction(
 
     transaction_started = False
     original_begin = db.begin
-    original_fetch = repo._fetch_row  # pyright: ignore[reportPrivateUsage]
+    original_fetch = repo._read_row  # pyright: ignore[reportPrivateUsage]
 
     def begin() -> None:
         nonlocal transaction_started
@@ -380,7 +380,7 @@ def test_update_status_validates_pending_decision_inside_transaction(
         return original_fetch(value)
 
     monkeypatch.setattr(db, "begin", begin)
-    monkeypatch.setattr(repo, "_fetch_row", fetch_row)
+    monkeypatch.setattr(repo, "_read_row", fetch_row)
 
     repo.update_status(decision_id, status="accepted", decided_by="user", actor="cli")
 

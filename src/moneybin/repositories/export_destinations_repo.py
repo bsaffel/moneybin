@@ -37,17 +37,6 @@ from moneybin.tables import EXPORT_DESTINATIONS, GSHEET_CONNECTIONS
 
 logger = logging.getLogger(__name__)
 
-_FULL_ROW_COLUMNS = (
-    "destination_id",
-    "name",
-    "kind",
-    "local_path",
-    "spreadsheet_id",
-    "managed_tab_prefix",
-    "created_at",
-    "updated_at",
-)
-
 type ExportDestinationResolution = ExportDestination | AmbiguousEntity | MissingEntity
 
 
@@ -104,20 +93,22 @@ class ExportDestinationsRepo(BaseRepo):
     repository = "export_destinations"
     table_ref = EXPORT_DESTINATIONS
     pk_columns = ("destination_id",)
-
-    def _fetch_full_row(self, destination_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            EXPORT_DESTINATIONS,
-            _FULL_ROW_COLUMNS,
-            "destination_id",
-            destination_id,
-        )
+    columns = (
+        "destination_id",
+        "name",
+        "kind",
+        "local_path",
+        "spreadsheet_id",
+        "managed_tab_prefix",
+        "created_at",
+        "updated_at",
+    )
 
     def _fetch_by_name(self, name: str) -> dict[str, Any] | None:
-        return self._fetch_one(EXPORT_DESTINATIONS, _FULL_ROW_COLUMNS, "name", name)
+        return self._fetch_one(EXPORT_DESTINATIONS, self.columns, "name", name)
 
     def _list_full_rows(self) -> list[dict[str, Any]]:
-        columns = ", ".join(quote_ident(column) for column in _FULL_ROW_COLUMNS)
+        columns = ", ".join(quote_ident(column) for column in self.columns)
         try:
             rows = self._db.execute(
                 f"SELECT {columns} FROM {EXPORT_DESTINATIONS.full_name} "  # noqa: S608  # TableRef + allowlisted columns
@@ -126,7 +117,7 @@ class ExportDestinationsRepo(BaseRepo):
         except duckdb.CatalogException:
             # Read-only first calls intentionally do not initialize new schemas.
             return []
-        return [dict(zip(_FULL_ROW_COLUMNS, row, strict=True)) for row in rows]
+        return [dict(zip(self.columns, row, strict=True)) for row in rows]
 
     def assert_not_inbound_connection(self, spreadsheet_id: str) -> None:
         """Reject a workbook already assigned to the inbound role."""
@@ -142,7 +133,7 @@ class ExportDestinationsRepo(BaseRepo):
         """Recheck saved output identity and, for Sheets, workbook role."""
         if destination.destination_id is None:
             raise ValueError("A saved export destination is required")
-        current = self._fetch_full_row(destination.destination_id)
+        current = self._read_row(destination.destination_id)
         if current is None or _decode_destination(current) != destination:
             raise ExportDestinationChangedError()
         if destination.kind == "sheets":
@@ -304,7 +295,7 @@ class ExportDestinationsRepo(BaseRepo):
                     if before is not None
                     else uuid.uuid4().hex[:12]
                 )
-                self._db.execute(
+                event = self._audited_write(
                     f"""
                     INSERT INTO {EXPORT_DESTINATIONS.full_name} (
                         destination_id, name, kind, local_path, spreadsheet_id,
@@ -325,13 +316,9 @@ class ExportDestinationsRepo(BaseRepo):
                         spreadsheet_id,
                         managed_tab_prefix,
                     ],
-                )
-                after = self._fetch_full_row(destination_id)
-                event = self._emit_audit(
+                    key=destination_id,
+                    before=before,
                     action=f"export_destination.set_{kind}",
-                    target=(*self._audit_target, destination_id),
-                    before=self._serialize_for_audit(before),
-                    after=self._serialize_for_audit(after),
                     actor=actor,
                     parent_audit_id=parent_audit_id,
                 )
@@ -399,22 +386,12 @@ class ExportDestinationsRepo(BaseRepo):
                     )
                 )
             with self._transaction(in_outer_txn=in_outer_txn):
-                before = self._require(
-                    self._fetch_full_row(destination_id),
-                    "destination_id",
-                    destination_id,
-                )
+                before = self._require_row(destination_id)
                 if verify is not None:
                     verify(_decode_destination(before))
-                self._db.execute(
-                    f"DELETE FROM {EXPORT_DESTINATIONS.full_name} WHERE destination_id = ?",  # noqa: S608  # TableRef + parameterized value
-                    [destination_id],
-                )
-                event = self._emit_audit(
+                event = self._audited_delete(
+                    before,
                     action="export_destination.remove",
-                    target=(*self._audit_target, destination_id),
-                    before=self._serialize_for_audit(before),
-                    after=None,
                     actor=actor,
                     parent_audit_id=parent_audit_id,
                 )
