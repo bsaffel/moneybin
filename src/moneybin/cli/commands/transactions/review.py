@@ -11,7 +11,6 @@ then delegates to ``review_impl``.
 from __future__ import annotations
 
 import logging
-from dataclasses import asdict
 
 import typer
 
@@ -28,32 +27,12 @@ from moneybin.cli.render import build_summary, compose_human_result
 from moneybin.cli.utils import get_terminal_policy
 from moneybin.database import get_database
 from moneybin.protocol.envelope import build_envelope
+from moneybin.services.review_queues import CLI_TYPE_HELP, REVIEW_QUEUES
 
 logger = logging.getLogger(__name__)
 
-# Each --type value, the ReviewStatus field it counts, and its label.
-_QUEUES = {
-    "matches": ("matches_pending", "Matches pending"),
-    "investment-matches": ("investment_matches_pending", "Investment matches pending"),
-    "categorize": ("categorize_pending", "Categorization decisions pending"),
-    "account-links": ("account_links_pending", "Account-link decisions pending"),
-    "merchant-links": ("merchant_links_pending", "Merchant-link decisions pending"),
-    "security-links": ("security_links_pending", "Security-link decisions pending"),
-    "account-names": ("account_names_pending", "Account names to confirm"),
-    "auto-rules": ("auto_rules_pending", "Suggested automatic rules pending"),
-    "rule-conflicts": ("rule_conflicts_pending", "Rule conflicts pending"),
-    "source-categories": (
-        "source_categories_pending",
-        "Imported category terms to map",
-    ),
-}
+_QUEUES = {queue.cli_type: queue for queue in REVIEW_QUEUES}
 _VALID_TYPES = {"all", *_QUEUES}
-# Queues this command counts but cannot decide, and the command that lists each.
-_OWN_COMMAND = {
-    "auto-rules": "moneybin transactions categorize auto review",
-    "rule-conflicts": "moneybin transactions categorize rules list-conflicts",
-    "source-categories": "moneybin categories mappings pending",
-}
 
 
 def review_impl(
@@ -155,17 +134,6 @@ def review_impl(
         return
 
     if interactive:
-        if type_ == "investment-matches":
-            raise typer.BadParameter(
-                "Investment proposals require separate scripted review: use "
-                "'moneybin review --type investment-matches --reject <proposal-id>'. "
-                "Accept with --confirm <proposal-id> and any required --field-choice values."
-            )
-        if type_ in _OWN_COMMAND:
-            raise typer.BadParameter(
-                f"--interactive does not cover {type_}. "
-                f"Use '{_OWN_COMMAND[type_]}' to list them and see how to decide each."
-            )
         if limit < 1:
             raise typer.BadParameter("--limit must be at least 1", param_hint="--limit")
         policy = get_terminal_policy(no_pager=True)
@@ -175,20 +143,6 @@ def review_impl(
             )
         from moneybin.cli.commands.interactive_review import run_review
 
-        if type_ == "all":
-            typer.echo(
-                "Investment proposals require separate scripted review: use "
-                "'moneybin review --type investment-matches' to inspect the queue "
-                "and '--reject <proposal-id>' to reject a proposal. "
-                "Accept with --confirm <proposal-id> and any required --field-choice values.",
-                err=True,
-            )
-            typer.echo(
-                "Suggested automatic rules, rule conflicts, and imported category "
-                "terms have their own commands. Run 'moneybin review' to see "
-                "whether any are waiting.",
-                err=True,
-            )
         run_review(type_, limit, policy)
         return
 
@@ -201,7 +155,7 @@ def transactions_review(
     type_: str | None = typer.Option(
         None,
         "--type",
-        help="all | matches | investment-matches | categorize | account-links | merchant-links | security-links | account-names | auto-rules | rule-conflicts | source-categories",
+        help=CLI_TYPE_HELP,
     ),
     status: bool = typer.Option(
         False, "--status", help="Show queue counts (the default)"
@@ -651,19 +605,21 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
 
     with handle_cli_errors(cli_actor="review"):
         with get_database(read_only=True) as db:
-            s = ReviewService.for_database(db).status()
+            s = ReviewService(db).status()
             to_name = (
                 AccountNameReviewsService(db).pending()
                 if type_ == "account-names"
                 else []
             )
 
-    from moneybin.privacy.payloads.transactions import ReviewStatusPayload
-
-    # Subset the typed payload per --type filter so the JSON shape
-    # matches the documented per-type contract.
+    # Subset per --type filter so the JSON shape matches the documented
+    # per-type contract.
     if type_ == "all":
-        data: object = ReviewStatusPayload(**asdict(s), total=s.total)
+        data: object = {
+            **s.by_field(),
+            "total": s.total,
+            "suggestions": s.suggestions,
+        }
     elif type_ == "account-names":
         from moneybin.privacy.payloads.reviews import (
             AccountNamePendingDetails,
@@ -671,11 +627,11 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
         )
 
         data = AccountNamesPendingPayload(
-            account_names_pending=s.account_names_pending,
+            account_names_pending=s.counts["account_names"],
             accounts=[AccountNamePendingDetails.from_domain(a) for a in to_name],
         )
     else:
-        data = {_QUEUES[type_][0]: getattr(s, _QUEUES[type_][0])}
+        data = {_QUEUES[type_].count_field: s.counts[_QUEUES[type_].kind]}
     render_or_json(
         build_envelope(data=data)
         if type_ == "account-names"
@@ -686,31 +642,49 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
     if output == OutputFormat.JSON:
         return
 
-    selected = _QUEUES if type_ == "all" else (type_,)
+    selected = [queue for queue in REVIEW_QUEUES if type_ in ("all", queue.cli_type)]
     pairs = [
-        (_QUEUES[queue][1], str(getattr(s, _QUEUES[queue][0]))) for queue in selected
+        (queue.label, str(s.counts[queue.kind]))
+        for queue in selected
+        if type_ != "all" or not queue.is_suggestion
     ]
     if type_ == "all":
         pairs.append(("Total", str(s.total)))
-    if type_ == "matches" and s.matches_pending == 0:
-        action = "Run 'moneybin transactions matches run' to find new matches."
-    elif type_ == "all" and s.total == 0:
-        action = "No review items are pending. Run 'moneybin review --status' after your next import."
+    if not any(s.counts[queue.kind] for queue in selected):
+        if type_ == "matches":
+            action = "Run 'moneybin transactions matches run' to find new matches."
+        elif type_ == "all":
+            action = "No review items are pending. Run 'moneybin review --status' after your next import."
+        else:
+            action = "Use 'moneybin review --status' to refresh these counts."
     elif to_name:
         action = (
             "Next: run 'moneybin review --interactive --type account-names', or "
             "'moneybin accounts set <account id> --account-name <name>'. The "
             "current name keeps it."
         )
+    elif type_ != "all":
+        action = f"Next: run 'moneybin review --interactive --type {type_}'."
+    elif s.total:
+        action = "Next: run 'moneybin review --interactive' to decide them."
     else:
-        action = "Use 'moneybin review --status' to refresh these counts."
-    own_commands = [
-        f"{_QUEUES[queue][1]}: run '{command}'."
-        for queue, command in _OWN_COMMAND.items()
-        if queue in selected and getattr(s, _QUEUES[queue][0])
-    ]
+        action = (
+            "Nothing needs a decision. Run 'moneybin review --interactive' to go "
+            "through the optional suggestions."
+        )
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [build_summary(pairs, title="Review queue")]
+    if type_ == "all":
+        parts.append(
+            build_summary(
+                [
+                    (queue.label, str(s.counts[queue.kind]))
+                    for queue in selected
+                    if queue.is_suggestion
+                ],
+                title="Optional suggestions",
+            )
+        )
     if to_name:
         from moneybin.cli.commands.interactive_review import account_name_facts
 
@@ -722,7 +696,7 @@ def _print_status(type_: str, output: OutputFormat, *, no_pager: bool) -> None:
             for account in to_name
         )
     emit_human_result(
-        compose_human_result(parts, disclosures=[*own_commands, action]),
+        compose_human_result(parts, disclosures=[action]),
         policy=policy,
         finite_read=True,
         no_pager=no_pager,

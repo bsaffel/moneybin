@@ -78,9 +78,9 @@ def test_status_counts_pending_attempts_instead_of_rejected_inventory(
     _transaction(db, "pending")
     _reject(db, "rejected")
     service = CategorizationService(db)
-    status = ReviewService.for_database(db).status()
+    status = ReviewService(db).status()
     assert service.count_uncategorized() == 2
-    assert status.categorize_pending == 1
+    assert status.counts["categorization"] == 1
     assert status.total == 1
 
 

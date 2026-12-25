@@ -76,6 +76,7 @@ from moneybin.services.review_decisions_service import (
     IdentityDecisionPlanItem,
     ReviewDecisionsService,
 )
+from moneybin.services.review_queues import REVIEW_QUEUES, ReviewQueue
 from moneybin.services.undo_service import UndoService
 from tests.moneybin.db_helpers import (
     CORE_FCT_INVESTMENT_LOTS_DDL,
@@ -528,12 +529,12 @@ async def test_review_summary_degrades_when_one_queue_is_unavailable(
     """
     real_count = reviews_module._review_count  # pyright: ignore[reportPrivateUsage]
 
-    def count_or_fail(db: object, *, kind: str, status: str) -> int:
-        if kind == "categorization":
+    def count_or_fail(db: object, queue: ReviewQueue, status: str) -> int:
+        if queue.kind == "categorization":
             raise duckdb.CatalogException(
                 "Table with name fct_transactions does not exist"
             )
-        return real_count(db, kind=kind, status=status)  # pyright: ignore[reportArgumentType]
+        return real_count(db, queue, status)  # pyright: ignore[reportArgumentType]
 
     monkeypatch.setattr(reviews_module, "_review_count", count_or_fail)
 
@@ -4049,22 +4050,44 @@ async def test_rule_conflict_decision_reprioritizes_beside_the_existing_rule() -
 def test_every_history_queue_offers_the_way_back_to_pending(kind: str) -> None:
     """No kind may lose the only navigation a settled queue can offer.
 
-    ``investment_matches`` used to be matched before ``status``, so its history
-    view answered with the review-only note and nothing else — the one kind an
-    agent could reach and then not leave. Decisions are unavailable over every
-    kind's history, so that note belongs to the pending branch alone.
+    Only a mapped imported term can still be edited there; every other kind's
+    decision hint belongs to the pending view alone.
     """
     actions = _review_actions(
         kind=cast(Any, kind), status="history", limit=10, next_cursor=None
     )
     assert f"reviews(kind={kind!r}, status='pending')" in " ".join(actions)
-    assert not any("review-only" in action for action in actions)
+    assert not any("_decide" in action for action in actions)
 
 
-def test_investment_matches_still_declares_review_only_while_pending() -> None:
-    """The note the reorder moved off history has to survive where it applies."""
+def test_pending_investment_matches_name_the_tool_that_decides_them() -> None:
     actions = _review_actions(
         kind="investment_matches", status="pending", limit=10, next_cursor=None
     )
-    assert any("review-only" in action for action in actions)
-    assert not any("reviews_decide" in action for action in actions)
+    assert any("reviews_decide" in action for action in actions)
+    assert not any("review-only" in action for action in actions)
+
+
+def test_every_declared_queue_can_be_read() -> None:
+    assert set(reviews_module._QUEUE_READS) == {  # pyright: ignore[reportPrivateUsage]
+        queue.kind for queue in REVIEW_QUEUES
+    }
+
+
+async def test_review_summary_counts_suggestions_apart() -> None:
+    with (
+        patch.object(AutoRuleService, "count_pending_proposals", return_value=2),
+        patch.object(AutoRuleService, "count_proposal_history", return_value=9),
+        patch.object(InvestmentMatchingService, "count_pending", return_value=3),
+        patch.object(InvestmentMatchingService, "count_history", return_value=0),
+    ):
+        response = await reviews_coarse()
+
+    needed = sum(
+        item.count
+        for item in response.data.counts
+        if item.status == "pending" and item.kind != "auto_rules"
+    )
+    assert needed >= 3
+    assert response.data.pending_review == needed
+    assert response.data.suggestions == 2

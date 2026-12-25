@@ -1,16 +1,6 @@
 """Top-level `moneybin review` command — domain-neutral orientation sweep.
 
-Aggregates pending counts from every review queue:
-  - Matches (transaction dedup / transfer pairs)
-  - Investment-match Proposals
-  - Uncategorized transactions
-  - Account-link decisions
-  - Merchant-link decisions
-  - Security-link decisions
-  - Account names MoneyBin suggested
-  - Automatic rules MoneyBin suggested
-  - Rules refused because they conflict with an active rule
-  - Imported category terms with no mapping
+Its queues are declared in ``moneybin.services.review_queues``.
 
 Counts are what a bare `moneybin review` prints; `--interactive` walks a bounded
 selection with explicit decisions, skip, and quit.
@@ -29,6 +19,7 @@ from moneybin.cli.output import (
     output_option,
     quiet_option,
 )
+from moneybin.services.review_queues import CLI_TYPE_HELP
 
 from .transactions.review import review_impl
 
@@ -37,7 +28,7 @@ def review_command(
     type_: str | None = typer.Option(
         None,
         "--type",
-        help="all | matches | investment-matches | categorize | account-links | merchant-links | security-links | account-names | auto-rules | rule-conflicts | source-categories",
+        help=CLI_TYPE_HELP,
     ),
     status: bool = typer.Option(
         False, "--status", help="Show queue counts (the default)"
@@ -71,13 +62,17 @@ def review_command(
     """Pending counts across all review queues.
 
     One sweep answers "what needs my attention?" across all review domains.
-    Use --type to filter to a specific queue, then --confirm/--reject/
-    --confirm-all to decide matches, or --type categorize --reject <decision-id>
-    to reject a categorization attempt without prompting. Use --type investment-matches
-    --confirm or --reject to decide one investment Proposal; --field-choice resolves material conflicts.
-    To settle an account name without prompting, use accounts set <account> --account-name.
-    Suggested automatic rules, rule conflicts, and imported category terms are counted
-    here; the output names the command that lists each one.
+    Optional suggestions, such as automatic rules, are counted apart.
+    Use --type to filter to a specific queue and --interactive to decide the
+    items of any queue one at a time.
+
+    To decide without prompting: --confirm/--reject/--confirm-all decide matches;
+    --type categorize --reject <decision-id> rejects a categorization attempt;
+    --type investment-matches --confirm or --reject decides one investment
+    Proposal, and --field-choice resolves its conflicts. The other queues have
+    their own commands: accounts links set, merchants links set, investments
+    securities links set, accounts set --account-name, categories mappings set,
+    transactions categorize rules resolve, and transactions categorize auto accept.
     """
     review_impl(
         type_=type_,

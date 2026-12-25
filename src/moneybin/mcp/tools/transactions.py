@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal, cast
@@ -580,10 +580,10 @@ def _build_review_envelope() -> ResponseEnvelope[ReviewStatusPayload]:
     from moneybin.services.review_service import ReviewService
 
     with get_database(read_only=True) as db:
-        status = ReviewService.for_database(db).status()
+        status = ReviewService(db).status()
 
     return build_envelope(
-        data=ReviewStatusPayload(**asdict(status), total=status.total),
+        data=ReviewStatusPayload(**status.by_field(), total=status.total),
         actions=[
             "Use reviews(kind='categorization') for the categorization queue",
             "Use reviews(kind='matches') for the matches queue",

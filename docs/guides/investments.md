@@ -425,7 +425,8 @@ An AI client submits `reviews_decide(decisions=[{"kind":"investment_match",
 "decision_id":"<review-id>","decision":"reject"}])`. Every batch containing an
 investment decision requires your response to a human prompt; clients without
 that capability must use the CLI. No confirmation token can substitute for the
-prompt. Accept a reviewed Proposal with `moneybin review --type investment-matches
+prompt. Decide Proposals one at a time with `moneybin review --interactive --type
+investment-matches`, or accept one with `moneybin review --type investment-matches
 --confirm <review-id>` and repeat `--field-choice <conflict-id>=<choice-id>` for
 material conflicts. Acceptance consolidates exact reviewed evidence under stable
 Golden IDs, preserving complete lot selections or refusing atomically. Undo
