@@ -44,6 +44,11 @@ from tests.moneybin.pdf_statement_fixtures import (
     write_plain_text_pdf,
     write_scanned_statement_pdf,
 )
+from tests.moneybin.test_services.test_import_binding import (
+    _MINIMAL_OFX,  # pyright: ignore[reportPrivateUsage]  # shared gate fixture
+    _OFX_TWIN,  # pyright: ignore[reportPrivateUsage]
+    _seed_twin,  # pyright: ignore[reportPrivateUsage]
+)
 from tests.moneybin.test_services.test_inbox_outcomes import (
     _SAMPLE_OFX,  # pyright: ignore[reportPrivateUsage]  # synthetic sample statement
     _balances_only_ofx,  # pyright: ignore[reportPrivateUsage]  # the same synthetic file the drain is tested with
@@ -736,4 +741,20 @@ async def test_preview_does_not_count_rows_the_import_rejects(
     imported = await import_files_coarse(paths=[str(source)], refresh=False)
     [row] = json.loads(imported.to_json())["data"]["files"]
     assert (row["outcome"], row["row_count"]) == (outcome, 2 - bad_rows)
+    assert _outcome(predicted) == _outcome(row)
+
+
+async def test_ofx_preview_predicts_the_account_stop(
+    files: Path, preview_path: Preview
+) -> None:
+    with get_database(read_only=False) as db:
+        _seed_twin(db, _OFX_TWIN)
+    source = files / "twin.ofx"
+    shutil.copy(_MINIMAL_OFX, source)
+
+    predicted = _result_fields(await preview_path(source))
+
+    imported = await import_files_coarse(paths=[str(source)], refresh=False)
+    [row] = json.loads(imported.to_json())["data"]["files"]
+    assert row["outcome"] == "needs_decision"
     assert _outcome(predicted) == _outcome(row)

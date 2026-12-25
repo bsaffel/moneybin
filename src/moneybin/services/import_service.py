@@ -42,7 +42,12 @@ if TYPE_CHECKING:
     from moneybin.repositories.pdf_formats_repo import PdfFormat
 
 from moneybin import error_codes
-from moneybin.database import Database
+from moneybin.database import (
+    Database,
+    DatabaseKeyError,
+    DatabaseNotInitializedError,
+    get_database,
+)
 from moneybin.errors import UserError, classify_user_error, exception_origin
 from moneybin.extractors.account_identity import (
     AccountNameFacts,
@@ -302,14 +307,8 @@ def preview_outcome_errors() -> Generator[None]:
         raise error from exc
 
 
-def require_previewable(path: Path) -> None:
-    """Refuse a preview of a file that has no preview step.
-
-    An unsupported type raises as an import would. OFX/QFX/QBO import directly,
-    so the refusal names what importing one would report.
-    """
-    if detect_import_file_type(path) != "ofx":
-        return
+def _predict_ofx_outcome(path: Path) -> tuple[ImportOutcome, int]:
+    """The outcome and row count importing this OFX file would report."""
     from moneybin.extractors.ofx.extractor import (
         incoming_ofx_transactions,
         parse_ofx_content,
@@ -320,8 +319,26 @@ def require_previewable(path: Path) -> None:
         parsed = parse_ofx_content(content, source_label=path.name)
         rows = sum(len(found) for found in incoming_ofx_transactions(parsed).values())
     except Exception:  # ofxparse raises untyped errors on bad content
-        rows = 0
-    outcome: ImportOutcome = "imported" if rows else "needs_help"
+        return "needs_help", 0
+    if not rows:
+        return "needs_help", 0
+    try:
+        with get_database(read_only=True) as db:
+            stop = ImportService(db).predict_ofx_stop(path, parsed)
+    except (DatabaseNotInitializedError, DatabaseKeyError):
+        stop = "needs_decision"  # accounts cannot be checked without one
+    return (stop, 0) if stop else ("imported", rows)
+
+
+def require_previewable(path: Path) -> None:
+    """Refuse a preview of a file that has no preview step.
+
+    An unsupported type raises as an import would. OFX/QFX/QBO import directly,
+    so the refusal names what importing one would report.
+    """
+    if detect_import_file_type(path) != "ofx":
+        return
+    outcome, rows = _predict_ofx_outcome(path)
     raise UserError(
         "OFX/QFX/QBO files import directly with import_files; their structured "
         "financial format has no column-mapping preview.",
@@ -2561,6 +2578,36 @@ class ImportService:
             outcome="already_imported",
             row_kind="transactions",
         )
+
+    def predict_ofx_stop(self, path: Path, parsed: Any) -> ImportOutcome | None:
+        """The stop an OFX import would raise before loading; writes nothing."""
+        from moneybin.extractors.institution_resolution import (
+            InstitutionResolutionError,
+            resolve_institution,
+        )
+        from moneybin.extractors.ofx.extractor import (
+            incoming_ofx_transactions,
+            ofx_source_accounts,
+        )
+
+        try:
+            source_origin = resolve_institution(
+                parsed, file_path=path.resolve(), cli_override=None, interactive=False
+            )
+        except InstitutionResolutionError:
+            return "needs_help"
+        try:
+            self._gate_account_proposals(
+                AccountResolver(self._db, actor="system"),
+                ofx_source_accounts(parsed, source_origin),
+                None,
+                channel="ofx",
+                incoming_transactions=incoming_ofx_transactions(parsed),
+                emit_metrics=False,
+            )
+        except ImportConfirmationRequiredError:
+            return "needs_decision"
+        return None
 
     def _import_ofx(
         self,
