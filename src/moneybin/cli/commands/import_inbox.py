@@ -130,12 +130,12 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
     parts: list[object] = [
         build_summary(
             [
-                ("Imported", str(len(processed) - len(repeats))),
-                *([("Already imported", str(len(repeats)))] if repeats else []),
-                ("Failed", str(len(failed))),
-                ("Pending confirmation", str(len(pending))),
-                ("Skipped", str(len(skipped))),
-                ("Ignored", str(len(result.ignored))),
+                ("Imported", len(processed) - len(repeats)),
+                *([("Already imported", len(repeats))] if repeats else []),
+                ("Failed", len(failed)),
+                ("Pending confirmation", len(pending)),
+                ("Skipped", len(skipped)),
+                ("Ignored", len(result.ignored)),
             ],
             title="Inbox drain needs attention"
             if _drain_needs_attention(result)
@@ -519,8 +519,8 @@ def inbox_list(
     parts: list[object] = [
         build_summary(
             [
-                ("Would process", str(len(result.would_process))),
-                ("Ignored", str(len(result.ignored))),
+                ("Would process", len(result.would_process)),
+                ("Ignored", len(result.ignored)),
             ],
             title="Inbox preview",
         )

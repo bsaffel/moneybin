@@ -431,15 +431,15 @@ Report ID: user:r4e8db8ea2568
 
 ```console
 $ uv run moneybin reports run coffee --param "category=Food & Drink"
-┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┓
-┃ merchant_name ┃ currency_code ┃ spend    ┃
-┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━┩
-│ Costco        │ USD           │ -6441.18 │
-│ Trader Joe's  │ USD           │ -3260.58 │
-│ Kroger        │ USD           │ -2842.24 │
-│ Instacart     │ USD           │ -2391.18 │
-│ Whole Foods   │ USD           │ -2329.06 │
-└───────────────┴───────────────┴──────────┘
+┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━┓
+┃ merchant_name ┃ currency_code ┃     spend ┃
+┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━┩
+│ Costco        │ USD           │ −6,441.18 │
+│ Trader Joe's  │ USD           │ −3,260.58 │
+│ Kroger        │ USD           │ −2,842.24 │
+│ Instacart     │ USD           │ −2,391.18 │
+│ Whole Foods   │ USD           │ −2,329.06 │
+└───────────────┴───────────────┴───────────┘
 ```
 
 You never declare privacy classes. MoneyBin derives them from the SQL at save time — a column read from `core.fct_transactions.merchant_name` is a `merchant_name`, a sum over `amount` is a `txn_amount` — and stores them, so on `run`, `explain`, and the MCP tool a saved report masks exactly as a built-in does. A redacted export goes further, because a saved report's column names, parameter names, and SQL are your own text; the [Export](#export) section says what it withholds:

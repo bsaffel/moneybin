@@ -1239,7 +1239,7 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
             id_note = f" (import {import_id})" if import_id else ""
             details.append((
                 "Saved",
-                f"{path} — {file_result.get('rows_loaded') or 0} rows loaded{id_note}",
+                f"{path} — {file_result.get('rows_loaded') or 0:,} rows loaded{id_note}",
             ))
         elif status == "already_imported":
             details.append((
@@ -1274,7 +1274,7 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
     ))
 
 
-def _confirm_receipt(title: str, pairs: Sequence[tuple[str, str]]) -> None:
+def _confirm_receipt(title: str, pairs: Sequence[tuple[str, str | int]]) -> None:
     """Emit one essential, unpaged ``import confirm`` receipt."""
     emit_human_result(
         compose_human_result((build_summary(pairs, title=title),)),
@@ -2095,8 +2095,8 @@ def _render_sign_convention_prompt(
             typer.echo(f"     {label}{printed} → {recorded}")
     if proposed.positive_row_count is not None:
         typer.echo(
-            f"\n   Rows on statement: {proposed.positive_row_count} positive, "
-            f"{proposed.negative_row_count} negative"
+            f"\n   Rows on statement: {proposed.positive_row_count:,} positive, "
+            f"{proposed.negative_row_count:,} negative"
         )
     typer.echo("\n   To proceed:")
     for line in _sign_recovery_commands(
@@ -3418,8 +3418,8 @@ def _complete_import_confirmation(
                             "PDF bridge response did not reconcile; nothing was imported",
                         ),
                         ("Rejection", str(bridge_result.reject_reason)),
-                        ("Expected rows", str(bridge_result.expected_row_count)),
-                        ("Actual rows", str(bridge_result.actual_row_count)),
+                        ("Expected rows", bridge_result.expected_row_count),
+                        ("Actual rows", bridge_result.actual_row_count),
                         ("Rows diverged", str(bridge_result.rows_diverged)),
                     ],
                 )
@@ -3535,7 +3535,7 @@ def _complete_import_confirmation(
         (
             ("Load again", "Pass --force")
             if loaded.already_imported
-            else ("Saved", f"{rows_loaded} rows")
+            else ("Saved", f"{rows_loaded:,} rows")
         ),
         ("Import", str(loaded.import_id)),
     ]
@@ -3716,7 +3716,7 @@ def import_history(
             build_summary([
                 (
                     "Scope",
-                    f"Latest {len(records)} import(s); total beyond --limit is unknown",
+                    f"Latest {len(records):,} import(s); total beyond --limit is unknown",
                 ),
                 ("Next", "Use 'moneybin import revert <import_id>' to undo one batch."),
             ])
@@ -3757,7 +3757,7 @@ def import_revert(
                 )
         confirmed = typer.confirm(
             f"Revert import {import_id}? This permanently deletes "
-            f"{plan.rows_to_delete} row(s) from this batch and cannot be undone."
+            f"{plan.rows_to_delete:,} row(s) from this batch and cannot be undone."
         )
         if not confirmed:
             _confirm_receipt(
@@ -3797,7 +3797,7 @@ def import_revert(
         rows_deleted = result.get("rows_deleted", 0)
         _confirm_receipt(
             "Import reverted",
-            [("Import", import_id), ("Rows deleted", str(rows_deleted))],
+            [("Import", import_id), ("Rows deleted", rows_deleted)],
         )
 
 
@@ -3976,7 +3976,7 @@ def _preview_pdf(
     pairs = [
         ("File", source.name),
         ("Extraction", f"{verdict} (reason: {preview.decision_reason})"),
-        ("Parsed rows", str(preview.row_count)),
+        ("Parsed rows", preview.row_count),
         ("Confidence", f"{preview.confidence:.2f}"),
     ]
     if preview.fingerprint:
@@ -4267,7 +4267,7 @@ def import_preview(
             ),
             ("Encoding", str(format_info.encoding)),
             ("Parsed rows", f"{len(df):,}"),
-            ("Trailing rows skipped", str(read_result.rows_skipped_trailing)),
+            ("Trailing rows skipped", read_result.rows_skipped_trailing),
             ("Header row detected", str(read_result.has_header)),
             ("Inspection", f"Header row detected: {read_result.has_header}"),
             (
@@ -4574,7 +4574,7 @@ def import_preview(
                     terminal=policy,
                 ),
                 build_summary([
-                    ("Sample scope", f"first {sample_n} of {len(df)} parsed rows")
+                    ("Sample scope", f"first {sample_n:,} of {len(df):,} parsed rows")
                 ]),
                 build_rows(
                     list(df.columns), df.head(sample_n).iter_rows(), terminal=policy
@@ -4694,7 +4694,7 @@ def formats_list(
             for fmt in sorted(all_formats.values(), key=lambda f: f.name)
         ]
         parts.extend((
-            build_summary([("Tabular formats", str(len(tabular_rows)))]),
+            build_summary([("Tabular formats", len(tabular_rows))]),
             build_rows(
                 ["name", "institution", "sign convention", "date format", "source"],
                 tabular_rows,
@@ -4706,7 +4706,7 @@ def formats_list(
             _PDF_FORMAT_COLUMNS, pdf_formats, default=_PDF_FORMAT_DEFAULT, wide=wide
         )
         parts.extend((
-            build_summary([("PDF formats", str(len(pdf_formats)))]),
+            build_summary([("PDF formats", len(pdf_formats))]),
             build_rows(
                 pdf_view.names,
                 pdf_view.rows,
@@ -4824,7 +4824,7 @@ def formats_show(
             ("File type", str(fmt.file_type)),
             ("Delimiter", repr(fmt.delimiter) if fmt.delimiter else "not set"),
             ("Encoding", str(fmt.encoding)),
-            ("Skip rows", str(fmt.skip_rows)),
+            ("Skip rows", fmt.skip_rows),
             ("Sheet", str(fmt.sheet or "not set")),
             ("Sign convention", str(fmt.sign_convention)),
             ("Date format", str(fmt.date_format)),
@@ -4892,7 +4892,7 @@ def formats_show(
                     ("Date format", str(pdf_fmt.date_format or "not set")),
                     ("Number format", pdf_fmt.number_format),
                     ("Version", str(pdf_fmt.version)),
-                    ("Times used", str(pdf_fmt.times_used)),
+                    ("Times used", pdf_fmt.times_used),
                     ("Last used", str(last_used or "never")),
                     ("Source", pdf_fmt.source),
                     (
@@ -5060,7 +5060,7 @@ def import_status(
             build_summary(
                 [
                     ("Database", str(db_path)),
-                    ("Tables", str(len(rows))),
+                    ("Tables", len(rows)),
                     ("Records", f"{sum(row.rows for row in rows):,} rows"),
                 ],
                 title="Imported data summary",

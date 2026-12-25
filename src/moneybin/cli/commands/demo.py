@@ -47,9 +47,9 @@ def _render_demo_receipt(result: DemoResult, *, quiet: bool) -> None:
         ("Persona", demo_result.persona),
         ("Seed", str(demo_result.seed)),
         ("History", history),
-        ("Accounts saved", str(demo_result.account_count)),
-        ("Transactions saved", str(demo_result.transaction_count)),
-        ("Categorized", str(demo_result.categorized_count)),
+        ("Accounts saved", demo_result.account_count),
+        ("Transactions saved", demo_result.transaction_count),
+        ("Categorized", demo_result.categorized_count),
     ]
     if demo_result.net_worth is not None:
         # `per_currency` always carries the one currency behind the combined

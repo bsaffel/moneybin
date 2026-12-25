@@ -3,7 +3,7 @@
 import logging
 import re
 import webbrowser
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
@@ -231,7 +231,7 @@ def _build_sync_client(*, profile_id: str | None = None):
     )
 
 
-def _emit_sync_receipt(title: str, pairs: list[tuple[str, str]]) -> None:
+def _emit_sync_receipt(title: str, pairs: Sequence[tuple[str, str | int]]) -> None:
     """Render an outcome-first, unpaged receipt for one sync mutation."""
     emit_human_result(
         compose_human_result([build_summary(pairs, title=title)]),
@@ -979,9 +979,9 @@ def _sync_disconnect_purge(
             )
             typer.echo(
                 f"Purge {target} (provider_item_id={planned.provider_item_id}): "
-                f"{scope}{planned.rows_to_delete} locally pulled row(s), "
-                f"{len(planned.account_link_ids)} account link(s) reversed, "
-                f"{len(planned.decision_ids)} merge proposal(s) withdrawn.",
+                f"{scope}{planned.rows_to_delete:,} locally pulled row(s), "
+                f"{len(planned.account_link_ids):,} account link(s) reversed, "
+                f"{len(planned.decision_ids):,} merge proposal(s) withdrawn.",
                 err=True,
             )
             if not yes and not typer.confirm(
@@ -1068,9 +1068,9 @@ def _sync_disconnect_purge(
                 ("Connection", connection_id or "Not observed"),
                 ("Remote revocation", remote_revocation or "Not observed"),
                 ("Affected accounts", ", ".join(affected_accounts) or "None reported"),
-                ("Rows deleted", str(live.rows_to_delete)),
-                ("Account links reversed", str(len(live.account_link_ids))),
-                ("Proposals withdrawn", str(len(live.decision_ids))),
+                ("Rows deleted", live.rows_to_delete),
+                ("Account links reversed", len(live.account_link_ids)),
+                ("Proposals withdrawn", len(live.decision_ids)),
                 ("Next", " ".join(actions)),
             ],
         )

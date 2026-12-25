@@ -213,12 +213,12 @@ def categorize_auto_accept(
             compose_human_result([
                 build_summary(
                     [
-                        ("Accepted", str(result.approved)),
-                        ("Rejected", str(result.rejected)),
-                        ("Skipped", str(result.skipped)),
+                        ("Accepted", result.approved),
+                        ("Rejected", result.rejected),
+                        ("Skipped", result.skipped),
                         (
                             "Existing transactions categorized",
-                            str(result.newly_categorized),
+                            result.newly_categorized,
                         ),
                     ],
                     title=(
