@@ -25,32 +25,6 @@ from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import RULE_CONFLICTS
 
-_RULE_CONFLICTS_COLUMNS = (
-    "conflict_id",
-    "matcher_digest",
-    "existing_rule_id",
-    "existing_rule_updated_at",
-    "existing_name",
-    "existing_category",
-    "existing_subcategory",
-    "existing_priority",
-    "proposed_name",
-    "proposed_merchant_pattern",
-    "proposed_match_type",
-    "proposed_min_amount",
-    "proposed_max_amount",
-    "proposed_account_id",
-    "proposed_category",
-    "proposed_subcategory",
-    "proposed_priority",
-    "proposed_created_by",
-    "status",
-    "resolution",
-    "resolved_rule_id",
-    "detected_at",
-    "resolved_at",
-)
-
 #: The three decisions a user may take on a conflict. ``replace`` supersedes the
 #: existing rule with the proposal; ``reprioritize`` activates the proposal
 #: alongside it at an explicit priority; ``cancel`` keeps live state as it is.
@@ -64,6 +38,31 @@ class RuleConflictsRepo(BaseRepo):
 
     table_ref = RULE_CONFLICTS
     pk_columns = ("conflict_id",)
+    columns = (
+        "conflict_id",
+        "matcher_digest",
+        "existing_rule_id",
+        "existing_rule_updated_at",
+        "existing_name",
+        "existing_category",
+        "existing_subcategory",
+        "existing_priority",
+        "proposed_name",
+        "proposed_merchant_pattern",
+        "proposed_match_type",
+        "proposed_min_amount",
+        "proposed_max_amount",
+        "proposed_account_id",
+        "proposed_category",
+        "proposed_subcategory",
+        "proposed_priority",
+        "proposed_created_by",
+        "status",
+        "resolution",
+        "resolved_rule_id",
+        "detected_at",
+        "resolved_at",
+    )
     watermark_columns = ("detected_at", "resolved_at")
     # Snapshots of a rule's own category/subcategory text (existing_* from the
     # live rule, proposed_* from the refused proposal). This repo uses the
@@ -79,14 +78,9 @@ class RuleConflictsRepo(BaseRepo):
         "proposed_subcategory",
     )
 
-    def _fetch_row(self, conflict_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            RULE_CONFLICTS, _RULE_CONFLICTS_COLUMNS, "conflict_id", conflict_id
-        )
-
     def fetch(self, conflict_id: str) -> dict[str, Any] | None:
         """Read one conflict row, or ``None``. Reads stay free of audit (Req 2)."""
-        return self._fetch_row(conflict_id)
+        return self._read_row(conflict_id)
 
     def set(
         self,
@@ -121,8 +115,7 @@ class RuleConflictsRepo(BaseRepo):
         once, and submitting it again is a fresh ask.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(conflict_id)
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {RULE_CONFLICTS.full_name}
                     (conflict_id, matcher_digest, existing_rule_id,
@@ -166,13 +159,9 @@ class RuleConflictsRepo(BaseRepo):
                     proposed_priority,
                     proposed_created_by,
                 ],
-            )
-            after = self._fetch_row(conflict_id)
-            return self._emit_audit(
+                key=conflict_id,
+                before=self._read_row(conflict_id),
                 action="rule_conflict.set",
-                target=(*self._audit_target, conflict_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -194,10 +183,7 @@ class RuleConflictsRepo(BaseRepo):
         transaction so a half-applied resolution cannot survive a failure.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(
-                self._fetch_row(conflict_id), "conflict_id", conflict_id
-            )
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 UPDATE {RULE_CONFLICTS.full_name}
                 SET status = 'resolved',
@@ -207,13 +193,9 @@ class RuleConflictsRepo(BaseRepo):
                 WHERE conflict_id = ?
                 """,  # noqa: S608  # TableRef + parameterized values
                 [resolution, resolved_rule_id, conflict_id],
-            )
-            after = self._fetch_row(conflict_id)
-            return self._emit_audit(
+                key=conflict_id,
+                before=self._require_row(conflict_id),
                 action="rule_conflict.resolve",
-                target=(*self._audit_target, conflict_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -253,17 +235,10 @@ class RuleConflictsRepo(BaseRepo):
             ]
             events: list[AuditEvent] = []
             for conflict_id in stale_ids:
-                before = self._fetch_row(conflict_id)
-                self._db.execute(
-                    f"DELETE FROM {RULE_CONFLICTS.full_name} WHERE conflict_id = ?",  # noqa: S608  # TableRef + parameterized value
-                    [conflict_id],
-                )
                 events.append(
-                    self._emit_audit(
+                    self._audited_delete(
+                        self._require_row(conflict_id),
                         action="rule_conflict.delete",
-                        target=(*self._audit_target, conflict_id),
-                        before=self._serialize_for_audit(before),
-                        after=None,
                         actor=actor,
                         parent_audit_id=parent_audit_id,
                         context={"reason": "existing_rule_edited"},

@@ -1651,6 +1651,7 @@ def import_formats() -> ResponseEnvelope[ImportFormatsPayload]:
     kind, routing target, and replay statistics. Filter by ``type`` to narrow.
     Use ``import_preview`` to test a tabular format against a specific file.
     """
+    from moneybin.migrations import MigrationRestartRequiredError
     from moneybin.services.import_service import ImportService
 
     pdf_format_rows: list[ImportFormatEntry] = []
@@ -1661,6 +1662,9 @@ def import_formats() -> ResponseEnvelope[ImportFormatsPayload]:
         with get_database(read_only=True) as db:
             formats, builtin, pdf_formats = ImportService(db).list_formats()
             pdf_format_rows = [pdf_format_row(pf) for pf in pdf_formats]
+    except MigrationRestartRequiredError:
+        # Built-ins alone would hide the restart this server needs.
+        raise
     except Exception:
         from moneybin.extractors.tabular.formats import (
             load_builtin_formats,

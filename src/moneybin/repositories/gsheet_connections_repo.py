@@ -33,44 +33,6 @@ from moneybin.tables import EXPORT_DESTINATIONS, GSHEET_CONNECTIONS
 
 logger = logging.getLogger(__name__)
 
-# Columns selected for before_value / after_value capture. Per
-# app-integrity-invariant.md Req 4, we capture the FULL pre-mutation row so
-# Phase 2 undo can be additive without re-instrumentation.
-_FULL_ROW_COLUMNS = (
-    "connection_id",
-    "spreadsheet_id",
-    "sheet_gid",
-    "sheet_name",
-    "workbook_name",
-    "adapter",
-    "account_id",
-    "account_name",
-    "column_mapping",
-    "header_signature",
-    "date_format",
-    "sign_convention",
-    "number_format",
-    "skip_rows",
-    "skip_trailing_patterns",
-    "status",
-    "last_pull_at",
-    "last_pull_import_id",
-    "last_success_at",
-    "last_status_reason",
-    "consecutive_failure_count",
-    "alias",
-    "created_at",
-    "updated_at",
-)
-
-# Columns that store JSON-encoded values. Reads decode these to Python
-# objects so callers never see raw JSON strings; writes serialize via
-# json.dumps once at the boundary.
-_JSON_COLUMNS = frozenset({
-    "column_mapping",
-    "header_signature",
-    "skip_trailing_patterns",
-})
 
 Status = Literal[
     "healthy",
@@ -95,17 +57,6 @@ class GSheetConnectionExportDestinationConflictError(UserError):
         )
 
 
-def _decode_row(row: tuple[Any, ...]) -> dict[str, Any]:
-    """Map a fetched row to a column → value dict, decoding JSON columns."""
-    out: dict[str, Any] = {}
-    for col, val in zip(_FULL_ROW_COLUMNS, row, strict=True):
-        if col in _JSON_COLUMNS and isinstance(val, str):
-            out[col] = json.loads(val)
-        else:
-            out[col] = val
-    return out
-
-
 class GSheetConnectionsRepo(BaseRepo):
     """Audited CRUD over ``app.gsheet_connections``.
 
@@ -125,19 +76,41 @@ class GSheetConnectionsRepo(BaseRepo):
 
     table_ref = GSHEET_CONNECTIONS
     pk_columns = ("connection_id",)
+    columns = (
+        "connection_id",
+        "spreadsheet_id",
+        "sheet_gid",
+        "sheet_name",
+        "workbook_name",
+        "adapter",
+        "account_id",
+        "account_name",
+        "column_mapping",
+        "header_signature",
+        "date_format",
+        "sign_convention",
+        "number_format",
+        "skip_rows",
+        "skip_trailing_patterns",
+        "status",
+        "last_pull_at",
+        "last_pull_import_id",
+        "last_success_at",
+        "last_status_reason",
+        "consecutive_failure_count",
+        "alias",
+        "created_at",
+        "updated_at",
+    )
+    json_columns = frozenset({
+        "column_mapping",
+        "header_signature",
+        "skip_trailing_patterns",
+    })
 
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
-
-    def _fetch_full_row(self, connection_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            GSHEET_CONNECTIONS,
-            _FULL_ROW_COLUMNS,
-            "connection_id",
-            connection_id,
-            decode=_decode_row,
-        )
 
     def assert_not_export_destination(self, spreadsheet_id: str) -> None:
         """Reject a workbook already assigned to the output role."""
@@ -212,7 +185,7 @@ class GSheetConnectionsRepo(BaseRepo):
         ):
             with self._transaction(in_outer_txn=in_outer_txn):
                 self.assert_not_export_destination(spreadsheet_id)
-                self._db.execute(
+                self._audited_write(
                     f"""
                     INSERT INTO {GSHEET_CONNECTIONS.full_name} (
                         connection_id, spreadsheet_id, sheet_gid, sheet_name,
@@ -242,13 +215,9 @@ class GSheetConnectionsRepo(BaseRepo):
                         else None,
                         alias,
                     ],
-                )
-                after = self._fetch_full_row(connection_id)
-                self._emit_audit(
-                    action="gsheet_connection.insert",
-                    target=(*self._audit_target, connection_id),
+                    key=connection_id,
                     before=None,
-                    after=self._serialize_for_audit(after),
+                    action="gsheet_connection.insert",
                     actor=actor,
                     parent_audit_id=parent_audit_id,
                 )
@@ -269,23 +238,16 @@ class GSheetConnectionsRepo(BaseRepo):
     ) -> None:
         """Update connection status + status reason; emit audit row."""
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(
-                self._fetch_full_row(connection_id), "connection_id", connection_id
-            )
-            self._db.execute(
+            self._audited_write(
                 f"""
                 UPDATE {GSHEET_CONNECTIONS.full_name}
                    SET status = ?, last_status_reason = ?, updated_at = NOW()
                  WHERE connection_id = ?
                 """,  # noqa: S608  # TableRef + parameterized values
                 [status, reason, connection_id],
-            )
-            after = self._fetch_full_row(connection_id)
-            self._emit_audit(
+                key=connection_id,
+                before=self._require_row(connection_id),
                 action="gsheet_connection.update_status",
-                target=(*self._audit_target, connection_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -313,10 +275,7 @@ class GSheetConnectionsRepo(BaseRepo):
         pull should clear any stale reason from the previous attempt).
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(
-                self._fetch_full_row(connection_id), "connection_id", connection_id
-            )
-            self._db.execute(
+            self._audited_write(
                 f"""
                 UPDATE {GSHEET_CONNECTIONS.full_name}
                    SET last_pull_at = ?,
@@ -337,13 +296,9 @@ class GSheetConnectionsRepo(BaseRepo):
                     last_status_reason,
                     connection_id,
                 ],
-            )
-            after = self._fetch_full_row(connection_id)
-            self._emit_audit(
+                key=connection_id,
+                before=self._require_row(connection_id),
                 action="gsheet_connection.update_after_pull",
-                target=(*self._audit_target, connection_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -368,10 +323,7 @@ class GSheetConnectionsRepo(BaseRepo):
         Resets ``status`` to ``healthy`` and clears ``last_status_reason``.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(
-                self._fetch_full_row(connection_id), "connection_id", connection_id
-            )
-            self._db.execute(
+            self._audited_write(
                 f"""
                 UPDATE {GSHEET_CONNECTIONS.full_name}
                    SET column_mapping = ?,
@@ -398,13 +350,9 @@ class GSheetConnectionsRepo(BaseRepo):
                     else None,
                     connection_id,
                 ],
-            )
-            after = self._fetch_full_row(connection_id)
-            self._emit_audit(
+                key=connection_id,
+                before=self._require_row(connection_id),
                 action="gsheet_connection.reconnect",
-                target=(*self._audit_target, connection_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -443,18 +391,9 @@ class GSheetConnectionsRepo(BaseRepo):
         then responsible for the transaction lifecycle.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(
-                self._fetch_full_row(connection_id), "connection_id", connection_id
-            )
-            self._db.execute(
-                f"DELETE FROM {GSHEET_CONNECTIONS.full_name} WHERE connection_id = ?",  # noqa: S608  # TableRef + parameterized value
-                [connection_id],
-            )
-            self._emit_audit(
+            self._audited_delete(
+                self._require_row(connection_id),
                 action="gsheet_connection.delete",
-                target=(*self._audit_target, connection_id),
-                before=self._serialize_for_audit(before),
-                after=None,
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -465,15 +404,15 @@ class GSheetConnectionsRepo(BaseRepo):
 
     def get(self, connection_id: str) -> dict[str, Any] | None:
         """Return one connection by id with JSON columns decoded, or None."""
-        return self._fetch_full_row(connection_id)
+        return self._read_row(connection_id)
 
     def list_all(self) -> list[dict[str, Any]]:
         """Return every connection row, ordered by ``created_at`` ascending."""
-        cols = ", ".join(quote_ident(c) for c in _FULL_ROW_COLUMNS)
+        cols = ", ".join(quote_ident(c) for c in self.columns)
         rows = self._db.execute(
             f"SELECT {cols} FROM {GSHEET_CONNECTIONS.full_name} ORDER BY created_at ASC, connection_id ASC"  # noqa: S608  # TableRef + allowlisted column list
         ).fetchall()
-        return [_decode_row(r) for r in rows]
+        return [self._decode_row(r) for r in rows]
 
     def list_healthy(self) -> list[dict[str, Any]]:
         """Return connections eligible for an auto-pull on refresh_run.
@@ -484,7 +423,7 @@ class GSheetConnectionsRepo(BaseRepo):
         explicit operator action and are excluded. Name kept for caller
         stability; see the query comment for the per-status rationale.
         """
-        cols = ", ".join(quote_ident(c) for c in _FULL_ROW_COLUMNS)
+        cols = ", ".join(quote_ident(c) for c in self.columns)
         rows = self._db.execute(
             # Auto-retry transient statuses on each refresh_run. auth_expired
             # / drift_detected / disconnected / failed stay sticky — those
@@ -494,4 +433,4 @@ class GSheetConnectionsRepo(BaseRepo):
             "WHERE status IN ('healthy', 'rate_limited', 'unreachable') "
             "ORDER BY created_at ASC, connection_id ASC"
         ).fetchall()
-        return [_decode_row(r) for r in rows]
+        return [self._decode_row(r) for r in rows]

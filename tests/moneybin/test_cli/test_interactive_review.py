@@ -247,7 +247,7 @@ def test_categorization_uses_versioned_id_and_explicit_category() -> None:
             "moneybin.services.review_decisions_service.ReviewDecisionsService"
         ) as decisions,
     ):
-        categories.return_value.get_active_categories.return_value = [
+        categories.return_value.queries.get_active_categories.return_value = [
             {"category_id": "cat-id", "category": "Food", "subcategory": "Dining"}
         ]
         assert apply_decision(
@@ -779,7 +779,7 @@ def test_selected_category_metadata_drift_is_refused(field: str, updated: str) -
             "moneybin.services.review_decisions_service.ReviewDecisionsService"
         ) as decisions,
     ):
-        categories.return_value.get_active_categories.side_effect = [
+        categories.return_value.queries.get_active_categories.side_effect = [
             [selected],
             [current],
         ]

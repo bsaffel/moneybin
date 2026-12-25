@@ -539,7 +539,7 @@ CATEGORIZE_ITEMS_TOTAL = Counter(
 
 CATEGORIZE_DURATION_SECONDS = Histogram(
     "moneybin_categorize_duration_seconds",
-    "Wall-clock duration of CategorizationService.categorize_items calls",
+    "Wall-clock duration of CategorizationOrchestrator.categorize_items calls",
 )
 
 CATEGORIZE_ERRORS_TOTAL = Counter(
@@ -731,7 +731,7 @@ ACCOUNT_IDS_REISSUED_TOTAL = Counter(
 
 ACCOUNT_LINK_REVIEW_PENDING = Gauge(
     "moneybin_account_link_review_pending",
-    "Current count of pending account_link_decisions.",
+    "Provisional accounts awaiting review in account_link_decisions.",
 )
 
 ACCOUNT_LINK_CONFIDENCE = Histogram(
@@ -780,7 +780,7 @@ DUPLICATE_ACCOUNT_PAIRS = Gauge(
 
 MERCHANT_LINK_REVIEW_PENDING = Gauge(
     "moneybin_merchant_link_review_pending",
-    "Current count of pending merchant_link_decisions (distinct provider ids).",
+    "Provider ids awaiting review in merchant_link_decisions.",
 )
 
 MERCHANT_LINK_CONFIDENCE = Histogram(
@@ -1131,7 +1131,8 @@ SECURITY_LINK_DECISION_OUTCOMES_TOTAL = Counter(
 
 SECURITY_LINK_REVIEW_PENDING = Gauge(
     "moneybin_security_link_review_pending",
-    "Current count of pending security_link_decisions.",
+    "Provider refs awaiting review in security_link_decisions; tied candidates "
+    "for one ref count once.",
 )
 
 # ── User-created reports ─────────────────────────────────────────────────────

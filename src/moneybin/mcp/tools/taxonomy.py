@@ -97,7 +97,9 @@ def _category_rows(
     query: str | None,
 ) -> list[CategoryRow]:
     """Return deterministically filtered category rows."""
-    rows = service.get_all_categories(include_inactive=include_inactive).categories
+    rows = service.queries.get_all_categories(
+        include_inactive=include_inactive
+    ).categories
     selected = [
         row
         for row in rows
@@ -120,7 +122,7 @@ def _merchant_rows(
     query: str | None,
 ) -> list[MerchantRow]:
     """Return deterministically filtered merchant rows."""
-    rows = service.list_merchants().merchants
+    rows = service.queries.list_merchants().merchants
     selected = [
         row
         for row in rows
@@ -354,7 +356,7 @@ def _preview_taxonomy_targets(
 ) -> TaxonomyTargetPlan:
     """Preflight one taxonomy batch on a read-only connection."""
     with get_database(read_only=True) as db:
-        return CategorizationService(db).plan_taxonomy_targets(targets)
+        return CategorizationService(db).applier.plan_taxonomy_targets(targets)
 
 
 def _apply_taxonomy_targets(

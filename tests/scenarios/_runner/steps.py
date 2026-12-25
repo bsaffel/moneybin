@@ -122,7 +122,7 @@ def _step_categorize(setup: SetupSpec, db: Database, env: dict[str, str]) -> Non
     # categorize_items is the wrong API here — it expects pre-decided
     # categories per transaction (used by the agent/UI flow), not auto-
     # classification from descriptions.
-    CategorizationService(db).categorize_pending()
+    CategorizationService(db).orchestrator.categorize_pending()
 
 
 def _step_migrate(setup: SetupSpec, db: Database, env: dict[str, str]) -> None:

@@ -100,20 +100,8 @@ class MerchantLinksService:
     # ------------------------------------------------------------------
 
     def count_pending(self) -> int:
-        """Number of DISTINCT provider entity ids with pending, non-reversed decisions.
-
-        The review unit is the provider entity id, not the raw decision row —
-        one entity id with two candidate proposals counts as one item, not two.
-        Returns 0 when the table does not yet exist. Single source of truth
-        shared with the observability gauge via
-        ``count_pending_merchant_link_decisions`` (imported lazily — the
-        resolver must not import this service back).
-        """
-        from moneybin.services.merchant_resolver import (
-            count_pending_merchant_link_decisions,
-        )
-
-        return count_pending_merchant_link_decisions(self._db)
+        """Distinct provider entity ids awaiting review (fresh DB -> 0)."""
+        return self._decisions.count_pending()
 
     def pending(
         self, *, limit: int | None = None, decision_id: str | None = None
@@ -135,7 +123,6 @@ class MerchantLinksService:
             self._decisions.list_pending()
             if limit is None and decision_id is None
             else self._decisions.list_pending_groups(
-                group_columns=("source_type", "ref_value"),
                 item_id_columns=("source_type", "ref_value"),
                 limit=limit,
                 decision_id=decision_id,
@@ -305,11 +292,10 @@ class MerchantLinksService:
         # (the resolver pulls in the categorization stack, which reaches back here).
         from moneybin.services.merchant_resolver import (
             MerchantResolver,
-            refresh_merchant_link_pending_gauge,
         )
 
         result = MerchantResolver(self._db, actor=self._actor).harvest()
-        refresh_merchant_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
         logger.info(
             f"Merchant linking complete: {result.bound} linked automatically, "
             f"{result.conflicts} sent for review."
@@ -320,11 +306,7 @@ class MerchantLinksService:
         """Record metrics after an enclosing transaction commits."""
         for outcome in outcomes:
             MERCHANT_LINK_OUTCOMES_TOTAL.labels(outcome=outcome).inc()
-        from moneybin.services.merchant_resolver import (
-            refresh_merchant_link_pending_gauge,
-        )
-
-        refresh_merchant_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()
 
     def set(  # mirrors the existing set_status verb shape; "set" is the surface verb
         self,
@@ -479,8 +461,4 @@ class MerchantLinksService:
 
         # Accept/reject changed the pending count — refresh the gauge.
         MERCHANT_LINK_OUTCOMES_TOTAL.labels(outcome=outcome).inc()
-        from moneybin.services.merchant_resolver import (
-            refresh_merchant_link_pending_gauge,
-        )
-
-        refresh_merchant_link_pending_gauge(self._db)
+        self._decisions.refresh_pending_gauge()

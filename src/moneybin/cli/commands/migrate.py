@@ -107,6 +107,8 @@ def migrate_apply(
                 )
                 return
 
+            # This runner read the directory again, after the open's own check.
+            runner.check_restart_required()
             with operation_progress(terminal) as report:
                 report(ProgressEvent("Applying migrations"))
                 result = runner.apply_all()

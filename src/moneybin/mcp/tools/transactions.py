@@ -140,7 +140,7 @@ def _transaction_merchant_candidates(
             display_name=row.canonical_name,
             aliases=(row.raw_pattern,) if row.raw_pattern is not None else (),
         )
-        for row in service.list_merchants().merchants
+        for row in service.queries.list_merchants().merchants
     ]
 
 

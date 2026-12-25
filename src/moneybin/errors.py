@@ -314,7 +314,11 @@ def classify_user_error(exc: BaseException) -> UserError | None:
         SchemaDriftError,
         database_key_error_hint,
     )
-    from moneybin.migrations import MigrationError, UnsupportedDatabaseError
+    from moneybin.migrations import (
+        MigrationError,
+        MigrationRestartRequiredError,
+        UnsupportedDatabaseError,
+    )
     from moneybin.secrets import (  # keeps errors.py import-light
         SecretNotFoundError,
         SecretStorageUnavailableError,
@@ -327,6 +331,17 @@ def classify_user_error(exc: BaseException) -> UserError | None:
             str(exc),
             code=error_codes.INFRA_DATABASE_BASELINE_UNSUPPORTED,
             hint="Keep the original file until a restored or upgraded copy opens.",
+        )
+    if isinstance(exc, MigrationRestartRequiredError):
+        # No `db migrate apply` here: it would upgrade the database underneath
+        # a server that is still running the old code.
+        return UserError(
+            str(exc),
+            code=error_codes.INFRA_RESTART_REQUIRED,
+            hint=(
+                "If an AI app runs MoneyBin for you, quit and reopen that app. "
+                "In a terminal, run the command again."
+            ),
         )
     if isinstance(exc, MigrationError):
         if not exc.retryable:

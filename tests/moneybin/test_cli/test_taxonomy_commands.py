@@ -26,17 +26,19 @@ def test_categories_list_json_envelope_and_service_args(
 ) -> None:
     """List emits the standard envelope and forwards the inactive filter."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
-    mock_service_cls.return_value.get_all_categories.return_value = CategoriesPayload(
-        categories=[
-            CategoryRow(
-                category_id="FOOD",
-                category="Food",
-                subcategory=None,
-                description=None,
-                is_default=True,
-                is_active=True,
-            )
-        ]
+    mock_service_cls.return_value.queries.get_all_categories.return_value = (
+        CategoriesPayload(
+            categories=[
+                CategoryRow(
+                    category_id="FOOD",
+                    category="Food",
+                    subcategory=None,
+                    description=None,
+                    is_default=True,
+                    is_active=True,
+                )
+            ]
+        )
     )
 
     result = runner.invoke(
@@ -48,7 +50,7 @@ def test_categories_list_json_envelope_and_service_args(
     envelope = json.loads(result.stdout)
     assert envelope["data"]["categories"][0]["category_id"] == "FOOD"
     assert envelope["summary"]["sensitivity"] == "low"
-    mock_service_cls.return_value.get_all_categories.assert_called_once_with(
+    mock_service_cls.return_value.queries.get_all_categories.assert_called_once_with(
         include_inactive=True
     )
 
@@ -60,7 +62,7 @@ def test_categories_create_forwards_subcategory_shape(
 ) -> None:
     """A parent creates a subcategory using the service's category-first shape."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
-    mock_service_cls.return_value.create_category.return_value = "cat-1"
+    mock_service_cls.return_value.applier.create_category.return_value = "cat-1"
 
     result = runner.invoke(
         categories_app,
@@ -70,7 +72,7 @@ def test_categories_create_forwards_subcategory_shape(
     assert result.exit_code == 0, result.output
     assert "Category created" in result.stdout
     assert "Category ID: cat-1" in result.stdout
-    mock_service_cls.return_value.create_category.assert_called_once_with(
+    mock_service_cls.return_value.applier.create_category.assert_called_once_with(
         "Food",
         subcategory="Coffee",
         actor="cli",
@@ -83,7 +85,7 @@ def test_categories_create_json_emits_typed_result_envelope(
     mock_get_db: MagicMock, mock_service_cls: MagicMock
 ) -> None:
     mock_get_db.return_value.__enter__.return_value = MagicMock()
-    mock_service_cls.return_value.create_category.return_value = "cat-1"
+    mock_service_cls.return_value.applier.create_category.return_value = "cat-1"
 
     result = runner.invoke(
         categories_app,
@@ -123,7 +125,7 @@ def test_categories_set_forwards_inactive_state(
     assert "Category updated" in result.stdout
     assert "Category ID: cat-1" in result.stdout
     assert "disabled" in result.stdout
-    mock_service_cls.return_value.toggle_category.assert_called_once_with(
+    mock_service_cls.return_value.applier.toggle_category.assert_called_once_with(
         "cat-1",
         is_active=False,
         actor="cli",
@@ -158,18 +160,20 @@ def test_merchants_list_json_envelope(
 ) -> None:
     """Merchant list emits its MEDIUM envelope while accepting --quiet."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
-    mock_service_cls.return_value.list_merchants.return_value = MerchantsPayload(
-        merchants=[
-            MerchantRow(
-                merchant_id="merchant-1",
-                raw_pattern="COFFEE",
-                match_type="contains",
-                canonical_name="Coffee Shop",
-                category="Food",
-                subcategory="Coffee",
-                category_id="cat_food_coffee",
-            )
-        ]
+    mock_service_cls.return_value.queries.list_merchants.return_value = (
+        MerchantsPayload(
+            merchants=[
+                MerchantRow(
+                    merchant_id="merchant-1",
+                    raw_pattern="COFFEE",
+                    match_type="contains",
+                    canonical_name="Coffee Shop",
+                    category="Food",
+                    subcategory="Coffee",
+                    category_id="cat_food_coffee",
+                )
+            ]
+        )
     )
 
     result = runner.invoke(
@@ -182,7 +186,7 @@ def test_merchants_list_json_envelope(
     assert envelope["data"]["merchants"][0]["merchant_id"] == "merchant-1"
     assert envelope["data"]["merchants"][0]["category_id"] == "cat_food_coffee"
     assert envelope["summary"]["sensitivity"] == "medium"
-    mock_service_cls.return_value.list_merchants.assert_called_once_with()
+    mock_service_cls.return_value.queries.list_merchants.assert_called_once_with()
 
 
 @patch("moneybin.services.categorization.CategorizationService")
@@ -192,18 +196,20 @@ def test_merchants_list_text_carries_category_id_with_the_category_label(
 ) -> None:
     """A label without its stable ID cannot be safely used by a later command."""
     mock_get_db.return_value.__enter__.return_value = MagicMock()
-    mock_service_cls.return_value.list_merchants.return_value = MerchantsPayload(
-        merchants=[
-            MerchantRow(
-                merchant_id="merchant-1",
-                raw_pattern="COFFEE",
-                match_type="contains",
-                canonical_name="Coffee Shop",
-                category="Food",
-                subcategory="Coffee",
-                category_id="cat_food_coffee",
-            )
-        ]
+    mock_service_cls.return_value.queries.list_merchants.return_value = (
+        MerchantsPayload(
+            merchants=[
+                MerchantRow(
+                    merchant_id="merchant-1",
+                    raw_pattern="COFFEE",
+                    match_type="contains",
+                    canonical_name="Coffee Shop",
+                    category="Food",
+                    subcategory="Coffee",
+                    category_id="cat_food_coffee",
+                )
+            ]
+        )
     )
 
     result = runner.invoke(merchants_app, ["list", "--quiet", "--no-pager"])

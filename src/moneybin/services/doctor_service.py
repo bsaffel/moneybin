@@ -3319,7 +3319,7 @@ class DoctorService:
         work ``moneybin review`` will actually offer.
         """
         try:
-            coverage = CategorizationService(self._db).coverage()
+            coverage = CategorizationService(self._db).queries.coverage()
         except Exception:  # core schema may not exist before first transform
             # DEPRECATED: doctor-skip-on-any-exception
             return InvariantResult(

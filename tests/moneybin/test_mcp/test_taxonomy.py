@@ -28,6 +28,7 @@ from moneybin.protocol.write_contracts import (
     SourceCategoryStateRequest,
 )
 from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization.queries import CategorizationQueries
 
 from .schema_assertions import (
     assert_literal_values,
@@ -203,8 +204,8 @@ async def test_source_category_binding_names_the_resolved_destination() -> None:
     )
     with get_database(read_only=False) as db:
         service = CategorizationService(db)
-        category_id = service.create_category("Coffee", actor="test")
-        plan = service.plan_taxonomy_targets([_to_taxonomy_target(request)])
+        category_id = service.applier.create_category("Coffee", actor="test")
+        plan = service.applier.plan_taxonomy_targets([_to_taxonomy_target(request)])
 
     assert category_id in _taxonomy_binding([request], plan).resolved_ids
 
@@ -602,8 +603,8 @@ async def test_taxonomy_rejects_duplicate_normalized_category_candidates() -> No
     with get_database(read_only=False) as db:
         service = CategorizationService(db)
         candidate_ids = {
-            service.create_category("Task 6 Ambiguous"),
-            service.create_category("task 6 ambiguous"),
+            service.applier.create_category("Task 6 Ambiguous"),
+            service.applier.create_category("task 6 ambiguous"),
         }
 
     response = await taxonomy_set_coarse(
@@ -940,7 +941,7 @@ async def test_taxonomy_filters_sorts_and_paginates_exactly() -> None:
         ]
     )
     with patch.object(
-        CategorizationService,
+        CategorizationQueries,
         "get_all_categories",
         return_value=payload,
     ):
@@ -986,7 +987,7 @@ async def test_taxonomy_merchants_filter_is_deterministic() -> None:
             _merchant("merchant-c", "Grocer", "market"),
         ]
     )
-    with patch.object(CategorizationService, "list_merchants", return_value=payload):
+    with patch.object(CategorizationQueries, "list_merchants", return_value=payload):
         response = await taxonomy_coarse(view="merchants", query="COFFEE")
 
     assert [row.merchant_id for row in response.data.rows] == [
@@ -1001,7 +1002,7 @@ async def test_taxonomy_continuation_survives_first_page_removal(
     view: Literal["categories", "merchants"],
 ) -> None:
     with patch.object(
-        CategorizationService,
+        CategorizationQueries,
         _taxonomy_method(view),
         side_effect=[
             _taxonomy_payload(view, ["item-b", "item-c"]),
@@ -1029,7 +1030,7 @@ async def test_taxonomy_continuation_excludes_prepended_row(
     view: Literal["categories", "merchants"],
 ) -> None:
     with patch.object(
-        CategorizationService,
+        CategorizationQueries,
         _taxonomy_method(view),
         side_effect=[
             _taxonomy_payload(view, ["item-b", "item-c"]),
@@ -1057,7 +1058,7 @@ async def test_taxonomy_continuation_excludes_appended_row(
     view: Literal["categories", "merchants"],
 ) -> None:
     with patch.object(
-        CategorizationService,
+        CategorizationQueries,
         _taxonomy_method(view),
         side_effect=[
             _taxonomy_payload(view, ["item-b", "item-c"]),
@@ -1095,7 +1096,7 @@ async def test_taxonomy_rejects_typed_key_shape_before_reading_live_rows(
         after=(2,),
         total=2,
     )
-    with patch.object(CategorizationService, _taxonomy_method(view)) as read:
+    with patch.object(CategorizationQueries, _taxonomy_method(view)) as read:
         response = await taxonomy_coarse(view=view, cursor=cursor)
 
     assert response.error is not None
@@ -1118,7 +1119,7 @@ async def test_taxonomy_rejects_after_beyond_snapshot_before_reading_live_rows(
         after=("item-c",),
         total=2,
     )
-    with patch.object(CategorizationService, _taxonomy_method(view)) as read:
+    with patch.object(CategorizationQueries, _taxonomy_method(view)) as read:
         response = await taxonomy_coarse(view=view, cursor=cursor)
 
     assert response.error is not None
@@ -1134,13 +1135,13 @@ async def test_taxonomy_cursor_is_bound_to_view() -> None:
         ]
     )
     with patch.object(
-        CategorizationService,
+        CategorizationQueries,
         "get_all_categories",
         return_value=payload,
     ):
         first = await taxonomy_coarse(view="categories", limit=1)
 
-    with patch.object(CategorizationService, "list_merchants") as read:
+    with patch.object(CategorizationQueries, "list_merchants") as read:
         response = await taxonomy_coarse(
             view="merchants",
             limit=1,

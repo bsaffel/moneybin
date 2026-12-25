@@ -19,6 +19,7 @@ rather than per-method discipline:
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import date, datetime
@@ -26,6 +27,7 @@ from decimal import Decimal
 from typing import Any, ClassVar, cast
 
 import duckdb
+from prometheus_client import Gauge
 from sqlglot import exp
 
 from moneybin import error_codes
@@ -38,6 +40,8 @@ from moneybin.tables import TableRef
 from moneybin.temporal import format_utc
 from moneybin.temporal_contract import decode_audit_row, read_audit_temporal_policy
 
+logger = logging.getLogger(__name__)
+
 
 def quote_ident(name: str) -> str:
     """Double-quote a SQL identifier (security.md defense-in-depth for interpolation).
@@ -49,6 +53,10 @@ def quote_ident(name: str) -> str:
     return exp.to_identifier(name, quoted=True).sql("duckdb")
 
 
+#: A row's primary key: one value, or a tuple in ``pk_columns`` order.
+type RowKey = str | tuple[object, ...]
+
+
 class BaseRepo:
     """Base class for repositories that own protected ``app.*`` mutation SQL.
 
@@ -57,12 +65,14 @@ class BaseRepo:
 
     1. open (or join) a transaction via :meth:`_transaction`,
     2. read the full pre-mutation row,
-    3. perform the ``INSERT`` / ``UPDATE`` / ``DELETE``,
-    4. read the full post-mutation row (for ``INSERT`` / ``UPDATE``),
-    5. emit a paired audit row via :meth:`_emit_audit`,
+    3. write through :meth:`_audited_write` or :meth:`_audited_delete`, which
+       pair the statement with its audit row,
 
     returning the :class:`AuditEvent` so callers can thread its ``audit_id`` as
     ``parent_audit_id`` on subsequent mutations in the same user action.
+
+    Methods that change several rows per statement, or whose audit image is not
+    one row of ``table_ref``, write by hand and call :meth:`_emit_audit`.
     """
 
     #: Stable repository label for the ``app_mutation_audit_emitted_total`` metric.
@@ -76,6 +86,14 @@ class BaseRepo:
     #: ``transaction_tags`` = ``(transaction_id, tag)``) work uniformly. The undo
     #: engine builds its WHERE clause from these.
     pk_columns: ClassVar[tuple[str, ...]]
+
+    #: Every column of ``table_ref``, in the order an audit image lists them.
+    #: Read by :meth:`_read_row`, so by every repo that uses
+    #: :meth:`_audited_write` or :meth:`_audited_delete`.
+    columns: ClassVar[tuple[str, ...]]
+
+    #: Members of ``columns`` stored as JSON text, decoded for the audit image.
+    json_columns: ClassVar[frozenset[str]] = frozenset()
 
     #: Column(s) whose values, joined by :attr:`target_id_separator`, are the
     #: audit ``target_id`` of a row. Defaults to ``pk_columns``. Undo rows and the
@@ -196,6 +214,105 @@ class BaseRepo:
             dependency_publication(self._db),
         ):
             yield
+
+    def _audited_write(
+        self,
+        sql: str,
+        params: list[Any],
+        *,
+        key: RowKey,
+        before: dict[str, Any] | None,
+        action: str,
+        actor: str,
+        parent_audit_id: str | None = None,
+        context: dict[str, Any] | None = None,
+    ) -> AuditEvent:
+        """Run one single-row ``INSERT``/``UPDATE`` and record its audit row.
+
+        Call inside :meth:`_transaction`. ``before`` has no default so that each
+        caller says what was there: :meth:`_require_row` for a row that must
+        exist, :meth:`_read_row` for an upsert, ``None`` for a new row. ``key``
+        locates the row *after* the write.
+        """
+        self._db.execute(sql, params)
+        after = self._require_row(key)
+        return self._emit_audit(
+            action=action,
+            target=(*self._audit_target, self._row_target_id(after)),
+            before=self._serialize_for_audit(before),
+            after=self._serialize_for_audit(after),
+            actor=actor,
+            parent_audit_id=parent_audit_id,
+            context=context,
+        )
+
+    def _audited_delete(
+        self,
+        before: dict[str, Any],
+        *,
+        action: str,
+        actor: str,
+        parent_audit_id: str | None = None,
+        context: dict[str, Any] | None = None,
+    ) -> AuditEvent:
+        """Delete the row ``before`` describes and record its audit row.
+
+        Call inside :meth:`_transaction`, with the full row just read there.
+        """
+        where, params = self._pk_where(before)
+        self._db.execute(
+            f"DELETE FROM {self.table_ref.full_name} WHERE {where}",  # noqa: S608  # TableRef + sqlglot-quoted pk; values parameterized
+            params,
+        )
+        return self._emit_audit(
+            action=action,
+            target=(*self._audit_target, self._row_target_id(before)),
+            before=self._serialize_for_audit(before),
+            after=None,
+            actor=actor,
+            parent_audit_id=parent_audit_id,
+            context=context,
+        )
+
+    def _decode_row(self, row: tuple[Any, ...]) -> dict[str, Any]:
+        """Map a fetched ``columns`` row to values, decoding ``json_columns``."""
+        out: dict[str, Any] = {}
+        for column, value in zip(self.columns, row, strict=True):
+            out[column] = (
+                json.loads(value)
+                if column in self.json_columns and isinstance(value, str)
+                else value
+            )
+        return out
+
+    def _read_row(self, key: RowKey) -> dict[str, Any] | None:
+        """Read one full row by primary key, or ``None``."""
+        cols = ", ".join(quote_ident(c) for c in self.columns)
+        where, params = self._pk_where(self._key_values(key))
+        row = self._db.execute(
+            f"SELECT {cols} FROM {self.table_ref.full_name} WHERE {where}",  # noqa: S608  # TableRef + sqlglot-quoted identifiers; values parameterized
+            params,
+        ).fetchone()
+        return None if row is None else self._decode_row(row)
+
+    def _require_row(self, key: RowKey) -> dict[str, Any]:
+        """Read one full row by primary key, or raise ``ValueError``.
+
+        So a mutation on a missing key raises instead of recording a change that
+        never happened.
+        """
+        row = self._read_row(key)
+        if row is None:
+            described = ", ".join(
+                f"{col}={value!r}" for col, value in self._key_values(key).items()
+            )
+            raise ValueError(f"{described} not found")
+        return row
+
+    def _key_values(self, key: RowKey) -> dict[str, Any]:
+        """Pair a primary key with ``pk_columns``."""
+        values = key if isinstance(key, tuple) else (key,)
+        return dict(zip(self.pk_columns, values, strict=True))
 
     def _emit_audit(
         self,
@@ -615,16 +732,16 @@ class LinkDecisionsRepoBase(BaseRepo):
     """Shared audited mechanics for link-decision review queues.
 
     Concrete queues provide their table shape, action prefix, review ordering,
-    and optional pending-gauge refresher. Domain-specific decision input and
+    review unit, and pending gauge. Domain-specific decision input and
     transition validation remain on the concrete repositories.
     """
 
     abstract: ClassVar[bool] = True
-    columns: ClassVar[tuple[str, ...]]
-    json_columns: ClassVar[frozenset[str]]
     action_prefix: ClassVar[str]
     pending_order_by: ClassVar[tuple[str, ...]]
-    pending_gauge_hook: ClassVar[Callable[[Database], None] | None] = None
+    #: Columns naming what one review item is about; its candidates may be tied.
+    review_unit: ClassVar[tuple[str, ...]]
+    pending_gauge: ClassVar[Gauge]
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         """Treat concrete decision queues as concrete while keeping this base abstract."""
@@ -632,21 +749,19 @@ class LinkDecisionsRepoBase(BaseRepo):
         super().__init_subclass__(**kwargs)
 
     def refresh_pending_gauge(self) -> None:
-        """Refresh this queue's metric after an undo restores decision rows."""
-        hook = type(self).pending_gauge_hook
-        if hook is not None:
-            hook(self._db)
+        """Set this queue's gauge to :meth:`count_pending`; log a failure, never raise.
 
-    def _decode_row(self, row: tuple[Any, ...]) -> dict[str, Any]:
-        """Map a fetched decision row to values, decoding declared JSON columns."""
-        out: dict[str, Any] = {}
-        for column, value in zip(self.columns, row, strict=True):
-            out[column] = (
-                json.loads(value)
-                if column in self.json_columns and isinstance(value, str)
-                else value
+        Callers refresh after their decision commits, so raising would report a
+        saved decision as an error, and skip any work the caller still has to do.
+        """
+        try:
+            self.pending_gauge.set(self.count_pending())
+        except Exception as exc:  # telemetry must not fail a committed decision
+            # Type, not message: a DuckDB error can carry the database path.
+            logger.warning(
+                f"Could not refresh the {self.table_ref.name} pending gauge: "
+                f"{type(exc).__name__}"
             )
-        return out
 
     def _columns_sql(self) -> str:
         """Quoted projection for this queue's full-row reads."""
@@ -806,7 +921,6 @@ class LinkDecisionsRepoBase(BaseRepo):
     def list_pending_groups(
         self,
         *,
-        group_columns: tuple[str, ...],
         item_id_columns: tuple[str, ...],
         limit: int | None = None,
         decision_id: str | None = None,
@@ -814,10 +928,9 @@ class LinkDecisionsRepoBase(BaseRepo):
         """Read complete selected groups before decoding or display enrichment."""
         if limit is not None and limit <= 0:
             return []
-        if not group_columns or not set(group_columns + item_id_columns) <= set(
-            self.columns
-        ):
+        if not set(item_id_columns) <= set(self.columns):
             raise ValueError("Review grouping must use declared repository columns")
+        group_columns = self.review_unit
         group_sql = ", ".join(quote_ident(column) for column in group_columns)
         order_sql = ", ".join(quote_ident(column) for column in self.pending_order_by)
         # A legacy group's displayed source is its first decision's source.
@@ -862,12 +975,18 @@ class LinkDecisionsRepoBase(BaseRepo):
             return []
         return [self._decode_row(row) for row in rows]
 
-    def _count_pending(self) -> int:
-        """Return pending queue depth, treating an uninitialized queue as empty."""
+    def count_pending(self) -> int:
+        """Return how many items await review, treating a missing table as empty.
+
+        Tied candidates for one ``review_unit`` are one item, as in
+        :meth:`list_pending_groups`.
+        """
+        unit_sql = ", ".join(quote_ident(column) for column in self.review_unit)
         try:
             row = self._db.execute(
-                f"SELECT COUNT(*) FROM {self.table_ref.full_name} "  # noqa: S608  # TableRef constant
-                "WHERE status = 'pending'"
+                f"SELECT COUNT(*) FROM (SELECT DISTINCT {unit_sql} "  # noqa: S608  # TableRef + code-supplied quoted columns
+                f"FROM {self.table_ref.full_name} "
+                "WHERE status = 'pending' AND reversed_at IS NULL)"
             ).fetchone()
         except duckdb.CatalogException:
             return 0
