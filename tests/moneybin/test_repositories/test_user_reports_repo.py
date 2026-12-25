@@ -118,9 +118,7 @@ def _create(repo: UserReportsRepo, **overrides: Any) -> str:
         "description": "Monthly coffee outlay",
         "query_sql": "SELECT COUNT(*) AS n FROM core.fct_transactions",
         "params": [{"name": "month", "annotation": "str", "required": True}],
-        "classes": {"n": "AGGREGATE"},
         "semantics": {"kind": "unknown"},
-        "class_fingerprint": "fp-0001",
         "actor": "cli",
     }
     event = repo.create(**(kwargs | overrides))
@@ -139,7 +137,6 @@ def test_create_stores_the_report_and_audits_the_complete_row(
     stored = repo.get(report_id)
     assert stored is not None
     assert stored["name"] == "coffee-spend"
-    assert stored["classes"] == {"n": "AGGREGATE"}
     assert stored["params"] == [
         {"name": "month", "annotation": "str", "required": True}
     ]
@@ -151,7 +148,7 @@ def test_create_stores_the_report_and_audits_the_complete_row(
     assert action == "user_report.create"
     assert (schema, table, target_id) == ("app", "user_reports", report_id)
     assert before is None
-    assert json.loads(after)["class_fingerprint"] == "fp-0001"
+    assert json.loads(after)["query_sql"].startswith("SELECT COUNT(*)")
     assert actor == "cli"
     assert _metric("user_report.create") == before_metric + 1
 
@@ -173,10 +170,7 @@ def test_set_captures_every_column_of_the_pre_mutation_row(
         "description",
         "query_sql",
         "params",
-        "classes",
         "semantics",
-        "class_downgrades",
-        "class_fingerprint",
         "is_active",
         "created_at",
         "updated_at",
@@ -188,8 +182,8 @@ def test_set_leaves_columns_it_was_not_given_intact(repo: UserReportsRepo) -> No
     """A partial update must not null the columns the caller omitted.
 
     The failure this catches is a single ``UPDATE`` that lists every column and
-    binds ``None`` for the absent ones — which would silently discard the SQL,
-    the class map, and the fingerprint on a description edit.
+    binds ``None`` for the absent ones — which would silently discard the SQL
+    and the parameters on a description edit.
     """
     report_id = _create(repo)
 
@@ -199,12 +193,10 @@ def test_set_leaves_columns_it_was_not_given_intact(repo: UserReportsRepo) -> No
     assert stored is not None
     assert stored["description"] == "Rewritten"
     assert stored["query_sql"] == "SELECT COUNT(*) AS n FROM core.fct_transactions"
-    assert stored["classes"] == {"n": "AGGREGATE"}
     assert stored["semantics"] == {"kind": "unknown"}
     assert stored["params"] == [
         {"name": "month", "annotation": "str", "required": True}
     ]
-    assert stored["class_fingerprint"] == "fp-0001"
     assert stored["is_active"] is True
 
 
@@ -218,54 +210,6 @@ def test_set_can_write_a_null_description(repo: UserReportsRepo) -> None:
     assert stored is not None
     assert stored["description"] is None
     assert stored["query_sql"] == "SELECT COUNT(*) AS n FROM core.fct_transactions"
-
-
-def test_set_of_metadata_alone_leaves_the_fingerprint_untouched(
-    repo: UserReportsRepo,
-) -> None:
-    """A fresh fingerprint over a stale class map is the leak, not a stale one.
-
-    Storing the current fingerprint on a metadata-only write would put the next
-    run on the Match branch and serve the stale map with no re-resolution.
-    """
-    report_id = _create(repo)
-
-    repo.set(report_id, description="Rewritten", is_active=False, actor="cli")
-
-    stored = repo.get(report_id)
-    assert stored is not None
-    assert stored["class_fingerprint"] == "fp-0001"
-    assert stored["is_active"] is False
-
-
-def test_the_repo_does_not_enforce_the_masking_floor(
-    repo: UserReportsRepo,
-) -> None:
-    """Pins where the "only reclassify may lower a class" rule does *not* live.
-
-    ``set`` and ``create`` take whatever ``classes`` map they are handed. The
-    floor — confirmation, ``is_weaker_class``, and the audited reason — is
-    enforced one layer up in ``UserReportsService.reclassify``, deliberately: the
-    repo is the audited write primitive for every mutation, and a class check here
-    would have to be satisfied by the save path too, which legitimately writes any
-    derived class.
-
-    So this test asserts a *weakening lands* — not because that is desirable, but
-    because a future caller reaching this method directly (a script, a migration,
-    a new service method) bypasses the gate entirely and nothing here would say
-    so. If a floor is ever added at this layer, this test should fail and be
-    replaced by its inverse.
-    """
-    report_id = _create(repo, classes={"n": DataClass.ROUTING_NUMBER.value})
-
-    repo.set(report_id, classes={"n": DataClass.AGGREGATE.value}, actor="script")
-
-    stored = repo.get(report_id)
-    assert stored is not None
-    assert stored["classes"] == {"n": DataClass.AGGREGATE.value}
-    # The audit row is the only trace such a call leaves: no reason, no
-    # confirmation, no `class_downgrades` entry naming the column.
-    assert stored["class_downgrades"] == {}
 
 
 def test_list_filters_archived_reports_at_the_repo_layer(
@@ -340,8 +284,6 @@ def test_a_deleted_report_is_restored_by_undo(
     restored = repo.get(report_id)
     assert restored is not None
     assert restored["name"] == "coffee-spend"
-    assert restored["classes"] == {"n": "AGGREGATE"}
-    assert restored["class_fingerprint"] == "fp-0001"
 
 
 def test_create_rolls_back_when_audit_raises(db: Database) -> None:
@@ -354,3 +296,29 @@ def test_create_rolls_back_when_audit_raises(db: Database) -> None:
         _create(repo)
 
     assert db.execute("SELECT 1 FROM app.user_reports").fetchall() == []
+
+
+def test_undo_restores_a_report_audited_before_its_classes_were_dropped(
+    db: Database, repo: UserReportsRepo
+) -> None:
+    """An audit image keeps the columns its table had, and undo replays the image."""
+    report_id = _create(repo)
+    event = repo.delete(report_id, actor="cli")
+    (stored,) = db.execute(
+        "SELECT before_value FROM app.audit_log WHERE audit_id = ?", [event.audit_id]
+    ).fetchall()
+    image = json.loads(stored[0]) | {
+        "classes": {"n": "aggregate"},
+        "class_downgrades": {},
+        "class_fingerprint": "fp-0001",
+    }
+    db.execute(
+        "UPDATE app.audit_log SET before_value = ? WHERE audit_id = ?",
+        [json.dumps(image), event.audit_id],
+    )
+
+    UndoService(db).undo(event.operation_id, actor="cli")
+
+    restored = repo.get(report_id)
+    assert restored is not None
+    assert restored["name"] == "coffee-spend"

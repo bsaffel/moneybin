@@ -17,6 +17,8 @@ Per design — no per-endpoint configuration knobs unless evidence demands them.
 
 from __future__ import annotations
 
+import ipaddress
+import json
 import logging
 import sys
 import time
@@ -24,16 +26,36 @@ import webbrowser
 from datetime import date
 from pathlib import Path
 from typing import Any, TypeVar, cast
+from urllib.parse import unquote_to_bytes, urlsplit
 from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from moneybin import error_codes
+from moneybin.connectors.sync_encryption_models import (
+    AckRequest,
+    AckResponse,
+    ActivationResult,
+    DeliveryAdmission,
+    DeliveryDescriptor,
+    DeliveryLimits,
+    DeliveryStatus,
+    KeyReadiness,
+    RegistrationChallenge,
+    Subject,
+    TriggerRequest,
+)
 from moneybin.connectors.sync_errors import (
     SyncAPIError,
     SyncAuthError,
     SyncLinkError,
     SyncTimeoutError,
+)
+from moneybin.connectors.sync_key_models import (
+    KeyActionStart,
+    KeyActionStatus,
+    parse_key_json,
 )
 from moneybin.connectors.sync_models import (
     AuthToken,
@@ -49,6 +71,7 @@ from moneybin.connectors.sync_models import (
     SyncStatusV2Response,
     SyncTriggerV2Response,
 )
+from moneybin.errors import UserError
 from moneybin.metrics.registry import SYNC_AUTH_REFRESH_OUTCOMES
 from moneybin.secrets import (
     SecretNotFoundError,
@@ -76,6 +99,41 @@ _LINK_POLL_INTERVAL = 3.0
 # giving up. Decoupled from the HTTP timeouts above: completing a real bank's
 # OAuth + MFA can legitimately take minutes, far longer than any single request.
 _LINK_POLL_DEADLINE = 300.0
+_KEY_CONTROL_BYTES = 131072
+_KEY_BACKUP_BYTES = DeliveryLimits().recovery_backup_bytes
+_READINESS_PATH = "/sync/keys/readiness"
+_READINESS_BYTES = 16384
+
+
+def validate_server_url_transport(
+    server_url: str, *, allow_path_encoding: bool = False
+) -> None:
+    """Require an exact HTTPX spelling except for ordinary sync's saved paths."""
+    try:
+        canonical = str(httpx.URL(server_url))
+        if canonical == server_url:
+            return
+        if allow_path_encoding:
+            # Older profiles retained literal spaces and Unicode in the API prefix.
+            # Only path escaping may differ, never the authority or path segments.
+            original = urlsplit(server_url)
+            wire = urlsplit(canonical)
+            if (
+                original.username is None
+                and not original.query
+                and not original.fragment
+                and server_url.removesuffix(original.path)
+                == canonical.removesuffix(wire.path)
+                and unquote_to_bytes(original.path) == unquote_to_bytes(wire.path)
+            ):
+                return
+    except (ValueError, httpx.InvalidURL):
+        pass
+    raise UserError(
+        "The sync server address is not an unambiguous HTTP address.",
+        code=error_codes.MUTATION_INVALID_INPUT,
+        hint="Use an ASCII hostname and an encoded path without dot segments.",
+    ) from None
 
 
 class SyncClient:
@@ -92,6 +150,7 @@ class SyncClient:
     ) -> None:
         """Bind transport to a broker identity and its secure credential store."""
         self._server_url = server_url.rstrip("/")
+        validate_server_url_transport(self._server_url, allow_path_encoding=True)
         self._profile_id = profile_id
         self._store = secret_store or SecretStore.for_sync(profile_id)
         self._client = httpx.Client(base_url=self._server_url, timeout=_DEFAULT_TIMEOUT)
@@ -364,12 +423,39 @@ class SyncClient:
             )
         return resp
 
-    def _refresh(self) -> None:
+    def _refresh(self, *, key_transport: bool = False) -> None:
         """Exchange refresh token for a new access token (rotating refresh tokens)."""
-        refresh = self._read_refresh_token()
-        if refresh is None:
-            self._clear_tokens()
+        pair = self._read_pair()
+        if pair is None:
+            if not key_transport:
+                self._clear_tokens()
             raise SyncAuthError("no refresh token stored — run `moneybin sync login`")
+        refresh = pair[1]
+        if key_transport:
+            try:
+                body = self._bounded_key_http(
+                    "POST",
+                    "/auth/refresh",
+                    token=None,
+                    content=json.dumps({"refresh_token": refresh}).encode(),
+                    maximum=16384,
+                )
+            except SyncAuthError:
+                SYNC_AUTH_REFRESH_OUTCOMES.labels(outcome="failed").inc()
+                # A login may have replaced the rejected pair during the request.
+                if self._read_pair() == pair:
+                    self._clear_tokens()
+                raise SyncAuthError(
+                    "session expired — run `moneybin sync login`"
+                ) from None
+            token = self._key_model(AuthToken, body)
+            if self._read_pair() != pair:
+                raise SyncAuthError("Sync login changed. Retry the retained operation.")
+            self._store_tokens(
+                access_token=token.access_token, refresh_token=token.refresh_token
+            )
+            SYNC_AUTH_REFRESH_OUTCOMES.labels(outcome="success").inc()
+            return
         try:
             resp = self._client.post("/auth/refresh", json={"refresh_token": refresh})
         except httpx.RequestError as e:
@@ -386,6 +472,282 @@ class SyncClient:
             refresh_token=token.refresh_token,
         )
         SYNC_AUTH_REFRESH_OUTCOMES.labels(outcome="success").inc()
+
+    def key_origin(self) -> str:
+        """Require encrypted transport and explicitly derive the bare AAD origin."""
+        from moneybin.privacy.sync_crypto import canonical_server_origin
+
+        validate_server_url_transport(self._server_url)
+        url = httpx.URL(self._server_url)
+        try:
+            loopback = (
+                url.host == "localhost" or ipaddress.ip_address(url.host).is_loopback
+            )
+        except ValueError:
+            loopback = False
+        if (
+            url.scheme not in {"https", "http"}
+            or not url.host
+            or url.userinfo
+            or url.query
+            or url.fragment
+            or (url.scheme == "http" and not loopback)
+        ):
+            raise SyncAPIError(
+                "Sync key operations require HTTPS or a loopback development server."
+            )
+        return canonical_server_origin(
+            str(url.copy_with(path="", query=None, fragment=None)).rstrip("/")
+        )
+
+    @staticmethod
+    def _key_model(model: type[ModelT], body: bytes) -> ModelT:
+        try:
+            return model.model_validate(parse_key_json(body))
+        except (ValueError, RecursionError, httpx.InvalidURL):
+            raise SyncAPIError("Invalid sync key response.") from None
+
+    def _bounded_key_http(
+        self,
+        method: str,
+        path: str,
+        *,
+        token: str | None,
+        content: bytes | None = None,
+        params: dict[str, str] | None = None,
+        maximum: int = _KEY_CONTROL_BYTES,
+        delivery: bool = False,
+        octets: bool = False,
+    ) -> bytes:
+        self.key_origin()
+        headers = {"Accept-Encoding": "identity", "Content-Type": "application/json"}
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+        if delivery:
+            headers["MoneyBin-Delivery-Version"] = "1"
+        headers["Accept"] = "application/octet-stream" if octets else "application/json"
+        try:
+            with self._client.stream(
+                method,
+                self._server_url + path,
+                content=content,
+                params=params,
+                headers=headers,
+                follow_redirects=False,
+                timeout=_DEFAULT_TIMEOUT,
+            ) as response:
+                if response.status_code == 401:
+                    raise SyncAuthError("Sync key authentication expired.")
+                if response.status_code < 200 or response.status_code >= 300:
+                    raise SyncAPIError("Sync key request refused.")
+                if (
+                    response.headers.get("content-encoding", "identity").lower()
+                    != "identity"
+                ):
+                    raise SyncAPIError("Compressed sync key response refused.")
+                length: int | None = None
+                media = response.headers.get("content-type", "").lower()
+                if media.split(";", 1)[0] != headers["Accept"]:
+                    raise SyncAPIError("Invalid sync response type.")
+                lengths = response.headers.get_list("content-length")
+                if lengths:
+                    if (
+                        len(lengths) != 1
+                        or len(lengths[0]) > len(str(maximum))
+                        or not lengths[0].isascii()
+                        or not lengths[0].isdecimal()
+                    ):
+                        raise SyncAPIError("Invalid sync response length.")
+                    length = int(lengths[0])
+                    if length > maximum:
+                        raise SyncAPIError("Sync response exceeds its size limit.")
+                if octets and (
+                    length is None
+                    or length < 1
+                    or response.headers.get("cache-control") != "no-store"
+                ):
+                    raise SyncAPIError("Invalid encrypted sync response.")
+                body = bytearray()
+                for chunk in response.iter_bytes(chunk_size=4096):
+                    if len(body) + len(chunk) > maximum:
+                        raise SyncAPIError("Sync key response exceeds its size limit.")
+                    body.extend(chunk)
+                if length is not None and len(body) != length:
+                    raise SyncAPIError("Invalid encrypted delivery length.")
+                return bytes(body)
+        except httpx.HTTPError:
+            raise SyncAPIError(
+                "Sync key transport failed; retry the retained operation."
+            ) from None
+
+    def _key_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        expected: Subject | None,
+        content: bytes | None = None,
+        params: dict[str, str] | None = None,
+        maximum: int = _KEY_CONTROL_BYTES,
+        delivery: bool = False,
+        octets: bool = False,
+    ) -> bytes:
+        if expected is None and (method != "GET" or path != _READINESS_PATH):
+            raise SyncAPIError("A trusted sync identity is required.")
+        self.key_origin()
+        token = self._read_token()
+        if token is None:
+            raise SyncAuthError("Not authenticated; run `moneybin sync login`.")
+        for attempt in range(2):
+            try:
+                if expected is not None:
+                    # A concurrent login must not swap the bearer after this check.
+                    self._checked_readiness(
+                        self._bounded_key_http(
+                            "GET",
+                            _READINESS_PATH,
+                            token=token,
+                            maximum=_READINESS_BYTES,
+                        ),
+                        expected,
+                    )
+                return self._bounded_key_http(
+                    method,
+                    path,
+                    token=token,
+                    content=content,
+                    params=params,
+                    maximum=maximum,
+                    delivery=delivery,
+                    octets=octets,
+                )
+            except SyncAuthError:
+                if self._read_token() != token:
+                    raise SyncAuthError(
+                        "Sync login changed. Retry the retained operation."
+                    ) from None
+                if attempt == 1:
+                    self._clear_tokens()
+                    SYNC_AUTH_REFRESH_OUTCOMES.labels(outcome="second_401").inc()
+                    raise SyncAuthError(
+                        "Sync key session expired after refresh."
+                    ) from None
+                self._refresh(key_transport=True)
+                token = self._read_token()
+                if token is None:
+                    raise SyncAuthError(
+                        "Sync key authentication unavailable."
+                    ) from None
+        raise SyncAuthError("Sync key authentication unavailable.")
+
+    @staticmethod
+    def _key_identifier(value: str) -> str:
+        try:
+            if str(UUID(value)) != value:
+                raise ValueError
+        except (ValueError, AttributeError, TypeError):
+            raise SyncAPIError("Invalid sync key identifier.") from None
+        return value
+
+    def _checked_readiness(self, body: bytes, expected: Subject | None) -> KeyReadiness:
+        result = self._key_model(KeyReadiness, body)
+        if expected is not None and result.subject != expected:
+            raise SyncAPIError(
+                "Sync identity changed; the retained key operation was refused."
+            )
+        if result.active and result.active.generation != result.current_generation:
+            raise SyncAPIError(
+                "Active sync recipient is outside the current generation."
+            )
+        return result
+
+    def key_readiness(self, *, expected: Subject | None = None) -> KeyReadiness:
+        """Read authenticated owner metadata independently of recovery bytes."""
+        body = self._key_request(
+            "GET", _READINESS_PATH, expected=None, maximum=_READINESS_BYTES
+        )
+        return self._checked_readiness(body, expected)
+
+    def key_stage(self, body: bytes, *, expected: Subject) -> RegistrationChallenge:
+        """Stage the exact retained registration body."""
+        return self._key_model(
+            RegistrationChallenge,
+            self._key_request(
+                "POST", "/sync/keys/registrations", expected=expected, content=body
+            ),
+        )
+
+    def key_backup(
+        self, *, expected: Subject, registration_id: str | None = None
+    ) -> bytes:
+        """Read exact encrypted backup bytes under the recovery cap."""
+        if registration_id is not None:
+            self._key_identifier(registration_id)
+        return self._key_request(
+            "GET",
+            "/sync/keys/backup",
+            expected=expected,
+            params={"registration_id": registration_id} if registration_id else None,
+            maximum=_KEY_BACKUP_BYTES,
+            octets=True,
+        )
+
+    def key_action_start(self, body: bytes, *, expected: Subject) -> KeyActionStart:
+        """Start an immutable broker-mediated browser action."""
+        return self._key_model(
+            KeyActionStart,
+            self._key_request(
+                "POST", "/sync/keys/actions", expected=expected, content=body
+            ),
+        )
+
+    def key_action_status(
+        self, action_id: str, *, expected: Subject
+    ) -> KeyActionStatus:
+        """Read authoritative action status without reconciling or mutating it."""
+        self._key_identifier(action_id)
+        return self._key_model(
+            KeyActionStatus,
+            self._key_request(
+                "GET",
+                f"/sync/keys/actions/{action_id}",
+                expected=expected,
+                maximum=16384,
+            ),
+        )
+
+    def key_action_restart(
+        self, action_id: str, *, expected: Subject
+    ) -> KeyActionStart:
+        """Explicitly restart eligible authority without replacing its stage."""
+        self._key_identifier(action_id)
+        return self._key_model(
+            KeyActionStart,
+            self._key_request(
+                "POST", f"/sync/keys/actions/{action_id}/restart", expected=expected
+            ),
+        )
+
+    def key_action_challenge(
+        self, action_id: str, *, expected: Subject
+    ) -> RegistrationChallenge:
+        """Read the action's current native possession challenge."""
+        self._key_identifier(action_id)
+        return self._key_model(
+            RegistrationChallenge,
+            self._key_request(
+                "GET", f"/sync/keys/actions/{action_id}/challenge", expected=expected
+            ),
+        )
+
+    def key_activate(self, body: bytes, *, expected: Subject) -> ActivationResult:
+        """Send or replay the exact retained activation body."""
+        return self._key_model(
+            ActivationResult,
+            self._key_request(
+                "POST", "/sync/keys/activate", expected=expected, content=body
+            ),
+        )
 
     # ------------------------------ Institutions ------------------------------
 
@@ -623,3 +985,118 @@ class SyncClient:
             SyncAckV2Response,
             job_id=job_id,
         )
+
+    def trigger_delivery(
+        self,
+        *,
+        expected: Subject,
+        provider_item_id: str | None = None,
+        reset_cursor: bool = False,
+    ) -> DeliveryAdmission:
+        """Queue a generation-pinned encrypted sync without readable fallback."""
+        try:
+            request = TriggerRequest.model_validate({
+                **(
+                    {"provider_item_id": provider_item_id}
+                    if provider_item_id is not None
+                    else {}
+                ),
+                "reset_cursor": reset_cursor,
+            })
+        except ValidationError:
+            raise SyncAPIError("Invalid encrypted delivery request.") from None
+        return self._key_model(
+            DeliveryAdmission,
+            self._key_request(
+                "POST",
+                "/sync/trigger",
+                delivery=True,
+                expected=expected,
+                content=request.model_dump_json(exclude_none=True).encode(),
+            ),
+        )
+
+    def get_delivery_status(self, job_id: str, *, expected: Subject) -> DeliveryStatus:
+        """Read bounded encrypted job status without provider metadata."""
+        self._key_identifier(job_id)
+        result = self._key_model(
+            DeliveryStatus,
+            self._key_request(
+                "GET",
+                "/sync/status",
+                delivery=True,
+                expected=expected,
+                params={"job_id": job_id},
+            ),
+        )
+        if result.job_id != job_id:
+            raise SyncAPIError("Invalid encrypted delivery response.")
+        return result
+
+    def get_delivery(self, job_id: str, *, expected: Subject) -> DeliveryDescriptor:
+        """Read the completed delivery descriptor containing no URLs."""
+        self._key_identifier(job_id)
+        result = self._key_model(
+            DeliveryDescriptor,
+            self._key_request(
+                "GET",
+                "/sync/data",
+                delivery=True,
+                expected=expected,
+                params={"job_id": job_id},
+            ),
+        )
+        if result.job_id != job_id:
+            raise SyncAPIError("Invalid encrypted delivery response.")
+        return result
+
+    def get_manifest(self, job_id: str, *, expected: Subject) -> bytes:
+        """Read exact bounded manifest ciphertext from the fixed broker path."""
+        self._key_identifier(job_id)
+        return self._key_request(
+            "GET",
+            f"/sync/data/{job_id}/manifest",
+            delivery=True,
+            expected=expected,
+            maximum=DeliveryLimits().manifest_ciphertext_bytes,
+            octets=True,
+        )
+
+    def get_fragment(self, job_id: str, sequence: int, *, expected: Subject) -> bytes:
+        """Read exact bounded fragment ciphertext from the fixed broker path."""
+        self._key_identifier(job_id)
+        if (
+            type(sequence) is not int
+            or not 0 <= sequence < DeliveryLimits().fragments_per_job
+        ):
+            raise SyncAPIError("Invalid encrypted fragment sequence.")
+        return self._key_request(
+            "GET",
+            f"/sync/data/{job_id}/fragments/{sequence}",
+            delivery=True,
+            expected=expected,
+            maximum=DeliveryLimits().ciphertext_fragment_bytes,
+            octets=True,
+        )
+
+    def ack_delivery(
+        self, job_id: str, *, manifest_digest: str, expected: Subject
+    ) -> AckResponse:
+        """Bind encrypted acknowledgement to the authenticated owner and manifest."""
+        try:
+            request = AckRequest(job_id=job_id, manifest_digest=manifest_digest)
+        except ValidationError:
+            raise SyncAPIError("Invalid encrypted acknowledgment.") from None
+        result = self._key_model(
+            AckResponse,
+            self._key_request(
+                "POST",
+                "/sync/ack",
+                delivery=True,
+                expected=expected,
+                content=request.model_dump_json().encode(),
+            ),
+        )
+        if result.job_id != job_id:
+            raise SyncAPIError("Invalid encrypted acknowledgment response.")
+        return result
