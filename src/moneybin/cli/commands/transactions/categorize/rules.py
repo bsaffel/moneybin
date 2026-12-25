@@ -352,7 +352,11 @@ def rules_create(
         validated, parse_errors = validate_rule_items(rules)
         with get_database(read_only=False) as db:
             result = CategorizationService(db).create_rules(
-                validated, reapply=reapply, actor="cli", allow_broad=allow_broad
+                validated,
+                reapply=reapply,
+                created_by="user",
+                actor="cli",
+                allow_broad=allow_broad,
             )
         result.merge_parse_errors(parse_errors)
         # The command-level flag a refused rule's exact-match rerun keeps. Its
@@ -415,11 +419,11 @@ def rules_create(
         else:
             # Every proposed rule was refused, or the batch was empty.
             title = f"{policy.symbols.failure} No rules created"
-        summary_pairs = [
-            ("Created", str(result.created)),
-            ("Existing", str(result.existing)),
-            ("Skipped", str(result.skipped)),
-            ("Conflicts", str(result.conflicts)),
+        summary_pairs: list[tuple[str, str | int]] = [
+            ("Created", result.created),
+            ("Existing", result.existing),
+            ("Skipped", result.skipped),
+            ("Conflicts", result.conflicts),
         ]
         if result.recategorized is not None:
             summary_pairs.append((
@@ -848,9 +852,9 @@ def rules_resolve(
         compose_human_result([
             build_summary(
                 [
-                    ("Resolved", str(len(results))),
-                    ("Activated", str(activated)),
-                    ("Superseded", str(superseded)),
+                    ("Resolved", len(results)),
+                    ("Activated", activated),
+                    ("Superseded", superseded),
                 ],
                 title="Rule conflicts resolved",
             )

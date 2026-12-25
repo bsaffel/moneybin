@@ -316,9 +316,9 @@ def gsheet_connect(
     if result.initial_pull is not None:
         p = result.initial_pull
         receipt_lines.append(
-            f"   Pulled {p.rows_inserted + p.rows_upserted} rows "
-            f"({p.rows_inserted} new, {p.rows_upserted} updated, "
-            f"{p.rows_soft_deleted} soft-deleted)"
+            f"   Pulled {p.rows_inserted + p.rows_upserted:,} rows "
+            f"({p.rows_inserted:,} new, {p.rows_upserted:,} updated, "
+            f"{p.rows_soft_deleted:,} soft-deleted)"
         )
     elif result.initial_pull_status not in (None, "complete"):
         receipt_lines.append(
@@ -462,9 +462,9 @@ def gsheet_pull(
                                     "Saved pulls",
                                     "; ".join(
                                         f"{row['connection_id']}: "
-                                        f"{row['rows_inserted']} new, "
-                                        f"{row['rows_upserted']} updated, "
-                                        f"{row['rows_soft_deleted']} soft-deleted"
+                                        f"{row['rows_inserted']:,} new, "
+                                        f"{row['rows_upserted']:,} updated, "
+                                        f"{row['rows_soft_deleted']:,} soft-deleted"
                                         for row in known_pulls
                                     ),
                                 ),
@@ -526,8 +526,8 @@ def gsheet_pull(
             lr = r.load_result
             typer.echo(
                 f"{terminal.symbols.success} {r.connection_id}: "
-                f"{lr.rows_inserted} new, {lr.rows_upserted} updated, "
-                f"{lr.rows_soft_deleted} soft-deleted"
+                f"{lr.rows_inserted:,} new, {lr.rows_upserted:,} updated, "
+                f"{lr.rows_soft_deleted:,} soft-deleted"
             )
         elif r.status == "drift_detected":
             typer.echo(
@@ -731,9 +731,9 @@ def gsheet_reconnect(
     if result.initial_pull is not None:
         p = result.initial_pull
         receipt_lines.append(
-            f"   Pulled {p.rows_inserted + p.rows_upserted} rows "
-            f"({p.rows_inserted} new, {p.rows_upserted} updated, "
-            f"{p.rows_soft_deleted} soft-deleted)"
+            f"   Pulled {p.rows_inserted + p.rows_upserted:,} rows "
+            f"({p.rows_inserted:,} new, {p.rows_upserted:,} updated, "
+            f"{p.rows_soft_deleted:,} soft-deleted)"
         )
     _emit_receipt(receipt_lines)
 
@@ -764,8 +764,8 @@ def gsheet_disconnect(
             else:
                 planned = service.plan_purge(connection_id)
                 typer.echo(
-                    f"Purge {planned.connection_id}: {planned.rows_to_delete} raw row(s), "
-                    f"{planned.blast_radius['views']} view(s), and the saved connection.",
+                    f"Purge {planned.connection_id}: {planned.rows_to_delete:,} raw row(s), "
+                    f"{planned.blast_radius['views']:,} view(s), and the saved connection.",
                     err=True,
                 )
                 if not yes:

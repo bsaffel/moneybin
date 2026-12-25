@@ -104,7 +104,7 @@ def _pending_table(groups: Iterable[list[dict[str, Any]]]) -> object:
     for group in groups:
         if len(group) > 1:
             lines.append((
-                f"{len(group)} matches",
+                f"{len(group):,} matches",
                 *(None,) * (len(columns) - 3),
                 " ",  # a blank amount; None would print a dash
                 "Possible copies of one transaction:",
@@ -236,7 +236,12 @@ def matches_pending(
 
         parts: list[object] = [
             build_summary(
-                [("Scope", f"Showing {len(rows)} of {total_count} pending matches")],
+                [
+                    (
+                        "Scope",
+                        f"Showing {len(rows):,} of {total_count:,} pending matches",
+                    )
+                ],
                 title="Pending matches",
             ),
             _pending_table(groups.values()),

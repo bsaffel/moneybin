@@ -2115,3 +2115,54 @@ def test_the_param_binder_refuses_a_value_it_cannot_coerce(
     """
     with pytest.raises(typer.BadParameter):
         parse_parameter_value(raw, annotation)
+
+
+def _invoke_undeclared_run(report_id: str) -> Result:
+    """Run a report whose output columns carry classes and no money kind."""
+    classes = {"category": DataClass.CATEGORY, "spend": DataClass.TXN_AMOUNT}
+    catalog = MagicMock()
+    catalog.resolve.return_value = build_spec(
+        _run_runner,
+        report_id=report_id,
+        name="run_report",
+        view=TableRef("reports", "test_run"),
+        classes=classes,
+        parameter_classes={},
+        columns=output_columns(classes),
+        semantics=TEST_SEMANTICS,
+    )
+    catalog.execute.return_value = ReportResult(
+        records=[{"category": "Dining", "spend": Decimal("1234.5")}],
+        columns=list(classes),
+        output_classes=classes,
+        tier=Tier.HIGH,
+        total_count=1,
+        truncated=False,
+    )
+    with (
+        _patch_database(),
+        patch(
+            "moneybin.reports._framework.catalog.get_report_catalog",
+            return_value=catalog,
+        ),
+        patch("moneybin.cli.report_params.parse_report_parameters", return_value={}),
+    ):
+        return runner.invoke(app, ["reports", "run", report_id])
+
+
+def test_a_saved_report_formats_its_amounts_like_sql_query() -> None:
+    """A saved report declares nothing, so its derived classes decide."""
+    result = _invoke_undeclared_run("user:coffee")
+
+    assert result.exit_code == 0, result.output
+    assert "1,234.50" in result.output
+    assert "currency not selected; add currency_code to name it" in result.output
+
+
+def test_an_extension_report_that_declares_nothing_prints_as_stored() -> None:
+    """Its author had a declaration to make; guessing would hide the gap."""
+    result = _invoke_undeclared_run("test:run")
+
+    assert result.exit_code == 0, result.output
+    assert "1234.5" in result.output
+    assert "currency not selected" not in result.output

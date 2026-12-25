@@ -69,6 +69,7 @@ from moneybin.services.categorization._shared import (
     PLAID_MIN_CONFIDENCE,
     CategorizationItem,
     CategorizedBy,
+    CategoryIdCache,
     Merchant,
     did_you_mean,
     plaid_bridge_match_predicate,
@@ -161,8 +162,9 @@ class CategorizationOrchestrator:
         a merchant mapping, then inserts/replaces the category assignment.
         Merchant resolution is best-effort — failures do not prevent categorization.
 
-        Read-side cost is O(1) in the number of items: one batch description
-        fetch and one merchant-table fetch, regardless of input size.
+        Descriptions, merchants, and rules are fetched once per batch, and each
+        distinct category is looked up once. Proposals, merchants to reuse, and
+        the writes themselves still cost queries for every item.
 
         Auto-applies ``categorize_pending`` after writes commit so newly-created
         merchants and exemplars immediately fan out to remaining uncategorized
@@ -380,10 +382,12 @@ class CategorizationOrchestrator:
             )
             cached_rules = []
 
+        category_ids = CategoryIdCache(self._db)
         ctx = RecordingContext(
             txn_rows=txn_rows,
             active_rules=cached_rules,
             merchant_mappings=cached_merchants,
+            category_ids=category_ids,
         )
         auto_rule_svc = AutoRuleService(self._db)
 
@@ -517,6 +521,7 @@ class CategorizationOrchestrator:
                     categorized_by="ai",
                     merchant_id=merchant_id,
                     resolve_transaction_id=False,
+                    category_ids=category_ids,
                 )
                 if not outcome.written:
                     # Higher-priority source already categorized this row;
@@ -579,6 +584,7 @@ class CategorizationOrchestrator:
                                 subcategory=subcategory,
                                 created_by="ai",
                                 exemplars=[match_text],
+                                category_ids=category_ids,
                             )
                             merchants_created += 1
                             # Register into context so subsequent items in this

@@ -210,13 +210,19 @@ type-check: venv ## Development: Type check with pyright
 check: format lint type-check ## Development: Run all code quality checks
 	@echo "$(GREEN)✅ All code quality checks complete$(RESET)"
 
+# Accepted vulnerabilities: one ID each, with why it is safe and when to drop it.
+# CVE-2026-137940 (pillow 13.0.0): a crash in ImageMath, which neither moneybin nor
+#   any dependency uses. No fixed release exists yet; upgrade pillow and remove this
+#   once one does (MB-396).
+AUDIT_IGNORES := --ignore-vuln CVE-2026-137940
+
 # The single home for the pip-audit invocation: both the Security workflow and
 # the Release pipeline call `make audit`, so any accepted-vuln ignore list lives
 # here once and cannot drift. `uv run` auto-syncs, so this stands alone in CI.
 # `--all-groups` audits every dependency group, not only the default one, so a
 # group added later cannot carry CVEs past both pipelines unreported.
 audit: ## Development: Audit resolved dependencies for known CVEs (pip-audit)
-	@uv run --all-groups pip-audit --skip-editable
+	@uv run --all-groups pip-audit --skip-editable $(AUDIT_IGNORES)
 
 claude-mcp: venv ## Development: Launch Claude Code with the MoneyBin MCP server (PROFILE=name to override active profile)
 	@exec ./scripts/claude-mcp.sh $(PROFILE)

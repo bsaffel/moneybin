@@ -53,6 +53,9 @@ MatchType = CategorizationMatchType
 # the exemplar-merchant creation path in `_categorize_items_inner`.
 InternalMatchType = Literal["exact", "contains", "regex", "oneOf"]
 
+# Who authored a categorization rule: a person, or an AI proposing it.
+RuleAuthor = Literal["user", "ai"]
+
 _VALID_MATCH_TYPES: frozenset[MatchType] = CATEGORIZATION_MATCH_TYPES
 
 # OP_SCORES — adopted from Actual Budget's rules/rule-utils.ts. Higher score =
@@ -596,6 +599,25 @@ def resolve_category_id(
         [category, subcategory],
     ).fetchone()
     return row[0] if row else None
+
+
+class CategoryIdCache:
+    """Resolve each distinct (category, subcategory) pair once.
+
+    Lives for one batch, never longer: a category created later must resolve.
+    """
+
+    def __init__(self, db: Database) -> None:
+        """Start empty for one batch over ``db``."""
+        self._db = db
+        self._ids: dict[tuple[str | None, str | None], str | None] = {}
+
+    def resolve(self, category: str | None, subcategory: str | None) -> str | None:
+        """Return :func:`resolve_category_id`'s answer, querying once per pair."""
+        key = (category, subcategory)
+        if key not in self._ids:
+            self._ids[key] = resolve_category_id(self._db, category, subcategory)
+        return self._ids[key]
 
 
 def _close_categories(

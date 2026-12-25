@@ -234,7 +234,7 @@ def transactions_tags_rename(
                     [
                         ("Tag", old),
                         ("Renamed to", new),
-                        ("Transactions updated", str(result.row_count)),
+                        ("Transactions updated", result.row_count),
                         ("Audit ID", result.parent_audit_id),
                     ],
                     title="Tag renamed",

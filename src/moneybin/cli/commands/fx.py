@@ -209,7 +209,7 @@ def fx_list(
         build_summary(
             [
                 ("Scope", scope),
-                ("Stored rates", str(len(payload.rows))),
+                ("Stored rates", len(payload.rows)),
             ],
             title="Exchange rates",
         )
