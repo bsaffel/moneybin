@@ -264,6 +264,21 @@ class TestStubCommands:
         assert "not yet implemented" in result.output.lower()
 
 
+@pytest.mark.parametrize("operation", ["setup", "recover"])
+def test_sync_key_changes_refuse_noninteractive_before_effects(
+    operation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A captured terminal cannot construct secret-changing key services."""
+    from moneybin.cli.commands import sync
+
+    def forbidden() -> None:
+        pytest.fail("noninteractive key command constructed a service")
+
+    monkeypatch.setattr(sync, "_build_sync_key_service", forbidden, raising=False)
+    result = _runner.invoke(app, ["sync", "key", operation])
+    assert result.exit_code == 1
+
+
 # ---------------------------------------------------------------------------
 # DB commands — read-only queries on the shared e2e_profile database
 # ---------------------------------------------------------------------------
