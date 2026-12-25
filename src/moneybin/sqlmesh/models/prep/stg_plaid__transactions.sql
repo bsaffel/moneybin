@@ -5,7 +5,7 @@ MODEL (
 
 SELECT
   links.account_id,
-  t.account_id AS source_account_key,
+  t.source_account_key,
   t.transaction_id,
   t.transaction_date AS posted_date,
   -1 * t.amount AS amount, /* Flip Plaid (positive = expense) → MoneyBin (negative = expense) */
@@ -42,4 +42,4 @@ JOIN app.account_links AS links
   AND links.ref_kind = 'source_native'
   AND links.source_type = t.source_type
   AND links.source_origin = t.source_origin
-  AND links.ref_value = t.account_id
+  AND links.ref_value = t.source_account_key

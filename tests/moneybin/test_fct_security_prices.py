@@ -1110,7 +1110,7 @@ def test_trade_price_provenance_skips_a_missing_provider_price(db: Database) -> 
     db.execute(
         """
         INSERT INTO raw.plaid_investment_transactions (
-            investment_transaction_id, account_id, security_id,
+            investment_transaction_id, source_account_key, security_id,
             investment_transaction_type, investment_transaction_subtype,
             transaction_date, quantity, price, amount, fees, iso_currency_code,
             observation_version, source_type, source_origin

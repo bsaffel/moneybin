@@ -1273,7 +1273,7 @@ class AccountResolver:
                  AND links.ref_kind = 'source_native'
                  AND links.source_type = a.source_type
                  AND links.source_origin = a.source_origin
-                 AND links.ref_value = a.account_id
+                 AND links.ref_value = a.source_account_key
             )
             SELECT DISTINCT other.account_id
             FROM delivered AS own
@@ -1343,7 +1343,7 @@ class AccountResolver:
                 "ON link.status = 'accepted' AND link.ref_kind = 'source_native' "
                 "AND link.source_type = raw.source_type "
                 "AND link.source_origin = raw.source_origin "
-                "AND link.ref_value = raw.account_id "
+                "AND link.ref_value = raw.source_account_key "
                 "WHERE raw.source_type = 'pdf' AND link.account_id != ?",
                 [exclude_account_id],
             ).fetchall()
@@ -1409,7 +1409,7 @@ class AccountResolver:
             identifier_refs = {
                 (str(row[0]), str(row[1]))
                 for row in self._db.execute(
-                    f"SELECT DISTINCT source_origin, account_id, "  # TableRef only
+                    f"SELECT DISTINCT source_origin, source_account_key, "  # TableRef only
                     f"account_number_masked FROM {TABULAR_ACCOUNTS.full_name} "
                     "WHERE source_type = 'pdf' AND account_number_masked IS NOT NULL"
                 ).fetchall()
@@ -1422,7 +1422,7 @@ class AccountResolver:
             alias_refs = {
                 (str(row[0]), str(row[1]))
                 for row in self._db.execute(
-                    f"SELECT DISTINCT source_origin, account_id "  # TableRef only
+                    f"SELECT DISTINCT source_origin, source_account_key "  # TableRef only
                     f"FROM {TABULAR_ACCOUNTS.full_name} "
                     "WHERE source_type = 'pdf' AND account_number_masked IS NULL"
                 ).fetchall()
@@ -1449,7 +1449,7 @@ class AccountResolver:
                     {
                         (str(row[0]), str(row[1]))
                         for row in self._db.execute(
-                            f"SELECT DISTINCT source_origin, account_id "  # TableRef + parameterized source path
+                            f"SELECT DISTINCT source_origin, source_account_key "  # TableRef + parameterized source path
                             f"FROM {TABULAR_TRANSACTIONS.full_name} "
                             "WHERE source_type = 'pdf' AND source_file = ?",
                             [src.source_file],

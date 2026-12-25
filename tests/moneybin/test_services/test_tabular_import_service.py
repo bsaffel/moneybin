@@ -748,7 +748,7 @@ def test_pinned_csv_import_keeps_the_files_own_key_on_the_raw_row(
     )
 
     rows = db.execute(
-        "SELECT account_id FROM raw.tabular_accounts WHERE source_file LIKE ?",
+        "SELECT source_account_key FROM raw.tabular_accounts WHERE source_file LIKE ?",
         [f"%{_CHASE_CSV.name}"],
     ).fetchall()
     assert len(rows) == 1
@@ -3495,7 +3495,7 @@ def test_pinned_reimport_without_a_name_keeps_the_same_native_key(
         confirm=True,
     )
     keys_first = db.execute(
-        "SELECT DISTINCT account_id FROM raw.tabular_transactions "  # test input, not executing user SQL
+        "SELECT DISTINCT source_account_key FROM raw.tabular_transactions "  # test input, not executing user SQL
         "WHERE source_file = ?",
         [str(export)],
     ).fetchall()
@@ -3514,7 +3514,7 @@ def test_pinned_reimport_without_a_name_keeps_the_same_native_key(
     )
 
     keys_second = db.execute(
-        "SELECT DISTINCT account_id FROM raw.tabular_transactions "  # test input, not executing user SQL
+        "SELECT DISTINCT source_account_key FROM raw.tabular_transactions "  # test input, not executing user SQL
         "WHERE source_file = ?",
         [str(export)],
     ).fetchall()
@@ -3720,7 +3720,7 @@ def _pinned_keys_for(db: Database, export: Path) -> list[str]:
     return [
         r[0]
         for r in db.execute(
-            "SELECT DISTINCT account_id FROM raw.tabular_transactions "  # test input, not executing user SQL
+            "SELECT DISTINCT source_account_key FROM raw.tabular_transactions "  # test input, not executing user SQL
             "WHERE source_file = ?",
             [str(export)],
         ).fetchall()

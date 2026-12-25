@@ -1619,7 +1619,7 @@ def test_source_overlap_fails(db: Database, monkeypatch: pytest.MonkeyPatch) -> 
     db.execute(
         """
         INSERT INTO raw.plaid_investment_transactions (
-            investment_transaction_id, account_id, transaction_date, amount,
+            investment_transaction_id, source_account_key, transaction_date, amount,
             observation_version, source_origin
         ) VALUES ('p1', 'plaid_acc1', '2026-01-01', 100.00, 'plaid_fixture', 'item1')
         """  # test input, not user data
@@ -1662,7 +1662,7 @@ def _seed_overlap_account(db: Database, account_id: str) -> None:
     db.execute(
         """
         INSERT INTO raw.plaid_investment_transactions (
-            investment_transaction_id, account_id, transaction_date, amount,
+            investment_transaction_id, source_account_key, transaction_date, amount,
             observation_version, source_origin
         ) VALUES ('p1', 'plaid_acc1', '2026-01-01', 100.00, 'plaid_fixture', 'item1')
         """  # test input, not user data
@@ -1743,7 +1743,7 @@ def test_source_overlap_detects_holdings_before_bootstrap_transform(
 ) -> None:
     db.execute("""
         INSERT INTO raw.plaid_investment_holdings (
-            account_id, security_id, quantity, transactions_window_start,
+            source_account_key, security_id, quantity, transactions_window_start,
             source_file, source_origin
         ) VALUES ('native_holdings', 'native_security', 10, '2026-01-01',
                   'sync_holdings', 'item_holdings')
@@ -1776,7 +1776,7 @@ def test_source_overlap_pass_when_only_one_source(
     db.execute(
         """
         INSERT INTO raw.plaid_investment_transactions (
-            investment_transaction_id, account_id, transaction_date, amount,
+            investment_transaction_id, source_account_key, transaction_date, amount,
             observation_version, source_origin
         ) VALUES ('p1', 'plaid_acc1', '2026-01-01', 100.00, 'plaid_fixture', 'item1')
         """  # test input, not user data

@@ -63,7 +63,7 @@ def build_account_dataframe(
         l4 = label_parsed_by_key[aid][1] or number_last4_by_key.get(aid)
         account_number_masked[aid] = f"****{l4}" if l4 else None
     return pl.DataFrame({
-        "account_id": unique_ids,
+        "source_account_key": unique_ids,
         "account_name": [acct_id_to_name[aid] for aid in unique_ids],
         "account_label": [source_label_by_key.get(aid) for aid in unique_ids],
         "account_number": [None] * len(unique_ids),

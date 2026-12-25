@@ -21,7 +21,7 @@ def test_investment_raw_tables_exist(db: Database) -> None:
 def test_snapshot_pk_scopes_by_origin_and_file(db: Database) -> None:
     ins = (
         "INSERT OR REPLACE INTO raw.plaid_investment_holdings "
-        "(account_id, security_id, transactions_window_start, source_file, source_origin) "
+        "(source_account_key, security_id, transactions_window_start, source_file, source_origin) "
         "VALUES (?, ?, ?, ?, ?)"
     )
     db.execute(ins, ["acc", "sec", "2024-07-08", "sync_j1", "item_1"])
@@ -41,7 +41,7 @@ def test_snapshot_pk_scopes_by_origin_and_file(db: Database) -> None:
 def test_transactional_pk_retains_revisions_and_isolates_origins(db: Database) -> None:
     ins = (
         "INSERT OR IGNORE INTO raw.plaid_investment_transactions "
-        "(investment_transaction_id, account_id, transaction_date, amount, observation_version, source_origin) "
+        "(investment_transaction_id, source_account_key, transaction_date, amount, observation_version, source_origin) "
         "VALUES (?, ?, ?, ?, ?, ?)"
     )
     db.execute(ins, ["itx", "acc", "2026-07-06", "10.00", "plaid_a", "item_1"])

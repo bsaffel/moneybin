@@ -2383,7 +2383,7 @@ class ImportService:
         # Resolve each OFX account to a canonical account_id, populating
         # app.account_links (source_native + scoped full_number strong refs) so
         # the staging translation JOIN is total for new OFX imports. Additive:
-        # raw.ofx_accounts.account_id still holds the source-native ACCTID. Runs
+        # raw.ofx_accounts.source_account_key holds the source-native ACCTID. Runs
         # after the raw load so links exist iff their raw account rows landed; a
         # separate try/except finalizes 'failed' rather than leaving the batch
         # stuck in 'importing'. Resolves the SAME list the gate proposed, so the
@@ -6323,7 +6323,7 @@ class ImportService:
         current_file_refs = {
             (str(row[0]), str(row[1]))
             for row in self._db.execute(
-                f"SELECT DISTINCT source_origin, account_id "  # TableRef + parameterized source path
+                f"SELECT DISTINCT source_origin, source_account_key "  # TableRef + parameterized source path
                 f"FROM {TABULAR_TRANSACTIONS.full_name} "
                 "WHERE source_type = 'pdf' AND source_file = ?",
                 [str(canonical)],
@@ -6332,7 +6332,7 @@ class ImportService:
         legacy_identifier_refs = {
             (str(row[0]), str(row[1]))
             for row in self._db.execute(
-                f"SELECT DISTINCT source_origin, account_id, account_number_masked "  # TableRef only
+                f"SELECT DISTINCT source_origin, source_account_key, account_number_masked "  # TableRef only
                 f"FROM {TABULAR_ACCOUNTS.full_name} "
                 "WHERE source_type = 'pdf' AND account_number_masked IS NOT NULL"
             ).fetchall()
@@ -6342,7 +6342,7 @@ class ImportService:
         legacy_alias_refs = {
             (str(row[0]), str(row[1]))
             for row in self._db.execute(
-                f"SELECT DISTINCT source_origin, account_id "  # TableRef only
+                f"SELECT DISTINCT source_origin, source_account_key "  # TableRef only
                 f"FROM {TABULAR_ACCOUNTS.full_name} "
                 "WHERE source_type = 'pdf' AND account_number_masked IS NULL"
             ).fetchall()
@@ -6495,7 +6495,7 @@ class ImportService:
 
             rows_list.append({
                 "transaction_id": transaction_id,
-                "account_id": account_id,
+                "source_account_key": account_id,
                 "transaction_date": date_val,
                 "post_date": post_date_val,
                 "amount": amt,
@@ -6528,7 +6528,7 @@ class ImportService:
                 historical_placeholders = ",".join(["?"] * len(transaction_ids))
                 historical_rows = self._db.execute(
                     f"SELECT transaction_id, source_file FROM {TABULAR_TRANSACTIONS.full_name} "  # placeholders are code-owned; values parameterized
-                    "WHERE source_type = 'pdf' AND source_origin = ? AND account_id = ? "
+                    "WHERE source_type = 'pdf' AND source_origin = ? AND source_account_key = ? "
                     f"AND transaction_id IN ({historical_placeholders})",
                     [
                         historical_origin,
@@ -6555,7 +6555,7 @@ class ImportService:
                 if index not in superseded_row_indexes
             ]
             # on_conflict="ignore": tabular_transactions PRIMARY KEY is
-            # (transaction_id, account_id, source_file). Pre-count by the SAME
+            # (transaction_id, source_account_key, source_file). Pre-count by the SAME
             # key the table conflicts on — counting transaction_id alone would
             # under-report when the same PDF is re-imported from a different
             # path (different source_file → insert succeeds with a duplicate
@@ -6573,7 +6573,7 @@ class ImportService:
                 count_before_row = self._db.execute(
                     f"SELECT COUNT(*) FROM {TABULAR_TRANSACTIONS.full_name} "
                     f"WHERE transaction_id IN ({placeholders}) "
-                    f"AND account_id = ? AND source_file = ?",  # placeholders are ?-bound; tx_ids is parameter list
+                    f"AND source_account_key = ? AND source_file = ?",  # placeholders are ?-bound; tx_ids is parameter list
                     [*tx_ids, account_id, src_file],
                 ).fetchone()
                 rows_already_present = count_before_row[0] if count_before_row else 0
@@ -6615,7 +6615,7 @@ class ImportService:
             # Plaid/OFX already set is never clobbered.
             account_type = pdf_account_type(decision)
             account_df = pl.DataFrame({
-                "account_id": [account_id],
+                "source_account_key": [account_id],
                 "account_name": [
                     source_account.source_label
                     or decision.metadata.product_name
@@ -6638,7 +6638,7 @@ class ImportService:
                 "import_id": [import_id],
             })
             # on_conflict="ignore" means a PDF account row imported before
-            # account_label existed on this write (account_id, source_file
+            # account_label existed on this write (source_account_key, source_file
             # already present with account_label=NULL) keeps that NULL on
             # re-import -- this write only reaches fresh rows. Backfilling
             # already-materialized NULLs is a data-repair question (a targeted

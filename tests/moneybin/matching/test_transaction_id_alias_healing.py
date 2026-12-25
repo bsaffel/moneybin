@@ -202,7 +202,7 @@ def _load_csv_row(
     db.execute(
         """
         INSERT INTO raw.tabular_transactions (
-            transaction_id, account_id, transaction_date, amount, description,
+            transaction_id, source_account_key, transaction_date, amount, description,
             currency, source_file, source_type, source_origin, import_id,
             row_number, extracted_at, loaded_at
         ) VALUES (?, ?, ?, ?, ?, 'USD', 'export.csv', 'csv', ?, ?, 1, ?, ?)
@@ -236,7 +236,7 @@ def _load_ofx_row(
     db.execute(
         """
         INSERT INTO raw.ofx_transactions (
-            source_transaction_id, account_id, transaction_type, date_posted,
+            source_transaction_id, source_account_key, transaction_type, date_posted,
             date_posted_source_date,
             amount, payee, source_file, extracted_at, loaded_at, import_id,
             source_type, source_origin, currency_code
@@ -272,7 +272,7 @@ def _load_plaid_row(
     db.execute(
         """
         INSERT INTO raw.plaid_transactions (
-            transaction_id, account_id, transaction_date, amount, description,
+            transaction_id, source_account_key, transaction_date, amount, description,
             iso_currency_code, pending, source_file, source_type, source_origin,
             extracted_at, loaded_at
         ) VALUES (?, ?, ?, ?, ?, 'USD', FALSE, 'sync_1', 'plaid', ?, ?, ?)

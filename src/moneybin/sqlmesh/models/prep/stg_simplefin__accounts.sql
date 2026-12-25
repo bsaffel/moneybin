@@ -11,13 +11,13 @@ WITH latest AS (
   FROM raw.simplefin_accounts
   QUALIFY
     ROW_NUMBER() OVER (
-      PARTITION BY source_origin, account_id
+      PARTITION BY source_origin, source_account_key
       ORDER BY fetched_at DESC, batch_id DESC, observation_version DESC
     ) = 1
 )
 SELECT
   links.account_id,
-  a.account_id AS source_account_key,
+  a.source_account_key,
   a.batch_id,
   a.source_origin,
   a.observation_version,
@@ -40,4 +40,4 @@ LEFT JOIN app.account_links AS links
   AND links.ref_kind = 'source_native'
   AND links.source_type = a.source_type
   AND links.source_origin = a.source_origin
-  AND links.ref_value = a.account_id
+  AND links.ref_value = a.source_account_key

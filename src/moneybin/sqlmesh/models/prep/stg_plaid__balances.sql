@@ -5,7 +5,7 @@ MODEL (
 
 SELECT
   links.account_id,
-  b.account_id AS source_account_key,
+  b.source_account_key,
   b.balance_date,
   b.current_balance,
   b.available_balance,
@@ -25,4 +25,4 @@ JOIN app.account_links AS links
   AND links.ref_kind = 'source_native'
   AND links.source_type = b.source_type
   AND links.source_origin = b.source_origin
-  AND links.ref_value = b.account_id
+  AND links.ref_value = b.source_account_key

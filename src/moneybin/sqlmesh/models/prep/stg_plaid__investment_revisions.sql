@@ -271,7 +271,7 @@ SELECT
   r.investment_transaction_id,
   r.observation_version,
   al.account_id,
-  r.account_id AS source_account_key,
+  r.source_account_key,
   sl.security_id AS security_id,
   r.security_id AS source_security_key,
   COALESCE((
@@ -304,7 +304,7 @@ LEFT JOIN app.account_links AS al
   AND al.ref_kind = 'source_native'
   AND al.source_type = r.source_type
   AND al.source_origin = r.source_origin
-  AND al.ref_value = r.account_id
+  AND al.ref_value = r.source_account_key
 LEFT JOIN app.security_links AS sl
   ON sl.status = 'accepted'
   AND sl.ref_kind = 'plaid_security_id'

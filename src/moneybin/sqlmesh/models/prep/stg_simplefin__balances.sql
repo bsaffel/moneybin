@@ -18,7 +18,7 @@ WITH revisions AS (
     AND balance_at <= fetched_at
   QUALIFY
     ROW_NUMBER() OVER (
-      PARTITION BY source_origin, account_id, balance_at
+      PARTITION BY source_origin, source_account_key, balance_at
       ORDER BY fetched_at DESC, batch_id DESC, observation_version DESC
     ) = 1
 ), daily AS (
@@ -27,7 +27,7 @@ WITH revisions AS (
   FROM revisions
   QUALIFY
     ROW_NUMBER() OVER (
-      PARTITION BY source_origin, account_id, (
+      PARTITION BY source_origin, source_account_key, (
         balance_at AT TIME ZONE 'UTC'
       )::DATE
       ORDER BY balance_at DESC, fetched_at DESC, batch_id DESC, observation_version DESC
@@ -35,7 +35,7 @@ WITH revisions AS (
 )
 SELECT
   links.account_id,
-  b.account_id AS source_account_key,
+  b.source_account_key,
   b.batch_id,
   b.source_origin,
   b.observation_version,
@@ -58,7 +58,7 @@ JOIN app.account_links AS links
   AND links.ref_kind = 'source_native'
   AND links.source_type = b.source_type
   AND links.source_origin = b.source_origin
-  AND links.ref_value = b.account_id
+  AND links.ref_value = b.source_account_key
 JOIN prep.int_accounts__merged AS a
   ON a.account_id = links.account_id
 JOIN seeds.iso_currencies AS c
@@ -83,5 +83,5 @@ QUALIFY
     PARTITION BY links.account_id, (
       b.balance_at AT TIME ZONE 'UTC'
     )::DATE
-    ORDER BY b.balance_at DESC, b.fetched_at DESC, b.batch_id DESC, b.observation_version DESC, b.source_origin DESC, b.account_id DESC
+    ORDER BY b.balance_at DESC, b.fetched_at DESC, b.batch_id DESC, b.observation_version DESC, b.source_origin DESC, b.source_account_key DESC
   ) = 1

@@ -147,7 +147,7 @@ def account_db(db: Database) -> Database:
     # Insert test balances
     conn.execute("""
         INSERT INTO raw.ofx_balances
-            (account_id, statement_start_date, statement_end_date, ledger_balance,
+            (source_account_key, statement_start_date, statement_end_date, ledger_balance,
              ledger_balance_date, available_balance, source_file,
              extracted_at, loaded_at, import_id, source_type,
              statement_start_source_date, statement_end_source_date, ledger_balance_source_date)
@@ -1629,7 +1629,7 @@ class TestResolveByNumber:
         self, numbered_db: Database
     ) -> None:
         numbered_db.execute(
-            "INSERT INTO raw.tabular_accounts (account_id, account_name, "
+            "INSERT INTO raw.tabular_accounts (source_account_key, account_name, "
             "account_number, source_file, source_type, source_origin, import_id) "
             "VALUES ('card-slug', 'Card', '4444-3333-5678', 'a.csv', 'csv', "
             "'example', 'imp1')"

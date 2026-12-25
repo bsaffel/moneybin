@@ -1025,17 +1025,21 @@ def link_raw_accounts(db: Database, *, skip: frozenset[str] = frozenset()) -> No
         ).fetchall()
     ]
     union = " UNION ".join(
-        f"SELECT source_type, source_origin, account_id FROM {table}"  # noqa: S608  # catalog-sourced test tables
+        # Manual entry is the one raw table that stores the canonical id itself.
+        f"SELECT source_type, source_origin, "  # noqa: S608  # catalog-sourced test tables
+        f"{'account_id' if table == 'raw.manual_transactions' else 'source_account_key'}"
+        f" AS source_account_key FROM {table}"
         for table in tables
     )
     rows = db.execute(
         f"""
-        SELECT r.source_type, r.source_origin, r.account_id FROM ({union}) AS r
+        SELECT r.source_type, r.source_origin, r.source_account_key FROM ({union}) AS r
         WHERE r.source_origin IS NOT NULL AND NOT EXISTS (
             SELECT 1 FROM app.account_links AS l
             WHERE l.status = 'accepted' AND l.ref_kind = 'source_native'
               AND l.source_type = r.source_type
-              AND l.source_origin = r.source_origin AND l.ref_value = r.account_id
+              AND l.source_origin = r.source_origin
+              AND l.ref_value = r.source_account_key
         )
         """  # noqa: S608  # catalog-sourced test tables
     ).fetchall()

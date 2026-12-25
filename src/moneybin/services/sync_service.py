@@ -1228,10 +1228,10 @@ class SyncService:
                 accounts.extend(SimpleFINExtractor(self.db).source_accounts(restored))
             else:
                 rows = self.db.execute(
-                    f"""SELECT account_id, source_origin, name, institution_name, mask,
+                    f"""SELECT source_account_key, source_origin, name, institution_name, mask,
                                persistent_account_id,
                                COALESCE(account_subtype, account_type) FROM {PLAID_ACCOUNTS.full_name}
-                        WHERE source_origin IN (SELECT UNNEST(?::VARCHAR[])) ORDER BY source_origin, account_id""",
+                        WHERE source_origin IN (SELECT UNNEST(?::VARCHAR[])) ORDER BY source_origin, source_account_key""",
                     [reference.plaid_item_ids],
                 ).fetchall()
                 accounts.extend(
@@ -1446,7 +1446,7 @@ class SyncService:
                         else account.native_scope.model_dump(by_alias=True),
                     )
                     row = self.db.execute(
-                        f"""SELECT MAX(balance_at) FROM {SIMPLEFIN_BALANCES.full_name} WHERE source_origin = ? AND account_id = ? AND validation_error IS NULL""",
+                        f"""SELECT MAX(balance_at) FROM {SIMPLEFIN_BALANCES.full_name} WHERE source_origin = ? AND source_account_key = ? AND validation_error IS NULL""",
                         [origin, account.account_id],
                     ).fetchone()  # trusted TableRef and bound native identity
                     if row is None or row[0] is None:

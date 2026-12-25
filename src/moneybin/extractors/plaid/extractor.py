@@ -20,6 +20,7 @@ from pathlib import Path
 from uuid import UUID
 
 import polars as pl
+from pydantic import BaseModel
 
 from moneybin.connectors.sync_models import (
     InstitutionResult,
@@ -81,6 +82,15 @@ def _reported_items(
     } | {holding.provider_item_id for holding in holdings}
 
 
+def _raw_fields(
+    model: BaseModel, *, exclude: set[str] | None = None
+) -> dict[str, object]:
+    """Payload fields under raw column names: Plaid's ``account_id`` is the source key."""
+    fields = model.model_dump(exclude=exclude)
+    fields["source_account_key"] = fields.pop("account_id")
+    return fields
+
+
 def _quoted_columns(df: pl.DataFrame, ignored: frozenset[str]) -> str:
     """Comma-joined, quoted column list of ``df`` minus ``ignored``."""
     from sqlglot import exp
@@ -126,7 +136,7 @@ _LOAD_METADATA = frozenset({"source_file", "extracted_at", "loaded_at"})
 
 
 _ACCOUNTS_SCHEMA = pl.Schema({
-    "account_id": pl.Utf8,
+    "source_account_key": pl.Utf8,
     "persistent_account_id": pl.Utf8,
     "account_type": pl.Utf8,
     "account_subtype": pl.Utf8,
@@ -143,7 +153,7 @@ _ACCOUNTS_SCHEMA = pl.Schema({
 
 _TRANSACTIONS_SCHEMA = pl.Schema({
     "transaction_id": pl.Utf8,
-    "account_id": pl.Utf8,
+    "source_account_key": pl.Utf8,
     "transaction_date": pl.Date,
     "amount": pl.Decimal(18, 2),  # Plaid convention preserved; sign flip in staging
     "description": pl.Utf8,
@@ -174,7 +184,7 @@ _TRANSACTIONS_SCHEMA = pl.Schema({
 })
 
 _BALANCES_SCHEMA = pl.Schema({
-    "account_id": pl.Utf8,
+    "source_account_key": pl.Utf8,
     "balance_date": pl.Date,
     "current_balance": pl.Decimal(18, 2),
     "available_balance": pl.Decimal(18, 2),
@@ -226,7 +236,7 @@ _SECURITY_PRICES_SCHEMA = pl.Schema({
 
 _INVESTMENT_TRANSACTIONS_SCHEMA = pl.Schema({
     "investment_transaction_id": pl.Utf8,
-    "account_id": pl.Utf8,
+    "source_account_key": pl.Utf8,
     "security_id": pl.Utf8,
     "transaction_date": pl.Date,
     # Provider instants remain aware; staging derives its UTC business date.
@@ -248,7 +258,7 @@ _INVESTMENT_TRANSACTIONS_SCHEMA = pl.Schema({
 })
 
 _INVESTMENT_HOLDINGS_SCHEMA = pl.Schema({
-    "account_id": pl.Utf8,
+    "source_account_key": pl.Utf8,
     "security_id": pl.Utf8,
     "holdings_date": pl.Date,
     "institution_price": pl.Decimal(28, 10),
@@ -280,7 +290,7 @@ _INVESTMENT_HOLDINGS_SNAPSHOTS_SCHEMA = pl.Schema({
 })
 
 _INVESTMENT_HOLDING_LOTS_SCHEMA = pl.Schema({
-    "account_id": pl.Utf8,
+    "source_account_key": pl.Utf8,
     "security_id": pl.Utf8,
     "lot_index": pl.Int32,
     "institution_lot_id": pl.Utf8,
@@ -499,7 +509,7 @@ class PlaidExtractor:
         Multi-institution sync: match each account to its institution by name.
         Raises if an account's institution_name doesn't appear in metadata, or
         if two institutions in metadata share the same name — silent fallback
-        ("" source_origin) would cause dedup collapse on `(account_id, source_origin)`
+        ("" source_origin) would cause dedup collapse on `(source_account_key, source_origin)`
         and break downstream joins. Server should structure responses with per-
         institution account groupings to make this unambiguous (followup).
 
@@ -594,7 +604,7 @@ class PlaidExtractor:
         df = pl.DataFrame(
             [
                 {
-                    **acc.model_dump(),
+                    **_raw_fields(acc),
                     "source_file": source_file,
                     "source_type": "plaid",
                     "source_origin": item_by_account[acc.account_id],
@@ -625,7 +635,7 @@ class PlaidExtractor:
         df = pl.DataFrame(
             [
                 {
-                    **txn.model_dump(),
+                    **_raw_fields(txn),
                     "source_file": source_file,
                     "source_type": "plaid",
                     "source_origin": item_by_account[txn.account_id],
@@ -653,7 +663,7 @@ class PlaidExtractor:
         df = pl.DataFrame(
             [
                 {
-                    **bal.model_dump(),
+                    **_raw_fields(bal),
                     "last_updated_datetime": _utc_instant(bal.last_updated_datetime),
                     "source_file": source_file,
                     "source_type": "plaid",
@@ -812,7 +822,7 @@ class PlaidExtractor:
         df = pl.DataFrame(
             [
                 {
-                    **txn.model_dump(exclude={"provider_item_id"}),
+                    **_raw_fields(txn, exclude={"provider_item_id"}),
                     "transaction_datetime": _utc_instant(txn.transaction_datetime),
                     "source_file": source_file,
                     "source_type": "plaid",
@@ -827,6 +837,9 @@ class PlaidExtractor:
         revisions = df.drop("source_file", "extracted_at", "loaded_at")
         version_rows = revisions.to_dicts()
         for row in version_rows:
+            # The digest covers field names and is part of the primary key, so it
+            # keeps the name every stored version was hashed under.
+            row["account_id"] = row.pop("source_account_key")
             if row["transaction_datetime"] is not None:
                 # Preserve the historical digest representation, not naive storage.
                 row["transaction_datetime"] = as_utc(
@@ -915,7 +928,7 @@ class PlaidExtractor:
             # has a window before load() ingested anything.
             window_start = window_by_item[holding.provider_item_id]
             holding_rows.append({
-                **holding.model_dump(exclude={"provider_item_id", "tax_lots"}),
+                **_raw_fields(holding, exclude={"provider_item_id", "tax_lots"}),
                 # UTC calendar date of the snapshot instant — never the
                 # machine's local date. int_plaid__opening_positions compares
                 # this against trade_date, which SQL derives as a UTC date from
@@ -932,7 +945,7 @@ class PlaidExtractor:
             })
             for lot_index, lot in enumerate(holding.tax_lots):
                 lot_rows.append({
-                    "account_id": holding.account_id,
+                    "source_account_key": holding.account_id,
                     "security_id": holding.security_id,
                     "lot_index": lot_index,
                     **lot.model_dump(),
@@ -953,13 +966,13 @@ class PlaidExtractor:
             PLAID_INVESTMENT_HOLDINGS,
             df_holdings,
             reported_items,
-            grain=("account_id", "security_id"),
+            grain=("source_account_key", "security_id"),
         )
         lots_changed = self._count_changed_since_snapshot(
             PLAID_INVESTMENT_HOLDING_LOTS,
             df_lots,
             reported_items,
-            grain=("account_id", "security_id"),
+            grain=("source_account_key", "security_id"),
             # The provider's array position, not lot identity: a reordered
             # list must not read as changed lots.
             ignored=frozenset({"lot_index"}),
@@ -1222,7 +1235,7 @@ class PlaidExtractor:
                     AS removal(transaction_id, account_id)
                 WHERE removal.transaction_id = stored.transaction_id
                     AND (removal.account_id IS NULL
-                         OR removal.account_id = stored.account_id)
+                         OR removal.account_id = stored.source_account_key)
             )
         """  # noqa: S608  # placeholders are ?, values parameterized
         # Pre-count to report the rows DELETE will actually affect. DuckDB doesn't

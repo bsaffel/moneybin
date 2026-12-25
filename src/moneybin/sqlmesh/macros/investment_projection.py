@@ -31,7 +31,8 @@ def golden_opening_projection(evaluator: MacroEvaluator) -> exp.Expr:
           AND n.investment_transaction_id = (j.value ->> '$.native_reference')
           AND n.observation_version = (j.value ->> '$.observation_version')
     """
-    snapshot = """SELECT m.reconstruction_evidence ->> '$.snapshot.account_id' AS account_id,
+    # Saved evidence names the source key `account_id`.
+    snapshot = """SELECT m.reconstruction_evidence ->> '$.snapshot.account_id' AS source_account_key,
                          m.reconstruction_evidence ->> '$.snapshot.source_origin' AS source_origin,
                          m.reconstruction_evidence ->> '$.snapshot.source_file' AS source_file"""
     reconstruction = opening_query(transactions, snapshot).sql(dialect="duckdb")

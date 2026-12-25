@@ -36,7 +36,7 @@ def _seed_pending_import(import_id: str = "IMP_PENDING_001") -> None:
         db.execute(
             """
             INSERT INTO raw.ofx_accounts
-            (account_id, source_file, extracted_at, loaded_at, import_id)
+            (source_account_key, source_file, extracted_at, loaded_at, import_id)
             VALUES (?, 'inline', TIMESTAMP '2099-01-01 00:00:00',
                     TIMESTAMP '2099-01-01 00:00:00', ?)
             """,

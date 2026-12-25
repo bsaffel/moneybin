@@ -25,7 +25,7 @@ def seed_account_metadata(
     native = native or account_id
     db.execute(
         """INSERT INTO raw.plaid_accounts (
-            account_id, source_origin, account_type, account_subtype,
+            source_account_key, source_origin, account_type, account_subtype,
             name, institution_name, source_file, extracted_at
         ) VALUES (?, ?, 'investment', 'brokerage',
                   'Synthetic Brokerage', 'Synthetic Broker', 'fixture',
@@ -36,7 +36,7 @@ def seed_account_metadata(
     if currency is not None:
         db.execute(
             """INSERT INTO raw.plaid_balances (
-                account_id, balance_date, iso_currency_code, source_origin,
+                source_account_key, balance_date, iso_currency_code, source_origin,
                 source_file, extracted_at
             ) VALUES (?, DATE '2026-01-01', ?, ?, 'fixture',
                       TIMESTAMPTZ '2026-01-01T00:00:00Z')

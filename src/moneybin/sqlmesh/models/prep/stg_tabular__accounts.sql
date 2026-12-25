@@ -5,7 +5,7 @@ MODEL (
 
 SELECT
   links.account_id,
-  a.account_id AS source_account_key,
+  a.source_account_key,
   a.account_name,
   NULLIF(TRIM(a.account_label), '') AS account_label, /* already masked and stripped by the importer; dim_accounts names the account by it */
   a.account_number,
@@ -32,6 +32,6 @@ JOIN app.account_links AS links
   AND links.ref_kind = 'source_native'
   AND links.source_type = a.source_type
   AND links.source_origin = a.source_origin
-  AND links.ref_value = a.account_id
+  AND links.ref_value = a.source_account_key
 LEFT JOIN seeds.account_type_map AS m
   ON m.alias = UPPER(NULLIF(TRIM(a.account_type), ''))

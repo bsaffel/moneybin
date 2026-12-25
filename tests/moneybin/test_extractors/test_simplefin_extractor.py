@@ -591,13 +591,13 @@ def test_paired_v1_organization_extension_keeps_identity_children_and_originals(
     assert isinstance(plain, SimpleFINSource)
     load(db, plain)
     before = db.execute(
-        "SELECT source_origin, account_id, transaction_reference FROM raw.simplefin_transactions ORDER BY source_origin"
+        "SELECT source_origin, source_account_key, transaction_reference FROM raw.simplefin_transactions ORDER BY source_origin"
     ).fetchall()
     extended.batches[0].batch_id = UUID(int=2)
     result = load(db, extended, job=2)
     assert (result.accounts, result.transactions, result.balances) == (2, 2, 2)
     after = db.execute(
-        "SELECT source_origin, account_id, transaction_reference FROM raw.simplefin_transactions WHERE batch_id=? ORDER BY source_origin",
+        "SELECT source_origin, source_account_key, transaction_reference FROM raw.simplefin_transactions WHERE batch_id=? ORDER BY source_origin",
         [str(UUID(int=2))],
     ).fetchall()
     assert before == after

@@ -22,7 +22,7 @@ def _insert_plaid_account(db: Database, *, native_key: str) -> None:
     db.execute(
         """
         INSERT INTO raw.plaid_accounts
-            (account_id, account_type, account_subtype, institution_name,
+            (source_account_key, account_type, account_subtype, institution_name,
              official_name, mask, source_file, source_type, source_origin,
              extracted_at, loaded_at)
         VALUES (?, 'depository', 'checking', 'TestBank', 'Acct', '0000',
@@ -38,7 +38,7 @@ def _insert_plaid_balance(
     db.execute(
         """
         INSERT INTO raw.plaid_balances
-            (account_id, balance_date, current_balance, available_balance,
+            (source_account_key, balance_date, current_balance, available_balance,
              iso_currency_code, source_file, source_type, source_origin,
              extracted_at, loaded_at)
         VALUES (?, '2026-07-01'::DATE, 500.00, 500.00, ?, 'sync_test', 'plaid',
@@ -65,7 +65,7 @@ def _insert_ofx_account(db: Database, *, account_id: str) -> None:
     db.execute(
         """
         INSERT INTO raw.ofx_accounts
-            (account_id, account_type, source_file, extracted_at,
+            (source_account_key, account_type, source_file, extracted_at,
              source_type, source_origin)
         VALUES (?, 'CHECKING', 'ofx_test', CURRENT_TIMESTAMP, 'ofx', 'test_bank')
         """,  # test fixture, not executing user SQL
@@ -85,7 +85,7 @@ def _insert_ofx_balance(
     db.execute(
         """
         INSERT INTO raw.ofx_balances
-            (account_id, statement_end_date, statement_end_source_date,
+            (source_account_key, statement_end_date, statement_end_source_date,
              ledger_balance, ledger_balance_date, ledger_balance_source_date,
              source_file, extracted_at, source_type, source_origin, currency_code)
         VALUES (?, ?::TIMESTAMP, ?::DATE, ?::DECIMAL(18, 2), ?::TIMESTAMP, ?::DATE, ?,
@@ -116,7 +116,7 @@ def _insert_ofx_transaction_on(
     db.execute(
         """
         INSERT INTO raw.ofx_transactions
-            (source_transaction_id, account_id, transaction_type, date_posted,
+            (source_transaction_id, source_account_key, transaction_type, date_posted,
              date_posted_source_date,
              amount, payee, source_file, extracted_at, source_type,
              source_origin, currency_code)
@@ -440,7 +440,7 @@ def test_same_day_running_balances_resolve_by_file_row(db: Database) -> None:
     db.execute(
         """
         INSERT INTO raw.tabular_transactions (
-            transaction_id, account_id, transaction_date, amount, description,
+            transaction_id, source_account_key, transaction_date, amount, description,
             balance, currency, source_file, source_type, source_origin,
             import_id, row_number, extracted_at, loaded_at
         )
@@ -457,7 +457,7 @@ def test_same_day_running_balances_resolve_by_file_row(db: Database) -> None:
     db.execute(
         """
         INSERT INTO raw.tabular_accounts (
-            account_id, account_name, source_file, source_type, source_origin,
+            source_account_key, account_name, source_file, source_type, source_origin,
             import_id, extracted_at, loaded_at
         ) VALUES ('tie-acct', 'Synthetic', 'tie.csv', 'csv', 'synthetic-origin',
                   'imp-tie', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)

@@ -296,7 +296,7 @@ def transform_dataframe(
         "original_date_str": out_original_dates,
         "balance": out_balances,
         "row_number": out_row_numbers,
-        "account_id": out_account_ids,
+        "source_account_key": out_account_ids,
         "source_file": out_source_files,
         "source_type": out_source_types,
         "source_origin": out_source_origins,
@@ -312,7 +312,7 @@ def transform_dataframe(
         "original_date_str": pl.Utf8,
         "balance": pl.Decimal(precision=18, scale=2),
         "row_number": pl.Int32,
-        "account_id": pl.Utf8,
+        "source_account_key": pl.Utf8,
         "source_file": pl.Utf8,
         "source_type": pl.Utf8,
         "source_origin": pl.Utf8,
@@ -687,7 +687,7 @@ def _generate_transaction_ids(
     #
     # The FIRST occurrence keeps the bare content hash — suffixing it too would
     # rotate the transaction_id of every row already imported, and old and new
-    # ids both survive the (transaction_id, account_id) dedup in staging, so
+    # ids both survive the (transaction_id, source_account_key) dedup in staging, so
     # core would double-count every pre-existing transaction. Same scheme as the
     # PDF transaction ids in services/import_service.py; see identifiers.md.
     occurrences: Counter[str] = Counter()

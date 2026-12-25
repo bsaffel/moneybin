@@ -2,7 +2,7 @@
 CREATE TABLE IF NOT EXISTS raw.simplefin_accounts (
     batch_id UUID NOT NULL, -- Immutable broker batch identity
     source_origin VARCHAR NOT NULL, -- Scoped source identity
-    account_id VARCHAR NOT NULL, -- Original native account identity
+    source_account_key VARCHAR NOT NULL, -- Original native account identity
     native_scope JSON NOT NULL, -- Original protocol scope identity
     identity_strength VARCHAR NOT NULL, -- Strong native ID or weak v1 fallback
     observation_version VARCHAR NOT NULL, -- Full SHA-256 content revision
@@ -16,5 +16,5 @@ CREATE TABLE IF NOT EXISTS raw.simplefin_accounts (
     currency VARCHAR, -- Original provider currency
     account_label VARCHAR, -- Display-ready name using the shared account-number masker; original name retained
     institution_label VARCHAR, -- Display-ready institution using the shared masker; response remains original
-    PRIMARY KEY (batch_id, source_origin, account_id)
+    PRIMARY KEY (batch_id, source_origin, source_account_key)
 );

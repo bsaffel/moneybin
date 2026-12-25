@@ -171,7 +171,7 @@ def test_classification_change_preserves_newer_balance_observation(
     bind_account(db)
     if other_source == "ofx":
         db.execute("""INSERT INTO raw.ofx_balances
-            (account_id, statement_end_date, statement_end_source_date, ledger_balance,
+            (source_account_key, statement_end_date, statement_end_source_date, ledger_balance,
              ledger_balance_date, ledger_balance_source_date, currency_code,
              source_type, source_origin, source_file, extracted_at, loaded_at)
             VALUES ('canonical', '2026-09-20'::TIMESTAMPTZ, '2026-09-20'::DATE,
@@ -180,13 +180,13 @@ def test_classification_change_preserves_newer_balance_observation(
                     CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""")
     else:
         db.execute("""INSERT INTO raw.plaid_accounts
-            (account_id, account_type, account_subtype, source_file, source_type,
+            (source_account_key, account_type, account_subtype, source_file, source_type,
              source_origin, extracted_at, loaded_at)
             VALUES ('canonical', 'depository', 'checking', 'synthetic-sync',
                     'plaid', 'synthetic-item', CURRENT_TIMESTAMP,
                     CURRENT_TIMESTAMP)""")
         db.execute("""INSERT INTO raw.plaid_balances
-            (account_id, balance_date, current_balance, iso_currency_code,
+            (source_account_key, balance_date, current_balance, iso_currency_code,
              source_file, source_type, source_origin, extracted_at, loaded_at)
             VALUES ('canonical', '2026-09-20'::DATE, 250.00, 'USD',
                     'synthetic-sync', 'plaid', 'synthetic-item', CURRENT_TIMESTAMP,

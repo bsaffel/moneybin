@@ -62,7 +62,9 @@ def failed_import(db: Database, tmp_path: Path) -> tuple[Path, str]:
         pytest.raises(RuntimeError, match="stopped"),
     ):
         _import(db, path)
-    row = db.execute("SELECT DISTINCT account_id FROM raw.ofx_accounts").fetchone()
+    row = db.execute(
+        "SELECT DISTINCT source_account_key FROM raw.ofx_accounts"
+    ).fetchone()
     assert row is not None
     return path, str(row[0])
 
@@ -313,7 +315,7 @@ def test_a_pdf_is_repeated_only_under_its_own_document_key(
     db.execute(
         """
         INSERT INTO raw.tabular_accounts
-            (account_id, account_name, source_file, source_type, source_origin,
+            (source_account_key, account_name, source_file, source_type, source_origin,
              import_id, extracted_at)
         VALUES (?, 'Statement', ?, 'pdf', 'pdf_document', 'imp_1', CURRENT_TIMESTAMP)
         """,
@@ -353,14 +355,14 @@ def test_connected_sources_name_their_own_pull(db: Database) -> None:
     db.execute(
         """
         INSERT INTO raw.plaid_accounts
-            (account_id, source_file, source_type, source_origin, extracted_at)
+            (source_account_key, source_file, source_type, source_origin, extracted_at)
         VALUES ('synthetic-plaid', 'sync_1', 'plaid', 'item_1', CURRENT_TIMESTAMP)
         """
     )
     db.execute(
         """
         INSERT INTO raw.tabular_accounts
-            (account_id, account_name, source_file, source_type, source_origin,
+            (source_account_key, account_name, source_file, source_type, source_origin,
              import_id, extracted_at)
         VALUES ('synthetic-sheet', 'Sheet', 'gsheet://x', 'gsheet', 'conn_1',
                 'imp_1', CURRENT_TIMESTAMP)

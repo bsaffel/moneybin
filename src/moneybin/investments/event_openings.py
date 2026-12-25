@@ -53,7 +53,11 @@ def first_snapshots(db: Database) -> list[dict[str, Any]]:
         "prep.stg_plaid__investment_holdings_snapshots",
         PLAID_INVESTMENT_HOLDINGS_SNAPSHOTS.full_name,
     )
-    return read_rows(db, sql)
+    # Saved openings already hold this row with its key named `account_id`.
+    return read_rows(
+        db,
+        f"SELECT source_account_key AS account_id, source_origin, source_file FROM ({sql})",  # noqa: S608  # shipped model SQL
+    )
 
 
 def reconstruct_openings(
@@ -113,7 +117,11 @@ def reconstruct_openings(
     )
     rows = read_rows(
         db,
-        opening_query(tx_sql, snapshot_sql).sql(dialect="duckdb"),
+        opening_query(
+            tx_sql,
+            "SELECT account_id AS source_account_key, source_origin, source_file "  # noqa: S608  # fixed columns, values stay placeholders
+            f"FROM ({snapshot_sql})",
+        ).sql(dialect="duckdb"),
         parameters + snapshot_params,
     )
     contexts: dict[tuple[str, str, str], dict[str, Any]] = {}

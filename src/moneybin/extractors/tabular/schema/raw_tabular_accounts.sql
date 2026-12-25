@@ -3,7 +3,7 @@
    Mint), one record per unique account found in the data. Account numbers are stored
    here (not per-transaction) and masked at the application layer for display. */
 CREATE TABLE IF NOT EXISTS raw.tabular_accounts (
-    account_id VARCHAR NOT NULL,                -- Source-native account key, NEVER a canonical MoneyBin account id; app.account_links maps it to the canonical id
+    source_account_key VARCHAR NOT NULL,                -- Source-native account key, NEVER a canonical MoneyBin account id; app.account_links maps it to the canonical id
     account_name VARCHAR NOT NULL,              -- Human-readable account label provided by user or extracted from multi-account file
     account_label VARCHAR,                      -- Display-safe form of account_name for core.dim_accounts.account_name: trailing last-four token dropped, embedded account numbers masked. NULL when no human authored a name and the importer synthesized one from the filename
     account_number VARCHAR,                     -- Full account number if available in source; stored encrypted at rest, masked at application layer for all output
@@ -17,5 +17,5 @@ CREATE TABLE IF NOT EXISTS raw.tabular_accounts (
     import_id VARCHAR NOT NULL,                 -- UUID linking this row to its import batch in app.import_log; enables import reverting and history
     extracted_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- Timestamp when the extraction pipeline processed this record
     loaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,    -- Timestamp when this record was written to the raw table
-    PRIMARY KEY (account_id, source_file)
+    PRIMARY KEY (source_account_key, source_file)
 );

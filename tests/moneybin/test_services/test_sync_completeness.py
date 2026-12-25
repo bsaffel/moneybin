@@ -60,9 +60,9 @@ def _bind(
         """INSERT INTO app.account_links
             (link_id, account_id, ref_kind, ref_value, source_type, source_origin,
              status, decided_by, decided_at)
-            SELECT DISTINCT ?, ?, 'source_native', account_id, 'simplefin',
+            SELECT DISTINCT ?, ?, 'source_native', source_account_key, 'simplefin',
                 source_origin, 'accepted', 'user', CURRENT_TIMESTAMP
-            FROM raw.simplefin_accounts WHERE account_id = ?""",
+            FROM raw.simplefin_accounts WHERE source_account_key = ?""",
         [f"link-{canonical_id}", canonical_id, native_id],
     )
     db.execute(

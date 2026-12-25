@@ -1345,7 +1345,7 @@ def test_purge_plan_counts_the_account_rows_it_will_delete(
 
     assert plan.blast_radius["raw_account_rows"] == 2
     assert len(plan.account_before_state) == 2
-    assert {row["account_id"] for row in plan.account_before_state} == {
+    assert {row["source_account_key"] for row in plan.account_before_state} == {
         "everyday",
         "rewards",
     }
@@ -1634,7 +1634,7 @@ def _insert_foreign_channel_rows(db: Database, source_origin: str) -> None:
     db.execute(
         """
         INSERT INTO raw.tabular_accounts
-            (account_id, account_name, source_file, source_type,
+            (source_account_key, account_name, source_file, source_type,
              source_origin, import_id)
         VALUES ('csv-checking', 'CSV Checking', '/tmp/x.csv', 'csv', ?, 'imp-csv')
         """,
@@ -1643,7 +1643,7 @@ def _insert_foreign_channel_rows(db: Database, source_origin: str) -> None:
     db.execute(
         """
         INSERT INTO raw.tabular_transactions
-            (transaction_id, account_id, transaction_date, amount, source_file,
+            (transaction_id, source_account_key, transaction_date, amount, source_file,
              source_type, source_origin, import_id)
         VALUES ('csv-t1', 'csv-checking', DATE '2026-01-01', -1.00, '/tmp/x.csv',
                 'csv', ?, 'imp-csv')
@@ -1848,7 +1848,7 @@ def test_a_bound_sheet_keeps_its_row_ids_after_its_account_id_is_replaced(
 
     def rows() -> list[Any]:
         return db.execute(
-            "SELECT transaction_id, account_id FROM raw.tabular_transactions"
+            "SELECT transaction_id, source_account_key FROM raw.tabular_transactions"
         ).fetchall()
 
     before = rows()

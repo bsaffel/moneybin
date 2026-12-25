@@ -3,7 +3,7 @@
    are distinct snapshots, so a position dropped from the newer full snapshot is correctly absent from it (not masked by a
    same-day survivor). Idempotent — re-loading the same job replaces its own rows. */
 CREATE TABLE IF NOT EXISTS raw.plaid_investment_holdings (
-    account_id VARCHAR NOT NULL,              -- Plaid account_id
+    source_account_key VARCHAR NOT NULL,              -- Plaid account_id
     security_id VARCHAR NOT NULL,             -- Plaid security_id
     holdings_date DATE,                       -- Snapshot calendar date = extracted_at::DATE; informational (Plaid holdings carry no as-of date of their own)
     institution_price DECIMAL(28, 10),        -- Broker-reported price
@@ -24,5 +24,5 @@ CREATE TABLE IF NOT EXISTS raw.plaid_investment_holdings (
         DEFAULT CURRENT_TIMESTAMP,
     loaded_at TIMESTAMPTZ                       -- When this record was inserted into the local database
         DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (account_id, security_id, source_origin, source_file)
+    PRIMARY KEY (source_account_key, security_id, source_origin, source_file)
 );

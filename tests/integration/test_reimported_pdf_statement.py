@@ -178,7 +178,7 @@ def test_a_pin_that_borrows_an_older_key_counts_once(
         account=account_id,
     )
     keys = db.execute(
-        "SELECT COUNT(DISTINCT account_id) FROM raw.tabular_transactions"
+        "SELECT COUNT(DISTINCT source_account_key) FROM raw.tabular_transactions"
     ).fetchone()
     assert keys == (2,), "the copies must sit under different keys to test this"
     refresh(db)

@@ -8,13 +8,13 @@ MODEL (
    yields NULL, never the provider id, so an unbound security can't masquerade as
    canonical in the dim_holdings reconciliation join (sync-plaid-investments.md).
    No extra dedup here — raw.plaid_investment_holdings' PK
-   (account_id, security_id, source_origin, source_file) already guarantees a
+   (source_account_key, security_id, source_origin, source_file) already guarantees a
    same-snapshot repull upserts in place, and distinct snapshots (different
    source_file) must both survive as separate rows for the newest-snapshot
    reconciliation join in core.dim_holdings. */
 SELECT
   al.account_id,
-  h.account_id AS source_account_key,
+  h.source_account_key,
   sl.security_id AS security_id,
   h.security_id AS source_security_key,
   h.holdings_date,
@@ -38,7 +38,7 @@ JOIN app.account_links AS al
   AND al.ref_kind = 'source_native'
   AND al.source_type = h.source_type
   AND al.source_origin = h.source_origin
-  AND al.ref_value = h.account_id
+  AND al.ref_value = h.source_account_key
 LEFT JOIN app.security_links AS sl
   ON sl.status = 'accepted'
   AND sl.ref_kind = 'plaid_security_id'
