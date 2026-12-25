@@ -9,6 +9,7 @@ minimal CREATE TABLE statements here.
 import uuid
 from collections.abc import Callable, Collection
 from datetime import datetime
+from typing import Any
 
 import duckdb
 import pytest
@@ -735,6 +736,23 @@ CORE_COLUMN_COMMENTS: dict[str, dict[str, str]] = {
         "institution_name": "Display name of the issuing institution",
     },
 }
+
+
+def active_match_decisions(
+    db: Database, match_type: str | None = None
+) -> list[dict[str, Any]]:
+    """Every accepted, unreversed match decision, newest first."""
+    cursor = db.execute(
+        """
+        SELECT * FROM app.match_decisions
+        WHERE match_status = 'accepted' AND reversed_at IS NULL
+          AND (? IS NULL OR match_type = ?)
+        ORDER BY decided_at DESC
+        """,
+        [match_type, match_type],
+    )
+    columns = [column[0] for column in cursor.description or ()]
+    return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
 
 
 def name_account(db: Database, account_id: str, name: str) -> None:

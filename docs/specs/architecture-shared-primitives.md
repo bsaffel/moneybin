@@ -215,7 +215,7 @@ Each surface uses its native operation shape while preserving the same result. T
 
 1. **`@mcp_tool(...)`** decorates every MCP tool. Privacy sensitivity is derived from the typed response contract; dynamic tools declare `dynamic_classification=True` and a maximum. The decorator also records protocol annotations (`read_only`, `destructive`, `idempotent`, `open_world`), applies timeout and collection guards, logs privacy metadata, converts classified exceptions to error envelopes, and verifies `ResponseEnvelope` output. Optional `domain` metadata is grouping metadata only: domain metadata does not control disclosure. Source: `src/moneybin/mcp/decorator.py`.
 
-2. **`ResponseEnvelope`** is the common response shape across MCP tools and CLI `--output json`. Fields: `summary` (counts, truncation flag, sensitivity tier, display currency), `data` (list of records or single dict), `actions` (next-step hints), and optional `error` (classified `UserError`). Decimal values serialize as JSON numbers — `_DecimalEncoder.default()` returns `float(o)`, which is safe because float64's ~15.95 significant digits comfortably cover personal-finance magnitudes (the docstring on the encoder spells this out). Source: `src/moneybin/protocol/envelope.py`. Constructors: `build_envelope()`, `build_error_envelope()`, `not_implemented_envelope()`.
+2. **`ResponseEnvelope`** is the common response shape across MCP tools and CLI `--output json`. Fields: `summary` (counts, truncation flag, sensitivity tier, display currency), `data` (list of records or single dict), `actions` (next-step hints), and optional `error` (classified `UserError`). Decimal values serialize as JSON numbers — `_DecimalEncoder.default()` returns `float(o)`, which is safe because float64's ~15.95 significant digits comfortably cover personal-finance magnitudes (the docstring on the encoder spells this out). Source: `src/moneybin/protocol/envelope.py`. Constructors: `build_envelope()`, `build_error_envelope()`.
 
 3. **Privacy middleware** provides:
    - **Sensitivity tiers** (`src/moneybin/privacy/sensitivity.py`) — derived from typed result fields or computed per call by explicitly dynamic tools. Classification and critical-field masking apply to every call; an AI app connected over a network also needs consent for Medium and High data ([`remote-consent-gate.md`](remote-consent-gate.md)).
@@ -294,8 +294,6 @@ Security-critical defaults and secret lookup names are defined once in `moneybin
 ### Secrets are not in `MoneyBinSettings`
 
 Encryption keys and high-sensitivity credentials live in `SecretStore` (`src/moneybin/secrets.py`) — keychain-first, env-var fallback. Per-profile keychain service: `service="moneybin-<profile>"`. `KEY_NAME` and `SALT_NAME` are shared by database and CLI callers; CLI commands manage lifecycle (`db init`, `db unlock`, `db key rotate`). Named profiles use `MONEYBIN_PROFILE__<PROFILE>__<SECRET_NAME>` for environment fallback. The encryption-key cache records the profile identity and is invalidated on lock and rotation. Sync tokens use SecretStore with their existing opaque profile-ID keychain slots and require writable keychain storage.
-
-API keys and server credentials that don't need keychain storage use `SecretStore.get_env(name)` — env-var-only.
 
 ## SQLMesh Layer Conventions
 

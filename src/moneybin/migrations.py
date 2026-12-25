@@ -547,17 +547,6 @@ class MigrationRunner:
         ).fetchone()
         return row is not None
 
-    def applied_versions(self) -> dict[int, str]:
-        """Return applied migration versions and their checksums.
-
-        Returns:
-            Dict mapping version number to checksum string.
-        """
-        rows = self._db.execute(
-            f"SELECT version, checksum FROM {SCHEMA_MIGRATIONS.full_name}"  # noqa: S608  # TableRef constant
-        ).fetchall()
-        return {row[0]: row[1] for row in rows}
-
     def applied_details(self) -> list[AppliedMigration]:
         """Return full details of all applied migrations, ordered by version.
 

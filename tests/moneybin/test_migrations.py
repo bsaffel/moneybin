@@ -180,41 +180,6 @@ class TestDiscoverMigrations:
             discover_migrations(tmp_path)
 
 
-class TestMigrationRunnerAppliedVersions:
-    """MigrationRunner.applied_versions() reads the tracking table."""
-
-    @pytest.fixture(autouse=True)
-    def _clear_baseline_stamp(self, db: Database) -> None:  # pyright: ignore[reportUnusedFunction]  # pytest autouse
-        db.execute("DELETE FROM app.schema_migrations")
-
-    def test_empty_tracking_table(self, db: Database) -> None:
-        """Returns empty dict when no migrations have been applied."""
-        runner = MigrationRunner(db)
-        assert runner.applied_versions() == {}
-
-    def test_returns_applied_versions_with_checksums(self, db: Database) -> None:
-        """Returns {version: checksum} for applied migrations."""
-        db.execute(
-            "INSERT INTO app.schema_migrations (version, filename, checksum) "
-            "VALUES (1, 'V001__test.sql', 'abc123')"
-        )
-        runner = MigrationRunner(db)
-        applied = runner.applied_versions()
-        assert applied == {1: "abc123"}
-
-    def test_includes_failed_migrations(self, db: Database) -> None:
-        """Failed migrations (success=false) are still returned — they represent stuck state."""
-        db.execute(
-            "INSERT INTO app.schema_migrations (version, filename, checksum, success) "
-            "VALUES (1, 'V001__ok.sql', 'aaa', TRUE), "
-            "(2, 'V002__fail.sql', 'bbb', FALSE)"
-        )
-        runner = MigrationRunner(db)
-        applied = runner.applied_versions()
-        assert 1 in applied
-        assert 2 in applied
-
-
 class TestMigrationRunnerPending:
     """MigrationRunner.pending() computes unapplied migrations."""
 

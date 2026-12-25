@@ -36,7 +36,6 @@ from moneybin.matching.application import (
 from moneybin.matching.assignment import NodeKey, connected_components
 from moneybin.matching.engine import MatchRunError, TransactionMatcher
 from moneybin.matching.persistence import (
-    VALID_MATCH_TYPES,
     count_pending_matches,
     count_unavailable_pending_matches,
     get_active_dedup_edges,
@@ -111,7 +110,7 @@ class MatchDecisionOutcome:
 
 @dataclass(frozen=True)
 class BulkAcceptOutcome:
-    """What :meth:`MatchingService.accept_all_pending` actually committed.
+    """What :meth:`MatchingService.accept_previewed` actually committed.
 
     The bulk twin of :class:`MatchDecisionOutcome`, and it needs both counts for
     the same reason. A batch can hold a dedup edge and a transfer that edge
@@ -681,7 +680,7 @@ class MatchingService:
         except BaseException:
             self._db.rollback()
             raise
-        return self._record_and_restate(effects, preserve_fx_error=False)
+        return self._record_and_restate(effects)
 
     def _pending_selection(self, *, limit: int) -> PendingMatchSelection:
         rows = get_pending_matches(self._db, limit=limit)
@@ -732,9 +731,7 @@ class MatchingService:
             items=items,
         )
 
-    def _record_and_restate(
-        self, effects: Any, *, preserve_fx_error: bool
-    ) -> BulkAcceptOutcome:
+    def _record_and_restate(self, effects: Any) -> BulkAcceptOutcome:
         """Report committed effects even when the post-commit FX refresh is stale."""
         outcome = BulkAcceptOutcome(
             accepted=effects.accepted_count,
@@ -747,8 +744,6 @@ class MatchingService:
         try:
             restate_after_match_effects(self._db, effects)
         except UserError as exc:
-            if preserve_fx_error:
-                raise
             return BulkAcceptOutcome(
                 accepted=outcome.accepted,
                 reversed_by_reconciliation=outcome.reversed_by_reconciliation,
@@ -759,45 +754,3 @@ class MatchingService:
                 accounting_recovery_actions=tuple(exc.recovery_actions or ()),
             )
         return outcome
-
-    def accept_all_pending(
-        self, *, match_type: str | None = None, actor: str = "system"
-    ) -> BulkAcceptOutcome:
-        """Accept every pending match decision in scope.
-
-        Routes through ``MatchDecisionsRepo.accept_pending`` so each acceptance
-        emits a paired ``app.audit_log`` row (Invariant 10), all inside one
-        transaction (all-or-nothing) that the reconciliation joins — a bulk
-        accept is the sharpest way to collide two transfers' legs, since it
-        folds every queued edge at once. ``actor`` is the audit surface
-        (``cli``/``mcp``, default ``"system"``). ``match_type``, when given, is
-        validated here (the repo's filter is parameterized but unguarded) so a
-        bad value raises instead of silently accepting nothing.
-
-        The accepted count is re-read after the reconciliation for the same
-        reason ``set_status`` re-reads one row: the batch can contain both a
-        dedup edge and a transfer the edge invalidates, and the reconciliation
-        reverses the loser inside this transaction. Those self-reversals are
-        reported as ``reversed_by_reconciliation`` and excluded from
-        ``transfers_retired``, which counts only *standing* transfers this batch
-        undid.
-        """
-        if match_type is not None and match_type not in VALID_MATCH_TYPES:
-            raise ValueError(f"Invalid match_type: {match_type!r}")
-        self._db.begin()
-        try:
-            application = MatchDecisionApplication(
-                self._db,
-                decisions=self._match_repo(),
-                actor=actor,
-                decided_by="user",
-            )
-            application.accept_pending(
-                match_type=match_type,
-            )
-            effects = application.finalize()
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
-        return self._record_and_restate(effects, preserve_fx_error=True)

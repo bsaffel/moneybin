@@ -72,15 +72,6 @@ _MATCH_SHAPE_SCORES: dict[str, int] = {
 }
 
 
-def score_match_shape(match_type: str) -> int:
-    """Return the specificity score for a match type.
-
-    Higher = more specific. Used to order merchants in lookup precedence.
-    Unknown types return 0 (lowest specificity) — a forward-compat default.
-    """
-    return _MATCH_SHAPE_SCORES.get(match_type, 0)
-
-
 # Categorization source priority — single source of truth. Lower number =
 # higher authority. See categorization-matching-mechanics.md §Source
 # precedence. The SQL CASE expression in write_categorization is generated
@@ -122,8 +113,7 @@ def match_shape_case_sql(column_expr: str) -> str:
 
     Used by _fetch_merchants' ORDER BY to put more-specific match types first.
     Reading from _MATCH_SHAPE_SCORES guarantees the SQL and Python ladders
-    never drift. ELSE 0 mirrors :func:`score_match_shape`'s forward-compat
-    default for unknown types.
+    never drift. ELSE 0 is the forward-compat default for unknown types.
     """
     branches = " ".join(
         f"WHEN '{mt}' THEN {score}" for mt, score in _MATCH_SHAPE_SCORES.items()

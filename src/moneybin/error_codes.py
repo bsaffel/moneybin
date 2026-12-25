@@ -39,8 +39,6 @@ that branches on it; treat as one-way per .claude/rules/design-principles.md.
 IMPORT_ACCOUNT_NAMES_COLLIDE = "import_account_names_collide"
 IMPORT_ACCOUNT_SIGNAL_UNSUPPORTED = "import_account_signal_unsupported"
 IMPORT_CURSOR_INVALID = "import_cursor_invalid"
-IMPORT_FILE_NOT_FOUND = "import_file_not_found"
-IMPORT_FORMAT_UNKNOWN = "import_format_unknown"
 IMPORT_ID_NOT_ALLOWED = "import_id_not_allowed"
 IMPORT_INTERRUPTED = "import_interrupted"
 IMPORT_INVALID_DATE_FORMAT = "import_invalid_date_format"
@@ -83,7 +81,6 @@ IMPORT_SAVED_FORMAT_NOT_FOUND = "import_saved_format_not_found"
 IMPORT_SECTIONS_DUPLICATE = "import_sections_duplicate"
 IMPORT_SECTIONS_REQUIRED = "import_sections_required"
 IMPORT_SIGN_PROPOSAL_CHANGED = "import_sign_proposal_changed"
-IMPORT_SUPERSEDED = "import_superseded"
 
 
 # ---------------------------------------------------------------------------
@@ -122,14 +119,10 @@ MUTATION_REDACTION_CHOICE_REQUIRED = "mutation_redaction_choice_required"
 # ---------------------------------------------------------------------------
 
 AUDIT_CURSOR_NOT_ALLOWED = "audit_cursor_not_allowed"
-AUDIT_FK_VIOLATION = "audit_fk_violation"
 AUDIT_IDENTIFIER_NOT_ALLOWED = "audit_identifier_not_allowed"
 AUDIT_IDENTIFIER_NOT_FOUND = "audit_identifier_not_found"
 AUDIT_IDENTIFIER_REQUIRED = "audit_identifier_required"
 AUDIT_INVARIANT_FAILURE = "audit_invariant_failure"
-AUDIT_ORPHAN_STATE = "audit_orphan_state"
-AUDIT_SIGN_VIOLATION = "audit_sign_violation"
-AUDIT_UNBALANCED_TRANSFER = "audit_unbalanced_transfer"
 
 
 # ---------------------------------------------------------------------------
@@ -179,7 +172,6 @@ INFRA_INVALID_INPUT = "infra_invalid_input"
 INFRA_IO_ERROR = "infra_io_error"
 INFRA_MIGRATION_FAILED = "infra_migration_failed"
 INFRA_NOT_FOUND = "infra_not_found"
-INFRA_NOT_IMPLEMENTED = "infra_not_implemented"
 INFRA_PERMISSION_DENIED = "infra_permission_denied"
 INFRA_SCHEMA_DRIFT = "infra_schema_drift"
 INFRA_SETUP_REQUIRED = "infra_setup_required"

@@ -117,8 +117,6 @@ the command arguments.
       keychain. Used by CLI commands (`db init`, `db lock`, `db unlock`,
       `db key rotate`) to manage key lifecycle. SecretStore does not own the
       lifecycle logic — it provides the keychain interface.
-    - **`get_env(name)`**: `MONEYBIN_{NAME}` env var → `SecretNotFoundError`. Used
-      for API keys, server credentials — secrets that don't need keychain storage.
 12. Sync tokens also use `SecretStore`, preserving the existing `moneybin-sync`
     keychain service and opaque profile-ID usernames. Sync login and refresh
     require writable keychain storage; tokens have no environment or plaintext
@@ -321,8 +319,7 @@ Key export/import and passphrase policy are outside this verification slice.
 
 ### Files to Create
 - `src/moneybin/secrets.py` — `SecretStore` class, `SecretNotFoundError` exception.
-  Sole `keyring` consumer: `get_key()`, `set_key()`, `delete_key()` for keychain
-  secrets; `get_env()` for sensitive env vars.
+  Sole `keyring` consumer: `get_key()`, `set_key()`, `delete_key()`.
 - `src/moneybin/database.py` — `Database` class, `get_database()` factory
   (short-lived per-operation connections per ADR-010), `DatabaseKeyError`
   exception. Uses `SecretStore` for key retrieval.
@@ -335,8 +332,7 @@ Key export/import and passphrase policy are outside this verification slice.
 
 ### Files to Modify
 - `src/moneybin/config.py` — add `encryption_key_mode`, `temp_directory` to
-  `DatabaseConfig`; add `backup_path` default resolution to `MoneyBinSettings.__init__`;
-  use `SecretStore.get_env()` for sensitive config values instead of raw `os.getenv()`
+  `DatabaseConfig`; add `backup_path` default resolution to `MoneyBinSettings.__init__`
 - `src/moneybin/cli/commands/db.py` — rewrite `init`, `shell`, `ui`, `query` to use
   `Database` class and `-cmd` startup command approach for DuckDB CLI/UI launch; add
   `info`, `backup`, `restore` commands
@@ -489,7 +485,6 @@ this spec — the CLI is the primary interface for infrastructure concerns.
 - **`get_key` denied:** keychain backend reports the read as denied/locked
   (e.g. `keyring.errors.KeyringLocked`) → raises `SecretUnavailableError`
   (subclass of `SecretNotFoundError`), distinct from a routine miss.
-- **`get_env`:** env var set → returns value. Missing → raises `SecretNotFoundError`.
 - **`set_key` / `delete_key`:** writes to / clears from keychain (mock keyring in
   tests).
 - **Isolation:** no other module imports `keyring` — verified by test or lint rule.

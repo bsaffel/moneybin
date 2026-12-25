@@ -362,7 +362,7 @@ N/A — migrations are an infrastructure concern, not exposed via MCP tools.
 - Discovery: finds `.sql` and `.py` files, parses version/name, sorts by version,
   ignores non-migration files, rejects malformed names, rejects duplicate versions.
 - Checksums: deterministic, differs for different content, lowercase hex, 64 chars.
-- State: `applied_versions()` reads tracking table, `pending()` excludes applied.
+- State: `pending()` excludes applied.
 - apply_one (SQL): executes DDL, records tracking row, idempotent on re-run, rolls
   back on error and sets `success=false`.
 - apply_one (Python): imports module, calls `migrate(conn)`, same tracking/rollback.

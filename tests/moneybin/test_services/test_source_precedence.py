@@ -250,7 +250,7 @@ def test_user_edit_resets_provider_source_type(
         [fresh_txn],
     )
 
-    svc.set_category(
+    svc.set_category_in_active_txn(
         fresh_txn,
         category="Food & Dining",
         subcategory="Coffee Shops",

@@ -471,31 +471,6 @@ def redact_report_parameters(
     })
 
 
-def build_catalog_result(
-    spec: _CatalogSpec,
-    *,
-    parameters: Mapping[str, JsonValue],
-    records: list[dict[str, Any]],
-    columns: list[str],
-    max_rows: int,
-    actions: list[NextStep | str] | None = None,
-    period: str | None = None,
-) -> CatalogReportResult:
-    """Redact and truncate tabular rows using the shared report rules."""
-    execution = build_catalog_execution(
-        spec,
-        parameters=parameters,
-        sql=None,
-        records=records,
-        columns=columns,
-        column_types=[],
-        max_rows=max_rows,
-        actions=actions,
-        period=period,
-    )
-    return redact_catalog_execution(spec, execution)
-
-
 def build_catalog_execution(
     spec: _CatalogSpec,
     *,

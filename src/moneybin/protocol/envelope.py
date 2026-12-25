@@ -17,12 +17,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
-from enum import StrEnum
 from typing import Any, Literal, cast
 
 from pydantic import BaseModel
 
-from moneybin import error_codes
 from moneybin.errors import ErrorDetail, RecoveryAction, UserError
 from moneybin.privacy.payloads.sync_completeness import SyncCompleteness
 from moneybin.protocol.row_set import row_set_rows
@@ -52,20 +50,6 @@ def serialize_payload(value: Any) -> Any:
     if isinstance(value, (tuple, list)):
         return [serialize_payload(item) for item in value]
     return value
-
-
-class DetailLevel(StrEnum):
-    """Detail level for tool responses.
-
-    Controls response verbosity:
-    - ``summary``: aggregates only (always tier-1 safe)
-    - ``standard``: default view
-    - ``full``: every available field
-    """
-
-    SUMMARY = "summary"
-    STANDARD = "standard"
-    FULL = "full"
 
 
 def resolve_display_currency(codes: Iterable[str | None]) -> str | None:
@@ -533,30 +517,6 @@ def _count_declared_row_set(data: Any) -> int:
     """
     rows = _declared_rows(data)
     return 1 if rows is None else len(rows)
-
-
-def not_implemented_envelope(
-    *,
-    action: str,
-    spec: str,
-    actions: list[str] | None = None,
-) -> ResponseEnvelope[list[dict[str, Any]]]:
-    """Build a stub envelope for taxonomy tools whose body isn't implemented yet.
-
-    Used by tool surfaces (e.g., sync_*, transform_*) that exist for v2
-    discoverability but whose business logic is owned by a downstream spec.
-    Returns status="error" with code=error_codes.INFRA_NOT_IMPLEMENTED so agents can branch
-    on the top-level status field consistently.
-    """
-    return build_error_envelope(
-        error=UserError(
-            f"{action} is not yet implemented",
-            code=error_codes.INFRA_NOT_IMPLEMENTED,
-            hint=f"See {spec} for the design",
-            details={"spec": spec},
-        ),
-        actions=actions,
-    )
 
 
 def build_error_envelope(

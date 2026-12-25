@@ -1956,22 +1956,3 @@ class SyncService:
             if inst.provider_item_id == provider_item_id:
                 return inst
         return None
-
-    def _resolve_institution(self, name: str) -> str:
-        """Map a human-readable institution name to its provider_item_id.
-
-        Strict — raises if no connection matches. Reads from GET /institutions.
-        """
-        inst = self._find_institution(name)
-        if inst is None:
-            raise UserError(
-                f"no connected institution matching '{name}' — "
-                f"run `moneybin sync status` to list connected banks",
-                code=error_codes.MUTATION_NOT_FOUND,
-            )
-        if inst.provider_item_id is None:
-            raise UserError(
-                "Use the exact connection selector for this grant",
-                code=error_codes.MUTATION_INVALID_INPUT,
-            )
-        return inst.provider_item_id

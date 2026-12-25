@@ -145,7 +145,7 @@ class TestAtomicMove:
         final = inbox_service.move_to_outcome(
             src, outcome="processed", year_month="2026-05"
         )
-        assert final == inbox_service.processed_dir / "2026-05" / "a.csv"
+        assert final == inbox_service.root / "processed" / "2026-05" / "a.csv"
         assert final.read_text() == "data\n"
         assert not src.exists()
 
@@ -153,7 +153,7 @@ class TestAtomicMove:
         self, tmp_path: Path, inbox_service: InboxService
     ) -> None:
         inbox_service.ensure_layout()
-        dest = inbox_service.processed_dir / "2026-05"
+        dest = inbox_service.root / "processed" / "2026-05"
         dest.mkdir(parents=True)
         (dest / "a.csv").write_text("old\n")
 
@@ -169,7 +169,7 @@ class TestAtomicMove:
         self, tmp_path: Path, inbox_service: InboxService
     ) -> None:
         inbox_service.ensure_layout()
-        dest = inbox_service.processed_dir / "2026-05"
+        dest = inbox_service.root / "processed" / "2026-05"
         dest.mkdir(parents=True)
         (dest / "README").write_text("old\n")
 
@@ -232,7 +232,7 @@ class TestErrorSidecar:
         import yaml
 
         inbox_service.ensure_layout()
-        failed_dir = inbox_service.failed_dir / "2026-05"
+        failed_dir = inbox_service.root / "failed" / "2026-05"
         failed_dir.mkdir(parents=True)
         moved = failed_dir / "unknown.csv"
         moved.write_text("col1\n1\n")
@@ -304,7 +304,7 @@ class TestSyncHappyPath:
         assert entry["filename"] == "statement.csv"
         assert entry["transactions"] == 42
         assert not (svc.inbox_dir / "statement.csv").exists()
-        assert (svc.processed_dir / "2026-05" / "statement.csv").exists()
+        assert (svc.root / "processed" / "2026-05" / "statement.csv").exists()
         assert str(captured[0]["path"]).endswith("/inbox/statement.csv")
         # Per-file import must defer the refresh pipeline; sync runs it once at end.
         assert captured[0]["refresh"] is False
@@ -1393,7 +1393,7 @@ class TestRecovery:
         db = MagicMock(spec=Database)
         svc = InboxService(db=db, settings=_make_settings(tmp_path))
         svc.ensure_layout()
-        ghost = svc.processed_dir / "staging-statement.csv"
+        ghost = svc.root / "processed" / "staging-statement.csv"
         ghost.write_text("partial\n")
 
         class FakeImportService:
@@ -1415,7 +1415,7 @@ class TestRecovery:
         result = svc.sync(year_month="2026-05")
 
         assert not ghost.exists()
-        final = svc.processed_dir / "2026-05" / "statement.csv"
+        final = svc.root / "processed" / "2026-05" / "statement.csv"
         assert final.exists()
         assert len(result.processed) == 1
 
@@ -1423,7 +1423,7 @@ class TestRecovery:
         db = MagicMock(spec=Database)
         svc = InboxService(db=db, settings=_make_settings(tmp_path))
         svc.ensure_layout()
-        ghost = svc.failed_dir / "staging-x.csv"
+        ghost = svc.root / "failed" / "staging-x.csv"
         ghost.write_text("partial\n")
 
         svc.recover_staging()
@@ -1443,7 +1443,9 @@ class TestRecovery:
 
         # Simulate first-leg rename: src → outcome/staging-<url-encoded-rel-path>
         # `chase-checking/march.csv` URL-encodes to `chase-checking%2Fmarch.csv`.
-        staging = inbox_service.processed_dir / "staging-chase-checking%2Fmarch.csv"
+        staging = (
+            inbox_service.root / "processed" / "staging-chase-checking%2Fmarch.csv"
+        )
         src.rename(staging)
         assert staging.exists()
         assert not src.exists()
@@ -1466,7 +1468,7 @@ class TestRecoveryEncoding:
         src = inbox_service.inbox_dir / "bank__may.csv"
         src.write_text("a,b\n1,2\n")
         # URL-encoded form preserves `__` as-is and ends with the original name.
-        staging = inbox_service.processed_dir / "staging-bank__may.csv"
+        staging = inbox_service.root / "processed" / "staging-bank__may.csv"
         src.rename(staging)
 
         recovered = inbox_service.recover_staging()
@@ -1482,7 +1484,7 @@ class TestRecoveryEncoding:
         """Decoded paths that escape inbox_dir are skipped, not moved."""
         inbox_service.ensure_layout()
         # URL-encoded "../../evil.csv":
-        evil = inbox_service.processed_dir / "staging-..%2F..%2Fevil.csv"
+        evil = inbox_service.root / "processed" / "staging-..%2F..%2Fevil.csv"
         evil.write_text("payload\n")
 
         recovered = inbox_service.recover_staging()
@@ -1498,7 +1500,7 @@ class TestRecoveryEncoding:
         """Fully-encoded `%2E%2E%2F` traversal is also caught by the guard."""
         inbox_service.ensure_layout()
         # Every byte percent-encoded — decodes to "../../escaped":
-        evil = inbox_service.processed_dir / "staging-%2E%2E%2F%2E%2E%2Fescaped"
+        evil = inbox_service.root / "processed" / "staging-%2E%2E%2F%2E%2E%2Fescaped"
         evil.write_text("payload\n")
 
         recovered = inbox_service.recover_staging()
@@ -2228,7 +2230,7 @@ class TestSyncVanishedSource:
         assert entry["filename"] == "ghost.csv"
         assert entry["error_code"] == "import_error"
         assert "sidecar" not in entry  # no sidecar since file vanished
-        assert not (svc.failed_dir / "2026-05" / "ghost.csv").exists()
+        assert not (svc.root / "failed" / "2026-05" / "ghost.csv").exists()
 
 
 class TestArchiveConfirmedFile:
@@ -2249,7 +2251,8 @@ class TestArchiveConfirmedFile:
 
         assert final is not None
         assert (
-            final == inbox_service.processed_dir / "2026-06" / "BankExport-Checking.csv"
+            final
+            == inbox_service.root / "processed" / "2026-06" / "BankExport-Checking.csv"
         )
         assert final.exists()
         assert not src.exists()

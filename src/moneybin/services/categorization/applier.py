@@ -6,7 +6,7 @@ Every write to ``app.transaction_categories``, ``app.user_merchants``,
 ``CategorizationMatcher`` (read-only) under the facade.
 
 Audit emission is scoped to the user-manual-edit path
-(``set_category`` / ``clear_category``). Bulk and automated writes are
+(``set_category_in_active_txn``). Bulk and automated writes are
 deliberately audit-silent today; broader coverage is tracked in the
 app-integrity Invariant 10 work and intentionally out of scope here.
 
@@ -489,7 +489,7 @@ class MatchApplier:
     """All writes to ``app.*`` categorization tables.
 
     Holds a ``Database`` handle plus an injected ``AuditService`` so the
-    user-manual-edit path can emit ``category.set`` / ``category.clear``
+    user-manual-edit path can emit ``category.set``
     events alongside the underlying mutation.
 
     The ``*_core`` methods (``create_merchant_core``, ``create_rules_core``,
@@ -537,31 +537,6 @@ class MatchApplier:
 
     # -- Per-transaction category writes (audit emission) --
 
-    def set_category(
-        self,
-        transaction_id: str,
-        *,
-        category: str,
-        subcategory: str | None = None,
-        categorized_by: Literal["user"] = "user",
-        actor: str,
-    ) -> None:
-        """Upsert a transaction's user category and emit ``category.set`` audit.
-
-        Captures the prior row (or NULL) as ``before`` and the new shape as
-        ``after`` so the audit trail can reconstruct overwrites. Mutation +
-        audit row commit atomically. Resolution happens once, inside
-        :meth:`set_category_in_active_txn`.
-        """
-        with self._transaction():
-            self.set_category_in_active_txn(
-                transaction_id,
-                category=category,
-                subcategory=subcategory,
-                categorized_by=categorized_by,
-                actor=actor,
-            )
-
     def set_category_in_active_txn(
         self,
         transaction_id: str,
@@ -573,10 +548,7 @@ class MatchApplier:
         resolve_transaction_id: bool = True,
         category_id: str | None = None,
     ) -> None:
-        """``set_category`` body without txn boundaries.
-
-        Use when the caller already owns a transaction and wants to batch
-        multiple category writes atomically with their own audit chain.
+        """Set one transaction's category inside the caller's transaction.
 
         ``categorized_by`` is restricted to ``"user"``. The user-manual-edit
         path is the only intended use; the direct ``INSERT ... ON CONFLICT``
@@ -587,7 +559,7 @@ class MatchApplier:
 
         ``resolve_transaction_id=True`` (default) resolves ``transaction_id``
         through the shared curation seam first (issue #538) — the safety net
-        for :meth:`set_category`'s single caller-supplied id. Safe for
+        for a caller-supplied id. Safe for
         ``TransactionService.create_manual_batch``'s pre-materialization write
         too: the resolver's liveness check also accepts a row still only in
         ``raw.manual_transactions`` (the manual entry's own raw insert,
@@ -620,22 +592,6 @@ class MatchApplier:
             actor=actor,
             in_outer_txn=True,
         )
-
-    def clear_category(self, transaction_id: str, *, actor: str) -> None:
-        """Delete a transaction's category row and emit ``category.clear`` audit.
-
-        Routes through the repo (full before-row capture, Req 4). No-op (and no
-        audit event) when no row exists. ``transaction_id`` is resolved
-        through the shared curation seam first (issue #538) — permissively
-        (``required=False``): clearing removes state rather than creating it,
-        so it must stay a safe no-op on an id that names no live transaction
-        (orphan cleanup) instead of refusing, per the seam's add-vs-remove
-        asymmetry (see :func:`resolve_curation_transaction_id`).
-        """
-        transaction_id = resolve_curation_transaction_id(
-            self._db, transaction_id, required=False
-        )
-        self._tx_categories.clear(transaction_id, actor=actor)
 
     # -- Merchant management --
 

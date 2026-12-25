@@ -171,7 +171,7 @@ Two entry shapes are required, even if implementation names differ:
 1. **Standalone application.** A thin wrapper begins a transaction, invokes the
    transaction-scoped primitive, commits, records committed metrics, and returns
    a committed outcome. `MatchingService.set_status` and
-   `accept_all_pending` use this shape.
+   `accept_previewed` use this shape.
 2. **Participating application.** A caller that owns a wider atomic operation
    invokes the primitive inside its already-active transaction. After its own
    successful commit, it records the returned effects as committed.

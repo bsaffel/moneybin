@@ -103,28 +103,6 @@ def _pending_where(db: Database) -> str:
     return where
 
 
-def get_active_matches(
-    db: Database, match_type: str | None = None
-) -> list[dict[str, Any]]:
-    """Return accepted, non-reversed match decisions."""
-    where = "WHERE match_status = 'accepted' AND reversed_at IS NULL"
-    params: list[Any] = []
-    if match_type is not None:
-        if match_type not in VALID_MATCH_TYPES:
-            raise ValueError(f"Invalid match_type: {match_type!r}")
-        where += " AND match_type = ?"
-        params.append(match_type)
-    rows = db.execute(
-        f"""
-        SELECT {_MATCH_DECISION_SELECT} FROM {MATCH_DECISIONS.full_name}
-        {where}
-        ORDER BY decided_at DESC
-        """,  # noqa: S608  # match_type validated above
-        params,
-    ).fetchall()
-    return [dict(zip(_MATCH_DECISION_COLUMNS, row, strict=True)) for row in rows]
-
-
 def get_pending_matches(
     db: Database,
     match_type: str | None = None,

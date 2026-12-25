@@ -11,12 +11,12 @@ from moneybin.config import MatchingSettings
 from moneybin.database import Database
 from moneybin.matching.engine import TransactionMatcher
 from moneybin.matching.persistence import (
-    get_active_matches,
     get_pending_matches,
 )
 from moneybin.matching.reconciliation import retire_transfers_invalidated_by_dedup
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.services.matching_service import MatchingService
+from tests.moneybin.db_helpers import active_match_decisions
 from tests.moneybin.matching.conftest import create_matcher_tables as _setup_tables
 from tests.moneybin.matching.conftest import insert_matcher_row as _insert
 
@@ -135,7 +135,7 @@ class TestTransferPipeline:
             pending[0]["match_id"], status="accepted", decided_by="user", actor="cli"
         )
 
-        active = get_active_matches(db, match_type="transfer")
+        active = active_match_decisions(db, match_type="transfer")
         assert len(active) == 1
 
     def test_undo_flow(self, db: Database) -> None:
@@ -157,11 +157,11 @@ class TestTransferPipeline:
             actor="cli",
         )
 
-        active = get_active_matches(db, match_type="transfer")
+        active = active_match_decisions(db, match_type="transfer")
         assert len(active) == 1
 
         repo.reverse(active[0]["match_id"], reversed_by="user", actor="cli")
-        active_after = get_active_matches(db, match_type="transfer")
+        active_after = active_match_decisions(db, match_type="transfer")
         assert len(active_after) == 0
 
         # Re-running the matcher should re-propose
@@ -900,7 +900,10 @@ def _apply_public_match_decisions(
     if adapter == "bulk":
         if any(status != "accepted" for _, status in requests):
             raise AssertionError("bulk match decisions only support acceptance")
-        outcome = MatchingService(db).accept_all_pending(actor="matrix")
+        service = MatchingService(db)
+        outcome = service.accept_previewed(
+            service.preview_pending(limit=100), actor="matrix"
+        )
         return (
             _NormalizedMatchCounts(
                 accepted=outcome.accepted,
@@ -1151,12 +1154,7 @@ class TestRetirementOnDedupAccept:
                 0,
             )
         else:
-            outcome = MatchingService(db).accept_all_pending(actor="matrix")
-            assert (
-                outcome.accepted,
-                outcome.reversed_by_reconciliation,
-                outcome.transfers_retired,
-            ) == (0, 0, 0)
+            assert MatchingService(db).preview_pending(limit=100).ids == ()
 
         assert _dedup_statuses(db) == {"dd_1000000001": "accepted"}
         assert (
@@ -1348,8 +1346,10 @@ class TestPartialMatchRunDisclosure:
 
         monkeypatch.setattr(MatchDecisionsRepo, "reverse", _boom)
 
+        service = MatchingService(db)
+        selection = service.preview_pending(limit=100)
         with pytest.raises(RuntimeError, match="reconciliation boom"):
-            MatchingService(db).accept_all_pending(actor="cli")
+            service.accept_previewed(selection, actor="cli")
 
         assert "reversed" not in set(_transfer_statuses(db).values())
         # The accepts rolled back with the reversals, which is what makes the

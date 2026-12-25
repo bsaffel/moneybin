@@ -11,12 +11,10 @@ from __future__ import annotations
 
 import logging
 import textwrap
-from pathlib import Path
 
 from fastmcp import FastMCP
 
 from moneybin.mcp.middleware import ValidationErrorMiddleware
-from moneybin.tables import TableRef
 
 logger = logging.getLogger(__name__)
 
@@ -54,39 +52,6 @@ mcp.add_middleware(ValidationErrorMiddleware(server=mcp))
 
 
 _tools_registered = False
-
-
-def get_db_path() -> Path:
-    """Get the path to the DuckDB database file."""
-    from moneybin.database import get_settings
-
-    return get_settings().database.path
-
-
-def table_exists(table: TableRef) -> bool:
-    """Check if a table exists in the database.
-
-    Args:
-        table: Table reference to check.
-
-    Returns:
-        True if the table exists.
-    """
-    from moneybin.database import get_database
-
-    try:
-        with get_database(read_only=True) as db:
-            result = db.execute(
-                """
-                SELECT COUNT(*)
-                FROM information_schema.tables
-                WHERE table_schema = ? AND table_name = ?
-                """,
-                [table.schema, table.name],
-            ).fetchone()
-            return bool(result and result[0] > 0)
-    except Exception:
-        return False
 
 
 def init_db() -> None:

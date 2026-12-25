@@ -84,7 +84,7 @@ These are recommendations for *consumers*, not enforced by the service. Agent lo
 
 Last-four-digit matching is not in the resolver today even though `last_four` exists on `dim_accounts`. Queries like `"...4521"` match only through whatever ratio they earn against `account_name`, which carries no last four.
 
-The result envelope (`AccountResolution.to_dict()`) is intentionally narrow — `account_id`, `account_name`, `account_subtype`, `institution_name`, and `confidence` rounded to three decimals. PII-adjacent fields (`last_four`, `credit_limit`, `routing_number`) are not returned here; callers that need them follow up with `accounts(view="detail", account=account_id)`.
+Each result is intentionally narrow — `account_id`, `account_name`, `account_subtype`, `institution_name`, and `confidence` rounded to three decimals. PII-adjacent fields (`last_four`, `credit_limit`, `routing_number`) are not returned here; callers that need them follow up with `accounts(view="detail", account=account_id)`.
 
 ## Cross-source representation
 
