@@ -20,7 +20,7 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 | [`gsheet_pull`](#gsheet_pull) | Pull one or all connections. | write, not idempotent, open world | at least `medium` |
 | [`identity_links_decide`](#identity_links_decide) | Atomically accept or reject account, merchant, and security identity link decisions. | write, destructive, idempotent | at least `medium` |
 | [`import_confirm`](#import_confirm) | Atomically consume an unchanged preview and import its file, then refresh derived tables (refresh=False defers it). | write, not idempotent | up to `critical` |
-| [`import_files`](#import_files) | Import one or more files. | write, not idempotent | at least `critical` |
+| [`import_files`](#import_files) | Import files. | write, not idempotent | at least `critical` |
 | [`import_inbox_sync`](#import_inbox_sync) | Synchronize the import inbox. | write, not idempotent | at least `critical` |
 | [`import_labels_set`](#import_labels_set) | Set labels on one import. | write, idempotent | at least `medium` |
 | [`import_preview`](#import_preview) | Persist an exact, expiring staged-import preview. | write, not idempotent | up to `critical` |
@@ -351,7 +351,7 @@ Access: write, not idempotent. Sensitivity: up to `critical`.
 
 ### import_files
 
-Import one or more files. When a file's account identity is unresolved it imports nothing and returns account proposals whose source_account_key is masked; answer with account_bindings={ref: account or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account), and name a new one with account_metadata={ref: {"account_name": ...}}. A completed import runs the refresh cascade, whose match step can reverse a transfer the user already accepted: `transfers_retired` counts those, and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.
+Import files. Unresolved accounts pause that file. Retry pending files with account_bindings_by_path={path: {proposal_ref: name, handle, id or "new"}}. Use each file's own refs (@0 is first), never last four. For one file use account_bindings={proposal_ref: choice} instead, optionally with account_metadata={proposal_ref: {"account_name": ...}} to name a new account. Refresh can reverse accepted transfers. `transfers_retired` counts them and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.
 
 Access: write, not idempotent. Sensitivity: at least `critical`.
 
@@ -363,6 +363,7 @@ Access: write, not idempotent. Sensitivity: at least `critical`.
 | `account_bindings` | object of string |  |  |
 | `account_metadata` | object of object of string |  |  |
 | `confirmation_token` | string |  |  |
+| `account_bindings_by_path` | object of object of string |  |  |
 
 ### import_inbox_sync
 

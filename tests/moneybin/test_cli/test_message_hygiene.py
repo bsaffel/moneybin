@@ -35,16 +35,16 @@ runner = CliRunner()
 # cannot reach that list while escaping the assertions below.
 ALL_STUB_COMMANDS = tuple(sorted(STUB_INVOCATIONS))
 
-# Groups whose every command is a stub. An empty group still promises a
-# capability the CLI does not have, which is the trust problem req 31 exists
-# to fix, so the group is hidden alongside its leaves.
-STUB_GROUPS = (
+# Stub-only groups stay hidden under requirement 31. The sync key group
+# stays hidden pending release, with its implemented commands available
+# through explicit group help.
+HIDDEN_GROUPS = (
     "budget",
     "sync key",
     "transactions categorize ml",
 )
 
-# A group holding both stubs and working commands stays visible — hiding it
+# A released group holding both stubs and working commands stays visible — hiding it
 # would take `db key show` and `db key rotate` out of --help with it.
 MIXED_GROUPS = ("db key",)
 
@@ -99,15 +99,15 @@ def test_stub_command_is_hidden_from_help(path: str) -> None:
     assert command.hidden, f"{path} is a stub and must not appear in --help"
 
 
-@pytest.mark.parametrize("path", STUB_GROUPS)
-def test_group_of_only_stubs_is_hidden(path: str) -> None:
-    """Hiding the leaves alone leaves a group that lists nothing."""
+@pytest.mark.parametrize("path", HIDDEN_GROUPS)
+def test_hidden_group_is_not_advertised(path: str) -> None:
+    """The parent help must omit groups that are unavailable or unreleased."""
     group = _walk_groups()[path]
 
-    assert group.hidden, f"`{path}` advertises a group with no working command"
+    assert group.hidden, f"`{path}` must stay hidden from parent help"
 
 
-@pytest.mark.parametrize("path", STUB_GROUPS)
+@pytest.mark.parametrize("path", HIDDEN_GROUPS)
 def test_hidden_group_is_still_invocable(path: str) -> None:
     """Hiding reserves the namespace; it does not remove it."""
     result = runner.invoke(app, [*path.split(), "--help"])
@@ -115,13 +115,18 @@ def test_hidden_group_is_still_invocable(path: str) -> None:
     assert result.exit_code == 0, result.output
 
 
+def test_sync_key_help_lists_implemented_commands_and_hides_rotation() -> None:
+    result = runner.invoke(app, ["sync", "key", "--help"])
+
+    assert result.exit_code == 0, result.output
+    words = set(result.stdout.split())
+    assert {"setup", "recover", "status"} <= words
+    assert "rotate" not in words
+
+
 @pytest.mark.parametrize("path", MIXED_GROUPS)
 def test_group_with_a_working_command_stays_visible(path: str) -> None:
-    """The other direction: a group is hidden for having no working command.
-
-    Without this, an implementation that hides every group containing any
-    stub passes the test above while deleting working commands from --help.
-    """
+    """One stub must not hide other released commands from help."""
     group = _walk_groups()[path]
 
     assert not group.hidden, f"`{path}` has working commands and must stay in --help"
