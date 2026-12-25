@@ -299,6 +299,35 @@ ordinary local MCP use does not authorize publishing a listener. A failed or
 interrupted setup must be safe to resume without duplicating accounts or losing
 existing profile data, and must not leave an open public enrollment surface.
 
+#### Automatic browser handoff to the localhost wizard
+
+MB-397 owns the authenticated loopback session, anti-CSRF checks and review UI.
+The trusted launcher generates a fresh server-only `secrets.token_urlsafe(32)`
+attempt and calls `RemoteOperatorClient.begin_pairing` with that attempt, the
+current worker generation and the wizard's exact `http://127.0.0.1:<port>`
+origin. A worker accepts one pending attempt. Only the returned one-use proof
+goes in a top-level form POST to the configured MCP origin's `/setup/pair`.
+Send exactly `proof=<value>` as `application/x-www-form-urlencoded` within 60
+seconds or the shorter authorization deadline. Keep all proofs out of URLs,
+logs, persistent storage and MCP. Use a dedicated local handoff document with
+`strict-origin` referrer policy and restrict form-action to that endpoint.
+The [Fetch origin algorithm](https://fetch.spec.whatwg.org/#append-a-request-origin-header)
+can send a null Origin for form submissions under `no-referrer`. Reject missing,
+null, duplicate and foreign origins. The ordinary wizard keeps its own stricter
+policy. Do not enable CORS or redirect the submission.
+
+A successful POST returns 204 with a short-lived Secure, HttpOnly, SameSite=Lax
+`__Host-` cookie and no response data. Use the same browser for the subsequent
+top-level OAuth navigation. A competing authorization in that browser invalidates
+pairing. Bind at authorization creation, verify continuity through SDK consent
+and callback, and correlate the exact code with the verified exchange. The
+launcher polls `take_review_connection` privately and consumes the receipt once.
+On abandonment use `cancel_pairing`. On expiry, ambiguity or a lost receipt,
+restart pairing without selecting a catalog entry. No pairing step grants
+financial access or unlocks a profile. Keep the single owner sharing decision
+inside connection setup. Verify browser form, cookie and provider behavior on
+the target system before claiming live compatibility.
+
 Offer a read-only Dashboard grant preset that shows the selected profile,
 recipient, data categories/scope, and expiry together. It remains an explicit
 disclosure approval; neither passkey login nor selecting the preset grants

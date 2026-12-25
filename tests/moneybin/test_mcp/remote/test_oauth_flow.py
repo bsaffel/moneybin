@@ -323,7 +323,12 @@ async def _callback(flow: _Flow, browser: httpx2.AsyncClient, client_id: str) ->
 
 
 async def _complete_callback(
-    flow: _Flow, browser: httpx2.AsyncClient, location: str, fields: dict[str, str]
+    flow: _Flow,
+    browser: httpx2.AsyncClient,
+    location: str,
+    fields: dict[str, str],
+    *,
+    check_replay: bool = True,
 ) -> str:
     approved = await browser.post(location, data=fields)
     assert approved.status_code == 302, approved.text
@@ -338,8 +343,9 @@ async def _complete_callback(
     assert target.scheme + "://" + target.netloc + target.path == _CALLBACK
     query = parse_qs(target.query)
     assert query["state"] == ["synthetic-downstream-state"]
-    replay = await browser.get(authorized.headers["location"])
-    assert replay.status_code == 400
+    if check_replay:
+        replay = await browser.get(authorized.headers["location"])
+        assert replay.status_code == 400
     return query["code"][0]
 
 
@@ -814,8 +820,9 @@ async def test_only_bound_oauth_transaction_can_finish_browser_review(
             proxy.take_review_connection(attempt)
 
 
+@pytest.mark.parametrize("automatic", [False, True])
 async def test_bound_review_receipt_is_private_generation_scoped_and_one_use(
-    flow: _Flow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    flow: _Flow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, automatic: bool
 ) -> None:
     from pydantic import TypeAdapter
 
@@ -830,13 +837,8 @@ async def test_bound_review_receipt_is_private_generation_scoped_and_one_use(
     monkeypatch.setitem(
         globals(), "_CALLBACK", "https://claude.ai/api/mcp/auth_callback"
     )
-    async with flow.browser() as (proxy, browser):
-        client_id = await _register(browser)
-        location, fields = await _consent(flow, browser, client_id)
+    async with _pair_browser(flow) if automatic else flow.browser() as (proxy, browser):
         attempt = secrets.token_urlsafe(32)
-        await proxy.bind_review_transaction(
-            attempt=attempt, txn_id=fields["txn_id"], client_id=client_id
-        )
         generation = "a" * 32
         healthy = True
         operator = LocalOperator(
@@ -847,6 +849,8 @@ async def test_bound_review_receipt_is_private_generation_scoped_and_one_use(
             verified_connection=proxy.is_known_connection,
             generation=generation,
             take_review_connection=proxy.take_review_connection,
+            begin_pairing=proxy.begin_pairing,
+            cancel_pairing=proxy.cancel_pairing,
         )
 
         async def exchange(directory: Path, payload: bytes) -> ControlReply:
@@ -861,11 +865,28 @@ async def test_bound_review_receipt_is_private_generation_scoped_and_one_use(
 
         monkeypatch.setattr(control_client, "_exchange", exchange)
         client = control_client.RemoteOperatorClient(flow.deployment)
+        if automatic:
+            proof = await client.begin_pairing(
+                attempt=attempt, generation=generation, origin=_WIZARD
+            )
+            assert (
+                await browser.post(
+                    _PAIR, headers={"origin": _WIZARD}, data={"proof": proof}
+                )
+            ).status_code == 204
+        client_id = await _register(browser)
+        location, fields = await _consent(flow, browser, client_id)
+        if not automatic:
+            await proxy.bind_review_transaction(
+                attempt=attempt, txn_id=fields["txn_id"], client_id=client_id
+            )
         assert (
             await client.take_review_connection(attempt=attempt, generation=generation)
             is None
         )
-        code = await _complete_callback(flow, browser, location, fields)
+        code = await _complete_callback(
+            flow, browser, location, fields, check_replay=not automatic
+        )
         token = await _exchange(flow, browser, client_id, code)
         connection = await _connection(proxy, token.json()["access_token"])
         with pytest.raises(LocalControlError):
@@ -881,3 +902,223 @@ async def test_bound_review_receipt_is_private_generation_scoped_and_one_use(
         with pytest.raises(LocalControlError):
             await client.take_review_connection(attempt=attempt, generation=generation)
         assert await flow.state.get_grant(connection) is None
+
+
+_WIZARD = "http://127.0.0.1:58113"
+_PAIR = "/setup/pair"
+
+
+@asynccontextmanager
+async def _pair_browser(
+    flow: _Flow,
+) -> AsyncGenerator[tuple[RemoteOIDCProxy, httpx2.AsyncClient]]:
+    from unittest.mock import Mock
+
+    from moneybin.mcp.remote.app import create_remote_app
+
+    flow.monkeypatch.setitem(
+        globals(), "_CALLBACK", "https://claude.ai/api/mcp/auth_callback"
+    )
+    flow.monkeypatch.setattr(
+        "moneybin.mcp.remote.app.get_current_profile",
+        Mock(return_value=flow.deployment.profile_id),
+    )
+    async with flow.browser() as (proxy, _):
+        app = create_remote_app(flow.deployment, flow.config, flow.authority, proxy)
+        async with (
+            app.http_app.router.lifespan_context(app.http_app),
+            httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                base_url=flow.deployment.resource_url.removesuffix("/mcp"),
+                trust_env=False,
+            ) as browser,
+        ):
+            yield proxy, browser
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ok",
+        "lost-cookie",
+        "cancel",
+        "parallel",
+        "foreign-browser",
+        "expired",
+        "replay",
+        "wrong-proof",
+    ],
+)
+async def test_automatic_browser_handoff(flow: _Flow, case: str) -> None:
+    from moneybin.services.remote_access.control import LocalControlError
+
+    async with _pair_browser(flow) as (proxy, browser):
+        attempt = secrets.token_urlsafe(32)
+        proof = proxy.begin_pairing(attempt=attempt, origin=_WIZARD)
+        assert proof != attempt and proxy.take_review_connection(attempt) is None
+        with pytest.raises(LocalControlError):
+            proxy.begin_pairing(attempt=secrets.token_urlsafe(32), origin=_WIZARD)
+
+        async def pair(value: str) -> httpx2.Response:
+            return await browser.post(
+                _PAIR, headers={"origin": _WIZARD}, data={"proof": value}
+            )
+
+        if case == "expired":
+            with time_machine.travel(datetime.now(UTC) + timedelta(seconds=61)):
+                assert (await pair(proof)).status_code == 400
+            assert (await pair(proof)).status_code == 400
+            return
+        if case == "wrong-proof":
+            assert (await pair(secrets.token_urlsafe(32))).status_code == 400
+        response = await pair(proof)
+        assert response.status_code == 204 and not response.content
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["referrer-policy"] == "no-referrer"
+        assert "access-control-allow-origin" not in response.headers
+        cookie = response.headers["set-cookie"]
+        assert (
+            cookie.startswith("__Host-")
+            and proof not in cookie
+            and attempt not in cookie
+        )
+        assert all(
+            x in cookie
+            for x in ("Secure", "HttpOnly", "Path=/", "SameSite=lax", "Max-Age=")
+        )
+        assert "Domain" not in cookie
+        if case in {"replay", "wrong-proof"}:
+            assert (await pair(proof)).status_code == 400
+            return
+        client_id = await _register(browser)
+        if case == "foreign-browser":
+            browser.cookies.clear()
+            await _callback(flow, browser, client_id)
+            assert proxy.take_review_connection(attempt) is None
+            return
+        location, fields = await _consent(flow, browser, client_id)
+        if case == "parallel":
+            await _consent(flow, browser, client_id)
+            with pytest.raises(LocalControlError):
+                proxy.take_review_connection(attempt)
+            return
+        if case == "lost-cookie":
+            browser.cookies.delete(cookie.split("=")[0])
+        if case == "cancel":
+            proxy.cancel_pairing(attempt=attempt)
+        # Spend the five-request burst on the actual flow. Replay is covered separately.
+        code = await _complete_callback(
+            flow, browser, location, fields, check_replay=False
+        )
+        result = await _exchange(flow, browser, client_id, code)
+        assert result.status_code == 200
+        if case != "ok":
+            with pytest.raises(LocalControlError):
+                proxy.take_review_connection(attempt)
+            return
+        assert (await pair(proof)).status_code == 429
+        connection = await _connection(proxy, result.json()["access_token"])
+        assert proxy.take_review_connection(attempt) == connection
+        assert await flow.state.get_grant(connection) is None
+        with pytest.raises(LocalControlError):
+            proxy.take_review_connection(attempt)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing",
+        "null",
+        "wrong-port",
+        "foreign-host",
+        "duplicate-origin",
+        "duplicate-field",
+        "query",
+        "get",
+        "json",
+        "options",
+        "encoded-path",
+    ],
+)
+async def test_handoff_rejects_untrusted_requests(flow: _Flow, case: str) -> None:
+    async with _pair_browser(flow) as (proxy, browser):
+        attempt = secrets.token_urlsafe(32)
+        proof = proxy.begin_pairing(attempt=attempt, origin=_WIZARD)
+        headers = [
+            (
+                "content-type",
+                "application/json"
+                if case == "json"
+                else "application/x-www-form-urlencoded",
+            )
+        ]
+        if case != "missing":
+            headers.append((
+                "origin",
+                {"null": "null", "wrong-port": "http://127.0.0.1:58114"}.get(
+                    case, _WIZARD
+                ),
+            ))
+        if case == "duplicate-origin":
+            headers.append(("origin", _WIZARD))
+        if case == "foreign-host":
+            headers.append(("host", "other.example.test"))
+        url = {
+            "query": _PAIR + "?x=1",
+            "encoded-path": "/setup/%70air",
+        }.get(case, _PAIR)
+        body = "proof=" + proof
+        response = await browser.request(
+            case.upper() if case in {"get", "options"} else "POST",
+            url,
+            headers=headers,
+            content=body + ("&" + body if case == "duplicate-field" else ""),
+        )
+        assert response.status_code == 400 and "set-cookie" not in response.headers
+        assert "access-control-allow-origin" not in response.headers
+        assert proof not in response.text and attempt not in response.text
+        assert proxy.take_review_connection(attempt) is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["copied-link", "missing-on-submit", "decline", "duplicate-cookie", "new-attempt"],
+)
+async def test_pairing_cannot_move_between_browsers_or_attempts(
+    flow: _Flow, case: str
+) -> None:
+    from moneybin.services.remote_access.control import LocalControlError
+
+    async with _pair_browser(flow) as (proxy, browser):
+        attempt = secrets.token_urlsafe(32)
+        proof = proxy.begin_pairing(attempt=attempt, origin=_WIZARD)
+        paired = await browser.post(
+            _PAIR, headers={"origin": _WIZARD}, data={"proof": proof}
+        )
+        assert paired.status_code == 204
+        client_id = await _register(browser)
+        location, fields = await _consent(flow, browser, client_id)
+        if case == "new-attempt":
+            proxy.cancel_pairing(attempt=attempt)
+            fresh = secrets.token_urlsafe(32)
+            new_proof = proxy.begin_pairing(attempt=fresh, origin=_WIZARD)
+            assert (
+                await browser.post(
+                    _PAIR, headers={"origin": _WIZARD}, data={"proof": new_proof}
+                )
+            ).status_code == 204
+            await browser.get(location)
+            assert proxy.take_review_connection(fresh) is None
+        elif case == "decline":
+            await browser.post(location, data={**fields, "action": "deny"})
+        elif case == "duplicate-cookie":
+            value = paired.headers["set-cookie"].split(";")[0]
+            await browser.get(location, headers={"cookie": f"{value}; {value}"})
+        else:
+            browser.cookies.delete(paired.headers["set-cookie"].split("=")[0])
+            if case == "copied-link":
+                await browser.get(location)
+            else:
+                await browser.post(location, data=fields)
+        with pytest.raises(LocalControlError):
+            proxy.take_review_connection(attempt)

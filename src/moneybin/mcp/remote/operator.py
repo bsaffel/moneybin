@@ -17,6 +17,8 @@ from moneybin.privacy.taxonomy import DataClass
 from moneybin.secrets import SecretStore
 from moneybin.services.remote_access.control import (
     CONTROL_DEADLINE_SECONDS,
+    BeginPairingRequest,
+    CancelPairingRequest,
     ConnectionsRequest,
     ControlHandler,
     ControlRequest,
@@ -27,6 +29,7 @@ from moneybin.services.remote_access.control import (
     StatusRequest,
     StopRequest,
     UnlockRequest,
+    valid_pairing_value,
 )
 from moneybin.services.remote_access.models import ConnectionPage, ProfileDeployment
 
@@ -47,6 +50,22 @@ class ConnectionCatalog(Protocol):
         ...
 
 
+class BeginPairing(Protocol):
+    """Issue a single-use proof bound to the launcher's browser origin."""
+
+    def __call__(self, *, attempt: str, origin: str) -> str:
+        """Return the private proof for this attempt."""
+        ...
+
+
+class CancelPairing(Protocol):
+    """Withdraw an unfinished pairing without changing connection grants."""
+
+    def __call__(self, *, attempt: str) -> None:
+        """Discard the named attempt."""
+        ...
+
+
 class LocalOperator:
     """Owner-only commands pinned to one deployment and financial database."""
 
@@ -59,6 +78,8 @@ class LocalOperator:
         session_healthy: Callable[[], bool],
         verified_connection: Callable[[VerifiedConnection], Awaitable[bool]],
         generation: str | None = None,
+        begin_pairing: BeginPairing | None = None,
+        cancel_pairing: CancelPairing | None = None,
         take_review_connection: Callable[[str], VerifiedConnection | None]
         | None = None,
         connection_catalog: ConnectionCatalog | None = None,
@@ -74,6 +95,8 @@ class LocalOperator:
         self._session_healthy = session_healthy
         self._verified_connection = verified_connection
         self._generation = generation
+        self._begin_pairing = begin_pairing
+        self._cancel_pairing = cancel_pairing
         self._take_review_connection = take_review_connection
         self._connection_catalog = connection_catalog
         self._verify_key = verify_key or _verify_local_key
@@ -113,13 +136,31 @@ class LocalOperator:
         async with asyncio.timeout(CONTROL_DEADLINE_SECONDS), self._commands:
             if self._stopping and request.command in {"unlock", "approve"}:
                 raise LocalControlError("Local worker is stopping.")
-            if isinstance(request, ReviewReceiptRequest):
+            if isinstance(
+                request,
+                (BeginPairingRequest, CancelPairingRequest, ReviewReceiptRequest),
+            ):
                 if (
                     self._stopping
-                    or self._take_review_connection is None
                     or request.expected_generation != self._generation
                     or not self._session_healthy()
                 ):
+                    raise LocalControlError("Connection review unavailable.")
+                if isinstance(request, BeginPairingRequest):
+                    if self._begin_pairing is None:
+                        raise LocalControlError("Pairing unavailable.")
+                    proof = self._begin_pairing(
+                        attempt=request.attempt, origin=request.origin
+                    )
+                    if not valid_pairing_value(proof):
+                        raise LocalControlError("Pairing unavailable.")
+                    return {"generation": self._generation, "proof": proof}
+                if isinstance(request, CancelPairingRequest):
+                    if self._cancel_pairing is None:
+                        raise LocalControlError("Pairing unavailable.")
+                    self._cancel_pairing(attempt=request.attempt)
+                    return {"generation": self._generation, "cancelled": True}
+                if self._take_review_connection is None:
                     raise LocalControlError("Connection review unavailable.")
                 receipt = self._take_review_connection(request.attempt)
                 if receipt is not None and (

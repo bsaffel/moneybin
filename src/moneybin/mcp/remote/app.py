@@ -12,6 +12,7 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from pydantic import BaseModel, JsonValue
 from starlette.middleware import Middleware as HTTPMiddleware
+from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from moneybin.config import RemoteMCPConfig, get_current_profile
@@ -21,6 +22,7 @@ from moneybin.mcp.remote.context import remote_request_scope
 from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
 from moneybin.mcp.remote.limits import RemoteLimitError, RemoteLimits
 from moneybin.mcp.remote.observability import RemoteObservation, RemoteOutcome
+from moneybin.mcp.remote.pairing import PAIR_PATH
 from moneybin.mcp.remote.policy import authorize_operation, resolve_operation
 from moneybin.mcp.remote.protocol_guard import ExactResourceGuard
 from moneybin.privacy.authorization import VerifiedConnection
@@ -221,8 +223,10 @@ class RemoteApp:
         authority: RemoteAuthority,
         deployment: ProfileDeployment,
         limits: RemoteLimits,
+        pairing: RemoteOIDCProxy | None = None,
     ) -> None:
         """Construct stateless JSON HTTP without starting network listeners."""
+        self._pairing = pairing
         self.server = server
         self.http_app = server.http_app(
             path="/mcp",
@@ -281,7 +285,13 @@ class RemoteApp:
         """Bound request input and retain protected permits through actual sends."""
         holder = RequestHolder()
         scope[HOLDER_SCOPE_KEY] = holder
-        if scope["path"] in {"/register", "/authorize", "/token", "/auth/callback"}:
+        if scope["path"] in {
+            "/register",
+            "/authorize",
+            "/token",
+            "/auth/callback",
+            PAIR_PATH,
+        }:
             if not await self._limits.anonymous():
                 observation.deny("rate")
                 await _refuse(send, 429)
@@ -339,6 +349,17 @@ class RemoteApp:
                 return {"type": "http.request", "body": bytes(data), "more_body": False}
             return await receive()
 
+        if scope["path"] == PAIR_PATH:
+            response = (
+                self._pairing.exchange_pairing(Request(scope), bytes(data))
+                if self._pairing
+                else None
+            )
+            if response is None:
+                await _refuse(send, 400)
+            else:
+                await response(scope, replay, send)
+            return
         if scope["path"] != "/mcp":
             await self._app(scope, replay, send)
             return
@@ -399,4 +420,4 @@ def create_remote_app(
     )
     register_core_tools(server)
     register_resources(server)
-    return RemoteApp(server, config, authority, deployment, limits)
+    return RemoteApp(server, config, authority, deployment, limits, auth)

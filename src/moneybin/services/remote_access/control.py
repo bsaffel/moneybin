@@ -7,6 +7,7 @@ import ctypes
 import json
 import math
 import os
+import re
 import socket
 import stat
 import struct
@@ -14,7 +15,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import TracebackType
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, TypeGuard
 
 from pydantic import (
     BaseModel,
@@ -65,12 +66,50 @@ class ConnectionsRequest(_Request):
     after: str | None = Field(default=None, min_length=1, max_length=256)
 
 
-class ReviewReceiptRequest(_Request):
+_PAIRING_VALUE = r"^[A-Za-z0-9_-]{43}$"
+
+
+def valid_pairing_value(value: object) -> TypeGuard[str]:
+    """Admit only fixed-width URL-safe attempts and proofs."""
+    return isinstance(value, str) and re.fullmatch(_PAIRING_VALUE, value) is not None
+
+
+def valid_pairing_origin(origin: object) -> TypeGuard[str]:
+    """Allow exactly one canonical IPv4 loopback HTTP origin with a high port."""
+    if not isinstance(origin, str):
+        return False
+    match = re.fullmatch(r"http://127[.]0[.]0[.]1:([1-9][0-9]{3,4})", origin)
+    return match is not None and 1024 <= int(match[1]) <= 65535
+
+
+class _PairingRequest(_Request):
+    attempt: str = Field(pattern=_PAIRING_VALUE, repr=False)
+    expected_generation: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+class BeginPairingRequest(_PairingRequest):
+    """Prepare a single browser pairing on this worker."""
+
+    command: Literal["begin_pairing"] = "begin_pairing"
+    origin: str = Field(repr=False)
+
+    @model_validator(mode="after")
+    def _origin(self) -> Self:
+        if not valid_pairing_origin(self.origin):
+            raise ValueError("Invalid pairing origin.")
+        return self
+
+
+class CancelPairingRequest(_PairingRequest):
+    """Invalidate one browser pairing attempt."""
+
+    command: Literal["cancel_pairing"] = "cancel_pairing"
+
+
+class ReviewReceiptRequest(_PairingRequest):
     """Consume a single locally paired OAuth result without approving it."""
 
     command: Literal["review_receipt"] = "review_receipt"
-    attempt: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$", repr=False)
-    expected_generation: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
 class LockRequest(_Request):
@@ -119,6 +158,8 @@ class ApproveRequest(_Request):
 ControlRequest = Annotated[
     StatusRequest
     | ConnectionsRequest
+    | BeginPairingRequest
+    | CancelPairingRequest
     | ReviewReceiptRequest
     | LockRequest
     | StopRequest
@@ -139,7 +180,7 @@ class ControlReply(BaseModel):
     )
 
     ok: bool
-    result: dict[str, JsonValue] | None = None
+    result: dict[str, JsonValue] | None = Field(default=None, repr=False)
     error: Literal["invalid_request", "unavailable"] | None = None
 
     @model_validator(mode="after")

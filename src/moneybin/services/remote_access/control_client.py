@@ -16,6 +16,8 @@ from moneybin.services.remote_access.control import (
     CONTROL_DEADLINE_SECONDS,
     CONTROL_MAX_BYTES,
     ApproveRequest,
+    BeginPairingRequest,
+    CancelPairingRequest,
     ConnectionsRequest,
     ControlReply,
     ControlRequest,
@@ -29,6 +31,7 @@ from moneybin.services.remote_access.control import (
     _encode,  # pyright: ignore[reportPrivateUsage]  # share the bounded wire codec
     _validate_json,  # pyright: ignore[reportPrivateUsage]  # share strict JSON validation
     request_control,
+    valid_pairing_value,
 )
 from moneybin.services.remote_access.models import (
     CONNECTION_PAGE_MAX_ITEMS,
@@ -208,6 +211,34 @@ class RemoteOperatorClient:
             return ConnectionPage.model_validate(result)
         except ValueError:
             raise LocalControlError("Connection catalog is unavailable.") from None
+
+    async def begin_pairing(self, *, attempt: str, generation: str, origin: str) -> str:
+        """Obtain a single-use proof from the selected worker."""
+        result = await self.request(
+            BeginPairingRequest(
+                attempt=attempt, expected_generation=generation, origin=origin
+            )
+        )
+        proof = result.get("proof")
+        if (
+            set(result) != {"deployment_digest", "generation", "proof"}
+            or result["generation"] != generation
+            or not valid_pairing_value(proof)
+        ):
+            raise LocalControlError("Invalid pairing acknowledgement.")
+        return proof
+
+    async def cancel_pairing(self, *, attempt: str, generation: str) -> None:
+        """Cancel the attempt only on the worker that began it."""
+        result = await self.request(
+            CancelPairingRequest(attempt=attempt, expected_generation=generation)
+        )
+        if (
+            set(result) != {"deployment_digest", "generation", "cancelled"}
+            or result["generation"] != generation
+            or result["cancelled"] is not True
+        ):
+            raise LocalControlError("Invalid pairing acknowledgement.")
 
     async def take_review_connection(
         self, *, attempt: str, generation: str

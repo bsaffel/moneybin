@@ -8,14 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-import re
 import secrets as random_secrets
 import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from hashlib import sha256
 from importlib.metadata import version as package_version
 from typing import Any, Literal, cast
 from urllib.parse import parse_qs, urlsplit
@@ -26,6 +24,7 @@ from fastmcp.server.auth.oauth_proxy.models import UpstreamTokenSet
 from fastmcp.server.auth.oauth_proxy.upstream import AsyncOAuth2Client
 from fastmcp.server.auth.oidc_proxy import OIDCConfiguration, OIDCProxy
 from fastmcp.server.auth.providers.jwt import JWTVerifier
+from fastmcp.server.dependencies import get_http_request
 from joserfc.errors import JoseError
 from key_value.aio.protocols.key_value import AsyncKeyValue
 from mcp.server.auth.provider import (
@@ -39,11 +38,13 @@ from mcp.server.auth.provider import (
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, RedirectResponse
+from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.authority import RemoteAuthority
 from moneybin.mcp.remote.metadata import BoundedMetadataClient
+from moneybin.mcp.remote.pairing import BrowserPairing
+from moneybin.mcp.remote.pairing import fingerprint as _fingerprint
 from moneybin.mcp.remote.transactions import (
     TRANSACTION_COLLECTION,
     VOLATILE_OAUTH_COLLECTIONS,
@@ -54,7 +55,11 @@ from moneybin.secrets import (
     REMOTE_MCP_SIGNING_KEY,
     SecretStore,
 )
-from moneybin.services.remote_access.control import LocalControlError
+from moneybin.services.remote_access.control import (
+    LocalControlError,
+    valid_pairing_origin,
+    valid_pairing_value,
+)
 from moneybin.services.remote_access.credentials import load_remote_oidc_credential
 from moneybin.services.remote_access.models import (
     CONNECTION_PAGE_MAX_ITEMS,
@@ -68,10 +73,6 @@ _TOKEN_BINDINGS = "moneybin-remote-token-bindings"  # noqa: S105  # collection n
 _CONNECTIONS = "moneybin-remote-connections"
 _ADMITTED_FASTMCP_VERSION = "4.1.6"
 _CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
-
-
-def _fingerprint(token: str) -> str:
-    return sha256(token.encode()).hexdigest()
 
 
 def _unavailable() -> TokenError:
@@ -183,6 +184,7 @@ class RemoteOIDCProxy(OIDCProxy):
         self._storage: AsyncKeyValue = storage
         self.transactions = storage
         self._review: _ReviewTransaction | None = None
+        self._pairing: BrowserPairing | None = None
         self._redirects = frozenset(approved_redirect_uris)
         self._connection_locks: WeakValueDictionary[str, asyncio.Lock] = (
             WeakValueDictionary()
@@ -303,20 +305,100 @@ class RemoteOIDCProxy(OIDCProxy):
         ):
             raise _unavailable()
         await self.transactions.check_admission()
-        return await super().authorize(client, params)
+        pairing = self._active_pairing()
+        if (
+            pairing is None
+            or not pairing.cookie_hash
+            or not pairing.matches(get_http_request())
+        ):
+            return await super().authorize(client, params)
+        if pairing.claimed or tuple(map(str, client.redirect_uris or ())) != (
+            _CLAUDE_CALLBACK,
+        ):
+            self._clear_pairing()
+            return await super().authorize(client, params)
+        # Reserve before yielding, so two tabs cannot race to bind the same setup.
+        pairing.claimed = True
+        try:
+            location = await super().authorize(client, params)
+            (txn_id,) = parse_qs(urlsplit(location).query)["txn_id"]
+            await self._bind_review(
+                pairing.attempt_hash, txn_id, client.client_id, pairing
+            )
+            return location
+        except BaseException:
+            if self._pairing is pairing:
+                self._clear_pairing()
+            raise
+
+    def _clear_pairing(self) -> None:
+        self._pairing = None
+        self._review = None
+
+    def _active_pairing(self) -> BrowserPairing | None:
+        if self._pairing and not self._pairing.current():
+            self._clear_pairing()
+        return self._pairing
+
+    def begin_pairing(self, *, attempt: str, origin: str) -> str:
+        """Issue a form proof only to a trusted, deployment-bound local caller."""
+        if (
+            not valid_pairing_value(attempt)
+            or not valid_pairing_origin(origin)
+            or self._active_pairing() is not None
+            or (self._review and self._review.current())
+            or _CLAUDE_CALLBACK not in self._redirects
+        ):
+            raise LocalControlError("Browser pairing unavailable.")
+        self._review = None
+        self._pairing, proof = BrowserPairing.issue(
+            attempt,
+            origin,
+            urlsplit(self._deployment.resource_url).netloc,
+            self._config.authorization_seconds,
+        )
+        return proof
+
+    def cancel_pairing(self, *, attempt: str) -> None:
+        """Cancel only the matching setup attempt without touching grants."""
+        pairing = self._active_pairing()
+        if not pairing or not random_secrets.compare_digest(
+            pairing.attempt_hash, _fingerprint(attempt)
+        ):
+            raise LocalControlError("Browser pairing unavailable.")
+        self._clear_pairing()
+
+    def exchange_pairing(self, request: Request, body: bytes) -> Response | None:
+        """Exchange a one-time proof without granting access or returning data."""
+        pairing = self._active_pairing()
+        return (
+            pairing.exchange(request, body, self._config.authorization_seconds)
+            if pairing
+            else None
+        )
 
     async def bind_review_transaction(
         self, *, attempt: str, txn_id: str, client_id: str
     ) -> None:
         """Trusted continuation only. The browser proof must be verified before binding."""
-        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", attempt):
+        if not valid_pairing_value(attempt) or self._active_pairing() is not None:
             raise LocalControlError("Invalid review attempt.")
+        await self._bind_review(_fingerprint(attempt), txn_id, client_id, None)
+
+    async def _bind_review(
+        self,
+        attempt_hash: str,
+        txn_id: str,
+        client_id: str,
+        pairing: BrowserPairing | None,
+    ) -> None:
         started, ticks = time.time(), time.monotonic()
         txn, remaining = await self.transactions.ttl(
             txn_id, collection=TRANSACTION_COLLECTION
         )
         if (
             not txn
+            or pairing is not self._active_pairing()
             or not remaining
             or txn.get("txn_id") != txn_id
             or not client_id
@@ -327,7 +409,7 @@ class RemoteOIDCProxy(OIDCProxy):
         ):
             raise LocalControlError("Connection review unavailable.")
         self._review = _ReviewTransaction(
-            _fingerprint(attempt),
+            attempt_hash,
             txn_id,
             client_id,
             started,
@@ -337,7 +419,16 @@ class RemoteOIDCProxy(OIDCProxy):
 
     def take_review_connection(self, attempt: str) -> VerifiedConnection | None:
         """Consume the exact verified receipt once. Pending exchanges give no identity."""
+        pairing = self._active_pairing()
         review = self._review
+        if (
+            pairing
+            and review is None
+            and random_secrets.compare_digest(
+                pairing.attempt_hash, _fingerprint(attempt)
+            )
+        ):
+            return None
         if (
             not review
             or not review.current()
@@ -347,8 +438,27 @@ class RemoteOIDCProxy(OIDCProxy):
         ):
             raise LocalControlError("Connection review unavailable.")
         if review.receipt is not None:
-            self._review = None
+            self._clear_pairing()
         return review.receipt
+
+    async def _handle_consent(
+        self, request: Request
+    ) -> HTMLResponse | RedirectResponse:
+        """Keep the exact paired browser through SDK consent, including a copied link."""
+        pairing = self._active_pairing()
+        review = self._review
+        if pairing and review and review.code_hash is None:
+            submitted = request.method == "POST"
+            fields = await request.form() if submitted else request.query_params
+            ids = fields.getlist("txn_id")
+            if review.txn_id in ids and (
+                ids != [review.txn_id]
+                or not pairing.matches(request)
+                or (submitted and fields.getlist("action") != ["approve"])
+            ):
+                if self._pairing is pairing:
+                    self._clear_pairing()
+        return await super()._handle_consent(request)
 
     async def _handle_idp_callback(
         self, request: Request
@@ -363,7 +473,15 @@ class RemoteOIDCProxy(OIDCProxy):
             return HTMLResponse("Authorization is unavailable.", status_code=400)
         try:
             async with asyncio.timeout(remaining):
+                pairing = self._active_pairing()
                 review = self._review
+                if (
+                    pairing
+                    and review
+                    and review.txn_id == txn_id
+                    and not pairing.matches(request)
+                ):
+                    self._clear_pairing()
                 response = await super()._handle_idp_callback(request)
                 if (
                     review is not None
@@ -385,7 +503,7 @@ class RemoteOIDCProxy(OIDCProxy):
                         if len(codes) == 1 and codes[0]:
                             review.code_hash = _fingerprint(codes[0])
                     if review.code_hash is None:
-                        self._review = None
+                        self._clear_pairing()
                 return response
         except TimeoutError:
             await self.transactions.delete(txn_id, collection=TRANSACTION_COLLECTION)

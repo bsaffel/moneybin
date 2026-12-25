@@ -192,7 +192,7 @@ Usage: `moneybin mcp remote status [OPTIONS]`
 
 Read one page of complete recipient terms. Quiet preserves all results.
 
-Available fields: connection, approval, grant_id, revoked, expired.
+Available fields: connection, verified_host, approval, grant_id, revoked, expired.
 
 Usage: `moneybin mcp remote connections [OPTIONS]`
 
