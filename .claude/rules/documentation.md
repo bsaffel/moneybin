@@ -66,7 +66,9 @@ Public docs (README, `docs/`) speak in the product's voice, defined in
 `design-system/readme.md` → Content fundamentals: exact, calm, auditable. The
 two failure modes to avoid are equally bad — marketing cadence (superlatives,
 "not just X but Y", emoji-templated structure) and compliance cadence
-(hedge-stacking, mechanism descriptions that hide the claim). Testable rules:
+(hedge-stacking, mechanism descriptions that hide the claim). Voice is how a
+sentence sounds; page shape and length limits are in
+[`doc-readability.md`](doc-readability.md). Testable rules:
 
 - **Numbers first.** Every claim that can carry a checkable number does
   ("eight clients", "within $0.01") — never a bare adjective ("powerful",
