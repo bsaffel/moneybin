@@ -30,6 +30,7 @@ from moneybin.cli.render import (
     render_note,
 )
 from moneybin.cli.utils import (
+    abort_mistyped_value,
     generated_cli_command,
     get_terminal_policy,
     handle_cli_errors,
@@ -257,8 +258,8 @@ def investments_lots_list(
 def _parse_lot_selection(entry: str) -> tuple[str, Decimal]:
     """Parse ``LOT_ID:QUANTITY`` into a ``(lot_id, Decimal)`` pair."""
     lot_id, sep, qty_str = entry.partition(":")
-    if not sep or not lot_id:
-        raise ValueError(f"--lot must be LOT_ID:QUANTITY, got {entry!r}")
+    if not sep or not lot_id or not qty_str:
+        abort_mistyped_value("--lot", "LOT_ID:QUANTITY", entry)
     return lot_id, parse_cli_decimal(qty_str, "--lot")
 
 

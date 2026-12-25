@@ -104,10 +104,10 @@ def system_audit_list(
         None, "--target-id", help="Filter by target_id"
     ),
     from_ts: str | None = typer.Option(
-        None, "--from", help="Filter occurred_at >= timestamp"
+        None, "--from", help="Only events at or after this ISO date or timestamp"
     ),
     to_ts: str | None = typer.Option(
-        None, "--to", help="Filter occurred_at <= timestamp"
+        None, "--to", help="Only events at or before this ISO date or timestamp"
     ),
     limit: int = typer.Option(100, "--limit", help="Max events to return"),
     output: OutputFormat = output_option,
@@ -332,7 +332,7 @@ def system_audit_history(
         None, "--domain", help="Filter to an action family (e.g. 'tag')"
     ),
     since: str | None = typer.Option(
-        None, "--since", help="Filter occurred_at >= timestamp"
+        None, "--since", help="Only events at or after this ISO date or timestamp"
     ),
     actor: str | None = typer.Option(None, "--actor", help="Filter by actor"),
     limit: int = typer.Option(50, "--limit", help="Max operations to return"),

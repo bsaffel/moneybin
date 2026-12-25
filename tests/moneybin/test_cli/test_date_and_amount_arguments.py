@@ -21,6 +21,7 @@ from moneybin.cli.main import app
 
 DATE = "must be an ISO date (YYYY-MM-DD)"
 NUMBER = "must be a decimal number"
+LOT = "must be LOT_ID:QUANTITY"
 TIMESTAMP = "must be an ISO date or timestamp (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)"
 
 # (command path, argv after it, argument named in the message, expected form)
@@ -98,6 +99,7 @@ CASES: list[tuple[str, list[str], str, str]] = [
         for option in ("--from", "--to")
     ),
     ("investments lots select", ["T1", "--lot", "L1:junk"], "--lot", NUMBER),
+    ("investments lots select", ["T1", "--lot", "junk"], "--lot", LOT),
     ("investments prices pull", ["--since", "junk"], "--since", DATE),
     ("investments prices list", ["S", "--since", "junk"], "--since", DATE),
     ("investments prices set", ["S", "junk", "1"], "PRICE_DATE", DATE),
@@ -127,11 +129,15 @@ CASES: list[tuple[str, list[str], str, str]] = [
 # parameters, `logs` and `stats` take windows such as 7d, and `budget` is a stub.
 OWN_PARSING = ("reports", "logs", "stats", "budget")
 
-_NAMES_A_DATE_OR_AMOUNT = re.compile(
-    r"YYYY-MM-DD|ISO date|decimal|timestamp|(?:^|[-_ ])(?:amount|price|rate|date|"
-    r"since|until|start|end|threshold|limit|fees|basis|quantity|acquired)$",
+_NAME = re.compile(
+    r"(?:^|[-_])(?:amount|balance|price|rate|fees|basis|quantity|threshold|limit|"
+    r"date|from|to|as-of|since|until|before|after|start|end|acquired)(?:-(?:min|max|range))?$",
     re.IGNORECASE,
 )
+_HELP = re.compile(r"YYYY-MM-DD|ISO date|decimal|timestamp", re.IGNORECASE)
+
+# The name matches, but the value is neither a date nor an amount.
+NOT_DATES_OR_AMOUNTS = {("export bundle", "--to"), ("export report", "--to")}
 
 
 def _leaves(
@@ -195,6 +201,27 @@ def test_amount_must_be_finite(value: str) -> None:
     assert f"AMOUNT must be a finite number, got '{value}'" in result.stderr
 
 
+@pytest.mark.parametrize("value", ["1e30", "-10000000000000000"])
+def test_amount_must_fit_the_ledger(value: str) -> None:
+    """Money is DECIMAL(18,2); past it DuckDB answers with a conversion error."""
+    result = CliRunner().invoke(
+        app, ["accounts", "balance", "assert", "A", "2026-01-01", "--", value]
+    )
+
+    assert result.exit_code == 2, result.output
+    assert (
+        "AMOUNT must be a number with at most 16 digits before the decimal point"
+        in " ".join(result.stderr.split())
+    )
+
+
+def test_stats_window_error_is_valid_json() -> None:
+    result = CliRunner().invoke(app, ["stats", "--since", "junk", "--output", "json"])
+
+    assert result.exit_code == 2, result.output
+    assert json.loads(result.stdout)["status"] == "error"
+
+
 def test_every_date_and_amount_argument_has_a_case() -> None:
     """A new option that skips the shared parsers fails here, not in a traceback."""
     covered = {(path, argument) for path, _, argument, _ in CASES}
@@ -204,21 +231,18 @@ def test_every_date_and_amount_argument_has_a_case() -> None:
             continue
         for param in command.params:
             assert isinstance(param, TyperArgument | TyperOption)
-            if param.bare_type() not in {"str", "list[str]", "float"}:
+            if param.bare_type() not in {"str", "list[str]", "float", "datetime"}:
                 continue
             help_text = getattr(param, "help", None) or ""
             name = next(
                 (opt for opt in param.opts if opt.startswith("--")),
                 (param.metavar or param.name or "").upper(),
             )
-            if not (
-                _NAMES_A_DATE_OR_AMOUNT.search(name)
-                or _NAMES_A_DATE_OR_AMOUNT.search(help_text)
-            ):
+            if not (_NAME.search(name) or _HELP.search(help_text)):
                 continue
             found.add((path, name))
     assert ("transactions list", "--from") in found
-    assert found - covered == set()
+    assert found - covered == NOT_DATES_OR_AMOUNTS
 
 
 def test_no_command_module_parses_a_date_or_number_by_hand() -> None:
@@ -233,15 +257,16 @@ def test_no_command_module_parses_a_date_or_number_by_hand() -> None:
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
-            by_hand = (
-                isinstance(func, ast.Attribute)
-                and func.attr in {"fromisoformat", "strptime"}
-            ) or (
-                isinstance(func, ast.Name)
-                and func.id == "Decimal"
+            name = getattr(func, "attr", None) or getattr(func, "id", None)
+            if name == "Decimal" and node.args:
+                [value, *_] = node.args
                 # A literal, or str() of a number the service returned.
-                and not isinstance(node.args[0], ast.Constant | ast.Call)
-            )
+                by_hand = not isinstance(value, ast.Constant) and not (
+                    isinstance(value, ast.Call)
+                    and getattr(value.func, "id", None) == "str"
+                )
+            else:
+                by_hand = name in {"fromisoformat", "strptime"}
             if by_hand:
                 offenders.append(f"{module.relative_to(commands)}:{node.lineno}")
     assert offenders == []

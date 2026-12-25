@@ -404,8 +404,8 @@ def warn_match_decisions_committed(partial: MatchResult) -> None:
     )
 
 
-def _abort_mistyped_value(
-    flag: str, expected: str, value: str, cli_actor: str | None
+def abort_mistyped_value(
+    flag: str, expected: str, value: str, *, cli_actor: str | None = None
 ) -> Never:
     """Refuse one argument as a usage error, in the invocation's output format."""
     abort_cli_error(
@@ -428,7 +428,9 @@ def parse_cli_date(value: str, flag: str, *, cli_actor: str | None = None) -> da
             value, "%Y-%m-%d"
         ).date()  # a calendar date, not an instant
     except ValueError:
-        _abort_mistyped_value(flag, "an ISO date (YYYY-MM-DD)", value, cli_actor)
+        abort_mistyped_value(
+            flag, "an ISO date (YYYY-MM-DD)", value, cli_actor=cli_actor
+        )
 
 
 def parse_cli_timestamp(value: str, flag: str) -> datetime:
@@ -436,12 +438,16 @@ def parse_cli_timestamp(value: str, flag: str) -> datetime:
     try:
         return datetime.fromisoformat(value)
     except ValueError:
-        _abort_mistyped_value(
+        abort_mistyped_value(
             flag,
             "an ISO date or timestamp (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)",
             value,
-            None,
         )
+
+
+# The largest amount DECIMAL(18,2) holds. Prices and quantities have wider columns;
+# an exchange rate has a narrower one, which its service checks.
+_MAX_CLI_DECIMAL = Decimal("9999999999999999.99")
 
 
 def parse_cli_decimal(
@@ -458,9 +464,16 @@ def parse_cli_decimal(
     try:
         parsed = Decimal(value)
     except InvalidOperation:
-        _abort_mistyped_value(flag, "a decimal number", value, cli_actor)
+        abort_mistyped_value(flag, "a decimal number", value, cli_actor=cli_actor)
     if not parsed.is_finite():
-        _abort_mistyped_value(flag, "a finite number", value, cli_actor)
+        abort_mistyped_value(flag, "a finite number", value, cli_actor=cli_actor)
+    if abs(parsed) > _MAX_CLI_DECIMAL:
+        abort_mistyped_value(
+            flag,
+            "a number with at most 16 digits before the decimal point",
+            value,
+            cli_actor=cli_actor,
+        )
     return parsed
 
 
