@@ -7643,8 +7643,7 @@ class ImportService:
             TabularFormatsRepo,
         )
 
-        self._db.begin()
-        try:
+        with self._db.transaction():
             live = self.plan_saved_format_delete(format_name)
             verify(live)
             event = TabularFormatsRepo(self._db).delete(
@@ -7656,10 +7655,6 @@ class ImportService:
                 raise RuntimeError(
                     "saved format disappeared inside its write transaction"
                 )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         return event.operation_id
 
     def plan_revert(self, import_id: str) -> ImportRevertPlan:
@@ -7808,8 +7803,7 @@ class ImportService:
         from moneybin.tables import IMPORT_LOG
 
         forwarding = AliasForwardResult()
-        self._db.begin()
-        try:
+        with self._db.transaction():
             live = self.plan_revert(import_id)
             verify(live)
             if live.revertable:
@@ -7850,10 +7844,6 @@ class ImportService:
                         self._db, actor=actor, in_outer_txn=True
                     )
                     membership.reconcile_after_removal(baseline, actor=actor)
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
 
         if not live.revertable:
             return live.as_result()
@@ -7952,8 +7942,7 @@ class ImportService:
         """
         for label in labels:
             validate_slug(label)
-        self._db.begin()
-        try:
+        with self._db.transaction():
             prior = self.list_labels(import_id)
             new = _merge_unique(prior, labels)
             # Skip the write (and its audit row) when nothing changed — e.g.
@@ -7961,14 +7950,6 @@ class ImportService:
             # materialize a spurious app.imports row or audit entry.
             if new != prior:
                 self._imports.set(import_id, labels=new, actor=actor, in_outer_txn=True)
-            self._db.commit()
-        except BaseException:
-            # Roll back on BaseException, not just Exception, so a
-            # KeyboardInterrupt/SystemExit mid-write doesn't leave the outer
-            # transaction open (matches BaseRepo._transaction). Re-raised, never
-            # swallowed.
-            self._db.rollback()
-            raise
         return new
 
     def remove_labels(
@@ -7982,8 +7963,7 @@ class ImportService:
         for label in labels:
             validate_slug(label)
         drop = set(labels)
-        self._db.begin()
-        try:
+        with self._db.transaction():
             prior = self.list_labels(import_id)
             new = [x for x in prior if x not in drop]
             # Skip the write (and its audit row) when nothing was removed — e.g.
@@ -7992,14 +7972,6 @@ class ImportService:
             # or audit entry.
             if new != prior:
                 self._imports.set(import_id, labels=new, actor=actor, in_outer_txn=True)
-            self._db.commit()
-        except BaseException:
-            # Roll back on BaseException, not just Exception, so a
-            # KeyboardInterrupt/SystemExit mid-write doesn't leave the outer
-            # transaction open (matches BaseRepo._transaction). Re-raised, never
-            # swallowed.
-            self._db.rollback()
-            raise
         return new
 
     def set_labels(self, import_id: str, labels: list[str], *, actor: str) -> list[str]:
