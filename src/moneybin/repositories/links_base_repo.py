@@ -12,6 +12,8 @@ import uuid
 from collections.abc import Mapping
 from typing import Any, ClassVar
 
+import duckdb
+
 from moneybin import error_codes
 from moneybin.errors import UserError
 from moneybin.repositories.base import BaseRepo, quote_ident
@@ -73,6 +75,43 @@ class LinksRepoBase(BaseRepo):
         """The canonical id this reference is linked to now, or ``None``."""
         link = self._accepted_link(ref)
         return link[1] if link is not None else None
+
+    def was_undone(self, target: str, ref: Mapping[str, Any]) -> bool:
+        """Whether the user undid a link from this reference to ``target``.
+
+        Automatic linking asks here first: it would reach the same answer from
+        the same inputs and quietly reverse the user's undo.
+
+        ``system audit undo`` deletes the row, so only the audit log records it.
+        :meth:`reverse` leaves a ``reversed`` row instead. A row reversed by
+        ``auto`` is housekeeping, not the user's judgement, and doesn't count.
+        """
+        key = self._ref_key(ref["ref_kind"])
+        matches = {self.target_column: target, **{c: ref[c] for c in key}}
+        where = " AND ".join(f"{quote_ident(column)} = ?" for column in matches)
+        logged = " AND ".join(
+            f"json_extract_string(before_value, '$.{column}') = ?" for column in matches
+        )
+        try:
+            row = self._db.execute(
+                f"""
+                SELECT 1 FROM {self.table_ref.full_name}
+                WHERE status = 'reversed' AND reversed_by IS DISTINCT FROM 'auto'
+                  AND {where}
+                UNION ALL
+                SELECT 1 FROM {AUDIT_LOG.full_name}
+                WHERE is_undo AND action = ? AND {logged}
+                LIMIT 1
+                """,  # noqa: S608  # TableRef + code-supplied columns; values parameterized
+                [
+                    *matches.values(),
+                    f"{self.action_prefix}.insert.undo",
+                    *matches.values(),
+                ],
+            ).fetchone()
+        except duckdb.CatalogException:
+            return False
+        return row is not None
 
     def _guard_uniqueness(self, ref: Mapping[str, Any]) -> None:
         """Refuse a second accepted link for one provider reference.
