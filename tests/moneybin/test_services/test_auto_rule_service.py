@@ -26,7 +26,7 @@ from moneybin.services.audit_service import AuditService
 from moneybin.services.auto_rule_service import AutoRuleService
 from moneybin.services.categorization import CategorizationService
 from moneybin.tables import PROPOSED_RULES
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, mock_database
 
 pytestmark = pytest.mark.unit
 
@@ -52,7 +52,7 @@ def test_extract_pattern_uses_merchant_raw_pattern_when_present() -> None:
 
 
 def test_strict_decision_preflight_runs_inside_write_transaction() -> None:
-    db = MagicMock()
+    db = mock_database()
     service = AutoRuleService(db)
 
     def changed_status(_ids: list[str]) -> dict[str, str]:
@@ -75,7 +75,7 @@ def test_strict_decision_preflight_runs_inside_write_transaction() -> None:
 
 
 def test_strict_decision_rolls_back_late_external_state_change() -> None:
-    db = MagicMock()
+    db = mock_database()
     service = AutoRuleService(db)
     service.proposal_statuses = MagicMock(  # type: ignore[method-assign]
         side_effect=[

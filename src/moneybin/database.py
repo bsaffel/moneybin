@@ -1334,6 +1334,28 @@ class Database:
         """Roll back the current transaction."""
         self.conn.rollback()
 
+    @contextmanager
+    def transaction(self, *, join: bool = False) -> Generator[None]:
+        """Commit the block on success; roll it back on any exception.
+
+        Catches ``BaseException`` so Ctrl-C cannot leave a transaction open.
+
+        Args:
+            join: The caller already has a transaction open and owns its commit
+                and rollback, so run the block inside it. DuckDB has no nested
+                transactions: without ``join``, opening a second one raises.
+        """
+        if join:
+            yield
+            return
+        self.begin()
+        try:
+            yield
+            self.commit()
+        except BaseException:
+            self.rollback()
+            raise
+
     def sql(self, query: str) -> duckdb.DuckDBPyRelation:
         """Execute a parameter-free SQL query.
 
