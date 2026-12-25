@@ -112,6 +112,11 @@ def _confirm_assertion_change(
         ),
         ("After notes", "absent" if balance is None else repr(notes)),
     ]
+    if balance is None and before.superseded:
+        pairs.append((
+            "Also deleted",
+            f"{len(before.superseded)} for this date from merged accounts",
+        ))
     emit_human_result(
         build_summary(pairs, title="Balance assertion change", terminal=policy),
         policy=policy,
@@ -215,8 +220,8 @@ def accounts_balance_show(
     envelope = build_envelope(
         data=result, display_currency=balances_display_currency(result)
     )
+    render_or_json(envelope, output, cli_actor="accounts_balance_show")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="accounts_balance_show")
         return
     _emit_observations(
         list(result.observations),
@@ -257,8 +262,8 @@ def accounts_balance_history(
     envelope = build_envelope(
         data=result, display_currency=balances_display_currency(result)
     )
+    render_or_json(envelope, output, cli_actor="accounts_balance_history")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="accounts_balance_history")
         return
     _emit_observations(
         list(result.observations),
@@ -357,12 +362,12 @@ def accounts_balance_list(
         with get_database(read_only=True) as db:
             result = BalanceService(db).list_assertions(_account_id(db, account))
             names = fetch_account_names(db, (a.account_id for a in result.assertions))
+    render_or_json(
+        build_envelope(data=result),
+        output,
+        cli_actor="accounts_balance_list",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(data=result),
-            output,
-            cli_actor="accounts_balance_list",
-        )
         return
     policy = get_terminal_policy(no_pager=no_pager)
     columns: list[tuple[str, Callable[[BalanceAssertionRow], object]]] = [
@@ -474,14 +479,12 @@ def accounts_balance_reconcile(
                 threshold=parsed_threshold,
             )
             names = fetch_account_names(db, (o.account_id for o in result.observations))
+    render_or_json(
+        build_envelope(data=result, display_currency=balances_display_currency(result)),
+        output,
+        cli_actor="accounts_balance_reconcile",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data=result, display_currency=balances_display_currency(result)
-            ),
-            output,
-            cli_actor="accounts_balance_reconcile",
-        )
         return
     _emit_observations(
         list(result.observations),

@@ -343,9 +343,9 @@ EXAMPLES: dict[str, list[Example]] = {
     ],
     "app.account_settings": [
         Example(
-            question="User-customized account settings (display names, subtypes, etc.)",
+            question="User-customized account settings (official names, subtypes, etc.)",
             sql="""
-                SELECT account_id, display_name, account_subtype, holder_category,
+                SELECT account_id, official_name, account_subtype, holder_category,
                        archived, include_in_net_worth
                 FROM app.account_settings
                 ORDER BY account_id
@@ -753,6 +753,19 @@ EXAMPLES: dict[str, list[Example]] = {
                 SELECT account_id, has_position, as_of
                 FROM core.dim_holdings_broker_reported
                 ORDER BY account_id
+            """,
+        ),
+    ],
+    "core.dim_holdings_broker_positions": [
+        Example(
+            question="Which positions does the broker report with unvested shares, "
+            "and how many are vested?",
+            sql="""
+                SELECT account_id, security_id, provider_reported_quantity,
+                       vested_quantity
+                FROM core.dim_holdings_broker_positions
+                WHERE vested_quantity < provider_reported_quantity
+                ORDER BY account_id, security_id
             """,
         ),
     ],

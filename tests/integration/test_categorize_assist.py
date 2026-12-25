@@ -14,6 +14,7 @@ from moneybin.mcp.tools.transactions_categorize_assist import (
 )
 from moneybin.services.categorization import RedactedTransaction
 from tests.integration.conftest import make_secret_store as _make_secret_store
+from tests.moneybin.db_helpers import link_dim_accounts
 
 pytestmark = pytest.mark.integration
 
@@ -72,6 +73,7 @@ def _seed_uncategorized_transactions(db: Database, count: int = 3) -> None:
         "CREATE TABLE IF NOT EXISTS core.dim_accounts AS "
         "SELECT 'acct_test' AS account_id"
     )
+    link_dim_accounts(db)
 
 
 def _wire_db_to_assist(monkeypatch: pytest.MonkeyPatch, db: Database) -> None:

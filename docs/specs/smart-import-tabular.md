@@ -521,6 +521,9 @@ If the mapping engine matched any account-identifying fields (`account_name`,
 switches to per-row account extraction:
 
 - Extract unique accounts from the data.
+- Refuse the file (`import_account_names_collide`) when two different account names
+  derive one key, such as `Savings!` and `Savings?`. Names that differ only in case or
+  spacing are one account.
 - For each unique account, match against the full account registry (all existing
   accounts, regardless of source type) by account number first, then by name.
 - Present the match results for confirmation: matched accounts, new accounts to create.

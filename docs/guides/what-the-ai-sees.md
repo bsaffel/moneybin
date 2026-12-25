@@ -336,26 +336,28 @@ each:
 $ uv run moneybin privacy log --last 2
 Showing last 2 events (all actors; total matching events unknown)
 Returned: 2
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ When                             ┃ Action    ┃ Actor                 ┃ Details                   ┃
-┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ 2026-09-27T16:05:10.573911+00:00 │ tool_call │ cli.categorize_assist │ sensitivity=medium        │
-│                                  │           │                       │ classes=description,recor │
-│                                  │           │                       │ d_id,txn_type rows=2      │
-│ 2026-09-27T16:05:03.347128+00:00 │ tool_call │ cli.sql_query         │ sensitivity=critical      │
-│                                  │           │                       │ classes=institution,insti │
-│                                  │           │                       │ tution_account_number,rou │
-│                                  │           │                       │ ting_number,user_note     │
-│                                  │           │                       │ rows=3                    │
-└──────────────────────────────────┴───────────┴───────────────────────┴───────────────────────────┘
-```
 
-Each timestamp renders whole at this 100-column width. The class lists still wrap mid-token: `classes=institution,institution_account_number,routing_number,user_note` is one value split across three rows.
+2026-12-24T20:23:14.837048+00:00
+Action:      tool_call
+Actor:       cli.categorize_assist
+Sensitivity: medium
+Classes:     description, record_id, txn_type
+Rows:        2
+
+2026-12-24T20:23:13.905549+00:00
+Action:      tool_call
+Actor:       cli.sql_query
+Sensitivity: critical
+Classes:     institution, institution_account_number, routing_number, user_note
+Rows:        3
+```
 
 The SQL text, the account names, and the descriptions those calls returned are
 absent — the line carries the tier, the classes, and the row count and nothing
-else. On the CLI the line is written by the `--output json` path; a text-mode
-read writes none. Every MCP tool call writes one. The flags `privacy log` takes
+else. Every MCP tool call writes one, and so does every CLI read, whether it
+prints text or JSON, so your own terminal reads appear here too. The exceptions
+are the operator commands with no response envelope: `db query`, `db info`,
+`db ps`, `stats`, `logs`, and `migrate status`. The flags `privacy log` takes
 are in the [`privacy` CLI reference](../reference/cli/privacy.md).
 
 ---

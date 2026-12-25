@@ -53,7 +53,7 @@ def assert_no_star(query: exp.Query, model_name: str) -> None:
 
     A star in a CTE body is just as disqualifying as one in the final
     projection: nothing expands it (the deriver runs without a live catalog),
-    so ``_output_index`` cannot name-match through it and the column degrades
+    so ``_output_indexes`` cannot name-match through it and the column degrades
     to a fallback — silently, where this check is meant to be a hard error.
     Checking only ``query.selects`` left that gap.
     """

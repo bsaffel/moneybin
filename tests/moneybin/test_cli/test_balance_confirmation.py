@@ -14,7 +14,12 @@ from moneybin.cli.main import app
 from moneybin.cli.utils import get_terminal_policy
 from moneybin.database import Database
 from moneybin.services.balance_service import BalanceService
-from tests.moneybin.db_helpers import create_core_tables, name_account
+from tests.moneybin.db_helpers import (
+    create_core_tables,
+    install_prep_view,
+    link_dim_accounts,
+    name_account,
+)
 
 BalanceCLI = tuple[BalanceService, list[dict[str, bool]]]
 
@@ -25,6 +30,7 @@ def balance_cli(db: Database) -> Iterator[BalanceCLI]:
     db.execute("""INSERT INTO core.dim_accounts
         (account_id, account_type, institution_name, source_type, currency_code)
         VALUES ('acct_a', 'CHECKING', 'Test Bank', 'ofx', 'USD')""")
+    link_dim_accounts(db)
     name_account(db, "acct_a", "Joint Checking")
     db.execute("UPDATE core.dim_accounts SET account_name = 'Joint Checking'")
     active: list[dict[str, bool]] = []
@@ -268,3 +274,34 @@ def test_yes_skips_prompt_and_preserves_validation(
         assert service.get_assertion("missing", day) is None
     else:
         assert row is None
+
+
+@pytest.mark.unit
+def test_delete_names_the_merged_balances_it_takes_too(
+    runner: CliRunner, balance_cli: BalanceCLI, db: Database
+) -> None:
+    service, _ = balance_cli
+    day = date(2026, 1, 31)
+    service.assert_balance("acct_a", day, Decimal("10"), actor="cli")
+    db.execute(
+        "INSERT INTO app.balance_assertions (account_id, assertion_date, balance) "
+        "VALUES ('acct_old', ?, 20)",
+        [day],
+    )
+    db.execute("""INSERT INTO app.account_link_decisions
+        (decision_id, provisional_account_id, candidate_account_id, status,
+         decided_by, decided_at)
+        VALUES ('dec_1', 'acct_old', 'acct_a', 'accepted', 'user', NOW())""")
+    for name in ("int_accounts__survivors", "int_balance_assertions__merged"):
+        install_prep_view(db, name)
+    with (
+        patch(
+            "moneybin.cli.commands.accounts.balance.get_terminal_policy",
+            return_value=replace(get_terminal_policy(), interactive=True),
+        ),
+        patch("typer.confirm", return_value=True),
+    ):
+        result = invoke(runner, "assertion-delete", "acct_a", "2026-01-31")
+    assert result.exit_code == 0, result.output
+    assert "1 for this date from merged accounts" in result.output
+    assert db.execute("SELECT COUNT(*) FROM app.balance_assertions").fetchone() == (0,)

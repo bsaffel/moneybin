@@ -530,7 +530,7 @@ _MISSING_COLUMN = re.compile(
 _QUALIFY_MISSING_COLUMN = re.compile(r"^(?:Unknown column|Cannot automatically join): ")
 
 
-def _is_missing_column(exc: Exception) -> bool:
+def is_missing_column(exc: Exception) -> bool:
     """Whether a bind failure names a missing column rather than a table."""
     if isinstance(exc, duckdb.BinderException):
         return _MISSING_COLUMN.match(str(exc)) is not None
@@ -756,7 +756,7 @@ def execute_sql_query(
         raise UserError(
             "Query could not be bound to the schema.",
             code=error_codes.SQL_UNKNOWN_COLUMN
-            if _is_missing_column(e)
+            if is_missing_column(e)
             else error_codes.SQL_UNKNOWN_TABLE,
             # `sql_unknown_table` is still the catch-all for every other binder
             # or catalog rejection (negative LIMIT/OFFSET, an out-of-range
@@ -849,7 +849,7 @@ def _fetch_metadata(
         raise UserError(
             "Query could not be bound to the schema.",
             code=error_codes.SQL_UNKNOWN_COLUMN
-            if _is_missing_column(e)
+            if is_missing_column(e)
             else error_codes.SQL_UNKNOWN_TABLE,
             hint=_binder_error_head(e),
         ) from e

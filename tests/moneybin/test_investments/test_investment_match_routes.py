@@ -507,7 +507,7 @@ def test_transform_selector_transitively_plans(
 ) -> None:
     _seed(comparison_db)
 
-    def apply_transform(_service: object) -> SimpleNamespace:
+    def apply_transform(_service: object, _session: object = None) -> SimpleNamespace:
         return SimpleNamespace(applied=True, error=None, duration_seconds=0)
 
     monkeypatch.setattr(

@@ -1,7 +1,8 @@
 """Profile-scoped privacy event log (JSONL with daily rotation).
 
-Every classified MCP tool call and CLI ``--output json`` invocation
-writes one JSON-per-line event here. Schema is deliberately fixed and
+Every classified MCP tool call, every CLI read in either output format, and
+every other CLI ``--output json`` invocation writes one JSON-per-line event
+here. Schema is deliberately fixed and
 minimal — the audit trail must remain machine-grepable across years of
 appends and the rotation cycle must not depend on a logging library
 (stdlib only, profile-local, fail-soft).

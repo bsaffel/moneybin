@@ -115,6 +115,7 @@ def test_doctor_exits_0_when_all_pass(
     result = runner.invoke(app, ["system", "doctor"])
     assert result.exit_code == 0
     assert "all passing" in result.output
+    mock_get_db.assert_called_once_with(read_only=True)
 
 
 # --- Quiet on success (requirements 20-22) ---

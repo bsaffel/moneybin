@@ -696,7 +696,9 @@ async def test_import_files_tool_timeout_fires_during_blocking_import(
             finished.set()
 
     monkeypatch.setattr(tools_module, "import_files", _blocking_import)
+    # The longer of the two limits wins, so shorten both.
     monkeypatch.setattr("moneybin.mcp.decorator._get_timeout_seconds", lambda: 0.2)
+    monkeypatch.setattr(import_files_coarse, "_mcp_timeout_seconds", 0.2)
 
     started = time.monotonic()
     try:

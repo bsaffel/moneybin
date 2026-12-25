@@ -67,8 +67,12 @@ def _split_row(s: Split) -> SplitRow:
 def transactions_splits_add(
     transaction_id: str = typer.Argument(..., help="Parent transaction ID"),
     amount: str = typer.Argument(..., help="Signed decimal amount"),
-    category: str | None = typer.Option(None, "--category", help="Category"),
-    subcategory: str | None = typer.Option(None, "--subcategory", help="Subcategory"),
+    category: str | None = typer.Option(
+        None, "--category", help="Existing category name (see categories list)"
+    ),
+    subcategory: str | None = typer.Option(
+        None, "--subcategory", help="Existing subcategory of --category"
+    ),
     note: str | None = typer.Option(None, "--note", help="Optional split note"),
     output: OutputFormat = output_option,
 ) -> None:
@@ -132,14 +136,14 @@ def transactions_splits_list(
         with get_database(read_only=True) as db:
             splits = TransactionService(db).list_splits(transaction_id)
 
+    render_or_json(
+        build_envelope(
+            data=SplitsPayload(splits=[_split_row(s) for s in splits]),
+        ),
+        output,
+        cli_actor="transactions_splits_list",
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data=SplitsPayload(splits=[_split_row(s) for s in splits]),
-            ),
-            output,
-            cli_actor="transactions_splits_list",
-        )
         return
     policy = get_terminal_policy(no_pager=no_pager)
     parts: list[object] = [
@@ -287,7 +291,7 @@ def transactions_splits_clear(
             build_summary(
                 [
                     ("Transaction", cleared.transaction_id),
-                    ("Splits cleared", str(cleared.cleared_count)),
+                    ("Splits cleared", cleared.cleared_count),
                 ],
                 title="Splits cleared",
             )

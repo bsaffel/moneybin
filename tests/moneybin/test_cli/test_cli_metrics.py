@@ -282,7 +282,7 @@ def test_invoking_a_stub_counts_it_against_that_command() -> None:
 
     result = runner.invoke(app, ["sync", "key", "rotate"])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     assert _count("moneybin_cli_stub_invoked_total", "sync_key_rotate") == before + 1
 
 

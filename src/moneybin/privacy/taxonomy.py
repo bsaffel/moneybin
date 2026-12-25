@@ -223,7 +223,6 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         "archived_at": DataClass.TXN_DATE,
         "credit_limit": DataClass.BALANCE,
         "currency_code": DataClass.CURRENCY,
-        "display_name": DataClass.USER_NOTE,
         "holder_category": DataClass.TXN_TYPE,
         "default_cost_basis_method": DataClass.TXN_TYPE,
         "include_in_net_worth": DataClass.TXN_TYPE,
@@ -1063,6 +1062,18 @@ CLASSIFICATION: dict[tuple[str, str], dict[str, DataClass]] = {
         # (database.md) then settles it: every "as_of" in the codebase is this
         # same concept, so it takes the same class throughout.
         "as_of": DataClass.TXN_DATE,
+    },
+    # The broker's claim per position: each column takes the class of the
+    # core.dim_holdings column it mirrors.
+    ("core", "dim_holdings_broker_positions"): {
+        "account_id": DataClass.RECORD_ID,
+        "security_id": DataClass.RECORD_ID,
+        "currency_code": DataClass.CURRENCY,
+        "provider_reported_quantity": DataClass.TXN_AMOUNT,
+        "provider_reported_value": DataClass.BALANCE,
+        "vested_quantity": DataClass.TXN_AMOUNT,
+        "vested_value": DataClass.BALANCE,
+        "provider_reported_as_of": DataClass.TIMESTAMP_OBSERVABILITY,
     },
     ("core", "dim_merchants"): {
         "canonical_name": DataClass.MERCHANT_NAME,

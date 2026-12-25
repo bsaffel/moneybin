@@ -8,6 +8,7 @@ and ground_truth table on demand.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -315,6 +316,17 @@ class SyntheticWriter:
                     "import_id": f"synthetic-{result.seed}",
                     "extracted_at": now,
                 })
+
+        # Newest first, like a bank export: core.fct_balances_daily finds a day's
+        # close from file order, and without a row number falls back to the day's
+        # lowest balance.
+        rows.sort(
+            key=lambda r: (r["transaction_date"], r["transaction_id"]), reverse=True
+        )
+        rows_per_file: Counter[str] = Counter()
+        for row in rows:
+            rows_per_file[row["source_file"]] += 1
+            row["row_number"] = rows_per_file[row["source_file"]]
 
         df = pl.DataFrame(rows)
         self._db.ingest_dataframe(

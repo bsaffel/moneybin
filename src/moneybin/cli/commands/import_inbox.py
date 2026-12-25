@@ -129,11 +129,11 @@ def _sync_text_result(result: InboxSyncResult, recovery_commands: list[str]) -> 
     parts: list[object] = [
         build_summary(
             [
-                ("Imported", str(len(processed))),
-                ("Failed", str(len(failed))),
-                ("Pending confirmation", str(len(pending))),
-                ("Skipped", str(len(skipped))),
-                ("Ignored", str(len(result.ignored))),
+                ("Imported", len(processed)),
+                ("Failed", len(failed)),
+                ("Pending confirmation", len(pending)),
+                ("Skipped", len(skipped)),
+                ("Ignored", len(result.ignored)),
             ],
             title="Inbox drain needs attention"
             if _drain_needs_attention(result)
@@ -491,23 +491,23 @@ def inbox_list(
     with handle_cli_errors(cli_actor="inbox_list"):
         result = InboxService.for_active_profile_no_db().enumerate()
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
-        from moneybin.protocol.envelope import build_envelope
+    from moneybin.cli.output import render_or_json
+    from moneybin.protocol.envelope import build_envelope
 
-        render_or_json(
-            build_envelope(data=dataclasses.asdict(result), sensitivity="low"),
-            output,
-            cli_actor="inbox_list",
-        )
+    render_or_json(
+        build_envelope(data=dataclasses.asdict(result), sensitivity="low"),
+        output,
+        cli_actor="inbox_list",
+    )
+    if output == OutputFormat.JSON:
         return
     from moneybin.cli.utils import get_terminal_policy
 
     parts: list[object] = [
         build_summary(
             [
-                ("Would process", str(len(result.would_process))),
-                ("Ignored", str(len(result.ignored))),
+                ("Would process", len(result.would_process)),
+                ("Ignored", len(result.ignored)),
             ],
             title="Inbox preview",
         )
@@ -561,17 +561,17 @@ def inbox_path(
         # `$(moneybin import inbox path)/inbox/...` on a fresh profile.
         service.ensure_layout()
 
-    if output == OutputFormat.JSON:
-        from moneybin.cli.output import render_or_json
-        from moneybin.protocol.envelope import build_envelope
+    from moneybin.cli.output import render_or_json
+    from moneybin.protocol.envelope import build_envelope
 
-        render_or_json(
-            build_envelope(
-                data={"path": str(service.root), "inbox": str(service.inbox_dir)},
-                sensitivity="low",
-            ),
-            output,
-            cli_actor="inbox_path",
-        )
+    render_or_json(
+        build_envelope(
+            data={"path": str(service.root), "inbox": str(service.inbox_dir)},
+            sensitivity="low",
+        ),
+        output,
+        cli_actor="inbox_path",
+    )
+    if output == OutputFormat.JSON:
         return
     typer.echo(str(service.root))

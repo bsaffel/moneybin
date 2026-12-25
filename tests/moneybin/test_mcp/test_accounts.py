@@ -39,7 +39,7 @@ from moneybin.mcp.tools.accounts import (
 )
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
-from tests.moneybin.db_helpers import name_account
+from tests.moneybin.db_helpers import link_dim_accounts, name_account
 
 pytestmark = pytest.mark.usefixtures("mcp_db", "no_restate")
 
@@ -93,6 +93,7 @@ def _seed_named_account(
                 archived,
             ],
         )
+        link_dim_accounts(db)
 
 
 def _seed_balance_data() -> None:

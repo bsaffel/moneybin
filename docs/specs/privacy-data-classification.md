@@ -145,9 +145,9 @@ compares `duckdb_columns()` against `CLASSIFICATION` in both directions.
 | (schema, table) | column | class | justification |
 |---|---|---|---|
 | (app, account_link_decisions) | match_signals | COMPOSITE_IDENTIFIER | JSON weak-signal payload that may embed account digits (`institution_last4`). ACCOUNT_IDENTIFIER's partial mask would publish the tail of the *serialized JSON text* — whichever key sorts last — not the tail of a real value; COMPOSITE_IDENTIFIER masks WHOLE instead (issue #451). |
+| (app, account_names) | account_name | USER_NOTE | user-supplied free-text label; treat as user input rather than institution-supplied metadata. Same on `core.dim_accounts`. |
 | (app, account_settings) | archived, include_in_net_worth | TXN_TYPE | account-level state flags; no `BOOLEAN_FLAG` class exists, TXN_TYPE is the closest LOW-tier categorical bucket. Same applies to the mirror columns on `core.dim_accounts`. |
 | (app, account_settings) | archived_at | TXN_DATE | the date the account stopped being part of the position — a user-authored decision date about the account's lifecycle, not "when was this recorded" pipeline observability. Same rationale as `trade_date`/`balance_date` (see `dim_holdings.price_date`'s entry below, which draws the opposite distinction for a *market* date). Same on `core.dim_accounts`. |
-| (app, account_settings) | display_name | USER_NOTE | user-supplied free-text label; treat as user input rather than institution-supplied metadata. Same on `core.dim_accounts`. |
 | (app, account_settings) | holder_category | TXN_TYPE | `'personal' / 'business' / 'joint'` — low-cardinality categorical classifier. Same on `core.dim_accounts`. |
 | (app, account_settings) | last_four | INSTITUTION_ACCOUNT_NUMBER | last four digits of the account number; protecting the visible portion of the account number under the account-number class is the conservative read. Same on `core.dim_accounts`. |
 | (app, account_settings) | official_name | INSTITUTION | mirrors Plaid `official_name` (e.g. "Adv Plus Banking") — institution-side branding for the account, not a number; not actionable as an account-lookup key. |
@@ -282,8 +282,9 @@ The runtime mechanism that turns the registry into enforcement:
   signature accepts a `consent: ConsentSet | None` argument; in PR 2
   `consent` is always `None`, in PR 3 it carries the active grants.
 - **Privacy log** (`src/moneybin/privacy/log.py`):
-  `<profile>/privacy.log.jsonl` records one event per MCP tool call and
-  per CLI `--output json` invocation. Daily file rotation, `0o600` perms
+  `<profile>/privacy.log.jsonl` records one event per MCP tool call, per
+  CLI read in either output format, and per other CLI `--output json`
+  invocation. Daily file rotation, `0o600` perms
   on the file itself, fail-soft on disk errors (logged at WARN, never
   raised). Event schema: `{ts, actor, action, sensitivity,
   classes_returned, row_count}`.
@@ -301,14 +302,14 @@ The runtime mechanism that turns the registry into enforcement:
   `PayloadType` is a typed dataclass / Pydantic model / TypedDict whose
   fields carry `Annotated[..., DataClass.X]` markers. Bare-dict tools
   fail registration (privacy contract is import-time enforced).
-- **CLI `render_or_json` parity**: the same redactor + log writer run on
-  the CLI `--output json` path. The event log records the originating
+- **CLI `render_or_json` parity**: the same log writer runs in the CLI,
+  for text as well as `--output json`, because an AI host reads either.
+  Local CLI output is not redacted. The event log records the originating
   command as `cli.<command>`, derived from the click command path; the
   `cli_actor="<command>"` parameter overrides that where a shipped actor
   string predates the derivation. `handle_cli_errors` writes the same row
-  for a JSON-mode failure, under the same name.
-  Text output bypasses both (caller's render function owns formatting
-  and is expected to display only safe fields like `last_4`).
+  for a JSON-mode failure, under the same name; a text-mode failure
+  returns no data and writes none.
 - **Cross-layer drift test**
   (`tests/moneybin/test_privacy/test_annotated_registry_sync.py`):
   parametrized over every dataclass under
@@ -474,6 +475,10 @@ A column such as `dim_accounts.account_id` takes a catalog class only when the `
 The binding scope is the nearest one whose `FROM` reads the name. It is found by walking outward from the column, so a correlated subquery is judged by the `FROM` it actually reads, not by a CTE of the same name that is merely visible. The catalog key comes from that binder itself, not from a query-wide alias map, so an alias reused in another scope cannot substitute its table. Every shape above returned a CRITICAL value at tier LOW before the rule was stated this way, from an enumerated list of shadowing syntaxes that each new form slipped past. The paths without a scope tree — placeholder classes and projection provenance — apply the same rule across the whole query: a name passes only when every binder of it is a catalog table. A missed binding syntax therefore over-masks instead of leaking.
 
 The cost is that a column read through a pivot or a column-list alias always takes the conservative fallback, even where the rename or pivot happens to leave its value unchanged. Columns read from an ordinary table next to a pivot still resolve.
+
+One non-catalog source resolves on its own evidence. A `VALUES` column that holds a literal in every row holds only what the query's author typed, so it is `AGGREGATE` (LOW) even beside a catalog table: `v.n` in `FROM core.dim_accounts a, (VALUES (7)) AS v(n)`. The test is per position and allows only literals, signed or cast. A single row holding a column, subquery, function or placeholder there, or a repeated column name, keeps the conservative fallback.
+
+An output name that lineage sees more than once takes the combined class of every occurrence. `*` over a `NATURAL`, `SEMI` or `ANTI` join expands to both sides' column where DuckDB returns only one, so neither side may answer for the name alone.
 
 ### Conservative fallback
 

@@ -15,7 +15,7 @@ from moneybin.services.import_service import (
     _detect_file_type,  # type: ignore[reportPrivateUsage]  # testing private function
 )
 from tests.import_helpers import import_answering_gate
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -3484,6 +3484,7 @@ def test_pinned_reimport_without_a_name_keeps_the_same_native_key(
         "(account_id, account_type, institution_name, source_type) "
         "VALUES ('acct_pinned01', 'CHECKING', 'Bank', 'csv')"
     )
+    link_dim_accounts(db)
 
     header = "Date,Description,Amount,Balance\n"
     first = "2026-01-05,GROCERY STORE PURCHASE,-52.30,3947.70\n"
@@ -3811,6 +3812,7 @@ def test_a_third_pinned_reimport_of_a_growing_export_still_reuses_the_key(
         "(account_id, account_type, institution_name, source_type) "
         "VALUES ('acct_pinned01', 'CHECKING', 'Bank', 'csv')"
     )
+    link_dim_accounts(db)
 
     header = "Date,Description,Amount,Balance\n"
     rows = [

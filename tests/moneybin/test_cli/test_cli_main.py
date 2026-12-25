@@ -8,6 +8,7 @@ from typer.testing import CliRunner
 
 from moneybin import DISTRIBUTION_NAME
 from moneybin.cli.main import app, get_version
+from moneybin.cli.utils import rebuild_outdated_models_hook
 
 runner = CliRunner()
 
@@ -111,3 +112,29 @@ def test_home_flag_is_documented_in_help() -> None:
     # existing is discoverability must not misstate what it defaults to.
     assert ".moneybin" in result.output
     assert "checkout" in result.output
+
+
+@pytest.mark.parametrize(
+    ("command", "rebuilds"),
+    [
+        ("accounts", True),
+        ("mcp", True),
+        ("db", False),
+        ("refresh", False),
+        ("transform", False),
+    ],
+)
+def test_repair_commands_skip_the_rebuild_after_an_upgrade(
+    command: str, rebuilds: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A command that repairs a profile must not first need it to be rebuilt."""
+    registered: list[object] = []
+    monkeypatch.setattr(
+        "moneybin.cli.main.register_model_rebuild_hook", registered.append
+    )
+
+    # --help on a subcommand still runs the root callback, and opens no database.
+    result = runner.invoke(app, [command, "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert registered == [rebuild_outdated_models_hook if rebuilds else None]

@@ -144,9 +144,9 @@ columns cannot be resolved, the check fails; it does not quietly emit
 on-disk model sources as prescribed above. This is sound, not a shortcut:
 `CLASSIFICATION` completeness against the live DuckDB catalog is already
 CI-enforced, so for every `core`/`app` column it already *is* the catalog —
-and it is necessary, not merely convenient, because `app.balance_assertions`
-(read by `balance_drift`) is a migration-created table with no SQLMesh model
-at all, so there is no on-disk model source to walk for it. Python models get
+and it is necessary, not merely convenient, because `app.*` tables (such as the
+`app.profile_settings` that `balance_drift` reads) are migration-created, with no
+SQLMesh model at all, so there is no on-disk model source to walk for them. Python models get
 no separate `ast`-based path either: `_load_model()` raises
 `ReportDerivationError` on any non-`SqlModel`, the same "out of scope for a
 connectionless, source-parsing deriver" treatment `derive_core_view_classes`

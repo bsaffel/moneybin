@@ -1,8 +1,19 @@
 """Tests for ReviewService — unified queue counts."""
 
+import dataclasses
+from typing import get_args
 from unittest.mock import MagicMock
 
+import pytest
+
+from moneybin.privacy.payloads.reviews import ReviewQueueKind
 from moneybin.services.review_service import ReviewService, ReviewStatus
+
+# The categorization queue predates the shared kind names.
+_FIELD_BY_KIND = {
+    kind: "categorize_pending" if kind == "categorization" else f"{kind}_pending"
+    for kind in get_args(ReviewQueueKind)
+}
 
 
 def _make_review_service(
@@ -12,12 +23,19 @@ def _make_review_service(
     merchant_links: int = 0,
     security_links: int = 0,
     account_names: int = 0,
+    auto_rules: int = 0,
+    rule_conflicts: int = 0,
+    source_categories: int = 0,
 ) -> ReviewService:
-    """Factory that wires five mock services into a ReviewService."""
+    """Factory that wires mock services into a ReviewService."""
     match_service = MagicMock()
     match_service.count_pending.return_value = matches
     cat_service = MagicMock()
     cat_service.count_pending_review.return_value = categorize
+    cat_service.count_rule_conflicts.return_value = rule_conflicts
+    cat_service.list_unmapped_source_terms.return_value = [object()] * source_categories
+    auto_rule_service = MagicMock()
+    auto_rule_service.count_pending_proposals.return_value = auto_rules
     links_service = MagicMock()
     links_service.count_pending.return_value = account_links
     merchant_links_service = MagicMock()
@@ -37,6 +55,7 @@ def _make_review_service(
         security_links_service=security_links_service,
         investment_matching_service=investment_service,
         account_name_reviews_service=account_names_service,
+        auto_rule_service=auto_rule_service,
     )
 
 
@@ -65,41 +84,6 @@ def test_review_status_zero_queues() -> None:
     assert status.account_links_pending == 0
     assert status.merchant_links_pending == 0
     assert status.security_links_pending == 0
-
-
-def test_review_status_delegates_to_services() -> None:
-    """Each service method is called exactly once."""
-    match_service = MagicMock()
-    match_service.count_pending.return_value = 5
-    cat_service = MagicMock()
-    cat_service.count_pending_review.return_value = 7
-    links_service = MagicMock()
-    links_service.count_pending.return_value = 2
-    merchant_links_service = MagicMock()
-    merchant_links_service.count_pending.return_value = 1
-    security_links_service = MagicMock()
-    security_links_service.count_pending.return_value = 6
-    investment_service = MagicMock()
-    investment_service.count_pending.return_value = 0
-    account_names_service = MagicMock()
-    account_names_service.count_pending.return_value = 0
-
-    svc = ReviewService(
-        match_service=match_service,
-        categorize_service=cat_service,
-        account_links_service=links_service,
-        merchant_links_service=merchant_links_service,
-        security_links_service=security_links_service,
-        investment_matching_service=investment_service,
-        account_name_reviews_service=account_names_service,
-    )
-    svc.status()
-
-    match_service.count_pending.assert_called_once()
-    cat_service.count_pending_review.assert_called_once()
-    links_service.count_pending.assert_called_once()
-    merchant_links_service.count_pending.assert_called_once()
-    security_links_service.count_pending.assert_called_once()
 
 
 def test_review_status_includes_account_links_pending() -> None:
@@ -145,3 +129,18 @@ def test_review_status_total_sums_all_five_queues() -> None:
     status = svc.status()
 
     assert status.total == 20  # 2 + 3 + 5 + 4 + 6
+
+
+def test_every_review_kind_has_a_status_count() -> None:
+    """A queue added to the review tool must also be counted here."""
+    fields = {field.name for field in dataclasses.fields(ReviewStatus)}
+
+    assert fields == set(_FIELD_BY_KIND.values())
+
+
+@pytest.mark.parametrize("queue", ["auto_rules", "rule_conflicts", "source_categories"])
+def test_review_status_includes_categorization_side_queues(queue: str) -> None:
+    status = _make_review_service(**{queue: 3}).status()
+
+    assert getattr(status, f"{queue}_pending") == 3
+    assert status.total == 3

@@ -1,4 +1,4 @@
-<!-- Last reviewed: 2026-10-08 -->
+<!-- Last reviewed: 2026-12-24 -->
 # Investments
 
 One ledger of investment events is the source of truth. Tax lots, positions, and realized gain or loss are derived from it on every refresh, under one of four cost-basis methods, and nothing derived is ever stored as authoritative. Prices come from the broker's own closes, from Tiingo and CoinGecko, from the trades you recorded, or from a mark you set by hand, and a position with no usable price says so rather than reporting zero.
@@ -9,7 +9,7 @@ The table and receipt excerpts below come from the family demo persona, trimmed 
 uv run moneybin demo --persona family
 ```
 
-That build ends with a `Demo profile ready` receipt: profile `demo`, persona `family`, seed 42, history 2023-01-01 through 2025-12-31, 4 accounts saved, 2886 transactions saved, 2473 categorized, net worth 420,080.77, doctor clean — two bank accounts and two credit cards, no investments. The guide adds a brokerage account by hand and records seven events into it, so every number on this page is traceable to a command above it. A brokerage connected through [Plaid sync](data-import.md#live-banking-sync-plaid) lands in the same ledger with no manual step; everything from [Positions and lots](#positions-and-lots) down applies to both.
+That build ends with a `Demo profile ready` receipt: profile `demo`, persona `family`, seed 42, history 2023-01-01 through 2025-12-31, 4 accounts saved, 2886 transactions saved, 2473 categorized, net worth 420,080.77, one doctor warning because the balances are more than 30 days old — two bank accounts and two credit cards, no investments. The guide adds a brokerage account by hand and records seven events into it, so every number on this page is traceable to a command above it. A brokerage connected through [Plaid sync](data-import.md#live-banking-sync-plaid) lands in the same ledger with no manual step; everything from [Positions and lots](#positions-and-lots) down applies to both.
 
 ## Get a brokerage account
 
@@ -300,6 +300,98 @@ $ uv run moneybin reports balance-drift
 
 The empty drift is deliberate. The row's `status`, under `--wide` or `--output json`, is `investment-ledger`, and its `computed_balance` is empty too; `--status investment-ledger` lists every account in that state. Folding market value into net worth without counting a brokerage twice is designed and not built; see below.
 
+## Employer stock
+
+Restricted stock units (RSUs), employee stock purchase plan (ESPP) shares, and stock options often sit with a plan administrator that shares little or nothing over a bank connection. `investments holdings` warns on two signs of that in your broker's newest data:
+
+- **The broker lists the security with 0 shares.** Shares you own may be missing from the list. If you sold them all before you connected the account, ignore the warning.
+- **The broker reports fewer vested shares than shares.** The row's quantity and value can include shares you do not own yet.
+
+The first looks like this, from a separate demo build with made-up broker data added:
+
+```console
+$ uv run moneybin investments holdings
+Try: moneybin accounts list
+Holdings: No positions match this scope.
+Your broker lists NWND with 0 shares. That can mean it does not share your stock plan (RSUs, ESPP,
+options), so shares you own may be missing from this list and its total. If you hold none, ignore
+this. Otherwise record your vested shares in a separate manual account:
+docs/guides/investments.md#employer-stock
+```
+
+### Record vested shares by hand
+
+Use a separate account. Recording into the synced account gives it two histories, which double-count and fail the `investment_source_overlap` check.
+
+An account starts from an import, so make a one-row file with a zero amount, `stock-plan.csv`:
+
+```text
+Date,Description,Amount
+2025-03-15,Stock plan account opened,0.00
+```
+
+```bash
+uv run moneybin import confirm stock-plan.csv --accept --new-account "Stock plan" --account-binding '@0=new'
+uv run moneybin transform apply
+uv run moneybin accounts set stock-plan --type investment --currency USD
+```
+
+Then record one `transfer_in` for each vest or purchase. Count only the shares you received, after any that were withheld for tax. Name the security by the ticker the warning shows, so the shares attach to the same catalog entry and the warning can clear:
+
+```bash
+uv run moneybin investments add --account stock-plan --type transfer_in --date 2025-03-15 --security NWND --quantity 40 --acquired 2025-03-15 --basis 1920.00
+uv run moneybin investments add --account stock-plan --type transfer_in --date 2025-06-30 --security NWND --quantity 25 --acquired 2025-06-30 --basis 1020.00
+```
+
+`--acquired` and `--basis` come from your plan's statement:
+
+| Shares from | `--acquired` | `--basis` for the whole lot |
+|---|---|---|
+| RSU vest | Vest date | Their value on the vest date, the amount taxed as income |
+| ESPP purchase | Purchase date | What you paid, at the discounted price |
+| Option exercise | Exercise date | What you paid, plus any amount taxed as income at exercise |
+
+These are the usual United States rules. Your plan's tax statement wins where it differs. Use `transfer_in` rather than `buy` for an ESPP purchase, because MoneyBin also reads a `buy` as a price, and the discounted price would undervalue the position.
+
+Set a price, state what the account is worth, and rebuild. MoneyBin withholds the net-worth total until the new account has a balance:
+
+```console
+$ uv run moneybin investments prices set NWND 2025-12-31 52.25
+$ uv run moneybin accounts balance assert stock-plan 2025-12-31 3396.25 --yes
+$ uv run moneybin refresh --step transform
+$ uv run moneybin investments holdings
+┏━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━━━┓
+┃ security ┃ quantity ┃ market value ┃ unrealized ┃ currency ┃ status          ┃
+┡━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━━━┩
+│ NWND     │       65 │     3,396.25 │    +456.25 │ USD      │ carried_forward │
+└──────────┴──────────┴──────────────┴────────────┴──────────┴─────────────────┘
+6 of 10 columns shown — --wide for all
+portfolio market_value=3,396.25 USD max_days_since_observed=358
+```
+
+The warning is gone because the shares are now on record. Add a `transfer_in` after each vest and a new balance when the value moves.
+
+### When the broker counts unvested shares
+
+Here the synced account already lists the stock, so recording the vested shares elsewhere counts them twice until you stop using the synced history:
+
+```bash
+uv run moneybin accounts set <synced account> --investment-source-type manual
+uv run moneybin accounts set <synced account> --exclude
+uv run moneybin refresh --step transform
+```
+
+The first command drops the synced account's positions from holdings without deleting them, so also record anything else that account holds. The second keeps its balance, which may include unvested shares, out of net worth. `system doctor` keeps an `investment_unreported_holdings` warning for the account, because the broker still reports shares there. `--clear-investment-source-type` and `--include` undo both.
+
+### What MoneyBin cannot represent yet
+
+- **Unvested shares** have no place in the ledger. Do not record them as holdings, or net worth counts shares you can still lose.
+- **Stock options** you have not exercised, with their strike price and expiry, cannot be recorded. Record the shares once you exercise.
+- **Vesting schedules** are not tracked, so nothing reminds you to record the next vest.
+- **ESPP tax treatment** depends on the offering date and prices, which MoneyBin does not store. `investments gains` shows the gain over the basis you entered.
+
+[Employer equity](../specs/investments-employer-equity.md) records how each of these is meant to work.
+
 ## From an AI client
 
 ### Review potential duplicates
@@ -341,7 +433,7 @@ reconstructs current successors; it never copies old membership rows back into
 service. If rebuilding fails after saving a decision, refresh before reading
 investment-dependent data.
 
-One read tool and three write tools cover the surface. `investments(view=...)` returns `events`, `holdings`, `lots`, `gains`, or `securities` with the same filters as the commands above, and its holdings payload carries `total_market_value`, `market_value_by_currency`, `max_days_since_observed`, and a `warnings` list that counts the unpriced and withheld rows, plus a second warning and `summary.degraded_reason` naming the unreconciled rows. `investments_record(events=[...])` validates and resolves every account before any row is written, so a bad account ref is a hard failure that aborts the whole batch with nothing written — that failure mode is safe to retry by resubmitting as-is. An unresolved security is a soft, per-event failure instead: that one event is skipped and named by index in `data.error_details`, while every other event in the same call still commits. Retrying by resubmitting the original batch after fixing the security therefore double-inserts the events that already committed; resubmit only the events named in `error_details`; `investments_securities_set` creates or updates a catalog entry including its method; `investments_lots_select` is the selection above. The per-account default method is a field on `accounts_set`. Pulling prices and storing the Tiingo token are CLI-only, the token because a credential must not travel through a model. The [MCP tool reference](../reference/mcp-tools.md#investments) lists every parameter.
+One read tool and three write tools cover the surface. `investments(view=...)` returns `events`, `holdings`, `lots`, `gains`, or `securities` with the same filters as the commands above, and its holdings payload carries `total_market_value`, `market_value_by_currency`, `max_days_since_observed`, and a `warnings` list that counts the unpriced and withheld rows, plus a second warning and `summary.degraded_reason` naming the unreconciled rows, and the [employer stock](#employer-stock) warnings when they apply. `investments_record(events=[...])` validates and resolves every account before any row is written, so a bad account ref is a hard failure that aborts the whole batch with nothing written — that failure mode is safe to retry by resubmitting as-is. An unresolved security is a soft, per-event failure instead: that one event is skipped and named by index in `data.error_details`, while every other event in the same call still commits. Retrying by resubmitting the original batch after fixing the security therefore double-inserts the events that already committed; resubmit only the events named in `error_details`; `investments_securities_set` creates or updates a catalog entry including its method; `investments_lots_select` is the selection above. The per-account default method is a field on `accounts_set`. Pulling prices and storing the Tiingo token are CLI-only, the token because a credential must not travel through a model. The [MCP tool reference](../reference/mcp-tools.md#investments) lists every parameter.
 
 Recording rebuilds once per batch and returns the Golden leg IDs ready for
 reads or lot selection. If a batch was saved but rebuilding failed, run
@@ -358,7 +450,7 @@ Clearing the setting restores eligible evidence and retained field choices.
 - **No real-broker 1099-B tie-out.** The four methods reconcile against a hand-labeled full-tax-year fixture. Until they tie to a real broker's 1099-B, treat `investments gains` as a number to check against the form, not a replacement for it.
 - **Positions do not fold into net worth.** `reports net-worth` reads balances; a brokerage counts at its reported or asserted balance, and `investments holdings` is the only place market value appears. There is no daily series of what a position was worth on a past date.
 - **No wash-sale detection, Schedule D, or Form 8949.** Lot selection is the tax-loss-harvesting primitive; the workflow around it is planned as a reference package on top of this ledger.
-- **Options, margin, short positions, and derivatives** are outside the ledger. A merger or spin-off is recorded as a `transfer_out` and `transfer_in` pair carrying the basis; there is no single command for either.
+- **Options, margin, short positions, and derivatives** are outside the ledger, and so are unvested employer shares ([Employer stock](#employer-stock)). A merger or spin-off is recorded as a `transfer_out` and `transfer_in` pair carrying the basis; there is no single command for either.
 - **A recorded event has no edit or delete.** `import revert` on the event's batch is the undo — including a wrong `--currency`: revert the batch, re-record with the correct value, then `moneybin refresh`. A batch used by an accepted Match must have that acceptance undone first. Revert retires standalone membership with the Raw deletion and rebuilds derived data; if rebuilding fails, financial reads remain blocked until refresh succeeds.
 - **Unmatched overlapping histories still require a source choice.** Recording by hand into an account Plaid also syncs makes every unmatched event exist twice; an accepted Match collapses its events to one source. Every derived row for that account — holdings, lots, realized gains, and the currency lots and FX gains its foreign-currency sales open — still publishes its figures but carries `reconciliation_status = unreconciled`; `investments holdings`, `lots` and `gains` add a `reconciliation` column and a warning naming the remedy, `--output json` and MCP set `summary.degraded_reason`, the bundle export's manifest reports `unreconciled_row_count` per table, and `system doctor` fails until you choose which history counts: `moneybin accounts set <account> --investment-source-type manual|plaid` (or `accounts_set`). Nothing is deleted, every row reads `reconciled` once the setting's rebuild finishes, and `--clear-investment-source-type` uses both histories again. While `plaid` is chosen, recording a trade into that account is refused.
 

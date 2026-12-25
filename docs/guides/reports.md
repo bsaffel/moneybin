@@ -98,9 +98,9 @@ uv run moneybin reports net-worth --interval monthly --from-date 2025-01-01 --to
 │ USD                │ 2025-07-31   │                       0 │ 362,791.60 │ +10,035.53 │
 │ USD                │ 2025-08-31   │                       0 │ 381,166.67 │ +18,375.07 │
 │ USD                │ 2025-09-30   │                       0 │ 390,621.39 │  +9,454.72 │
-│ USD                │ 2025-10-31   │                       0 │ 400,802.98 │ +10,181.59 │
-│ USD                │ 2025-11-30   │                       0 │ 410,815.53 │ +10,012.55 │
-│ USD                │ 2025-12-31   │                       0 │ 420,080.77 │  +9,265.24 │
+│ USD                │ 2025-10-31   │                       0 │ 400,767.89 │ +10,146.50 │
+│ USD                │ 2025-11-30   │                       0 │ 410,775.08 │ +10,007.19 │
+│ USD                │ 2025-12-31   │                       0 │ 420,080.77 │  +9,305.69 │
 └────────────────────┴──────────────┴─────────────────────────┴────────────┴────────────┘
 5 of 12 columns shown — --wide for all
 
@@ -232,10 +232,10 @@ uv run moneybin reports recurring-subscriptions
 ```
 
 ```text
-No rows matched recurring_subscriptions (min_confidence=0.5, status=active).
+recurring_subscriptions has no rows with its defaults (min_confidence=0.5, status=active).
 ```
 
-No rows, and the command names the filters it searched. The default lists active streams only, and on live data that is what you want. The demo's data ends on the last December 31, and this transcript was captured in September, when every stream had lapsed. Rerun the demo in January and the same command lists them as active.
+No rows, and the command names the defaults it searched with. The default lists active streams only, and on live data that is what you want. The demo's data ends on the last December 31, and this transcript was captured in December, when every stream had lapsed. Rerun the demo in January and the same command lists them as active.
 
 Here, ask for everything:
 
@@ -368,9 +368,9 @@ uv run moneybin reports balance-drift
 ```
 
 ```text
-No rows matched balance_drift (status=all).
-› Filtering to one account: moneybin reports balance-drift --account '<name or id>'
-› Showing drift rows: moneybin reports balance-drift --status drift
+balance_drift has no rows with its defaults (status=all).
+› Recording a balance to check against:
+moneybin accounts balance assert '<account>' '<YYYY-MM-DD>' '<amount>'
 ```
 
 No rows on the demo, because drift needs an assertion: a statement balance recorded with `accounts balance assert`. Once you have recorded one:
@@ -654,15 +654,15 @@ A saved report is a read-only `SELECT` stored in the profile, with typed paramet
     ```
 
     ```text
-    ┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┓
-    ┃ merchant_name ┃ currency_code ┃ spend    ┃
-    ┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━┩
-    │ Costco        │ USD           │ -6441.18 │
-    │ Trader Joe's  │ USD           │ -3260.58 │
-    │ Kroger        │ USD           │ -2842.24 │
-    │ Instacart     │ USD           │ -2391.18 │
-    │ Whole Foods   │ USD           │ -2329.06 │
-    └───────────────┴───────────────┴──────────┘
+    ┏━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━┓
+    ┃ merchant_name ┃ currency_code ┃     spend ┃
+    ┡━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━┩
+    │ Costco        │ USD           │ −6,441.18 │
+    │ Trader Joe's  │ USD           │ −3,260.58 │
+    │ Kroger        │ USD           │ −2,842.24 │
+    │ Instacart     │ USD           │ −2,391.18 │
+    │ Whole Foods   │ USD           │ −2,329.06 │
+    └───────────────┴───────────────┴───────────┘
     ```
 
 3. Check the privacy classes MoneyBin derived for each column:
@@ -797,7 +797,7 @@ uv run moneybin reports run core:recurring_subscriptions --param status=all --li
 {
   "status": "ok",
   "summary": {
-    "total_count": 3,
+    "total_count": 9,
     "returned_count": 2,
     "has_more": true,
     "sensitivity": "high",
@@ -805,17 +805,17 @@ uv run moneybin reports run core:recurring_subscriptions --param status=all --li
   },
   "data": [
     {
-      "merchant_id": "189ee82b6fbe",
+      "merchant_id": "08120b42996c",
       "merchant_normalized": "Mortgage Payment",
       "currency_code": "USD",
       "cadence": "monthly",
       "status": "inactive",
-      "first_seen": "2025-04-01",
+      "first_seen": "2025-07-01",
       "last_seen": "2025-12-01",
-      "interval_days_avg": 30.5,
-      "interval_days_stddev": 0.5345224838248488,
-      "confidence": 0.9618198225839394,
-      "occurrence_count": 9,
+      "interval_days_avg": 30.6,
+      "interval_days_stddev": 0.5477225575051665,
+      "confidence": 0.9608769601782023,
+      "occurrence_count": 6,
       "avg_amount": 2100.0,
       "annualized_cost": 25200.0
     },
@@ -825,12 +825,12 @@ uv run moneybin reports run core:recurring_subscriptions --param status=all --li
       "currency_code": "USD",
       "cadence": "monthly",
       "status": "inactive",
-      "first_seen": "2025-04-05",
+      "first_seen": "2025-07-05",
       "last_seen": "2025-12-05",
-      "interval_days_avg": 30.5,
-      "interval_days_stddev": 0.5345224838248488,
-      "confidence": 0.9618198225839394,
-      "occurrence_count": 9,
+      "interval_days_avg": 30.6,
+      "interval_days_stddev": 0.5477225575051665,
+      "confidence": 0.9608769601782023,
+      "occurrence_count": 6,
       "avg_amount": 500.0,
       "annualized_cost": 6000.0
     }
@@ -842,17 +842,14 @@ uv run moneybin reports run core:recurring_subscriptions --param status=all --li
 What to notice:
 
 - **`has_more`** says the `--limit` cut the result.
+- **`total_count`** is every row the report matches: `9` here. The uncapped `--status all` run [earlier on this page](#recurring) shows the same nine.
 - **`sensitivity`** is the highest privacy class among the returned columns. The [MCP server guide](mcp-server.md) says what the server does with it.
 - **`display_currency`** names the currency the amounts are in. A converted read adds `applied_rates` and, when a row could not be priced, `degraded_reason`.
 - **`actions`** carries the `›` lines.
 
 A column's privacy class says what it reveals: a merchant, an amount, an account id. It decides what is masked when the value leaves the machine through MCP or an export. The envelope's full contract is in the [CLI reference](cli-reference.md#output-envelopes).
 
-### Get an exact row count
-
-While `has_more` is true, `total_count` is a lower bound rather than the total. Execution fetches one row past the cap and reports that, so the `3` above means at least three. The uncapped `--status all` run [earlier on this page](#recurring) shows nine.
-
-For the exact count, set `--limit` above it, or run a `COUNT(*)` through `moneybin sql query`. `reports run` caps at 1,000,000 rows even with no flag.
+`reports run` caps at 1,000,000 rows even with no flag.
 
 ## From an AI client
 
@@ -885,7 +882,7 @@ The table and receipt excerpts come from the family demo persona at a 100-column
 uv run moneybin demo --persona family
 ```
 
-That build ends with a `Demo profile ready` receipt: 4 accounts saved, 2886 transactions saved, 2473 categorized, net worth 420,080.77, doctor clean. It covers three calendar years ending on the last complete one, with two bank accounts and two credit cards, seed 42.
+That build ends with a `Demo profile ready` receipt: 4 accounts saved, 2886 transactions saved, 2473 categorized, net worth 420,080.77, one doctor warning. The warning fires because the balances are more than 30 days old. It covers three calendar years ending on the last complete one, with two bank accounts and two credit cards, seed 42.
 
 The seed fixes the figures within one calendar year. The window ends on the last complete year and `demo` has no option to pin it. A rerun after January 1 therefore shifts every date-bound number a year forward while the shapes hold.
 

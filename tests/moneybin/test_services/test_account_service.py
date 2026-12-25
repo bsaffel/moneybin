@@ -45,6 +45,7 @@ from moneybin.tables import ACCOUNT_SETTINGS
 from tests.moneybin.db_helpers import (
     create_core_tables,
     create_core_tables_raw,
+    link_dim_accounts,
     name_account,
 )
 
@@ -64,7 +65,7 @@ def restate(mocker: MockerFixture) -> MagicMock:
 def live_restate(mocker: MockerFixture, restate: MagicMock) -> None:
     """Exercise the real post-commit failure path against a built warehouse seam."""
     mocker.stop(restate)
-    mocker.patch("moneybin.services.restate._has_prod_environment", return_value=True)
+    mocker.patch("moneybin.services.restate.has_prod_environment", return_value=True)
 
 
 def _assert_restated_settings(restate: MagicMock, db: Database) -> None:
@@ -1714,6 +1715,7 @@ class TestResolveAccount:
         for account_id, name in (("acct_a", "Joint Checking"), ("acct_b", "Savings")):
             _insert_dim_account(extended_db, account_id, account_name=name)
             name_account(extended_db, account_id, name)
+        link_dim_accounts(extended_db)
         return extended_db
 
     @pytest.mark.unit
@@ -1786,6 +1788,7 @@ class TestResolveAccount:
         self, extended_db: Database
     ) -> None:
         _insert_dim_account(extended_db, "nameless", account_name=UNNAMED_ACCOUNT_LABEL)
+        link_dim_accounts(extended_db)
         svc = AccountService(extended_db)
         with pytest.raises(AccountNotFoundError):
             svc.resolve_account(UNNAMED_ACCOUNT_LABEL)

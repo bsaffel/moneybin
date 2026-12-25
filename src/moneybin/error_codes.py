@@ -36,6 +36,7 @@ that branches on it; treat as one-way per .claude/rules/design-principles.md.
 # Import — loading raw data
 # ---------------------------------------------------------------------------
 
+IMPORT_ACCOUNT_NAMES_COLLIDE = "import_account_names_collide"
 IMPORT_ACCOUNT_SIGNAL_UNSUPPORTED = "import_account_signal_unsupported"
 IMPORT_CURSOR_INVALID = "import_cursor_invalid"
 IMPORT_FILE_NOT_FOUND = "import_file_not_found"
@@ -176,6 +177,7 @@ INFRA_FILE_NOT_FOUND = "infra_file_not_found"
 INFRA_INVALID_ARGUMENTS = "infra_invalid_arguments"
 INFRA_INVALID_INPUT = "infra_invalid_input"
 INFRA_IO_ERROR = "infra_io_error"
+INFRA_MIGRATION_FAILED = "infra_migration_failed"
 INFRA_NOT_FOUND = "infra_not_found"
 INFRA_NOT_IMPLEMENTED = "infra_not_implemented"
 INFRA_PERMISSION_DENIED = "infra_permission_denied"

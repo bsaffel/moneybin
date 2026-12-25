@@ -32,7 +32,10 @@ from moneybin.services.account_links_service import (
 from moneybin.services.mutation_context import operation
 from moneybin.services.refresh_outcome import StageOutcome
 from moneybin.services.undo_service import UndoService
-from tests.moneybin.db_helpers import create_core_tables, name_account
+from tests.moneybin.db_helpers import (
+    create_core_tables,
+    name_account,
+)
 
 # ---------------------------------------------------------------------------
 # Test-data constants — opaque IDs (no account numbers or PII)
@@ -147,6 +150,13 @@ def _insert_decision(
         actor="system",
         status="pending",
     )
+    if not _link_rows(db, account_id=candidate_account_id):
+        _insert_link(
+            db,
+            link_id=f"seed_{candidate_account_id}",
+            account_id=candidate_account_id,
+            ref_value=candidate_account_id,
+        )
 
 
 def _decision_status(db: Database, decision_id: str) -> str | None:
@@ -698,11 +708,8 @@ def test_set_accept_repoints_provisional_link(
     assert old[0][4] == "reversed"  # status column
 
     # New link (cand_a → native-ref-1) must be accepted
-    new = _link_rows(
-        db, account_id=_CAND_A, ref_kind="source_native", status="accepted"
-    )
-    assert len(new) == 1
-    assert new[0][3] == "native-ref-1"  # ref_value
+    new = _link_rows(db, ref_value="native-ref-1", status="accepted")
+    assert [(row[1], row[2]) for row in new] == [(_CAND_A, "source_native")]
 
 
 def test_set_accept_marks_decision_accepted(
@@ -2037,8 +2044,9 @@ def test_propose_pair_absorbs_the_side_that_can_actually_be_merged(
     """
     _seed_unrelated_pair(db)
     db.execute(
-        "DELETE FROM app.account_links WHERE account_id = ?", [_PROV1]
-    )  # only _CAND_A can be absorbed now
+        "UPDATE app.account_links SET ref_kind = 'full_number' WHERE account_id = ?",
+        [_PROV1],
+    )  # still an account, but only _CAND_A can be absorbed now
 
     decision_id = svc.propose_pair(_PROV1, _CAND_A)
 
@@ -2055,7 +2063,7 @@ def test_propose_pair_refuses_when_neither_side_can_be_absorbed(
 ) -> None:
     """With no accepted source_native link on either side, no merge can happen."""
     _seed_unrelated_pair(db)
-    db.execute("DELETE FROM app.account_links")
+    db.execute("UPDATE app.account_links SET ref_kind = 'full_number'")
 
     with pytest.raises(UserError, match="source"):
         svc.propose_pair(_PROV1, _CAND_A)

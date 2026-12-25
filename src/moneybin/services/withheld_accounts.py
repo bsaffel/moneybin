@@ -94,6 +94,29 @@ def bound_account_owner(db: Database, bound_id: str) -> str | None:
     return str(merged_into[0][0]) if len(merged_into) == 1 else None
 
 
+def unlinked_source_keys(db: Database) -> set[str]:
+    """Source keys of raw accounts that no accepted link maps to an account."""
+    union = " UNION ".join(
+        f"SELECT source_type, source_origin, account_id FROM {table.full_name}"  # TableRef constants
+        for table, _ in _LINKED_TABLES
+    )
+    return {
+        str(row[0])
+        for row in db.execute(
+            f"""
+            SELECT DISTINCT r.account_id FROM ({union}) AS r
+            WHERE NOT EXISTS (
+                SELECT 1 FROM {ACCOUNT_LINKS.full_name} AS l
+                WHERE l.status = 'accepted' AND l.ref_kind = 'source_native'
+                  AND l.source_type = r.source_type
+                  AND l.source_origin = r.source_origin
+                  AND l.ref_value = r.account_id
+            )
+            """  # TableRef constants
+        ).fetchall()
+    }
+
+
 def withheld_accounts(db: Database) -> WithheldAccounts:
     """Find raw accounts with no accepted link, grouped by how to repair them."""
     union = " UNION ALL ".join(

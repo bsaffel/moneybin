@@ -41,6 +41,7 @@ from moneybin.extractors.account_identity import (
     SourceAccount,
     account_handle,
     first_name_for,
+    written_label,
 )
 from moneybin.extractors.confidence import Confidence
 from moneybin.extractors.institution_resolution import resolve_institution_tabular
@@ -84,6 +85,7 @@ from moneybin.metrics.registry import (
 )
 from moneybin.orchestration.refresh import refresh as _refresh
 from moneybin.orchestration.refresh import step_outcome as _step_outcome
+from moneybin.repositories.account_id_reissue_repo import ALIAS_ACTION
 from moneybin.repositories.account_names_repo import (
     AccountNamesRepo,
     check_account_name,
@@ -120,6 +122,7 @@ from moneybin.services.import_confirmation import (
 from moneybin.services.ledger_overlap import probe_incoming_ledger_overlap
 from moneybin.services.refresh_outcome import RefreshStepOutcome
 from moneybin.tables import (
+    AUDIT_LOG,
     IMPORTS,
     OFX_TRANSACTIONS,
     SECURITY_LINKS,
@@ -1183,6 +1186,44 @@ def label_account_key(account_name: str) -> str:
     return f"label-{digest[:12]}"
 
 
+def _require_distinct_account_keys(cells: Sequence[object], keys: list[str]) -> None:
+    """Refuse a file whose different account names derive one key.
+
+    Loading it would file both accounts' transactions under the first one, with
+    nothing to show for it. Case and spacing do not make names different: that
+    is one name typed twice, and it keeps loading as one account.
+    """
+    names_by_key: dict[str, dict[str, tuple[str, int]]] = {}
+    for row, (cell, key) in enumerate(zip(cells, keys, strict=True), start=1):
+        if cell is None:
+            continue
+        name = str(cell)
+        folded = " ".join(name.casefold().split())
+        names_by_key.setdefault(key, {}).setdefault(folded, (name, row))
+    collisions = [names for names in names_by_key.values() if len(names) > 1]
+    if not collisions:
+        return
+    # The hint reaches an AI app, so a name goes through `written_label`, which
+    # drops account numbers; the row still says which name is meant.
+    listed = "; ".join(
+        " and ".join(
+            f"{written_label(name) or 'unnamed'!r} (data row {row})"
+            for name, row in names.values()
+        )
+        for names in collisions
+    )
+    raise UserError(
+        "This file has different account names that MoneyBin cannot tell apart, "
+        "so nothing was imported.",
+        code=error_codes.IMPORT_ACCOUNT_NAMES_COLLIDE,
+        hint=(
+            f"{listed}. MoneyBin tells a file's accounts apart by the letters "
+            "a-z and digits in their names. Edit the file so different accounts "
+            "differ in those, and one account is spelled the same way throughout."
+        ),
+    )
+
+
 def _reusable_pinned_keys(
     resolver: AccountResolver,
     *,
@@ -1530,8 +1571,8 @@ def _resolve_binding_targets(
         if by_key is not None and by_ref is not None and by_key != by_ref:
             raise ValueError(
                 f"account_bindings has conflicting values for the same account: "
-                f"{proposal_ref(index)}={by_ref!r} and its source key "
-                f"={by_key!r}. Send one."
+                f"{proposal_ref(index)} and its source key name different "
+                "accounts. Send one."
             )
         targets.append(by_key if by_key is not None else by_ref)
     return targets
@@ -1675,8 +1716,8 @@ def _apply_account_bindings(
             # id is agreement, not conflict: an agent answering a gate re-sends
             # what it already had.
             raise ValueError(
-                f"account_bindings binds {proposal_ref(index)} to {target!r}, "
-                f"but account names {src.explicit_account_id!r}. Send one."
+                f"account_bindings and account name different accounts for "
+                f"{proposal_ref(index)}. Send one."
             )
         if target == "new":
             bound.append(
@@ -4137,6 +4178,7 @@ class ImportService:
             account_cells = df[acct_name_col].to_list()
             raw_names = [str(v) if v is not None else "unknown" for v in account_cells]
             account_ids = [slugify(name) for name in raw_names]
+            _require_distinct_account_keys(account_cells, account_ids)
             # Keys the file actually named. A blank cell arrives as NULL and is
             # filled with "unknown" above so those rows still have a key to
             # group on — but that filler reads exactly like a name someone
@@ -6168,6 +6210,20 @@ class ImportService:
                 "WHERE source_type = 'pdf' AND account_number_masked IS NULL"
             ).fetchall()
         }
+        # `db reissue-account-ids` replaces an account's id and leaves the old one
+        # as the key of a reversed link.
+        replaced_ids: dict[str, set[str]] = {}
+        for replaced_account_id, replaced_id in self._db.execute(
+            f"SELECT links.account_id, links.ref_value "  # TableRef constants
+            f"FROM {ACCOUNT_LINKS.full_name} AS links "
+            f"JOIN {AUDIT_LOG.full_name} AS audit "
+            "ON audit.target_id = links.link_id "
+            "WHERE audit.action = ? AND links.source_type = 'pdf'",
+            [ALIAS_ACTION],
+        ).fetchall():
+            replaced_ids.setdefault(str(replaced_account_id), set()).add(
+                str(replaced_id)
+            )
         pdf_hash_namespaces: dict[tuple[str, str], set[str]] = {}
         for (
             historical_origin,
@@ -6189,6 +6245,10 @@ class ImportService:
         ).fetchall():
             source_ref = (str(historical_origin), str(historical_ref))
             legacy_key = source_account.legacy_source_account_key
+            if former_ids := replaced_ids.get(str(historical_account_id)):
+                # Every statement of the account, since a copy of one can arrive
+                # under a new key. Before the repair both hashed to one id.
+                pdf_hash_namespaces.setdefault(source_ref, set()).update(former_ids)
             if not (
                 source_ref == (identity_origin, account_id)
                 or source_ref in current_file_refs
@@ -6206,9 +6266,10 @@ class ImportService:
                 )
             ):
                 continue
-            pdf_hash_namespaces.setdefault(source_ref, {source_ref[1]}).add(
-                str(historical_account_id)
-            )
+            pdf_hash_namespaces.setdefault(source_ref, set()).update((
+                source_ref[1],
+                str(historical_account_id),
+            ))
 
         sign_conv: str = decision.recipe.sign_convention
 

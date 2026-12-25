@@ -159,7 +159,7 @@ Usage: `moneybin sync schedule set [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--time` | text |  | Required. Daily local time, HH:MM (24-hour). |
+| `--time` | text |  | Required. Daily time on this computer's clock, HH:MM (24-hour). |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin sync schedule show

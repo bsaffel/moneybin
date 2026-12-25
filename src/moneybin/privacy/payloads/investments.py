@@ -54,10 +54,11 @@ from moneybin.temporal import format_utc
 # Every payload below classifies its `warnings` field AGGREGATE (Tier.LOW), not
 # DESCRIPTION: these are canned system-generated diagnostic strings (the
 # Pillar-C caveat, an oversold-row count) — never interpolated user-authored
-# free text — so classifying them as DESCRIPTION (Tier.MEDIUM) would
-# over-classify and, for InvestmentSecuritiesPayload (which has no other
-# elevated field), wrongly push the derived tier to "medium" instead of the
-# intended "low". (Each `warnings` field below points back to this comment
+# free text. The one value they may carry is a security's ticker or name, which
+# is TXN_TYPE (Tier.LOW) on every row here — so classifying them as DESCRIPTION
+# (Tier.MEDIUM) would over-classify and, for InvestmentSecuritiesPayload (which
+# has no other elevated field), wrongly push the derived tier to "medium"
+# instead of the intended "low". (Each `warnings` field below points back to this comment
 # rather than repeating it.)
 
 if TYPE_CHECKING:

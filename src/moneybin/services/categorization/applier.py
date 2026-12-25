@@ -76,8 +76,10 @@ from moneybin.services.categorization._shared import (
     PROVIDER_SOURCE_TYPE,
     SOURCE_PRIORITY,
     CategorizationRuleInput,
+    CategoryIdCache,
     InternalMatchType,
     MatcherKey,
+    RuleAuthor,
     canonical_matcher_key,
     is_unselective_contains,
     resolve_category_id,
@@ -569,6 +571,7 @@ class MatchApplier:
         categorized_by: Literal["user"] = "user",
         actor: str,
         resolve_transaction_id: bool = True,
+        category_id: str | None = None,
     ) -> None:
         """``set_category`` body without txn boundaries.
 
@@ -597,10 +600,15 @@ class MatchApplier:
         would be exactly the per-row cost
         :func:`resolve_curation_transaction_id`'s own docstring calls
         disqualifying at batch scale, for zero benefit.
+
+        ``category_id`` is the id the caller already resolved the names to
+        (:func:`require_category_id`). Without it the names resolve
+        permissively, so an unknown one is stored as text with no id.
         """
         if resolve_transaction_id:
             transaction_id = resolve_curation_transaction_id(self._db, transaction_id)
-        category_id = resolve_category_id(self._db, category, subcategory)
+        if category_id is None:
+            category_id = resolve_category_id(self._db, category, subcategory)
         # Routes through the repo (paired audit, full before/after — Req 4).
         # in_outer_txn=True: the caller already owns the transaction.
         self._tx_categories.set(
@@ -643,6 +651,7 @@ class MatchApplier:
         exemplars: list[str] | None = None,
         actor: str = "system",
         in_outer_txn: bool = False,
+        category_ids: CategoryIdCache | None = None,
     ) -> str:
         """Insert a merchant mapping and return its ``merchant_id``.
 
@@ -669,6 +678,7 @@ class MatchApplier:
                 (e.g. ``"cli"``, ``"mcp"``); batch-path callers use the
                 ``"system"`` default.
             in_outer_txn: Join the caller's active transaction when true.
+            category_ids: The caller's batch cache, when it has one.
         """
         # The same two rules a split's (category, subcategory) takes, because
         # this pair is resolved against the same dim and then copied verbatim
@@ -686,7 +696,9 @@ class MatchApplier:
             raise UserError(str(exc), code=error_codes.MUTATION_INVALID_INPUT) from exc
         # Resolve the FK alongside the text snapshot (read; stays in the
         # service per Req 2). The repo owns the INSERT + audit.
-        category_id = resolve_category_id(self._db, category, subcategory)
+        category_id = (category_ids or CategoryIdCache(self._db)).resolve(
+            category, subcategory
+        )
         event = self._user_merchants.insert(
             raw_pattern=raw_pattern,
             match_type=match_type,
@@ -805,6 +817,7 @@ class MatchApplier:
         self,
         items: Sequence[CategorizationRuleInput],
         *,
+        created_by: RuleAuthor,
         actor: str = "system",
         allow_broad: bool = False,
     ) -> RuleCreationResult:
@@ -821,7 +834,7 @@ class MatchApplier:
         from the dedup key. If found, returns the existing ``rule_id``
         and bumps the ``existing`` counter; otherwise INSERTs a fresh
         12-char UUID hex ``rule_id`` with ``is_active=true`` and
-        ``created_by='ai'``.
+        the caller's ``created_by``.
 
         Same matcher with a *different* category output is a **conflict**:
         the proposal is not activated, the refusal is recorded in
@@ -940,7 +953,7 @@ class MatchApplier:
                     category=item.category,
                     subcategory=item.subcategory,
                     priority=item.priority,
-                    created_by="ai",
+                    created_by=created_by,
                 )
                 if conflict is not None:
                     conflicts.append(conflict)
@@ -964,7 +977,7 @@ class MatchApplier:
                     subcategory=item.subcategory,
                     category_id=category_id,
                     priority=item.priority,
-                    created_by="ai",
+                    created_by=created_by,
                     actor=actor,
                 )
                 rule_id = event.target_id
@@ -2863,6 +2876,7 @@ class MatchApplier:
         source_type: str = "internal",
         in_outer_txn: bool = False,
         resolve_transaction_id: bool = True,
+        category_ids: CategoryIdCache | None = None,
     ) -> WriteOutcome:
         """Insert or replace a categorization, respecting source precedence.
 
@@ -2884,6 +2898,9 @@ class MatchApplier:
         cost of the per-row alternative). This is an internal fast path, not
         a second resolution mechanism: it trusts the caller, it doesn't skip
         resolution's meaning.
+
+        ``category_ids`` is the same kind of fast path for the category: a loop
+        caller passes its batch cache so each category is looked up once.
 
         Returns:
             ``WriteOutcome.written=True`` if the write took effect (insert or
@@ -2915,7 +2932,9 @@ class MatchApplier:
         # the precedence-guarded upsert + paired audit; a precedence-skipped
         # write returns None (no mutation, no audit). Engine writes record their
         # source via categorized_by, so the audit actor is the batch ("system").
-        category_id = resolve_category_id(self._db, category, subcategory)
+        category_id = (category_ids or CategoryIdCache(self._db)).resolve(
+            category, subcategory
+        )
         event = self._tx_categories.upsert_guarded(
             transaction_id,
             category=category,
@@ -2978,7 +2997,7 @@ class MatchApplier:
             ),
         )
         prepared: list[dict[str, object]] = []
-        category_ids: dict[tuple[str, str | None], str | None] = {}
+        category_ids = CategoryIdCache(self._db)
         for categorization in categorizations:
             categorized_by = str(categorization["categorized_by"])
             if categorized_by not in SOURCE_PRIORITY:
@@ -2993,18 +3012,13 @@ class MatchApplier:
                     code=error_codes.TRANSACTION_REFERENCE_NOT_FOUND,
                 )
             transaction_id = resolved_ids[raw_transaction_id]
-            category_key = (
-                str(categorization["category"]),
-                cast("str | None", categorization["subcategory"]),
-            )
-            if category_key not in category_ids:
-                category_ids[category_key] = resolve_category_id(
-                    self._db, *category_key
-                )
             prepared.append({
                 **categorization,
                 "transaction_id": transaction_id,
-                "category_id": category_ids[category_key],
+                "category_id": category_ids.resolve(
+                    str(categorization["category"]),
+                    cast("str | None", categorization["subcategory"]),
+                ),
             })
         written = self._tx_categories.upsert_guarded_many(prepared, actor="system")
         skipped_ids = sorted(

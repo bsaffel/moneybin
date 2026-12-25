@@ -78,7 +78,7 @@ def test_status_has_required_fields(system_db: Database) -> None:
     assert hasattr(result, "transactions_count")
     assert hasattr(result, "transactions_date_range")
     assert hasattr(result, "last_import_at")
-    assert hasattr(result, "matches_pending")
+    assert hasattr(result, "review")
     assert hasattr(result, "categorize_pending")
     assert hasattr(result, "transforms_pending")
     assert hasattr(result, "transforms_last_apply_at")
@@ -154,22 +154,22 @@ def test_status_queue_counts_integer_types(system_db: Database) -> None:
     """matches, account_links, merchant_links, security_links, and categorize pending counts are integers."""
     svc = SystemService(db=system_db)
     result = svc.status()
-    assert isinstance(result.matches_pending, int)
-    assert isinstance(result.account_links_pending, int)
-    assert isinstance(result.merchant_links_pending, int)
-    assert isinstance(result.security_links_pending, int)
+    assert isinstance(result.review.matches_pending, int)
+    assert isinstance(result.review.account_links_pending, int)
+    assert isinstance(result.review.merchant_links_pending, int)
+    assert isinstance(result.review.security_links_pending, int)
     assert isinstance(result.categorize_pending, int)
     # matches_pending is 0 because match_decisions table is empty
-    assert result.matches_pending == 0
+    assert result.review.matches_pending == 0
     # account_links_pending is 0 because account_link_decisions is empty —
     # the count is surfaced (no longer computed-then-dropped), not stuck at 0.
-    assert result.account_links_pending == 0
+    assert result.review.account_links_pending == 0
     # merchant_links_pending is 0 because merchant_link_decisions is empty —
     # surfaced end-to-end (dataclass + MCP payload), not computed-then-dropped.
-    assert result.merchant_links_pending == 0
+    assert result.review.merchant_links_pending == 0
     # security_links_pending is 0 because security_link_decisions is empty —
     # surfaced end-to-end (dataclass + MCP payload), Task 12.
-    assert result.security_links_pending == 0
+    assert result.review.security_links_pending == 0
     # categorize_pending reflects the 2 uncategorized transactions in the fixture
     assert result.categorize_pending == 2
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, date, datetime
+from decimal import Decimal
 
 import duckdb
 import pytest
@@ -1479,6 +1480,160 @@ def test_derived_table_with_its_own_name_leaves_catalog_columns_readable(
     )
     assert result.tier is Tier.LOW
     assert result.records[0]["account_id"] == "ACC000123456789"
+
+
+_LITERAL_VALUES_BESIDE_A_CATALOG_TABLE = {
+    "number": ("SELECT a.account_id, v.n FROM {a}, (VALUES (7)) AS v(n)", 7),
+    "string": ("SELECT a.account_id, v.n FROM {a}, (VALUES ('x')) AS v(n)", "x"),
+    "unqualified-number": ("SELECT account_id, n FROM {a}, (VALUES (7)) v(n)", 7),
+    "unqualified-string": ("SELECT account_id, n FROM {a}, (VALUES ('x')) v(n)", "x"),
+    "negative": ("SELECT a.account_id, v.n FROM {a}, (VALUES (-7)) AS v(n)", -7),
+    "typed": (
+        "SELECT a.account_id, v.n FROM {a}, (VALUES (DATE '2026-01-01')) AS v(n)",
+        date(2026, 1, 1),
+    ),
+    "typed-with-parameters": (
+        "SELECT a.account_id, v.n FROM {a}, (VALUES ('7.5'::DECIMAL(18, 2))) AS v(n)",
+        Decimal("7.50"),
+    ),
+    "correlated": (
+        "SELECT a.account_id, (SELECT v.n) AS n FROM {a}, (VALUES (7)) AS v(n)",
+        7,
+    ),
+    "cte": (
+        "WITH v(n) AS (VALUES (7)) SELECT a.account_id, v.n FROM {a}, v",
+        7,
+    ),
+    "joined-lookup": (
+        "SELECT a.account_id, v.n FROM {a} "
+        "JOIN (VALUES ('checking', 'x'), ('savings', 'y')) AS v(kind, n) "
+        "ON v.kind = a.account_type",
+        "x",
+    ),
+    "beside-a-column-position": (
+        "SELECT a.account_id, v.n FROM {a}, "
+        "(VALUES (a.routing_number, 7)) AS v(secret, n)",
+        7,
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    list(_LITERAL_VALUES_BESIDE_A_CATALOG_TABLE.values()),
+    ids=list(_LITERAL_VALUES_BESIDE_A_CATALOG_TABLE),
+)
+def test_literal_values_column_beside_a_catalog_table_is_readable(
+    sql: str, expected: object, populated_db: Database
+) -> None:
+    """The caller's own literal took the class of an unrelated CRITICAL column."""
+    _seed_account(populated_db)
+    result = execute_sql_query(
+        populated_db, sql.format(a="core.dim_accounts a"), max_rows=100
+    )
+    assert result.tier is Tier.LOW
+    assert result.records == [{"account_id": "ACC000123456789", "n": expected}]
+
+
+_COLUMN_BEARING_VALUES = {
+    "column": "SELECT v.n AS v FROM {a}, (VALUES (a.routing_number)) AS v(n)",
+    "one-row-of-two": (
+        "SELECT v.n AS v FROM {a}, (VALUES ('x'), (a.routing_number)) AS v(n)"
+    ),
+    "wrapped-column": (
+        "SELECT v.n AS v FROM {a}, (VALUES (CAST(a.routing_number AS BIGINT))) AS v(n)"
+    ),
+    "scalar-subquery": (
+        "SELECT v.n AS v FROM {a}, "
+        "(VALUES ((SELECT max(routing_number) FROM core.dim_accounts))) AS v(n)"
+    ),
+    "column-position-beside-a-literal": (
+        "SELECT v.n AS v FROM {a}, (VALUES (7, a.routing_number)) AS v(m, n)"
+    ),
+    "repeated-column-name": (
+        "SELECT v.n AS v FROM {a}, (VALUES (7, a.routing_number)) AS v(n, N)"
+    ),
+    "cte": (
+        "WITH v(n) AS (VALUES ((SELECT max(routing_number) FROM core.dim_accounts))) "
+        "SELECT v.n AS v FROM {a}, v"
+    ),
+    "literal-joined-to-a-column": (
+        "SELECT v.n || a.routing_number AS v FROM {a}, (VALUES ('x')) AS v(n)"
+    ),
+    "natural-join-merged-column": (
+        "SELECT routing_number AS v FROM {a} "
+        "NATURAL LEFT JOIN (VALUES ('0')) AS v(routing_number)"
+    ),
+    "using-merged-column": (
+        "SELECT routing_number AS v FROM {a} "
+        "LEFT JOIN (VALUES ('0')) AS v(routing_number) USING (routing_number)"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "sql", list(_COLUMN_BEARING_VALUES.values()), ids=list(_COLUMN_BEARING_VALUES)
+)
+def test_values_column_that_can_hold_a_catalog_value_stays_masked(
+    sql: str, populated_db: Database
+) -> None:
+    """Only a position holding a literal in EVERY row escapes the fallback."""
+    _seed_account(populated_db)
+    result = execute_sql_query(
+        populated_db, sql.format(a="core.dim_accounts a"), max_rows=100
+    )
+    assert result.tier is Tier.CRITICAL
+    assert result.records
+    assert all(row["v"] == "*****" for row in result.records)
+
+
+_ROUTING_SOURCE = "(SELECT routing_number AS v FROM core.dim_accounts) AS a"
+_LITERAL_SOURCES = {
+    "values": "(VALUES ('0')) AS lit(v)",
+    "subquery": "(SELECT '0' AS v) AS lit",
+}
+_MERGING_JOINS = {
+    "natural-full": "{a} NATURAL FULL JOIN {lit}",
+    "natural-right": "{lit} NATURAL RIGHT JOIN {a}",
+    "semi": "{a} SEMI JOIN {lit} ON a.v >= lit.v",
+    "anti": "{a} ANTI JOIN {lit} USING (v)",
+}
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["top-level", "nested"])
+@pytest.mark.parametrize(
+    "lit", list(_LITERAL_SOURCES.values()), ids=[*_LITERAL_SOURCES]
+)
+@pytest.mark.parametrize("join", list(_MERGING_JOINS.values()), ids=[*_MERGING_JOINS])
+def test_a_column_merged_with_a_literal_by_a_join_stays_masked(
+    join: str, lit: str, nested: bool, populated_db: Database
+) -> None:
+    """``*`` names the column twice here while DuckDB returns it once.
+
+    The last occurrence used to answer alone, so the joined literal's LOW class
+    covered the routing number.
+    """
+    _seed_account(populated_db)
+    sql = f"SELECT * FROM {join.format(a=_ROUTING_SOURCE, lit=lit)}"  # noqa: S608  # parametrized test input, not user input
+    if nested:
+        sql = f"SELECT z.v FROM ({sql}) AS z"  # noqa: S608  # parametrized test input, not user input
+    result = execute_sql_query(populated_db, sql, max_rows=100)
+    assert result.tier is Tier.CRITICAL
+    assert result.records
+    assert _ROUTING_NUMBER not in str(result.records)
+
+
+def test_a_repeated_name_with_one_class_keeps_it(populated_db: Database) -> None:
+    """Combining occurrences costs nothing when both sides agree."""
+    _seed_account(populated_db)
+    result = execute_sql_query(
+        populated_db,
+        "SELECT z.account_id FROM (SELECT a.account_id, b.account_id "
+        "FROM core.dim_accounts a JOIN core.dim_accounts b USING (account_id)) z",
+        max_rows=100,
+    )
+    assert result.tier is Tier.LOW
+    assert result.records == [{"account_id": "ACC000123456789"}]
 
 
 def test_except_query_is_classified_and_masked(populated_db: Database) -> None:

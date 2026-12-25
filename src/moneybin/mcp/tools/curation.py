@@ -149,7 +149,7 @@ def _prepare_splits(splits: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # ---------- tools ----------
 
 
-@mcp_tool(read_only=False, idempotent=False)
+@mcp_tool(read_only=False, idempotent=False, timeout_seconds=180.0)
 def transactions_create(
     transactions: list[dict[str, Any]],
 ) -> ResponseEnvelope[ManualBatchPayload]:
@@ -159,7 +159,8 @@ def transactions_create(
     (Decimal-coerced), a ``transaction_date`` (ISO 8601 ``YYYY-MM-DD``), and ``description``.
     Optional fields: ``merchant_name``, ``memo``, ``payment_channel``,
     ``transaction_type``, ``check_number``, ``currency_code``,
-    ``category``, ``subcategory``.
+    ``category``, ``subcategory`` (an unknown pair is refused with close
+    matches).
 
     The whole batch shares one ``import_id`` (returned as ``batch_id``).
     Rows are exempt from the matcher, so the predicted ``transaction_id``
@@ -317,5 +318,6 @@ def register_curation_tools(mcp: FastMCP) -> None:
         "transactions_create",
         "Create manual transactions as a validated batch. Amounts use the "
         "accounting convention: negative = expense, positive = income; "
-        "transfers exempt. Reverse with system_audit_undo(operation_id=...).",
+        "transfers exempt. A category must already exist in taxonomy. "
+        "Reverse with system_audit_undo(operation_id=...).",
     )

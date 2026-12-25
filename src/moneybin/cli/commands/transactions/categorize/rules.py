@@ -76,24 +76,24 @@ def rules_list(
                 if row.is_active
             ]
 
+    rules = [
+        {
+            "rule_id": row.rule_id,
+            "name": row.name,
+            "merchant_pattern": row.merchant_pattern,
+            "match_type": row.match_type,
+            "category": row.category,
+            "subcategory": row.subcategory,
+            "priority": row.priority,
+        }
+        for row in rows
+    ]
+    render_or_json(
+        build_envelope(data=rules, sensitivity="low"),
+        output,
+        cli_actor="rules_list",
+    )
     if output == OutputFormat.JSON:
-        rules = [
-            {
-                "rule_id": row.rule_id,
-                "name": row.name,
-                "merchant_pattern": row.merchant_pattern,
-                "match_type": row.match_type,
-                "category": row.category,
-                "subcategory": row.subcategory,
-                "priority": row.priority,
-            }
-            for row in rows
-        ]
-        render_or_json(
-            build_envelope(data=rules, sensitivity="low"),
-            output,
-            cli_actor="rules_list",
-        )
         return
 
     policy = get_terminal_policy(no_pager=no_pager)
@@ -352,18 +352,23 @@ def rules_create(
         validated, parse_errors = validate_rule_items(rules)
         with get_database(read_only=False) as db:
             result = CategorizationService(db).create_rules(
-                validated, reapply=reapply, actor="cli", allow_broad=allow_broad
+                validated,
+                reapply=reapply,
+                created_by="user",
+                actor="cli",
+                allow_broad=allow_broad,
             )
         result.merge_parse_errors(parse_errors)
         # The command-level flag a refused rule's exact-match rerun keeps. Its
         # scoping (account, amounts, priority) rides on the refused row itself,
         # so a --from-file batch keeps each rule's own.
         carry: list[str] = ["--reapply"] if reapply else []
-        if result.conflicts > 0 and result.created == 0:
+        if output == OutputFormat.JSON and result.conflicts > 0 and result.created == 0:
             # An error promises the call changed nothing. This batch routes
             # each row independently, so one call can create a rule *and*
             # refuse another; only a batch that wrote nothing fails, and
-            # `data.conflicts` reports the refusals either way.
+            # `data.conflicts` reports the refusals either way. Text mode prints
+            # the receipt below instead, the same one a short-pattern refusal gets.
             #
             # The notes go out first: the refusal below names no rule — a rule
             # name is its author's text —
@@ -412,15 +417,13 @@ def rules_create(
             # failure, and the command exits 0.
             title = f"{policy.symbols.success} Rules already exist"
         else:
-            # A conflict-only zero-created batch already raised UserError
-            # above, so reaching here means every proposed rule was refused
-            # (or the batch was empty).
+            # Every proposed rule was refused, or the batch was empty.
             title = f"{policy.symbols.failure} No rules created"
-        summary_pairs = [
-            ("Created", str(result.created)),
-            ("Existing", str(result.existing)),
-            ("Skipped", str(result.skipped)),
-            ("Conflicts", str(result.conflicts)),
+        summary_pairs: list[tuple[str, str | int]] = [
+            ("Created", result.created),
+            ("Existing", result.existing),
+            ("Skipped", result.skipped),
+            ("Conflicts", result.conflicts),
         ]
         if result.recategorized is not None:
             summary_pairs.append((
@@ -436,7 +439,7 @@ def rules_create(
 
     _warn_rule_create_rows(result, carry=carry)
 
-    if result.skipped > 0:
+    if result.skipped > 0 or result.conflicts > 0:
         raise typer.Exit(1)
 
 
@@ -540,28 +543,28 @@ def rules_list_conflicts(
         with get_database(read_only=True) as db:
             conflicts = CategorizationService(db).list_rule_conflicts()
 
+    render_or_json(
+        build_envelope(
+            data=[
+                {
+                    "conflict_id": row["conflict_id"],
+                    "merchant_pattern": row["proposed_merchant_pattern"],
+                    "match_type": row["proposed_match_type"],
+                    "existing_rule_id": row["existing_rule_id"],
+                    "existing_category": row["existing_category"],
+                    "existing_subcategory": row["existing_subcategory"],
+                    "proposed_name": row["proposed_name"],
+                    "proposed_category": row["proposed_category"],
+                    "proposed_subcategory": row["proposed_subcategory"],
+                    "proposed_priority": row["proposed_priority"],
+                }
+                for row in conflicts
+            ],
+            sensitivity="medium",
+        ),
+        output,
+    )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data=[
-                    {
-                        "conflict_id": row["conflict_id"],
-                        "merchant_pattern": row["proposed_merchant_pattern"],
-                        "match_type": row["proposed_match_type"],
-                        "existing_rule_id": row["existing_rule_id"],
-                        "existing_category": row["existing_category"],
-                        "existing_subcategory": row["existing_subcategory"],
-                        "proposed_name": row["proposed_name"],
-                        "proposed_category": row["proposed_category"],
-                        "proposed_subcategory": row["proposed_subcategory"],
-                        "proposed_priority": row["proposed_priority"],
-                    }
-                    for row in conflicts
-                ],
-                sensitivity="medium",
-            ),
-            output,
-        )
         return
 
     policy = get_terminal_policy(no_pager=no_pager)
@@ -849,9 +852,9 @@ def rules_resolve(
         compose_human_result([
             build_summary(
                 [
-                    ("Resolved", str(len(results))),
-                    ("Activated", str(activated)),
-                    ("Superseded", str(superseded)),
+                    ("Resolved", len(results)),
+                    ("Activated", activated),
+                    ("Superseded", superseded),
                 ],
                 title="Rule conflicts resolved",
             )

@@ -57,7 +57,7 @@ from moneybin.services._validators import (
 )
 from moneybin.services.account_service import AccountService
 from moneybin.services.audit_service import AuditService
-from moneybin.services.categorization._shared import resolve_category_id
+from moneybin.services.categorization._shared import require_category_id
 from moneybin.services.mutation_context import operation
 from moneybin.tables import (
     FCT_TRANSACTIONS,
@@ -627,7 +627,6 @@ class TransactionService:
                 transaction_id,
                 request.splits,
                 expected_total=transaction_amount,
-                require_categories=True,
             )
             return _PreparedAnnotation(
                 request=request,
@@ -1248,7 +1247,7 @@ class TransactionService:
                 actor=actor,
             )
             self._db.commit()
-        except Exception:
+        except BaseException:
             # Any failure between allocate_import_log() and the commit leaves
             # an orphaned ``importing``-status row in app.import_log that
             # blocks re-imports and shows up in `moneybin import history`.
@@ -1306,9 +1305,10 @@ class TransactionService:
                         categorized_by="user",
                         actor=actor,
                         resolve_transaction_id=False,
+                        category_id=entry["category_id"],
                     )
                 self._db.commit()
-            except Exception:
+            except BaseException:
                 self._db.rollback()
                 raise
 
@@ -1372,10 +1372,8 @@ class TransactionService:
             except ValueError as e:
                 raise ValueError(f"entries[{idx}].{e}") from e
 
-        # The same pair rules a split takes. This pair reaches
-        # `set_category_in_active_txn`, which resolves it against the same dim
-        # and writes `subcategory` through verbatim without validating, so an
-        # unusable pair became a stored row rather than a refusal. Refusing
+        # The same pair rules a split takes. `set_category_in_active_txn`
+        # validates neither the text nor that the category exists. Refusing
         # here rather than at the write keeps the batch all-or-nothing: this
         # runs over every entry before the first insert.
         category = entry.get("category")
@@ -1404,6 +1402,13 @@ class TransactionService:
                 f"entries[{idx}].{e}",
                 code=error_codes.TRANSACTION_INVALID_INPUT,
             ) from e
+        category_id = (
+            require_category_id(
+                self._db, category, subcategory, field=f"entries[{idx}].category"
+            )
+            if category is not None
+            else None
+        )
 
         return {
             "account_id": account_id,
@@ -1416,8 +1421,9 @@ class TransactionService:
             "transaction_type": entry.get("transaction_type"),
             "check_number": entry.get("check_number"),
             "currency_code": currency_code,
-            "category": entry.get("category"),
-            "subcategory": entry.get("subcategory"),
+            "category": category,
+            "subcategory": subcategory,
+            "category_id": category_id,
         }
 
     # ------------------------------------------------------------------
@@ -1518,7 +1524,7 @@ class TransactionService:
                 )
                 added.append(tag)
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         logger.info(
@@ -1561,7 +1567,7 @@ class TransactionService:
                 )
                 removed.append(tag)
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         logger.info(
@@ -1822,6 +1828,11 @@ class TransactionService:
             raise UserError(
                 str(exc), code=error_codes.TRANSACTION_INVALID_INPUT
             ) from exc
+        category_id = (
+            require_category_id(self._db, category, subcategory)
+            if category is not None
+            else None
+        )
         self._db.begin()
         try:
             ord_row = self._db.conn.execute(
@@ -1833,7 +1844,6 @@ class TransactionService:
                 [transaction_id],
             ).fetchone()
             next_ord = int(ord_row[0]) if ord_row is not None else 0
-            category_id = resolve_category_id(self._db, category, subcategory)
             self._splits_repo.insert(
                 split_id=split_id,
                 transaction_id=transaction_id,
@@ -1847,7 +1857,7 @@ class TransactionService:
                 in_outer_txn=True,
             )
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         row = self._db.conn.execute(
@@ -1955,7 +1965,6 @@ class TransactionService:
             transaction_id,
             targets,
             expected_total=None,
-            require_categories=False,
             force_replace=True,
         )
         self._db.begin()
@@ -1978,7 +1987,6 @@ class TransactionService:
         splits: Sequence[_SplitTargetLike],
         *,
         expected_total: Decimal | None,
-        require_categories: bool,
         force_replace: bool = False,
     ) -> _PreparedSplitsSet:
         """Validate and resolve one declarative split sequence."""
@@ -2001,20 +2009,16 @@ class TransactionService:
                 raise UserError(
                     str(exc), code=error_codes.TRANSACTION_INVALID_INPUT
                 ) from exc
-            category_id = resolve_category_id(
-                self._db,
-                split.category,
-                split.subcategory,
-            )
-            if (
-                require_categories
-                and split.category is not None
-                and category_id is None
-            ):
-                raise UserError(
-                    "The split category reference did not match a category.",
-                    code=error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND,
+            category_id = (
+                require_category_id(
+                    self._db,
+                    split.category,
+                    split.subcategory,
+                    field=f"splits[{idx}].category",
                 )
+                if split.category is not None
+                else None
+            )
             desired.append(
                 _PreparedSplit(
                     amount=split.amount,

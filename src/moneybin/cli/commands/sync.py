@@ -3,7 +3,7 @@
 import logging
 import re
 import webbrowser
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
@@ -37,6 +37,7 @@ from moneybin.cli.render import (
 from moneybin.cli.terminal import TerminalPolicy
 from moneybin.cli.utils import (
     emit_json_failure,
+    format_cli_attention,
     get_terminal_policy,
     handle_cli_errors,
     terminal_safe_text,
@@ -230,7 +231,7 @@ def _build_sync_client(*, profile_id: str | None = None):
     )
 
 
-def _emit_sync_receipt(title: str, pairs: list[tuple[str, str]]) -> None:
+def _emit_sync_receipt(title: str, pairs: Sequence[tuple[str, str | int]]) -> None:
     """Render an outcome-first, unpaged receipt for one sync mutation."""
     emit_human_result(
         compose_human_result([build_summary(pairs, title=title)]),
@@ -639,19 +640,19 @@ def sync_link_status(
         client = _build_sync_client()
         result = client.get_link_status(session_id)
 
-    if output == OutputFormat.JSON:
-        from moneybin.adapters.sync_adapters import (
-            sync_link_status_envelope,
-        )
+    from moneybin.adapters.sync_adapters import (
+        sync_link_status_envelope,
+    )
 
-        render_or_json(
-            sync_link_status_envelope(
-                result,
-                actions=sync_link_status_actions(result, cli=True),
-            ),
-            output,
-            cli_actor="sync_link_status",
-        )
+    render_or_json(
+        sync_link_status_envelope(
+            result,
+            actions=sync_link_status_actions(result, cli=True),
+        ),
+        output,
+        cli_actor="sync_link_status",
+    )
+    if output == OutputFormat.JSON:
         return
     policy = get_terminal_policy(no_pager=no_pager)
     emit_human_result(
@@ -978,9 +979,9 @@ def _sync_disconnect_purge(
             )
             typer.echo(
                 f"Purge {target} (provider_item_id={planned.provider_item_id}): "
-                f"{scope}{planned.rows_to_delete} locally pulled row(s), "
-                f"{len(planned.account_link_ids)} account link(s) reversed, "
-                f"{len(planned.decision_ids)} merge proposal(s) withdrawn.",
+                f"{scope}{planned.rows_to_delete:,} locally pulled row(s), "
+                f"{len(planned.account_link_ids):,} account link(s) reversed, "
+                f"{len(planned.decision_ids):,} merge proposal(s) withdrawn.",
                 err=True,
             )
             if not yes and not typer.confirm(
@@ -1067,9 +1068,9 @@ def _sync_disconnect_purge(
                 ("Connection", connection_id or "Not observed"),
                 ("Remote revocation", remote_revocation or "Not observed"),
                 ("Affected accounts", ", ".join(affected_accounts) or "None reported"),
-                ("Rows deleted", str(live.rows_to_delete)),
-                ("Account links reversed", str(len(live.account_link_ids))),
-                ("Proposals withdrawn", str(len(live.decision_ids))),
+                ("Rows deleted", live.rows_to_delete),
+                ("Account links reversed", len(live.account_link_ids)),
+                ("Proposals withdrawn", len(live.decision_ids)),
                 ("Next", " ".join(actions)),
             ],
         )
@@ -1364,25 +1365,25 @@ def sync_status(
                     service.db
                 ).get_reporting_timezone()
 
-    if output == OutputFormat.JSON:
-        from moneybin.adapters.sync_adapters import (
-            sync_status_envelope,
-        )
+    from moneybin.adapters.sync_adapters import (
+        sync_status_envelope,
+    )
 
-        # The projection is `render_or_json`'s now, not this command's: it
-        # descends into the payload's single list field and applies the same
-        # filter, after the redaction walk rather than instead of it.
-        render_or_json(
-            sync_status_envelope(
-                connections,
-                recovery_jobs=recovery_jobs,
-                cli=True,
-                actions=["Use 'moneybin sync pull' to fetch new transactions"],
-            ),
-            output,
-            json_fields=json_fields,
-            cli_actor="sync_status",
-        )
+    # The projection is `render_or_json`'s now, not this command's: it
+    # descends into the payload's single list field and applies the same
+    # filter, after the redaction walk rather than instead of it.
+    render_or_json(
+        sync_status_envelope(
+            connections,
+            recovery_jobs=recovery_jobs,
+            cli=True,
+            actions=["Use 'moneybin sync pull' to fetch new transactions"],
+        ),
+        output,
+        json_fields=json_fields,
+        cli_actor="sync_status",
+    )
+    if output == OutputFormat.JSON:
         return
 
     from moneybin.cli.render import format_instant
@@ -1602,11 +1603,21 @@ def _emit_schedule_result(result: "ScheduleResult", output: OutputFormat) -> Non
                 ("Recovery code", attempt.recovery_code or "none"),
             ])
         _emit_sync_receipt("Sync schedule", pairs)
+    if result.terminal_zone_ignored:
+        typer.echo(
+            format_cli_attention(
+                "This terminal's TZ setting is not used. Scheduled times follow "
+                f"this computer's time zone, {result.timezone}."
+            ),
+            err=True,
+        )
 
 
 @schedule_app.command("set")
 def sync_schedule_set(
-    time: str = typer.Option(..., "--time", help="Daily local time, HH:MM (24-hour)."),
+    time: str = typer.Option(
+        ..., "--time", help="Daily time on this computer's clock, HH:MM (24-hour)."
+    ),
     output: OutputFormat = output_option,
 ) -> None:
     """Install daily sync schedule."""

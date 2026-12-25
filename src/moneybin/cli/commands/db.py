@@ -10,7 +10,6 @@ import os
 import shutil
 import subprocess  # noqa: S404  # subprocess used with static args for DuckDB CLI invocation and lsof/ps process inspection
 import sys
-import tempfile
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -152,46 +151,25 @@ def _check_duckdb_cli() -> str | None:
     return shutil.which("duckdb")
 
 
-def _create_init_script(db_path: Path) -> Path:
-    """Create a temporary SQL init script for DuckDB CLI with encrypted attach.
+def _attach_sql(db_path: Path) -> str:
+    """SQL that opens the encrypted database in a DuckDB CLI session.
 
-    The script installs+loads httpfs, attaches the encrypted database, and
-    sets USE. Created with 0600 permissions. Caller is responsible for
-    cleanup.
-
-    Args:
-        db_path: Path to the encrypted DuckDB database file.
-
-    Returns:
-        Path to the temporary init script.
+    Passed as a command argument, so it must stay free of the key itself: the
+    child reads that from its own environment through ``getenv``.
     """
     from moneybin.database import escape_sql_literal
 
     safe_path = escape_sql_literal(str(db_path))
-    attach_sql = (
+    return (
+        "SET GLOBAL TimeZone = 'UTC'; "
+        # The DuckDB CLI does not auto-install httpfs on LOAD, so the first run
+        # on a fresh CLI cache needs the explicit INSTALL; later ones are no-ops.
+        "INSTALL httpfs; "
+        "LOAD httpfs; "
         f"ATTACH '{safe_path}' AS \"moneybin\" "
-        f"(TYPE DUCKDB, ENCRYPTION_KEY getenv('{_CLI_ENCRYPTION_KEY_ENV_VAR}'))"
+        f"(TYPE DUCKDB, ENCRYPTION_KEY getenv('{_CLI_ENCRYPTION_KEY_ENV_VAR}')); "
+        "USE moneybin;"
     )
-
-    # Write temp script with restrictive permissions
-    fd, script_path = tempfile.mkstemp(suffix=".sql", prefix="moneybin_init_")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write("SET GLOBAL TimeZone = 'UTC';\n")
-            # DuckDB CLI 1.5.3+ no longer auto-installs httpfs on LOAD; the
-            # explicit INSTALL is required for first run on a fresh CLI cache.
-            # Subsequent runs are no-ops.
-            f.write("INSTALL httpfs;\n")
-            f.write("LOAD httpfs;\n")
-            f.write(f"{attach_sql};\n")
-            f.write("USE moneybin;\n")
-        if sys.platform != "win32":
-            os.chmod(script_path, 0o600)
-    except OSError:
-        os.unlink(script_path)
-        raise
-
-    return Path(script_path)
 
 
 def _duckdb_cli_environment() -> dict[str, str]:
@@ -341,8 +319,8 @@ def _run_duckdb_cli(
     """Run DuckDB CLI with encrypted database attached.
 
     Handles the common preamble shared by shell, ui, and query commands:
-    db existence check, CLI availability check, init script lifecycle,
-    and subprocess error handling.
+    db existence check, CLI availability check, database attach, and
+    subprocess error handling.
 
     Args:
         db_path: Path to the encrypted DuckDB database file.
@@ -366,8 +344,6 @@ def _run_duckdb_cli(
     from moneybin.database import database_key_error_hint
     from moneybin.secrets import SecretNotFoundError, SecretUnavailableError
 
-    init_script = _create_init_script(db_path)
-
     try:
         try:
             child_environment = _duckdb_cli_environment()
@@ -389,21 +365,24 @@ def _run_duckdb_cli(
             emit_cli_commentary(start_msg)
         if hint_msg:
             emit_cli_commentary(hint_msg)
-        cmd = [duckdb_path, "-init", str(init_script)]
+        # `-init <file>` would announce the file ("-- Loading resources from
+        # ...") around the result; `-no-init` also skips the user's ~/.duckdbrc.
+        cmd = [duckdb_path, "-no-init", "-cmd", _attach_sql(db_path)]
         if extra_args:
             cmd.extend(extra_args)
         subprocess.run(  # noqa: S603  # cmd built from static args and validated flags
             cmd, check=True, env=child_environment
         )
     except subprocess.CalledProcessError as e:
-        logger.error(format_cli_failure(f"{error_noun} failed: {e}"))
+        # Never str(e): it quotes the whole command line, the caller's SQL included.
+        logger.error(
+            format_cli_failure(f"{error_noun} failed (exit status {e.returncode})")
+        )
         raise typer.Exit(1) from e
     except KeyboardInterrupt:
         if exit_msg:
             emit_cli_outcome(exit_msg)
         raise typer.Exit(130) from None
-    finally:
-        init_script.unlink(missing_ok=True)
 
 
 @app.command("shell")
@@ -649,9 +628,9 @@ def db_info(
                 )[:limit]
                 truncated = True
             tables_summary = (
-                f"{len(shown_rows)} of {len(table_rows)} shown, largest first"
+                f"{len(shown_rows):,} of {len(table_rows):,} shown, largest first"
                 if truncated
-                else str(len(table_rows))
+                else f"{len(table_rows):,}"
             )
             pairs = [
                 ("Database", str(payload["database"])),
@@ -937,6 +916,92 @@ def db_restore(
     typer.echo(f"Database restored from {selected_path.name}")
 
 
+@app.command("reissue-account-ids")
+def db_reissue_account_ids(
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt"),
+) -> None:
+    """Replace account ids that may be account numbers with random ones.
+
+    Older versions could store a source's account number as an account id, which
+    is shown unmasked. This gives each such account a new id and updates
+    everything that refers to it: balances, settings, investments, transactions,
+    links and history. It cannot be undone, so a backup is made first.
+    """
+    from moneybin.cli.utils import handle_cli_errors
+    from moneybin.database import get_database
+    from moneybin.services.account_id_reissue import AccountIdReissueService
+
+    with handle_cli_errors():
+        with get_database(read_only=True) as db:
+            plan = AccountIdReissueService(db).plan()
+        if plan.held:
+            typer.echo(
+                format_cli_attention(
+                    f"{len(plan.held)} id(s) will stay: MoneyBin cannot tell which "
+                    "account they belong to. Import those accounts again to link "
+                    "them, then run this command again."
+                ),
+                err=True,
+            )
+        if not plan.replaceable:
+            typer.echo("No account ids to replace.")
+            return
+        typer.echo(
+            f"{plan.replaceable:,} account id(s) will be replaced with new random "
+            "ids, everywhere they are used."
+        )
+        typer.echo(
+            "This cannot be undone. A backup is made first; it still holds the old ids."
+        )
+        if plan.reports:
+            typer.echo(
+                format_cli_attention(
+                    "These saved reports name an old id in their SQL and will need "
+                    f"editing: {', '.join(plan.reports)}"
+                ),
+                err=True,
+            )
+        if not yes:
+            _require_interactive_prompt(
+                action="Account id replacement confirmation",
+                guidance="Use --yes only after reviewing the counts above.",
+            )
+            if not typer.confirm("Replace them now?"):
+                raise typer.Exit(0)
+
+        db_backup(output=None)
+        with (
+            operation_progress(get_terminal_policy()) as report,
+            get_database(read_only=False) as db,
+        ):
+            report(ProgressEvent("Replacing account ids"))
+            result = AccountIdReissueService(db).apply()
+
+            from moneybin.orchestration.refresh import refresh  # loads SQLMesh
+
+            report(ProgressEvent("Rebuilding accounts and reports"))
+            rebuilt = refresh(db, steps=["transform"], actor="cli").applied
+
+    typer.echo(f"Replaced {result.replaced:,} account id(s).")
+    if result.assertions_dropped:
+        typer.echo(
+            f"Left out {result.assertions_dropped:,} recorded balance(s): the account "
+            "already had one for the same date."
+        )
+    typer.echo(
+        "Delete the backup, and any older ones, once you have checked your accounts."
+    )
+    if not rebuilt:
+        typer.echo(
+            format_cli_failure(
+                "The ids were replaced, but accounts and reports were not rebuilt. "
+                "Run 'moneybin transform apply'."
+            ),
+            err=True,
+        )
+        raise typer.Exit(1)
+
+
 @app.command("lock")
 def db_lock() -> None:
     """Clear the cached encryption key from OS keychain."""
@@ -1099,12 +1164,12 @@ def db_key_show(
             )
         )
 
+        render_or_json(
+            build_envelope(data={"key": key}, sensitivity="high"),
+            output,
+            cli_actor="db_key_show",
+        )
         if output == OutputFormat.JSON:
-            render_or_json(
-                build_envelope(data={"key": key}, sensitivity="high"),
-                output,
-                cli_actor="db_key_show",
-            )
             return
 
         typer.echo(key)
@@ -1315,11 +1380,7 @@ def db_key_export(
 ) -> None:
     """Export the encryption key to an encrypted envelope (not yet implemented)."""
     del out
-    # Exits 1, unlike the stubs that exit 0: this command shipped that way and
-    # the milestone preserves exit codes. The message is shared so both stub
-    # families read identically.
     _not_implemented("encryption key export")
-    raise typer.Exit(1)
 
 
 @key_app.command("import", hidden=True)
@@ -1332,7 +1393,6 @@ def db_key_import(
     """Import an encryption key from an envelope (not yet implemented)."""
     del envelope
     _not_implemented("encryption key import")
-    raise typer.Exit(1)
 
 
 @key_app.command("verify")
@@ -1357,8 +1417,8 @@ def db_key_verify(
         envelope = build_envelope(
             data={"verified": True, "profile": settings.profile}, sensitivity="low"
         )
+        render_or_json(envelope, output, cli_actor="db_key_verify")
         if output == OutputFormat.JSON:
-            render_or_json(envelope, output, cli_actor="db_key_verify")
             return
         policy = get_terminal_policy()
         emit_human_result(

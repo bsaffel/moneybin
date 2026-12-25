@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.account_identity import SourceAccount
@@ -24,7 +25,11 @@ from moneybin.services.import_service import (
     ImportService,
 )
 from tests.import_helpers import import_answering_gate
-from tests.moneybin.db_helpers import create_core_tables, name_account
+from tests.moneybin.db_helpers import (
+    create_core_tables,
+    link_dim_accounts,
+    name_account,
+)
 
 _STANDARD_CSV = Path(__file__).parents[2] / "fixtures" / "tabular" / "standard.csv"
 _MINIMAL_OFX = Path(__file__).parents[2] / "fixtures" / "ofx" / "sample_minimal.ofx"
@@ -41,6 +46,7 @@ def _seed_existing_account(db: Database, *, account_id: str, account_name: str) 
         "VALUES (?, ?)",
         [account_id, account_name],
     )
+    link_dim_accounts(db, account_id)
     name_account(db, account_id, account_name)
 
 
@@ -69,6 +75,7 @@ def _seed_twin(
         "VALUES (?, ?, ?, ?)",
         [account_id, account_name, twin["institution_slug"], twin["last_four"]],
     )
+    link_dim_accounts(db, account_id)
     name_account(db, account_id, account_name)
     return account_id
 
@@ -117,7 +124,7 @@ def test_human_import_gates_on_weak_account_candidate(
     # confirm first — is not the one left without the guard.
     for table, expected in (
         ("raw.tabular_transactions", 0),
-        ("app.account_links", 0),
+        ("app.account_links WHERE source_type <> 'seed'", 0),
         ("app.import_log", 0),
     ):
         n = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()  # noqa: S608  # fixed table list, not user input
@@ -161,6 +168,7 @@ def _seed_both_multi_bank_twins(db: Database) -> None:
             _SECOND_ACCTID[-4:],
         ],
     )
+    link_dim_accounts(db)
     name_account(db, "acct_first01", "First Twin")
     name_account(db, "acct_second01", "Second Twin")
 
@@ -410,7 +418,7 @@ def test_agent_import_gates_on_weak_account_candidate(
     # place to accept a weaker check than its human twin.
     for table, expected in (
         ("raw.tabular_transactions", 0),
-        ("app.account_links", 0),
+        ("app.account_links WHERE source_type <> 'seed'", 0),
         ("app.import_log", 0),
     ):
         n = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()  # noqa: S608  # fixed table list, not user input
@@ -689,7 +697,10 @@ def test_an_unusable_given_name_is_refused_before_any_write(
             account_bindings={"wf-checking": "new"},
             account_metadata={"wf-checking": {"account_name": given}},
         )
-    for table in ("app.account_links", "raw.tabular_transactions"):
+    for table in (
+        "app.account_links WHERE source_type <> 'seed'",
+        "raw.tabular_transactions",
+    ):
         n = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()  # noqa: S608  # constant table name
         assert n is not None and n[0] == 0, table
 
@@ -735,7 +746,9 @@ def test_account_metadata_rejects_invalid_value_before_any_write(
             account_bindings={"wf-checking": "new"},
             account_metadata={"wf-checking": {"last_four": "42"}},
         )
-    n = db.execute("SELECT COUNT(*) FROM app.account_links").fetchone()
+    n = db.execute(
+        "SELECT COUNT(*) FROM app.account_links WHERE source_type <> 'seed'"
+    ).fetchone()
     assert n is not None and n[0] == 0
 
 
@@ -758,7 +771,9 @@ def test_account_bindings_rejects_empty_value(db: Database, bad_value: str) -> N
             actor_kind="human",
             account_bindings={"wf-checking": bad_value},
         )
-    n = db.execute("SELECT COUNT(*) FROM app.account_links").fetchone()
+    n = db.execute(
+        "SELECT COUNT(*) FROM app.account_links WHERE source_type <> 'seed'"
+    ).fetchone()
     assert n is not None and n[0] == 0
 
 
@@ -785,7 +800,9 @@ def test_a_binding_to_an_unknown_account_id_loads_nothing(db: Database) -> None:
             account_bindings={"wf-checking": "wf_existng01"},
         )
     assert "wf_existng01" in (refused.value.hint or "")
-    n = db.execute("SELECT COUNT(*) FROM app.account_links").fetchone()
+    n = db.execute(
+        "SELECT COUNT(*) FROM app.account_links WHERE source_type <> 'seed'"
+    ).fetchone()
     assert n is not None and n[0] == 0
 
 
@@ -802,6 +819,35 @@ def test_a_pin_naming_no_account_loads_nothing(db: Database) -> None:
             confirm=True,
             actor_kind="human",
             account="999900001111",
+        )
+
+    assert "999900001111" not in str(refused.value)
+    for table in ("app.account_links", "app.import_log"):
+        count = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()  # noqa: S608  # test-owned table names
+        assert count is not None and count[0] == 0
+
+
+@pytest.mark.parametrize("answer", ["pin", "binding"])
+def test_an_id_only_the_ledger_shows_is_not_an_account(
+    db: Database, answer: str
+) -> None:
+    """An id a staging fallback put in ``dim_accounts`` is a number, not an account.
+
+    Rows that no accepted link claims keep the source's own key as their
+    ``account_id``. Accepting that id here would make the number permanent.
+    """
+    create_core_tables(db)
+    db.conn.execute(
+        "INSERT INTO core.dim_accounts (account_id) VALUES ('999900001111')"
+    )
+    named: dict[str, Any] = (
+        {"account": "999900001111"}
+        if answer == "pin"
+        else {"new_account": "Checking", "account_bindings": {"@0": "999900001111"}}
+    )
+    with pytest.raises(UserError, match="No account matches") as refused:
+        ImportService(db).import_file(
+            _STANDARD_CSV, refresh=False, confirm=True, actor_kind="human", **named
         )
 
     assert "999900001111" not in str(refused.value)
@@ -834,7 +880,9 @@ def test_a_binding_that_misspells_new_is_refused(db: Database, near_miss: str) -
             actor_kind="human",
             account_bindings={"wf-checking": near_miss},
         )
-    n = db.execute("SELECT COUNT(*) FROM app.account_links").fetchone()
+    n = db.execute(
+        "SELECT COUNT(*) FROM app.account_links WHERE source_type <> 'seed'"
+    ).fetchone()
     assert n is not None and n[0] == 0
 
 
@@ -1301,7 +1349,9 @@ def test_bare_single_account_surfaces_for_agent_too(
     # No silent mint: nothing loaded, no account_links row created.
     n = db.execute("SELECT COUNT(*) FROM raw.tabular_transactions").fetchone()
     assert n is not None and n[0] == 0
-    links = db.execute("SELECT COUNT(*) FROM app.account_links").fetchone()
+    links = db.execute(
+        "SELECT COUNT(*) FROM app.account_links WHERE source_type <> 'seed'"
+    ).fetchone()
     assert links is not None and links[0] == 0
 
 
@@ -1549,7 +1599,7 @@ def test_ofx_import_gates_before_raw_ingest(
     for table, expected in (
         ("raw.ofx_transactions", 0),
         ("raw.ofx_accounts", 0),
-        ("app.account_links", 0),
+        ("app.account_links WHERE source_type <> 'seed'", 0),
         ("app.import_log", 0),
     ):
         n = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()  # noqa: S608  # fixed table list, not user input
@@ -1770,6 +1820,68 @@ def _two_account_csv(tmp_path: Path) -> Path:
     return path
 
 
+def _csv_naming_accounts(tmp_path: Path, *names: str) -> Path:
+    """A CSV with one transaction per account name, in order."""
+    path = tmp_path / "named_accounts.csv"
+    rows = [
+        f"2026-01-{day},Coffee Shop {day},-12.50,{name}\n"
+        for day, name in enumerate(names, start=11)
+    ]
+    path.write_text("Date,Description,Amount,Account Name\n" + "".join(rows))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Savings!", "Savings?"),
+        ("Joint-Checking", "Joint Checking"),
+        ("貯金口座", "普通預金"),
+    ],
+)
+def test_a_file_whose_account_names_derive_one_key_is_refused(
+    db: Database, tmp_path: Path, first: str, second: str
+) -> None:
+    """Two accounts are never loaded as one; the refusal names both."""
+    path = _csv_naming_accounts(tmp_path, "Checking", first, second)
+
+    with pytest.raises(UserError) as refused:
+        ImportService(db).import_file(path, refresh=False, confirm=True)
+
+    assert refused.value.code == error_codes.IMPORT_ACCOUNT_NAMES_COLLIDE
+    assert first not in refused.value.message
+    assert refused.value.hint is not None
+    assert f"'{first}' (data row 2)" in refused.value.hint
+    assert f"'{second}' (data row 3)" in refused.value.hint
+    assert "Checking' (data row 1)" not in refused.value.hint
+    loaded = db.execute("SELECT COUNT(*) FROM raw.tabular_transactions").fetchone()
+    assert loaded == (0,)
+
+
+def test_a_colliding_account_name_holding_a_number_is_not_repeated(
+    db: Database, tmp_path: Path
+) -> None:
+    """The refusal reaches an AI app, so a number in a name stays out of it."""
+    path = _csv_naming_accounts(tmp_path, "Savings 99887766!", "Savings 99887766?")
+
+    with pytest.raises(UserError) as refused:
+        ImportService(db).import_file(path, refresh=False, confirm=True)
+
+    assert "99887766" not in f"{refused.value.message} {refused.value.hint}"
+
+
+def test_one_account_name_in_two_letter_cases_is_still_one_account(
+    db: Database, tmp_path: Path
+) -> None:
+    """Case and spacing are how one name gets typed twice, not two accounts."""
+    path = _csv_naming_accounts(tmp_path, "Savings", "SAVINGS", "Savings ")
+
+    ImportService(db).import_file(path, refresh=False, confirm=True)
+
+    accounts = db.execute("SELECT account_id FROM raw.tabular_accounts").fetchall()
+    assert accounts == [("savings",)]
+
+
 def test_the_ref_indexes_the_files_accounts_in_order(
     db: Database, tmp_path: Path
 ) -> None:
@@ -1802,7 +1914,8 @@ def test_the_ref_indexes_the_files_accounts_in_order(
     names = {
         r[0]
         for r in db.execute(
-            "SELECT ref_value FROM app.account_links WHERE ref_kind = 'source_native'"
+            "SELECT ref_value FROM app.account_links "
+            "WHERE ref_kind = 'source_native' AND source_type <> 'seed'"
         ).fetchall()
     }
     assert len(names) == 2, names
@@ -1874,7 +1987,9 @@ def test_the_answering_helper_refuses_to_answer_a_real_identity_question(
     assert outcome.reason == "account_confirmation"
     assert outcome.account_proposals[0]["candidates"], outcome.account_proposals
     # Re-raised unchanged, so the caller sees the question the resolver asked.
-    linked = db.execute("SELECT COUNT(*) FROM app.account_links").fetchone()
+    linked = db.execute(
+        "SELECT COUNT(*) FROM app.account_links WHERE source_type <> 'seed'"
+    ).fetchone()
     assert linked is not None and linked[0] == 0
 
 
@@ -1934,7 +2049,8 @@ def test_a_raw_source_key_still_binds(db: Database) -> None:
         _MINIMAL_OFX, refresh=False, confirm=True, account_bindings={key: "new"}
     )
     linked = db.execute(
-        "SELECT COUNT(*) FROM app.account_links WHERE ref_kind = 'source_native'"
+        "SELECT COUNT(*) FROM app.account_links "
+        "WHERE ref_kind = 'source_native' AND source_type <> 'seed'"
     ).fetchone()
     assert linked is not None and linked[0] == 1
 
@@ -2134,7 +2250,9 @@ def test_a_mistyped_source_key_is_refused_on_every_channel(
             account_bindings={"typo-key": "new"},
             **import_kwargs,
         )
-    n = db.execute("SELECT COUNT(*) FROM app.account_links").fetchone()
+    n = db.execute(
+        "SELECT COUNT(*) FROM app.account_links WHERE source_type <> 'seed'"
+    ).fetchone()
     assert n is not None and n[0] == 0, f"{channel}: wrote a link"
 
 
@@ -2241,7 +2359,9 @@ def test_an_account_signal_the_channel_cannot_honor_is_refused(
             actor_kind="human",
             **signal,
         )
-    n = db.execute("SELECT COUNT(*) FROM app.account_links").fetchone()
+    n = db.execute(
+        "SELECT COUNT(*) FROM app.account_links WHERE source_type <> 'seed'"
+    ).fetchone()
     assert n is not None and n[0] == 0, f"{channel}: wrote a link"
 
 
@@ -2293,13 +2413,17 @@ def test_a_ref_and_a_raw_key_disagreeing_on_one_account_is_refused(
         svc.import_file(_MINIMAL_OFX, refresh=False, confirm=True)
     key = exc.value.outcome.account_proposals[0]["source_account_key"]
 
-    with pytest.raises(ValueError, match="conflicting"):
+    with pytest.raises(ValueError, match="conflicting") as refused:
         svc.import_file(
             _MINIMAL_OFX,
             refresh=False,
             confirm=True,
             account_bindings={key: "new", "@0": "acct-other"},
         )
+    # Named by position: the key is an account number and the value may be one.
+    assert "@0" in str(refused.value)
+    assert key not in str(refused.value)
+    assert "acct-other" not in str(refused.value)
 
 
 def test_a_binding_may_not_contradict_an_explicit_account_id(
@@ -2314,12 +2438,12 @@ def test_a_binding_may_not_contradict_an_explicit_account_id(
     silently, discarding the pin.
 
     Both ids are seeded so this can only be the conflict refusal: an unknown
-    pin is refused too, by a different guard whose message also says "pinned".
+    pin is refused too, by a different guard.
     """
     _seed_existing_account(db, account_id="acct_pinned01", account_name="Pinned")
     _seed_existing_account(db, account_id="acct_other02", account_name="Other")
     svc = ImportService(db)
-    with pytest.raises(ValueError, match="pinned"):
+    with pytest.raises(ValueError, match="name different accounts") as refused:
         svc.import_file(
             _STANDARD_CSV,
             refresh=False,
@@ -2328,6 +2452,8 @@ def test_a_binding_may_not_contradict_an_explicit_account_id(
             account="acct_pinned01",
             account_bindings={"@0": "acct_other02"},
         )
+    assert "acct_pinned01" not in str(refused.value)
+    assert "acct_other02" not in str(refused.value)
 
 
 def test_restating_the_pin_as_a_binding_is_not_a_conflict(db: Database) -> None:
@@ -2486,7 +2612,9 @@ def test_a_new_account_cannot_take_an_existing_accounts_name(db: Database) -> No
             _STANDARD_CSV, new_account="joint checking", refresh=False, confirm=True
         )
     assert "--account" in (refused.value.hint or "")
-    count = db.execute("SELECT COUNT(*) FROM app.account_links").fetchone()
+    count = db.execute(
+        "SELECT COUNT(*) FROM app.account_links WHERE source_type <> 'seed'"
+    ).fetchone()
     assert count == (0,)
 
 

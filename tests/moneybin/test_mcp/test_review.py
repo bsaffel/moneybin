@@ -206,6 +206,7 @@ def _identity_account_setup(label: str) -> dict[str, str]:
     _seed_identity_account(provisional, f"Imported {label}")
     _seed_identity_account(candidate, f"Canonical {label}")
     _seed_identity_account_link(provisional, f"link-{label}")
+    _seed_identity_account_link(candidate, f"candidate-link-{label}")
     _insert_account_link_decision(
         decision_id=decision_id,
         provisional_account_id=provisional,
@@ -752,9 +753,36 @@ def _pending_match(match_id: str) -> dict[str, Any]:
         "source_transaction_id_b": f"{match_id}-b",
         "match_status": "pending",
         "component_key": match_id,
+        "transaction_a": None,
+        "transaction_b": None,
         "decided_by": "auto",
         "decided_at": "2026-07-18T12:00:00",
     }
+
+
+async def test_pending_match_rows_carry_both_transactions() -> None:
+    side = {
+        "account_id": "acct-1",
+        "account_name": "Everyday",
+        "transaction_date": date(2026, 3, 1),
+        "amount": Decimal("-500.00"),
+        "currency_code": "USD",
+        "description": "To savings",
+    }
+    with patch(
+        "moneybin.mcp.tools.reviews.MatchingService.get_pending",
+        return_value=[{**_pending_match("match-a"), "transaction_a": side}],
+    ):
+        response = await reviews_coarse(kind="matches", status="pending")
+
+    assert response.summary.display_currency == "USD"
+    match = response.to_dict()["data"]["rows"][0]["details"]["match"]
+    assert match["transaction_a"] == {
+        **side,
+        "transaction_date": "2026-03-01",
+        "amount": -500.0,
+    }
+    assert match["transaction_b"] is None
 
 
 async def test_review_pagination_is_stable_filter_bound_and_executable() -> None:
@@ -973,9 +1001,14 @@ async def test_review_standard_registrar_renders_closed_contract() -> None:
             [
                 "account_identifier",
                 "aggregate",
+                "currency",
+                "description",
                 "record_id",
                 "timestamp_observability",
+                "txn_amount",
+                "txn_date",
                 "txn_type",
+                "user_note",
             ],
         ),
         (
@@ -3864,20 +3897,26 @@ def _seed_rule_conflict() -> tuple[str, str]:
 
     with get_database(read_only=False) as db:
         service = CategorizationService(db)
-        created = service.create_rules([
-            CategorizationRuleInput(
-                name="Coffee",
-                merchant_pattern="STARBUCKS",
-                category="Food & Drink",
-            )
-        ])
-        refused = service.create_rules([
-            CategorizationRuleInput(
-                name="Coffee travel",
-                merchant_pattern="STARBUCKS",
-                category="Travel",
-            )
-        ])
+        created = service.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="Coffee",
+                    merchant_pattern="STARBUCKS",
+                    category="Food & Drink",
+                )
+            ],
+            created_by="user",
+        )
+        refused = service.create_rules(
+            [
+                CategorizationRuleInput(
+                    name="Coffee travel",
+                    merchant_pattern="STARBUCKS",
+                    category="Travel",
+                )
+            ],
+            created_by="user",
+        )
     return created.rule_ids[0], refused.conflict_ids[0]
 
 

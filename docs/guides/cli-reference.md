@@ -11,7 +11,7 @@ MoneyBin's CLI covers everything its MCP server does. Read commands return text 
 
 This page covers the full user-facing surface. Per-command flag detail lives in `moneybin <cmd> --help`. `--help` is always side-effect free — it does not touch profiles, open the database, or hit the network.
 
-**Eight commands are stubs hidden from `--help`**, so the CLI never advertises what it cannot do: `budget set`/`delete`, `sync key rotate`, `transactions categorize ml train`/`status`/`apply`, and `db key export`/`import`. Each stays invocable, so a script that already calls one keeps working; the first six exit `0` and the two `db key` names exit `1`.
+**Eight commands are stubs hidden from `--help`**, so the CLI never advertises what it cannot do: `budget set`/`delete`, `sync key rotate`, `transactions categorize ml train`/`status`/`apply`, and `db key export`/`import`. Each stays invocable, so a script that calls one learns from the exit code that nothing happened: all eight exit `1`.
 
 ## Standard flags
 
@@ -39,7 +39,7 @@ These flags appear on commands across every group. They are not repeated in the 
 | Code | Meaning |
 |---|---|
 | `0` | Success. |
-| `1` | Runtime error: the operation ran and failed (file not found, database locked, upstream API 5xx, validation error on data already accepted, partial-batch error). `transactions categorize commit` also exits `1` when any row fails or is skipped; `import files` exits `1` only when every file in the batch fails, so a partial batch exits `0` (see [Data import](data-import.md#for-scripts-and-agents)). |
+| `1` | Runtime error: the operation ran and failed (file not found, database locked, upstream API 5xx, validation error on data already accepted, partial-batch error). A batch that finishes only part of its work also exits `1`, and keeps what it saved: `import files` when any file fails or needs confirmation (see [Data import](data-import.md#for-scripts-and-agents)), `transactions categorize commit` when any row fails or is skipped, and `transactions categorize rules create` when any rule is skipped or refused. The JSON `status` stays `ok` on such a batch; read the per-item results for what was left out. Commands that are not implemented yet exit `1` too. |
 | `2` | Usage error: missing argument, invalid flag value, unknown subcommand, bad combination of flags. |
 
 Diagnostic output goes to stderr (fd 2). Data output goes to stdout (fd 1). Pipes (`| jq`, `| less`) are safe in both modes.
@@ -127,7 +127,7 @@ The CLI has a few task-shaped overlaps; this section disambiguates the common on
 
 - **`transactions list`** — filtered scanning ("show me April groceries"). Supports `--account`, `--from`/`--to`, `--category`, `--uncategorized`, `--limit`. Returns raw rows; no workflow.
 - **`transactions categorize pending`** — specifically hunting uncategorized rows for a categorization pass. Supports `--sort {date,impact}`, `--min-amount`, and `--account`.
-- **`review`** — the curator queue across every pending decision: dedup/transfer matches, uncategorized rows, account/merchant/security links, and account names to confirm. A bare `moneybin review` prints the counts; `--type` narrows to one queue and `--confirm`/`--reject` drive matches from a script.
+- **`review`** — the curator queue across every pending decision: dedup/transfer and investment matches, uncategorized rows, account/merchant/security links, account names to confirm, suggested automatic rules, rule conflicts, and imported category terms to map. A bare `moneybin review` prints the counts; `--type` narrows to one queue and `--confirm`/`--reject` drive matches from a script.
 
 **"Refresh / transform / categorize run — which?"**
 
@@ -191,7 +191,8 @@ Commands: [`reference/cli/system.md`](../reference/cli/system.md).
 What needs your attention, across every queue that holds a pending decision.
 A bare `moneybin review` prints the counts for every queue: matches,
 investment-matches, uncategorized, account-links, merchant-links,
-security-links, account-names. `--type` narrows to one queue. `--interactive` walks pending decisions in a terminal, with
+security-links, account-names, auto-rules, rule-conflicts,
+source-categories. `--type` narrows to one queue. `--interactive` walks pending decisions in a terminal, with
 accept, reject, skip, and quit actions; `--limit` bounds the items shown.
 For scripted match decisions, use `--type matches` with `--confirm <id>`,
 `--reject <id>`, or `--confirm-all`. To reject a categorization attempt, discover
@@ -199,7 +200,10 @@ its ID with `transactions categorize pending --pending-only`, then pass
 `--type categorize --reject <decision-id>`. To inspect the queues, use
 `transactions matches pending`, `transactions categorize pending`,
 `accounts links pending`, `merchants links pending`, `investments securities
-links pending`, or `review --type account-names`. Commands: [`reference/cli/review.md`](../reference/cli/review.md).
+links pending`, or `review --type account-names`. Three queues are counted
+here and decided elsewhere: `transactions categorize auto` for suggested
+automatic rules, `transactions categorize rules resolve` for rule conflicts, and
+`categories mappings set` for imported category terms. Commands: [`reference/cli/review.md`](../reference/cli/review.md).
 
 ## Ingestion
 
@@ -261,7 +265,11 @@ job per MoneyBin home and profile. Scheduling is in progress: native desktop
 lifecycle acceptance remains incomplete.
 The current checkpoint is not ready for unattended financial work.
 
-The job follows local wall-clock time in a logged-in desktop session. macOS uses
+The daily time follows this computer's clock and time zone, not a `TZ` setting in
+your terminal, because the operating system starts the job and never sees that
+setting. Output names the zone in full, such as `America/New_York`, or gives its UTC
+offset when the system doesn't record a name, and says so when it ignores a different
+`TZ`. The job runs only in a logged-in desktop session. macOS uses
 an Aqua LaunchAgent; Linux uses a systemd user timer and service tied to
 `graphical-session.target`. No wake, cron fallback, or automatic retry is added.
 The nominal next run does not promise session, credential, or network availability.
@@ -619,12 +627,15 @@ statement with `text`, `json`, `csv`, `markdown`, or `box` output; its JSON is
 raw rows, not the envelope. `db lock` purges the cached key and `db unlock`
 loads it back from the keychain. `db backup` writes a timestamped encrypted
 backup and `db restore --from <backup-path>` (or `--latest`) restores one. `db
+reissue-account-ids` replaces account ids that an older version took from an
+account number; `system doctor` says when a profile needs it. `db
 ps` lists the processes holding the database file and `db kill` ends them. `db
 key show` prints the key to stderr and `db key rotate` re-encrypts under a new
 one. `db key verify` checks the effective credential against the existing
 database without changing it; `db key export` and `import` remain hidden stubs.
-`db migrate apply` runs pending schema migrations (`--dry-run` previews) and
-`db migrate status` lists applied and pending ones. Commands:
+`db migrate apply` runs pending schema migrations and retries failed ones
+(`--dry-run` previews), and `db migrate status` lists applied, failed, and
+pending ones. Commands:
 [`reference/cli/db.md`](../reference/cli/db.md).
 
 **Related guides:** [`database-security.md`](database-security.md), [`threat-model.md`](threat-model.md).

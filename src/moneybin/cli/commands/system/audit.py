@@ -133,8 +133,8 @@ def system_audit_list(
         data=[e.to_dict() for e in events],
         sensitivity="high",
     )
+    render_or_json(envelope, output, cli_actor="system_audit_list")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="system_audit_list")
         return
     scope = _filter_scope(
         actor=actor,
@@ -203,8 +203,8 @@ def system_audit_show(
         data=[e.to_dict() for e in events],
         sensitivity="high",
     )
+    render_or_json(envelope, output, cli_actor="system_audit_show")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="system_audit_show")
         return
     emit_human_result(
         _audit_detail(events, title=f"Audit chain · {audit_id}"),
@@ -266,7 +266,7 @@ def system_audit_undo(
                             ("Undoable", "yes"),
                             (
                                 "Selected source events",
-                                str(detail.reversible_source_event_count),
+                                detail.reversible_source_event_count,
                             ),
                             (
                                 "Source tables",
@@ -354,8 +354,8 @@ def system_audit_history(
     envelope = build_envelope(
         data=[dataclasses.asdict(o) for o in operations], sensitivity="low"
     )
+    render_or_json(envelope, output, cli_actor="system_audit_history")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="system_audit_history")
         return
     scope = _filter_scope(domain=domain, since=since, actor=actor)
     parts = [
@@ -425,8 +425,8 @@ def system_audit_get(
         },
         sensitivity="high",
     )
+    render_or_json(envelope, output, cli_actor="system_audit_get")
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="system_audit_get")
         return
     state = "Undoable" if detail.can_undo else "Not undoable"
     if detail.undo_blocked_by:

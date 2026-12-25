@@ -194,6 +194,7 @@ Guide: [Investments](guides/investments.md).
     - Positions value from the close your broker already sends through `sync pull`, then from an independent feed or your own mark.
     - Each row reports the date of the price it used and how many days old that price is.
     - A position with no usable price reports no value rather than zero.
+    - It warns when your broker lists a security with no shares, or with shares that have not vested. Company stock can then be missing or overstated. -> [Record employer stock by hand](guides/investments.md#employer-stock)
 - **Price feeds** — `moneybin investments prices pull` refreshes closes for open positions from Tiingo (equities, ETFs, mutual-fund NAVs) and CoinGecko (crypto).
     - Store a Tiingo token with `investments prices token`; CoinGecko needs no credential.
     - One source failing does not cost you the others: a missing Tiingo token still refreshes crypto, and the refresh names the source that failed.

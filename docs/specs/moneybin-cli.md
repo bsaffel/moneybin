@@ -130,7 +130,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |     [--yes]                    Non-interactive mode
 |   |     [--output text|json]       JSON emits the full ResponseEnvelope (incl. confirmation_required)
 |   |   On TTY with an unknown layout: interactive confirmation prompt.
-|   |   Non-TTY / --output json: returns confirmation_required envelope + exit 0.
+|   |   Non-TTY / --output json: returns confirmation_required envelope + exit 1.
 |   +-- confirm <file>             -- Terminal step of the propose→review→confirm workflow
 |   |     --accept                   Accept the detected mapping as-is
 |   |     [--mapping field=column]   Partial-merge override (repeatable)
@@ -212,7 +212,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |         [--output json] [-q]
 |
 +-- review                         -- What needs my attention? Pending counts across all review queues.
-|     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links|account-names]   Default all
+|     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links|account-names|auto-rules|rule-conflicts|source-categories]   Default all
 |     [--status]                        Counts — the default; the flag states it explicitly
 |     [--interactive]                   Review pending items with explicit decisions, skip, or quit
 |     [--confirm <id>]                  Non-interactive: confirm one review item by ID
@@ -223,7 +223,10 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |     [--output text|json] [-q]
 |   Aggregates matches_pending + investment_matches_pending + categorize_pending +
 |   account_links_pending + merchant_links_pending + security_links_pending +
-|   account_names_pending in one sweep.
+|   account_names_pending + auto_rules_pending + rule_conflicts_pending +
+|   source_categories_pending in one sweep: one count per `reviews` kind, plus total.
+|   The last three are counted here and decided with `transactions categorize auto accept`,
+|   `transactions categorize rules resolve`, and `categories mappings set`.
 |   The shipped interactive loop covers matches, categorize, account-links,
 |   merchant-links, security-links, and account-names only. Investment-match decisions and
 |   --field-choice in this target-state tree remain planned.
@@ -390,8 +393,8 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- create                     -- Create a manual transaction
 |   +-- audit                      -- Audit one transaction's curation history (notes, tags, splits)
 |   +-- review                     -- DEPRECATED: use `moneybin review` (removed after one minor release)
-|   |                                  Unified review queue (matches + investment-matches + categorize + account-links + merchant-links + security-links + account-names)
-|   |     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links|account-names]   Default all
+|   |                                  Unified review queue (matches + investment-matches + categorize + account-links + merchant-links + security-links + account-names + auto-rules + rule-conflicts + source-categories)
+|   |     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links|account-names|auto-rules|rule-conflicts|source-categories]   Default all
 |   |     [--status]                        Counts — the default; the flag states it explicitly
 |   |     [--interactive]                   Review pending items with explicit decisions, skip, or quit
 |   |     [--confirm <id>]                  Non-interactive: confirm one review item by ID

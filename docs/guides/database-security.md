@@ -88,7 +88,7 @@ DuckDB version: v2.0.1
 › Show all tables: moneybin db info --limit 0
 ```
 
-Three lines are cut: the `Database:` label and the two lines its path wrapped onto (`<base>/profiles/demo/moneybin.duckdb`). No table rows are cut. `db info` lists the 20 largest tables and discloses the cap on the `Tables:` line; `--limit 0` prints all 81, `--limit N` prints the N largest.
+Two lines are cut: the `Database:` label and the path under it (`<base>/profiles/demo/moneybin.duckdb`). No table rows are cut. `db info` lists the 20 largest tables and discloses the cap on the `Tables:` line; `--limit 0` prints all 81, `--limit N` prints the N largest.
 
 `db key show` prints the warning on stderr and the key on stdout. The 64-character hex key line is cut from the block below; the warning is what the block shows:
 
@@ -209,6 +209,20 @@ moneybin db restore --from /path/to/snapshot.duckdb --yes
 
 Before overwriting the live database, MoneyBin takes an automatic safety backup (`moneybin_<timestamp>_pre_restore.duckdb`) so you can roll back. After the copy, it tries to open the restored file with the current key. If the open fails, the most likely cause is a backup taken before a key rotation — MoneyBin tells you so and points at `MONEYBIN_PROFILE__DEFAULT__DATABASE__ENCRYPTION_KEY` plus `db key rotate` for recovery.
 
+### Replacing account ids that are account numbers
+
+Older versions could store a source's account number as an account id, which is
+shown unmasked. `moneybin system doctor` warns when a profile has one.
+
+```bash
+moneybin db reissue-account-ids
+```
+
+It shows how many ids it will replace, asks, makes a backup, and gives each
+account a new random id. Balances, settings, investments and transactions stay
+with the account. The change cannot be undone, and the backup still holds the
+old ids: delete it, and older ones, once you have checked your accounts.
+
 ### Backup automation
 
 `db backup` is a one-shot snapshot. **MoneyBin does not manage retention** — old snapshots accumulate until you prune them. A working cron pattern:
@@ -301,7 +315,7 @@ The full treatment (malware, AI-vendor data flow, the forgotten-passphrase trap)
 
 MoneyBin applies schema migrations automatically on first open after a package update. You don't normally invoke the migration system; the power-user commands are there when you want to.
 
-`db migrate status` reports applied, pending, and drift state; `db migrate apply` runs what is pending, and `--dry-run` previews it. The flags are in the [`db` CLI reference](../reference/cli/db.md). Status on a new profile:
+`db migrate status` reports applied, failed, and pending migrations and drift; `db migrate apply` runs what is pending and retries what failed, and `--dry-run` previews it. The flags are in the [`db` CLI reference](../reference/cli/db.md). Status on a new profile:
 
 ```console
 $ uv run moneybin db migrate status
@@ -326,8 +340,8 @@ Behavior:
 - **Baseline.** V001–V082 are absorbed into the schema files. A database that did not reach V082 is refused before any write, and the message names the revision that can bring a copy forward.
 - **Forward-only.** Migrations apply in version order; there is no down-migration. Recovery from a bad migration is "restore from backup, fix the code, re-apply".
 - **Atomic per step.** Each migration runs inside a transaction; a failure rolls back that step. Subsequent migrations don't run until the failure is resolved.
-- **Self-heal on body changes.** If a previously-failed migration's body has changed since the failure (e.g. you pulled a fix), the runner clears the stale failure row and retries automatically — no manual cleanup required.
-- **Drift detection.** `migrate status` reports if materialized `core.*` tables are missing columns the current models expect; fix with `moneybin transform apply` to rebuild affected SQLMesh models.
+- **Self-heal on body changes.** If a previously-failed migration's body has changed since the failure (e.g. you pulled a fix), the runner clears the stale failure row and retries automatically — no manual cleanup required. To retry the same body, run `moneybin db migrate apply`.
+- **Drift detection.** `migrate status` reports if materialized `core.*` tables are missing columns the current models expect; the next command rebuilds them, or run `moneybin transform apply`.
 
 After a schema change, downstream views and reports are refreshed by the data pipeline; see the [Data Pipeline guide](data-pipeline.md) for what gets re-derived and when.
 
@@ -342,7 +356,7 @@ $ uv run moneybin db ps
 Processes: No other processes have moneybin.duckdb open
 ```
 
-`db shell`, `db query`, and `db ui` build a short-lived, key-free init script (`0600` permissions) that runs `ATTACH '<path>' (..., ENCRYPTION_KEY getenv('MONEYBIN_DATABASE__ENCRYPTION_KEY'))` and then `USE moneybin`. MoneyBin first resolves the profile-specific key, then supplies it through this private DuckDB CLI child process variable, and removes the init script in a `finally` block. The DuckDB CLI binary must be installed separately (see [duckdb.org/docs/installation](https://duckdb.org/docs/installation/)) — `db shell` exits with a hint if it's missing. `db ui` provides browser-based read-only exploration with the same attach pattern.
+`db shell`, `db query`, and `db ui` pass the DuckDB CLI a key-free startup command that runs `ATTACH '<path>' (..., ENCRYPTION_KEY getenv('MONEYBIN_DATABASE__ENCRYPTION_KEY'))` and then `USE moneybin`. MoneyBin first resolves the profile-specific key, then supplies it through this private DuckDB CLI child process variable, so the key appears in neither the command line nor a file. The DuckDB CLI binary must be installed separately (see [duckdb.org/docs/installation](https://duckdb.org/docs/installation/)) — `db shell` exits with a hint if it's missing. `db ui` provides browser-based read-only exploration with the same attach pattern.
 
 ## What's intentionally not protected
 

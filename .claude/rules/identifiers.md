@@ -201,11 +201,12 @@ Worked example: `core.fct_transactions` joins `core.dim_merchants` to resolve `m
 
 User-facing filters (CLI flags, MCP parameters) that reference a canonical entity SHOULD accept free-text (`account_name` or `account_id`) for agent ergonomics — but the SQL `WHERE` clause MUST bind to the ID column. Resolve the free-text to the canonical ID at the service boundary; raise an explicit error when nothing, or more than one thing, matches instead of silently returning doubled or empty results.
 
-A strict-resolver lives alongside fuzzy resolvers when both exist. The two precedents serve different contracts:
+A strict-resolver lives alongside fuzzy resolvers when both exist. The precedents serve different contracts:
 
 | Resolver shape | Use case | Returns on no match | Returns on ambiguity |
 |---|---|---|---|
 | Strict (filter contract) | `AccountService.resolve_account` | Raises `AccountNotFoundError` listing current handles | N/A — a name or handle belongs to one account (`docs/specs/account-names.md`) |
+| Strict (write a person named) | `require_category_id` in `services/categorization/_shared.py` | Raises `UserError` listing close matches | Raises `UserError` listing the candidate ids |
 | Permissive (dual-write writer) | `resolve_category_id` in `services/categorization/_shared.py` | `None` (caller handles orphan) | N/A — single result expected by design |
 
 Every CLI option and MCP parameter that selects an existing account is named `account` (`accounts` for an MCP list) and goes through `resolve_account`; `tests/moneybin/test_mcp/test_account_selectors.py` fails on another name.

@@ -42,10 +42,13 @@ from moneybin.privacy.payloads.investments import (
     InvestmentLotsSelectPayload,
 )
 from moneybin.protocol.envelope import build_envelope
-from moneybin.services.investment_service import InvestmentService, LotRow
+from moneybin.services.investment_service import (
+    InvestmentService,
+    LotRow,
+    security_label,
+)
 
 from ._reconciliation import with_reconciliation_column
-from .securities import security_label
 
 app = typer.Typer(
     help="Tax lots: list and specific-identification selection",
@@ -177,19 +180,19 @@ def investments_lots_list(
             result = InvestmentService(db).lots(
                 account_ref=account, security_ref=security, open_only=open_only
             )
+    # No explicit sensitivity: InvestmentLotsPayload carries TXN_AMOUNT/
+    # BALANCE (HIGH) fields; render_or_json derives the tier from the
+    # typed payload's Annotated metadata — identical to the MCP tool.
+    render_or_json(
+        build_envelope(
+            data=InvestmentLotsPayload.from_result(result),
+            degraded=result.degraded_reason is not None,
+            degraded_reason=result.degraded_reason,
+        ),
+        output,
+        cli_actor="investments_lots_list",
+    )
     if output == OutputFormat.JSON:
-        # No explicit sensitivity: InvestmentLotsPayload carries TXN_AMOUNT/
-        # BALANCE (HIGH) fields; render_or_json derives the tier from the
-        # typed payload's Annotated metadata — identical to the MCP tool.
-        render_or_json(
-            build_envelope(
-                data=InvestmentLotsPayload.from_result(result),
-                degraded=result.degraded_reason is not None,
-                degraded_reason=result.degraded_reason,
-            ),
-            output,
-            cli_actor="investments_lots_list",
-        )
         return
     if result.rows:
         columns, default = with_reconciliation_column(

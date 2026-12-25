@@ -1381,7 +1381,7 @@ investment/report integration. The first-available floor was dropped as a no-op
 - **Intraday and real-time quotes.** Daily grain only.
 - **Bid, ask, and NAV as distinct price types.** One close per source per date.
 - **Benchmark comparison, time-weighted and money-weighted return.**
-- **Options, derivatives, short positions.**
+- **Options, derivatives, short positions.** Employer options: [`investments-employer-equity.md`](investments-employer-equity.md).
 - **Tier 3, a sync-brokered keyed provider.** The `source` column and resolution
   rule accommodate it; nothing cross-repo lands here.
 - **Split-source symmetry.** M1J.5.

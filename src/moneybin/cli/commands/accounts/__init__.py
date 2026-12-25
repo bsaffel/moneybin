@@ -132,15 +132,15 @@ def accounts_list(
             held = withheld_accounts_or_none(db)
     # Both formats: a missing account is the question this command answers.
     warn_withheld_accounts(held)
+    # No explicit sensitivity: AccountSummary carries ACCOUNT_IDENTIFIER
+    # (CRITICAL); render_or_json derives the real tier. A literal "medium"
+    # understates it at the call site.
+    render_or_json(
+        build_envelope(data=result),
+        output,
+        cli_actor="accounts_list",
+    )
     if output == OutputFormat.JSON:
-        # No explicit sensitivity: AccountSummary carries ACCOUNT_IDENTIFIER
-        # (CRITICAL); render_or_json derives the real tier. A literal "medium"
-        # understates it at the call site.
-        render_or_json(
-            build_envelope(data=result),
-            output,
-            cli_actor="accounts_list",
-        )
         return
 
     if result.rows:
@@ -178,15 +178,15 @@ def accounts_summary(
             compose_human_result([
                 build_summary(
                     [
-                        ("Accounts", str(result.total_accounts)),
-                        ("Archived", str(result.count_archived)),
+                        ("Accounts", result.total_accounts),
+                        ("Archived", result.count_archived),
                         (
                             "Excluded from net worth",
-                            str(result.count_excluded_from_net_worth),
+                            result.count_excluded_from_net_worth,
                         ),
                         (
                             "With recent activity",
-                            str(result.count_with_recent_activity),
+                            result.count_with_recent_activity,
                         ),
                     ],
                     title="Accounts",
@@ -227,13 +227,13 @@ def accounts_get(
             cli_actor="accounts_get",
             payload_type=AccountDetail,
         )
+    # AccountDetail carries CRITICAL fields; render_or_json derives the tier.
+    render_or_json(
+        build_envelope(data=record),
+        output,
+        cli_actor="accounts_get",
+    )
     if output == OutputFormat.JSON:
-        # AccountDetail carries CRITICAL fields; render_or_json derives the tier.
-        render_or_json(
-            build_envelope(data=record),
-            output,
-            cli_actor="accounts_get",
-        )
         return
     pairs = [
         ("Name", record.account_name or UNNAMED_ACCOUNT_LABEL),
@@ -561,16 +561,16 @@ def accounts_resolve(
         with get_database(read_only=True) as db:
             payload = AccountService(db).resolve(query=query, limit=limit)
 
+    # No explicit sensitivity: AccountResolvePayload carries
+    # ACCOUNT_IDENTIFIER (CRITICAL), and render_or_json derives the real
+    # tier via derive_log_sensitivity. A literal "low" here understates it
+    # at the call site even though the emitted value is corrected.
+    render_or_json(
+        build_envelope(data=payload),
+        output,
+        cli_actor="accounts_resolve",
+    )
     if output == OutputFormat.JSON:
-        # No explicit sensitivity: AccountResolvePayload carries
-        # ACCOUNT_IDENTIFIER (CRITICAL), and render_or_json derives the real
-        # tier via derive_log_sensitivity. A literal "low" here understates it
-        # at the call site even though the emitted value is corrected.
-        render_or_json(
-            build_envelope(data=payload),
-            output,
-            cli_actor="accounts_resolve",
-        )
         return
 
     if not payload.matches:

@@ -1,5 +1,5 @@
 {
-  "sha256": "26d33b3e7956c319bcf1662273f3e34db0f4d44fb960eb227c6a99ae9fa9916c",
+  "sha256": "de869b38956edb7aa0bb4a67ef7af7cbb26c708c930118c00d7e715322f845be",
   "tool_count": 50,
   "tools": [
     {
@@ -2977,7 +2977,7 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "Return exact review counts or one normalized pending/history queue with deterministic cursor pagination. kind='rule_conflicts' holds categorization rules refused because an active rule already matches the same transactions under a different category; each row names the rule deciding today and the category the refused rule wanted. kind='source_categories' holds category terms imported files carry: pending terms have no mapping yet, history holds mapped and ignored terms; resolve either with taxonomy_set kind='source_category'. kind='account_names' holds accounts MoneyBin named itself; settle one with accounts_set account_name, new or unchanged.",
+        "description": "Return exact review counts or one normalized pending/history queue with deterministic cursor pagination. kind='matches' pending rows hold both transactions (account, date, amount, description; negative = expense). kind='rule_conflicts' holds categorization rules refused because an active rule already matches the same transactions under a different category; each row names the rule deciding today and the category the refused rule wanted. kind='source_categories' holds category terms imported files carry: pending terms have no mapping yet, history holds mapped and ignored terms; resolve either with taxonomy_set kind='source_category'. kind='account_names' holds accounts MoneyBin named itself; settle one with accounts_set account_name, new or unchanged.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -3028,12 +3028,12 @@
         "name": "reviews",
         "title": "Reviews"
       },
-      "description_bytes": 651,
+      "description_bytes": 760,
       "input_schema_bytes": 488,
       "name": "reviews",
       "other_bytes": 68,
       "output_schema_bytes": 0,
-      "total_bytes": 1343
+      "total_bytes": 1452
     },
     {
       "annotation_bytes": 90,
@@ -5769,7 +5769,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Create manual transactions as a validated batch. Amounts use the accounting convention: negative = expense, positive = income; transfers exempt. Reverse with system_audit_undo(operation_id=...).",
+        "description": "Create manual transactions as a validated batch. Amounts use the accounting convention: negative = expense, positive = income; transfers exempt. A category must already exist in taxonomy. Reverse with system_audit_undo(operation_id=...).",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -5789,13 +5789,13 @@
         "name": "transactions_create",
         "title": "Transactions Create"
       },
-      "description_bytes": 194,
+      "description_bytes": 237,
       "input_schema_bytes": 175,
       "name": "transactions_create",
       "other_bytes": 92,
       "output_schema_bytes": 0,
-      "total_bytes": 599
+      "total_bytes": 642
     }
   ],
-  "total_bytes": 71394
+  "total_bytes": 71546
 }

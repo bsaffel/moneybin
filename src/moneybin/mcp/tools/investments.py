@@ -445,7 +445,7 @@ def investments_record(
     )
 
 
-@mcp_tool(read_only=False)
+@mcp_tool(read_only=False, timeout_seconds=180.0)
 def investments_securities_set(
     security_id: str | None = None,
     name: str | None = None,
@@ -539,7 +539,7 @@ def _parse_selection(entry: dict[str, Any], index: int) -> tuple[str, Decimal]:
     return str(lot_id), Decimal(str(quantity))
 
 
-@mcp_tool(read_only=False)
+@mcp_tool(read_only=False, timeout_seconds=180.0)
 def investments_lots_select(
     disposal_txn_id: str,
     selections: list[dict[str, Any]],

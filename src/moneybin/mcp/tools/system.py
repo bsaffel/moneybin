@@ -189,8 +189,8 @@ def system_doctor(full: bool = False) -> ResponseEnvelope[SystemDoctorPayload]:
     pre-built, directly-executable tool calls (each with ``tool``,
     ``arguments``, ``rationale``, ``confidence``, ``idempotent``) the
     agent can dispatch to remediate the issue without further reasoning.
-    May write SQLMesh state tables on first Context init. Call before
-    relying on analytical results to confirm the pipeline is self-consistent.
+    Call before relying on analytical results to confirm the pipeline is
+    self-consistent.
 
     Args:
         full: Scan every protected app.* row for audit coverage instead of the
@@ -200,7 +200,7 @@ def system_doctor(full: bool = False) -> ResponseEnvelope[SystemDoctorPayload]:
     from moneybin.database import get_database
     from moneybin.services.doctor_service import DoctorService
 
-    with get_database(read_only=False) as db:
+    with get_database(read_only=True) as db:
         report = DoctorService(db).run_all(verbose=False, full=full)
 
     actions: list[str] = []

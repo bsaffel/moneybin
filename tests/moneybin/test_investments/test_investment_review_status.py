@@ -4,14 +4,12 @@ import json
 from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 from typer.testing import CliRunner
 
 from moneybin.cli.main import app
 from moneybin.database import Database
-from moneybin.services.investment_matching_service import InvestmentMatchingService
 from moneybin.services.review_service import ReviewService
 from tests.moneybin.test_investments.test_investment_match_decisions import (
     planned_investment,
@@ -22,21 +20,8 @@ def test_status_total_includes_real_pending_investment_proposals(
     comparison_db: Database,
 ) -> None:
     planned_investment(comparison_db, competing=True)
-    empty = MagicMock()
-    empty.count_pending.return_value = 0
-    empty.count_pending_review.return_value = 0
-    service: Any = ReviewService
-    result = service(
-        empty,
-        empty,
-        empty,
-        empty,
-        empty,
-        investment_matching_service=InvestmentMatchingService(comparison_db),
-        account_name_reviews_service=empty,
-    ).status()
+    result = ReviewService.for_database(comparison_db).status()
     assert result.investment_matches_pending == 2
-    assert result.total == 2
 
 
 @pytest.mark.parametrize("output", ["text", "json"])

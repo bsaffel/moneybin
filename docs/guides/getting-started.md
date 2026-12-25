@@ -55,11 +55,12 @@ uv run moneybin profile create personal
 
 ```text
 Profile created
-Profile:  personal (active)
+Profile:            personal (active)
+Reporting timezone: UTC
 › Switch back to demo: moneybin profile switch demo
 ```
 
-*Five lines trimmed; see [About these transcripts](#about-these-transcripts).*
+*Four lines trimmed; see [About these transcripts](#about-these-transcripts).*
 
 The new profile is now active, so every command from here on runs against `personal`. The `›` line is the way back to `demo`, printed only because the demo was active before.
 
@@ -78,11 +79,12 @@ database.encryption_key_mode: auto
 logging.level:                INFO
 logging.log_to_file:          True
 Settings (database)
+reporting_timezone:       UTC
 home_currency:            (not set)
 display_currency_targets: (not set)
 ```
 
-*Six lines trimmed; see [About these transcripts](#about-these-transcripts).*
+*Four lines trimmed; see [About these transcripts](#about-these-transcripts).*
 
 `DB state: exists` means the encrypted database is in place. `home_currency` stays unset until you choose one; [step 6](#6-first-reports) shows when it matters.
 
@@ -390,10 +392,10 @@ The tables and receipts come from a fresh profile holding one synthetic 20-trans
 
 The affected next-step lines were refreshed separately with the current renderer, using the report actions and doctor recipe without reopening the profile. The retained tables and receipts are from the original capture.
 
-Thirteen lines are trimmed:
+Ten lines are trimmed:
 
-- **`profile create`, five lines.** Two are SQLMesh notices about reseeded tables, the only thing the run wrote to stderr. Three sit above the `›` line: a `Location:` label and the two lines its value wrapped onto, naming the profile directory.
-- **`profile show`, six lines.** The `Path:` and `Database:` labels and the two lines each of their values wrapped onto. They name the profile directory and the encrypted database file inside it.
+- **`profile create`, four lines.** Two are SQLMesh notices about reseeded tables, the only thing the run wrote to stderr. Two sit above the `›` line: a `Location:` label and the path under it, naming the profile directory.
+- **`profile show`, four lines.** The `Path:` and `Database:` labels and the path under each. They name the profile directory and the encrypted database file inside it.
 - **`import files`, two lines.** A deprecation warning a dependency printed to stderr.
 
 Schema migration and the transform plan run behind the `profile create` receipt; neither prints to stdout.

@@ -33,7 +33,7 @@ Usage: `moneybin transactions review [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--type` | text |  | all \| matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links \| account-names |
+| `--type` | text |  | all \| matches \| investment-matches \| categorize \| account-links \| merchant-links \| security-links \| account-names \| auto-rules \| rule-conflicts \| source-categories |
 | `--status` | flag |  | Show queue counts (the default) |
 | `--interactive` | flag |  | Review pending items with explicit decisions, skip, or quit |
 | `--confirm` | text, repeatable |  | Confirm exactly one item by ID; repeats are invalid |
@@ -64,8 +64,8 @@ Usage: `moneybin transactions create [OPTIONS] {amount} {description}`
 |---|---|---|---|
 | `--account` | text |  | Required. Account name, handle or id |
 | `--date` | text |  | Transaction date YYYY-MM-DD (defaults to today) |
-| `--category` | text |  | Category name |
-| `--subcategory` | text |  | Subcategory |
+| `--category` | text |  | Existing category name (see categories list) |
+| `--subcategory` | text |  | Existing subcategory of --category |
 | `--merchant` | text |  | Merchant name |
 | `--memo` | text |  | Memo text |
 | `--note` | text |  | Free-form note (created as a separate note row) |
@@ -592,7 +592,7 @@ Usage: `moneybin transactions matches [OPTIONS] COMMAND [ARGS]...`
 
 | Command | Purpose |
 |---|---|
-| [`moneybin transactions matches pending`](#moneybin-transactions-matches-pending) | List pending matches, grouped by component (copies of the same transaction cluster together). |
+| [`moneybin transactions matches pending`](#moneybin-transactions-matches-pending) | List pending matches with both transactions of each, one above the other. |
 | [`moneybin transactions matches run`](#moneybin-transactions-matches-run) | Run matcher against existing transactions. |
 | [`moneybin transactions matches history`](#moneybin-transactions-matches-history) | Show recent match decisions. |
 | [`moneybin transactions matches undo`](#moneybin-transactions-matches-undo) | Reverse a match decision. |
@@ -601,7 +601,7 @@ Usage: `moneybin transactions matches [OPTIONS] COMMAND [ARGS]...`
 
 ## moneybin transactions matches pending
 
-List pending matches, grouped by component (copies of the same transaction cluster together).
+List pending matches with both transactions of each, one above the other.
 
 Usage: `moneybin transactions matches pending [OPTIONS]`
 
@@ -909,8 +909,8 @@ Usage: `moneybin transactions splits add [OPTIONS] {transaction_id} {amount}`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--category` | text |  | Category |
-| `--subcategory` | text |  | Subcategory |
+| `--category` | text |  | Existing category name (see categories list) |
+| `--subcategory` | text |  | Existing subcategory of --category |
 | `--note` | text |  | Optional split note |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 

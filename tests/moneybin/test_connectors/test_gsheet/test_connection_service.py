@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from decimal import Decimal
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -17,6 +18,7 @@ from moneybin.connectors.gsheet.connection_service import (
     rows_to_df,
 )
 from moneybin.connectors.gsheet.errors import GSheetError
+from moneybin.connectors.gsheet.pull_service import GSheetPullService
 from moneybin.connectors.gsheet.testing.fake_oauth_client import TestOAuthClient
 from moneybin.connectors.gsheet.testing.fake_sheets_client import (
     FakeSheetTab,
@@ -30,6 +32,7 @@ from moneybin.repositories.export_destinations_repo import ExportDestinationsRep
 from moneybin.repositories.gsheet_connections_repo import (
     GSheetConnectionExportDestinationConflictError,
 )
+from moneybin.services.account_id_reissue import AccountIdReissueService
 from moneybin.services.account_service import AccountNotFoundError
 from moneybin.services.withheld_accounts import withheld_accounts
 from moneybin.tables import (
@@ -1767,11 +1770,20 @@ def test_a_sheet_bound_to_an_unidentified_account_is_repaired_as_reported(
 
     # The legacy state: an unlinked account was listed under its source key when
     # the sheet was connected, and no longer is.
-    db.execute("INSERT INTO core.dim_accounts (account_id) VALUES (?)", [stale_key])
+    AccountLinksRepo(db).insert(
+        link_id="link-stale",
+        account_id=stale_key,
+        ref_kind="source_native",
+        ref_value=stale_key,
+        source_type="ofx",
+        source_origin="earlier-version",
+        decided_by="auto",
+        actor="test",
+    )
     stale = connect(
         "https://docs.google.com/spreadsheets/d/ss-stale/edit#gid=0", stale_key
     )
-    db.execute("DELETE FROM core.dim_accounts WHERE account_id = ?", [stale_key])
+    db.execute("DELETE FROM app.account_links WHERE account_id = ?", [stale_key])
 
     held = withheld_accounts(db)
     assert held.transaction_count == 1
@@ -1786,3 +1798,68 @@ def test_a_sheet_bound_to_an_unidentified_account_is_repaired_as_reported(
     svc.disconnect(stale, purge=True)
     connect(url, "acct-checking")
     assert not withheld_accounts(db)
+
+
+def test_connect_refuses_an_account_id_that_only_the_dim_holds(
+    in_memory_db: Database,
+) -> None:
+    """Before the first refresh, the dim can still list an old account number."""
+    number = "400012345678"
+    in_memory_db.execute(
+        "INSERT INTO core.dim_accounts (account_id) VALUES (?)", [number]
+    )
+    svc, sheets, _ = _make_service(in_memory_db)
+    sheets.register_workbook("ss-number", _tiller_workbook())
+    with pytest.raises(AccountNotFoundError) as refused:
+        svc.connect(
+            ConnectionRequest(
+                url="https://docs.google.com/spreadsheets/d/ss-number/edit#gid=0",
+                account=number,
+                yes=True,
+            )
+        )
+    assert number not in str(refused.value)
+
+
+def test_a_bound_sheet_keeps_its_row_ids_after_its_account_id_is_replaced(
+    in_memory_db: Database,
+) -> None:
+    db = in_memory_db
+    number = "400012345678"
+    AccountLinksRepo(db).insert(
+        link_id="link-number",
+        account_id=number,
+        ref_kind="source_native",
+        ref_value=number,
+        source_type="ofx",
+        source_origin="synthetic-bank",
+        decided_by="auto",
+        actor="test",
+    )
+    svc, sheets, oauth = _make_service(db)
+    sheets.register_workbook("ss-bound", _tiller_workbook())
+    connection_id = svc.connect(
+        ConnectionRequest(
+            url="https://docs.google.com/spreadsheets/d/ss-bound/edit#gid=0",
+            account=number,
+            yes=True,
+        )
+    ).connection.connection_id
+
+    def rows() -> list[Any]:
+        return db.execute(
+            "SELECT transaction_id, account_id FROM raw.tabular_transactions"
+        ).fetchall()
+
+    before = rows()
+    db.execute("DELETE FROM app.account_links WHERE source_type = 'seed'")
+    assert AccountIdReissueService(db).apply().replaced == 1
+    GSheetPullService(db=db, sheets_client=sheets, oauth_client=oauth).pull_connection(
+        connection_id
+    )
+
+    assert rows() == before
+    assert not withheld_accounts(db)
+    assert db.execute(
+        "SELECT COUNT(DISTINCT account_id) FROM app.account_links"
+    ).fetchone() == (1,)

@@ -130,9 +130,9 @@ def _value(
         # Requirement 24: declared, never derived — a metric that is not a
         # duration must not render `s`. An undeclared name is one persisted by
         # an older version and since renamed or dropped; it keeps its sum.
-        total = f"{value:.2f} {units.get(metric_name, '')}".rstrip()
-        return f"{snapshots} snapshots (sum={total})"
-    return f"{value:.2f}"
+        total = f"{value:,.2f} {units.get(metric_name, '')}".rstrip()
+        return f"{snapshots:,} snapshots (sum={total})"
+    return f"{value:,.2f}"
 
 
 def _grouped(
@@ -305,8 +305,8 @@ def stats_command(
                 [
                     ("Scope", _scope_description(since, metric)),
                     (
-                        "Metrics",
-                        f"{metric_count} across "
+                        "Recorded",
+                        f"{metric_count:,} across "
                         f"{len(grouped)} domain{'s' if len(grouped) != 1 else ''}",
                     ),
                 ],

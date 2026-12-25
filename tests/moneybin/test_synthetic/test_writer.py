@@ -331,6 +331,48 @@ class TestSyntheticWriter:
         assert float(rows[0][0]) == pytest.approx(-50.00)  # type: ignore[reportUnknownArgumentType]  # 0 + (-50)
         assert float(rows[1][0]) == pytest.approx(-80.00)  # type: ignore[reportUnknownArgumentType]  # -50 + (-30)
 
+    def test_csv_rows_are_numbered_newest_first(self, db: Database) -> None:
+        """`core.fct_balances_daily` finds a day's close from file order."""
+        from moneybin.synthetic.writer import SyntheticWriter
+
+        acct = GeneratedAccount(
+            name="Card",
+            account_id="SYN00420002",
+            account_type="credit_card",
+            source_type="csv",
+            institution="Test",
+            opening_balance=Decimal("0"),
+        )
+        # The refund makes the closing balance the day's highest, so picking the
+        # lowest balance (the fallback without row numbers) is visibly wrong.
+        days_and_amounts = [
+            (date(2023, 12, 31), "-10.00"),
+            (date(2024, 1, 5), "-50.00"),
+            (date(2024, 1, 5), "20.00"),
+        ]
+        txns = [
+            GeneratedTransaction(
+                date=day,
+                amount=Decimal(amount),
+                description="A",
+                account_name="Card",
+                category="food",
+                transaction_id=f"SYN{i:010d}",
+            )
+            for i, (day, amount) in enumerate(days_and_amounts, start=1)
+        ]
+        SyntheticWriter(db).write(_make_result(accounts=[acct], transactions=txns))
+
+        rows = db.execute(
+            "SELECT transaction_date, row_number, balance "
+            "FROM raw.tabular_transactions ORDER BY transaction_date, row_number"
+        ).fetchall()
+        assert rows == [
+            (date(2023, 12, 31), 1, Decimal("-10.00")),
+            (date(2024, 1, 5), 1, Decimal("-40.00")),
+            (date(2024, 1, 5), 2, Decimal("-60.00")),
+        ]
+
     def test_write_ground_truth(self, db: Database) -> None:
         from moneybin.synthetic.writer import SyntheticWriter
 
