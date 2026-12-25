@@ -1496,9 +1496,7 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
         if isinstance(node, exp.Select):
             stack.extend(node.selects)
         else:
-            stack.extend(
-                child for child in node.iter_expressions() if child is not None
-            )
+            stack.extend(node.iter_expressions())
     return found
 
 
