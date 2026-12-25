@@ -14,8 +14,7 @@ from moneybin.database import Database, check_core_schema_drift
 from moneybin.db_lock import live_writer
 from moneybin.repositories.gsheet_connections_repo import GSheetConnectionsRepo
 from moneybin.services.categorization import CategorizationService
-from moneybin.services.matching_service import MatchingService
-from moneybin.services.review_service import ReviewService
+from moneybin.services.review_service import ReviewService, ReviewStatus
 from moneybin.services.transform_service import TransformService
 from moneybin.services.withheld_accounts import withheld_accounts_or_none
 from moneybin.services.withheld_notice import WithheldAccounts
@@ -72,10 +71,7 @@ class SystemStatus:
     transactions_count: int
     transactions_date_range: tuple[date | None, date | None]
     last_import_at: date | None
-    matches_pending: int
-    account_links_pending: int
-    merchant_links_pending: int
-    security_links_pending: int
+    review: ReviewStatus
     categorize_pending: int
     transforms_pending: bool
     transforms_last_apply_at: datetime | None
@@ -110,27 +106,8 @@ class SystemService:
         accounts_count = self._count_accounts()
         transactions_count, min_date, max_date = self._query_transactions()
         last_import_at = self._last_import_at()
-        from moneybin.services.account_links_service import AccountLinksService
-        from moneybin.services.account_name_reviews_service import (
-            AccountNameReviewsService,
-        )
-        from moneybin.services.investment_matching_service import (
-            InvestmentMatchingService,
-        )
-        from moneybin.services.merchant_links_service import MerchantLinksService
-        from moneybin.services.security_links_service import SecurityLinksService
-
-        categorization = CategorizationService(self._db)
-        uncategorized = categorization.count_uncategorized()
-        review = ReviewService(
-            MatchingService(self._db),
-            categorization,
-            AccountLinksService(self._db),
-            MerchantLinksService(self._db),
-            SecurityLinksService(self._db),
-            InvestmentMatchingService(self._db),
-            AccountNameReviewsService(self._db),
-        ).status()
+        uncategorized = CategorizationService(self._db).count_uncategorized()
+        review = ReviewService.for_database(self._db).status()
         freshness = TransformService(self._db).freshness()
         schema_drift = check_core_schema_drift(self._db)
 
@@ -144,10 +121,7 @@ class SystemService:
             transactions_count=transactions_count,
             transactions_date_range=(min_date, max_date),
             last_import_at=last_import_at,
-            matches_pending=review.matches_pending,
-            account_links_pending=review.account_links_pending,
-            merchant_links_pending=review.merchant_links_pending,
-            security_links_pending=review.security_links_pending,
+            review=review,
             categorize_pending=uncategorized,
             transforms_pending=freshness.pending,
             transforms_last_apply_at=freshness.last_apply_at,

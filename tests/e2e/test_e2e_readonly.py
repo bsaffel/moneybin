@@ -512,28 +512,16 @@ class TestDBReadOnlyCommands:
         assert "account" in out or "link" in out
 
     def test_review_status_json(self, e2e_profile: dict[str, str]) -> None:
-        """`moneybin review --status --output json` returns a five-field envelope."""
+        """`moneybin review --status --output json` counts every queue and the total."""
         import json
 
         result = run_cli("review", "--status", "--output", "json", env=e2e_profile)
         result.assert_success()
         envelope = json.loads(result.stdout)
         payload = envelope["data"]
-        assert "matches_pending" in payload
-        assert "categorize_pending" in payload
-        assert "account_links_pending" in payload
-        assert "merchant_links_pending" in payload
-        assert "security_links_pending" in payload
-        assert "account_names_pending" in payload
-        assert "total" in payload
-        assert payload["total"] == (
-            payload["matches_pending"]
-            + payload["categorize_pending"]
-            + payload["account_links_pending"]
-            + payload["merchant_links_pending"]
-            + payload["security_links_pending"]
-            + payload["account_names_pending"]
-        )
+        total = payload.pop("total")
+        assert len(payload) == 10
+        assert total == sum(payload.values())
 
     def test_review_type_account_names(self, e2e_profile: dict[str, str]) -> None:
         """`moneybin review --type account-names` reads the queue it counts."""

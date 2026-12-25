@@ -110,9 +110,12 @@ class ReviewStatusPayload:
     account_links_pending: Annotated[int, DataClass.AGGREGATE]
     merchant_links_pending: Annotated[int, DataClass.AGGREGATE]
     security_links_pending: Annotated[int, DataClass.AGGREGATE]
+    investment_matches_pending: Annotated[int, DataClass.AGGREGATE]
+    account_names_pending: Annotated[int, DataClass.AGGREGATE]
+    auto_rules_pending: Annotated[int, DataClass.AGGREGATE]
+    rule_conflicts_pending: Annotated[int, DataClass.AGGREGATE]
+    source_categories_pending: Annotated[int, DataClass.AGGREGATE]
     total: Annotated[int, DataClass.AGGREGATE]
-    investment_matches_pending: Annotated[int, DataClass.AGGREGATE] = 0
-    account_names_pending: Annotated[int, DataClass.AGGREGATE] = 0
 
 
 # ---------------------------------------------------------------------------
