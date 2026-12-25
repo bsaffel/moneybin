@@ -46,7 +46,7 @@ import time
 from collections.abc import Callable, Generator
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import duckdb
@@ -58,7 +58,7 @@ from moneybin.mcp import decorator as mcp_decorator
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.tools.accounts import accounts_coarse
 from moneybin.mcp.tools.reports import reports
-from moneybin.mcp.tools.transactions import transactions_get
+from moneybin.mcp.tools.transactions import transactions_coarse
 from moneybin.privacy import classified_envelope
 from moneybin.privacy.payloads.accounts import AccountsCoarsePayload
 from moneybin.privacy.payloads.budget import BudgetStatusPayload
@@ -207,9 +207,14 @@ def _persona_db_skip_reason() -> str | None:
 @pytest.mark.perf
 def test_privacy_middleware_within_budget() -> None:
     """Keep production privacy egress overhead inside the approved budgets."""
+    # functools.wraps keeps the undecorated tool body on the registered callable.
+    transactions_body = cast(
+        Callable[..., ResponseEnvelope[TransactionGetPayload]],
+        transactions_coarse.__wrapped__,  # pyright: ignore[reportFunctionMemberAccess]
+    )
 
     def _transactions_raw() -> ResponseEnvelope[TransactionGetPayload]:
-        return transactions_get(limit=100)
+        return transactions_body(limit=100)
 
     @mcp_tool()
     def _transactions_protected() -> ResponseEnvelope[TransactionGetPayload]:
@@ -404,7 +409,7 @@ def test_privacy_middleware_within_budget() -> None:
     total_protected_p50 = 0.0
     with asyncio.Runner() as runner:
         flows = {
-            "transactions_get": (
+            "transactions": (
                 lambda: _run_static_raw(runner, _transactions_raw),
                 lambda: _require_protected_success(
                     runner.run(_transactions_protected())

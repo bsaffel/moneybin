@@ -14,7 +14,8 @@ Guide: [Data import](guides/data-import.md).
     - A layout MoneyBin has not seen [confirms once](guides/data-import.md#csv--tsv--excel--parquet--feather); a saved layout loads without asking.
 - **OFX / QFX / QBO import** — Re-import detection, `--force` override, institution-name auto-resolution, and batch revert via `moneybin import revert <id>`.
 - **PDF statement import** — Native-text bank statements extract locally and free. See [PDF statements](#pdf-statements).
-- **Batch imports** — `moneybin import files PATHS...` (and `import_files` on MCP) ingests multiple files in a single call; per-file failures don't abort the batch.
+- **Batch imports** — `moneybin import files PATHS...` and MCP `import_files` load multiple files in one call. Per-file failures leave the rest of the batch running.
+    - MCP can [answer account questions for several files at once](guides/data-import.md#answering-account-questions-over-mcp).
 - **Watched-folder inbox** — Drop files into `~/Documents/MoneyBin/<profile>/inbox/` and run `moneybin import inbox`.
     - Successes move to `processed/YYYY-MM/`; failures move to `failed/YYYY-MM/` with YAML error sidecars.
 - **Manual transaction entry** — `moneybin transactions create` on the CLI; `transactions_create` on MCP accepts a validated batch of 1–100 transactions. Use it for cash, gifts, and anything that doesn't come from a file or sync.

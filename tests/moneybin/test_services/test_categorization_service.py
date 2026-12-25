@@ -19,14 +19,17 @@ from moneybin.errors import UserError
 from moneybin.repositories.category_source_map_repo import CategorySourceMapRepo
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.seeds import refresh_views
-from moneybin.services._text import normalize_description
+from moneybin.services._text import build_match_inputs, normalize_description
 from moneybin.services.categorization import (
     CategorizationItem,
     CategorizationService,
-    score_match_shape,
 )
 from moneybin.services.categorization.assist import (
     _amount_sign_label,  # pyright: ignore[reportPrivateUsage]  # tested directly
+)
+from moneybin.services.categorization.matcher import (
+    CategorizationMatcher,
+    match_merchants,
 )
 from moneybin.services.categorization.queries import CategorizationQueries
 from tests.moneybin.db_helpers import (
@@ -45,8 +48,20 @@ def create_merchant(db: Database, *args: object, **kwargs: object) -> str:
 def match_merchant(
     db: Database, description: str, *, memo: str | None = None
 ) -> dict[str, str | None] | None:
-    """Test shim — delegates to CategorizationService.match_merchant."""
-    return CategorizationService(db).match_merchant(description, memo=memo)
+    """Match one description the way the merchant pass matches each row."""
+    merchants = CategorizationMatcher(db).fetch_merchants()
+    assert merchants is not None
+    match_text, normalized_description, normalized_memo = build_match_inputs(
+        description, memo
+    )
+    return match_merchants(
+        match_text,
+        merchants,
+        normalized_description=normalized_description,
+        normalized_memo=normalized_memo,
+        description_present=bool(description),
+        memo_present=bool(memo),
+    )
 
 
 def apply_rules(db: Database) -> int:
@@ -226,25 +241,6 @@ class TestNormalizeDescriptionGoldens:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.unit
-def test_score_match_shape_oneof_and_exact_tie_at_10() -> None:
-    assert score_match_shape("oneOf") == 10
-    assert score_match_shape("exact") == 10
-
-
-@pytest.mark.unit
-def test_score_match_shape_contains_and_regex_score_zero() -> None:
-    assert score_match_shape("contains") == 0
-    assert score_match_shape("regex") == 0
-
-
-@pytest.mark.unit
-def test_score_match_shape_unknown_returns_zero() -> None:
-    """An unknown match type defaults to lowest specificity (forward-compat)."""
-    assert score_match_shape("nonexistent_type") == 0
-    assert score_match_shape("") == 0
-
-
 # ---------------------------------------------------------------------------
 # amount_sign labelling
 # ---------------------------------------------------------------------------
@@ -275,7 +271,7 @@ def test_amount_sign_label_zero_and_null_collapse_to_zero() -> None:
 
 
 class TestMatchesPattern:
-    """Tests for _matches_pattern() via match_merchant."""
+    """Match types and patterns, through the `match_merchant` helper above."""
 
     @pytest.mark.unit
     def test_exact_match(self, db: Database) -> None:
@@ -1323,7 +1319,6 @@ def test_no_public_module_level_categorization_functions() -> None:
         "seed_categories",
         "get_stats",
         "get_categorization_stats",
-        "match_merchant",
         "apply_merchant_categories",
         "ensure_seed_table",
         "get_active_categories",
@@ -1345,7 +1340,6 @@ def test_service_exposes_consolidated_methods(real_db: Database) -> None:
         "apply_rules",
         "categorize_pending",
         "stats",
-        "match_merchant",
         "apply_merchant_categories",
         "get_active_categories",
         "categorization_stats",
@@ -1818,7 +1812,7 @@ def test_categorize_assist_clamps_to_max_batch_size(
 
 
 class TestSetCategoryAudit:
-    """Audit emission for set_category / clear_category (Req 25-31)."""
+    """Audit emission for a user's category edit (Req 25-31)."""
 
     @pytest.fixture(autouse=True)
     def _live_transaction(self, db: Database) -> None:
@@ -1837,7 +1831,9 @@ class TestSetCategoryAudit:
     @pytest.mark.unit
     def test_set_category_emits_audit_event(self, db: Database) -> None:
         svc = CategorizationService(db)
-        svc.set_category("T1", category="Food", subcategory="Coffee", actor="cli")
+        svc.set_category_in_active_txn(
+            "T1", category="Food", subcategory="Coffee", actor="cli"
+        )
 
         rows = db.conn.execute(
             "SELECT action, target_table, target_id, before_value, after_value "
@@ -1866,67 +1862,16 @@ class TestSetCategoryAudit:
         assert cat_rows == [("Food", "Coffee", "user")]
 
     @pytest.mark.unit
-    def test_clear_category_emits_audit_with_after_null(self, db: Database) -> None:
-        svc = CategorizationService(db)
-        svc.set_category("T1", category="Food", actor="cli")
-        svc.clear_category("T1", actor="cli")
-
-        clear_rows = db.conn.execute(
-            "SELECT before_value, after_value FROM app.audit_log "
-            "WHERE action = 'category.clear'"
-        ).fetchall()
-        assert len(clear_rows) == 1
-        before, after = clear_rows[0]
-        assert after is None
-        import json as _json
-
-        b = _json.loads(before)
-        assert b["category"] == "Food"
-        # Row deleted.
-        cnt = db.conn.execute(
-            "SELECT COUNT(*) FROM app.transaction_categories WHERE transaction_id = ?",
-            ["T1"],
-        ).fetchone()
-        assert cnt is not None and cnt[0] == 0
-
-    @pytest.mark.unit
-    def test_clear_category_noop_when_absent_emits_no_event(self, db: Database) -> None:
-        """A live transaction with no category clears silently, emitting no event.
-
-        Uses a transaction that exists: this pins the *absent category* no-op,
-        distinct from an id naming no transaction at all — see
-        ``test_clear_category_against_unknown_id_stays_a_noop``.
-        """
-        svc = CategorizationService(db)
-        svc.clear_category("T1", actor="cli")
-        cnt = db.conn.execute(
-            "SELECT COUNT(*) FROM app.audit_log WHERE action = 'category.clear'"
-        ).fetchone()
-        assert cnt is not None and cnt[0] == 0
-
-    @pytest.mark.unit
-    def test_clear_category_against_unknown_id_stays_a_noop(self, db: Database) -> None:
-        """Clearing never refuses for liveness (add-vs-remove asymmetry, issue #538).
-
-        ``clear_category`` only deletes state, so an id naming no transaction
-        stays the idempotent no-op it always was — refusing here would block
-        orphan cleanup of curation stranded on a dead id (see
-        ``resolve_curation_transaction_id``'s ``required=False`` docstring).
-        """
-        svc = CategorizationService(db)
-        svc.clear_category("T-missing", actor="cli")  # must not raise
-        cnt = db.conn.execute(
-            "SELECT COUNT(*) FROM app.audit_log WHERE action = 'category.clear'"
-        ).fetchone()
-        assert cnt is not None and cnt[0] == 0
-
-    @pytest.mark.unit
     def test_set_category_overwrite_captures_before_and_after(
         self, db: Database
     ) -> None:
         svc = CategorizationService(db)
-        svc.set_category("T1", category="Food", actor="cli")
-        svc.set_category("T1", category="Travel", subcategory="Flights", actor="cli")
+        svc.set_category_in_active_txn(
+            "T1", category="Food", subcategory=None, actor="cli"
+        )
+        svc.set_category_in_active_txn(
+            "T1", category="Travel", subcategory="Flights", actor="cli"
+        )
 
         rows = db.conn.execute(
             "SELECT before_value, after_value FROM app.audit_log "

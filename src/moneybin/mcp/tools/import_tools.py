@@ -17,6 +17,7 @@ import hashlib
 import inspect
 import json
 import logging
+import re
 import shlex
 import time
 from dataclasses import dataclass, replace
@@ -108,7 +109,6 @@ from moneybin.privacy.payloads.imports import (
     ImportStatusFormatsSection,
     ImportStatusImportsSection,
     ImportStatusInboxSection,
-    ImportStatusPayload,
     ImportTabularConfirmCoarsePayload,
     ImportTabularPreviewCoarsePayload,
 )
@@ -384,12 +384,57 @@ def _sign_confirm_actions(
     ]
 
 
+def _batch_file_identity(path: Path) -> tuple[int, int] | Path:
+    """Catch hard links and case aliases that survive Path.resolve()."""
+    try:
+        stat = path.stat()
+    except OSError:
+        # Missing or unreadable files keep the usual per-file failure.
+        return path
+    return stat.st_dev, stat.st_ino
+
+
+def _route_account_bindings(
+    paths: list[str], validated: list[Path], by_path: dict[str, dict[str, str]]
+) -> dict[Path, dict[str, str]]:
+    """Reject ambiguous routes before the first file can commit."""
+    identities = {_batch_file_identity(path) for path in validated}
+    if len(set(validated)) != len(paths) or len(identities) != len(paths):
+        raise UserError(
+            "List each file only once when using account_bindings_by_path. "
+            "Remove duplicate paths and aliases.",
+            code=error_codes.INFRA_INVALID_INPUT,
+        )
+    # Match the caller's spelling or the path returned by the gate. Resolving
+    # a bare filename against the server's working directory can pick a twin.
+    requested = dict(zip(paths, validated, strict=True))
+    requested.update({str(path): path for path in validated})
+    routed: dict[Path, dict[str, str]] = {}
+    for key, bindings in by_path.items():
+        path = requested.get(key)
+        if path is None or path in routed:
+            raise UserError(
+                "Each account_bindings_by_path key must name a different file "
+                "in paths. Use the full path from data.files[].path.",
+                code=error_codes.INFRA_INVALID_INPUT,
+            )
+        if any(not re.fullmatch(r"@(?:0|[1-9][0-9]*)", ref) for ref in bindings):
+            raise UserError(
+                "Key each account_bindings_by_path answer by the file's "
+                "proposal_ref (for example, @0).",
+                code=error_codes.INFRA_INVALID_INPUT,
+            )
+        routed[path] = bindings
+    return routed
+
+
 def import_files(
     paths: list[str],
     refresh: bool = True,
     force: bool = False,
     account_bindings: dict[str, str] | None = None,
     account_metadata: dict[str, dict[str, str]] | None = None,
+    account_bindings_by_path: dict[str, dict[str, str]] | None = None,
 ) -> ResponseEnvelope[ImportFilesPayload]:
     """Import one or more financial data files into MoneyBin.
 
@@ -427,6 +472,9 @@ def import_files(
             name given here is settled; without one the account takes the
             proposal's suggested_name and is asked about later. Single-path
             only.
+        account_bindings_by_path: Map each pending file's path to its own
+            proposal_ref answers. Omitted files receive no answers. Do not
+            combine with account_bindings or account_metadata.
 
     Returns:
         Envelope with data containing imported/failed/total counts,
@@ -437,10 +485,30 @@ def import_files(
     """
     from moneybin.protocol.import_envelope import mark_total_failure
     from moneybin.services.import_confirmation import ImportConfirmationRequiredError
-    from moneybin.services.import_service import ImportService
+    from moneybin.services.import_service import ImportService, ProposalBindings
 
     # Validate all paths upfront so a bad path fails before any service call.
     validated = [_validate_file_path(p) for p in paths]
+    if account_bindings_by_path is not None and (
+        account_bindings is not None or account_metadata is not None
+    ):
+        raise UserError(
+            "Use account_bindings_by_path on its own, or use account_bindings "
+            "and account_metadata for a single file.",
+            code=error_codes.INFRA_INVALID_INPUT,
+        )
+    if (account_bindings or account_metadata) and len(validated) != 1:
+        raise UserError(
+            "account_bindings and account_metadata require a single path. "
+            "Use account_bindings_by_path for batch answers.",
+            code=error_codes.INFRA_INVALID_INPUT,
+        )
+    routed = (
+        _route_account_bindings(paths, validated, account_bindings_by_path)
+        if account_bindings_by_path is not None
+        else {}
+    )
+
     pdf_bytes = None
     if supports_direct_input() and any(p.suffix.lower() == ".pdf" for p in validated):
         if len(validated) != 1:
@@ -456,17 +524,6 @@ def import_files(
             _import_preview_pdf(validated[0], source_bytes=pdf_bytes)
         except _PdfAIAssistancePendingError:
             require_batch_consent()
-
-    # A source_account_key is only unambiguous within one file, and the batch
-    # path can't route bindings per-file. Refuse rather than drop them: an agent
-    # whose answer is silently ignored gets the same account_confirmation back
-    # and loops.
-    if (account_bindings or account_metadata) and len(validated) != 1:
-        raise UserError(
-            "account_bindings and account_metadata answer one file's account "
-            "confirmation; call import_files with a single path.",
-            code=error_codes.INFRA_INVALID_INPUT,
-        )
 
     # For single-path batches, call import_file (not import_files) so
     # ImportConfirmationRequiredError bubbles up — the batch variant catches
@@ -497,7 +554,11 @@ def import_files(
                     refresh=False,
                     force=force,
                     actor_kind="agent",
-                    account_bindings=account_bindings,
+                    account_bindings=(
+                        ProposalBindings(routed[validated[0]])
+                        if routed
+                        else account_bindings
+                    ),
                     account_metadata=account_metadata,
                 )
                 loaded_import_id = one.import_id
@@ -637,6 +698,7 @@ def import_files(
                 refresh=refresh,
                 force=force,
                 actor_kind="agent",
+                account_bindings_by_path=routed,
             )
 
     files = [
@@ -888,53 +950,6 @@ def _import_preview_pdf(
             ]
         ),
     )
-
-
-def import_preview(file_path: str) -> ResponseEnvelope[ImportPreviewPayload]:
-    """Preview a file's structure without importing.
-
-    Tabular files: runs the first 3 stages of the tabular pipeline (detect,
-    read, map) and returns format info, column mapping, sample values, and
-    confidence. ``has_header``/``skip_rows``/``rows_in_file`` let you
-    reconcile row accounting (``rows_in_file == skip_rows + (1 if has_header
-    else 0) + rows_read + rows_skipped_trailing``); ``header_row_looks_like_data``
-    flags a row consumed as the header that also parses as a transaction — a
-    likely misdetection. Any structural red flag forces ``confidence`` to
-    ``low`` regardless of column-name/content score, so a suspicious layout
-    routes to the confirm gate instead of being self-accepted.
-
-    PDF files: runs the deterministic extraction rung. A clean native-text
-    statement returns its routing outcome (row count, confidence,
-    fingerprint). A bridge-eligible layout returns a content-free
-    ``ai_assistance_required`` result: this legacy entry cannot obtain
-    disclosure consent, so the registered ``import_preview`` tool owns that.
-
-    Args:
-        file_path: Absolute path to the file to preview.
-    """
-    validated = _validate_file_path(file_path)
-
-    if validated.suffix.lower() == ".pdf":
-        try:
-            pdf_response = _import_preview_pdf(validated)
-        except _PdfAIAssistancePendingError as pending:
-            pdf_response = build_envelope(
-                sensitivity="low",
-                data={
-                    "status": "ai_assistance_required",
-                    "channel": "pdf",
-                    "file": validated.name,
-                    "decision_reason": pending.proposal.decision_reason,
-                    "request_kind": pending.proposal.request_kind,
-                },
-                actions=[
-                    "Use the import_preview tool to request the person's "
-                    "consent before MoneyBin sends this PDF to you."
-                ],
-            )
-        return cast(ResponseEnvelope[ImportPreviewPayload], pdf_response)
-
-    return _import_preview_tabular(validated)
 
 
 def _import_preview_tabular(
@@ -1444,32 +1459,6 @@ def _stage_preview_coarse(
     return cast(
         ResponseEnvelope[ImportPreviewCoarsePayload],
         build_classified_envelope(final_payload, actions=actions),
-    )
-
-
-def import_status(
-    limit: int = 20, import_id: str | None = None
-) -> ResponseEnvelope[ImportStatusPayload]:
-    """List past import batches with status and row counts.
-
-    Returns import ID, source file, status, row counts, and detection
-    confidence for each completed import batch.
-
-    Args:
-        limit: Maximum number of records to return (default 20).
-        import_id: Filter to a specific import ID for full details.
-    """
-    from moneybin.services.import_service import ImportService
-
-    with get_database(read_only=True) as db:
-        records = ImportService(db).get_import_history(
-            limit=min(limit, 200), import_id=import_id
-        )
-    return build_envelope(
-        data=ImportStatusPayload(records=records),
-        actions=[
-            "Use import_files to import a new file",
-        ],
     )
 
 
@@ -2811,19 +2800,6 @@ async def import_confirm_coarse(
     )
 
 
-def register_import_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard import status read."""
-    register(
-        mcp,
-        import_status_coarse,
-        "import_status",
-        "Read selected import history, available format, and pending inbox "
-        "sections. Import history has exact cursor pagination; import_id is "
-        "valid only when imports is the sole section.",
-        privacy_actor="import_status",
-    )
-
-
 def _ai_assistance_pending(
     rows: Sequence[ImportPerFileRow], caller_paths: dict[str, str]
 ) -> list[AIAssistanceRequired]:
@@ -2938,6 +2914,7 @@ async def import_files_coarse(
     account_bindings: dict[str, str] | None = None,
     account_metadata: dict[str, dict[str, str]] | None = None,
     confirmation_token: str | None = None,
+    account_bindings_by_path: dict[str, dict[str, str]] | None = None,
 ) -> ResponseEnvelope[ImportFilesPayload]:
     """Import files while keeping actions inside the staged-import cohort."""
     require_no_pending_input()
@@ -2954,6 +2931,7 @@ async def import_files_coarse(
         force=force,
         account_bindings=account_bindings,
         account_metadata=account_metadata,
+        account_bindings_by_path=account_bindings_by_path,
     )
     response, disclosure_actions = await _with_disclosure_consent(
         response,
@@ -2961,6 +2939,7 @@ async def import_files_coarse(
         confirmation_token=confirmation_token,
     )
     actions = [*disclosure_actions, *response.actions]
+    pending_accounts: dict[str, dict[str, str]] = {}
     for row in response.data.files:
         if row.status == "confirmation_required":
             payload = row.confirmation_payload or {}
@@ -2980,28 +2959,12 @@ async def import_files_coarse(
                 )
                 continue
             if payload.get("reason") == "account_confirmation":
-                # NOT import_preview: it refuses .ofx/.qfx/.qbo outright, and the
-                # account gate carries no error_message, so the generic hint was
-                # the only action an OFX gate got — every route the agent could
-                # take refused the file. The layout is already settled here
-                # anyway; re-calling import_files with the answer is the whole
-                # recovery on every channel.
-                #
-                # Bind by proposal_ref, never source_account_key: the key is
-                # ACCOUNT_IDENTIFIER (CRITICAL) and is masked out of `data`,
-                # while prose in actions[] ships unmasked.
-                refs = ", ".join(
-                    str(proposal.get("proposal_ref"))
+                # Actions ship unmasked. Only the positional refs can be echoed.
+                pending_accounts[row.path] = {
+                    ref: "<account or new>"
                     for proposal in payload.get("account_proposals") or []
-                )
-                actions.append(
-                    f"Use import_files(paths=[{row.path!r}], account_bindings="
-                    "{...}) to ratify this file's account identity — one path "
-                    "per call. Key each binding by a proposal_ref from "
-                    "data.files[].confirmation_payload.account_proposals[] "
-                    f"({refs or 'none'}) and give an existing account (name, handle or "
-                    f"id) or the literal 'new'. {_NAME_NEW_ACCOUNT_HINT}"
-                )
+                    if (ref := proposal.get("proposal_ref"))
+                }
             else:
                 actions.append(
                     f"Use import_preview(file_path={row.path!r}) to begin the "
@@ -3012,6 +2975,19 @@ async def import_files_coarse(
                 "Use import_status(sections=['imports'], "
                 f"import_id='{row.import_id}') to verify the result."
             )
+    if pending_accounts:
+        actions.append(
+            "Retry only the pending accounts with "
+            f"import_files(paths={list(pending_accounts)!r}, "
+            f"account_bindings_by_path={pending_accounts!r}, "
+            f"refresh={refresh!r}, force={force!r}). "
+            "Replace each placeholder with the person's chosen account name, "
+            "handle, id or 'new'. Repeat earlier answers for those files. Each "
+            "proposal_ref is local to its file. Never match on last four alone. "
+            "To name a new account, show the person the proposal's suggested_name "
+            "and use a separate single-file call with account_bindings and "
+            "account_metadata keyed by proposal_ref."
+        )
     return replace(response, actions=list(dict.fromkeys(actions)))
 
 
@@ -3126,15 +3102,14 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
         (
             import_files_coarse,
             "import_files",
-            "Import one or more files. When a file's account identity is "
-            "unresolved it imports nothing and returns account proposals whose "
-            "source_account_key is masked; answer with account_bindings="
-            '{ref: account or "new"}, where ref is a proposal\'s '
-            "proposal_ref (@0 is the file's first source account), and name a "
-            'new one with account_metadata={ref: {"account_name": ...}}. A completed '
-            "import runs the refresh cascade, whose match step can reverse a "
-            "transfer the user already accepted: `transfers_retired` counts "
-            "those, and system_audit_undo(operation_id=...) restores them. "
+            "Import files. Unresolved accounts pause that file. Retry pending "
+            "files with account_bindings_by_path={path: {proposal_ref: name, "
+            'handle, id or "new"}}. Use each file\'s own refs (@0 is first), '
+            "never last four. For one file use account_bindings={proposal_ref: "
+            "choice} instead, optionally with account_metadata={proposal_ref: "
+            '{"account_name": ...}} to name a new account. '
+            "Refresh can reverse accepted transfers. `transfers_retired` counts "
+            "them and system_audit_undo(operation_id=...) restores them. "
             "PDFs needing AI help send nothing until the person consents: "
             "MoneyBin returns one consent_request, or prompts the person "
             "directly. Relay its risk_statement verbatim; only on a yes repeat "
@@ -3222,9 +3197,3 @@ def register_import_workflow_tools(mcp: FastMCP) -> None:
 def register_import_tools(mcp: FastMCP) -> None:
     """Register the standard staged-import workflow."""
     register_import_workflow_tools(mcp)
-
-
-_LEGACY_INTERNAL_CALLBACKS = (
-    import_status,
-    import_formats,
-)

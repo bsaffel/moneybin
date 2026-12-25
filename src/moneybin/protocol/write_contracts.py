@@ -28,7 +28,7 @@ from moneybin.limits import (
     RULE_PRIORITY_MIN,
     SLUG_MAX_LEN,
 )
-from moneybin.vocabulary import CategorizationMatchType, ConsentFeatureCategory
+from moneybin.vocabulary import CategorizationMatchType
 
 
 def _reject_whitespace_only(value: str) -> str:
@@ -145,7 +145,6 @@ SplitAmount = Annotated[
     ),
 ]
 MatchType = CategorizationMatchType
-FeatureCategory = ConsentFeatureCategory
 
 
 class _StrictRequest(BaseModel):
@@ -666,33 +665,6 @@ TaxonomyStateRequest = Annotated[
     CategoryStateRequest | MerchantStateRequest | SourceCategoryStateRequest,
     Field(discriminator="kind"),
 ]
-
-
-class ConsentStateRequest(_StrictRequest):
-    """Declare consent for one feature category."""
-
-    model_config = ConfigDict(
-        json_schema_extra=_conditional_schema_extra(
-            _conditional_schema_branch("state", "granted"),
-            _conditional_schema_branch(
-                "state",
-                "revoked",
-                forbidden=("mode",),
-            ),
-        )
-    )
-
-    kind: Literal["consent"]
-    category: FeatureCategory
-    state: Literal["granted", "revoked"]
-    backend: IdentifierString | None = None
-    mode: Literal["persistent", "one-time"] | None = None
-
-    @model_validator(mode="after")
-    def _validate_state(self) -> Self:
-        if self.state == "revoked" and "mode" in self.model_fields_set:
-            raise ValueError("Revoked consent forbids mode")
-        return self
 
 
 class CategorizationRuleMatch(_StrictRequest):

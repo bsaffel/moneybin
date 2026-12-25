@@ -17,7 +17,6 @@ from moneybin.extractors.ofx.extractor import (
     OFXTransactionSchema,
     _decode_text_field,  # pyright: ignore[reportPrivateUsage]
     _disambiguate_colliding_fitids,  # pyright: ignore[reportPrivateUsage]
-    extract_ofx_file,
 )
 
 # Path to test fixtures directory
@@ -333,22 +332,6 @@ def test_extract_invalid_ofx_raises_error(
         extractor.extract_from_file(
             invalid_file, import_id=_IMPORT_ID, source_origin=_SOURCE_ORIGIN
         )
-
-
-@pytest.mark.unit
-def test_convenience_function(sample_ofx_file: Path) -> None:
-    """Test the convenience function for OFX extraction."""
-    results = extract_ofx_file(
-        sample_ofx_file, import_id=_IMPORT_ID, source_origin=_SOURCE_ORIGIN
-    )
-
-    # Check all expected tables are present
-    assert "accounts" in results
-    assert "transactions" in results
-    assert "balances" in results
-
-    # Check transactions were extracted
-    assert len(results["transactions"]) == 3
 
 
 @pytest.mark.unit

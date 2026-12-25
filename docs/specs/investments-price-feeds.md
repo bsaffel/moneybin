@@ -990,11 +990,12 @@ separately against the ledger rather than here.
 
 Adapters live in `src/moneybin/connectors/prices/`, matching the
 `connectors/gsheet/` shape: a network client that pulls into `raw.*`. Two
-concrete modules behind one Protocol. Provider identity is data in the
-`source_type` column, so nothing needs runtime registration.
+concrete modules, which `PriceService` reads through one Protocol of its own.
+Provider identity is data in the `source_type` column, so nothing needs runtime
+registration.
 
 ```python
-class PriceAdapter(Protocol):
+class _PriceAdapter(Protocol):
     source_type: str
     price_basis: str
 

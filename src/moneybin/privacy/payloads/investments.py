@@ -565,8 +565,7 @@ class InvestmentRecordPayload:
     RECORD_ID tier (opaque ids, safe
     to echo back). ``error_details`` uses ``list[dict[str, str]]`` (not a
     typed nested dataclass) so the introspection walker does not recurse
-    into per-item content — same rationale/shape as
-    ``payloads/categories.py``'s ``MerchantsCreatePayload``.
+    into per-item content.
     """
 
     investment_transaction_ids: Annotated[list[str], DataClass.RECORD_ID]
@@ -678,14 +677,6 @@ class SecurityLinksPendingPayload:
             groups=[SecurityLinkPendingGroup.from_domain(g) for g in groups],
             n_pending=n_pending,
         )
-
-
-@dataclass(frozen=True, slots=True)
-class SecurityLinksSetPayload:
-    """Payload for ``investments_securities_links_set`` — confirmation of the decision applied."""
-
-    decision_id: Annotated[str, DataClass.RECORD_ID]
-    status: Annotated[str, DataClass.TXN_TYPE]  # "accepted" or "rejected"
 
 
 @dataclass(frozen=True, slots=True)

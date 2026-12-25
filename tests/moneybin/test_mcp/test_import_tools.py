@@ -34,11 +34,8 @@ from moneybin.mcp.tools.import_tools import (
     import_confirm_coarse,
     import_files,
     import_files_coarse,
-    import_formats,
-    import_preview,
     import_preview_coarse,
     import_revert_coarse,
-    import_status,
     import_status_coarse,
 )
 from moneybin.metrics.observations import MetricObservations
@@ -97,6 +94,265 @@ async def test_import_workflow_registrar_preserves_seven_trust_boundaries() -> N
     confirm = next(tool for tool in tools if tool.name == "import_confirm")
     assert "confirmation_token" in confirm.parameters["properties"]
     assert "approved_sign_convention" in confirm.parameters["properties"]
+
+
+@pytest.fixture
+def account_statements(
+    mcp_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> list[str]:
+    """Same basename and last four, different full numbers and directories."""
+    from moneybin.database import get_database
+    from moneybin.repositories.account_names_repo import AccountNamesRepo
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    with get_database(read_only=False) as db:
+        db.execute("""
+            UPDATE core.dim_accounts SET institution_slug='sample-bank', last_four='1111'
+        """)
+        names = AccountNamesRepo(db)
+        names.rename("ACC001", "Joint Checking", actor="human")
+        names.rename("ACC002", "Family Savings", actor="human")
+    template = Path("tests/fixtures/ofx/sample_minimal.ofx").read_text()
+    paths: list[str] = []
+    for index in range(3):
+        path = tmp_path / str(index) / "statement.ofx"
+        path.parent.mkdir()
+        path.write_text(template.replace("<ACCTID>1111", f"<ACCTID>98765{index}1111"))
+        paths.append(str(path.resolve()))
+    return paths
+
+
+@pytest.mark.parametrize(
+    ("selector", "other"),
+    [("Family Savings", "ACC002"), ("family-savings", "ACC002"), ("ACC001", "ACC001")],
+)
+async def test_batch_routes_each_ref_to_its_explicit_account(
+    account_statements: list[str], selector: str, other: str
+) -> None:
+    from moneybin.database import get_database
+    from moneybin.orchestration.refresh import RefreshResult
+
+    first, second, _ = account_statements
+    paths = [first, second]
+    pending = await import_files_coarse(paths=paths, refresh=False)
+    assert [row.status for row in pending.data.files] == ["confirmation_required"] * 2
+    [retry] = [a for a in pending.actions if "account_bindings_by_path" in a]
+    assert all(path in retry for path in paths)
+    assert retry.count("@0") == 2
+    assert "9876501111" not in pending.to_json()
+    assert "9876511111" not in pending.to_json()
+    with get_database(read_only=True) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM app.account_links WHERE source_type = 'ofx'"
+        ).fetchone() == (0,)
+
+    bindings = {second: {"@0": selector}, first: {"@0": "ACC001"}}
+    with patch(
+        "moneybin.services.import_service._refresh",
+        return_value=RefreshResult(applied=True, duration_seconds=0.1),
+    ) as refresh:
+        result = await import_files_coarse(
+            paths=paths, account_bindings_by_path=bindings
+        )
+    assert result.data.imported_count == 2
+    assert result.data.transforms_applied
+    refresh.assert_called_once()
+    with get_database(read_only=True) as db:
+        assert db.execute("""
+            SELECT ref_value, account_id FROM app.account_links
+            WHERE source_type='ofx' AND ref_kind='source_native' AND status='accepted'
+            ORDER BY ref_value
+        """).fetchall() == [("9876501111", "ACC001"), ("9876511111", other)]
+
+    again = await import_files_coarse(
+        paths=paths, refresh=False, account_bindings_by_path=bindings
+    )
+    assert again.error is None
+    assert again.data.imported_count == again.data.failed_count == 0
+    assert again.data.already_imported_count == 2
+    assert [(row.status, row.import_id) for row in again.data.files] == [
+        ("already_imported", row.import_id) for row in result.data.files
+    ]
+    assert all(row.rows_loaded == 0 for row in again.data.files)
+    with get_database(read_only=True) as db:
+        assert db.execute("SELECT COUNT(*) FROM raw.ofx_transactions").fetchone() == (
+            4,
+        )
+        assert db.execute("SELECT COUNT(*) FROM app.import_log").fetchone() == (2,)
+    forced = await import_files_coarse(
+        paths=paths, refresh=False, force=True, account_bindings_by_path=bindings
+    )
+    assert forced.data.imported_count == 2
+    assert {row.import_id for row in forced.data.files}.isdisjoint(
+        row.import_id for row in result.data.files
+    )
+    with get_database(read_only=True) as db:
+        assert db.execute("SELECT COUNT(*) FROM raw.ofx_transactions").fetchone() == (
+            4,
+        )
+        assert db.execute("SELECT COUNT(*) FROM app.import_log").fetchone() == (4,)
+
+
+@pytest.mark.parametrize("with_sibling", [False, True])
+async def test_batch_ref_cannot_fall_back_to_an_ofx_source_key(
+    account_statements: list[str], with_sibling: bool
+) -> None:
+    from moneybin.database import get_database
+
+    first, second, _ = account_statements
+    path = Path(first)
+    path.write_text(path.read_text().replace("9876501111", "@9"))
+    result = await import_files_coarse(
+        paths=[first, second] if with_sibling else [first],
+        refresh=False,
+        account_bindings_by_path={first: {"@9": "ACC001"}},
+    )
+    assert result.data.files[0].status == "failed"
+    assert "proposal_ref" in (result.data.files[0].error or "")
+    with get_database(read_only=True) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM app.account_links WHERE source_type = 'ofx'"
+        ).fetchone() == (0,)
+        assert db.execute("SELECT COUNT(*) FROM app.import_log").fetchone() == (0,)
+
+    # The single-file argument still accepts the institution's raw source key.
+    flat = await import_files_coarse(
+        paths=[first], refresh=False, account_bindings={"@9": "ACC001"}
+    )
+    assert flat.data.imported_count == 1
+
+
+async def test_batch_retries_only_pending_accounts(
+    account_statements: list[str],
+) -> None:
+    first, second, third = account_statements
+    result = await import_files_coarse(
+        paths=account_statements,
+        refresh=False,
+        account_bindings_by_path={first: {"@0": "new"}, second: {"@0": "missing"}},
+    )
+    created, invalid, pending = result.data.files
+    assert created.status == "imported" and len(created.accounts_created) == 1
+    assert invalid.status == "failed" and "9876511111" not in str(invalid.error)
+    assert pending.status == "confirmation_required"
+    [retry] = [a for a in result.actions if "account_bindings" in a]
+    assert third in retry and first not in retry and second not in retry
+    retried = await import_files_coarse(
+        paths=[third], refresh=False, account_bindings_by_path={third: {"@0": "ACC002"}}
+    )
+    assert retried.data.imported_count == 1
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "mixed",
+        "metadata_by_path",
+        "metadata_batch",
+        "duplicate",
+        "symlink",
+        "hardlink",
+        "alias",
+        "unknown",
+        "raw",
+        "basename",
+    ],
+)
+def test_invalid_batch_routing_precedes_any_write(
+    case: str, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    def unexpected_database(**_kwargs: object) -> None:
+        pytest.fail("database opened")
+
+    monkeypatch.setattr(import_tools_module, "get_database", unexpected_database)
+    first = tmp_path / "first.ofx"
+    first.touch()
+    alias = tmp_path / "alias.ofx"
+    if case == "hardlink":
+        alias.hardlink_to(first)
+    else:
+        alias.symlink_to(first)
+    paths = [str(first)]
+    by_path = {str(first): {"@0": "new"}}
+    if case == "metadata_batch":
+        second = tmp_path / "second.ofx"
+        second.touch()
+        paths.append(str(second))
+    elif case == "duplicate":
+        paths *= 2
+    elif case in {"symlink", "hardlink"}:
+        paths.append(str(alias))
+    elif case == "alias":
+        by_path[str(alias)] = {"@0": "ACC001"}
+    elif case == "unknown":
+        by_path[str(tmp_path / "other.ofx")] = {"@0": "new"}
+    elif case == "raw":
+        by_path[str(first)] = {"9876501111": "new"}
+    elif case == "basename":
+        monkeypatch.chdir(tmp_path)
+        other = tmp_path / "other" / first.name
+        other.parent.mkdir()
+        other.write_text("different statement")
+        paths.append(str(other))
+        by_path = {first.name: {"@0": "new"}}
+    with pytest.raises(UserError) as exc:
+        import_files(
+            paths=paths,
+            account_bindings={"@0": "new"} if case == "mixed" else None,
+            account_bindings_by_path=None if case == "metadata_batch" else by_path,
+            account_metadata=(
+                {"@0": {"account_name": "Trip Fund"}}
+                if case.startswith("metadata_")
+                else None
+            ),
+        )
+    assert exc.value.code == error_codes.INFRA_INVALID_INPUT
+    assert "9876501111" not in str(exc.value)
+
+
+async def test_batch_routes_explicit_relative_paths_before_content_dedup(
+    account_statements: list[str], monkeypatch: MonkeyPatch
+) -> None:
+    first, second, _ = map(Path, account_statements)
+    monkeypatch.chdir(first.parent)
+    second.write_bytes(first.read_bytes())
+    result = await import_files_coarse(
+        paths=[first.name, str(second)],
+        refresh=False,
+        account_bindings_by_path={first.name: {"@0": "ACC001"}},
+    )
+    first_row, second_row = result.data.files
+    assert first_row.status == "imported"
+    assert second_row.status == "already_imported"
+    assert second_row.import_id == first_row.import_id
+    assert second_row.rows_loaded == 0
+
+
+async def test_import_files_preserves_single_file_account_naming(
+    account_statements: list[str],
+) -> None:
+    from moneybin.database import get_database
+    from moneybin.services.account_service import AccountService
+
+    first, *_ = account_statements
+    pending = await import_files_coarse(paths=[first], refresh=False)
+    assert pending.data.files[0].status == "confirmation_required"
+    [retry] = [a for a in pending.actions if "account_bindings_by_path" in a]
+    assert "account_metadata" in retry
+    assert "suggested_name" in retry
+
+    result = await import_files_coarse(
+        paths=[first],
+        refresh=False,
+        account_bindings={"@0": "new"},
+        account_metadata={"@0": {"account_name": "Trip Fund"}},
+    )
+    [created] = result.data.files[0].accounts_created
+    assert created["account_name"] == "Trip Fund"
+    with get_database(read_only=True) as db:
+        assert AccountService(db).resolve_account("trip-fund") == created["account_id"]
 
 
 async def test_import_revert_schema_admits_the_confirmation_token_round_trip() -> None:
@@ -2053,6 +2309,10 @@ async def test_import_preview_pdf_sign_mode_routes_to_human_confirm(
         response = await import_preview_coarse(file_path=str(pdf))
 
     assert response.data.kind == "pdf_sign"
+    assert response.data.sign_convention == "negative_is_income"
+    assert response.data.sign_evidence == ["minimum payment", "credit limit"]
+    assert response.data.sign_sample_rows[0].as_printed == "150.00"
+    assert response.data.sign_sample_rows[0].as_recorded == "-150.00"
     assert any(
         f"import_confirm(preview_id='{response.data.preview_id}')" in action
         for action in response.actions
@@ -4434,24 +4694,6 @@ async def test_import_status_coarse_normalizes_selected_section_order(
     ]
 
 
-async def test_import_status_coarse_preserves_legacy_section_data(
-    mcp_db: object,
-) -> None:
-    legacy_imports = import_status(limit=100)
-    legacy_formats = import_formats()
-    from moneybin.mcp.tools.import_inbox import import_inbox_pending
-
-    legacy_inbox = import_inbox_pending()
-
-    response = await import_status_coarse()
-    imports, formats, inbox = response.data.sections
-
-    assert imports.records == legacy_imports.data.records
-    assert formats.formats == legacy_formats.data.formats
-    assert inbox.would_process == legacy_inbox.data.would_process
-    assert inbox.ignored == legacy_inbox.data.ignored
-
-
 @pytest.mark.parametrize(
     ("sections", "import_id", "limit", "cursor", "code"),
     [
@@ -5133,8 +5375,8 @@ class TestImportFilesConfirmationRequired:
     ) -> None:
         """A source key is unambiguous only within one file — refuse, don't drop.
 
-        The batch path can't route bindings per-file. Silently ignoring them
-        would hand the agent the same account_confirmation back on every retry.
+        Flat answers have no path. Silently ignoring them would hand the
+        agent the same account_confirmation back on every retry.
         """
         first = tmp_path / "statements" / "a.ofx"
         first.parent.mkdir(parents=True)
@@ -5953,186 +6195,55 @@ class TestImportFilesPdfSign:
         assert "Validation failed" not in actions
 
 
-class TestImportPreviewTabular:
-    """import_preview surfaces header/reconciliation transparency for tabular files.
-
-    Regression coverage for the silent-header-eating AX gap: the preview
-    envelope gave no signal that a row had been consumed as a header, or that
-    row counts didn't reconcile.
-    """
-
-    async def test_preview_surfaces_header_and_reconciliation_fields(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        csv_file = tmp_path / "statements" / "basic.csv"
-        csv_file.parent.mkdir(parents=True)
-        csv_file.write_text("Date,Amount,Description\n2026-01-01,42.50,Coffee\n")
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-
-        result = import_preview(file_path=str(csv_file))
-
-        from moneybin.privacy.payloads.imports import ImportPreviewPayload
-
-        data = result.data
-        assert isinstance(data, ImportPreviewPayload)
-        assert data.has_header is True
-        assert data.skip_rows == 0
-        assert data.rows_in_file == 2  # 1 header + 1 data row
-        assert data.header_row_looks_like_data is False
-
-    async def test_preview_flags_headerless_csv(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        csv_file = tmp_path / "statements" / "wf.csv"
-        csv_file.parent.mkdir(parents=True)
-        csv_file.write_text(
+@pytest.mark.parametrize(
+    ("content", "has_header"),
+    [
+        ("Date,Amount,Description\n2026-01-01,42.50,Coffee\n", True),
+        (
             '"04/16/2026","150.00","*","","RECURRING TRANSFER FROM ACME"\n'
-            '"04/15/2026","-150.00","*","","RECURRING TRANSFER TO ACME"\n'
-        )
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+            '"04/15/2026","-150.00","*","","RECURRING TRANSFER TO ACME"\n',
+            False,
+        ),
+    ],
+)
+async def test_preview_says_whether_a_row_was_consumed_as_the_header(
+    mcp_db: object,
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    content: str,
+    has_header: bool,
+) -> None:
+    """Without this a first transaction read as a header disappears unnoticed."""
+    from moneybin.privacy.payloads.imports import ImportTabularPreviewCoarsePayload
 
-        result = import_preview(file_path=str(csv_file))
+    csv_file = tmp_path / "basic.csv"
+    csv_file.write_text(content)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-        from moneybin.privacy.payloads.imports import ImportPreviewPayload
+    data = (await import_preview_coarse(file_path=str(csv_file))).data
 
-        data = result.data
-        assert isinstance(data, ImportPreviewPayload)
-        assert data.has_header is False
-        assert data.skip_rows == 0
-        assert data.rows_in_file == 2
+    assert isinstance(data, ImportTabularPreviewCoarsePayload)
+    assert data.has_header is has_header
+    assert data.skip_rows == 0
+    assert data.rows_in_file == 2
+    assert data.header_row_looks_like_data is False
 
 
-class TestImportPreviewPdf:
-    """import_preview dispatches .pdf to the deterministic rung / bridge."""
+async def test_pdf_text_released_without_consent_fails_closed(
+    mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """A BridgePayload raised without consent is never forwarded."""
+    pdf = tmp_path / "statement.pdf"
+    pdf.write_bytes(b"%PDF bridge fixture")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    service = MagicMock()
+    service.pdf_preview.side_effect = _bridge_error()
 
-    async def test_pdf_deterministic_preview(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        from moneybin.services.import_service import PdfPreviewResult
+    with patch("moneybin.services.import_service.ImportService", return_value=service):
+        response = await import_preview_coarse(file_path=str(pdf))
 
-        pdf = tmp_path / "statements" / "chase.pdf"
-        pdf.parent.mkdir(parents=True)
-        pdf.touch()
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        monkeypatch.setattr(
-            "moneybin.mcp.tools.import_tools.get_database", _fake_database
-        )
-
-        mock_service = MagicMock()
-        mock_service.pdf_preview.return_value = PdfPreviewResult(
-            file_path=str(pdf),
-            deterministic=True,
-            decision_reason="passed",
-            confidence=0.95,
-            row_count=12,
-            fingerprint={"issuer": "chase"},
-        )
-        with patch(
-            "moneybin.services.import_service.ImportService",
-            return_value=mock_service,
-        ):
-            result = import_preview(file_path=str(pdf))
-
-        data = result.data
-        assert isinstance(data, dict)
-        assert data["status"] == "preview"
-        assert data["deterministic"] is True
-        assert data["row_count"] == 12
-        assert result.summary.sensitivity == "medium"
-
-    async def test_pdf_bridge_escalation_is_content_free(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        """The legacy entry cannot obtain consent, so it never carries content."""
-        pdf = tmp_path / "statements" / "chase.pdf"
-        pdf.parent.mkdir(parents=True)
-        pdf.touch()
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        monkeypatch.setattr(
-            "moneybin.mcp.tools.import_tools.get_database", _fake_database
-        )
-
-        mock_service = MagicMock()
-        mock_service.pdf_preview.side_effect = _consent_gated_bridge(pdf)
-        with patch(
-            "moneybin.services.import_service.ImportService",
-            return_value=mock_service,
-        ):
-            result = import_preview(file_path=str(pdf))
-
-        data = result.data
-        assert isinstance(data, dict)
-        assert data["status"] == "ai_assistance_required"
-        assert data["channel"] == "pdf"
-        assert "bridge_payload" not in data
-        assert "COFFEE" not in result.to_json()
-
-    async def test_pdf_bridge_without_consent_fails_closed(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        """A BridgePayload raised without consent is never forwarded."""
-        pdf = tmp_path / "statements" / "chase.pdf"
-        pdf.parent.mkdir(parents=True)
-        pdf.touch()
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        monkeypatch.setattr(
-            "moneybin.mcp.tools.import_tools.get_database", _fake_database
-        )
-
-        mock_service = MagicMock()
-        mock_service.pdf_preview.side_effect = _bridge_error()
-        with patch(
-            "moneybin.services.import_service.ImportService",
-            return_value=mock_service,
-        ):
-            with pytest.raises(RuntimeError):
-                import_preview(file_path=str(pdf))
-
-    async def test_pdf_sign_confirmation_returns_proposal(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        """A card statement surfaces the inversion, not a RuntimeError.
-
-        The handler used to reject any non-BridgePayload proposal outright, so the
-        moment pdf_preview could raise a sign confirmation, every credit-card
-        statement previewed as a server error instead of the confirm.
-        """
-        pdf = tmp_path / "statements" / "chase_card.pdf"
-        pdf.parent.mkdir(parents=True)
-        pdf.touch()
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        monkeypatch.setattr(
-            "moneybin.mcp.tools.import_tools.get_database", _fake_database
-        )
-
-        mock_service = MagicMock()
-        mock_service.pdf_preview.side_effect = _sign_error()
-        with patch(
-            "moneybin.services.import_service.ImportService",
-            return_value=mock_service,
-        ):
-            result = import_preview(file_path=str(pdf))
-
-        data = result.data
-        assert isinstance(data, dict)
-        assert data["status"] == "confirmation_required"
-        assert data["channel"] == "pdf"
-        assert data["reason"] == "sign_convention"
-        assert data["sign_convention"] == "negative_is_income"
-        assert data["sign_evidence"] == ["minimum payment", "credit limit"]
-        assert data["sign_sample_rows"][0]["as_printed"] == "150.00"
-        assert data["sign_sample_rows"][0]["as_recorded"] == "-150.00"
-
-        # The agent is told both branches, and pointed at the in-MCP human gate
-        # first — with the terminal as the fallback.
-        actions = " ".join(result.actions)
-        assert "import_confirm(preview_id=...)" in actions
-        assert "moneybin import files" in actions
-        assert "--confirm" in actions
-        assert "--sign negative_is_expense" in actions
-        # Still a dead end: import_confirm has no sign= or file_path= parameter.
-        assert "sign='negative_is_expense'" not in actions
-        assert "import_confirm(file_path=" not in actions
+    assert response.error is not None
+    assert "COFFEE" not in response.to_json()
 
 
 def test_pdf_sign_actions_lead_with_the_mcp_confirm_path() -> None:

@@ -36,7 +36,6 @@ from moneybin.limits import (
 )
 from moneybin.tables import CATEGORIES
 from moneybin.vocabulary import (
-    CATEGORIZATION_MATCH_TYPES,
     CategorizationMatchType,
 )
 
@@ -56,8 +55,6 @@ InternalMatchType = Literal["exact", "contains", "regex", "oneOf"]
 # Who authored a categorization rule: a person, or an AI proposing it.
 RuleAuthor = Literal["user", "ai"]
 
-_VALID_MATCH_TYPES: frozenset[MatchType] = CATEGORIZATION_MATCH_TYPES
-
 # OP_SCORES — adopted from Actual Budget's rules/rule-utils.ts. Higher score =
 # more specific match; specificity wins when multiple matchers fire on the same
 # row. See docs/specs/categorization-matching-mechanics.md §Matcher algorithm.
@@ -70,15 +67,6 @@ _MATCH_SHAPE_SCORES: dict[str, int] = {
     "contains": 0,
     "regex": 0,
 }
-
-
-def score_match_shape(match_type: str) -> int:
-    """Return the specificity score for a match type.
-
-    Higher = more specific. Used to order merchants in lookup precedence.
-    Unknown types return 0 (lowest specificity) — a forward-compat default.
-    """
-    return _MATCH_SHAPE_SCORES.get(match_type, 0)
 
 
 # Categorization source priority — single source of truth. Lower number =
@@ -122,8 +110,7 @@ def match_shape_case_sql(column_expr: str) -> str:
 
     Used by _fetch_merchants' ORDER BY to put more-specific match types first.
     Reading from _MATCH_SHAPE_SCORES guarantees the SQL and Python ladders
-    never drift. ELSE 0 mirrors :func:`score_match_shape`'s forward-compat
-    default for unknown types.
+    never drift. ELSE 0 is the forward-compat default for unknown types.
     """
     branches = " ".join(
         f"WHEN '{mt}' THEN {score}" for mt, score in _MATCH_SHAPE_SCORES.items()
@@ -298,16 +285,6 @@ def matcher_digest(key: MatcherKey) -> str:
     return hashlib.sha256(
         json.dumps(list(key), ensure_ascii=False, separators=(",", ":")).encode()
     ).hexdigest()
-
-
-def validate_match_type(match_type: str) -> MatchType:
-    """Validate and narrow a match_type string at a service-boundary call site."""
-    if match_type not in _VALID_MATCH_TYPES:
-        raise ValueError(
-            f"Invalid match_type: '{match_type}'. "
-            f"Must be one of: {', '.join(sorted(_VALID_MATCH_TYPES))}"
-        )
-    return match_type  # type: ignore[return-value]  # validated above
 
 
 def did_you_mean(

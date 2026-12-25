@@ -320,7 +320,7 @@ def visible_columns(
     # no declaration can name it and the intersection above would drop it. It
     # survives on its own terms: conversion relabels every amount into the
     # target currency, so without it the table states what a row is worth and
-    # loses what it was — and `echo_applied_rates`, the only other disclosure,
+    # loses what it was — and `applied_rates_note`, the only other disclosure,
     # goes to stderr, which `> report.txt` does not capture. Requirement 9's
     # 80-column bar is measured on declared projections; an explicit
     # `--display-currency` may exceed it rather than drop the provenance.

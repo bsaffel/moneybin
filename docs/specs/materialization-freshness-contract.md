@@ -226,7 +226,7 @@ currency settings only, is removed; its callers use this module.
 
 | Input | Writers |
 |---|---|
-| `app.match_decisions` | `MatchingService.run`, `set_status`, `undo`, `accept_previewed`, `accept_all_pending`; `ReviewDecisionsService.apply_ordinary`; audit undo |
+| `app.match_decisions` | `MatchingService.run`, `set_status`, `undo`, `accept_previewed`; `ReviewDecisionsService.apply_ordinary`; audit undo |
 | `app.account_settings` (restating columns) | `AccountService.settings_update` (a display-only edit restates nothing); audit undo when a restating column moved |
 | `app.balance_assertions` | `BalanceService.assert_balance`, `delete_assertion` |
 | `app.securities`, `app.lot_selections` | `InvestmentService.upsert_security` / `set_security`, `select_lots` |

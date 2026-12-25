@@ -95,16 +95,6 @@ def test_preexisting_store_never_uses_env_in_strict_scope(
     assert "forbidden-fallback" not in str(error.value)
 
 
-def test_environment_only_secret_is_refused_in_strict_scope(
-    stock_store: tuple[Keyring, list[str]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from moneybin.secrets import scheduled_secret_access
-
-    monkeypatch.setenv("MONEYBIN_SYNC__API_KEY", "forbidden-fallback")
-    with scheduled_secret_access(), pytest.raises(SecretNotFoundError):
-        SecretStore("alice").get_env("SYNC__API_KEY")
-
-
 def test_write_delete_and_failure_verification_stay_guarded(
     stock_store: tuple[Keyring, list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

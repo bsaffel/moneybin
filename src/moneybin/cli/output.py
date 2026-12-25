@@ -43,7 +43,7 @@ from pydantic import BaseModel
 # private path fails at import, not silently, if typer moves it.
 from typer._click.globals import get_current_context
 
-from moneybin.cli.render import render_human_text, render_note
+from moneybin.cli.render import render_human_text
 from moneybin.errors import UserError
 from moneybin.privacy.classified_envelope import classify
 from moneybin.privacy.log import build_tool_call_event, write_privacy_event
@@ -155,33 +155,6 @@ def share_count(value: Decimal | None) -> str | None:
     """
     # `f`, because `normalize()` alone turns `60` into `6E+1`.
     return None if value is None else format(value.normalize(), "f")
-
-
-def echo_applied_rates(
-    applied_rates: Sequence[ResolvedRate], target_currency: str | None
-) -> None:
-    """State the rates behind a converted figure, on stderr.
-
-    Requirement 10 on the surfaces that cannot read `applied_rates` off an
-    envelope. Shared by every terminal path that prints a converted number —
-    the registered reports and the investments portfolio total — because two
-    renderings of one disclosure drift apart, and the one that drifts is the
-    one nobody is looking at.
-
-    Summarized rather than enumerated: a twelve-month rollup in three
-    currencies applies thirty-six rates, and thirty-six lines under a table is
-    a wall nobody reads. The exact rate prints when there is exactly one — the
-    common case, and the only one a single line can state without choosing
-    which rate to favour. The full set rides the JSON envelope.
-
-    stderr per `cli.md` "Exit Codes & stderr": this is a diagnostic about the
-    answer, not the answer, and redirecting to a file or a downstream parser
-    must not append prose to the data stream.
-    """
-    note = applied_rates_note(applied_rates, target_currency)
-    if note is None:
-        return
-    render_note(note)
 
 
 def applied_rates_note(

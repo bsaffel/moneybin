@@ -1142,7 +1142,7 @@ class TestWriteCategorizationDualWrite:
             "INSERT INTO core.fct_transactions (transaction_id, amount, transaction_date) "
             "VALUES ('txn-active', -75, '2026-05-01')"
         )
-        svc.set_category(
+        svc.set_category_in_active_txn(
             "txn-active",
             category="ActiveTxn",
             subcategory=None,
@@ -1178,7 +1178,7 @@ class TestSetCategoryResolvesSupersededId:
             "(old_transaction_id, new_transaction_id, created_at) "
             "VALUES ('txn-superseded', 'txn-live', CURRENT_TIMESTAMP)"
         )
-        svc.set_category(
+        svc.set_category_in_active_txn(
             "txn-superseded",
             category="Reseated",
             subcategory=None,
@@ -1208,7 +1208,7 @@ class TestSetCategoryResolvesSupersededId:
         svc.create_category("Orphanable")
         _mark_live(db)  # oracle present, but without the referenced id
         with pytest.raises(UserError, match="transaction reference") as exc_info:
-            svc.set_category(
+            svc.set_category_in_active_txn(
                 "never-existed",
                 category="Orphanable",
                 subcategory=None,

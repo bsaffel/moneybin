@@ -201,8 +201,7 @@ class TabularFormatsRepo(BaseRepo):
         """Delete a saved format; capture the full prior row in ``before``.
 
         Returns ``None`` (without emitting audit) when no format with this name
-        exists — the writer contract is lookup-or-noop (mirrors the prior
-        ``delete_format_from_db`` boolean), not assert-exists.
+        exists — the writer contract is lookup-or-noop, not assert-exists.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
             before = self._fetch_row(name)

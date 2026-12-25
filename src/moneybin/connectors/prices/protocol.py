@@ -1,6 +1,6 @@
 """The shared shape every price adapter speaks.
 
-One Protocol, two concrete adapters. The types here are deliberately the shape
+The types here are deliberately the shape
 of a raw.security_prices row rather than a provider payload: an adapter's whole
 job is to turn whatever a provider serves into rows this codebase can store
 without a second translation step.
@@ -8,11 +8,9 @@ without a second translation step.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from typing import Protocol
 
 from moneybin.vocabulary import PRICE_BASES
 
@@ -78,21 +76,3 @@ class PriceFetchResult:
 
     observations: tuple[PriceObservation, ...]
     failures: tuple[PriceFetchFailure, ...]
-
-
-class PriceAdapter(Protocol):
-    """A market-data provider that can price securities over a date window."""
-
-    source_type: str
-    price_basis: str
-
-    def fetch(
-        self, securities: Sequence[SecurityRef], start: date, end: date
-    ) -> PriceFetchResult:
-        """Return observations for `securities` over the inclusive window.
-
-        Never raises for a single security's failure — that lands in
-        `result.failures`. Raises only on a whole-batch condition, such as a
-        missing or rejected credential.
-        """
-        ...

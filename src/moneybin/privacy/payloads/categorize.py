@@ -14,7 +14,6 @@ Tier derivation summary:
   - ``CategorizeRulesPayload``     → Tier.HIGH (via RuleRow)
   - ``RulesCreatePayload``         → Tier.MEDIUM (USER_NOTE via
                                     RuleConflictDetail.name)
-  - ``RulesDeletePayload``         → Tier.LOW  (RECORD_ID — rule_id only)
   - ``PendingTxnRow``              → Tier.HIGH (TXN_AMOUNT via amount;
                                     account_id = RECORD_ID per spec D6)
   - ``CatPendingPayload``          → Tier.HIGH (via PendingTxnRow)
@@ -299,14 +298,6 @@ class RulesCreatePayload:
 # ---------------------------------------------------------------------------
 # transactions_categorize_rules_delete
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class RulesDeletePayload:
-    """Payload for transactions_categorize_rules_delete."""
-
-    rule_id: Annotated[str, DataClass.RECORD_ID]
-    action: Annotated[str, DataClass.TXN_TYPE]
 
 
 # ---------------------------------------------------------------------------

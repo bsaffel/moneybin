@@ -785,10 +785,9 @@ Guard-2 free-text resolution):
   **Both accept surfaces disclose, not only the direct one.** The batched path
   returns just its `IdentityDecisionPlan`, so that plan carries the
   `RefreshResult` out — `apply_identity` attaches it after its commit — and
-  `IdentityLinksDecidePayload` exposes the same two fields as
-  `AccountLinksSetPayload`. Without that, the identical merge driven through
-  `identity_links_decide` returns an apparently clean result over a silent
-  auto-merge: the same invisibility, on the other seam.
+  `IdentityLinksDecidePayload` exposes both fields. Without that, the identical
+  merge driven through `identity_links_decide` returns an apparently clean
+  result over a silent auto-merge: the same invisibility, on the other seam.
 
   **The pass retires transfers it invalidates.** Dedup blocking requires
   `a.account_id = b.account_id`, so two rows each already claimed as a transfer
@@ -819,7 +818,7 @@ Guard-2 free-text resolution):
   | Matcher pass (auto-merge, post-merge re-match, any `refresh`) | `TransactionMatcher.run` | Between the dedup tiers and Tier 4 |
   | Single accept (`transactions_matches_set`, `review --confirm`) | `MatchingService.set_status` | Inside the accept's own transaction |
   | Batch review accept (`reviews_decide`) | `ReviewDecisionsService.apply_ordinary` | Once after the batch's writes, inside its transaction |
-  | Bulk accept (`review --confirm-all`) | `MatchingService.accept_all_pending` | Inside the batch transaction |
+  | Bulk accept (`review --confirm-all`) | `MatchingService.accept_previewed` | Inside the batch transaction |
 
   The batch row is the one that reads as a duplicate of the single accept and
   is not: `reviews_decide` never reaches `set_status`. It writes match rows
@@ -878,9 +877,9 @@ Guard-2 free-text resolution):
   The bulk path owes the same correction and cannot get it from one row.
   `review --confirm-all` folds every queued edge at once, so a batch holding a
   dedup edge *and* a transfer that edge invalidates reverses one of its own rows
-  inside its own transaction. `accept_all_pending` therefore returns
+  inside its own transaction. `accept_previewed` therefore returns
   `BulkAcceptOutcome` (`accepted`, `reversed_by_reconciliation`,
-  `transfers_retired`): `accept_pending` hands back the ids it flipped, and the
+  `transfers_retired`): `accept_ids` hands back the ids it flipped, and the
   accepted count is re-read over exactly those after the reconciliation.
   `transfers_retired` cannot stand in for the subtraction — it also counts
   transfers accepted in earlier sessions, so netting it against the batch would
@@ -1676,9 +1675,7 @@ classification walks only the payload, so the tool declares the difference with
 `discloses=Tier.MEDIUM` and the decorator folds it in as a floor. Without it the
 privacy audit event would record `low` for a call that showed the caller
 medium-tier data, and a future consent gate would admit the call on the wrong
-tier. `accounts_links_set` renders the same evidence and needs no declaration:
-it is an unregistered internal callback with no caller, so its prompt reaches
-nobody. Registering it means declaring the tier in the same change.
+tier.
 
 ## Testing
 

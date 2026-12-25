@@ -307,9 +307,6 @@ def test_catalog_surfaces_a_contested_name_without_choosing_a_winner(
 
     catalog = get_report_catalog(saved_db)
 
-    assert catalog.name_collisions() == {
-        "spending_trend": ("core:spending_trend", report_id),
-    }
     assert catalog.resolve(report_id).report_id == report_id
     with pytest.raises(UserError) as raised:
         catalog.resolve("spending_trend")

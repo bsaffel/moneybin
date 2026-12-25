@@ -12,7 +12,7 @@ from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.investments import event_choices, event_fingerprints
-from moneybin.investments.event_planning import build_plan
+from moneybin.investments.event_planning import evaluate_plan
 from moneybin.repositories.investment_match_decisions_repo import (
     InvestmentMatchDecisionsRepo,
 )
@@ -278,7 +278,7 @@ def test_persisted_previous_algorithm_proposal_is_stale_after_choice_upgrade(
     with monkeypatch.context() as old:
         old.setattr(event_fingerprints, "ALGORITHM_VERSION", "investment_match_v1")
         proposal = replace(
-            build_plan(*facts)[0], algorithm_version="investment_match_v1"
+            evaluate_plan(*facts).proposals[0], algorithm_version="investment_match_v1"
         )
     proposal_id = InvestmentMatchDecisionsRepo(comparison_db).insert_pending(
         proposal, actor="test"

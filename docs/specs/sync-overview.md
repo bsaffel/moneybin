@@ -296,9 +296,8 @@ environment variable.
 **Response models** (Pydantic):
 
 All server responses are typed with Pydantic models: `AuthToken`,
-`LinkInitiateResponse`, `LinkStatusResponse`, `SyncTriggerResponse`,
-`SyncDataResponse`, `SyncAckResponse`, and `ConnectedInstitution`. Field
-constraints enforce validation at the system boundary per `.claude/rules/security.md`.
+`LinkInitiateResponse`, `LinkStatusResponse`, `SyncDataResponse`, and
+`ConnectedInstitution`. Field constraints enforce validation at the system boundary per `.claude/rules/security.md`.
 
 ### Connection health
 

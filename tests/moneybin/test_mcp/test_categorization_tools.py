@@ -10,28 +10,20 @@ from __future__ import annotations
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from fastmcp import FastMCP
 
 from moneybin import error_codes
 from moneybin.database import get_database
-from moneybin.errors import UserError
-from moneybin.mcp.tools.categories import (
-    categories,
-    categories_set,
-)
 from moneybin.mcp.tools.taxonomy import register_taxonomy_tools
 from moneybin.mcp.tools.transactions_categorize import (
     register_categorization_coarse_reads,
     register_categorization_coarse_writes,
     register_transactions_categorize_tools,
-    transactions_categorize_auto_accept,
     transactions_categorize_commit,
-    transactions_categorize_pending,
     transactions_categorize_rules_coarse,
-    transactions_categorize_rules_create,
     transactions_categorize_rules_set_coarse,
     transactions_categorize_stats,
 )
@@ -41,7 +33,6 @@ from moneybin.mcp.tools.transactions_categorize_assist import (
 from moneybin.privacy.introspection import derive_tier, extract_data_classes
 from moneybin.privacy.payloads.categorize import (
     CategorizationRulesCoarsePayload,
-    RuleConflictDetail,
     RulesCreatePayload,
 )
 from moneybin.privacy.taxonomy import DataClass, Tier
@@ -50,13 +41,6 @@ from moneybin.protocol.write_contracts import (
     CategorizationRuleTarget,
 )
 from moneybin.repositories.categorization_rules_repo import CategorizationRulesRepo
-from moneybin.services.auto_rule_service import AutoConfirmResult
-from moneybin.services.categorization import CategorizationRuleInput
-from moneybin.services.categorization.applier import RuleCreationResult
-from tests.moneybin.db_helpers import (
-    insert_three_pending_transactions,
-    seed_categories_view,
-)
 
 pytestmark = pytest.mark.usefixtures("mcp_db")
 
@@ -91,58 +75,6 @@ class TestCategorizeToolRegistration:
         assert "summary" in parsed
         assert "data" in parsed
         assert parsed["summary"]["sensitivity"] == "low"
-
-    @pytest.mark.unit
-    async def test_categorize_categories_returns_envelope(self, mcp_db: object) -> None:
-        """List categories returns a valid envelope (empty when no data)."""
-        cat_result = (categories()).to_dict()
-        assert "summary" in cat_result
-        assert "data" in cat_result
-        # data is now a typed CategoriesPayload dict with a "categories" list field
-        assert isinstance(cat_result["data"]["categories"], list)
-
-
-class TestCategorySetWritePath:
-    """categories_set routes writes to the right backing table."""
-
-    @pytest.mark.unit
-    async def test_set_default_category_writes_override(self, mcp_db: Path) -> None:
-        with get_database(read_only=False) as db:
-            seed_categories_view(db)
-
-        categories_set(category_id="FND", is_active=False)
-
-        with get_database(read_only=False) as db:
-            rows = db.execute(
-                "SELECT category_id, is_active FROM app.category_overrides"
-            ).fetchall()
-        assert rows == [("FND", False)]
-
-    @pytest.mark.unit
-    async def test_set_user_category_updates_user_categories(
-        self, mcp_db: Path
-    ) -> None:
-        with get_database(read_only=False) as db:
-            seed_categories_view(db)
-            db.execute("""
-                INSERT INTO app.user_categories
-                (category_id, category, subcategory, is_active)
-                VALUES ('CUSTOM1', 'Childcare', 'Daycare', true)
-            """)
-
-        categories_set(category_id="CUSTOM1", is_active=False)
-
-        with get_database(read_only=False) as db:
-            rows = db.execute(
-                "SELECT is_active FROM app.user_categories WHERE category_id = ?",
-                ["CUSTOM1"],
-            ).fetchall()
-            # Override table is for defaults only — user category updates must not write here.
-            override_count = db.execute(
-                "SELECT COUNT(*) FROM app.category_overrides"
-            ).fetchone()
-        assert rows == [(False,)]
-        assert override_count == (0,)
 
 
 class TestTransactionsCategorizeRun:
@@ -221,88 +153,6 @@ class TestTransactionsCategorizeRun:
         assert "methods" in result["error"]["message"]
 
 
-class TestTransactionsCategorizeImproveAi:
-    """transactions_categorize_improve_ai tool wiring and response envelope."""
-
-    @pytest.mark.unit
-    async def test_upgrades_confident_ai_row_to_provider_native(
-        self, mcp_db: Path
-    ) -> None:
-        """An ai-guessed row whose Plaid category bridges confidently is upgraded.
-
-        Mirrors the CLI integration test's seeding
-        (``tests/integration/test_categorize_improve_ai_cli.py``): a confident
-        (HIGH) Plaid bridge mapping plus a pre-existing ``ai``-guessed
-        categorization that the upgrade pass should overwrite.
-        """
-        from moneybin.mcp.tools.transactions_categorize import (
-            transactions_categorize_improve_ai,
-        )
-
-        with get_database(read_only=False) as db:
-            db.execute(
-                "INSERT INTO seeds.category_source_map "
-                "(source_type, source_category_code, code_level, category_id, "
-                "source_taxonomy_version) VALUES "
-                "('plaid', 'FOOD_AND_DRINK_GROCERIES', 'detailed', 'FND-GRO', 'plaid_pfc_v2')"
-            )
-            db.execute(
-                "INSERT INTO seeds.categories "
-                "(category_id, category, subcategory, description) "
-                "VALUES ('FND-GRO', 'Groceries', NULL, 'test category')"
-            )
-            db.execute("CREATE SCHEMA IF NOT EXISTS prep")
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS prep.int_transactions__merged ("
-                "  transaction_id VARCHAR PRIMARY KEY, "
-                "  category_detailed VARCHAR, "
-                "  plaid_category VARCHAR, "
-                "  category_confidence VARCHAR"
-                ")"
-            )
-            db.execute(
-                "INSERT INTO prep.int_transactions__merged "
-                "(transaction_id, category_detailed, plaid_category, category_confidence) "
-                "VALUES ('t1', 'FOOD_AND_DRINK_GROCERIES', 'FOOD_AND_DRINK', 'HIGH')"
-            )
-            db.execute(
-                "INSERT INTO app.transaction_categories "
-                "(transaction_id, category, categorized_by) "
-                "VALUES ('t1', 'Shopping', 'ai')"
-            )
-            # The write-time curation seam (issue #538) requires 't1' to name
-            # a live transaction before the upgrade write will accept it —
-            # prep.int_transactions__merged above is only the PFC-code source
-            # the categorizer reads to decide what to write.
-            db.execute(
-                "INSERT INTO core.fct_transactions "
-                "(transaction_id, amount, transaction_date) "
-                "VALUES ('t1', -10.00, '2026-01-01')"
-            )
-
-        result = (transactions_categorize_improve_ai()).to_dict()
-        # ImproveAiPayload has only an AGGREGATE field → Tier.LOW derived sensitivity
-        assert result["summary"]["sensitivity"] == "low"
-        assert result["data"]["upgraded_count"] == 1
-
-        with get_database(read_only=True) as db:
-            row = db.execute(
-                "SELECT category, categorized_by FROM app.transaction_categories "
-                "WHERE transaction_id = 't1'"
-            ).fetchone()
-        assert row == ("Groceries", "provider_native")
-
-    @pytest.mark.unit
-    async def test_no_upgradeable_rows_returns_zero(self, mcp_db: Path) -> None:
-        """With no ai-guessed rows to upgrade, the count is zero."""
-        from moneybin.mcp.tools.transactions_categorize import (
-            transactions_categorize_improve_ai,
-        )
-
-        result = (transactions_categorize_improve_ai()).to_dict()
-        assert result["data"]["upgraded_count"] == 0
-
-
 class TestTransactionsCategorizeCommit:
     """transactions_categorize_commit tool wiring and response envelope."""
 
@@ -361,31 +211,6 @@ class TestCategorizationStatsIncludeAuto:
         # Default (include_auto=False) returns flat stats, not nested overall/auto.
         assert "total_transactions" in result["data"]
         assert "auto" not in result["data"]
-
-
-class TestCategorizePendingSortParam:
-    """transactions_categorize_pending sort parameter."""
-
-    @staticmethod
-    def _install_view_with_transactions() -> None:
-        with get_database(read_only=False) as db:
-            insert_three_pending_transactions(db)
-
-    @pytest.mark.unit
-    async def test_categorize_pending_sort_impact(self, mcp_db: object) -> None:
-        self._install_view_with_transactions()
-        result = (transactions_categorize_pending(sort="impact", limit=10)).to_dict()
-        amounts = [r["amount"] for r in result["data"]["transactions"]]
-        ages = [r["age_days"] for r in result["data"]["transactions"]]
-        impacts = [abs(float(a)) * d for a, d in zip(amounts, ages, strict=True)]
-        assert impacts == sorted(impacts, reverse=True)
-
-    @pytest.mark.unit
-    async def test_categorize_pending_sort_date_default(self, mcp_db: object) -> None:
-        self._install_view_with_transactions()
-        result = (transactions_categorize_pending(sort="date", limit=10)).to_dict()
-        dates = [r["transaction_date"] for r in result["data"]["transactions"]]
-        assert dates == sorted(dates, reverse=True)
 
 
 def _rule_target(
@@ -778,113 +603,6 @@ class TestCategorizationRulesCoarseReads:
         assert derive_tier(CategorizationRulesCoarsePayload) is Tier.HIGH
 
 
-class TestAllowBroadWiring:
-    """MCP-level wiring tests for allow_broad forwarding.
-
-    Mirrors the CLI wiring tests (test_categorize_rules_commands.py::
-    test_rules_create_allow_broad_forwards_true,
-    test_categorize_auto_commands.py::test_auto_accept_allow_broad_forwards_true)
-    — the CLI got these; the MCP tools did not.
-    """
-
-    _RULE_DICT: dict[str, str | float | int | None] = {
-        "name": "Transfer TO",
-        "merchant_pattern": "TO",
-        "category": "Transfer",
-        "subcategory": "Internal Transfer",
-        "match_type": "contains",
-    }
-    _EXPECTED_ITEM = CategorizationRuleInput(
-        name="Transfer TO",
-        merchant_pattern="TO",
-        category="Transfer",
-        subcategory="Internal Transfer",
-        match_type="contains",
-    )
-
-    @staticmethod
-    def _rule_result() -> RuleCreationResult:
-        return RuleCreationResult(
-            created=1, existing=0, skipped=0, error_details=[], rule_ids=["r1"]
-        )
-
-    @pytest.mark.unit
-    @patch("moneybin.mcp.tools.transactions_categorize.get_database")
-    @patch("moneybin.services.categorization.CategorizationService.create_rules")
-    async def test_rules_create_forwards_allow_broad_true(
-        self, mock_create_rules: MagicMock, mock_get_db: MagicMock
-    ) -> None:
-        """allow_broad=True forwards to CategorizationService.create_rules()."""
-        mock_get_db.return_value.__enter__.return_value = MagicMock()
-        mock_create_rules.return_value = self._rule_result()
-
-        transactions_categorize_rules_create(rules=[self._RULE_DICT], allow_broad=True)
-
-        mock_create_rules.assert_called_once_with(
-            [self._EXPECTED_ITEM],
-            reapply=False,
-            created_by="ai",
-            actor="mcp",
-            allow_broad=True,
-        )
-
-    @pytest.mark.unit
-    @patch("moneybin.mcp.tools.transactions_categorize.get_database")
-    @patch("moneybin.services.categorization.CategorizationService.create_rules")
-    async def test_rules_create_allow_broad_defaults_to_false(
-        self, mock_create_rules: MagicMock, mock_get_db: MagicMock
-    ) -> None:
-        """Without allow_broad, create_rules() is called with allow_broad=False."""
-        mock_get_db.return_value.__enter__.return_value = MagicMock()
-        mock_create_rules.return_value = self._rule_result()
-
-        transactions_categorize_rules_create(rules=[self._RULE_DICT])
-
-        mock_create_rules.assert_called_once_with(
-            [self._EXPECTED_ITEM],
-            reapply=False,
-            created_by="ai",
-            actor="mcp",
-            allow_broad=False,
-        )
-
-    @pytest.mark.unit
-    @patch("moneybin.mcp.tools.transactions_categorize.get_database")
-    @patch("moneybin.services.auto_rule_service.AutoRuleService.accept")
-    async def test_auto_accept_forwards_allow_broad_true(
-        self, mock_accept: MagicMock, mock_get_db: MagicMock
-    ) -> None:
-        """allow_broad=True forwards to AutoRuleService.accept() (F17 Layer 3 override)."""
-        mock_get_db.return_value.__enter__.return_value = MagicMock()
-        mock_accept.return_value = AutoConfirmResult(
-            approved=1, rejected=0, skipped=0, newly_categorized=0, rule_ids=["r1"]
-        )
-
-        transactions_categorize_auto_accept(accept=["a1"], allow_broad=True)
-
-        mock_accept.assert_called_once_with(
-            accept=["a1"], reject=[], actor="mcp", allow_broad=True
-        )
-
-    @pytest.mark.unit
-    @patch("moneybin.mcp.tools.transactions_categorize.get_database")
-    @patch("moneybin.services.auto_rule_service.AutoRuleService.accept")
-    async def test_auto_accept_allow_broad_defaults_to_false(
-        self, mock_accept: MagicMock, mock_get_db: MagicMock
-    ) -> None:
-        """Without allow_broad, accept() is called with allow_broad=False."""
-        mock_get_db.return_value.__enter__.return_value = MagicMock()
-        mock_accept.return_value = AutoConfirmResult(
-            approved=1, rejected=0, skipped=0, newly_categorized=0, rule_ids=["r1"]
-        )
-
-        transactions_categorize_auto_accept(accept=["a1"])
-
-        mock_accept.assert_called_once_with(
-            accept=["a1"], reject=[], actor="mcp", allow_broad=False
-        )
-
-
 @pytest.mark.unit
 def test_the_auto_review_accept_hint_is_built_per_surface() -> None:
     """A shared adapter must not hand one audience the other's invocation.
@@ -927,126 +645,3 @@ class TestRuleConflictPayloadPrivacy:
 
         assert DataClass.USER_NOTE in classes
         assert derive_tier(RulesCreatePayload) is Tier.MEDIUM
-
-    @pytest.mark.unit
-    def test_rules_create_reports_conflicts_without_claiming_nothing_changed(
-        self,
-    ) -> None:
-        """A batch that created a row really wrote, so it is not a failure."""
-        result = RuleCreationResult(
-            created=1,
-            existing=0,
-            skipped=0,
-            error_details=[],
-            rule_ids=["r2"],
-            conflicts=1,
-            conflict_ids=["conf_aaaaaaaaaaaaaaaa"],
-            conflict_details=[
-                RuleConflictDetail(
-                    conflict_id="conf_aaaaaaaaaaaaaaaa",
-                    name="Transfer TO",
-                    existing_rule_id="r1",
-                    reason="Rule r1 already matches this pattern.",
-                )
-            ],
-        )
-        with (
-            patch(
-                "moneybin.mcp.tools.transactions_categorize.get_database"
-            ) as mock_get_db,
-            patch(
-                "moneybin.mcp.tools.transactions_categorize.CategorizationService"
-            ) as mock_svc_cls,
-        ):
-            mock_get_db.return_value.__enter__.return_value = MagicMock()
-            mock_svc_cls.return_value.create_rules.return_value = result
-            envelope = transactions_categorize_rules_create([
-                {
-                    "name": "Transfer TO",
-                    "merchant_pattern": "TRANSFER",
-                    "category": "Transfer",
-                }
-            ])
-
-        assert envelope.status == "ok"
-
-    @pytest.mark.unit
-    def test_rules_create_surfaces_recategorized_count_additively(self) -> None:
-        """``recategorized`` rides the existing payload without a new field name."""
-        result = RuleCreationResult(
-            created=1,
-            existing=0,
-            skipped=0,
-            error_details=[],
-            rule_ids=["r2"],
-            recategorized=7,
-        )
-        with (
-            patch(
-                "moneybin.mcp.tools.transactions_categorize.get_database"
-            ) as mock_get_db,
-            patch(
-                "moneybin.mcp.tools.transactions_categorize.CategorizationService"
-            ) as mock_svc_cls,
-        ):
-            mock_get_db.return_value.__enter__.return_value = MagicMock()
-            mock_svc_cls.return_value.create_rules.return_value = result
-            envelope = transactions_categorize_rules_create(
-                [
-                    {
-                        "name": "Amazon",
-                        "merchant_pattern": "AMAZON",
-                        "category": "Shopping",
-                    }
-                ],
-                reapply=True,
-            )
-
-        assert envelope.status == "ok"
-        assert envelope.data is not None
-        assert envelope.data.recategorized == 7
-
-    @pytest.mark.unit
-    def test_rules_create_that_wrote_nothing_raises_a_conflict(self) -> None:
-        result = RuleCreationResult(
-            created=0,
-            existing=0,
-            skipped=0,
-            error_details=[],
-            rule_ids=[],
-            conflicts=1,
-            conflict_ids=["conf_aaaaaaaaaaaaaaaa"],
-            conflict_details=[
-                RuleConflictDetail(
-                    conflict_id="conf_aaaaaaaaaaaaaaaa",
-                    name="Transfer TO",
-                    existing_rule_id="r1",
-                    reason="Rule r1 already matches this pattern.",
-                )
-            ],
-        )
-        with (
-            patch(
-                "moneybin.mcp.tools.transactions_categorize.get_database"
-            ) as mock_get_db,
-            patch(
-                "moneybin.mcp.tools.transactions_categorize.CategorizationService"
-            ) as mock_svc_cls,
-        ):
-            mock_get_db.return_value.__enter__.return_value = MagicMock()
-            mock_svc_cls.return_value.create_rules.return_value = result
-            with pytest.raises(UserError) as excinfo:
-                transactions_categorize_rules_create([
-                    {
-                        "name": "Transfer TO",
-                        "merchant_pattern": "TRANSFER",
-                        "category": "Transfer",
-                    }
-                ])
-
-        assert excinfo.value.code == error_codes.TAXONOMY_RULE_CONFLICT
-        assert excinfo.value.details == {"conflict_ids": ["conf_aaaaaaaaaaaaaaaa"]}
-        assert [action.tool for action in excinfo.value.recovery_actions or []] == [
-            "reviews",
-            "reviews_decide",
-        ]

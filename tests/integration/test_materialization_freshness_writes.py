@@ -159,7 +159,9 @@ def _categorize(db: Database) -> None:
     category = _one(
         db, "SELECT category FROM core.dim_categories ORDER BY category LIMIT 1"
     )
-    CategorizationService(db).set_category(_txn(db), category=category, actor=_ACTOR)
+    CategorizationService(db).set_category_in_active_txn(
+        _txn(db), category=category, subcategory=None, actor=_ACTOR
+    )
 
 
 def _manual_transaction(db: Database) -> None:

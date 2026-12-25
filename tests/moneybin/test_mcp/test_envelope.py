@@ -13,34 +13,12 @@ import pytest
 from moneybin import error_codes
 from moneybin.privacy.taxonomy import DataClass, Tier
 from moneybin.protocol.envelope import (
-    DetailLevel,
     ResponseEnvelope,
     SummaryMeta,
     build_envelope,
 )
 from moneybin.reports._framework.contract import ReportSemantics
 from moneybin.reports._framework.execute import CatalogReportResult
-
-
-class TestDetailLevel:
-    """Tests for the DetailLevel enum."""
-
-    @pytest.mark.unit
-    def test_values(self) -> None:
-        assert DetailLevel.SUMMARY == "summary"
-        assert DetailLevel.STANDARD == "standard"
-        assert DetailLevel.FULL == "full"
-
-    @pytest.mark.unit
-    def test_from_string(self) -> None:
-        assert DetailLevel("summary") == DetailLevel.SUMMARY
-        assert DetailLevel("standard") == DetailLevel.STANDARD
-        assert DetailLevel("full") == DetailLevel.FULL
-
-    @pytest.mark.unit
-    def test_invalid_raises(self) -> None:
-        with pytest.raises(ValueError):
-            DetailLevel("verbose")
 
 
 class TestSummaryMeta:
