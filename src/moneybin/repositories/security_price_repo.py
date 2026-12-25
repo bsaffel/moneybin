@@ -8,8 +8,7 @@ composes this instead of raw SQL; reads stay in the service.
 The table has a **composite** primary key ``(security_id, price_date,
 quote_currency)``, but ``app.audit_log.target_id`` is a single string. The repo
 maps the triple to a composite ``target_id`` of
-``"{security_id}|{price_date ISO}|{quote_currency}"``; the doctor's
-audit-coverage check projects the matching expression via its ``pk_expr`` hook.
+``"{security_id}|{price_date ISO}|{quote_currency}"``.
 
 ``delete`` is not CRUD symmetry. Source precedence ranks an override above every
 provider row for its own date, and ``set`` can only replace the value while
@@ -23,7 +22,6 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
 
 from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
@@ -46,16 +44,6 @@ class SecurityPriceRepo(BaseRepo):
         "created_at",
         "updated_at",
     )
-
-    def _row_target_id(self, row: dict[str, Any]) -> str:
-        """Composite ``target_id``, matching the doctor coverage check's ``pk_expr``.
-
-        The key's first column alone would file an undo under a different id
-        than the change it reverses, and ``UndoService`` would then miss a later
-        correction and reinstate a stale price over it. The date is a ``date``
-        in a live row and an ISO string in an audit image; both print the same.
-        """
-        return f"{row['security_id']}|{row['price_date']}|{row['quote_currency']}"
 
     def set(
         self,

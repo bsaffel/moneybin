@@ -45,6 +45,7 @@ class AccountLinksRepo(BaseRepo):
 
     table_ref = ACCOUNT_LINKS
     pk_columns = ("link_id",)
+    watermark_columns = ("decided_at", "reversed_at")
 
     def _fetch_row(self, link_id: str) -> dict[str, Any] | None:
         return self._fetch_one(

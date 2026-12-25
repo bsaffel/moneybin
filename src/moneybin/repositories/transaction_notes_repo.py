@@ -33,6 +33,8 @@ class TransactionNotesRepo(BaseRepo):
         "author",
         "created_at",
     )
+    # Edits do not move this, so the doctor sees only an unaudited insert.
+    watermark_columns = ("created_at",)
 
     def add(
         self,

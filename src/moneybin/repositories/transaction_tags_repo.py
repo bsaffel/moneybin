@@ -13,8 +13,6 @@ on an absent tag raises ``LookupError``; the service guarantees existence first.
 
 from __future__ import annotations
 
-from typing import Any
-
 from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import TRANSACTION_TAGS
@@ -33,15 +31,8 @@ class TransactionTagsRepo(BaseRepo):
         "applied_at",
         "applied_by",
     )
-
-    def _row_target_id(self, row: dict[str, Any]) -> str:
-        """Composite ``target_id`` for a tag row: ``transaction_id:tag``.
-
-        Mirrors the forward mutations' ``f"{transaction_id}:{tag}"`` so undo rows
-        scope to the same row — critical for rename, where the undo lands on the
-        old tag key.
-        """
-        return f"{row['transaction_id']}:{row['tag']}"
+    target_id_separator = ":"
+    watermark_columns = ("applied_at",)
 
     def add(
         self,

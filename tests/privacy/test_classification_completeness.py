@@ -75,7 +75,7 @@ def test_no_stale_registry_entries(populated_db: Database) -> None:
 def test_unresolved_is_never_declared_as_a_column_class() -> None:
     """``UNRESOLVED`` is the ABSENCE of a classification — never a declaration.
 
-    Writing it into ``CLASSIFICATION`` or a ``@report(classes=…)`` map would
+    Writing it into ``CLASSIFICATION`` or a report's ``OutputColumn`` would
     make a column that nobody classified look classified, and both completeness
     checks — the two above, and the reports-side derivation verification —
     would then pass over the very gap they exist to surface. The class's

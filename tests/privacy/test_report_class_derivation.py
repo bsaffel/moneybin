@@ -341,13 +341,7 @@ def test_core_excludes_views_the_deriver_cannot_resolve() -> None:
 
 
 def _all_class_downgrades() -> dict[tuple[str, str], dict[str, str]]:
-    """(schema, table) -> {column: reason}, from every ``@report`` runner.
-
-    Runner-less views (``reports/definitions/_derived_classes.py``, generated)
-    carry no ``class_downgrades`` — a generated entry is derivation's own
-    answer, not a decorator-attached spec with an author-supplied override, so
-    there is nothing to downgrade *from* here.
-    """
+    """(schema, table) -> {column: reason}, from every ``@report`` runner."""
     from moneybin.reports._framework.registry import spec_of
     from moneybin.reports.definitions import ALL_REPORTS
 
@@ -490,8 +484,11 @@ def test_declared_classes_match_derivation() -> None:
 
     problems: list[str] = []
     for key, derived_cols in derived.items():
+        if key not in declared:
+            problems.append(f"{key[0]}.{key[1]}: no @report runner declares it")
+            continue
         for column, derived_class in derived_cols.items():
-            declared_class = declared.get(key, {}).get(column)
+            declared_class = declared[key].get(column)
             if declared_class is None:
                 problems.append(f"{key[0]}.{key[1]}.{column}: undeclared")
                 continue

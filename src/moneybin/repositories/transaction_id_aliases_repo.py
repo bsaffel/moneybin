@@ -30,6 +30,7 @@ class TransactionIdAliasesRepo(BaseRepo):
         "new_transaction_id",
         "created_at",
     )
+    watermark_columns = ("created_at",)
 
     def undo_event(
         self,

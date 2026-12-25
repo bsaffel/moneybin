@@ -87,25 +87,6 @@ def _rebucket_status(rows: list[dict[str, Any]], _currency: str) -> None:
     report_id="core:balance_drift",
     name="balance_drift",
     view=REPORTS_BALANCE_DRIFT,
-    classes={
-        "account_id": DataClass.RECORD_ID,
-        # dim_accounts.account_name (user-authored) → USER_NOTE; not the bank's
-        # official_name (INSTITUTION) nor gsheet_connections.account_name.
-        "account_name": DataClass.USER_NOTE,
-        "currency_code": DataClass.CURRENCY,
-        "assertion_date": DataClass.TXN_DATE,
-        "asserted_balance": DataClass.BALANCE,
-        "computed_balance": DataClass.BALANCE,
-        "drift": DataClass.TXN_AMOUNT,
-        "drift_abs": DataClass.TXN_AMOUNT,
-        "drift_pct": DataClass.AGGREGATE,
-        # CURRENT_DATE is public, so a day-count is bijective with
-        # assertion_date (assertion_date = CURRENT_DATE - days_since_assertion) —
-        # this is a date, not an aggregate; a LOW-tier session must not see it
-        # unmasked when assertion_date itself would be masked.
-        "days_since_assertion": DataClass.TXN_DATE,
-        "status": DataClass.TXN_TYPE,
-    },
     parameter_classes={
         "account": DataClass.ACCOUNT_IDENTIFIER,
         "status": DataClass.TXN_TYPE,
@@ -113,6 +94,8 @@ def _rebucket_status(rows: list[dict[str, Any]], _currency: str) -> None:
     },
     columns=(
         OutputColumn("account_id", "Owning account identifier.", DataClass.RECORD_ID),
+        # dim_accounts.account_name (user-authored) → USER_NOTE; not the bank's
+        # official_name (INSTITUTION) nor gsheet_connections.account_name.
         OutputColumn("account_name", "Account display name.", DataClass.USER_NOTE),
         OutputColumn(
             "currency_code",
@@ -126,6 +109,10 @@ def _rebucket_status(rows: list[dict[str, Any]], _currency: str) -> None:
         OutputColumn(
             "days_since_assertion",
             "Days from assertion_date through current date.",
+            # CURRENT_DATE is public, so a day-count is bijective with
+            # assertion_date (assertion_date = CURRENT_DATE - days_since_assertion) —
+            # this is a date, not an aggregate; a LOW-tier session must not see it
+            # unmasked when assertion_date itself would be masked.
             DataClass.TXN_DATE,
         ),
         OutputColumn(

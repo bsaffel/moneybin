@@ -63,6 +63,7 @@ class RuleConflictsRepo(BaseRepo):
         "detected_at",
         "resolved_at",
     )
+    watermark_columns = ("detected_at", "resolved_at")
     # Snapshots of a rule's own category/subcategory text (existing_* from the
     # live rule, proposed_* from the refused proposal). This repo uses the
     # generic undo_event unmodified, so a restore of `set`'s DELETE-undo or

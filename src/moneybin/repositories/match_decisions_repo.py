@@ -69,6 +69,7 @@ class MatchDecisionsRepo(BaseRepo):
         "reversed_by",
     )
     json_columns = frozenset({"match_signals"})
+    watermark_columns = ("decided_at", "reversed_at")
 
     def insert(
         self,

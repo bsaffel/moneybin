@@ -8,8 +8,7 @@ composes this instead of raw SQL; reads stay in the service.
 The table has a **composite** primary key ``(from_currency, to_currency,
 rate_date)``, but ``app.audit_log.target_id`` is a single string. The repo maps
 the triple to a composite ``target_id`` of
-``"{from_currency}|{to_currency}|{rate_date ISO}"``; the doctor's audit-coverage
-check projects the matching expression via its ``pk_expr`` hook.
+``"{from_currency}|{to_currency}|{rate_date ISO}"``.
 
 ``delete`` is not CRUD symmetry. An override outranks the cached provider rate
 for its own pair and date, and ``set`` can only replace the value — so without
@@ -22,7 +21,6 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from typing import Any
 
 from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
@@ -45,16 +43,6 @@ class ExchangeRateOverridesRepo(BaseRepo):
         "created_at",
         "updated_at",
     )
-
-    def _row_target_id(self, row: dict[str, Any]) -> str:
-        """Composite ``target_id``, matching the doctor coverage check's ``pk_expr``.
-
-        The key's first column alone would file an undo under a different id
-        than the change it reverses, and ``UndoService`` would then miss a later
-        correction and reinstate a stale rate over it. The date is a ``date``
-        in a live row and an ISO string in an audit image; both print the same.
-        """
-        return f"{row['from_currency']}|{row['to_currency']}|{row['rate_date']}"
 
     def set(
         self,
