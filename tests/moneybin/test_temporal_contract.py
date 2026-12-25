@@ -129,6 +129,7 @@ _DERIVED_INSTANTS = {
     "core.dim_accounts": "extracted_at loaded_at updated_at investment_source_type_changed_at archived_changed_at",
     "core.dim_categories": "created_at updated_at",
     "core.dim_holdings": "provider_reported_as_of updated_at",
+    "core.dim_holdings_broker_positions": "provider_reported_as_of",
     "core.dim_merchants": "created_at updated_at",
     "core.fct_balances": "updated_at",
     "core.fct_currency_lots": "updated_at",

@@ -126,11 +126,7 @@ def doctor_command(
     invariants pass or warn; exits 1 when any fail.
     """
     with handle_cli_errors(cli_actor="doctor_command"):
-        # read_only=False matches the MCP system_doctor tool: DoctorService
-        # initializes a SQLMesh Context which may write internal state tables
-        # on first init; a read-only connection silently marks SQLMesh audits
-        # as unavailable.
-        with get_database(read_only=False) as db:
+        with get_database(read_only=True) as db:
             report = DoctorService(db).run_all(verbose=verbose, full=full)
 
     policy = get_terminal_policy()

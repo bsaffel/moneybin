@@ -21,14 +21,8 @@ from moneybin.repositories.categorization_decisions_repo import (
     CategorizationDecisionsRepo,
 )
 from moneybin.repositories.transaction_categories_repo import TransactionCategoriesRepo
-from moneybin.services.account_links_service import AccountLinksService
-from moneybin.services.account_name_reviews_service import AccountNameReviewsService
 from moneybin.services.categorization import CategorizationService
-from moneybin.services.investment_matching_service import InvestmentMatchingService
-from moneybin.services.matching_service import MatchingService
-from moneybin.services.merchant_links_service import MerchantLinksService
 from moneybin.services.review_service import ReviewService
-from moneybin.services.security_links_service import SecurityLinksService
 from tests.moneybin.db_helpers import (
     create_core_tables,
     derive_is_categorizable,
@@ -84,15 +78,7 @@ def test_status_counts_pending_attempts_instead_of_rejected_inventory(
     _transaction(db, "pending")
     _reject(db, "rejected")
     service = CategorizationService(db)
-    status = ReviewService(
-        MatchingService(db),
-        service,
-        AccountLinksService(db),
-        MerchantLinksService(db),
-        SecurityLinksService(db),
-        InvestmentMatchingService(db),
-        AccountNameReviewsService(db),
-    ).status()
+    status = ReviewService.for_database(db).status()
     assert service.count_uncategorized() == 2
     assert status.categorize_pending == 1
     assert status.total == 1

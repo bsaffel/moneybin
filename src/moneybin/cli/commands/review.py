@@ -1,6 +1,6 @@
 """Top-level `moneybin review` command — domain-neutral orientation sweep.
 
-Aggregates pending counts from seven review queues:
+Aggregates pending counts from every review queue:
   - Matches (transaction dedup / transfer pairs)
   - Investment-match Proposals
   - Uncategorized transactions
@@ -8,6 +8,9 @@ Aggregates pending counts from seven review queues:
   - Merchant-link decisions
   - Security-link decisions
   - Account names MoneyBin suggested
+  - Automatic rules MoneyBin suggested
+  - Rules refused because they conflict with an active rule
+  - Imported category terms with no mapping
 
 Counts are what a bare `moneybin review` prints; `--interactive` walks a bounded
 selection with explicit decisions, skip, and quit.
@@ -34,7 +37,7 @@ def review_command(
     type_: str | None = typer.Option(
         None,
         "--type",
-        help="all | matches | investment-matches | categorize | account-links | merchant-links | security-links | account-names",
+        help="all | matches | investment-matches | categorize | account-links | merchant-links | security-links | account-names | auto-rules | rule-conflicts | source-categories",
     ),
     status: bool = typer.Option(
         False, "--status", help="Show queue counts (the default)"
@@ -65,7 +68,7 @@ def review_command(
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
 ) -> None:
-    """Pending counts across matches, investment matches, categorization, and identity links.
+    """Pending counts across all review queues.
 
     One sweep answers "what needs my attention?" across all review domains.
     Use --type to filter to a specific queue, then --confirm/--reject/
@@ -73,6 +76,8 @@ def review_command(
     to reject a categorization attempt without prompting. Use --type investment-matches
     --confirm or --reject to decide one investment Proposal; --field-choice resolves material conflicts.
     To settle an account name without prompting, use accounts set <account> --account-name.
+    Suggested automatic rules, rule conflicts, and imported category terms are counted
+    here; the output names the command that lists each one.
     """
     review_impl(
         type_=type_,

@@ -35,14 +35,7 @@ def unconfigured_sync(monkeypatch: pytest.MonkeyPatch) -> None:
 def _check(db: Database, monkeypatch: pytest.MonkeyPatch, name: str) -> Any:
     db.execute("SET TimeZone = 'UTC'")
     create_core_tables(db)
-    context = MagicMock()
-    context.snapshots = {}
-
-    @contextmanager
-    def sqlmesh_context(*args: Any, **kwargs: Any) -> Generator[Any, None, None]:
-        yield context
-
-    monkeypatch.setattr("moneybin.audits.runner.sqlmesh_context", sqlmesh_context)
+    monkeypatch.setattr("moneybin.audits.runner.load_audit_queries", dict)
     report = DoctorService(db).run_all()
     result = next((result for result in report.invariants if result.name == name), None)
     assert result is not None, f"Doctor must report {name}"
