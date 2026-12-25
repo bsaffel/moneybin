@@ -1,0 +1,757 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "MoneyBin local setup",
+    "version": "1.0.0",
+    "description": "Temporary IPv4 loopback browser only. The launch cookie with a random per-launch name and the tab proof are both required. Mutations require the exact launch origin. Only creation accepts a body. No query strings. Use a distinct key per POST and replay unchanged requests only while the launch remains open. Finish acknowledges a handoff and closes setup."
+  },
+  "security": [
+    {
+      "TabProof": []
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "TabProof": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-MoneyBin-Proof",
+        "description": "Valid only with the HttpOnly cookie set by this launch."
+      }
+    },
+    "schemas": {
+      "CreateSession": {
+        "additionalProperties": false,
+        "description": "The browser chooses only the assistant and local goal.",
+        "properties": {
+          "assistant": {
+            "enum": [
+              "claude",
+              "chatgpt"
+            ],
+            "title": "Assistant",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "local",
+              "snapshot"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "assistant",
+          "mode"
+        ],
+        "title": "CreateSession",
+        "type": "object",
+        "examples": [
+          {
+            "assistant": "claude",
+            "mode": "local"
+          }
+        ]
+      },
+      "SessionStatus": {
+        "additionalProperties": false,
+        "description": "A ready session offers a handoff. It proves no external action.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          },
+          "launch_context": {
+            "enum": [
+              "cli",
+              "harness"
+            ],
+            "title": "Launch Context",
+            "type": "string"
+          },
+          "assistant": {
+            "enum": [
+              "claude",
+              "chatgpt"
+            ],
+            "title": "Assistant",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "local",
+              "snapshot"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "phase": {
+            "enum": [
+              "pending",
+              "blocked",
+              "ready",
+              "completed"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/SetupCheck"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "handoff": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claude-desktop",
+                  "chatgpt-desktop",
+                  "export_review"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handoff"
+          },
+          "next_action": {
+            "enum": [
+              "run_checks",
+              "review_handoff",
+              "close"
+            ],
+            "title": "Next Action",
+            "type": "string"
+          },
+          "retry_after_seconds": {
+            "default": 2,
+            "title": "Retry After Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "profile",
+          "launch_context",
+          "assistant",
+          "mode",
+          "revision",
+          "phase",
+          "checks",
+          "handoff",
+          "next_action"
+        ],
+        "title": "SessionStatus",
+        "type": "object",
+        "examples": [
+          {
+            "id": "example-attempt",
+            "revision": 1,
+            "profile": "example",
+            "assistant": "claude",
+            "mode": "local",
+            "launch_context": "cli",
+            "phase": "pending",
+            "checks": [],
+            "handoff": null,
+            "next_action": "run_checks",
+            "retry_after_seconds": 2
+          }
+        ]
+      },
+      "SetupCheck": {
+        "description": "One bounded finding and its next step.",
+        "properties": {
+          "code": {
+            "enum": [
+              "profile",
+              "account_eligibility",
+              "harness",
+              "capture",
+              "live"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "result": {
+            "enum": [
+              "pass",
+              "blocked",
+              "unknown"
+            ],
+            "title": "Result",
+            "type": "string"
+          },
+          "evidence": {
+            "enum": [
+              "registration",
+              "support_matrix",
+              "unverified"
+            ],
+            "title": "Evidence",
+            "type": "string"
+          },
+          "remedy": {
+            "anyOf": [
+              {
+                "enum": [
+                  "complete_first_run",
+                  "complete_registration",
+                  "check_with_assistant",
+                  "verify_in_harness",
+                  "review_export",
+                  "choose_local_or_snapshot"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remedy"
+          }
+        },
+        "required": [
+          "code",
+          "result",
+          "evidence"
+        ],
+        "title": "SetupCheck",
+        "type": "object"
+      },
+      "SetupError": {
+        "additionalProperties": false,
+        "description": "A failure and an actionable recovery step.",
+        "properties": {
+          "code": {
+            "enum": [
+              "invalid_request",
+              "authentication_required",
+              "denied",
+              "not_found",
+              "session_exists",
+              "key_conflict",
+              "retry_limit",
+              "checks_required",
+              "expired",
+              "stale_revision",
+              "unavailable"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "next_action": {
+            "enum": [
+              "correct_request",
+              "restart_setup",
+              "use_new_key",
+              "run_checks",
+              "refresh",
+              "retry"
+            ],
+            "title": "Next Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "next_action"
+        ],
+        "title": "SetupError",
+        "type": "object",
+        "examples": [
+          {
+            "code": "invalid_request",
+            "next_action": "correct_request"
+          },
+          {
+            "code": "authentication_required",
+            "next_action": "restart_setup"
+          },
+          {
+            "code": "denied",
+            "next_action": "restart_setup"
+          },
+          {
+            "code": "not_found",
+            "next_action": "restart_setup"
+          },
+          {
+            "code": "session_exists",
+            "next_action": "restart_setup"
+          },
+          {
+            "code": "key_conflict",
+            "next_action": "use_new_key"
+          },
+          {
+            "code": "retry_limit",
+            "next_action": "restart_setup"
+          },
+          {
+            "code": "checks_required",
+            "next_action": "run_checks"
+          },
+          {
+            "code": "expired",
+            "next_action": "restart_setup"
+          },
+          {
+            "code": "stale_revision",
+            "next_action": "refresh"
+          },
+          {
+            "code": "unavailable",
+            "next_action": "retry"
+          }
+        ]
+      }
+    },
+    "responses": {
+      "Error400": {
+        "description": "invalid_request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SetupError"
+            }
+          }
+        }
+      },
+      "Error401": {
+        "description": "authentication_required",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SetupError"
+            }
+          }
+        }
+      },
+      "Error403": {
+        "description": "denied",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SetupError"
+            }
+          }
+        }
+      },
+      "Error404": {
+        "description": "not_found",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SetupError"
+            }
+          }
+        }
+      },
+      "Error409": {
+        "description": "session_exists, key_conflict, retry_limit, checks_required",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SetupError"
+            }
+          }
+        }
+      },
+      "Error410": {
+        "description": "expired",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SetupError"
+            }
+          }
+        }
+      },
+      "Error412": {
+        "description": "stale_revision",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SetupError"
+            }
+          }
+        }
+      },
+      "Error503": {
+        "description": "unavailable",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SetupError"
+            }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/api/v1/admin/setup-sessions": {
+      "post": {
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            }
+          }
+        ],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "201": {
+            "description": "The requested session revision.",
+            "headers": {
+              "ETag": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "pattern": "^\"[1-9][0-9]{0,9}\"$"
+                }
+              },
+              "Location": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStatus"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSession"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/setup-sessions/{id}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "200": {
+            "description": "The requested session revision.",
+            "headers": {
+              "ETag": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "pattern": "^\"[1-9][0-9]{0,9}\"$"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,9}\"$"
+            }
+          }
+        ],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error412"
+          },
+          "204": {
+            "description": "Cancelled. The launch is closed."
+          }
+        }
+      }
+    },
+    "/api/v1/admin/setup-sessions/{id}/checks": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,9}\"$"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            }
+          }
+        ],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error412"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "The requested session revision.",
+            "headers": {
+              "ETag": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "pattern": "^\"[1-9][0-9]{0,9}\"$"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/setup-sessions/{id}/finish": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,9}\"$"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            }
+          }
+        ],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error412"
+          },
+          "200": {
+            "description": "The requested session revision.",
+            "headers": {
+              "ETag": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "pattern": "^\"[1-9][0-9]{0,9}\"$"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

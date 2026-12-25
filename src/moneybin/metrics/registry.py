@@ -11,6 +11,24 @@ from collections.abc import Iterable
 
 from prometheus_client import Counter, Gauge, Histogram
 
+# ── Local assistant setup ───────────────────────────────────────────────────
+
+SETUP_SESSIONS_TOTAL = Counter(
+    "moneybin_setup_sessions_total",
+    "Local setup starts, blocks and terminal outcomes.",
+    ["outcome"],
+)
+SETUP_PHASE_SECONDS = Histogram(
+    "moneybin_setup_phase_seconds",
+    "Time spent in each local setup phase.",
+    ["phase"],
+)
+SETUP_ERRORS_TOTAL = Counter(
+    "moneybin_setup_errors_total",
+    "Local setup requests refused by error code.",
+    ["code"],
+)
+
 # ── Import pipeline ──────────────────────────────────────────────────────────
 
 IMPORT_RECORDS_TOTAL = Counter(
@@ -1276,6 +1294,7 @@ CLI_STUB_INVOKED_TOTAL = Counter(
 # directions — a histogram with no unit, and a unit whose histogram is gone,
 # each fail their own test.
 HISTOGRAM_UNITS: dict[str, str] = {
+    "moneybin_setup_phase_seconds": "s",
     "moneybin_investment_match_duration_seconds": "s",
     # Durations. The name already ends in `_seconds`; this is what prints, and
     # `s` is what a reader scanning a column of them wants.
@@ -1337,6 +1356,9 @@ HISTOGRAM_UNITS: dict[str, str] = {
 # `app.metrics` kept from a version that has since renamed the metric keep
 # their value, the way an undeclared histogram keeps its sum.
 METRIC_DOMAINS: dict[str, str] = {
+    "moneybin_setup_sessions": "Assistant setup",
+    "moneybin_setup_phase_seconds": "Assistant setup",
+    "moneybin_setup_errors": "Assistant setup",
     "moneybin_investment_match_decisions": "Investment matching",
     "moneybin_investment_match_proposals": "Investment matching",
     "moneybin_investment_match_duration_seconds": "Investment matching",

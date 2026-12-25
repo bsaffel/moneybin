@@ -47,6 +47,30 @@ workflow mutations reset the 10-minute idle deadline. The absolute limit
 is 30 minutes from launch. Reloading discards the proof and requires a new
 launch.
 
+### Browser workflow
+
+Pass `setup_routes(profile=..., launch_context=...)` to `launch_setup` once
+per invocation. The [local OpenAPI contract](../reference/localhost-setup.openapi.json)
+covers the five browser operations under `/api/v1/admin/setup-sessions`.
+The launcher fixes the profile and context. The browser sends only
+`assistant` and `mode` (`local` or `snapshot`) as JSON on creation. All other
+requests have empty bodies. Query parameters are rejected.
+
+Create returns 201 with a location and quoted revision. Read returns the
+current state without inspecting the profile. Post to `/checks` to inspect
+registration again. A blocked check includes a remedy. A ready check offers
+the selected handoff. Post to `/finish` to acknowledge that handoff, or
+delete the session to cancel. Both close the launch. Installation and
+export stay with their existing CLI commands. The browser cannot install,
+export, publish, approve or unlock anything.
+
+Send the current ETag in `If-Match` on every change to an existing session.
+Each POST requires its own `Idempotency-Key`. Repeating a validated request
+with the same key returns its original result without extending the idle
+deadline. Use a fresh key for a new attempt, including after a failed check.
+Each launch keeps up to 128 POST results in memory. At that limit, cancel
+and start again. Closing the launch discards the results and browser authority.
+
 The sections below describe the full design. Live provisioning, publication,
 authorization, unlock and verification are deferred. Future live examples
 describe proposed behavior and confer no authority in the first milestone.
