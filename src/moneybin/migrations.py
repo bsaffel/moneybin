@@ -183,8 +183,8 @@ class MigrationRestartRequiredError(Exception):
     def __init__(self, migration: str) -> None:
         """Store the filename of the migration this process must not run."""
         super().__init__(
-            f"MoneyBin was updated while this process was running, so it cannot "
-            f"apply the new database update {migration}. Nothing was changed. "
+            "MoneyBin was updated while this process was running, so it did not "
+            f"apply the new database update {migration}. "
             "Restart the app or server that is running MoneyBin, then try again."
         )
         self.migration = migration

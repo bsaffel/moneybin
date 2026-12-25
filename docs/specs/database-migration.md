@@ -139,7 +139,9 @@ different checksum.
   `moneybin db migrate status` never upgrades, so it keeps working.
 - **The refusal comes before the `no_auto_upgrade` one**, on reads and writes.
 - **The files checked are the files run.** One `MigrationRunner` reads each file once
-  per open and executes those bytes, for SQL and Python alike.
+  per open and executes those bytes, for SQL and Python alike. `moneybin db migrate
+  apply` reads the directory a second time after its open, so it repeats the check on
+  that second reading before applying anything from it.
 
 The error is `MigrationRestartRequiredError`, reported by the CLI and MCP as
 `infra_restart_required`. Its message says to restart the app or server that is

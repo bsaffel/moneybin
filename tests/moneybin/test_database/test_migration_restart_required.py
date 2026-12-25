@@ -15,12 +15,14 @@ from typer.testing import CliRunner
 import moneybin.database as db_module
 import moneybin.schema as schema_module
 from moneybin.cli.commands.accounts import app as accounts_app
+from moneybin.cli.commands.db import app as db_app
 from moneybin.cli.commands.migrate import app as migrate_app
 from moneybin.cli.utils import handle_cli_errors
 from moneybin.database import Database, get_database, init_db
 from moneybin.errors import classify_user_error
 from moneybin.mcp.server import check_schema_at_boot
 from moneybin.mcp.tools.accounts import accounts_coarse
+from moneybin.mcp.tools.import_tools import import_status_coarse
 from moneybin.migrations import MigrationRestartRequiredError, short_hash
 from moneybin.orchestration.model_rebuild import rebuild_outdated_models
 from moneybin.secrets import SecretNotFoundError
@@ -271,13 +273,64 @@ def test_migration_edited_after_the_check_runs_as_checked(
     assert _recorded(901) == []
 
 
+def test_migrate_apply_refuses_a_migration_that_lands_during_its_open(
+    db_path: Path, ladder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The command scans the directory again after the open it was checked on."""
+    real_init_schemas = schema_module.init_schemas
+
+    def update_lands_now(conn: db_module.duckdb.DuckDBPyConnection) -> None:
+        (ladder / "V901__also_new.py").write_text(_NEEDS_NEW_CODE)
+        real_init_schemas(conn)
+
+    monkeypatch.setattr(schema_module, "init_schemas", update_lands_now)
+    (ladder / _FILENAME).write_text(_WORKS)
+    start_with_migrations(monkeypatch, ladder)
+
+    result = CliRunner().invoke(migrate_app, ["apply"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "V901__also_new.py" in result.stderr
+    _assert_restart_advice(result.output)
+    # The open had already applied V900, so the refusal must not deny it.
+    assert _recorded(900) == [(True,)]
+    assert "nothing was changed" not in result.output.lower()
+    assert _recorded(901) == []
+
+
+def test_db_init_does_not_advise_deleting_a_healthy_database(
+    settings: MagicMock, db_path: Path, ladder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("moneybin.config.get_settings", lambda: settings)
+    monkeypatch.setattr("moneybin.secrets.SecretStore", db_module.SecretStore)
+    before = db_path.read_bytes()
+    (ladder / _FILENAME).write_text(_WORKS)
+
+    result = CliRunner().invoke(db_app, ["init", "--yes"])
+
+    assert result.exit_code == 1
+    assert "Delete the file" not in result.output
+    _assert_restart_advice(result.stderr)
+    assert db_path.read_bytes() == before
+
+
+async def test_mcp_format_list_reports_restart_instead_of_only_built_ins(
+    db_path: Path, ladder: Path
+) -> None:
+    (ladder / _FILENAME).write_text(_WORKS)
+    response = import_status_coarse(sections=["formats"])
+    error = (await response).to_dict()["error"]
+    assert error["code"] == "infra_restart_required"
+
+
 def test_refusal_passes_through_the_model_rebuild_hook(
     db_path: Path, ladder: Path
 ) -> None:
-    db_module.register_model_rebuild_hook(rebuild_outdated_models)
+    """Called directly: ``get_database`` would refuse even if the hook swallowed it."""
     (ladder / _FILENAME).write_text(_WORKS)
     with pytest.raises(MigrationRestartRequiredError):
-        get_database(read_only=False)
+        rebuild_outdated_models()
 
 
 def _assert_restart_advice(text: str) -> None:
