@@ -291,7 +291,7 @@ def transactions_splits_clear(
             build_summary(
                 [
                     ("Transaction", cleared.transaction_id),
-                    ("Splits cleared", str(cleared.cleared_count)),
+                    ("Splits cleared", cleared.cleared_count),
                 ],
                 title="Splits cleared",
             )

@@ -440,12 +440,12 @@ def categorize_commit(
 
     def _render_table(_: object) -> None:
         details = [
-            ("Applied", str(result.applied)),
-            ("Skipped", str(result.skipped)),
-            ("Failed", str(result.errors)),
+            ("Applied", result.applied),
+            ("Skipped", result.skipped),
+            ("Failed", result.errors),
         ]
         if result.merchants_created:
-            details.append(("Merchant mappings created", str(result.merchants_created)))
+            details.append(("Merchant mappings created", result.merchants_created))
         disclosures = tuple(
             f"{err['transaction_id']}: {err['reason']}" for err in result.error_details
         )

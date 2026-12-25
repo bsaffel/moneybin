@@ -52,19 +52,19 @@ Query the largest spending categories. This example uses synthetic USD data:
 
 ```console
 $ uv run moneybin sql query "
-    SELECT category, COUNT(*) AS txns, SUM(amount) AS total
+    SELECT category, currency_code, COUNT(*) AS txns, SUM(amount) AS total
     FROM core.fct_transactions
     WHERE amount < 0 AND category IS NOT NULL
-    GROUP BY 1 ORDER BY total ASC LIMIT 5"
-┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━┳━━━━━━━━━━━━┓
-┃ category            ┃ txns ┃      total ┃
-┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━╇━━━━━━━━━━━━┩
-│ Housing & Utilities │  144 │ -62,676.66 │
-│ Food & Drink        │  304 │ -14,353.58 │
-│ Services            │   36 │  -5,112.00 │
-│ Shopping            │   88 │  -4,889.37 │
-│ Transportation      │  113 │  -3,609.95 │
-└─────────────────────┴──────┴────────────┘
+    GROUP BY 1, 2 ORDER BY total ASC LIMIT 5"
+┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━┳━━━━━━━━━━━━┓
+┃ category            ┃ currency_code ┃ txns ┃      total ┃
+┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━╇━━━━━━━━━━━━┩
+│ Housing & Utilities │ USD           │  144 │ −62,676.66 │
+│ Food & Drink        │ USD           │  304 │ −14,353.58 │
+│ Services            │ USD           │   36 │  −5,112.00 │
+│ Shopping            │ USD           │   88 │  −4,889.37 │
+│ Transportation      │ USD           │  113 │  −3,609.95 │
+└─────────────────────┴───────────────┴──────┴────────────┘
 ```
 
 Follow the [getting-started guide](docs/guides/getting-started.md) to import a bank

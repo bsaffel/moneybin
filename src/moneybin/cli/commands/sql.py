@@ -11,7 +11,6 @@ here).
 from __future__ import annotations
 
 import logging
-from numbers import Number
 from typing import Any
 
 import typer
@@ -25,7 +24,7 @@ from moneybin.cli.output import (
     quiet_option,
     render_or_json,
 )
-from moneybin.cli.render import build_rows
+from moneybin.cli.render import build_rows, infer_columns
 from moneybin.cli.utils import get_terminal_policy, handle_cli_errors
 from moneybin.database import get_database
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
@@ -108,28 +107,17 @@ def sql_query_command(
             return
         if not result.columns:
             return
-        numeric = tuple(
-            column
-            for column in result.columns
-            if any(
-                isinstance(record.get(column), Number)
-                and not isinstance(record.get(column), bool)
-                for record in result.records
-            )
-        )
+        inferred = infer_columns(result.columns, result.records, result.output_classes)
         human = build_rows(
             result.columns,
             [
                 tuple(record.get(column) for column in result.columns)
                 for record in result.records
             ],
-            numeric=numeric,
-            # Dynamic SQL declares no column semantics, so an `int`/`Decimal`
-            # numeric column is grouped by thousands the way a hand-authored
-            # command would (rule 9): there is no per-column author judgement
-            # here to protect from grouping, unlike a declared FX rate or
-            # per-unit price.
-            grouped=numeric,
+            money=inferred.money,
+            numeric=inferred.numeric,
+            grouped=inferred.grouped,
+            framing=inferred.framing,
             # SQL's cap returns `limit + 1` as a lower-bound sentinel, never
             # an exact total. Only frame an exact count when no continuation
             # exists; otherwise the visible --limit remedy is the truth.

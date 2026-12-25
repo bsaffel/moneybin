@@ -121,6 +121,7 @@ class TestMigrateApply:
         """Apply command runs pending migrations and exits 0."""
         from moneybin.migrations import MigrationResult
 
+        mock_get_db.return_value.__enter__.return_value.migrations_applied = 0
         mock_runner = mock_runner_cls.return_value
         mock_runner.apply_all.return_value = MigrationResult(applied_count=2)
         mock_runner.check_drift.return_value = []
@@ -137,6 +138,7 @@ class TestMigrateApply:
         """Apply with no pending migrations exits 0."""
         from moneybin.migrations import MigrationResult
 
+        mock_get_db.return_value.__enter__.return_value.migrations_applied = 0
         mock_runner = mock_runner_cls.return_value
         mock_runner.apply_all.return_value = MigrationResult(applied_count=0)
         mock_runner.check_drift.return_value = []
@@ -211,6 +213,7 @@ class TestMigrateApply:
 
         from moneybin.migrations import DriftWarning, MigrationResult
 
+        mock_get_db.return_value.__enter__.return_value.migrations_applied = 0
         mock_runner = mock_runner_cls.return_value
         mock_runner.apply_all.return_value = MigrationResult(applied_count=1)
         mock_runner.check_drift.return_value = [

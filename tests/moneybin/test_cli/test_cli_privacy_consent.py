@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Generator
 from pathlib import Path
 
@@ -242,19 +243,26 @@ def test_cli_privacy_log_caps_limit_keeps_tool_call_details_and_names_filtered_e
 ) -> None:
     """The text log preserves complete tool-call facts without inventing totals.
 
-    Width pinned to 100 columns — the terminal width `privacy log`'s wrapping
-    defect was reported against. `When`, `Action`, and `Actor` are now
-    declared `nowrap=`, so `Details` (the comma-joined class list included) is
-    the only column that yields, and at this width it never has to: no
-    `key=value` segment splits mid-token the way `TXN_A` / `MOUNT` used to.
+    Width pinned to 80 columns, the narrowest the log is read at. A class name
+    is a word the reader looks up, so none may split across lines the way
+    `TXN_A` / `MOUNT` used to in a table column.
     """
-    monkeypatch.setenv("COLUMNS", "100")
+    monkeypatch.setenv("COLUMNS", "80")
+    classes = [
+        "ACCOUNT_ID",
+        "TXN_AMOUNT",
+        "MERCHANT_NAME",
+        "CATEGORY",
+        "TXN_DATE",
+        "CURRENCY",
+        "INSTITUTION",
+    ]
     write_privacy_event(
         build_tool_call_event(
             actor="tool-actor",
             sensitivity="critical",
-            classes_returned=["ACCOUNT_ID", "TXN_AMOUNT"],
-            row_count=17,
+            classes_returned=classes,
+            row_count=1234,
         )
     )
 
@@ -264,11 +272,11 @@ def test_cli_privacy_log_caps_limit_keeps_tool_call_details_and_names_filtered_e
     )
 
     assert detailed.exit_code == 0, detailed.output
-    assert "Showing last 1000 events" in detailed.output
-    assert "sensitivity=critical" in detailed.output
-    assert "classes=ACCOUNT_ID,TXN_AMOUNT" in detailed.output
-    assert "rows=17" in detailed.output
-    assert "rows=17" in detailed.output
+    assert "Showing last 1,000 events" in detailed.output
+    words = detailed.output.replace(",", " ").split()
+    assert all(name in words for name in classes)
+    assert re.search(r"Sensitivity:\s+critical", detailed.output)
+    assert re.search(r"Rows:\s+1,234", detailed.output)
     assert "total matching events unknown" in detailed.output
     assert empty.exit_code == 0, empty.output
     assert "No events matched actor=no-such-actor." in empty.output

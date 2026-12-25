@@ -178,15 +178,15 @@ def accounts_summary(
             compose_human_result([
                 build_summary(
                     [
-                        ("Accounts", str(result.total_accounts)),
-                        ("Archived", str(result.count_archived)),
+                        ("Accounts", result.total_accounts),
+                        ("Archived", result.count_archived),
                         (
                             "Excluded from net worth",
-                            str(result.count_excluded_from_net_worth),
+                            result.count_excluded_from_net_worth,
                         ),
                         (
                             "With recent activity",
-                            str(result.count_with_recent_activity),
+                            result.count_with_recent_activity,
                         ),
                     ],
                     title="Accounts",
