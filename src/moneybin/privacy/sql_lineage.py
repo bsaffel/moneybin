@@ -1569,8 +1569,20 @@ def _value_nodes(inner: exp.Expr) -> list[exp.Expr]:
             stack.append(node.this)
             if node.args.get("default") is not None:
                 stack.append(cast(exp.Expr, node.args["default"]))
-        elif isinstance(node, (exp.ArgMax, exp.ArgMin, exp.Nullif, exp.NthValue)):
-            # The second argument ranks, tests or counts; the first comes back.
+        elif isinstance(
+            node,
+            (
+                exp.ArgMax,
+                exp.ArgMin,
+                exp.Nullif,
+                exp.NthValue,
+                exp.Substring,
+                exp.Left,
+                exp.Right,
+                exp.Repeat,
+            ),
+        ):
+            # The later arguments rank, test, count or cut; the first comes back.
             stack.append(node.this)
         elif isinstance(node, (exp.Window, exp.Filter, exp.Order)):
             # The partition, order and filter choose rows; only the function's
